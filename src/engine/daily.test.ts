@@ -39,6 +39,7 @@ import {
   recordDailyChallengeResult,
   recordSoloGameResult,
 } from "@/network";
+import { resolveRoundMultiplier } from "@/types";
 
 describe("daily challenge engine", () => {
   it("computes Asia/Jerusalem date keys across winter (UTC+2) and summer DST (UTC+3) midnight rollovers", () => {
@@ -284,6 +285,46 @@ describe("daily challenge spoiler-free share summary", () => {
     expect(standalone).toContain("Namesis #1");
     expect(standalone).toContain("🟪🟨🟩🟦⬜");
     expect(standalone).toContain("רצף יום 1");
+  });
+
+  it("formats archive-aware Daily share summaries for isArchive true and false in English and Hebrew", () => {
+    const baseInput = {
+      puzzleNumber: 362,
+      score: 215,
+      streak: 5,
+      rounds: ["familiar", "familiar", "very_rare", "rare", "rare"] as const,
+      shareUrl: "https://namesis.app/?daily=2026-12-28&c=US&target=215",
+    };
+
+    const todayEn = formatDailyShareSummary({ ...baseInput, isArchive: false }, "US", "en");
+    expect(todayEn).toContain("Namesis #362 📅");
+    expect(todayEn).toContain("🏆 215 pts");
+    expect(todayEn).toContain("🔥 5-day streak");
+    expect(todayEn).toContain("Try to beat today's Daily Challenge:");
+    expect(todayEn).toContain("https://namesis.app/?daily=2026-12-28&c=US&target=215");
+
+    const archiveEn = formatDailyShareSummary({ ...baseInput, isArchive: true }, "US", "en");
+    expect(archiveEn).toContain("Namesis #362 📅");
+    expect(archiveEn).toContain("🏆 215 pts");
+    expect(archiveEn).not.toContain("streak");
+    expect(archiveEn).not.toContain("🔥");
+    expect(archiveEn).not.toContain("today's Daily Challenge");
+    expect(archiveEn).toContain("Try to beat this archived Daily Challenge:");
+    expect(archiveEn).toContain("https://namesis.app/?daily=2026-12-28&c=US&target=215");
+
+    const todayHe = formatDailyShareSummary({ ...baseInput, isArchive: false }, "IL", "he");
+    expect(todayHe).toContain("Namesis #362 📅");
+    expect(todayHe).toContain("🏆 215 נק׳");
+    expect(todayHe).toContain("🔥 רצף 5 ימים");
+    expect(todayHe).toContain("נסו לנצח את האתגר היומי:");
+
+    const archiveHe = formatDailyShareSummary({ ...baseInput, isArchive: true }, "IL", "he");
+    expect(archiveHe).toContain("Namesis #362 📅");
+    expect(archiveHe).toContain("🏆 215 נק׳");
+    expect(archiveHe).not.toContain("רצף");
+    expect(archiveHe).not.toContain("🔥");
+    expect(archiveHe).not.toContain("האתגר היומי:");
+    expect(archiveHe).toContain("נסו לנצח את אתגר הארכיון הזה:");
   });
 
   it("formats emoji-free Hebrew rarity grid labels for all outcomes, custom prefixes, and empty rounds", () => {
@@ -639,5 +680,52 @@ describe("daily challenge persistence & calendar streaks", () => {
         miss: 0,
       },
     });
+  });
+
+  it("keeps Daily Challenge rooms strictly 1x across all 5 rounds while standard rooms double only the final round", () => {
+    const standardRoom = createRoomState("STD01", { roundsCount: 5 });
+    expect(standardRoom.settings.finalRoundMultiplier).toBe(true);
+    expect(resolveRoundMultiplier({ round: 1, settings: standardRoom.settings })).toBe(1);
+    expect(resolveRoundMultiplier({ round: 4, settings: standardRoom.settings })).toBe(1);
+    expect(resolveRoundMultiplier({ round: 5, settings: standardRoom.settings })).toBe(2);
+
+    // Backward compatibility: omitted finalRoundMultiplier defaults to true in standard rooms
+    const legacySettings = { ...standardRoom.settings };
+    delete legacySettings.finalRoundMultiplier;
+    expect(resolveRoundMultiplier({ round: 5, settings: legacySettings })).toBe(2);
+
+    // Disabled explicitly
+    const classicFlatRoom = createRoomState("FLAT1", {
+      roundsCount: 5,
+      finalRoundMultiplier: false,
+    });
+    expect(resolveRoundMultiplier({ round: 5, settings: classicFlatRoom.settings })).toBe(1);
+
+    // Single-round guard (roundsCount < 2 never doubles)
+    expect(
+      resolveRoundMultiplier({
+        round: 1,
+        settings: { ...standardRoom.settings, roundsCount: 1 as unknown as 3 },
+      }),
+    ).toBe(1);
+
+    // Daily Challenge rooms explicitly disable finalRoundMultiplier AND dailyChallenge option forces 1x
+    const dailyRoom = createRoomState("DLY01", {
+      roundsCount: DAILY_ROUNDS_COUNT,
+      finalRoundMultiplier: false,
+    });
+    expect(dailyRoom.settings.finalRoundMultiplier).toBe(false);
+    for (let round = 1; round <= DAILY_ROUNDS_COUNT; round += 1) {
+      expect(
+        resolveRoundMultiplier({ round, settings: dailyRoom.settings }, { dailyChallenge: true }),
+      ).toBe(1);
+      // Even if a daily session somehow had finalRoundMultiplier: true, dailyChallenge guard forces 1x
+      expect(
+        resolveRoundMultiplier(
+          { round, settings: standardRoom.settings },
+          { dailyChallenge: true },
+        ),
+      ).toBe(1);
+    }
   });
 });

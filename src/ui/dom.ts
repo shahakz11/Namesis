@@ -1,50 +1,24 @@
 /**
  * Safe DOM creation helpers, bundled Lucide icons,
- * and reduced-motion-aware confetti utilities.
+ * and re-exports of deferred focus/share/confetti utilities.
  */
 
-import type confettiType from "canvas-confetti";
 import { createElement as createLucideElement } from "lucide";
 import type { CountryMetadata } from "@/data/countryMeta";
 import { getLocale, getNumberLocale, type UiLocale } from "@/i18n";
 
+export { stopConfetti, triggerConfetti } from "./confetti";
 export {
-  applyCountryNameAttributes,
-  applyUiLocaleAttributes,
-  type CountryNameSpanOptions,
-  createCountryNameSpan,
-  isolateCountryNameText,
-  isolateUiLocaleText,
-  renderCanonicalizedName,
-} from "./bidi";
-
-type ConfettiFn = typeof confettiType;
-
-let cachedConfetti: ConfettiFn | null = null;
-let confettiLoaderPromise: Promise<ConfettiFn> | null = null;
-let confettiCanvas: HTMLCanvasElement | null = null;
-let confettiLauncher: confettiType.CreateTypes | null = null;
-let confettiGeneration = 0;
-const pendingConfettiTimers = new Set<number>();
-
-function loadConfetti(): Promise<ConfettiFn> {
-  if (cachedConfetti) {
-    return Promise.resolve(cachedConfetti);
-  }
-  if (!confettiLoaderPromise) {
-    confettiLoaderPromise = import("canvas-confetti")
-      .then((mod) => {
-        const fn = ((mod as { default?: ConfettiFn }).default ?? mod) as ConfettiFn;
-        cachedConfetti = fn;
-        return fn;
-      })
-      .catch((err) => {
-        confettiLoaderPromise = null;
-        throw err;
-      });
-  }
-  return confettiLoaderPromise;
-}
+  type ListFocusRestoreOptions,
+  mutateContainerPreservingFocus,
+  replaceChildrenPreservingFocus,
+} from "./domFocus";
+export {
+  copyToClipboard,
+  isShareAbortError,
+  type ShareOrCopyResult,
+  shareOrCopy,
+} from "./domShare";
 
 export type DomChild = Node | string | number | null | undefined | false;
 
@@ -154,7 +128,68 @@ export function setFieldError(
   }
 }
 
-function isElementFocusable(node: HTMLElement | null | undefined): node is HTMLElement {
+export interface SyncToggleButtonOptions {
+  /** Current binary pressed state exposed via `aria-pressed="true"|"false"`. */
+  pressed: boolean;
+  /** Fixed accessible name preserved across pressed/unpressed transitions (WCAG 4.1.2 / APG). */
+  ariaLabel?: string;
+  /** Optional tooltip text. */
+  title?: string;
+}
+
+/**
+ * Synchronizes a true binary toggle button (`aria-pressed="true"|"false"`) while keeping
+ * its accessible name stable across state transitions (WCAG 2.2 SC 4.1.2 & WAI-ARIA APG).
+ */
+export function syncToggleButton(
+  button: HTMLButtonElement | null | undefined,
+  options: SyncToggleButtonOptions,
+): void {
+  if (!button) return;
+  button.setAttribute("aria-pressed", String(options.pressed));
+  if (options.ariaLabel !== undefined) {
+    button.setAttribute("aria-label", options.ariaLabel);
+  }
+  if (options.title !== undefined) {
+    button.setAttribute("title", options.title);
+  }
+}
+
+export interface SyncActionButtonOptions {
+  /** Dynamic next-action accessible name, or `null` to remove `aria-label` when visible text names the button. */
+  ariaLabel?: string | null;
+  /** Optional tooltip text, or `null` to remove `title`. */
+  title?: string | null;
+}
+
+/**
+ * Synchronizes a dynamic next-action button (whose visible verb or accessible name changes
+ * on activation) and ensures `aria-pressed` is omitted so assistive technologies never
+ * announce contradictory state/action combinations.
+ */
+export function syncActionButton(
+  button: HTMLButtonElement | null | undefined,
+  options: SyncActionButtonOptions = {},
+): void {
+  if (!button) return;
+  button.removeAttribute("aria-pressed");
+  if (options.ariaLabel !== undefined) {
+    if (options.ariaLabel === null) {
+      button.removeAttribute("aria-label");
+    } else {
+      button.setAttribute("aria-label", options.ariaLabel);
+    }
+  }
+  if (options.title !== undefined) {
+    if (options.title === null) {
+      button.removeAttribute("title");
+    } else {
+      button.setAttribute("title", options.title);
+    }
+  }
+}
+
+export function isElementFocusable(node: HTMLElement | null | undefined): node is HTMLElement {
   if (!node?.isConnected) return false;
   if ("disabled" in node && (node as HTMLButtonElement).disabled) return false;
   if (node.tabIndex < 0 && !node.hasAttribute("tabindex")) return false;
@@ -202,107 +237,6 @@ export function transferFocusIfContained(
 ): HTMLElement | null {
   if (!isFocusWithin(container)) return null;
   return focusFirstAvailable(...fallbacks);
-}
-
-export interface ListFocusRestoreOptions {
-  /** CSS selector matching repeatable action items inside `container` (e.g., kick/remove buttons). */
-  itemSelector: string;
-  /** Ordered fallback targets used when no matching item survives the rebuild. */
-  fallbacks?: ReadonlyArray<HTMLElement | null | undefined>;
-}
-
-/**
- * Runs a DOM mutation against `container` while preserving keyboard focus if (and only if)
- * `document.activeElement` was inside `container` before the mutation:
- * - If the previously focused element remains connected inside `container` and focusable,
- *   keeps focus on it (avoiding unnecessary jumps during keyed reconciliation).
- * - Otherwise, if a matching `itemSelector` element was focused, moves focus to the surviving
- *   item at the same index (or the previous item if the last item was removed), or falls back
- *   to `fallbacks`.
- * - Otherwise, restores focus by matching `id` inside `container`, or falls back to `fallbacks`.
- * - If focus was outside `container` (e.g., during remote updates), does not move focus.
- */
-export function mutateContainerPreservingFocus(
-  container: HTMLElement,
-  mutate: () => void,
-  options: ListFocusRestoreOptions,
-): HTMLElement | null {
-  const activeEl =
-    typeof document !== "undefined" && document.activeElement instanceof HTMLElement
-      ? document.activeElement
-      : null;
-  const wasFocusedInside = Boolean(activeEl && container.contains(activeEl));
-
-  let focusedItemIndex = -1;
-  if (wasFocusedInside && activeEl) {
-    const prevItems = Array.from(container.querySelectorAll<HTMLElement>(options.itemSelector));
-    focusedItemIndex = prevItems.findIndex((item) => item === activeEl || item.contains(activeEl));
-  }
-  const activeId = wasFocusedInside && activeEl?.id ? activeEl.id : "";
-
-  mutate();
-
-  if (!wasFocusedInside || !activeEl) {
-    return null;
-  }
-
-  if (container.contains(activeEl) && isElementFocusable(activeEl)) {
-    if (document.activeElement !== activeEl) {
-      activeEl.focus();
-    }
-    return activeEl;
-  }
-
-  if (focusedItemIndex !== -1) {
-    const nextItems = Array.from(
-      container.querySelectorAll<HTMLElement>(options.itemSelector),
-    ).filter(isElementFocusable);
-    if (nextItems.length > 0) {
-      const nextTarget = nextItems[Math.min(focusedItemIndex, nextItems.length - 1)];
-      if (nextTarget) {
-        nextTarget.focus();
-        return nextTarget;
-      }
-    }
-    return focusFirstAvailable(...(options.fallbacks ?? []));
-  }
-
-  if (activeId && typeof document !== "undefined") {
-    const sameIdEl = document.getElementById(activeId);
-    if (sameIdEl && container.contains(sameIdEl) && isElementFocusable(sameIdEl)) {
-      sameIdEl.focus();
-      return sameIdEl;
-    }
-  }
-
-  return focusFirstAvailable(...(options.fallbacks ?? []));
-}
-
-/**
- * Replaces `container`'s children while preserving keyboard focus if (and only if)
- * `document.activeElement` was inside `container` before the mutation:
- * - If a matching `itemSelector` element was focused, moves focus to the surviving item at the
- *   same index (or the previous item if the last item was removed), or falls back to `fallbacks`.
- * - If another element inside `container` was focused, keeps focus on it if still connected,
- *   restores focus by matching `id` inside `container`, or falls back to `fallbacks`.
- * - If focus was outside `container` (e.g., during remote updates), does not move focus.
- */
-export function replaceChildrenPreservingFocus(
-  container: HTMLElement,
-  nodes: Node | readonly (Node | string)[],
-  options: ListFocusRestoreOptions,
-): HTMLElement | null {
-  return mutateContainerPreservingFocus(
-    container,
-    () => {
-      if (Array.isArray(nodes)) {
-        container.replaceChildren(...nodes);
-      } else {
-        container.replaceChildren(nodes as Node);
-      }
-    },
-    options,
-  );
 }
 
 export type LucideIconNode = Parameters<typeof createLucideElement>[0];
@@ -395,198 +329,4 @@ export function formatCount(
  */
 export function formatHebrewCount(count: number, singularText: string, pluralNoun: string): string {
   return formatCount(count, singularText, pluralNoun, "he");
-}
-
-/**
- * Returns true when an error thrown by `navigator.share()` represents user cancellation (`AbortError`).
- */
-export function isShareAbortError(err: unknown): boolean {
-  return (
-    typeof err === "object" &&
-    err !== null &&
-    "name" in err &&
-    (err as { name?: unknown }).name === "AbortError"
-  );
-}
-
-function getClipboardWriteText(text: string): ((value: string) => Promise<void>) | null {
-  if (
-    !text ||
-    typeof navigator === "undefined" ||
-    !navigator.clipboard ||
-    typeof navigator.clipboard.writeText !== "function"
-  ) {
-    return null;
-  }
-  return navigator.clipboard.writeText.bind(navigator.clipboard);
-}
-
-/**
- * Copies text to clipboard using the Navigator Clipboard API.
- */
-export async function copyToClipboard(text: string): Promise<boolean> {
-  const writeText = getClipboardWriteText(text);
-  if (!writeText) return false;
-  try {
-    await writeText(text);
-    return true;
-  } catch {
-    // benign-catch: clipboard API denied or unavailable; caller handles false return
-    return false;
-  }
-}
-
-export type ShareOrCopyResult = "shared" | "aborted" | "copied" | "failed";
-
-/**
- * Attempts native Web Share (`navigator.share(data)`), returning `"shared"` on success or
- * `"aborted"` when the user cancels the share sheet (`AbortError`). Otherwise falls back
- * to clipboard copy of `fallbackText` and returns `"copied"` or `"failed"`.
- */
-export async function shareOrCopy(
-  data: ShareData,
-  fallbackText: string,
-): Promise<ShareOrCopyResult> {
-  if (typeof navigator !== "undefined" && typeof navigator.share === "function") {
-    try {
-      await navigator.share(data);
-      return "shared";
-    } catch (err) {
-      if (isShareAbortError(err)) {
-        return "aborted";
-      }
-      // Fall back to clipboard
-    }
-  }
-  const writeText = getClipboardWriteText(fallbackText);
-  if (!writeText) return "failed";
-  try {
-    await writeText(fallbackText);
-    return "copied";
-  } catch {
-    // benign-catch: clipboard fallback denied or unavailable; caller handles failed status
-    return "failed";
-  }
-}
-
-function getConfettiLauncher(confettiMod: ConfettiFn): confettiType.CreateTypes | null {
-  if (typeof window === "undefined" || typeof document === "undefined" || !document.body) {
-    return null;
-  }
-
-  if (confettiCanvas && confettiLauncher && confettiCanvas.isConnected) {
-    return confettiLauncher;
-  }
-
-  const canvas = document.createElement("canvas");
-  canvas.className = "fixed inset-0 w-full h-full pointer-events-none z-[100]";
-  canvas.setAttribute("aria-hidden", "true");
-  canvas.setAttribute("tabindex", "-1");
-  canvas.dataset.confettiCanvas = "true";
-
-  let launcher: confettiType.CreateTypes;
-  try {
-    launcher = confettiMod.create(canvas, { resize: true, useWorker: false });
-  } catch {
-    // benign-catch: canvas/confetti unsupported in headless or jsdom environments
-    return null;
-  }
-
-  document.body.appendChild(canvas);
-  confettiCanvas = canvas;
-  confettiLauncher = launcher;
-  return launcher;
-}
-
-/**
- * Stops any active confetti animation, cancels pending delayed bursts,
- * and invalidates any in-flight `canvas-confetti` dynamic imports.
- */
-export function stopConfetti(): void {
-  confettiGeneration += 1;
-  if (typeof window !== "undefined") {
-    for (const timerId of pendingConfettiTimers) {
-      window.clearTimeout(timerId);
-    }
-  }
-  pendingConfettiTimers.clear();
-  if (confettiLauncher && typeof confettiLauncher.reset === "function") {
-    try {
-      confettiLauncher.reset();
-    } catch {
-      // benign-catch: ignore canvas reset errors in headless/jsdom environments
-    }
-  }
-}
-
-/**
- * Fires celebratory confetti while respecting `prefers-reduced-motion` and
- * safely no-oping in headless/canvas-less environments (e.g., jsdom).
- */
-export function triggerConfetti(kind: "gem" | "podium"): void {
-  if (isReducedMotion()) return;
-  if (typeof window === "undefined" || typeof document === "undefined") return;
-
-  const generation = confettiGeneration;
-
-  const launch = (confettiMod: ConfettiFn): void => {
-    if (generation !== confettiGeneration || isReducedMotion()) return;
-    try {
-      const fire = getConfettiLauncher(confettiMod);
-      if (!fire) return;
-      if (kind === "gem") {
-        void fire({
-          particleCount: 45,
-          spread: 65,
-          origin: { y: 0.62 },
-          colors: ["#fbbf24", "#a78bfa", "#38bdf8", "#f472b6"],
-        });
-      } else {
-        void fire({
-          particleCount: 95,
-          spread: 85,
-          origin: { y: 0.58 },
-          colors: ["#fbbf24", "#ec4899", "#8b5cf6", "#34d399", "#38bdf8"],
-        });
-        const timerId = window.setTimeout(() => {
-          pendingConfettiTimers.delete(timerId);
-          if (generation !== confettiGeneration || isReducedMotion()) return;
-          try {
-            const delayedFire = getConfettiLauncher(confettiMod);
-            if (!delayedFire) return;
-            void delayedFire({
-              particleCount: 55,
-              angle: 60,
-              spread: 55,
-              origin: { x: 0.1, y: 0.68 },
-            });
-            void delayedFire({
-              particleCount: 55,
-              angle: 120,
-              spread: 55,
-              origin: { x: 0.9, y: 0.68 },
-            });
-          } catch {
-            // benign-catch: ignore canvas errors in headless browsers
-          }
-        }, 260);
-        pendingConfettiTimers.add(timerId);
-      }
-    } catch {
-      // benign-catch: ignore canvas errors in jsdom
-    }
-  };
-
-  if (cachedConfetti) {
-    launch(cachedConfetti);
-    return;
-  }
-
-  void loadConfetti()
-    .then((confettiMod) => {
-      launch(confettiMod);
-    })
-    .catch(() => {
-      // Gracefully no-op if canvas-confetti fails to load on a flaky network
-    });
 }

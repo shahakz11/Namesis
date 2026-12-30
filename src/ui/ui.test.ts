@@ -14,28 +14,35 @@ import {
   getCountryCalibration,
   getSpicyActiveConstraintIds,
   loadDefaultNameDatabase,
+  loadNameDatabaseForCountry,
   ROUND_CONSTRAINTS,
   sanitizeRoomForPeer,
   scoreRound,
 } from "@/engine";
 import * as botsModule from "@/engine/bots";
 import { getDailyDateKey, getDailyPuzzleNumber } from "@/engine/dailyDate";
-import { resetI18nForTests, setLocale, t } from "@/i18n";
+import { formatRankOrdinal, getLocale, resetI18nForTests, setLocale, t } from "@/i18n";
 import {
   buildInviteUrl,
+  buildRulePresetUrl,
   clearHostSession,
+  clearHostSettings,
   clearPlayerSession,
   clearSoloCareerStats,
   createClientTransport,
   createHostTransport,
   extractRoomCodeFromUrl,
+  extractRulePresetFromUrl,
   HOST_SESSION_STORAGE_KEY,
+  HOST_SETTINGS_STORAGE_KEY,
   INVALID_REJOIN_REASON,
   isLocalhostUrl,
   loadHostSession,
+  loadHostSettings,
   loadPlayerAvatar,
   loadPlayerProfile,
   loadPlayerSession,
+  loadRulePresets,
   loadSoloCareerStats,
   PLAYER_AVATAR_STORAGE_KEY,
   PLAYER_PROFILE_STORAGE_KEY,
@@ -43,10 +50,12 @@ import {
   SOLO_NICKNAME_STORAGE_KEY,
   sanitizeBaseUrl,
   saveHostSession,
+  saveHostSettings,
   savePlayerAvatar,
   savePlayerProfile,
   savePlayerSession,
 } from "@/network";
+import { type DiagnosticRecord, registerDiagnosticSink } from "@/telemetry/diagnostics";
 import {
   AVATAR_COLORS,
   AVATAR_EMOJIS,
@@ -99,6 +108,8 @@ import {
   setFieldError,
   shareOrCopy,
   stopConfetti,
+  syncActionButton,
+  syncToggleButton,
   transferFocusIfContained,
   triggerConfetti,
 } from "./dom";
@@ -120,6 +131,7 @@ import {
 } from "./screens/lobby";
 import { createPodiumScreen } from "./screens/podium";
 import { createResultsScreen } from "./screens/results";
+import { createSwUpdateCoordinator } from "./swUpdate";
 
 // Mock qrcode & canvas-confetti for fast hermetic jsdom tests
 vi.mock("qrcode", () => ({
@@ -201,7 +213,16 @@ vi.mock("@/engine", async (importOriginal) => {
     ...actual,
     createNameDatabase: vi.fn(actual.createNameDatabase),
     loadDefaultNameDatabase: vi.fn(actual.loadDefaultNameDatabase),
+    loadNameDatabaseForCountry: vi.fn(actual.loadNameDatabaseForCountry),
     scoreRound: vi.fn(actual.scoreRound),
+  };
+});
+
+vi.mock("@/i18n", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/i18n")>();
+  return {
+    ...actual,
+    setLocale: vi.fn(actual.setLocale),
   };
 });
 
@@ -996,6 +1017,92 @@ describe("XSS-Safe Rendering, Focus Stability & Accessibility", () => {
     expect(homeContainer?.classList.contains("safe-bottom-clearance")).toBe(true);
     expect(homeContainer?.classList.contains("pb-10")).toBe(false);
 
+    dispose();
+  });
+
+  it("uses min-h-dvh on #app and applies safe-area shell classes and CSS rules to topNav, skipLink, and reducedStrip", () => {
+    const indexHtml = readFileSync(resolve(process.cwd(), "index.html"), "utf8");
+    expect(indexHtml).toContain('<div id="app" class="min-h-dvh flex flex-col">');
+    expect(indexHtml).not.toMatch(/<div[^>]*id="app"[^>]*min-h-screen/);
+    expect(indexHtml).toMatch(/min-height:\s*100vh;[\s\S]*?min-height:\s*100dvh;/);
+
+    const mainCss = readFileSync(resolve(process.cwd(), "src/styles/main.css"), "utf8");
+    expect(mainCss).toMatch(/min-height:\s*100vh;[\s\S]*?min-height:\s*100dvh;/);
+
+    const topNavRuleMatch = mainCss.match(/\.safe-area-top-nav\s*\{[\s\S]*?\}/);
+    expect(topNavRuleMatch).not.toBeNull();
+    expect(topNavRuleMatch![0]).toContain(
+      "padding-top: calc(0.75rem + env(safe-area-inset-top, 0px));",
+    );
+    expect(topNavRuleMatch![0]).toContain(
+      "padding-left: calc(0.75rem + env(safe-area-inset-left, 0px));",
+    );
+    expect(topNavRuleMatch![0]).toContain(
+      "padding-right: calc(0.75rem + env(safe-area-inset-right, 0px));",
+    );
+
+    const topNavSmRuleMatch = mainCss.match(
+      /@media\s*\(min-width:\s*640px\)\s*\{\s*\.safe-area-top-nav\s*\{[\s\S]*?\}\s*\}/,
+    );
+    expect(topNavSmRuleMatch).not.toBeNull();
+    expect(topNavSmRuleMatch![0]).toContain(
+      "padding-left: calc(1rem + env(safe-area-inset-left, 0px));",
+    );
+    expect(topNavSmRuleMatch![0]).toContain(
+      "padding-right: calc(1rem + env(safe-area-inset-right, 0px));",
+    );
+
+    const skipLinkRuleMatch = mainCss.match(/\.safe-area-skip-link:focus\s*\{[\s\S]*?\}/);
+    expect(skipLinkRuleMatch).not.toBeNull();
+    expect(skipLinkRuleMatch![0]).toContain("top: calc(0.75rem + env(safe-area-inset-top, 0px));");
+    expect(skipLinkRuleMatch![0]).toContain(
+      "inset-inline-start: calc(0.75rem + env(safe-area-inset-left, 0px));",
+    );
+
+    const skipLinkRtlRuleMatch = mainCss.match(
+      /\[dir="rtl"\]\s+\.safe-area-skip-link:focus\s*\{[\s\S]*?\}/,
+    );
+    expect(skipLinkRtlRuleMatch).not.toBeNull();
+    expect(skipLinkRtlRuleMatch![0]).toContain(
+      "inset-inline-start: calc(0.75rem + env(safe-area-inset-right, 0px));",
+    );
+
+    const bottomOffsetRuleMatch = mainCss.match(/\.safe-area-bottom-offset\s*\{[\s\S]*?\}/);
+    expect(bottomOffsetRuleMatch).not.toBeNull();
+    expect(bottomOffsetRuleMatch![0]).toContain(
+      "bottom: var(--namesis-toast-bottom-offset, calc(env(safe-area-inset-bottom, 0px) + 0.75rem));",
+    );
+    expect(bottomOffsetRuleMatch![0]).toContain(
+      "padding-left: calc(0.75rem + env(safe-area-inset-left, 0px));",
+    );
+    expect(bottomOffsetRuleMatch![0]).toContain(
+      "padding-right: calc(0.75rem + env(safe-area-inset-right, 0px));",
+    );
+
+    const dispose = mountNamesisApp(root);
+    const topNav = root.querySelector<HTMLElement>("nav");
+    const skipLink = root.querySelector<HTMLAnchorElement>("#skip-to-main");
+
+    expect(topNav).not.toBeNull();
+    expect(topNav?.classList.contains("safe-area-top-nav")).toBe(true);
+    expect(topNav?.classList.contains("px-3")).toBe(false);
+    expect(topNav?.classList.contains("sm:px-4")).toBe(false);
+    expect(topNav?.classList.contains("px-4")).toBe(false);
+    expect(topNav?.classList.contains("pt-3")).toBe(false);
+
+    expect(skipLink).not.toBeNull();
+    expect(skipLink?.classList.contains("safe-area-skip-link")).toBe(true);
+    expect(skipLink?.classList.contains("focus:top-3")).toBe(false);
+    expect(skipLink?.classList.contains("focus:start-3")).toBe(false);
+
+    const overlay = createReactionOverlay();
+    const reducedStrip = overlay.element.querySelector<HTMLElement>(".reaction-reduced-strip");
+    expect(reducedStrip).not.toBeNull();
+    expect(reducedStrip?.classList.contains("safe-area-bottom-offset")).toBe(true);
+    expect(reducedStrip?.classList.contains("bottom-3")).toBe(false);
+    expect(reducedStrip?.classList.contains("px-3")).toBe(false);
+
+    overlay.dispose();
     dispose();
   });
 
@@ -1885,7 +1992,7 @@ describe("XSS-Safe Rendering, Focus Stability & Accessibility", () => {
     resultsView.dispose();
   });
 
-  it("applies high-contrast emerald fill and border on #btn-share-summary and preserves .btn-primary-glow on #btn-play-again", () => {
+  it("applies high-contrast emerald fill and border on #btn-share-summary-whatsapp, keeps #btn-share-summary accessible, and preserves .btn-primary-glow on #btn-play-again", () => {
     const room = createRoomState("CNTR1", { hostPlays: false });
     room.players["p1"] = makePlayer({ id: "p1", nickname: "יעל", score: 100 });
     const podium = createPodiumScreen(room, "host", null, "https://namesis.app/?room=CNTR1", {
@@ -1896,14 +2003,18 @@ describe("XSS-Safe Rendering, Focus Stability & Accessibility", () => {
     });
     root.replaceChildren(podium.element);
 
+    const whatsappBtn = root.querySelector<HTMLButtonElement>("#btn-share-summary-whatsapp");
+    expect(whatsappBtn).not.toBeNull();
+    expect(whatsappBtn?.className).toContain("bg-emerald-700");
+    expect(whatsappBtn?.className).toContain("hover:bg-emerald-800");
+    expect(whatsappBtn?.className).toContain("border-emerald-300/40");
+    expect(whatsappBtn?.className).toContain("text-white");
+    expect(whatsappBtn?.className).not.toContain("bg-emerald-600");
+    expect(whatsappBtn?.className).not.toContain("hover:bg-emerald-500");
+
     const shareBtn = root.querySelector<HTMLButtonElement>("#btn-share-summary");
     expect(shareBtn).not.toBeNull();
-    expect(shareBtn?.className).toContain("bg-emerald-700");
-    expect(shareBtn?.className).toContain("hover:bg-emerald-800");
-    expect(shareBtn?.className).toContain("border-emerald-300/40");
-    expect(shareBtn?.className).toContain("text-white");
-    expect(shareBtn?.className).not.toContain("bg-emerald-600");
-    expect(shareBtn?.className).not.toContain("hover:bg-emerald-500");
+    expect(shareBtn?.className).toContain("min-h-[48px]");
 
     const playAgainBtn = root.querySelector<HTMLButtonElement>("#btn-play-again");
     expect(playAgainBtn).not.toBeNull();
@@ -2278,6 +2389,276 @@ describe("Winner Name Insights Card", () => {
     expect(handle.element.querySelector('[data-insights-error="true"]')).toBeNull();
     expect(handle.element.querySelector('[data-insights-loaded="true"]')).not.toBeNull();
     expect(handle.element.textContent).toContain("885 אנשים בישראל");
+
+    handle.dispose();
+  });
+
+  it("preserves keyboard focus across retry loading, repeated error, and successful reload", async () => {
+    let settleAttempt!: (action: "resolve" | "reject") => void;
+    let attempts = 0;
+    const loader = vi.fn(() => {
+      attempts += 1;
+      if (attempts === 1) {
+        return Promise.reject(new Error("Initial load failed"));
+      }
+      return new Promise<NameInsights | null>((resolve, reject) => {
+        settleAttempt = (action) => {
+          if (action === "reject") {
+            reject(new Error("Retry failed"));
+          } else {
+            resolve(MOCK_INSIGHTS_MAP["עתליה"]!);
+          }
+        };
+      });
+    });
+
+    const externalBtn = document.createElement("button");
+    externalBtn.type = "button";
+    externalBtn.textContent = "External";
+    root.appendChild(externalBtn);
+    externalBtn.focus();
+
+    const handle = createNameInsightsCard({
+      candidates: [{ name: "עתליה", playerNames: ["יעל"], isWinner: true }],
+      loader,
+    });
+    root.appendChild(handle.element);
+
+    await Promise.resolve();
+    await Promise.resolve();
+
+    // Initial load / error must not steal focus from outside the card
+    expect(document.activeElement).toBe(externalBtn);
+
+    const headingTitle = handle.element.querySelector<HTMLElement>("h2");
+    expect(headingTitle).not.toBeNull();
+    expect(headingTitle?.getAttribute("tabindex")).toBe("-1");
+
+    const firstRetryBtn = handle.element.querySelector<HTMLButtonElement>(
+      '[data-insights-retry-btn="true"]',
+    );
+    expect(firstRetryBtn).not.toBeNull();
+
+    const focusSpy = vi.spyOn(HTMLElement.prototype, "focus");
+    firstRetryBtn!.focus();
+    focusSpy.mockClear();
+
+    // 1. Activate retry -> focus moves to loading status container with preventScroll: true
+    firstRetryBtn!.click();
+    const loadingEl = handle.element.querySelector<HTMLElement>(
+      '[data-insights-skeleton="true"][role="status"]',
+    );
+    expect(loadingEl).not.toBeNull();
+    expect(loadingEl?.getAttribute("tabindex")).toBe("-1");
+    expect(document.activeElement).toBe(loadingEl);
+    expect(focusSpy).toHaveBeenCalledWith({ preventScroll: true });
+
+    // 2. Repeated error -> focus moves to the newly rendered retry button
+    focusSpy.mockClear();
+    settleAttempt("reject");
+    await Promise.resolve();
+    await Promise.resolve();
+
+    const secondRetryBtn = handle.element.querySelector<HTMLButtonElement>(
+      '[data-insights-retry-btn="true"]',
+    );
+    expect(secondRetryBtn).not.toBeNull();
+    expect(secondRetryBtn).not.toBe(firstRetryBtn);
+    expect(document.activeElement).toBe(secondRetryBtn);
+    expect(focusSpy).toHaveBeenCalledWith({ preventScroll: true });
+
+    // 3. Second retry succeeds -> loading gets focus while pending, then headingTitle gets focus
+    focusSpy.mockClear();
+    secondRetryBtn!.click();
+    const secondLoadingEl = handle.element.querySelector<HTMLElement>(
+      '[data-insights-skeleton="true"][role="status"]',
+    );
+    expect(document.activeElement).toBe(secondLoadingEl);
+
+    focusSpy.mockClear();
+    settleAttempt("resolve");
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(handle.element.querySelector('[data-insights-loaded="true"]')).not.toBeNull();
+    expect(document.activeElement).toBe(headingTitle);
+    expect(focusSpy).toHaveBeenCalledWith({ preventScroll: true });
+
+    focusSpy.mockRestore();
+    handle.dispose();
+  });
+
+  it("restores focus to headingTitle on visible multi-candidate empty state and skips when single-candidate empty hides the card", async () => {
+    let multiAttempts = 0;
+    const multiLoader = vi.fn(async () => {
+      multiAttempts += 1;
+      if (multiAttempts === 1) throw new Error("Network error");
+      return null;
+    });
+
+    const multiHandle = createNameInsightsCard({
+      candidates: [
+        { name: "עתליה", playerNames: ["יעל"], isWinner: true },
+        { name: "יואל", playerNames: ["דנה"], isWinner: true },
+      ],
+      loader: multiLoader,
+    });
+    root.appendChild(multiHandle.element);
+
+    await Promise.resolve();
+    await Promise.resolve();
+
+    const multiRetryBtn = multiHandle.element.querySelector<HTMLButtonElement>(
+      '[data-insights-retry-btn="true"]',
+    );
+    expect(multiRetryBtn).not.toBeNull();
+    multiRetryBtn!.focus();
+    multiRetryBtn!.click();
+
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(multiHandle.element.hidden).toBe(false);
+    expect(multiHandle.element.querySelector('[data-insights-empty="true"]')).not.toBeNull();
+    expect(document.activeElement).toBe(multiHandle.element.querySelector("h2"));
+    multiHandle.dispose();
+
+    // Single-candidate empty hides the card -> must NOT focus hidden headingTitle
+    let singleAttempts = 0;
+    const singleLoader = vi.fn(async () => {
+      singleAttempts += 1;
+      if (singleAttempts === 1) throw new Error("Network error");
+      return null;
+    });
+
+    const singleHandle = createNameInsightsCard({
+      candidates: [{ name: "עתליה", playerNames: ["יעל"], isWinner: true }],
+      loader: singleLoader,
+    });
+    root.appendChild(singleHandle.element);
+
+    await Promise.resolve();
+    await Promise.resolve();
+
+    const singleHeading = singleHandle.element.querySelector<HTMLElement>("h2")!;
+    const headingFocusSpy = vi.spyOn(singleHeading, "focus");
+    const singleRetryBtn = singleHandle.element.querySelector<HTMLButtonElement>(
+      '[data-insights-retry-btn="true"]',
+    );
+    singleRetryBtn!.focus();
+    singleRetryBtn!.click();
+
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(singleHandle.element.hidden).toBe(true);
+    expect(headingFocusSpy).not.toHaveBeenCalled();
+    expect(document.activeElement).not.toBe(singleHeading);
+    headingFocusSpy.mockRestore();
+    singleHandle.dispose();
+  });
+
+  it("does not steal focus if user tabs away or switches pills during a pending retry", async () => {
+    let resolvePending!: (val: NameInsights | null) => void;
+    let attempts = 0;
+    const loader = vi.fn((name: string) => {
+      attempts += 1;
+      if (attempts === 1) return Promise.reject(new Error("Initial error"));
+      if (name === "עתליה") {
+        return new Promise<NameInsights | null>((resolve) => {
+          resolvePending = resolve;
+        });
+      }
+      return Promise.resolve(MOCK_INSIGHTS_MAP["יואל"]!);
+    });
+
+    const outsideBtn = document.createElement("button");
+    outsideBtn.type = "button";
+    outsideBtn.textContent = "Outside control";
+    root.appendChild(outsideBtn);
+
+    const handle = createNameInsightsCard({
+      candidates: [
+        { name: "עתליה", playerNames: ["יעל"], isWinner: true },
+        { name: "יואל", playerNames: ["דנה"], isWinner: true },
+      ],
+      loader,
+    });
+    root.appendChild(handle.element);
+
+    await Promise.resolve();
+    await Promise.resolve();
+
+    // Case 1: user focuses retry, activates it, then tabs to outsideBtn before request settles
+    const retryBtn = handle.element.querySelector<HTMLButtonElement>(
+      '[data-insights-retry-btn="true"]',
+    );
+    retryBtn!.focus();
+    retryBtn!.click();
+    expect(document.activeElement).toBe(
+      handle.element.querySelector('[data-insights-skeleton="true"][role="status"]'),
+    );
+
+    outsideBtn.focus();
+    expect(document.activeElement).toBe(outsideBtn);
+
+    resolvePending(MOCK_INSIGHTS_MAP["עתליה"]!);
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(handle.element.querySelector('[data-insights-loaded="true"]')).not.toBeNull();
+    expect(document.activeElement).toBe(outsideBtn);
+
+    // Case 2: switching pills from switcherRow keeps focus on the clicked pill
+    const pills = handle.element.querySelectorAll<HTMLButtonElement>("[data-winner-switch-index]");
+    pills[1]!.focus();
+    pills[1]!.click();
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(document.activeElement).toBe(pills[1]);
+
+    handle.dispose();
+  });
+
+  it("preserves focus across handleWindowOnline auto-reload when offline retry button is focused", async () => {
+    let offline = true;
+    let attempts = 0;
+    const loader = vi.fn(async () => {
+      attempts += 1;
+      if (attempts === 1) throw new Error("Offline");
+      return MOCK_INSIGHTS_MAP["עתליה"]!;
+    });
+
+    const handle = createNameInsightsCard({
+      candidates: [{ name: "עתליה", playerNames: ["יעל"], isWinner: true }],
+      loader,
+      isOffline: () => offline,
+    });
+    root.appendChild(handle.element);
+
+    await Promise.resolve();
+    await Promise.resolve();
+
+    const retryBtn = handle.element.querySelector<HTMLButtonElement>(
+      '[data-insights-retry-btn="true"]',
+    );
+    expect(retryBtn).not.toBeNull();
+    retryBtn!.focus();
+    expect(document.activeElement).toBe(retryBtn);
+
+    offline = false;
+    window.dispatchEvent(new Event("online"));
+
+    expect(document.activeElement).toBe(
+      handle.element.querySelector('[data-insights-skeleton="true"][role="status"]'),
+    );
+
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(handle.element.querySelector('[data-insights-loaded="true"]')).not.toBeNull();
+    expect(document.activeElement).toBe(handle.element.querySelector("h2"));
 
     handle.dispose();
   });
@@ -5369,7 +5750,7 @@ describe("Host Pause, Resume, and +15s Timer Extension", () => {
     expect(pausedBroadcast.roundRemainingMs).toBeGreaterThan(25_000);
 
     expect(pausedBanner.hidden).toBe(false);
-    expect(pauseBtn.getAttribute("aria-pressed")).toBe("true");
+    expect(pauseBtn.getAttribute("aria-pressed")).toBeNull();
     expect(pauseBtn.textContent).toContain("המשך סיבוב");
     expect(root.querySelector<HTMLInputElement>("#inp-guess")).toBe(guessInput);
     expect(guessInput.value).toBe("עתל");
@@ -5394,7 +5775,7 @@ describe("Host Pause, Resume, and +15s Timer Extension", () => {
     expect(resumedBroadcast.isPaused).toBe(false);
     expect(typeof resumedBroadcast.roundEndsAt).toBe("number");
     expect(pausedBanner.hidden).toBe(true);
-    expect(pauseBtn.getAttribute("aria-pressed")).toBe("false");
+    expect(pauseBtn.getAttribute("aria-pressed")).toBeNull();
     expect(pauseBtn.textContent).toContain("השהה סיבוב");
     expect(root.querySelector<HTMLInputElement>("#inp-guess")).toBe(guessInput);
     expect(guessInput.value).toBe("עתל");
@@ -6878,13 +7259,14 @@ describe("WCAG 2.2 AA & Hebrew ARIA Remediation", () => {
     expect(copyLinkBtn.textContent?.trim()).toBe("הועתק!");
     expect(copyLinkBtn.dataset.copied).toBe("true");
 
-    // 3. Share button clipboard fallback
-    expect(shareBtn.textContent?.trim()).toBe("שתף");
+    // 3. Share button clipboard fallback (honest Copy Invite label on non-Web-Share browsers)
+    expect(shareBtn.textContent?.trim()).toBe("העתק הזמנה");
     shareBtn.click();
     await Promise.resolve();
     await Promise.resolve();
     expect(shareBtn.textContent?.trim()).toBe("הועתק!");
     expect(shareBtn.dataset.copied).toBe("true");
+    expect(writeTextMock).toHaveBeenLastCalledWith(expect.stringContaining("TOP99"));
 
     // After 2 seconds, all buttons restore their original labels and aria-label
     vi.advanceTimersByTime(2000);
@@ -6893,7 +7275,7 @@ describe("WCAG 2.2 AA & Hebrew ARIA Remediation", () => {
     expect(copyCodeBtn.dataset.copied).toBeUndefined();
     expect(copyLinkBtn.textContent?.trim()).toBe("העתק קישור להזמנה");
     expect(copyLinkBtn.dataset.copied).toBeUndefined();
-    expect(shareBtn.textContent?.trim()).toBe("שתף");
+    expect(shareBtn.textContent?.trim()).toBe("העתק הזמנה");
     expect(shareBtn.dataset.copied).toBeUndefined();
 
     // Failed clipboard copy should not flash 'הועתק!'
@@ -10446,7 +10828,7 @@ describe("Curated Emoji & Color-Ring Avatar Picker", () => {
     expect(onUpdateAvatar).toHaveBeenCalledTimes(1);
     const randomizedWhileClosed = onUpdateAvatar.mock.calls[0]?.[0];
     expect(randomizedWhileClosed).toBeDefined();
-    expect(randomizedWhileClosed.emoji !== "🦊" || randomizedWhileClosed.color !== "amber").toBe(
+    expect(randomizedWhileClosed.emoji !== "🦁" || randomizedWhileClosed.color !== "amber").toBe(
       true,
     );
     expect(root.querySelector("#lobby-avatar-picker")).toBeNull();
@@ -13137,6 +13519,7 @@ describe("WCAG 2.2 SC 2.5.3 Label in Name Guard", () => {
   let root: HTMLDivElement;
 
   beforeEach(() => {
+    resetI18nForTests();
     root = document.createElement("div");
     document.body.appendChild(root);
     window.history.replaceState({}, "", "/");
@@ -13147,86 +13530,220 @@ describe("WCAG 2.2 SC 2.5.3 Label in Name Guard", () => {
   afterEach(() => {
     root.remove();
     vi.useRealTimers();
+    resetI18nForTests();
     window.history.replaceState({}, "", "/");
     localStorage.clear();
     sessionStorage.clear();
   });
 
-  it("ensures every visible button[aria-label] with text across mounted screens satisfies WCAG 2.2 SC 2.5.3 Label in Name", async () => {
-    vi.useFakeTimers();
-    const now = Date.now();
-    const savedRoom = createRoomState("LBL99", { hostPlays: true });
-    savedRoom.phase = "input";
-    savedRoom.round = 1;
-    savedRoom.players["host_LBL99"] = makePlayer({
-      id: "host_LBL99",
-      nickname: "דני",
-      isHost: true,
-      score: 100,
-    });
-    saveHostSession({
-      roomCode: "LBL99",
-      relayHostToken: "tok_lbl_guard",
-      hostNickname: "דני",
-      localPlayerId: "host_LBL99",
-      room: savedRoom,
-      savedAt: now,
-    });
-    savePlayerSession({
-      roomCode: "LBL88",
-      playerId: "p_lbl_1",
-      nickname: "נועה",
-      savedAt: now,
-    });
+  it("ensures every visible button[aria-label] with text across mounted screens satisfies WCAG 2.2 SC 2.5.3 Label in Name in both Hebrew and English", async () => {
+    for (const locale of ["he", "en"] as const) {
+      vi.useRealTimers();
+      await setLocale(locale, { persist: false });
+      localStorage.clear();
+      sessionStorage.clear();
+      root.replaceChildren();
 
-    // 1. Home screen (including both host-resume and player-resume banners)
-    const dispose = mountNamesisApp(root);
-    expect(root.querySelector("#btn-dismiss-resume-host")).not.toBeNull();
-    expect(root.querySelector("#btn-dismiss-resume")).not.toBeNull();
-    assertButtonAriaLabelsMatchVisibleText(root, "home");
+      vi.useFakeTimers();
+      const now = Date.now();
+      const savedRoom = createRoomState("LBL99", { hostPlays: true });
+      savedRoom.phase = "input";
+      savedRoom.round = 1;
+      savedRoom.players["host_LBL99"] = makePlayer({
+        id: "host_LBL99",
+        nickname: "דני",
+        isHost: true,
+        score: 100,
+      });
+      saveHostSession({
+        roomCode: "LBL99",
+        relayHostToken: "tok_lbl_guard",
+        hostNickname: "דני",
+        localPlayerId: "host_LBL99",
+        room: savedRoom,
+        savedAt: now,
+      });
+      savePlayerSession({
+        roomCode: "LBL88",
+        playerId: "p_lbl_1",
+        nickname: "נועה",
+        savedAt: now,
+      });
 
-    // 2. Host Lobby screen
-    root.querySelector<HTMLButtonElement>("#btn-create-room")!.click();
-    assertButtonAriaLabelsMatchVisibleText(root, "lobby");
+      // 1. Home screen (including both host-resume and player-resume banners)
+      const dispose = mountNamesisApp(root);
+      expect(root.querySelector("#btn-dismiss-resume-host")).not.toBeNull();
+      expect(root.querySelector("#btn-dismiss-resume")).not.toBeNull();
+      assertButtonAriaLabelsMatchVisibleText(root, `home (${locale})`);
 
-    // 3. Active Round Input screen (host controls including #btn-extend-timer)
-    root.querySelector<HTMLButtonElement>("#btn-add-3-bots")!.click();
-    root.querySelector<HTMLButtonElement>("#btn-start-game")!.click();
-    vi.advanceTimersByTime(3100);
-    expect(root.querySelector("#btn-extend-timer")).not.toBeNull();
-    assertButtonAriaLabelsMatchVisibleText(root, "input");
+      // 2. Host Lobby screen
+      root.querySelector<HTMLButtonElement>("#btn-create-room")!.click();
+      assertButtonAriaLabelsMatchVisibleText(root, `lobby (${locale})`);
 
-    // 4. Results screen
-    root.querySelector<HTMLButtonElement>("#btn-finish-round-early")!.click();
-    await vi.advanceTimersByTimeAsync(100);
-    assertButtonAriaLabelsMatchVisibleText(root, "results");
+      // 3. Active Round Input screen (host controls including #btn-extend-timer)
+      root.querySelector<HTMLButtonElement>("#btn-add-3-bots")!.click();
+      root.querySelector<HTMLButtonElement>("#btn-start-game")!.click();
+      vi.advanceTimersByTime(3100);
+      expect(root.querySelector("#btn-extend-timer")).not.toBeNull();
+      assertButtonAriaLabelsMatchVisibleText(root, `input (${locale})`);
 
-    dispose();
+      // 4. Results screen
+      root.querySelector<HTMLButtonElement>("#btn-finish-round-early")!.click();
+      await vi.advanceTimersByTimeAsync(100);
+      assertButtonAriaLabelsMatchVisibleText(root, `results (${locale})`);
 
-    // 5. Podium screen
-    const podiumRoom = createRoomState("POD99", { hostPlays: true });
-    podiumRoom.phase = "podium";
-    podiumRoom.players["p1"] = makePlayer({
-      id: "p1",
-      nickname: "יעל",
-      isHost: true,
-      score: 150,
-    });
-    const podiumView = createPodiumScreen(
-      podiumRoom,
-      "host",
-      "p1",
-      "https://namesis.app/?room=POD99",
-      {
-        onPlayAgain: vi.fn(),
-        onReturnHome: vi.fn(),
-        onNotify: vi.fn(),
-        onPlayCue: vi.fn(),
+      dispose();
+
+      // 5. Podium screen
+      const podiumRoom = createRoomState("POD99", { hostPlays: true });
+      podiumRoom.phase = "podium";
+      podiumRoom.players["p1"] = makePlayer({
+        id: "p1",
+        nickname: "יעל",
+        isHost: true,
+        score: 150,
+      });
+      const podiumView = createPodiumScreen(
+        podiumRoom,
+        "host",
+        "p1",
+        "https://namesis.app/?room=POD99",
+        {
+          onPlayAgain: vi.fn(),
+          onReturnHome: vi.fn(),
+          onNotify: vi.fn(),
+          onPlayCue: vi.fn(),
+        },
+      );
+      root.replaceChildren(podiumView.element);
+      assertButtonAriaLabelsMatchVisibleText(root, `podium (${locale})`);
+      podiumView.dispose?.();
+    }
+  });
+
+  it("ensures conditional PWA install and service-worker update buttons start their aria-label with exact visible text in both Hebrew and English", async () => {
+    const expectedLabels = {
+      he: {
+        homeInstall: "התקינו את Namesis",
+        podiumDismiss: "לא עכשיו",
+        updateAction: "עדכון עכשיו",
       },
-    );
-    root.replaceChildren(podiumView.element);
-    assertButtonAriaLabelsMatchVisibleText(root, "podium");
-    podiumView.dispose?.();
+      en: {
+        homeInstall: "Install Namesis",
+        podiumDismiss: "Not now",
+        updateAction: "Update now",
+      },
+    } as const;
+
+    for (const locale of ["he", "en"] as const) {
+      await setLocale(locale, { persist: false });
+      localStorage.clear();
+      sessionStorage.clear();
+      root.replaceChildren();
+
+      const expected = expectedLabels[locale];
+
+      // 1. Home screen install button: native and iOS Safari modes
+      const homeView = createHomeScreen(
+        {
+          initialRoomCode: "",
+          initialNickname: "",
+          isDeepLinked: false,
+          isJoining: false,
+          errorMessage: "",
+          installMode: "native",
+        },
+        {
+          onSoloQuickPlay: vi.fn(),
+          onCreateHostRoom: vi.fn(),
+          onJoinRoom: vi.fn(),
+          onClearDeepLink: vi.fn(),
+          onInstallClick: vi.fn(),
+        },
+      );
+      root.replaceChildren(homeView.element);
+
+      const homeInstallBtn = root.querySelector<HTMLButtonElement>("#btn-home-install")!;
+      expect(homeInstallBtn).not.toBeNull();
+      expect(homeInstallBtn.closest("[hidden]")).toBeNull();
+      expect(getVisibleButtonText(homeInstallBtn)).toBe(expected.homeInstall);
+      expect(homeInstallBtn.getAttribute("aria-label")?.startsWith(expected.homeInstall)).toBe(
+        true,
+      );
+      assertButtonAriaLabelsMatchVisibleText(root, `home-install-native (${locale})`);
+
+      homeView.setInstallMode("ios-safari");
+      expect(homeInstallBtn.closest("[hidden]")).toBeNull();
+      expect(getVisibleButtonText(homeInstallBtn)).toBe(expected.homeInstall);
+      expect(homeInstallBtn.getAttribute("aria-label")?.startsWith(expected.homeInstall)).toBe(
+        true,
+      );
+      assertButtonAriaLabelsMatchVisibleText(root, `home-install-ios-safari (${locale})`);
+      homeView.dispose?.();
+
+      // 2. Podium screen install prompt dismiss button
+      const podiumRoom = createRoomState("PWA99", { hostPlays: true });
+      podiumRoom.phase = "podium";
+      podiumRoom.players["p1"] = makePlayer({
+        id: "p1",
+        nickname: "יעל",
+        isHost: true,
+        score: 150,
+      });
+      const podiumView = createPodiumScreen(
+        podiumRoom,
+        "host",
+        "p1",
+        "https://namesis.app/?room=PWA99",
+        {
+          onPlayAgain: vi.fn(),
+          onReturnHome: vi.fn(),
+          onNotify: vi.fn(),
+          onPlayCue: vi.fn(),
+          onInstallClick: vi.fn(),
+          onDismissInstallPrompt: vi.fn(),
+        },
+        {
+          installMode: "native",
+          showInstallPrompt: true,
+          suppressCelebration: true,
+        },
+      );
+      root.replaceChildren(podiumView.element);
+
+      const podiumDismissBtn = root.querySelector<HTMLButtonElement>(
+        "#btn-podium-install-dismiss",
+      )!;
+      expect(podiumDismissBtn).not.toBeNull();
+      expect(podiumDismissBtn.closest("[hidden]")).toBeNull();
+      expect(getVisibleButtonText(podiumDismissBtn)).toBe(expected.podiumDismiss);
+      expect(podiumDismissBtn.getAttribute("aria-label")?.startsWith(expected.podiumDismiss)).toBe(
+        true,
+      );
+      assertButtonAriaLabelsMatchVisibleText(root, `podium-install-prompt (${locale})`);
+      podiumView.dispose?.();
+
+      // 3. Pending service-worker update toast action button
+      root.replaceChildren();
+      const swUpdate = createSwUpdateCoordinator({
+        serviceWorker: null,
+        reload: vi.fn(),
+      });
+      swUpdate.notifyUpdateAvailable();
+      const disposeApp = mountNamesisApp(root, { swUpdate });
+
+      const updateActionBtn = root.querySelector<HTMLButtonElement>('[data-toast-action="true"]')!;
+      expect(updateActionBtn).not.toBeNull();
+      expect(updateActionBtn.closest("[hidden]")).toBeNull();
+      expect(getVisibleButtonText(updateActionBtn)).toBe(expected.updateAction);
+      expect(updateActionBtn.getAttribute("aria-label")?.startsWith(expected.updateAction)).toBe(
+        true,
+      );
+      assertButtonAriaLabelsMatchVisibleText(root, `sw-update-toast (${locale})`);
+
+      disposeApp();
+      swUpdate.dispose();
+    }
   });
 
   it("supports multi-name chip switching, dynamic winner/non-winner headings, and selectName/onSelectName sync in createNameInsightsCard", async () => {
@@ -16889,10 +17406,11 @@ describe("Read-Only Spectator Mode", () => {
     });
   });
 
-  it("renders watch-only Input screen for spectators with no guess input or submit button", () => {
+  it("renders local shadow play-along form for spectators and mid-round joiners with zero transport calls, live validation, lock/edit, and pause/timer disabling", () => {
     const room = createRoomState("WATCH", { hostPlays: true, roundDurationSec: 30 });
     room.phase = "input";
-    room.round = 1;
+    room.round = 2;
+    room.constraint = "starts_alef";
     room.roundRemainingMs = 24000;
     room.players = {
       host_WATCH: makePlayer({ id: "host_WATCH", nickname: "מארח", isHost: true }),
@@ -16903,8 +17421,9 @@ describe("Read-Only Spectator Mode", () => {
     };
     room.submittedPlayerIds = ["p_1"];
 
+    const onSubmitGuess = vi.fn(() => false);
     const inputView = createInputScreen(room, "spectator", "spec_1", {
-      onSubmitGuess: vi.fn(() => false),
+      onSubmitGuess,
       onFinishRoundEarly: vi.fn(),
       onKickPlayer: vi.fn(),
     });
@@ -16912,12 +17431,188 @@ describe("Read-Only Spectator Mode", () => {
 
     const watchCard = root.querySelector<HTMLElement>("#spectator-watch-card");
     expect(watchCard).not.toBeNull();
-    expect(watchCard?.textContent).toContain("מצב צפייה");
+    expect(watchCard?.dataset["shadowPlayAlong"]).toBe("true");
+    // Must not render scored player input or submit button
     expect(root.querySelector("#inp-guess")).toBeNull();
     expect(root.querySelector("#btn-submit-guess")).toBeNull();
     expect(root.querySelector("#timer-seconds")).not.toBeNull();
 
+    const shadowInput = root.querySelector<HTMLInputElement>("#inp-shadow-guess")!;
+    const lockBtn = root.querySelector<HTMLButtonElement>("#btn-lock-shadow-guess")!;
+    const feedback = root.querySelector<HTMLElement>("#shadow-live-feedback")!;
+    expect(shadowInput).not.toBeNull();
+    expect(lockBtn).not.toBeNull();
+
+    // Live spoiler-free rule validation: non-alef name shows warning/blocked state
+    shadowInput.value = "דניאל";
+    shadowInput.dispatchEvent(new Event("input", { bubbles: true }));
+    expect(feedback.hidden).toBe(false);
+    expect(lockBtn.getAttribute("aria-disabled")).toBe("true");
+
+    // Valid rule name enables lock button
+    shadowInput.value = "אבישג";
+    shadowInput.dispatchEvent(new Event("input", { bubbles: true }));
+    expect(lockBtn.getAttribute("aria-disabled")).toBeNull();
+
+    // Locking saves locally and NEVER invokes onSubmitGuess / network transport
+    watchCard?.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    expect(onSubmitGuess).not.toHaveBeenCalled();
+    expect(root.querySelector<HTMLElement>("#shadow-locked-guess-value")?.textContent).toBe(
+      "אבישג",
+    );
+
+    // Edit locked shadow guess
+    const editBtn = root.querySelector<HTMLButtonElement>("#btn-edit-shadow-guess")!;
+    expect(editBtn).not.toBeNull();
+    editBtn.click();
+    const editInput = root.querySelector<HTMLInputElement>("#inp-shadow-guess")!;
+    expect(editInput.value).toBe("אבישג");
+    editInput.value = "אוריאל";
+    editInput.dispatchEvent(new Event("input", { bubbles: true }));
+    root
+      .querySelector<HTMLFormElement>("#spectator-watch-card")
+      ?.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    expect(onSubmitGuess).not.toHaveBeenCalled();
+    expect(root.querySelector<HTMLElement>("#shadow-locked-guess-value")?.textContent).toBe(
+      "אוריאל",
+    );
+
+    // Disables edit/input when paused, at 0s, or finalizing
+    inputView.patchRoom({ ...room, isPaused: true });
+    expect(root.querySelector<HTMLButtonElement>("#btn-edit-shadow-guess")?.disabled).toBe(true);
+    inputView.patchRoom({ ...room, isPaused: false });
+    expect(root.querySelector<HTMLButtonElement>("#btn-edit-shadow-guess")?.disabled).toBe(false);
+    inputView.updateTimer(0, 30_000);
+    expect(root.querySelector<HTMLButtonElement>("#btn-edit-shadow-guess")?.disabled).toBe(true);
+    inputView.updateTimer(10_000, 30_000);
+    inputView.patchRoom({ ...room, phase: "finalizing", isFinalizingRound: true });
+    expect(root.querySelector<HTMLButtonElement>("#btn-edit-shadow-guess")?.disabled).toBe(true);
+
     inputView.dispose();
+    root.replaceChildren();
+
+    // Mid-round joiner also gets shadow play-along practice form with zero transport calls
+    const midRoundRoom = createRoomState("MIDR1", { hostPlays: true, roundDurationSec: 30 });
+    midRoundRoom.phase = "input";
+    midRoundRoom.round = 1;
+    midRoundRoom.roundRemainingMs = 20000;
+    midRoundRoom.players = {
+      host_MIDR1: makePlayer({ id: "host_MIDR1", nickname: "מארח", isHost: true }),
+      p_mid: makePlayer({ id: "p_mid", nickname: "מאחר", joinedMidRound: true }),
+    };
+    const midSubmitSpy = vi.fn(() => false);
+    const midView = createInputScreen(midRoundRoom, "player", "p_mid", {
+      onSubmitGuess: midSubmitSpy,
+      onFinishRoundEarly: vi.fn(),
+      onKickPlayer: vi.fn(),
+    });
+    root.appendChild(midView.element);
+    expect(root.querySelector("#mid-round-shadow-card")).not.toBeNull();
+    const midShadowInput = root.querySelector<HTMLInputElement>("#inp-shadow-guess")!;
+    midShadowInput.value = "תמר";
+    midShadowInput.dispatchEvent(new Event("input", { bubbles: true }));
+    root
+      .querySelector<HTMLFormElement>("#mid-round-shadow-card")
+      ?.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    expect(midSubmitSpy).not.toHaveBeenCalled();
+    expect(root.querySelector<HTMLElement>("#shadow-locked-guess-value")?.textContent).toBe("תמר");
+    midView.dispose();
+  });
+
+  it("renders local shadow comparison card on Results when spectator locked a shadow guess, and omits it when none was locked", async () => {
+    const room = createRoomState("SHDR1", { hostPlays: true, roundDurationSec: 30 });
+    room.phase = "results";
+    room.round = 1;
+    room.constraint = "none";
+    room.players = {
+      host_SHDR1: makePlayer({ id: "host_SHDR1", nickname: "מארח", isHost: true, score: 100 }),
+      p_1: makePlayer({ id: "p_1", nickname: "יעל", score: 70 }),
+    };
+    room.spectators = {
+      spec_1: { id: "spec_1", nickname: "צופה", connected: true, joinedAt: 100 },
+    };
+    room.roundResults[1] = [
+      {
+        playerId: "host_SHDR1",
+        nickname: "מארח",
+        submittedName: "דניאל",
+        canonicalName: "דניאל",
+        count: 45000,
+        status: "valid",
+        rank: 1,
+        basePoints: 100,
+        rarityBonus: 0,
+        points: 100,
+        rarityTier: "mainstream",
+        rarityPct: 20,
+        source: "local_db",
+      },
+      {
+        playerId: "p_1",
+        nickname: "יעל",
+        submittedName: "נועה",
+        canonicalName: "נועה",
+        count: 55000,
+        status: "valid",
+        rank: 2,
+        basePoints: 70,
+        rarityBonus: 0,
+        points: 70,
+        rarityTier: "mainstream",
+        rarityPct: 15,
+        source: "local_db",
+      },
+    ];
+
+    // 1. Without a locked shadow guess -> standard Results screen with no shadow card
+    sessionStorage.clear();
+    const emptyResView = createResultsScreen(room, "spectator", "spec_1", new Map(), {
+      onNextRound: vi.fn(),
+      onPlayCue: vi.fn(),
+    });
+    root.appendChild(emptyResView.element);
+    expect(root.querySelector("#shadow-results-card")).toBeNull();
+    emptyResView.dispose();
+    root.replaceChildren();
+
+    // 2. Lock a shadow guess via input screen, then mount Results screen
+    const inputRoom = { ...room, phase: "input" as const, roundRemainingMs: 15000 };
+    const inputView = createInputScreen(inputRoom, "spectator", "spec_1", {
+      onSubmitGuess: vi.fn(() => false),
+      onFinishRoundEarly: vi.fn(),
+      onKickPlayer: vi.fn(),
+    });
+    root.appendChild(inputView.element);
+    const shadowInp = root.querySelector<HTMLInputElement>("#inp-shadow-guess")!;
+    shadowInp.value = "דניאל";
+    shadowInp.dispatchEvent(new Event("input", { bubbles: true }));
+    root
+      .querySelector<HTMLFormElement>("#spectator-watch-card")
+      ?.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    inputView.dispose();
+    root.replaceChildren();
+
+    const resultsView = createResultsScreen(room, "spectator", "spec_1", new Map(), {
+      onNextRound: vi.fn(),
+      onPlayCue: vi.fn(),
+    });
+    root.appendChild(resultsView.element);
+
+    // Wait for async local evaluation to populate `#shadow-results-card`
+    await vi.waitFor(() => {
+      const card = root.querySelector<HTMLElement>("#shadow-results-card");
+      expect(card).not.toBeNull();
+      expect(card?.dataset["shadowStatus"]).toBe("duplicate");
+    });
+
+    // Duplicate collision notice names the active player who picked דניאל
+    const dupNotice = root.querySelector<HTMLElement>("#shadow-duplicate-notice");
+    expect(dupNotice?.textContent).toContain("מארח");
+    // Official roundResults and leaderboard scores remain untouched
+    expect(room.roundResults[1]).toHaveLength(2);
+    expect(room.players["host_SHDR1"]?.score).toBe(100);
+
+    resultsView.dispose();
   });
 
   it("enforces allowSpectators toggle, kick blocklist, locked-room spectating, and updates persistent header spectator badge", async () => {
@@ -18221,6 +18916,7 @@ describe("Shared kickPlayerButton & roundBadges helpers", () => {
     expect(getStandingsKickSignature([p1, p2], "p2")).not.toBe(sigA);
     expect(getStandingsKickSignature([p1, { ...p2, score: 95 }], null)).not.toBe(sigA);
     expect(getStandingsKickSignature([p1, { ...p2, connected: false }], null)).not.toBe(sigA);
+    expect(getStandingsKickSignature([p1, { ...p2, ready: true }], null)).not.toBe(sigA);
   });
 
   it("reconcileStandingsKickRender skips unchanged signatures, bypasses skip for focus targets, and disarms disconnected players", () => {
@@ -19131,12 +19827,12 @@ describe("room sync DOM memoization & layout read guards", () => {
     expect(pauseBtn.disabled).toBe(true);
     expect(replaceSpy).toHaveBeenCalledTimes(0);
 
-    // Toggling isPaused updates aria-pressed, label, and children immediately
+    // Toggling isPaused updates action label and children immediately without setting aria-pressed
     const pausedRoom = structuredClone(workingRoom);
     pausedRoom.isPaused = true;
     inputView.patchRoom(pausedRoom);
     expect(pauseBtn.disabled).toBe(false);
-    expect(pauseBtn.getAttribute("aria-pressed")).toBe("true");
+    expect(pauseBtn.getAttribute("aria-pressed")).toBeNull();
     expect(pauseBtn.textContent).toContain("המשך סיבוב");
     expect(replaceSpy).toHaveBeenCalledTimes(1);
 
@@ -19146,11 +19842,11 @@ describe("room sync DOM memoization & layout read guards", () => {
     expect(replaceSpy).toHaveBeenCalledTimes(1);
     expect(Array.from(pauseBtn.children)).toEqual(pausedChildren);
 
-    // Resuming updates back to pause icon & label
+    // Resuming updates back to pause icon & label without setting aria-pressed
     const resumedRoom = structuredClone(workingRoom);
     resumedRoom.isPaused = false;
     inputView.patchRoom(resumedRoom);
-    expect(pauseBtn.getAttribute("aria-pressed")).toBe("false");
+    expect(pauseBtn.getAttribute("aria-pressed")).toBeNull();
     expect(pauseBtn.textContent).toContain("השהה סיבוב");
     expect(replaceSpy).toHaveBeenCalledTimes(2);
 
@@ -19191,7 +19887,7 @@ describe("room sync DOM memoization & layout read guards", () => {
       expect(lockBtn.hidden).toBe(false);
       expect(lockBtn.children.length).toBe(2);
       expect(lockBtn.dataset.roomLocked).toBe("false");
-      expect(lockBtn.textContent).toContain("החדר פתוח");
+      expect(lockBtn.textContent).toContain("נעילת חדר");
 
       const initialChildren = Array.from(lockBtn.children);
       const replaceSpy = vi.spyOn(lockBtn, "replaceChildren");
@@ -19204,12 +19900,12 @@ describe("room sync DOM memoization & layout read guards", () => {
       expect(replaceSpy).toHaveBeenCalledTimes(0);
       expect(Array.from(lockBtn.children)).toEqual(initialChildren);
 
-      // Toggling lock updates immediately
+      // Toggling lock updates aria-pressed immediately while keeping fixed label
       lockBtn.click();
       expect(replaceSpy).toHaveBeenCalledTimes(1);
       expect(lockBtn.dataset.roomLocked).toBe("true");
       expect(lockBtn.getAttribute("aria-pressed")).toBe("true");
-      expect(lockBtn.textContent).toContain("החדר נעול");
+      expect(lockBtn.textContent).toContain("נעילת חדר");
 
       // Another unrelated sync while locked -> still 0 extra rebuilds
       const lockedChildren = Array.from(lockBtn.children);
@@ -19217,12 +19913,12 @@ describe("room sync DOM memoization & layout read guards", () => {
       expect(replaceSpy).toHaveBeenCalledTimes(1);
       expect(Array.from(lockBtn.children)).toEqual(lockedChildren);
 
-      // Unlocking updates immediately
+      // Unlocking updates aria-pressed immediately while keeping fixed label
       lockBtn.click();
       expect(replaceSpy).toHaveBeenCalledTimes(2);
       expect(lockBtn.dataset.roomLocked).toBe("false");
       expect(lockBtn.getAttribute("aria-pressed")).toBe("false");
-      expect(lockBtn.textContent).toContain("החדר פתוח");
+      expect(lockBtn.textContent).toContain("נעילת חדר");
     } finally {
       dispose();
     }
@@ -20177,7 +20873,7 @@ describe("Phase-aware lobby header chrome (hide duplicate invite & lock controls
       const spectatorPill = root.querySelector<HTMLElement>("#header-spectator-pill")!;
 
       // Home screen: full two-code language switcher visible at all widths, status strip hidden
-      expect(topNav.className).toContain("px-3 sm:px-4");
+      expect(topNav.className).toContain("safe-area-top-nav");
       expect(topNav.className).toContain("flex-wrap sm:flex-nowrap");
       expect(statusStrip.hidden).toBe(true);
       const homeLangSpans = Array.from(langBtn.querySelectorAll("span"));
@@ -21048,6 +21744,401 @@ describe("Guard round increment and disable Next Round button", () => {
         vi.useRealTimers();
       }
     });
+
+    it("disables #btn-toggle-ready with connecting/reconnecting labels when peerStatus !== 'ready' and re-enables when ready", () => {
+      const room: RoomState = {
+        ...createRoomState("RDY12"),
+        phase: "lobby",
+        players: {
+          host_RDY12: makePlayer({ id: "host_RDY12", nickname: "מארח", isHost: true }),
+          p_noa: makePlayer({ id: "p_noa", nickname: "נועה", ready: false }),
+        },
+      };
+      const onToggleReady = vi.fn();
+      const guestLobby = createLobbyScreen(
+        room,
+        "player",
+        "p_noa",
+        "connecting",
+        "https://namesis.app/",
+        "מארח",
+        {
+          onUpdateSettings: vi.fn(),
+          onToggleHostPlays: vi.fn(),
+          onHostNicknameChange: vi.fn(),
+          onToggleReady,
+          onAddBot: vi.fn(),
+          onKickPlayer: vi.fn(),
+          onStartGame: vi.fn(),
+          onNotify: vi.fn(),
+        },
+      );
+
+      const readyBtn = guestLobby.element.querySelector<HTMLButtonElement>("#btn-toggle-ready")!;
+      expect(readyBtn.disabled).toBe(true);
+      expect(readyBtn.textContent).toBe("מתחבר לחדר...");
+      readyBtn.click();
+      expect(onToggleReady).not.toHaveBeenCalled();
+
+      // Reconnecting & offline states remain disabled with reconnecting label
+      guestLobby.patch(room, "reconnecting");
+      expect(readyBtn.disabled).toBe(true);
+      expect(readyBtn.textContent).toBe("מתחבר מחדש...");
+      readyBtn.click();
+      expect(onToggleReady).not.toHaveBeenCalled();
+
+      guestLobby.patch(room, "offline");
+      expect(readyBtn.disabled).toBe(true);
+      expect(readyBtn.textContent).toBe("מתחבר מחדש...");
+
+      // Re-enables automatically once peerStatus becomes "ready"
+      guestLobby.patch(room, "ready");
+      expect(readyBtn.disabled).toBe(false);
+      expect(readyBtn.textContent).toBe("מוכן!");
+      readyBtn.click();
+      expect(onToggleReady).toHaveBeenCalledTimes(1);
+      expect(onToggleReady).toHaveBeenLastCalledWith(true);
+      guestLobby.dispose();
+    });
+
+    it("styles #lobby-ready-counter neutrally until all human guests are ready and routes updates through the shared polite announcer", () => {
+      const unmountAnnouncer = mountAnnouncerScope(root, "root");
+      const getPoliteText = (): string => {
+        const announcer = getActiveAnnouncerElement()!;
+        const slots = announcer.querySelectorAll<HTMLElement>(
+          '[data-namesis-live-region="polite"]',
+        );
+        return `${slots[0]?.textContent ?? ""}${slots[1]?.textContent ?? ""}`;
+      };
+
+      try {
+        const baseRoom: RoomState = {
+          ...createRoomState("RDY13"),
+          phase: "lobby",
+          players: {
+            host_RDY13: makePlayer({ id: "host_RDY13", nickname: "מארח", isHost: true }),
+            bot_1: makePlayer({ id: "bot_1", nickname: "בוט", isBot: true }),
+          },
+        };
+        const hostLobby = createLobbyScreen(
+          baseRoom,
+          "host",
+          "host_RDY13",
+          "ready",
+          "https://namesis.app/",
+          "מארח",
+          {
+            onUpdateSettings: vi.fn(),
+            onToggleHostPlays: vi.fn(),
+            onHostNicknameChange: vi.fn(),
+            onAddBot: vi.fn(),
+            onKickPlayer: vi.fn(),
+            onStartGame: vi.fn(),
+            onNotify: vi.fn(),
+          },
+        );
+        root.appendChild(hostLobby.element);
+
+        const counter = hostLobby.element.querySelector<HTMLElement>("#lobby-ready-counter")!;
+        const startBtn = hostLobby.element.querySelector<HTMLButtonElement>("#btn-start-game")!;
+
+        // Visual pill must not carry role="status" or aria-live
+        expect(counter.getAttribute("role")).toBeNull();
+        expect(counter.getAttribute("aria-live")).toBeNull();
+        expect(counter.hidden).toBe(true);
+
+        // 0/2 ready -> neutral slate surface + waiting icon
+        const twoGuestsZeroReady: RoomState = {
+          ...baseRoom,
+          players: {
+            ...baseRoom.players,
+            p_noa: makePlayer({ id: "p_noa", nickname: "נועה", connected: true, ready: false }),
+            p_dan: makePlayer({ id: "p_dan", nickname: "דניאל", connected: true, ready: false }),
+          },
+        };
+        hostLobby.patch(twoGuestsZeroReady, "ready");
+        expect(counter.hidden).toBe(false);
+        expect(counter.dataset["readyState"]).toBe("waiting");
+        expect(counter.className).toContain("bg-slate-900/90");
+        expect(counter.className).not.toContain("bg-emerald-950/90");
+        expect(
+          counter.querySelector<HTMLElement>("[data-ready-counter-icon]")?.dataset[
+            "readyCounterIcon"
+          ],
+        ).toBe("waiting");
+        expect(startBtn.disabled).toBe(false);
+
+        // 1/2 ready -> still neutral slate + waiting icon, shared polite announcer updates
+        hostLobby.patch(
+          {
+            ...twoGuestsZeroReady,
+            players: {
+              ...twoGuestsZeroReady.players,
+              p_noa: { ...twoGuestsZeroReady.players["p_noa"]!, ready: true },
+            },
+          },
+          "ready",
+        );
+        expect(counter.dataset["readyState"]).toBe("waiting");
+        expect(counter.className).toContain("bg-slate-900/90");
+        expect(counter.className).not.toContain("bg-emerald-950/90");
+        expect(getPoliteText()).toBe("1/2 מוכנים");
+
+        // 2/2 ready -> emerald surface + checkmark icon, shared polite announcer updates
+        hostLobby.patch(
+          {
+            ...twoGuestsZeroReady,
+            players: {
+              ...twoGuestsZeroReady.players,
+              p_noa: { ...twoGuestsZeroReady.players["p_noa"]!, ready: true },
+              p_dan: { ...twoGuestsZeroReady.players["p_dan"]!, ready: true },
+            },
+          },
+          "ready",
+        );
+        expect(counter.dataset["readyState"]).toBe("all-ready");
+        expect(counter.className).toContain("bg-emerald-950/90");
+        expect(counter.className).not.toContain("bg-slate-900/90");
+        expect(
+          counter.querySelector<HTMLElement>("[data-ready-counter-icon]")?.dataset[
+            "readyCounterIcon"
+          ],
+        ).toBe("all-ready");
+        expect(getPoliteText()).toBe("2/2 מוכנים");
+
+        // All human guests leave -> pill hides
+        hostLobby.patch(baseRoom, "ready");
+        expect(counter.hidden).toBe(true);
+        hostLobby.dispose();
+        hostLobby.element.remove();
+      } finally {
+        unmountAnnouncer();
+      }
+    });
+
+    it("resets guest ready flags with notices on core match rule changes while preserving them for non-gameplay toggles", async () => {
+      const root = document.createElement("div");
+      document.body.appendChild(root);
+
+      type HostCallbacksArg = Parameters<typeof createHostTransport>[0];
+      let capturedCallbacks: HostCallbacksArg | null = null;
+      const broadcastedRooms: RoomState[] = [];
+
+      vi.mocked(createHostTransport).mockImplementationOnce((callbacks) => {
+        capturedCallbacks = callbacks;
+        let currentCode = "";
+        return {
+          get status() {
+            return "ready" as const;
+          },
+          get roomCode() {
+            return currentCode;
+          },
+          get relayHostToken() {
+            return "mock_relay_token";
+          },
+          get relayPlayerSenders() {
+            return {};
+          },
+          get playerReconnectTokens() {
+            return {};
+          },
+          start(code: string) {
+            currentCode = code;
+            callbacks.onPeerStatusChange("ready", code);
+          },
+          reconnect: vi.fn(),
+          broadcast: vi.fn((r: RoomState) => {
+            broadcastedRooms.push(structuredClone(r));
+          }),
+          kickPeer: vi.fn(),
+          dispose: vi.fn(),
+        };
+      });
+
+      const dispose = mountNamesisApp(root);
+      try {
+        root.querySelector<HTMLButtonElement>("#btn-create-room")!.click();
+        await vi.waitFor(() => {
+          expect(root.querySelector("#btn-start-game")).not.toBeNull();
+        });
+
+        capturedCallbacks!.onClientJoin("peer_noa", "נועה", false);
+        capturedCallbacks!.onClientJoin("peer_dan", "דניאל", false);
+        capturedCallbacks!.onClientSetReady?.("peer_noa", true);
+        capturedCallbacks!.onClientSetReady?.("peer_dan", true);
+
+        const counter = root.querySelector<HTMLElement>("#lobby-ready-counter")!;
+        expect(counter.textContent).toContain("2/2 מוכנים");
+        expect(counter.dataset["readyState"]).toBe("all-ready");
+
+        // Non-gameplay toggle (allowSpectators) preserves guest ready flags
+        root.querySelector<HTMLButtonElement>("#btn-toggle-allow-spectators")!.click();
+        expect(counter.textContent).toContain("2/2 מוכנים");
+        expect(counter.dataset["readyState"]).toBe("all-ready");
+
+        // Core rule change: rounds count -> resets ready flags, broadcasts, shows neutral 0/2 + notice
+        broadcastedRooms.length = 0;
+        root.querySelector<HTMLInputElement>('input[name="lobby-rounds"][value="3"]')!.click();
+        expect(counter.textContent).toContain("0/2 מוכנים");
+        expect(counter.dataset["readyState"]).toBe("waiting");
+        expect(broadcastedRooms.at(-1)?.players["peer_noa"]?.ready).toBe(false);
+        expect(broadcastedRooms.at(-1)?.players["peer_dan"]?.ready).toBe(false);
+        expect(root.querySelector("#toast-banner")?.textContent).toContain(
+          "חוקי המשחק עודכנו — האורחים צריכים לסמן מוכנות מחדש",
+        );
+
+        // Ready up again, then change timer duration -> resets again
+        capturedCallbacks!.onClientSetReady?.("peer_noa", true);
+        expect(counter.textContent).toContain("1/2 מוכנים");
+        root.querySelector<HTMLInputElement>('input[name="lobby-timer"][value="20"]')!.click();
+        expect(counter.textContent).toContain("0/2 מוכנים");
+
+        // Ready up again, then change constraint mode -> resets again
+        capturedCallbacks!.onClientSetReady?.("peer_noa", true);
+        expect(counter.textContent).toContain("1/2 מוכנים");
+        root.querySelector<HTMLButtonElement>("#btn-mode-spicy")!.click();
+        expect(counter.textContent).toContain("0/2 מוכנים");
+
+        // Ready up again, then switch to custom mode and toggle a custom rule -> resets again
+        capturedCallbacks!.onClientSetReady?.("peer_noa", true);
+        root.querySelector<HTMLButtonElement>("#btn-mode-custom")!.click();
+        expect(counter.textContent).toContain("0/2 מוכנים");
+
+        capturedCallbacks!.onClientSetReady?.("peer_noa", true);
+        const firstCustomCheckbox = root.querySelector<HTMLInputElement>(
+          "#custom-rule-pool-drawer input[type='checkbox']",
+        )!;
+        firstCustomCheckbox.click();
+        expect(counter.textContent).toContain("0/2 מוכנים");
+
+        // Ready up again, then change country -> resets again
+        capturedCallbacks!.onClientSetReady?.("peer_noa", true);
+        expect(counter.textContent).toContain("1/2 מוכנים");
+        root.querySelector<HTMLButtonElement>("#btn-lobby-country-US")!.click();
+        expect(counter.textContent).toContain("0/2 מוכנים");
+      } finally {
+        dispose();
+        root.remove();
+      }
+    });
+
+    it("shows a feedback toast when guest setReady returns false and notifies guest when host rule change resets ready", async () => {
+      const root = document.createElement("div");
+      document.body.appendChild(root);
+
+      type ClientCallbacksArg = Parameters<typeof createClientTransport>[0];
+      let capturedClientCallbacks: ClientCallbacksArg | null = null;
+      let setReadyReturnValue = false;
+
+      vi.mocked(createClientTransport).mockImplementationOnce((callbacks) => {
+        capturedClientCallbacks = callbacks;
+        return {
+          get status() {
+            return "ready" as const;
+          },
+          get isLocalTab() {
+            return false;
+          },
+          get reconnectState() {
+            return {
+              state: "idle" as const,
+              attempt: 0,
+              maxAttempts: 3,
+              reason: null,
+            };
+          },
+          connect: vi.fn(),
+          reconnect: vi.fn(),
+          leave: vi.fn(),
+          submitGuess: vi.fn().mockResolvedValue(true),
+          sendReaction: vi.fn(),
+          updateAvatar: vi.fn(),
+          updateNickname: vi.fn(),
+          setReady: vi.fn(() => setReadyReturnValue),
+          claimSeat: vi.fn(),
+          dispose: vi.fn(),
+        };
+      });
+
+      const dispose = mountNamesisApp(root);
+      try {
+        const roomInput = root.querySelector<HTMLInputElement>("#inp-room")!;
+        const nickInput = root.querySelector<HTMLInputElement>("#inp-nick")!;
+        roomInput.value = "RDY99";
+        roomInput.dispatchEvent(new Event("input", { bubbles: true }));
+        nickInput.value = "נועה";
+        nickInput.dispatchEvent(new Event("input", { bubbles: true }));
+        root.querySelector<HTMLButtonElement>("#btn-join-room")!.click();
+
+        await vi.waitFor(() => {
+          expect(capturedClientCallbacks).not.toBeNull();
+        });
+
+        const initialRoom: RoomState = {
+          ...createRoomState("RDY99"),
+          version: 1,
+          updatedAt: 1000,
+          phase: "lobby",
+          players: {
+            host_RDY99: makePlayer({ id: "host_RDY99", nickname: "מארח", isHost: true }),
+            p_noa: makePlayer({ id: "p_noa", nickname: "נועה", ready: false }),
+          },
+        };
+        capturedClientCallbacks!.onStatusChange("ready");
+        capturedClientCallbacks!.onJoinAck({
+          type: "JOIN_ACK",
+          accepted: true,
+          playerId: "p_noa",
+          assignedNickname: "נועה",
+          role: "player",
+          room: initialRoom,
+        });
+
+        await vi.waitFor(() => {
+          expect(root.querySelector("#btn-toggle-ready")).not.toBeNull();
+        });
+
+        const readyBtn = root.querySelector<HTMLButtonElement>("#btn-toggle-ready")!;
+        // When setReady returns false, show feedback toast instead of silent drop
+        setReadyReturnValue = false;
+        readyBtn.click();
+        expect(root.querySelector("#toast-banner")?.textContent).toContain(
+          "לא ניתן לעדכן מוכנות בזמן חיבור מחדש",
+        );
+        expect(readyBtn.getAttribute("aria-pressed")).toBe("false");
+
+        // When setReady succeeds, optimistic ready sets aria-pressed="true"
+        setReadyReturnValue = true;
+        readyBtn.click();
+        expect(readyBtn.getAttribute("aria-pressed")).toBe("true");
+
+        // Host broadcasts a core rule change (roundsCount: 3) that resets p_noa.ready to false
+        capturedClientCallbacks!.onRoomSync(
+          {
+            ...initialRoom,
+            version: 2,
+            updatedAt: 2000,
+            settings: {
+              ...initialRoom.settings,
+              roundsCount: 3,
+            },
+            players: {
+              ...initialRoom.players,
+              p_noa: { ...initialRoom.players["p_noa"]!, ready: false },
+            },
+          },
+          2000,
+        );
+        expect(readyBtn.getAttribute("aria-pressed")).toBe("false");
+        expect(root.querySelector("#toast-banner")?.textContent).toContain(
+          "המארח עדכן את חוקי המשחק — לחצו שוב על מוכן לאישור",
+        );
+      } finally {
+        dispose();
+        root.remove();
+      }
+    });
   });
 });
 
@@ -21165,6 +22256,99 @@ describe("Spectator Lobby Direct Seat Claim & Rematch Prompt", () => {
     expect(capacityEl.textContent).toContain("24/24");
 
     lobby.dispose();
+  });
+
+  it("aligns spectator lobby DOM order with visual order without CSS order classes while keeping non-spectator order intact", () => {
+    const baseCallbacks = {
+      onUpdateSettings: vi.fn(),
+      onToggleHostPlays: vi.fn(),
+      onHostNicknameChange: vi.fn(),
+      onAddBot: vi.fn(),
+      onKickPlayer: vi.fn(),
+      onStartGame: vi.fn(),
+      onNotify: vi.fn(),
+      onClaimSeat: vi.fn(() => true),
+    };
+
+    const room = createRoomState("ORD1");
+    room.players = {
+      p1: makePlayer({ id: "p1", nickname: "עומר", isHost: true }),
+      p2: makePlayer({ id: "p2", nickname: "נועה" }),
+    };
+    room.spectators = {
+      spec_dana: {
+        id: "spec_dana",
+        nickname: "דנה",
+        connected: true,
+        joinedAt: Date.now(),
+      },
+    };
+
+    const spectatorLobby = createLobbyScreen(
+      room,
+      "spectator",
+      "spec_dana",
+      "ready",
+      "https://example.com",
+      "",
+      baseCallbacks,
+    );
+    root.appendChild(spectatorLobby.element);
+
+    const claimCard = root.querySelector<HTMLElement>("#spectator-seat-claim-card")!;
+    const specCopyBtn = root.querySelector<HTMLButtonElement>("#btn-copy-invite")!;
+    const specInviteCol = specCopyBtn.closest<HTMLElement>(".lg\\:col-span-5")!;
+    const specRightCol = claimCard.closest<HTMLElement>(".lg\\:col-span-7")!;
+
+    expect(claimCard).not.toBeNull();
+    expect(specCopyBtn).not.toBeNull();
+    expect(
+      Boolean(claimCard.compareDocumentPosition(specCopyBtn) & Node.DOCUMENT_POSITION_FOLLOWING),
+    ).toBe(true);
+    for (const col of [specInviteCol, specRightCol]) {
+      expect(col.classList.contains("order-1")).toBe(false);
+      expect(col.classList.contains("order-2")).toBe(false);
+      expect(col.classList.contains("lg:order-none")).toBe(false);
+    }
+
+    spectatorLobby.dispose();
+    root.innerHTML = "";
+
+    for (const role of ["host", "player"] as const) {
+      const nonSpectatorLobby = createLobbyScreen(
+        room,
+        role,
+        role === "host" ? "p1" : "p2",
+        "ready",
+        "https://example.com",
+        "",
+        baseCallbacks,
+      );
+      root.appendChild(nonSpectatorLobby.element);
+
+      const copyBtn = root.querySelector<HTMLButtonElement>("#btn-copy-invite")!;
+      const inviteCol = copyBtn.closest<HTMLElement>(".lg\\:col-span-5")!;
+      const rightCol = root.querySelector<HTMLElement>(".lg\\:col-span-7")!;
+      const rightSections = Array.from(rightCol.querySelectorAll<HTMLElement>("section"));
+      const playersCard = rightSections[0]!;
+      const settingsCard = rightSections[1]!;
+
+      expect(rightSections.length).toBeGreaterThanOrEqual(2);
+      expect(
+        Boolean(copyBtn.compareDocumentPosition(playersCard) & Node.DOCUMENT_POSITION_FOLLOWING),
+      ).toBe(true);
+      expect(
+        Boolean(copyBtn.compareDocumentPosition(settingsCard) & Node.DOCUMENT_POSITION_FOLLOWING),
+      ).toBe(true);
+      for (const col of [inviteCol, rightCol]) {
+        expect(col.classList.contains("order-1")).toBe(false);
+        expect(col.classList.contains("order-2")).toBe(false);
+        expect(col.classList.contains("lg:order-none")).toBe(false);
+      }
+
+      nonSpectatorLobby.dispose();
+      root.innerHTML = "";
+    }
   });
 
   it("host promotes spectator in unlocked open lobby and rejects locked, full, non-lobby, and kick-blocked claims", () => {
@@ -22051,6 +23235,109 @@ describe("Wire reasonCode, transport errors, scoring recovery banner & fallback 
     }
   });
 
+  it("reports diagnostics for locale switch, lobby country bots/DB loads, and locale relocalization bots load rejections", async () => {
+    window.history.replaceState({}, "", "/");
+    localStorage.clear();
+    const records: DiagnosticRecord[] = [];
+    const unsubscribe = registerDiagnosticSink((record) => {
+      records.push(record);
+    });
+
+    const root = document.createElement("div");
+    document.body.appendChild(root);
+    const dispose = mountNamesisApp(root);
+
+    try {
+      // 1. User language switcher click rejection -> reports i18n.locale_load and keeps locale unchanged
+      expect(getLocale()).toBe("he");
+      vi.mocked(setLocale).mockRejectedValueOnce(new TypeError("Failed to fetch locale chunk"));
+      root.querySelector<HTMLButtonElement>("#btn-lang-switcher")!.click();
+      for (let i = 0; i < 6; i += 1) {
+        await Promise.resolve();
+      }
+      expect(getLocale()).toBe("he");
+      expect(records).toContainEqual(
+        expect.objectContaining({
+          scope: "i18n.locale_load",
+          metadata: expect.objectContaining({
+            failureStage: "locale_switch",
+            errorKind: "network",
+          }),
+        }),
+      );
+
+      // 2. Host lobby country switch -> both botsLoader.load() and ensureHostDb(US) reject
+      root.querySelector<HTMLButtonElement>("#btn-create-room")!.click();
+      root.querySelector<HTMLButtonElement>("#btn-add-bot")!.click();
+      for (let i = 0; i < 4; i += 1) {
+        await Promise.resolve();
+      }
+
+      records.length = 0;
+      botsLoader.reset();
+      const loadSpy = vi
+        .spyOn(botsLoader, "load")
+        .mockRejectedValueOnce(new Error("Country switch bots timeout"));
+      vi.mocked(getLoadedNamesDb).mockReturnValueOnce(null);
+      vi.mocked(loadNameDatabaseForCountry).mockRejectedValueOnce(
+        new TypeError("Failed to fetch US names DB"),
+      );
+
+      root.querySelector<HTMLButtonElement>("#btn-lobby-country-US")!.click();
+      for (let i = 0; i < 8; i += 1) {
+        await Promise.resolve();
+      }
+
+      expect(records).toContainEqual(
+        expect.objectContaining({
+          scope: "ui.bots_load",
+          metadata: expect.objectContaining({
+            failureStage: "country_relocalize",
+            country: "US",
+            errorKind: "timeout",
+          }),
+        }),
+      );
+      expect(records).toContainEqual(
+        expect.objectContaining({
+          scope: "ui.db_preload",
+          metadata: expect.objectContaining({
+            failureStage: "country_change",
+            country: "US",
+            errorKind: "network",
+          }),
+        }),
+      );
+
+      // 3. Locale change relocalizing bots in host lobby -> botsLoader.load() rejects
+      records.length = 0;
+      botsLoader.reset();
+      loadSpy.mockRejectedValueOnce(new Error("Locale relocalize bots timeout"));
+      await setLocale("en", { persist: false });
+      for (let i = 0; i < 8; i += 1) {
+        await Promise.resolve();
+      }
+
+      expect(records).toContainEqual(
+        expect.objectContaining({
+          scope: "ui.bots_load",
+          metadata: expect.objectContaining({
+            failureStage: "locale_relocalize",
+            errorKind: "timeout",
+          }),
+        }),
+      );
+    } finally {
+      unsubscribe();
+      dispose();
+      root.remove();
+      botsLoader.register(botsModule);
+      resetI18nForTests();
+      window.history.replaceState({}, "", "/");
+      localStorage.clear();
+    }
+  });
+
   it("ignores stale botsLoader.load() rejections after leaving room or unmounting", async () => {
     const unhandled: unknown[] = [];
     const onUnhandled = (reason: unknown) => {
@@ -22250,6 +23537,105 @@ describe("Home screen #inp-room paste handling", () => {
     expect(retryJoinBtn.hidden).toBe(true);
     homeView.dispose?.();
   });
+
+  it("extracts room codes from invite links with trailing text, Hebrew share messages, and trailing punctuation", () => {
+    const dispose = mountNamesisApp(root);
+    try {
+      const roomInput = root.querySelector<HTMLInputElement>("#inp-room")!;
+      const banner = root.querySelector<HTMLElement>("#home-error-banner")!;
+
+      const validCases = [
+        "Join Namesis: https://namesis.app/?room=K7P2M come play!",
+        "בואו לשחק Namesis: https://namesis.app/?room=k7p2m מחכים לכם!",
+        "https://namesis.app/?room=K7P2M!",
+        "https://namesis.app/?room=K7P2M.",
+        "https://namesis.app/?room=K7P2M, see you there",
+        "(https://namesis.app/?room=K7P2M)",
+        "[https://namesis.app/?room=K7P2M]",
+        '"https://namesis.app/?room=K7P2M";',
+      ];
+
+      for (const sample of validCases) {
+        roomInput.value = "OLD";
+        const ev = dispatchPaste(roomInput, sample);
+        expect(ev.defaultPrevented).toBe(true);
+        expect(roomInput.value).toBe("K7P2M");
+        expect(roomInput.getAttribute("dir")).toBe("ltr");
+        expect(banner.hidden).toBe(true);
+        expect(roomInput.getAttribute("aria-invalid")).toBeNull();
+      }
+    } finally {
+      dispose();
+    }
+  });
+
+  it("rejects plain URLs, daily challenge links, and multi-word messages with localized error feedback and clears on edit or valid paste", async () => {
+    try {
+      for (const locale of ["he", "en"] as const) {
+        await setLocale(locale, { persist: false });
+        const dispose = mountNamesisApp(root);
+        try {
+          const roomInput = root.querySelector<HTMLInputElement>("#inp-room")!;
+          const banner = root.querySelector<HTMLElement>("#home-error-banner")!;
+          const expectedMsg = t("home.pasteNoRoomCode");
+
+          const invalidCases = [
+            "https://namesis.app/",
+            "https://namesis.app/?daily=2026-04-01&c=IL&target=120",
+            "http://localhost:5173/",
+            "www.namesis.app",
+            "javascript:alert(1)?room=K7P2M",
+            "ftp://namesis.app/?room=K7P2M",
+            "Join Namesis now!",
+            "בואו לשחק Namesis!",
+          ];
+
+          for (const sample of invalidCases) {
+            roomInput.value = "";
+            const ev = dispatchPaste(roomInput, sample);
+            expect(ev.defaultPrevented).toBe(true);
+            expect(roomInput.value).toBe("");
+            expect(banner.hidden).toBe(false);
+            expect(banner.textContent).toContain(expectedMsg);
+            expect(roomInput.getAttribute("aria-invalid")).toBe("true");
+            expect(roomInput.getAttribute("aria-describedby")).toBe("home-error-banner");
+          }
+
+          // Existing value is preserved unchanged when pasting a non-room URL
+          roomInput.value = "AB12";
+          dispatchPaste(roomInput, "https://namesis.app/");
+          expect(roomInput.value).toBe("AB12");
+          expect(banner.hidden).toBe(false);
+          expect(roomInput.getAttribute("aria-invalid")).toBe("true");
+
+          // Editing #inp-room clears the paste error banner and aria-invalid
+          roomInput.value = "AB12C";
+          roomInput.dispatchEvent(new Event("input", { bubbles: true }));
+          expect(banner.hidden).toBe(true);
+          expect(banner.textContent).toBe("");
+          expect(roomInput.getAttribute("aria-invalid")).toBeNull();
+          expect(roomInput.getAttribute("aria-describedby")).toBeNull();
+
+          // Pasting a valid invite link after an error clears the banner and fills the code
+          dispatchPaste(roomInput, "https://namesis.app/");
+          expect(banner.hidden).toBe(false);
+          expect(roomInput.getAttribute("aria-invalid")).toBe("true");
+
+          dispatchPaste(roomInput, "בואו לשחק! https://namesis.app/?room=K7P2M! מחכים");
+          expect(roomInput.value).toBe("K7P2M");
+          expect(roomInput.getAttribute("dir")).toBe("ltr");
+          expect(banner.hidden).toBe(true);
+          expect(banner.textContent).toBe("");
+          expect(roomInput.getAttribute("aria-invalid")).toBeNull();
+          expect(roomInput.getAttribute("aria-describedby")).toBeNull();
+        } finally {
+          dispose();
+        }
+      }
+    } finally {
+      resetI18nForTests();
+    }
+  });
 });
 
 describe("PWA manifest metadata, iOS capability tag, and ?mode= startup shortcut routing", () => {
@@ -22394,6 +23780,240 @@ describe("PWA manifest metadata, iOS capability tag, and ?mode= startup shortcut
       expect(root.querySelector("#btn-solo-quick-play")).not.toBeNull();
     } finally {
       dispose();
+    }
+  });
+
+  it("formats locale-aware rank ordinals for English (including teens) and Hebrew", () => {
+    expect(formatRankOrdinal(1, "en")).toBe("1st");
+    expect(formatRankOrdinal(2, "en")).toBe("2nd");
+    expect(formatRankOrdinal(3, "en")).toBe("3rd");
+    expect(formatRankOrdinal(4, "en")).toBe("4th");
+    expect(formatRankOrdinal(11, "en")).toBe("11th");
+    expect(formatRankOrdinal(12, "en")).toBe("12th");
+    expect(formatRankOrdinal(13, "en")).toBe("13th");
+    expect(formatRankOrdinal(21, "en")).toBe("21st");
+    expect(formatRankOrdinal(22, "en")).toBe("22nd");
+    expect(formatRankOrdinal(23, "en")).toBe("23rd");
+
+    expect(formatRankOrdinal(1, "he")).toBe("1");
+    expect(formatRankOrdinal(2, "he")).toBe("2");
+    expect(formatRankOrdinal(3, "he")).toBe("3");
+    expect(formatRankOrdinal(4, "he")).toBe("4");
+    expect(formatRankOrdinal(11, "he")).toBe("11");
+    expect(formatRankOrdinal(21, "he")).toBe("21");
+  });
+
+  it("prevents rarity pill and population wrapping on Results and renders uniform English ordinals across Results and Podium while keeping Hebrew unchanged", async () => {
+    const baseRoom = createRoomState("RNK42", { country: "US", roundsCount: 3 });
+    baseRoom.phase = "results";
+    baseRoom.round = 1;
+    baseRoom.constraint = "none";
+    baseRoom.players = {
+      p1: {
+        id: "p1",
+        nickname: "Alice",
+        score: 100,
+        connected: true,
+        isHost: true,
+        isBot: false,
+        streak: 1,
+        joinedMidRound: false,
+        validRounds: 1,
+        firstPlaceCount: 1,
+        bestRarityCount: 14,
+      },
+      p2: {
+        id: "p2",
+        nickname: "Bob",
+        score: 70,
+        connected: true,
+        isHost: false,
+        isBot: true,
+        streak: 1,
+        joinedMidRound: false,
+        validRounds: 1,
+        firstPlaceCount: 0,
+        bestRarityCount: 2191,
+      },
+      p3: {
+        id: "p3",
+        nickname: "Carol",
+        score: 50,
+        connected: true,
+        isHost: false,
+        isBot: true,
+        streak: 1,
+        joinedMidRound: false,
+        validRounds: 1,
+        firstPlaceCount: 0,
+        bestRarityCount: 54330,
+      },
+      p4: {
+        id: "p4",
+        nickname: "Dave",
+        score: 25,
+        connected: true,
+        isHost: false,
+        isBot: true,
+        streak: 1,
+        joinedMidRound: false,
+        validRounds: 1,
+        firstPlaceCount: 0,
+        bestRarityCount: 4448633,
+      },
+    };
+    baseRoom.roundResults[1] = [
+      {
+        playerId: "p1",
+        nickname: "Alice",
+        submittedName: "Zephaniah",
+        canonicalName: "Zephaniah",
+        status: "valid",
+        count: 14,
+        source: "local_db",
+        rank: 1,
+        basePoints: 100,
+        rarityBonus: 20,
+        points: 120,
+        rarityPct: 98,
+        rarityTier: "legendary",
+      },
+      {
+        playerId: "p2",
+        nickname: "Bob",
+        submittedName: "Michelina",
+        canonicalName: "Michelina",
+        status: "valid",
+        count: 2191,
+        source: "local_db",
+        rank: 2,
+        basePoints: 70,
+        rarityBonus: 0,
+        points: 70,
+        rarityPct: 72,
+        rarityTier: "very_rare",
+      },
+      {
+        playerId: "p3",
+        nickname: "Carol",
+        submittedName: "Wendell",
+        canonicalName: "Wendell",
+        status: "valid",
+        count: 54330,
+        source: "local_db",
+        rank: 3,
+        basePoints: 50,
+        rarityBonus: 0,
+        points: 50,
+        rarityPct: 35,
+        rarityTier: "familiar",
+      },
+      {
+        playerId: "p4",
+        nickname: "Dave",
+        submittedName: "Michael",
+        canonicalName: "Michael",
+        status: "valid",
+        count: 4448633,
+        source: "local_db",
+        rank: 4,
+        basePoints: 25,
+        rarityBonus: 0,
+        points: 25,
+        rarityPct: 10,
+        rarityTier: "mainstream",
+      },
+    ];
+
+    try {
+      // English LTR checks
+      await setLocale("en");
+
+      const enResults = createResultsScreen(
+        baseRoom,
+        "host",
+        "p1",
+        new Map(),
+        { onNextRound: vi.fn(), onPlayCue: vi.fn() },
+        { soloMode: true, locale: "en" },
+      );
+
+      const rankBadges = Array.from(
+        enResults.element.querySelectorAll<HTMLElement>('[data-rank-badge="true"]'),
+      ).map((el) => el.textContent);
+      expect(rankBadges).toEqual(["🥇 1st Place", "🥈 2nd Place", "🥉 3rd Place", "4th Place"]);
+
+      const rarityPills = Array.from(
+        enResults.element.querySelectorAll<HTMLElement>("[data-rarity-tier]"),
+      );
+      expect(rarityPills).toHaveLength(4);
+      for (const pill of rarityPills) {
+        expect(pill.classList.contains("whitespace-nowrap")).toBe(true);
+        expect(pill.classList.contains("shrink-0")).toBe(true);
+      }
+
+      const rarityRows = Array.from(
+        enResults.element.querySelectorAll<HTMLElement>('[data-cbs-rarity-row="true"]'),
+      );
+      expect(rarityRows).toHaveLength(4);
+      for (const row of rarityRows) {
+        const popSpan = row.querySelector<HTMLElement>("span.font-semibold");
+        expect(popSpan?.classList.contains("whitespace-nowrap")).toBe(true);
+      }
+      enResults.dispose();
+
+      const enPodium = createPodiumScreen(
+        { ...baseRoom, phase: "podium" },
+        "host",
+        "p1",
+        "https://namesis.app",
+        { onPlayAgain: vi.fn(), onReturnHome: vi.fn(), onPlayCue: vi.fn(), onNotify: vi.fn() },
+        { soloMode: true, suppressCelebration: true, locale: "en" },
+      );
+      const enPodiumLabels = [1, 2, 3].map(
+        (rank) =>
+          enPodium.element.querySelector<HTMLElement>(
+            `article[data-podium-rank="${rank}"] .text-xs.font-bold`,
+          )?.textContent,
+      );
+      expect(enPodiumLabels).toEqual(["1st Place", "2nd Place", "3rd Place"]);
+      enPodium.dispose?.();
+
+      // Hebrew RTL checks remain unchanged ("מקום {rank}")
+      await setLocale("he");
+
+      const heResults = createResultsScreen(
+        baseRoom,
+        "host",
+        "p1",
+        new Map(),
+        { onNextRound: vi.fn(), onPlayCue: vi.fn() },
+        { soloMode: true, locale: "he" },
+      );
+      const heRankBadges = Array.from(
+        heResults.element.querySelectorAll<HTMLElement>('[data-rank-badge="true"]'),
+      ).map((el) => el.textContent);
+      expect(heRankBadges).toEqual(["🥇 מקום 1", "🥈 מקום 2", "🥉 מקום 3", "מקום 4"]);
+      heResults.dispose();
+
+      const hePodium = createPodiumScreen(
+        { ...baseRoom, phase: "podium" },
+        "host",
+        "p1",
+        "https://namesis.app",
+        { onPlayAgain: vi.fn(), onReturnHome: vi.fn(), onPlayCue: vi.fn(), onNotify: vi.fn() },
+        { soloMode: true, suppressCelebration: true, locale: "he" },
+      );
+      const hePodiumLabels = [1, 2, 3].map(
+        (rank) =>
+          hePodium.element.querySelector<HTMLElement>(
+            `article[data-podium-rank="${rank}"] .text-xs.font-bold`,
+          )?.textContent,
+      );
+      expect(hePodiumLabels).toEqual(["מקום 1", "מקום 2", "מקום 3"]);
+      hePodium.dispose?.();
+    } finally {
+      resetI18nForTests();
     }
   });
 
@@ -22556,6 +24176,1643 @@ describe("PWA manifest metadata, iOS capability tag, and ?mode= startup shortcut
       }
     } finally {
       vi.useRealTimers();
+    }
+  });
+
+  describe("Podium rematch ready check", () => {
+    it("renders #btn-podium-ready for connected human guests, updates aria-pressed, counter, and standings ready badges via patch", () => {
+      const root = document.createElement("div");
+      document.body.appendChild(root);
+
+      const room = createRoomState("PRDY1", { hostPlays: true });
+      room.phase = "podium";
+      room.players["p_host"] = makePlayer({
+        id: "p_host",
+        nickname: "מאיה",
+        isHost: true,
+        score: 300,
+      });
+      room.players["p_g1"] = makePlayer({
+        id: "p_g1",
+        nickname: "נועה",
+        score: 240,
+        ready: false,
+      });
+      room.players["p_g2"] = makePlayer({
+        id: "p_g2",
+        nickname: "ליאם",
+        score: 200,
+        ready: true,
+      });
+
+      const onToggleReady = vi.fn((nextReady: boolean) => {
+        room.players["p_g1"]!.ready = nextReady;
+        podium.patch(room);
+      });
+
+      const podium = createPodiumScreen(room, "player", "p_g1", "https://namesis.app/?room=PRDY1", {
+        onPlayAgain: vi.fn(),
+        onReturnHome: vi.fn(),
+        onNotify: vi.fn(),
+        onPlayCue: vi.fn(),
+        onToggleReady,
+      });
+      root.replaceChildren(podium.element);
+
+      const readyBtn = root.querySelector<HTMLButtonElement>("#btn-podium-ready");
+      const counter = root.querySelector<HTMLElement>("#podium-ready-counter");
+      expect(readyBtn).not.toBeNull();
+      expect(readyBtn?.getAttribute("aria-pressed")).toBe("false");
+      expect(readyBtn?.textContent).toBe("מוכן למשחק חוזר!");
+      expect(counter?.hidden).toBe(false);
+      expect(counter?.textContent).toContain("1/2 מוכנים");
+
+      // Standings shows ready badge on p_g2 only initially
+      expect(
+        root.querySelector('[data-podium-standing-player-id="p_g2"] [data-ready-badge="true"]'),
+      ).not.toBeNull();
+      expect(
+        root.querySelector('[data-podium-standing-player-id="p_g1"] [data-ready-badge="true"]'),
+      ).toBeNull();
+
+      // Click to mark ready
+      readyBtn!.click();
+      expect(onToggleReady).toHaveBeenCalledWith(true);
+      expect(readyBtn?.getAttribute("aria-pressed")).toBe("true");
+      expect(readyBtn?.textContent).toBe("מוכן למשחק חוזר ✓");
+      expect(counter?.textContent).toContain("2/2 מוכנים");
+      expect(
+        root.querySelector('[data-podium-standing-player-id="p_g1"] [data-ready-badge="true"]'),
+      ).not.toBeNull();
+
+      // Click again to unready
+      readyBtn!.click();
+      expect(onToggleReady).toHaveBeenCalledWith(false);
+      expect(readyBtn?.getAttribute("aria-pressed")).toBe("false");
+      expect(counter?.textContent).toContain("1/2 מוכנים");
+      expect(
+        root.querySelector('[data-podium-standing-player-id="p_g1"] [data-ready-badge="true"]'),
+      ).toBeNull();
+
+      podium.dispose?.();
+      root.remove();
+    });
+
+    it("shows live X/Y ready pill beside #btn-play-again for multiplayer hosts, excludes disconnected/bots, and keeps #btn-play-again enabled", () => {
+      const root = document.createElement("div");
+      document.body.appendChild(root);
+
+      const room = createRoomState("PRDY2", { hostPlays: true });
+      room.phase = "podium";
+      room.players["p_host"] = makePlayer({
+        id: "p_host",
+        nickname: "מאיה",
+        isHost: true,
+        score: 300,
+      });
+      room.players["p_g1"] = makePlayer({
+        id: "p_g1",
+        nickname: "נועה",
+        score: 240,
+        ready: false,
+        connected: true,
+      });
+      room.players["p_g2"] = makePlayer({
+        id: "p_g2",
+        nickname: "ליאם",
+        score: 200,
+        ready: false,
+        connected: true,
+      });
+      room.players["p_offline"] = makePlayer({
+        id: "p_offline",
+        nickname: "עומר",
+        score: 180,
+        ready: true,
+        connected: false,
+      });
+      room.players["bot_1"] = makePlayer({
+        id: "bot_1",
+        nickname: "בוט",
+        score: 150,
+        isBot: true,
+        ready: true,
+        connected: true,
+      });
+
+      const podium = createPodiumScreen(room, "host", "p_host", "https://namesis.app/?room=PRDY2", {
+        onPlayAgain: vi.fn(),
+        onReturnHome: vi.fn(),
+        onNotify: vi.fn(),
+        onPlayCue: vi.fn(),
+        onKickPlayer: vi.fn(),
+      });
+      root.replaceChildren(podium.element);
+
+      const playAgainBtn = root.querySelector<HTMLButtonElement>("#btn-play-again")!;
+      const counter = root.querySelector<HTMLElement>("#podium-ready-counter")!;
+      expect(playAgainBtn.disabled).toBe(false);
+      expect(counter.hidden).toBe(false);
+      expect(counter.textContent).toContain("0/2 מוכנים");
+      expect(root.querySelector("#btn-podium-ready")).toBeNull();
+
+      // Offline and bot players never show ready badges in standings
+      expect(
+        root.querySelector(
+          '[data-podium-standing-player-id="p_offline"] [data-ready-badge="true"]',
+        ),
+      ).toBeNull();
+      expect(
+        root.querySelector('[data-podium-standing-player-id="bot_1"] [data-ready-badge="true"]'),
+      ).toBeNull();
+
+      // Patch ready state update
+      room.players["p_g1"]!.ready = true;
+      podium.patch(room);
+      expect(counter.textContent).toContain("1/2 מוכנים");
+      expect(playAgainBtn.disabled).toBe(false);
+      expect(
+        root.querySelector('[data-podium-standing-player-id="p_g1"] [data-ready-badge="true"]'),
+      ).not.toBeNull();
+
+      // If all connected human guests leave, ready counter hides
+      room.players["p_g1"]!.connected = false;
+      room.players["p_g2"]!.connected = false;
+      podium.patch(room);
+      expect(counter.hidden).toBe(true);
+
+      podium.dispose?.();
+      root.remove();
+    });
+
+    it("keeps spectators on passive #podium-guest-waiting without ready toggle and excludes solo mode", () => {
+      const root = document.createElement("div");
+      document.body.appendChild(root);
+
+      const room = createRoomState("PRDY3", { hostPlays: true });
+      room.phase = "podium";
+      room.players["p_host"] = makePlayer({
+        id: "p_host",
+        nickname: "מאיה",
+        isHost: true,
+        score: 300,
+      });
+      room.players["p_g1"] = makePlayer({
+        id: "p_g1",
+        nickname: "נועה",
+        score: 240,
+        ready: true,
+      });
+
+      const spectatorPodium = createPodiumScreen(
+        room,
+        "spectator",
+        "spec_1",
+        "https://namesis.app/?room=PRDY3",
+        {
+          onPlayAgain: vi.fn(),
+          onReturnHome: vi.fn(),
+          onNotify: vi.fn(),
+          onPlayCue: vi.fn(),
+          onToggleReady: vi.fn(),
+        },
+      );
+      root.replaceChildren(spectatorPodium.element);
+      expect(root.querySelector("#podium-guest-waiting")).not.toBeNull();
+      expect(root.querySelector("#btn-podium-ready")).toBeNull();
+      expect(root.querySelector("#podium-ready-counter")).toBeNull();
+      spectatorPodium.dispose?.();
+
+      const soloPodium = createPodiumScreen(
+        room,
+        "host",
+        "p_host",
+        "https://namesis.app/?room=PRDY3",
+        {
+          onPlayAgain: vi.fn(),
+          onReturnHome: vi.fn(),
+          onNotify: vi.fn(),
+          onPlayCue: vi.fn(),
+        },
+        { soloMode: true },
+      );
+      root.replaceChildren(soloPodium.element);
+      expect(root.querySelector("#btn-podium-ready")).toBeNull();
+      expect(root.querySelector<HTMLElement>("#podium-ready-counter")?.hidden).toBe(true);
+      expect(root.querySelector('[data-ready-badge="true"]')).toBeNull();
+      soloPodium.dispose?.();
+
+      root.remove();
+    });
+  });
+
+  it("persists selectedHomeCountry across reload while keeping ?daily= deep links in-memory only", () => {
+    const dispose1 = mountNamesisApp(root);
+    try {
+      const usBtn = root.querySelector<HTMLButtonElement>("#btn-home-country-US");
+      expect(usBtn).not.toBeNull();
+      usBtn!.click();
+      expect(loadHostSettings()?.country).toBe("US");
+    } finally {
+      dispose1();
+    }
+
+    // Remount simulates browser reload -> US stays selected
+    const dispose2 = mountNamesisApp(root);
+    try {
+      const usBtn = root.querySelector<HTMLButtonElement>("#btn-home-country-US");
+      expect(usBtn?.getAttribute("aria-pressed")).toBe("true");
+    } finally {
+      dispose2();
+    }
+
+    // ?daily= deep link for IL overrides in-memory country without overwriting saved US preference
+    const todayIl = getDailyDateKey(undefined, "IL");
+    history.replaceState({}, "", `/?daily=${todayIl}&country=IL`);
+    const dispose3 = mountNamesisApp(root);
+    try {
+      const ilBtn = root.querySelector<HTMLButtonElement>("#btn-home-country-IL");
+      expect(ilBtn?.getAttribute("aria-pressed")).toBe("true");
+      expect(loadHostSettings()?.country).toBe("US");
+    } finally {
+      dispose3();
+      history.replaceState({}, "", "/");
+    }
+  });
+
+  it("persists party lobby settings and hostPlays across reload and hydrates new rooms", async () => {
+    const dispose1 = mountNamesisApp(root);
+    try {
+      root.querySelector<HTMLButtonElement>("#btn-create-room")!.click();
+      await new Promise((r) => setTimeout(r, 40));
+
+      // Update country, rounds, duration, mode, bot difficulty, and hostPlays
+      root.querySelector<HTMLButtonElement>("#btn-lobby-country-US")!.click();
+      root.querySelector<HTMLInputElement>('input[name="lobby-rounds"][value="7"]')!.click();
+      root.querySelector<HTMLInputElement>('input[name="lobby-timer"][value="45"]')!.click();
+      root
+        .querySelector<HTMLInputElement>('input[name="lobby-bot-difficulty"][value="hard"]')!
+        .click();
+      root.querySelector<HTMLButtonElement>('button[data-constraint-mode="spicy"]')!.click();
+      root.querySelector<HTMLButtonElement>("#btn-toggle-host-plays")!.click();
+
+      const saved = loadHostSettings();
+      expect(saved).not.toBeNull();
+      expect(saved?.country).toBe("US");
+      expect(saved?.roundsCount).toBe(7);
+      expect(saved?.roundDurationSec).toBe(45);
+      expect(saved?.botDifficulty).toBe("hard");
+      expect(saved?.constraintMode).toBe("spicy");
+      expect(saved?.hostPlays).toBe(true);
+    } finally {
+      dispose1();
+    }
+
+    // Clear ephemeral active host session to simulate creating a brand-new room after reload
+    clearHostSession();
+
+    const dispose2 = mountNamesisApp(root);
+    try {
+      expect(
+        root.querySelector<HTMLButtonElement>("#btn-home-country-US")?.getAttribute("aria-pressed"),
+      ).toBe("true");
+      root.querySelector<HTMLButtonElement>("#btn-create-room")!.click();
+      await new Promise((r) => setTimeout(r, 40));
+
+      expect(
+        root.querySelector<HTMLInputElement>('input[name="lobby-rounds"][value="7"]')?.checked,
+      ).toBe(true);
+      expect(
+        root.querySelector<HTMLInputElement>('input[name="lobby-timer"][value="45"]')?.checked,
+      ).toBe(true);
+      expect(
+        root.querySelector<HTMLInputElement>('input[name="lobby-bot-difficulty"][value="hard"]')
+          ?.checked,
+      ).toBe(true);
+      expect(
+        root
+          .querySelector<HTMLButtonElement>('button[data-constraint-mode="spicy"]')
+          ?.getAttribute("aria-pressed"),
+      ).toBe("true");
+      // Persisted hostPlays=true must call ensureHostPlayer and add the host to the roster
+      expect(
+        root
+          .querySelector<HTMLButtonElement>("#btn-toggle-host-plays")
+          ?.getAttribute("aria-checked"),
+      ).toBe("true");
+      expect(root.querySelector("#player-list")?.textContent ?? "").toContain(t("role.host"));
+    } finally {
+      dispose2();
+    }
+  });
+
+  it("hydrates persisted botDifficulty in solo rooms without overwriting party hostPlays, isolates daily challenge, and preserves preserveFromSolo precedence", async () => {
+    saveHostSettings({
+      country: "US",
+      roundsCount: 7,
+      roundDurationSec: 45,
+      constraintMode: "spicy",
+      botDifficulty: "hard",
+      hostPlays: false,
+    });
+
+    const createBotSpy = vi.spyOn(botsModule, "createBotPlayer");
+    const dispose1 = mountNamesisApp(root);
+    try {
+      // 1. Solo Quick Play hydrates persisted settings & passes "hard" into populateSoloBots
+      root.querySelector<HTMLButtonElement>("#btn-solo-quick-play")!.click();
+      await new Promise((r) => setTimeout(r, 40));
+
+      expect(createBotSpy).toHaveBeenCalled();
+      expect(createBotSpy.mock.calls.every((call) => call[1] === "hard")).toBe(true);
+
+      // Editing a setting in solo lobby must NOT flip persisted party hostPlays to true
+      root.querySelector<HTMLInputElement>('input[name="lobby-rounds"][value="3"]')!.click();
+      expect(loadHostSettings()?.roundsCount).toBe(3);
+      expect(loadHostSettings()?.hostPlays).toBe(false);
+
+      // 2. preserveFromSolo precedence: overwrite localStorage with different settings, then switch solo -> party
+      saveHostSettings({
+        country: "IL",
+        roundsCount: 5,
+        roundDurationSec: 20,
+        constraintMode: "none",
+        botDifficulty: "easy",
+        hostPlays: false,
+      });
+      root.querySelector<HTMLButtonElement>("#btn-switch-to-party")!.click();
+      await new Promise((r) => setTimeout(r, 40));
+
+      // Must keep solo's 3 rounds / 45s / spicy / US / hostPlays=true rather than localStorage's 5 / 20s / none / IL
+      expect(
+        root.querySelector<HTMLInputElement>('input[name="lobby-rounds"][value="3"]')?.checked,
+      ).toBe(true);
+      expect(
+        root.querySelector<HTMLInputElement>('input[name="lobby-timer"][value="45"]')?.checked,
+      ).toBe(true);
+      expect(
+        root
+          .querySelector<HTMLButtonElement>("#btn-toggle-host-plays")
+          ?.getAttribute("aria-checked"),
+      ).toBe("true");
+    } finally {
+      createBotSpy.mockRestore();
+      dispose1();
+    }
+
+    // 3. Daily challenge isolation: does not load persisted hard bots or overwrite saved settings
+    saveHostSettings({
+      country: "US",
+      roundsCount: 7,
+      roundDurationSec: 45,
+      constraintMode: "spicy",
+      botDifficulty: "hard",
+      hostPlays: false,
+    });
+    const dailyBotSpy = vi.spyOn(botsModule, "createBotPlayer");
+    const dispose2 = mountNamesisApp(root);
+    try {
+      root.querySelector<HTMLButtonElement>("#btn-daily-challenge")!.click();
+      await new Promise((r) => setTimeout(r, 60));
+
+      expect(dailyBotSpy).toHaveBeenCalled();
+      expect(dailyBotSpy.mock.calls.every((call) => call[1] === "medium")).toBe(true);
+      expect(loadHostSettings()).toMatchObject({
+        country: "US",
+        roundsCount: 7,
+        roundDurationSec: 45,
+        constraintMode: "spicy",
+        botDifficulty: "hard",
+        hostPlays: false,
+      });
+    } finally {
+      dailyBotSpy.mockRestore();
+      dispose2();
+      clearHostSettings();
+      localStorage.removeItem(HOST_SETTINGS_STORAGE_KEY);
+    }
+  });
+
+  it("routes #lobby-ready-counter updates through shared polite announcer in Hebrew and English without hidden-toggled live-region attributes or unchanged-patch noise", async () => {
+    const unmountAnnouncer = mountAnnouncerScope(root, "root");
+    const getPoliteSlots = (): [string, string] => {
+      const announcer = getActiveAnnouncerElement()!;
+      const slots = announcer.querySelectorAll<HTMLElement>('[data-namesis-live-region="polite"]');
+      return [slots[0]?.textContent ?? "", slots[1]?.textContent ?? ""];
+    };
+
+    try {
+      for (const locale of ["he", "en"] as const) {
+        await setLocale(locale, { persist: false });
+
+        const room = createRoomState(`RDY${locale === "he" ? "11" : "22"}`, { hostPlays: true });
+        room.players = {
+          host_1: makePlayer({ id: "host_1", nickname: "מארח", isHost: true }),
+          p_noa: makePlayer({ id: "p_noa", nickname: "נועה", ready: false }),
+          p_dan: makePlayer({ id: "p_dan", nickname: "דניאל", ready: false }),
+        };
+
+        const lobby = createLobbyScreen(
+          room,
+          "host",
+          "host_1",
+          "ready",
+          "https://namesis.app/",
+          "מארח",
+          {
+            onUpdateSettings: vi.fn(),
+            onToggleHostPlays: vi.fn(),
+            onHostNicknameChange: vi.fn(),
+            onAddBot: vi.fn(),
+            onKickPlayer: vi.fn(),
+            onStartGame: vi.fn(),
+            onNotify: vi.fn(),
+          },
+          { locale },
+        );
+        root.appendChild(lobby.element);
+
+        const counter = lobby.element.querySelector<HTMLElement>("#lobby-ready-counter")!;
+        expect(counter.getAttribute("role")).toBeNull();
+        expect(counter.getAttribute("aria-live")).toBeNull();
+        expect(counter.hidden).toBe(false);
+
+        const startBtn = lobby.element.querySelector<HTMLButtonElement>("#btn-start-game")!;
+        startBtn.focus();
+        const slotsBefore = getPoliteSlots();
+
+        // Unrelated patch (same ready count 0/2) must not announce
+        lobby.patch(
+          {
+            ...room,
+            settings: { ...room.settings, roundsCount: 3 },
+          },
+          "ready",
+        );
+        expect(getPoliteSlots()).toEqual(slotsBefore);
+
+        // Guest marks ready -> polite slot announces localized count without moving focus
+        const updatedRoom: RoomState = {
+          ...room,
+          players: {
+            ...room.players,
+            p_noa: { ...room.players["p_noa"]!, ready: true },
+          },
+        };
+        lobby.patch(updatedRoom, "ready");
+        const slotsAfterChange = getPoliteSlots();
+        const expectedText = locale === "he" ? "1/2 מוכנים" : "1/2 ready";
+        expect(slotsAfterChange.join("")).toBe(expectedText);
+        expect(document.activeElement).toBe(startBtn);
+
+        // Re-patching unchanged ready state must not alternate slots or re-announce
+        lobby.patch(updatedRoom, "ready");
+        expect(getPoliteSlots()).toEqual(slotsAfterChange);
+
+        lobby.dispose();
+        lobby.element.remove();
+      }
+    } finally {
+      unmountAnnouncer();
+      resetI18nForTests();
+    }
+  });
+
+  it("routes #spectator-claim-nick-error and #guest-nick-error through shared assertive announcer on repeated invalid submissions while preserving ARIA associations and focus", async () => {
+    const unmountAnnouncer = mountAnnouncerScope(root, "root");
+    const getAssertiveSlots = (): [string, string] => {
+      const announcer = getActiveAnnouncerElement()!;
+      const slots = announcer.querySelectorAll<HTMLElement>(
+        '[data-namesis-live-region="assertive"]',
+      );
+      return [slots[0]?.textContent ?? "", slots[1]?.textContent ?? ""];
+    };
+
+    try {
+      for (const locale of ["he", "en"] as const) {
+        await setLocale(locale, { persist: false });
+        const expectedError = t("lobby.guestNickMinError");
+
+        // 1. Spectator claim seat invalid nickname
+        const specRoom = createRoomState("SPC42");
+        specRoom.players = {
+          p1: makePlayer({ id: "p1", nickname: "עומר", isHost: true }),
+        };
+        specRoom.spectators = {
+          spec_dana: {
+            id: "spec_dana",
+            nickname: "דנה",
+            connected: true,
+            joinedAt: Date.now(),
+          },
+        };
+        const specLobby = createLobbyScreen(
+          specRoom,
+          "spectator",
+          "spec_dana",
+          "ready",
+          "https://namesis.app/",
+          "",
+          {
+            onUpdateSettings: vi.fn(),
+            onToggleHostPlays: vi.fn(),
+            onHostNicknameChange: vi.fn(),
+            onAddBot: vi.fn(),
+            onKickPlayer: vi.fn(),
+            onStartGame: vi.fn(),
+            onNotify: vi.fn(),
+            onClaimSeat: vi.fn(() => true),
+          },
+          { locale },
+        );
+        root.appendChild(specLobby.element);
+
+        const specErrorEl = specLobby.element.querySelector<HTMLElement>(
+          "#spectator-claim-nick-error",
+        )!;
+        const specInput = specLobby.element.querySelector<HTMLInputElement>(
+          "#inp-spectator-claim-nick",
+        )!;
+        const claimBtn = specLobby.element.querySelector<HTMLButtonElement>("#btn-claim-seat")!;
+
+        expect(specErrorEl.getAttribute("role")).toBeNull();
+        expect(specErrorEl.getAttribute("aria-live")).toBeNull();
+
+        specInput.value = "a";
+        claimBtn.click();
+        const firstSlots = getAssertiveSlots();
+        expect(specErrorEl.hidden).toBe(false);
+        expect(specInput.getAttribute("aria-invalid")).toBe("true");
+        expect(specInput.getAttribute("aria-describedby")).toBe("spectator-claim-nick-error");
+        expect(document.activeElement).toBe(specInput);
+        expect(firstSlots.join("")).toBe(expectedError);
+
+        // Repeated identical invalid submission alternates assertive slot
+        claimBtn.click();
+        const secondSlots = getAssertiveSlots();
+        expect(secondSlots.join("")).toBe(expectedError);
+        expect(secondSlots).not.toEqual(firstSlots);
+        expect(document.activeElement).toBe(specInput);
+
+        specLobby.dispose();
+        specLobby.element.remove();
+
+        // 2. Guest inline nickname edit error
+        const guestRoom = createRoomState("GST42");
+        guestRoom.players = {
+          p1: makePlayer({ id: "p1", nickname: "עומר", isHost: true }),
+          p2: makePlayer({ id: "p2", nickname: "נועה" }),
+        };
+        const guestLobby = createLobbyScreen(
+          guestRoom,
+          "player",
+          "p2",
+          "ready",
+          "https://namesis.app/",
+          "",
+          {
+            onUpdateSettings: vi.fn(),
+            onToggleHostPlays: vi.fn(),
+            onHostNicknameChange: vi.fn(),
+            onUpdateNickname: vi.fn(),
+            onAddBot: vi.fn(),
+            onKickPlayer: vi.fn(),
+            onStartGame: vi.fn(),
+            onNotify: vi.fn(),
+          },
+          { locale },
+        );
+        root.appendChild(guestLobby.element);
+
+        guestLobby.element.querySelector<HTMLButtonElement>("#btn-edit-guest-nickname")!.click();
+        const guestErrorEl = guestLobby.element.querySelector<HTMLElement>("#guest-nick-error")!;
+        expect(guestErrorEl.getAttribute("role")).toBeNull();
+        expect(guestErrorEl.getAttribute("aria-live")).toBeNull();
+
+        const guestInput = guestLobby.element.querySelector<HTMLInputElement>("#inp-guest-nick")!;
+        guestInput.value = "a";
+        guestInput.dispatchEvent(new Event("input", { bubbles: true }));
+        const beforeGuestSubmit = getAssertiveSlots();
+        guestLobby.element.querySelector<HTMLButtonElement>("#btn-save-guest-nickname")!.click();
+        const afterGuestSubmit = getAssertiveSlots();
+        expect(afterGuestSubmit.join("")).toBe(expectedError);
+        expect(afterGuestSubmit).not.toEqual(beforeGuestSubmit);
+        expect(document.activeElement?.id).toBe("inp-guest-nick");
+
+        guestLobby.dispose();
+        guestLobby.element.remove();
+      }
+    } finally {
+      unmountAnnouncer();
+      resetI18nForTests();
+    }
+  });
+});
+
+describe("Shared toggle & action button helpers and WCAG 2.2 SC 4.1.2 invariant", () => {
+  let root: HTMLDivElement;
+
+  const getAccessibleButtonName = (btn: HTMLButtonElement): string => {
+    const ariaLabel = btn.getAttribute("aria-label");
+    if (ariaLabel?.trim()) {
+      return ariaLabel.replace(/\s+/g, " ").trim();
+    }
+    return getVisibleButtonText(btn);
+  };
+
+  const getPoliteAnnouncementText = (): string => {
+    const announcer = getActiveAnnouncerElement();
+    if (!announcer) return "";
+    return Array.from(
+      announcer.querySelectorAll<HTMLElement>('[data-namesis-live-region="polite"]'),
+    )
+      .map((slot) => slot.textContent?.trim() ?? "")
+      .filter(Boolean)
+      .join(" ");
+  };
+
+  beforeEach(() => {
+    root = document.createElement("div");
+    document.body.appendChild(root);
+    window.history.replaceState({}, "", "/");
+    localStorage.clear();
+    sessionStorage.clear();
+    resetI18nForTests();
+  });
+
+  afterEach(() => {
+    root.remove();
+    vi.useRealTimers();
+    window.history.replaceState({}, "", "/");
+    localStorage.clear();
+    sessionStorage.clear();
+    resetI18nForTests();
+  });
+
+  it("syncToggleButton sets aria-pressed and stable labels; syncActionButton always strips aria-pressed", () => {
+    const btn = document.createElement("button");
+    btn.type = "button";
+
+    syncToggleButton(btn, { pressed: false, ariaLabel: "Mute sounds", title: "Mute sounds" });
+    expect(btn.getAttribute("aria-pressed")).toBe("false");
+    expect(btn.getAttribute("aria-label")).toBe("Mute sounds");
+    expect(btn.getAttribute("title")).toBe("Mute sounds");
+
+    syncToggleButton(btn, { pressed: true, ariaLabel: "Mute sounds" });
+    expect(btn.getAttribute("aria-pressed")).toBe("true");
+    expect(btn.getAttribute("aria-label")).toBe("Mute sounds");
+
+    syncActionButton(btn, { ariaLabel: "Resume Round", title: null });
+    expect(btn.getAttribute("aria-pressed")).toBeNull();
+    expect(btn.getAttribute("aria-label")).toBe("Resume Round");
+    expect(btn.getAttribute("title")).toBeNull();
+
+    syncActionButton(btn, { ariaLabel: null });
+    expect(btn.getAttribute("aria-pressed")).toBeNull();
+    expect(btn.getAttribute("aria-label")).toBeNull();
+
+    // Null-safe no-ops
+    expect(() => syncToggleButton(null, { pressed: true })).not.toThrow();
+    expect(() => syncActionButton(undefined)).not.toThrow();
+  });
+
+  it.each([
+    {
+      locale: "he" as const,
+      expectedMuteName: "השתקת צלילים",
+      expectedLockName: "נעילת חדר",
+      expectedPauseText: "השהה סיבוב",
+      expectedResumeText: "המשך סיבוב",
+      expectedPausedSr: "הסיבוב הושהה",
+      expectedResumedSr: "הסיבוב חודש",
+    },
+    {
+      locale: "en" as const,
+      expectedMuteName: "Mute sounds",
+      expectedLockName: "Lock room",
+      expectedPauseText: "Pause Round",
+      expectedResumeText: "Resume Round",
+      expectedPausedSr: "Round paused",
+      expectedResumedSr: "Round resumed",
+    },
+  ])(
+    "enforces toggle-name stability and action-button aria-pressed omission in $locale",
+    async ({
+      locale,
+      expectedMuteName,
+      expectedLockName,
+      expectedPauseText,
+      expectedResumeText,
+      expectedPausedSr,
+      expectedResumedSr,
+    }) => {
+      vi.useFakeTimers();
+      await setLocale(locale, { includeDeferred: true });
+
+      const dispose = mountNamesisApp(root);
+      try {
+        // Enter multiplayer host room and start active input round
+        root.querySelector<HTMLButtonElement>("#btn-create-room")!.click();
+        await vi.advanceTimersByTimeAsync(100);
+        root.querySelector<HTMLButtonElement>("#btn-toggle-host-plays")!.click();
+        root.querySelector<HTMLButtonElement>("#btn-add-3-bots")!.click();
+        root.querySelector<HTMLButtonElement>("#btn-start-game")!.click();
+        await vi.advanceTimersByTimeAsync(3200);
+
+        // 1) #btn-mute: true toggle (aria-pressed changes, accessible name stays constant)
+        const muteBtn = root.querySelector<HTMLButtonElement>("#btn-mute")!;
+        expect(muteBtn.getAttribute("aria-pressed")).toBe("false");
+        const muteNameBefore = getAccessibleButtonName(muteBtn);
+        expect(muteNameBefore).toBe(expectedMuteName);
+
+        muteBtn.click();
+        expect(muteBtn.getAttribute("aria-pressed")).toBe("true");
+        expect(getAccessibleButtonName(muteBtn)).toBe(muteNameBefore);
+
+        muteBtn.click();
+        expect(muteBtn.getAttribute("aria-pressed")).toBe("false");
+        expect(getAccessibleButtonName(muteBtn)).toBe(muteNameBefore);
+
+        // 2) #btn-header-room-lock: true toggle (aria-pressed changes, fixed label matches visible text)
+        const lockBtn = root.querySelector<HTMLButtonElement>("#btn-header-room-lock")!;
+        expect(lockBtn.hidden).toBe(false);
+        expect(lockBtn.getAttribute("aria-pressed")).toBe("false");
+        const lockNameBefore = getAccessibleButtonName(lockBtn);
+        expect(lockNameBefore).toBe(expectedLockName);
+        expect(lockNameBefore).toContain(getVisibleButtonText(lockBtn));
+
+        lockBtn.click();
+        expect(lockBtn.getAttribute("aria-pressed")).toBe("true");
+        expect(getAccessibleButtonName(lockBtn)).toBe(lockNameBefore);
+        expect(getVisibleButtonText(lockBtn)).toBe(expectedLockName);
+
+        lockBtn.click();
+        expect(lockBtn.getAttribute("aria-pressed")).toBe("false");
+        expect(getAccessibleButtonName(lockBtn)).toBe(lockNameBefore);
+        expect(getVisibleButtonText(lockBtn)).toBe(expectedLockName);
+
+        // 3) #btn-lang-switcher: dynamic action button (no aria-pressed in any state)
+        const langBtn = root.querySelector<HTMLButtonElement>("#btn-lang-switcher")!;
+        expect(langBtn.getAttribute("aria-pressed")).toBeNull();
+        expect(getAccessibleButtonName(langBtn)).toContain(getVisibleButtonText(langBtn));
+
+        // 4) #btn-toggle-pause: dynamic action button (no aria-pressed, announces via announcePolite)
+        const pauseBtn = root.querySelector<HTMLButtonElement>("#btn-toggle-pause")!;
+        expect(pauseBtn.getAttribute("aria-pressed")).toBeNull();
+        expect(getAccessibleButtonName(pauseBtn)).toBe(expectedPauseText);
+
+        pauseBtn.click();
+        expect(pauseBtn.getAttribute("aria-pressed")).toBeNull();
+        expect(getAccessibleButtonName(pauseBtn)).toBe(expectedResumeText);
+        expect(getPoliteAnnouncementText()).toBe(expectedPausedSr);
+
+        pauseBtn.click();
+        expect(pauseBtn.getAttribute("aria-pressed")).toBeNull();
+        expect(getAccessibleButtonName(pauseBtn)).toBe(expectedPauseText);
+        expect(getPoliteAnnouncementText()).toBe(expectedResumedSr);
+      } finally {
+        dispose();
+      }
+    },
+  );
+});
+
+describe("iOS Safari audio recovery & gesture unlock lifecycle", () => {
+  type TestAudioState = AudioContextState | "interrupted";
+
+  class LifecycleMockAudioContext {
+    static instances: LifecycleMockAudioContext[] = [];
+    static defaultAutoResume = true;
+    state: TestAudioState = "suspended";
+    currentTime = 0;
+    destination = {};
+    autoResumeToRunning = LifecycleMockAudioContext.defaultAutoResume;
+    stateChangeListeners = new Set<EventListener>();
+
+    addEventListener = vi.fn((type: string, listener: EventListener) => {
+      if (type === "statechange") {
+        this.stateChangeListeners.add(listener);
+      }
+    });
+
+    removeEventListener = vi.fn((type: string, listener: EventListener) => {
+      if (type === "statechange") {
+        this.stateChangeListeners.delete(listener);
+      }
+    });
+
+    dispatchStateChange(nextState: TestAudioState): void {
+      this.state = nextState;
+      const ev = new Event("statechange");
+      for (const listener of [...this.stateChangeListeners]) {
+        listener(ev);
+      }
+    }
+
+    resume = vi.fn(() => {
+      if (this.autoResumeToRunning) {
+        this.state = "running";
+      }
+      return Promise.resolve();
+    });
+
+    close = vi.fn(() => {
+      this.state = "closed";
+      return Promise.resolve();
+    });
+
+    createOscillator = vi.fn(() => ({
+      type: "sine",
+      frequency: { setValueAtTime: vi.fn() },
+      connect: vi.fn(),
+      start: vi.fn(),
+      stop: vi.fn(),
+    }));
+
+    createGain = vi.fn(() => ({
+      gain: {
+        setValueAtTime: vi.fn(),
+        linearRampToValueAtTime: vi.fn(),
+        exponentialRampToValueAtTime: vi.fn(),
+      },
+      connect: vi.fn(),
+    }));
+
+    constructor() {
+      LifecycleMockAudioContext.instances.push(this);
+    }
+  }
+
+  let root: HTMLElement;
+  const originalAudioContext = (globalThis as Record<string, unknown>)["AudioContext"];
+  const originalVisibilityDescriptor = Object.getOwnPropertyDescriptor(document, "visibilityState");
+
+  const setDocumentVisibility = (state: DocumentVisibilityState): void => {
+    Object.defineProperty(document, "visibilityState", {
+      configurable: true,
+      get: () => state,
+    });
+  };
+
+  beforeEach(() => {
+    LifecycleMockAudioContext.instances = [];
+    LifecycleMockAudioContext.defaultAutoResume = true;
+    window.history.replaceState({}, "", "/");
+    localStorage.clear();
+    sessionStorage.clear();
+    (globalThis as Record<string, unknown>)["AudioContext"] = LifecycleMockAudioContext;
+    setDocumentVisibility("visible");
+    root = document.createElement("div");
+    document.body.appendChild(root);
+  });
+
+  afterEach(() => {
+    root.remove();
+    if (originalAudioContext === undefined) {
+      delete (globalThis as Record<string, unknown>)["AudioContext"];
+    } else {
+      (globalThis as Record<string, unknown>)["AudioContext"] = originalAudioContext;
+    }
+    if (originalVisibilityDescriptor) {
+      Object.defineProperty(document, "visibilityState", originalVisibilityDescriptor);
+    } else {
+      delete (document as unknown as Record<string, unknown>)["visibilityState"];
+    }
+    vi.restoreAllMocks();
+  });
+
+  it("keeps gesture listeners armed with passive pointerdown/touchstart until running, then disarms", () => {
+    const addSpy = vi.spyOn(document, "addEventListener");
+    const removeSpy = vi.spyOn(document, "removeEventListener");
+
+    const dispose = mountNamesisApp(root);
+    try {
+      expect(addSpy).toHaveBeenCalledWith("pointerdown", expect.any(Function), { passive: true });
+      expect(addSpy).toHaveBeenCalledWith("touchstart", expect.any(Function), { passive: true });
+      expect(addSpy).toHaveBeenCalledWith("click", expect.any(Function));
+      expect(addSpy).toHaveBeenCalledWith("keydown", expect.any(Function));
+      expect(addSpy).toHaveBeenCalledWith("visibilitychange", expect.any(Function));
+
+      // First gesture: simulate blocked resume (context stays suspended) -> listeners stay armed
+      LifecycleMockAudioContext.defaultAutoResume = false;
+      document.dispatchEvent(new Event("pointerdown"));
+      const ctx = LifecycleMockAudioContext.instances[0]!;
+      expect(ctx.resume).toHaveBeenCalledTimes(1);
+      expect(ctx.state).toBe("suspended");
+      expect(removeSpy).not.toHaveBeenCalledWith("pointerdown", expect.any(Function));
+
+      // Second gesture succeeds -> context reaches running and redundant gesture listeners are removed
+      ctx.autoResumeToRunning = true;
+      document.dispatchEvent(new Event("touchstart"));
+      expect(ctx.resume).toHaveBeenCalledTimes(2);
+      expect(ctx.state).toBe("running");
+
+      // Once running, redundant gesture unlock listeners are removed
+      expect(removeSpy).toHaveBeenCalledWith("pointerdown", expect.any(Function));
+      expect(removeSpy).toHaveBeenCalledWith("touchstart", expect.any(Function));
+      expect(removeSpy).toHaveBeenCalledWith("click", expect.any(Function));
+      expect(removeSpy).toHaveBeenCalledWith("keydown", expect.any(Function));
+    } finally {
+      dispose();
+    }
+  });
+
+  it("re-arms gesture listeners on statechange to interrupted/suspended and resumes on next tap or keydown", () => {
+    const dispose = mountNamesisApp(root);
+    try {
+      // Initial unlock via touchstart
+      document.dispatchEvent(new Event("touchstart"));
+      const ctx = LifecycleMockAudioContext.instances[0]!;
+      expect(ctx.resume).toHaveBeenCalledTimes(1);
+      expect(ctx.state).toBe("running");
+
+      // Simulate iOS interruption while audio was running
+      ctx.dispatchStateChange("interrupted");
+
+      // Next click re-unlocks the interrupted context
+      document.dispatchEvent(new MouseEvent("click"));
+      expect(ctx.resume).toHaveBeenCalledTimes(2);
+      expect(ctx.state).toBe("running");
+
+      // Simulate suspension -> next keydown re-unlocks
+      ctx.dispatchStateChange("suspended");
+      document.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter" }));
+      expect(ctx.resume).toHaveBeenCalledTimes(3);
+      expect(ctx.state).toBe("running");
+    } finally {
+      dispose();
+    }
+  });
+
+  it("attempts unlock on visibilitychange to visible and re-arms gesture listeners when still not running", () => {
+    const dispose = mountNamesisApp(root);
+    try {
+      document.dispatchEvent(new Event("pointerdown"));
+      const ctx = LifecycleMockAudioContext.instances[0]!;
+      expect(ctx.resume).toHaveBeenCalledTimes(1);
+
+      // Tab hidden -> visibilitychange does not unlock
+      ctx.autoResumeToRunning = false;
+      ctx.dispatchStateChange("interrupted");
+      setDocumentVisibility("hidden");
+      document.dispatchEvent(new Event("visibilitychange"));
+      expect(ctx.resume).toHaveBeenCalledTimes(1);
+
+      // Tab returns visible -> attempts unlock; since still interrupted, gesture listeners remain armed
+      setDocumentVisibility("visible");
+      document.dispatchEvent(new Event("visibilitychange"));
+      expect(ctx.resume).toHaveBeenCalledTimes(2);
+      expect(ctx.state).toBe("interrupted");
+
+      // Next user gesture succeeds and resumes audio
+      ctx.autoResumeToRunning = true;
+      document.dispatchEvent(new Event("touchstart"));
+      expect(ctx.resume).toHaveBeenCalledTimes(3);
+      expect(ctx.state).toBe("running");
+    } finally {
+      dispose();
+    }
+  });
+
+  it("detaches all gesture, visibilitychange, and statechange listeners cleanly on dispose()", () => {
+    const removeSpy = vi.spyOn(document, "removeEventListener");
+    const dispose = mountNamesisApp(root);
+
+    // Trigger context creation while keeping it interrupted so all listeners are armed at dispose time
+    document.dispatchEvent(new Event("pointerdown"));
+    const ctx = LifecycleMockAudioContext.instances[0]!;
+    ctx.dispatchStateChange("interrupted");
+
+    removeSpy.mockClear();
+    dispose();
+
+    expect(removeSpy).toHaveBeenCalledWith("pointerdown", expect.any(Function));
+    expect(removeSpy).toHaveBeenCalledWith("touchstart", expect.any(Function));
+    expect(removeSpy).toHaveBeenCalledWith("click", expect.any(Function));
+    expect(removeSpy).toHaveBeenCalledWith("keydown", expect.any(Function));
+    expect(removeSpy).toHaveBeenCalledWith("visibilitychange", expect.any(Function));
+    expect(ctx.removeEventListener).toHaveBeenCalledWith("statechange", expect.any(Function));
+    expect(ctx.stateChangeListeners.size).toBe(0);
+
+    // Post-dispose events do not attempt to resume
+    const resumeCallsAtDispose = ctx.resume.mock.calls.length;
+    document.dispatchEvent(new Event("pointerdown"));
+    document.dispatchEvent(new Event("visibilitychange"));
+    expect(ctx.resume).toHaveBeenCalledTimes(resumeCallsAtDispose);
+  });
+});
+
+describe("Local custom rule presets & stateless ?preset= deep links", () => {
+  let root: HTMLElement;
+
+  beforeEach(() => {
+    window.localStorage.clear();
+    window.sessionStorage.clear();
+    window.history.replaceState({}, "", "/");
+    resetI18nForTests();
+    root = document.createElement("div");
+    document.body.appendChild(root);
+  });
+
+  afterEach(() => {
+    root.remove();
+    window.localStorage.clear();
+    window.sessionStorage.clear();
+    window.history.replaceState({}, "", "/");
+    resetI18nForTests();
+    vi.restoreAllMocks();
+  });
+
+  it("saves, applies, copies a shareable ?preset= link, and deletes presets in #custom-rule-pool-drawer", async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText },
+      configurable: true,
+    });
+
+    const dispose = mountNamesisApp(root);
+    try {
+      root.querySelector<HTMLButtonElement>("#btn-create-room")!.click();
+      root.querySelector<HTMLButtonElement>("#btn-mode-custom")!.click();
+
+      const drawer = root.querySelector<HTMLElement>("#custom-rule-pool-drawer");
+      expect(drawer).not.toBeNull();
+      expect(drawer?.hidden).toBe(false);
+
+      // Select Spicy preset (7 rules) and save as "לילה חריף"
+      root.querySelector<HTMLButtonElement>("#btn-custom-preset-spicy")!.click();
+      const nameInput = root.querySelector<HTMLInputElement>("#inp-custom-preset-name")!;
+      nameInput.value = "לילה חריף";
+      root.querySelector<HTMLButtonElement>("#btn-save-custom-preset")!.click();
+
+      const savedList = loadRulePresets("IL");
+      expect(savedList).toHaveLength(1);
+      expect(savedList[0]?.name).toBe("לילה חריף");
+      expect(savedList[0]?.ruleIds).toHaveLength(7);
+
+      const chip = root.querySelector<HTMLElement>(`[data-preset-chip-id="${savedList[0]!.id}"]`);
+      expect(chip).not.toBeNull();
+      expect(chip?.dataset.presetActive).toBe("true");
+
+      // Switch to Classic (10 rules), then click the saved chip to re-apply the 7 Spicy rules
+      root.querySelector<HTMLButtonElement>("#btn-custom-preset-classic")!.click();
+      expect(
+        root.querySelector<HTMLElement>(`[data-preset-chip-id="${savedList[0]!.id}"]`)?.dataset
+          .presetActive,
+      ).toBe("false");
+
+      root
+        .querySelector<HTMLButtonElement>(`[data-preset-apply-id="${savedList[0]!.id}"]`)!
+        .click();
+      expect(root.querySelector("#custom-pool-count-badge")?.textContent).toContain("7");
+
+      // Copy preset link and verify clipboard payload + copied confirmation pill
+      root.querySelector<HTMLButtonElement>("#btn-copy-custom-preset-link")!.click();
+      await Promise.resolve();
+      await Promise.resolve();
+
+      expect(writeText).toHaveBeenCalledTimes(1);
+      const copiedUrl = String(writeText.mock.calls[0]?.[0] ?? "");
+      const parsed = extractRulePresetFromUrl(copiedUrl);
+      expect(parsed).not.toBeNull();
+      expect(parsed?.country).toBe("IL");
+      expect(parsed?.name).toBe("לילה חריף");
+      expect(parsed?.ruleIds).toHaveLength(7);
+      expect(root.querySelector<HTMLElement>("#custom-preset-copied-pill")?.hidden).toBe(false);
+
+      // Delete saved preset
+      root
+        .querySelector<HTMLButtonElement>(`[data-preset-delete-id="${savedList[0]!.id}"]`)!
+        .click();
+      expect(loadRulePresets("IL")).toEqual([]);
+      expect(root.querySelector("#custom-presets-empty-hint")).not.toBeNull();
+    } finally {
+      dispose();
+    }
+  });
+
+  it("imports a valid ?preset= URL on startup, cleans history via replaceState, and supports Save & Host", () => {
+    const presetRules = ["short_4", "long_7", "ends_a", "unisex"] as const;
+    const shareUrl = buildRulePresetUrl("https://namesis.app/", {
+      country: "US",
+      ruleIds: [...presetRules],
+      name: "Chaos Night",
+    })!;
+    const search = new URL(shareUrl).search;
+    window.history.replaceState({}, "", `/${search}`);
+
+    const dispose = mountNamesisApp(root);
+    try {
+      // ?preset= cleaned from browser history immediately after import
+      expect(window.location.search).toBe("");
+
+      const banner = root.querySelector<HTMLElement>("#home-imported-preset-banner");
+      expect(banner).not.toBeNull();
+      expect(banner?.dataset.importedPresetCountry).toBe("US");
+      expect(banner?.dataset.importedPresetRuleCount).toBe("4");
+      expect(banner?.querySelector("#home-imported-preset-heading")?.textContent).toBe(
+        "Chaos Night",
+      );
+
+      // Save to My Presets persists locally and updates button state
+      const saveBtn = root.querySelector<HTMLButtonElement>("#btn-save-imported-preset")!;
+      saveBtn.click();
+      expect(saveBtn.disabled).toBe(true);
+      expect(saveBtn.dataset.presetSaved).toBe("true");
+      const saved = loadRulePresets("US");
+      expect(saved).toHaveLength(1);
+      expect(saved[0]?.name).toBe("Chaos Night");
+      expect(saved[0]?.ruleIds).toEqual(["short_4", "long_7", "ends_a", "unisex"]);
+
+      // Host Room with These Rules launches lobby in Custom mode with US country & exact 4 rules checked
+      root.querySelector<HTMLButtonElement>("#btn-host-imported-preset")!.click();
+      const drawer = root.querySelector<HTMLElement>("#custom-rule-pool-drawer");
+      expect(drawer).not.toBeNull();
+      expect(drawer?.hidden).toBe(false);
+      expect(
+        root
+          .querySelector<HTMLButtonElement>("#btn-lobby-country-US")
+          ?.getAttribute("aria-pressed"),
+      ).toBe("true");
+      const checkedRules = Array.from(
+        drawer!.querySelectorAll<HTMLInputElement>('input[type="checkbox"]:checked'),
+      ).map((cb) => cb.dataset.customRuleId);
+      expect(checkedRules).toEqual(["short_4", "long_7", "ends_a", "unisex"]);
+    } finally {
+      dispose();
+    }
+  });
+
+  it("keeps ?room= precedence over ?preset= and falls back cleanly on invalid ?preset= payloads", () => {
+    // 1. ?room= wins over ?preset=
+    const shareUrl = buildRulePresetUrl("https://namesis.app/", {
+      country: "US",
+      ruleIds: ["starts_a", "ends_a"],
+      name: "Ignored Pack",
+    })!;
+    const presetSearch = new URL(shareUrl).search.slice(1);
+    window.history.replaceState({}, "", `/?room=K7P2M&${presetSearch}`);
+
+    const disposeRoom = mountNamesisApp(root);
+    try {
+      expect(root.querySelector("#home-imported-preset-banner")).toBeNull();
+      expect(root.querySelector<HTMLInputElement>("#inp-room")?.value).toBe("K7P2M");
+    } finally {
+      disposeRoom();
+    }
+
+    // 2. Malformed / XSS / zero-rule ?preset= falls back cleanly to normal Home screen
+    window.history.replaceState({}, "", "/?preset=0&c=US&n=%3Cscript%3Ealert(1)%3C%2Fscript%3E");
+    const disposeInvalid = mountNamesisApp(root);
+    try {
+      expect(root.querySelector("#home-imported-preset-banner")).toBeNull();
+      expect(root.querySelector("#btn-create-room")).not.toBeNull();
+      expect(loadRulePresets("US")).toEqual([]);
+    } finally {
+      disposeInvalid();
+    }
+  });
+});
+
+describe("Propagate relocalized nicknames into result and highlight records on live locale switch", () => {
+  let root: HTMLDivElement;
+
+  const makeLocaleSwitchRoom = (
+    phase: "results" | "podium",
+    initialLocale: "he" | "en",
+  ): RoomState => {
+    const code = phase === "results" ? "RLR01" : "RLP01";
+    const hostId = `host_${code}`;
+    const bot1Id = "bot_slot_0";
+    const bot2Id = "bot_slot_1";
+    const departedId = "p_departed";
+
+    const hostNick = initialLocale === "he" ? "מארח" : "Host";
+    const bot1Nick = initialLocale === "he" ? "יעל (בוט)" : "Maya (Bot)";
+    const bot2Nick = initialLocale === "he" ? "תומר (בוט)" : "Noah (Bot)";
+    const departedNick = "שחקן שעזב";
+
+    const base = createRoomState(code, {
+      roundsCount: 3,
+      roundDurationSec: 30,
+      hostPlays: true,
+      country: "IL",
+      resultsAutoAdvanceSec: 0,
+    });
+    base.phase = phase;
+    base.round = phase === "results" ? 1 : 2;
+    base.roundToken = phase === "results" ? 1 : 2;
+    base.constraint = "none";
+    base.usedConstraints = ["none"];
+    base.roundConstraints = phase === "results" ? { 1: "none" } : { 1: "none", 2: "none" };
+    base.players = {
+      [hostId]: makePlayer({
+        id: hostId,
+        nickname: hostNick,
+        isHost: true,
+        score: phase === "podium" ? 215 : 110,
+        validRounds: phase === "podium" ? 2 : 1,
+        firstPlaceCount: 1,
+        bestRarityCount: 12,
+      }),
+      [bot1Id]: makePlayer({
+        id: bot1Id,
+        nickname: bot1Nick,
+        isBot: true,
+        botDifficulty: "hard",
+        avatarEmoji: "🦊",
+        avatarColor: "orange",
+        score: phase === "podium" ? 190 : 85,
+        validRounds: phase === "podium" ? 2 : 1,
+        firstPlaceCount: phase === "podium" ? 1 : 0,
+        bestRarityCount: 18,
+      }),
+      [bot2Id]: makePlayer({
+        id: bot2Id,
+        nickname: bot2Nick,
+        isBot: true,
+        botDifficulty: "medium",
+        avatarEmoji: "🦉",
+        avatarColor: "sky",
+        score: phase === "podium" ? 120 : 60,
+        validRounds: phase === "podium" ? 2 : 1,
+        firstPlaceCount: 0,
+        bestRarityCount: 39800,
+      }),
+    };
+
+    const round1: RoundResult[] = [
+      {
+        playerId: hostId,
+        nickname: hostNick,
+        submittedName: "צוף",
+        canonicalName: "צוף",
+        count: 12,
+        status: "valid",
+        rank: 1,
+        basePoints: 100,
+        rarityBonus: 20,
+        points: 120,
+        rarityTier: "legendary",
+        rarityPct: 98,
+        source: "local_db",
+      },
+      {
+        playerId: bot1Id,
+        nickname: bot1Nick,
+        submittedName: "דוד",
+        canonicalName: "דוד",
+        count: 45120,
+        status: "duplicate",
+        rank: null,
+        basePoints: 0,
+        rarityBonus: 0,
+        points: 0,
+        rarityTier: null,
+        rarityPct: 0,
+        source: "local_db",
+      },
+      {
+        playerId: bot2Id,
+        nickname: bot2Nick,
+        submittedName: "דוד",
+        canonicalName: "דוד",
+        count: 45120,
+        status: "duplicate",
+        rank: null,
+        basePoints: 0,
+        rarityBonus: 0,
+        points: 0,
+        rarityTier: null,
+        rarityPct: 0,
+        source: "local_db",
+      },
+      {
+        playerId: departedId,
+        nickname: departedNick,
+        submittedName: "אורי",
+        canonicalName: "אורי",
+        count: 18200,
+        status: "valid",
+        rank: 2,
+        basePoints: 75,
+        rarityBonus: 0,
+        points: 75,
+        rarityTier: "familiar",
+        rarityPct: 35,
+        source: "local_db",
+      },
+    ];
+
+    const round2: RoundResult[] = [
+      {
+        playerId: bot1Id,
+        nickname: bot1Nick,
+        submittedName: "נבו",
+        canonicalName: "נבו",
+        count: 18,
+        status: "valid",
+        rank: 1,
+        basePoints: 100,
+        rarityBonus: 20,
+        points: 120,
+        rarityTier: "legendary",
+        rarityPct: 99,
+        source: "local_db",
+      },
+      {
+        playerId: hostId,
+        nickname: hostNick,
+        submittedName: "אלמוג",
+        canonicalName: "אלמוג",
+        count: 1540,
+        status: "valid",
+        rank: 2,
+        basePoints: 75,
+        rarityBonus: 0,
+        points: 75,
+        rarityTier: "rare",
+        rarityPct: 72,
+        source: "local_db",
+      },
+      {
+        playerId: bot2Id,
+        nickname: bot2Nick,
+        submittedName: "נועה",
+        canonicalName: "נועה",
+        count: 39800,
+        status: "valid",
+        rank: 3,
+        basePoints: 50,
+        rarityBonus: 0,
+        points: 50,
+        rarityTier: "mainstream",
+        rarityPct: 12,
+        source: "local_db",
+      },
+    ];
+
+    base.roundResults = phase === "results" ? { 1: round1 } : { 1: round1, 2: round2 };
+    base.rarestOverall =
+      phase === "podium"
+        ? { name: "נבו", count: 18, playerId: bot1Id, nickname: bot1Nick, round: 2 }
+        : { name: "צוף", count: 12, playerId: hostId, nickname: hostNick, round: 1 };
+    base.mostCommonOverall = {
+      name: "נועה",
+      count: 39800,
+      playerId: bot2Id,
+      nickname: bot2Nick,
+      round: 2,
+    };
+    base.mostConsistentPlayer = {
+      playerId: hostId,
+      nickname: hostNick,
+      validRounds: 2,
+      firstPlaceCount: 1,
+      bestRarityCount: 12,
+    };
+    base.totalDuplicateCollisions = 1;
+    return base;
+  };
+
+  beforeEach(() => {
+    localStorage.clear();
+    resetI18nForTests();
+    root = document.createElement("div");
+    document.body.appendChild(root);
+    botsLoader.register(botsModule);
+  });
+
+  afterEach(() => {
+    botsLoader.register(botsModule);
+    resetI18nForTests();
+    vi.restoreAllMocks();
+    root.remove();
+  });
+
+  it("propagates relocalized host and bot nicknames on Results across Hebrew-to-English and English-to-Hebrew switches while preserving departed players", async () => {
+    const savedRoom = makeLocaleSwitchRoom("results", "he");
+    saveHostSession({
+      roomCode: savedRoom.code,
+      relayHostToken: "tok_rlr01",
+      hostNickname: "מארח",
+      localPlayerId: `host_${savedRoom.code}`,
+      room: savedRoom,
+      savedAt: Date.now(),
+    });
+
+    const dispose = mountNamesisApp(root);
+    try {
+      const resumeBtn = root.querySelector<HTMLButtonElement>("#btn-resume-host-session");
+      expect(resumeBtn).not.toBeNull();
+      resumeBtn!.click();
+
+      await vi.waitFor(() => {
+        expect(root.querySelector("#btn-next-round")).not.toBeNull();
+      });
+
+      // Switch Hebrew -> English
+      await setLocale("en", { persist: false });
+
+      await vi.waitFor(() => {
+        const text = root.textContent ?? "";
+        expect(text).toContain("Host");
+        expect(text).toContain("Maya (Bot)");
+        expect(text).toContain("Noah (Bot)");
+      });
+
+      const enText = root.textContent ?? "";
+      // Cards, duplicate callout, ultra-rare banner, and standings should have no stale Hebrew default/bot nicknames
+      expect(enText).not.toContain("מארח");
+      expect(enText).not.toContain("יעל (בוט)");
+      expect(enText).not.toContain("תומר (בוט)");
+      // Departed player nickname must be preserved
+      expect(enText).toContain("שחקן שעזב");
+
+      const hostTransport = vi.mocked(createHostTransport).mock.results.at(-1)?.value as
+        | { broadcast: ReturnType<typeof vi.fn> }
+        | undefined;
+      const lastBroadcastEn = hostTransport?.broadcast.mock.calls.at(-1)?.[0] as
+        | RoomState
+        | undefined;
+      expect(
+        lastBroadcastEn?.roundResults[1]?.find((r) => r.playerId === "host_RLR01")?.nickname,
+      ).toBe("Host");
+      expect(
+        lastBroadcastEn?.roundResults[1]?.find((r) => r.playerId === "bot_slot_0")?.nickname,
+      ).toBe("Maya (Bot)");
+      expect(
+        lastBroadcastEn?.roundResults[1]?.find((r) => r.playerId === "bot_slot_1")?.nickname,
+      ).toBe("Noah (Bot)");
+      expect(
+        lastBroadcastEn?.roundResults[1]?.find((r) => r.playerId === "p_departed")?.nickname,
+      ).toBe("שחקן שעזב");
+
+      // Switch back English -> Hebrew
+      await setLocale("he", { persist: false });
+
+      await vi.waitFor(() => {
+        const text = root.textContent ?? "";
+        expect(text).toContain("מארח");
+        expect(text).toContain("יעל (בוט)");
+        expect(text).toContain("תומר (בוט)");
+      });
+
+      const heText = root.textContent ?? "";
+      expect(heText).not.toContain("Maya (Bot)");
+      expect(heText).not.toContain("Noah (Bot)");
+      expect(heText).toContain("שחקן שעזב");
+    } finally {
+      dispose();
+    }
+  });
+
+  it("propagates relocalized nicknames on Podium (highlights, recaps, share text) across Hebrew-to-English and English-to-Hebrew switches", async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText },
+      configurable: true,
+    });
+
+    const savedRoom = makeLocaleSwitchRoom("podium", "he");
+    saveHostSession({
+      roomCode: savedRoom.code,
+      relayHostToken: "tok_rlp01",
+      hostNickname: "מארח",
+      localPlayerId: `host_${savedRoom.code}`,
+      room: savedRoom,
+      savedAt: Date.now(),
+    });
+
+    const dispose = mountNamesisApp(root);
+    try {
+      root.querySelector<HTMLButtonElement>("#btn-resume-host-session")!.click();
+
+      await vi.waitFor(() => {
+        expect(root.querySelector("#btn-share-summary")).not.toBeNull();
+      });
+
+      // Switch Hebrew -> English
+      await setLocale("en", { persist: false });
+
+      await vi.waitFor(() => {
+        const text = root.textContent ?? "";
+        expect(text).toContain("Host");
+        expect(text).toContain("Maya (Bot)");
+        expect(text).toContain("Noah (Bot)");
+      });
+
+      const enText = root.textContent ?? "";
+      expect(enText).not.toContain("מארח");
+      expect(enText).not.toContain("יעל (בוט)");
+      expect(enText).not.toContain("תומר (בוט)");
+      // Departed player in round 1 recap is preserved
+      expect(enText).toContain("שחקן שעזב");
+
+      const hostTransport = vi.mocked(createHostTransport).mock.results.at(-1)?.value as
+        | { broadcast: ReturnType<typeof vi.fn> }
+        | undefined;
+      const lastBroadcastEn = hostTransport?.broadcast.mock.calls.at(-1)?.[0] as
+        | RoomState
+        | undefined;
+      expect(lastBroadcastEn?.rarestOverall?.nickname).toBe("Maya (Bot)");
+      expect(lastBroadcastEn?.mostCommonOverall?.nickname).toBe("Noah (Bot)");
+      expect(lastBroadcastEn?.mostConsistentPlayer?.nickname).toBe("Host");
+
+      // Verify share summary text uses relocalized English nickname
+      root.querySelector<HTMLButtonElement>("#btn-share-summary")!.click();
+      await vi.waitFor(() => {
+        expect(writeText).toHaveBeenCalledTimes(1);
+      });
+      const enShareText = String(writeText.mock.calls[0]?.[0] ?? "");
+      expect(enShareText).toContain("Maya (Bot)");
+      expect(enShareText).toContain("Host");
+      expect(enShareText).not.toContain("יעל (בוט)");
+      expect(enShareText).not.toContain("מארח");
+
+      // Switch English -> Hebrew
+      await setLocale("he", { persist: false });
+
+      await vi.waitFor(() => {
+        const text = root.textContent ?? "";
+        expect(text).toContain("מארח");
+        expect(text).toContain("יעל (בוט)");
+        expect(text).toContain("תומר (בוט)");
+      });
+
+      const heText = root.textContent ?? "";
+      expect(heText).not.toContain("Maya (Bot)");
+      expect(heText).not.toContain("Noah (Bot)");
+
+      root.querySelector<HTMLButtonElement>("#btn-share-summary")!.click();
+      await vi.waitFor(() => {
+        expect(writeText).toHaveBeenCalledTimes(2);
+      });
+      const heShareText = String(writeText.mock.calls[1]?.[0] ?? "");
+      expect(heShareText).toContain("יעל (בוט)");
+      expect(heShareText).toContain("מארח");
+      expect(heShareText).not.toContain("Maya (Bot)");
+    } finally {
+      dispose();
+    }
+  });
+
+  it("remounts active Results and Podium views after async botsLoader.load() completes during live locale switch", async () => {
+    for (const phase of ["results", "podium"] as const) {
+      localStorage.clear();
+      resetI18nForTests();
+      root.innerHTML = "";
+
+      const savedRoom = makeLocaleSwitchRoom(phase, "he");
+      saveHostSession({
+        roomCode: savedRoom.code,
+        relayHostToken: `tok_async_${phase}`,
+        hostNickname: "מארח",
+        localPlayerId: `host_${savedRoom.code}`,
+        room: savedRoom,
+        savedAt: Date.now(),
+      });
+
+      // Reset botsLoader so subscribeLocale takes the async botsLoader.load() path
+      botsLoader.reset();
+      let resolveBots!: (mod: typeof botsModule) => void;
+      const botsPromise = new Promise<typeof botsModule>((resolve) => {
+        resolveBots = resolve;
+      });
+      vi.spyOn(botsLoader, "prefetch").mockImplementation(() => {});
+      vi.spyOn(botsLoader, "load").mockReturnValueOnce(botsPromise);
+
+      const dispose = mountNamesisApp(root);
+      try {
+        root.querySelector<HTMLButtonElement>("#btn-resume-host-session")!.click();
+        const readySelector = phase === "results" ? "#btn-next-round" : "#btn-share-summary";
+        await vi.waitFor(() => {
+          expect(root.querySelector(readySelector)).not.toBeNull();
+        });
+
+        await setLocale("en", { persist: false });
+
+        // Host nickname updates synchronously while bot names await async botsLoader.load()
+        expect(root.textContent ?? "").toContain("Host");
+        expect(root.textContent ?? "").not.toContain("מארח");
+
+        // Resolve async bot loader -> should propagate bot nicknames and remount Results/Podium
+        resolveBots(botsModule);
+
+        await vi.waitFor(() => {
+          const text = root.textContent ?? "";
+          expect(text).toContain("Maya (Bot)");
+          expect(text).toContain("Noah (Bot)");
+          expect(text).not.toContain("יעל (בוט)");
+          expect(text).not.toContain("תומר (בוט)");
+        });
+
+        // Departed player nickname still preserved
+        expect(root.textContent ?? "").toContain("שחקן שעזב");
+      } finally {
+        dispose();
+        vi.restoreAllMocks();
+      }
     }
   });
 });

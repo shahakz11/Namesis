@@ -9,6 +9,8 @@
  */
 
 import { loadUiLanguage, saveUiLanguage } from "@/network/storage";
+import { extractLocaleFromUrl } from "@/network/url";
+import { recordChunkLoad } from "@/telemetry/rum";
 import { isValidUiLocale, type UiLocale } from "@/types";
 import type { DeferredTranslationKey } from "./deferredHe";
 import { type CoreTranslationKey, heCatalog } from "./he";
@@ -28,18 +30,28 @@ let enCoreCatalogCache: TranslationCatalog | null = null;
 let enCoreCatalogPromise: Promise<TranslationCatalog> | null = null;
 const extraHeCatalog: Record<string, string> = {};
 let extraHeCatalogCount = 0;
+let heDeferredCatalogLoaded = false;
+let heDeferredCatalogPromise: Promise<void> | null = null;
 const extraEnCatalog: Record<string, string> = {};
 let enDeferredCatalogLoaded = false;
 let enDeferredCatalogPromise: Promise<void> | null = null;
+let deferredEnglishFallbackRendered = false;
 let localeRequestSeq = 0;
 
+function nowPerfMs(): number {
+  return typeof performance !== "undefined" && typeof performance.now === "function"
+    ? performance.now()
+    : Date.now();
+}
+
 /**
- * Registers additional Hebrew catalog entries from lazy-loaded UI chunks
- * (screens, modals) without adding them to the initial entry bundle.
+ * Registers additional Hebrew catalog entries from the deferred Hebrew chunk
+ * without adding them to the initial entry bundle.
  */
 export function registerHeCatalog(entries: Readonly<Record<string, string>>): void {
   Object.assign(extraHeCatalog, entries);
   extraHeCatalogCount = Object.keys(extraHeCatalog).length;
+  heDeferredCatalogLoaded = true;
 }
 
 /**
@@ -49,9 +61,10 @@ export function registerHeCatalog(entries: Readonly<Record<string, string>>): vo
 export function registerEnCatalog(entries: Readonly<Record<string, string>>): void {
   Object.assign(extraEnCatalog, entries);
   enDeferredCatalogLoaded = true;
+  deferredEnglishFallbackRendered = false;
 }
 
-function hasExtraHeCatalog(): boolean {
+export function hasExtraHeCatalog(): boolean {
   return extraHeCatalogCount > 0;
 }
 
@@ -75,6 +88,10 @@ export function isEnglishCatalogLoaded(): boolean {
 
 export function isDeferredEnglishCatalogLoaded(): boolean {
   return enDeferredCatalogLoaded;
+}
+
+export function isDeferredHebrewCatalogLoaded(): boolean {
+  return heDeferredCatalogLoaded;
 }
 
 function isVitestRuntime(): boolean {
@@ -112,19 +129,32 @@ function readNavigatorLanguages(): readonly string[] {
 }
 
 export interface ResolveInitialLocaleOptions {
+  urlSearch?: string | null;
   saved?: UiLocale | null;
   browserLanguages?: readonly string[] | null;
 }
 
 /**
  * Resolves the initial UI locale:
- * 1. Explicit persisted user choice in `namesis_ui_lang_v1` (always wins).
- * 2. Browser language preference (`navigator.languages` / `navigator.language`).
+ * 1. Explicit `?lang=he|en` query parameter in the URL (highest precedence for direct entry).
+ * 2. Explicit persisted user choice in `namesis_ui_lang_v1`.
+ * 3. Browser language preference (`navigator.languages` / `navigator.language`).
  *    Skipped automatically in Vitest unless `browserLanguages` is explicitly
  *    provided so hermetic jsdom tests remain deterministic in Hebrew.
- * 3. Default `"he"`.
+ * 4. Default `"he"`.
  */
 export function resolveInitialLocale(options: ResolveInitialLocaleOptions = {}): UiLocale {
+  const urlSearch =
+    options.urlSearch !== undefined
+      ? options.urlSearch
+      : typeof window !== "undefined" && window.location
+        ? window.location.search
+        : "";
+  const urlLocale = urlSearch ? extractLocaleFromUrl(urlSearch) : null;
+  if (urlLocale) {
+    return urlLocale;
+  }
+
   const saved = options.saved !== undefined ? options.saved : loadUiLanguage();
   if (isValidUiLocale(saved)) {
     return saved;
@@ -189,16 +219,45 @@ export async function ensureDeferredEnglishCatalog(): Promise<void> {
     return;
   }
   if (!enDeferredCatalogPromise) {
+    const startMs = nowPerfMs();
     enDeferredCatalogPromise = import("./deferredEn")
       .then((deferredMod) => {
+        const hadFallback = deferredEnglishFallbackRendered;
         registerEnCatalog(deferredMod.deferredEnCatalog);
+        recordChunkLoad("deferredEn", Math.max(0, nowPerfMs() - startMs), "ok");
+        if (activeLocale === "en" && hasExtraHeCatalog() && hadFallback) {
+          notifyListeners(activeLocale);
+        }
       })
       .catch((err) => {
         enDeferredCatalogPromise = null;
+        recordChunkLoad("deferredEn", Math.max(0, nowPerfMs() - startMs), "error");
         throw err;
       });
   }
   return enDeferredCatalogPromise;
+}
+
+/**
+ * Lazily loads the deferred Hebrew catalog (`./deferredHe`) on demand using a
+ * single-flight promise. Clears the pending promise on failure so subsequent
+ * attempts can retry cleanly.
+ */
+export async function ensureDeferredHebrewCatalog(): Promise<void> {
+  if (heDeferredCatalogLoaded) {
+    return;
+  }
+  if (!heDeferredCatalogPromise) {
+    heDeferredCatalogPromise = import("./deferredHe")
+      .then((deferredMod) => {
+        registerHeCatalog(deferredMod.deferredHeCatalog);
+      })
+      .catch((err) => {
+        heDeferredCatalogPromise = null;
+        throw err;
+      });
+  }
+  return heDeferredCatalogPromise;
 }
 
 function notifyListeners(locale: UiLocale): void {
@@ -242,10 +301,21 @@ export async function setLocale(
         return activeLocale;
       }
     }
+  } else {
+    const shouldLoadDeferred = options.includeDeferred ?? enDeferredCatalogLoaded;
+    if (shouldLoadDeferred && !heDeferredCatalogLoaded) {
+      await ensureDeferredHebrewCatalog();
+      if (seq !== localeRequestSeq) {
+        return activeLocale;
+      }
+    }
   }
 
   const changed = activeLocale !== target;
   activeLocale = target;
+  if (target === "he") {
+    deferredEnglishFallbackRendered = false;
+  }
 
   if (persist) {
     saveUiLanguage(target);
@@ -302,6 +372,15 @@ function interpolate(template: string, params?: TranslationParams): string {
 export function tLocale(locale: UiLocale, key: TranslationKey, params?: TranslationParams): string {
   const heLookup = (heCatalog as TranslationCatalog)[key] ?? extraHeCatalog[key];
   const enLookup = enCoreCatalogCache?.[key] ?? extraEnCatalog[key];
+  if (
+    locale === "en" &&
+    activeLocale === "en" &&
+    !enDeferredCatalogLoaded &&
+    enLookup === undefined &&
+    Object.hasOwn(extraHeCatalog, key)
+  ) {
+    deferredEnglishFallbackRendered = true;
+  }
   const template = locale === "en" ? (enLookup ?? heLookup) : heLookup;
   return interpolate(template ?? key, params);
 }
@@ -310,7 +389,12 @@ export function tLocale(locale: UiLocale, key: TranslationKey, params?: Translat
  * Returns true if `key` is a valid compile-time translation key in the catalog.
  */
 export function hasTranslationKey(key: string): key is TranslationKey {
-  return Object.hasOwn(heCatalog, key) || Object.hasOwn(extraHeCatalog, key);
+  return (
+    Object.hasOwn(heCatalog, key) ||
+    Object.hasOwn(extraHeCatalog, key) ||
+    (enCoreCatalogCache !== null && Object.hasOwn(enCoreCatalogCache, key)) ||
+    Object.hasOwn(extraEnCatalog, key)
+  );
 }
 
 /**
@@ -341,6 +425,28 @@ export function formatLocalizedList(
 }
 
 /**
+ * Formats a numeric rank with locale-appropriate ordinal suffixes
+ * (`"1st"`, `"2nd"`, `"3rd"`, `"4th"`, `"11th"`, `"21st"` in English;
+ * plain digits in Hebrew where `"מקום {rank}"` is used).
+ */
+export function formatRankOrdinal(rank: number, locale: UiLocale = activeLocale): string {
+  if (locale !== "en") return String(rank);
+  const absRank = Math.abs(Math.trunc(rank));
+  const mod100 = absRank % 100;
+  if (mod100 >= 11 && mod100 <= 13) return `${rank}th`;
+  switch (absRank % 10) {
+    case 1:
+      return `${rank}st`;
+    case 2:
+      return `${rank}nd`;
+    case 3:
+      return `${rank}rd`;
+    default:
+      return `${rank}th`;
+  }
+}
+
+/**
  * Resets in-memory i18n state for hermetic unit tests.
  */
 export function resetI18nForTests(options?: {
@@ -349,6 +455,7 @@ export function resetI18nForTests(options?: {
 }): void {
   localeRequestSeq += 1;
   activeLocale = "he";
+  deferredEnglishFallbackRendered = false;
   listeners.clear();
   if (options?.clearCatalogCache) {
     enCoreCatalogCache = null;
@@ -364,6 +471,8 @@ export function resetI18nForTests(options?: {
       delete extraHeCatalog[key];
     }
     extraHeCatalogCount = 0;
+    heDeferredCatalogLoaded = false;
+    heDeferredCatalogPromise = null;
   }
   applyDocumentLocale("he");
 }

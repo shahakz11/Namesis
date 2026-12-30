@@ -22,7 +22,7 @@ import {
   unifyFinalLetters,
 } from "@/engine/normalize";
 import { getLocale, t } from "@/i18n";
-import { recordShardFetch } from "@/telemetry/rum";
+import { recordShardFetch } from "@/telemetry/rumState";
 import { getNameInsightsShardIndex } from "./nameInsightsShard";
 
 export interface NameInsightsDecade {
@@ -367,7 +367,7 @@ export function preloadNameInsights(
 
   const shardIndex = getNameInsightsShardIndex(norm, country);
   void getShard(country, shardIndex).catch(() => {
-    // Swallow preload errors; explicit `loadNameInsights` calls will retry.
+    // benign-catch: swallow preload errors; explicit loadNameInsights calls will retry
   });
 }
 

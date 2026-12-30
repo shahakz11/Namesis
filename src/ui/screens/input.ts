@@ -10,6 +10,7 @@
 
 import {
   Check,
+  CheckCircle2,
   Clock,
   Eye,
   LoaderCircle,
@@ -24,15 +25,12 @@ import {
   Sparkles,
   TriangleAlert,
   X,
+  Zap,
 } from "lucide";
 import { getCountryMeta } from "@/data/countryMeta";
 import { getConstraintById, validateLiveInput } from "@/engine";
-import { registerHeCatalog, t } from "@/i18n";
-import { deferredHeCatalog } from "@/i18n/deferredHe";
+import { t } from "@/i18n";
 import { classifyErrorKind, reportDiagnostic } from "@/telemetry/diagnostics";
-
-registerHeCatalog(deferredHeCatalog);
-
 import {
   type AppRole,
   DEFAULT_COUNTRY_CODE,
@@ -41,10 +39,15 @@ import {
   type Player,
   type RoomState,
   resolveGameCountry,
+  resolveRoundMultiplier,
   type UiLocale,
 } from "@/types";
 import { announceAssertive, announcePolite } from "../announcer";
-import { applyCountryNameAttributes, applyUiLocaleAttributes } from "../bidi";
+import {
+  applyCountryNameAttributes,
+  applyUiLocaleAttributes,
+  syncCountryInputAttributes,
+} from "../bidi";
 import { createPlayerAvatarBadge } from "../components/avatarBadge";
 import {
   createKickConfirmationController,
@@ -60,14 +63,26 @@ import {
   isFocusWithin,
   mutateContainerPreservingFocus,
   setFieldError,
+  syncActionButton,
   transferFocusIfContained,
 } from "../dom";
+import {
+  loadShadowGuess,
+  pruneShadowGuessForRoomRound,
+  saveShadowGuess,
+} from "../shadowGuessStore";
 
 const LIVE_FEEDBACK_BASE_CLASS = "text-xs sm:text-sm font-bold text-center";
 const SUBMIT_BTN_BASE_CLASS =
   "w-full min-h-[54px] rounded-2xl disabled:opacity-45 disabled:pointer-events-none font-black text-lg px-5 inline-flex items-center justify-center gap-2 transition";
 const SUBMIT_BTN_READY_CLASS = `${SUBMIT_BTN_BASE_CLASS} btn-primary-glow text-white`;
 const SUBMIT_BTN_BLOCKED_CLASS = `${SUBMIT_BTN_BASE_CLASS} bg-slate-800/80 border border-slate-700/80 text-slate-300 hover:bg-slate-800`;
+const SHADOW_BTN_BASE_CLASS =
+  "w-full min-h-[54px] rounded-full disabled:opacity-45 disabled:pointer-events-none font-black text-lg px-5 inline-flex items-center justify-center gap-2 transition active:scale-[0.98]";
+const SHADOW_BTN_READY_CLASS = `${SHADOW_BTN_BASE_CLASS} bg-gradient-to-r from-cyan-500 to-indigo-500 hover:from-cyan-400 hover:to-indigo-400 text-white shadow-[0_8px_24px_-6px_rgba(34,211,238,0.45)]`;
+const SHADOW_BTN_BLOCKED_CLASS = `${SHADOW_BTN_BASE_CLASS} bg-slate-800/80 border border-slate-700/80 text-slate-300 hover:bg-slate-800`;
+const SHADOW_CARD_BASE_CLASS =
+  "glass-card rounded-3xl p-5 sm:p-6 space-y-3.5 border border-cyan-400/45 bg-gradient-to-b from-cyan-500/10 to-indigo-500/5 shadow-[0_0_32px_-8px_rgba(34,211,238,0.2)]";
 const ROUND_EXTENSION_MS = 15_000;
 const MAX_ROUND_EXTENSIONS = 3;
 const LIVE_FEEDBACK_ANNOUNCE_DEBOUNCE_MS = 250;
@@ -132,6 +147,7 @@ export interface InputCallbacks {
 
 export interface InputOptions {
   soloMode?: boolean;
+  dailyChallenge?: boolean;
   locale?: UiLocale;
   isOffline?: () => boolean;
 }
@@ -145,6 +161,9 @@ export interface InputView {
 }
 
 const GUESS_SEND_TIMEOUT_MS = 8_000;
+const COMPACT_MOBILE_MAX_WIDTH = 640;
+const COMPACT_MOBILE_MAX_HEIGHT = 520;
+const COMPACT_MOBILE_KEYBOARD_DELTA = 150;
 
 export function createInputScreen(
   initialRoom: RoomState,
@@ -168,6 +187,13 @@ export function createInputScreen(
       : undefined;
   const localCanPlay = Boolean(!isSpectator && localPlayer && !localPlayer.joinedMidRound);
   const localJoinedMidRound = Boolean(!isSpectator && localPlayer && localPlayer.joinedMidRound);
+  const isShadowPlayAlong = isSpectator || localJoinedMidRound;
+
+  pruneShadowGuessForRoomRound(initialRoom.code, initialRoom.round);
+  let shadowLockedGuessText = isShadowPlayAlong
+    ? (loadShadowGuess(initialRoom.code, initialRoom.round) ?? "")
+    : "";
+  let isEditingShadowGuess = false;
 
   const initialSubmission = localPlayerId
     ? getOwnRecordValue(initialRoom.submissions[initialRoom.round], localPlayerId)
@@ -235,7 +261,7 @@ export function createInputScreen(
     "div",
     {
       className:
-        "w-full h-2.5 rounded-full bg-slate-900/90 border border-slate-700/70 overflow-hidden",
+        "input-timer-progress w-full h-2.5 rounded-full bg-slate-900/90 border border-slate-700/70 overflow-hidden",
       attrs: {
         role: "progressbar",
         "aria-label": t("input.timerProgressAria"),
@@ -250,13 +276,13 @@ export function createInputScreen(
 
   const topStrip = el(
     "div",
-    { className: "w-full space-y-2.5" },
+    { className: "input-top-strip w-full space-y-2.5" },
     el(
       "div",
-      { className: "flex items-center justify-between gap-3" },
+      { className: "input-top-strip-row flex items-center justify-between gap-3" },
       el("div", {
         className:
-          "px-3.5 py-1.5 rounded-full glass-pill text-xs sm:text-sm font-black text-indigo-200",
+          "input-round-pill px-3.5 py-1.5 rounded-full glass-pill text-xs sm:text-sm font-black text-indigo-200",
         text: t("input.roundCounter", {
           round: initialRoom.round,
           roundsCount: initialRoom.settings.roundsCount,
@@ -268,35 +294,93 @@ export function createInputScreen(
     timerSrAlert,
   );
 
+  const ruleDescriptionEl = applyUiLocaleAttributes(
+    el("p", {
+      className: "input-rule-desc text-sm text-slate-200",
+      text:
+        initialRoom.constraint === "none"
+          ? getCountryMeta(initialRoom.settings.country).openConstraintDescription
+          : constraint.description,
+      on: {
+        click: () => {
+          const expanded = ruleDescriptionEl.dataset.ruleExpanded === "true";
+          ruleDescriptionEl.dataset.ruleExpanded = expanded ? "false" : "true";
+        },
+      },
+    }),
+    uiLocale,
+  );
+
+  // Final Round 2× Double Points Banner (mounted once; never recreated on timer ticks or SYNC_ROOM)
+  const isDoublePoints =
+    resolveRoundMultiplier(initialRoom, { dailyChallenge: options.dailyChallenge }) > 1;
+  const doublePointsBanner = isDoublePoints
+    ? el(
+        "div",
+        {
+          id: "input-double-points-banner",
+          className:
+            "w-full rounded-2xl border border-amber-400/60 bg-amber-400/15 px-4 py-2.5 flex items-center justify-center gap-2.5 flex-wrap text-center shadow-[0_0_24px_rgba(245,158,11,0.22)]",
+          dataset: { doublePoints: "true" },
+        },
+        el(
+          "span",
+          {
+            className:
+              "inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-amber-400 text-slate-950 text-xs font-black shrink-0",
+          },
+          icon(Zap, "w-3.5 h-3.5 shrink-0"),
+          el(
+            "span",
+            {},
+            t("input.finalRoundDoublePrefix"),
+            el("bdi", { attrs: { dir: "ltr" }, text: "2×" }),
+            t("input.finalRoundDoubleSuffix"),
+          ),
+        ),
+        el("span", {
+          className: "text-xs sm:text-sm font-bold text-amber-100",
+          text: t("input.finalRoundDoubleDesc"),
+        }),
+      )
+    : null;
+
   // Constraint Banner
   const constraintBanner = el(
     "section",
     {
-      className: "glass-card-highlight w-full rounded-3xl px-5 py-4 text-center space-y-1",
+      className:
+        "input-constraint-banner glass-card-highlight w-full rounded-3xl px-5 py-4 text-center space-y-1",
     },
     el(
       "div",
-      { className: "inline-flex items-center gap-1.5 text-xs font-bold text-amber-300" },
+      {
+        className:
+          "input-constraint-badge inline-flex items-center gap-1.5 text-xs font-bold text-amber-300",
+      },
       icon(Sparkles, "w-3.5 h-3.5"),
       el("span", { text: t("input.constraintBadge") }),
     ),
-    applyUiLocaleAttributes(
-      el("h1", {
-        className: "text-xl sm:text-2xl font-black text-white",
-        text: constraint.label,
-      }),
-      uiLocale,
+    el(
+      "div",
+      { className: "input-rule-title-wrap" },
+      icon(Sparkles, "input-rule-title-sparkle hidden w-3.5 h-3.5 text-amber-400 shrink-0"),
+      applyUiLocaleAttributes(
+        el("h1", {
+          className: "input-rule-title text-xl sm:text-2xl font-black text-white",
+          text: constraint.label,
+        }),
+        uiLocale,
+      ),
     ),
-    applyUiLocaleAttributes(
-      el("p", {
-        className: "text-sm text-slate-200",
-        text:
-          initialRoom.constraint === "none"
-            ? getCountryMeta(initialRoom.settings.country).openConstraintDescription
-            : constraint.description,
-      }),
-      uiLocale,
-    ),
+    ruleDescriptionEl,
+  );
+
+  const stickyHeader = el(
+    "header",
+    { className: "input-sticky-header w-full flex flex-col gap-4" },
+    topStrip,
+    constraintBanner,
   );
 
   // Guess Card Slot (only swaps on explicit confirmed submit / edit toggle; NEVER touched on sync/timer ticks!)
@@ -308,6 +392,12 @@ export function createInputScreen(
   let cancelEditBtn: HTMLButtonElement | null = null;
   let lockedGuessIndicatorText: HTMLElement | null = null;
   let editGuessBtn: HTMLButtonElement | null = null;
+  let shadowInput: HTMLInputElement | null = null;
+  let shadowLabel: HTMLLabelElement | null = null;
+  let shadowLiveFeedbackEl: HTMLElement | null = null;
+  let shadowSubmitBtn: HTMLButtonElement | null = null;
+  let shadowEditBtn: HTMLButtonElement | null = null;
+  let shadowCancelEditBtn: HTMLButtonElement | null = null;
   let submittedCountHint: HTMLElement | null = null;
   let isRoomPaused = Boolean(initialRoom.isPaused);
   let isRoomFinalizing = initialRoom.phase === "finalizing" || initialRoom.isFinalizingRound;
@@ -343,6 +433,20 @@ export function createInputScreen(
     const cancelDisabled = submitState === "sending" || isRoomFinalizing;
     if (cancelEditBtn && cancelEditBtn.disabled !== cancelDisabled) {
       cancelEditBtn.disabled = cancelDisabled;
+    }
+    const shadowDisabled = !canAcceptInput();
+    if (shadowInput && shadowInput.disabled !== shadowDisabled) {
+      shadowInput.disabled = shadowDisabled;
+    }
+    if (shadowSubmitBtn && shadowSubmitBtn.disabled !== shadowDisabled) {
+      shadowSubmitBtn.disabled = shadowDisabled;
+    }
+    if (shadowEditBtn && shadowEditBtn.disabled !== shadowDisabled) {
+      shadowEditBtn.disabled = shadowDisabled;
+    }
+    const shadowCancelDisabled = isRoomFinalizing;
+    if (shadowCancelEditBtn && shadowCancelEditBtn.disabled !== shadowCancelDisabled) {
+      shadowCancelEditBtn.disabled = shadowCancelDisabled;
     }
   };
 
@@ -526,26 +630,24 @@ export function createInputScreen(
       }
     };
 
-    guessInput = applyCountryNameAttributes(
-      el("input", {
-        id: "inp-guess",
-        className:
-          "namesis-input w-full min-h-[60px] rounded-2xl bg-slate-950/85 border-2 px-4 text-center text-2xl sm:text-3xl font-black text-white placeholder:text-lg placeholder:font-medium transition",
-        attrs: {
-          type: "text",
-          autocomplete: "off",
-          autocorrect: "off",
-          autocapitalize: "off",
-          spellcheck: "false",
-          enterkeyhint: "send",
-          maxlength: "30",
-          placeholder: activeCountryMeta.inputPlaceholder,
-          "aria-describedby": "live-constraint-feedback",
-        },
-      }),
-      activeCountry,
-    );
+    guessInput = el("input", {
+      id: "inp-guess",
+      className:
+        "namesis-input w-full min-h-[60px] rounded-2xl bg-slate-950/85 border-2 px-4 text-center text-2xl sm:text-3xl font-black text-white placeholder:text-lg placeholder:font-medium transition",
+      attrs: {
+        type: "text",
+        autocomplete: "off",
+        autocorrect: "off",
+        autocapitalize: "off",
+        spellcheck: "false",
+        enterkeyhint: "send",
+        maxlength: "30",
+        placeholder: activeCountryMeta.inputPlaceholder,
+        "aria-describedby": "live-constraint-feedback",
+      },
+    });
     guessInput.value = initialValue;
+    syncCountryInputAttributes(guessInput, activeCountry, uiLocale);
 
     const clearLiveFeedback = (): void => {
       clearLiveFeedbackAnnounceTimer();
@@ -587,6 +689,11 @@ export function createInputScreen(
         clearSubmitError();
       }
       if (guessInput) {
+        syncCountryInputAttributes(
+          guessInput,
+          resolveGameCountry(latestRoom.settings.country),
+          uiLocale,
+        );
         updateLiveFeedback(guessInput.value);
       }
     });
@@ -627,7 +734,7 @@ export function createInputScreen(
     const form = el(
       "form",
       {
-        className: "glass-card rounded-3xl p-5 sm:p-6 space-y-3.5",
+        className: "input-guess-form glass-card rounded-3xl p-5 sm:p-6 flex flex-col gap-3.5",
         attrs: { novalidate: true },
         on: {
           keydown: (ev) => {
@@ -833,59 +940,365 @@ export function createInputScreen(
     }
   };
 
-  if (isSpectator) {
-    guessCardSlot.appendChild(
+  const buildShadowBadge = (): HTMLElement =>
+    el(
+      "div",
+      { className: "flex justify-center" },
+      el(
+        "div",
+        {
+          className:
+            "inline-flex items-center gap-1.5 px-3.5 py-1 rounded-full bg-cyan-500/15 border border-cyan-400/35 text-cyan-200 text-xs font-bold",
+        },
+        icon(isSpectator ? Eye : Sparkles, "w-3.5 h-3.5 text-cyan-300 shrink-0"),
+        el("span", {
+          text: isSpectator ? t("input.shadowSpectatorBadge") : t("input.shadowMidRoundBadge"),
+        }),
+      ),
+    );
+
+  const shadowCardId = isSpectator ? "spectator-watch-card" : "mid-round-shadow-card";
+
+  const renderShadowLockedCard = (guessText: string): void => {
+    const shouldMoveFocus = isFocusWithin(guessCardSlot);
+    clearLiveFeedbackAnnounceTimer();
+    lastAnnouncedLiveFeedback = "";
+    shadowLockedGuessText = guessText;
+    isEditingShadowGuess = false;
+    shadowInput = null;
+    shadowLabel = null;
+    shadowLiveFeedbackEl = null;
+    shadowSubmitBtn = null;
+    shadowCancelEditBtn = null;
+
+    const lockedHeading = el("h2", {
+      className: "text-xl font-black text-white",
+      text: t("input.shadowLockedHeading"),
+      attrs: { tabindex: "-1" },
+    });
+
+    shadowEditBtn = el(
+      "button",
+      {
+        id: "btn-edit-shadow-guess",
+        className:
+          "min-h-[44px] px-4 rounded-xl bg-slate-800/90 hover:bg-slate-700 disabled:opacity-40 disabled:pointer-events-none border border-cyan-400/40 text-slate-100 text-sm font-bold inline-flex items-center justify-center gap-2 transition",
+        attrs: { type: "button", disabled: !canAcceptInput() },
+        on: {
+          click: () => {
+            if (!canAcceptInput()) return;
+            isEditingShadowGuess = true;
+            renderShadowGuessForm(shadowLockedGuessText);
+            if (shadowInput && !shadowInput.disabled) {
+              shadowInput.focus();
+              const len = shadowInput.value.length;
+              shadowInput.setSelectionRange(len, len);
+            }
+          },
+        },
+      },
+      icon(Pencil, "w-4 h-4 text-cyan-300"),
+      el("span", { text: t("input.shadowEditBtn") }),
+    );
+
+    guessCardSlot.replaceChildren(
       el(
         "section",
         {
-          id: "spectator-watch-card",
-          className:
-            "glass-card rounded-3xl p-6 text-center space-y-3 border border-cyan-400/35 bg-gradient-to-b from-indigo-500/10 to-cyan-500/5",
-          attrs: { role: "status", "aria-live": "polite" },
+          id: shadowCardId,
+          className: `${SHADOW_CARD_BASE_CLASS} text-center`,
+          dataset: { shadowPlayAlong: "true", shadowLocked: "true" },
         },
+        buildShadowBadge(),
         el(
           "div",
           {
             className:
               "w-12 h-12 mx-auto rounded-2xl bg-cyan-500/15 border border-cyan-400/35 text-cyan-300 flex items-center justify-center",
           },
-          icon(Eye, "w-6 h-6"),
+          icon(Lock, "w-6 h-6"),
         ),
-        el(
-          "div",
-          {
+        lockedHeading,
+        applyCountryNameAttributes(
+          el("div", {
+            id: "shadow-locked-guess-value",
             className:
-              "inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-cyan-500/15 border border-cyan-400/35 text-cyan-200 text-xs font-bold",
-          },
-          el("span", { text: t("input.spectatorBadge") }),
+              "inline-block px-5 py-2 rounded-2xl bg-slate-950/80 border border-cyan-400/30 text-2xl font-black text-cyan-200",
+            text: guessText,
+          }),
+          latestRoom.settings.country,
         ),
-        el("h2", {
-          className: "text-xl font-black text-white",
-          text: t("input.spectatorTitle"),
-        }),
         el("p", {
-          className: "text-sm text-slate-200 leading-relaxed max-w-md mx-auto",
-          text: t("input.spectatorDesc"),
+          className: "text-xs sm:text-sm text-slate-300",
+          text: isSpectator ? t("input.shadowLockedCaption") : t("input.shadowMidRoundCaption"),
         }),
+        el("div", { className: "pt-1 flex justify-center" }, shadowEditBtn),
       ),
     );
-  } else if (localJoinedMidRound) {
-    guessCardSlot.appendChild(
+
+    syncInteractiveLockState();
+    if (shouldMoveFocus) {
+      focusFirstAvailable(shadowEditBtn, lockedHeading);
+    }
+  };
+
+  const renderShadowGuessForm = (initialValue = ""): void => {
+    clearLiveFeedbackAnnounceTimer();
+    lastAnnouncedLiveFeedback = "";
+    shadowEditBtn = null;
+    shadowCancelEditBtn = null;
+
+    const activeCountry = resolveGameCountry(latestRoom.settings.country);
+    const activeCountryMeta = getCountryMeta(activeCountry);
+
+    const liveFeedbackText = el("span");
+    const liveFeedbackIconSlot = el("span", {
+      className: "inline-flex items-center shrink-0",
+      attrs: { hidden: true },
+    });
+    const liveFeedbackMsg = applyUiLocaleAttributes(
       el(
-        "section",
+        "p",
         {
-          className: "glass-card rounded-3xl p-6 text-center space-y-2.5",
+          id: "shadow-live-feedback",
+          className: `${LIVE_FEEDBACK_BASE_CLASS} inline-flex items-center justify-center gap-1.5 text-slate-300`,
+          attrs: { hidden: true },
         },
-        el("h2", {
-          className: "text-xl font-black text-amber-300",
-          text: t("input.midRoundTitle"),
-        }),
-        el("p", {
-          className: "text-sm text-slate-200 leading-relaxed",
-          text: t("input.midRoundDesc"),
-        }),
+        liveFeedbackIconSlot,
+        liveFeedbackText,
       ),
+      uiLocale,
     );
+    shadowLiveFeedbackEl = liveFeedbackMsg;
+
+    const submitErrorMsg = el("p", {
+      id: "shadow-submit-error-msg",
+      className: `${LIVE_FEEDBACK_BASE_CLASS} text-rose-300`,
+      attrs: { hidden: true },
+    });
+
+    const feedbackSlot = el(
+      "div",
+      {
+        id: "shadow-feedback-slot",
+        className: "min-h-[2rem] flex items-center justify-center",
+      },
+      liveFeedbackMsg,
+      submitErrorMsg,
+    );
+
+    const localShadowSubmitBtn = el(
+      "button",
+      {
+        id: "btn-lock-shadow-guess",
+        className: SHADOW_BTN_BLOCKED_CLASS,
+        attrs: { type: "submit", "aria-disabled": "true" },
+      },
+      el("span", {
+        text: isEditingShadowGuess ? t("input.shadowUpdateBtn") : t("input.shadowLockBtn"),
+      }),
+    );
+    shadowSubmitBtn = localShadowSubmitBtn;
+
+    const showCancelEdit = isEditingShadowGuess && Boolean(shadowLockedGuessText);
+    const cancelShadowEdit = (): void => {
+      if (isRoomFinalizing || !shadowLockedGuessText) return;
+      renderShadowLockedCard(shadowLockedGuessText);
+      announcePolite(t("input.editCancelledSr", { guess: shadowLockedGuessText }));
+    };
+
+    const localCancelShadowBtn = showCancelEdit
+      ? el(
+          "button",
+          {
+            id: "btn-cancel-shadow-edit",
+            className:
+              "w-full min-h-[54px] rounded-full bg-slate-800/90 hover:bg-slate-700 disabled:opacity-45 disabled:pointer-events-none border border-slate-600/80 text-slate-200 font-bold text-base px-5 inline-flex items-center justify-center gap-2 transition",
+            attrs: { type: "button", disabled: isRoomFinalizing },
+            on: { click: cancelShadowEdit },
+          },
+          icon(X, "w-4 h-4 text-slate-400"),
+          el("span", { text: t("input.cancelEdit") }),
+        )
+      : null;
+    shadowCancelEditBtn = localCancelShadowBtn;
+
+    const actionRow = localCancelShadowBtn
+      ? el(
+          "div",
+          { className: "grid grid-cols-1 sm:grid-cols-2 gap-3" },
+          localShadowSubmitBtn,
+          localCancelShadowBtn,
+        )
+      : localShadowSubmitBtn;
+
+    const syncShadowBtnState = (canSubmit: boolean): void => {
+      if (canSubmit) {
+        localShadowSubmitBtn.removeAttribute("aria-disabled");
+        localShadowSubmitBtn.className = SHADOW_BTN_READY_CLASS;
+      } else {
+        localShadowSubmitBtn.setAttribute("aria-disabled", "true");
+        localShadowSubmitBtn.className = SHADOW_BTN_BLOCKED_CLASS;
+      }
+    };
+
+    const localShadowInput = applyCountryNameAttributes(
+      el("input", {
+        id: "inp-shadow-guess",
+        className:
+          "namesis-input w-full min-h-[60px] rounded-2xl bg-slate-950/85 border-2 border-slate-700/80 focus:border-cyan-400 px-4 text-center text-2xl sm:text-3xl font-black text-white placeholder:text-lg placeholder:font-medium transition",
+        attrs: {
+          type: "text",
+          autocomplete: "off",
+          autocorrect: "off",
+          autocapitalize: "off",
+          spellcheck: "false",
+          enterkeyhint: "done",
+          maxlength: "30",
+          placeholder: activeCountryMeta.inputPlaceholder,
+          "aria-describedby": "shadow-live-feedback",
+        },
+      }),
+      activeCountry,
+    );
+    shadowInput = localShadowInput;
+    localShadowInput.value = initialValue;
+
+    const clearShadowFeedback = (): void => {
+      clearLiveFeedbackAnnounceTimer();
+      lastAnnouncedLiveFeedback = "";
+      if (!liveFeedbackMsg.hidden || liveFeedbackText.textContent) {
+        liveFeedbackMsg.hidden = true;
+        liveFeedbackText.textContent = "";
+        liveFeedbackIconSlot.hidden = true;
+        liveFeedbackIconSlot.replaceChildren();
+      }
+    };
+
+    const updateShadowLiveFeedback = (rawValue: string): void => {
+      if (!rawValue.trim()) {
+        clearShadowFeedback();
+        syncShadowBtnState(false);
+        return;
+      }
+      const currentCountry = resolveGameCountry(latestRoom.settings.country);
+      // Spoiler-free syntax and deterministic-constraint validation ONLY;
+      // NEVER query NameDatabase during the input phase.
+      const result = validateLiveInput(rawValue, initialRoom.constraint, currentCountry, uiLocale);
+      syncShadowBtnState(result.canSubmit);
+      applyUiLocaleAttributes(liveFeedbackMsg, uiLocale);
+      liveFeedbackMsg.className = `${LIVE_FEEDBACK_BASE_CLASS} inline-flex items-center justify-center gap-1.5 ${getLiveFeedbackToneClass(result)}`;
+      if (result.level === "valid" && result.matchesConstraint !== "deferred") {
+        liveFeedbackText.textContent = result.message.replace(/\s*✓\s*$/u, "");
+        liveFeedbackIconSlot.replaceChildren(icon(CheckCircle2, "w-4 h-4 text-emerald-400"));
+        liveFeedbackIconSlot.hidden = false;
+      } else {
+        liveFeedbackText.textContent = result.message;
+        liveFeedbackIconSlot.replaceChildren();
+        liveFeedbackIconSlot.hidden = true;
+      }
+      liveFeedbackMsg.hidden = false;
+      scheduleLiveFeedbackAnnounce(result.message);
+    };
+
+    const clearShadowError = (): void => {
+      if (!submitErrorMsg.hidden || submitErrorMsg.textContent) {
+        submitErrorMsg.hidden = true;
+        submitErrorMsg.textContent = "";
+      }
+      setFieldError(shadowInput, "shadow-submit-error-msg", false);
+    };
+
+    localShadowInput.addEventListener("input", () => {
+      if (!submitErrorMsg.hidden || localShadowInput.getAttribute("aria-invalid") === "true") {
+        clearShadowError();
+      }
+      updateShadowLiveFeedback(localShadowInput.value);
+    });
+
+    shadowLabel = applyUiLocaleAttributes(
+      el("label", {
+        className: "sr-only",
+        text: activeCountryMeta.inputLabel,
+        attrs: { for: "inp-shadow-guess" },
+      }),
+      uiLocale,
+    );
+
+    const form = el(
+      "form",
+      {
+        id: shadowCardId,
+        className: SHADOW_CARD_BASE_CLASS,
+        attrs: { novalidate: true },
+        dataset: { shadowPlayAlong: "true", shadowLocked: "false" },
+        on: {
+          keydown: (ev) => {
+            if (
+              ev.key === "Escape" &&
+              isEditingShadowGuess &&
+              !isRoomFinalizing &&
+              shadowLockedGuessText
+            ) {
+              ev.preventDefault();
+              ev.stopPropagation();
+              cancelShadowEdit();
+            }
+          },
+          submit: (ev) => {
+            ev.preventDefault();
+            if (!shadowInput || shadowInput.disabled || !canAcceptInput()) {
+              return;
+            }
+            const raw = shadowInput.value.trim();
+            const currentCountry = resolveGameCountry(latestRoom.settings.country);
+            const result = validateLiveInput(raw, initialRoom.constraint, currentCountry, uiLocale);
+            if (!result.canSubmit) {
+              syncShadowBtnState(false);
+              clearShadowFeedback();
+              applyUiLocaleAttributes(submitErrorMsg, uiLocale);
+              submitErrorMsg.textContent = result.message;
+              submitErrorMsg.hidden = false;
+              setFieldError(shadowInput, "shadow-submit-error-msg", true);
+              announceAssertive(result.message);
+              shadowInput.focus();
+              return;
+            }
+
+            // Strictly client-local: NEVER call callbacks.onSubmitGuess or send network traffic!
+            clearShadowFeedback();
+            clearShadowError();
+            saveShadowGuess(latestRoom.code, latestRoom.round, raw);
+            renderShadowLockedCard(raw);
+            announcePolite(t("input.shadowLockedSr", { guess: raw }));
+          },
+        },
+      },
+      buildShadowBadge(),
+      shadowLabel,
+      shadowInput,
+      feedbackSlot,
+      actionRow,
+      el("p", {
+        className: "text-xs text-slate-300/85 text-center leading-relaxed",
+        text: isSpectator ? t("input.shadowCaption") : t("input.shadowMidRoundCaption"),
+      }),
+    );
+
+    if (initialValue.trim()) {
+      updateShadowLiveFeedback(initialValue);
+    }
+
+    guessCardSlot.replaceChildren(form);
+    syncInteractiveLockState();
+  };
+
+  if (isShadowPlayAlong) {
+    if (shadowLockedGuessText) {
+      renderShadowLockedCard(shadowLockedGuessText);
+    } else {
+      renderShadowGuessForm();
+    }
   } else if (localCanPlay) {
     if (hasSubmittedLocally) {
       renderLockedSubmissionCard(confirmedGuessText);
@@ -913,7 +1326,7 @@ export function createInputScreen(
           id: "btn-toggle-pause",
           className:
             "min-h-[44px] px-4 rounded-xl bg-slate-800/90 hover:bg-slate-700 disabled:opacity-40 disabled:pointer-events-none border border-slate-600/80 text-slate-100 text-sm font-bold inline-flex items-center justify-center gap-2 transition",
-          attrs: { type: "button", "aria-pressed": "false" },
+          attrs: { type: "button" },
           on: { click: () => callbacks.onTogglePause?.() },
         },
         icon(Pause, "w-4 h-4 text-amber-300"),
@@ -1368,16 +1781,46 @@ export function createInputScreen(
     "div",
     {
       className:
-        "relative z-10 flex-1 w-full max-w-2xl mx-auto px-4 pb-10 pt-2 flex flex-col items-center gap-4",
+        "input-screen relative z-10 flex-1 w-full max-w-2xl mx-auto px-4 pb-10 pt-2 flex flex-col items-center gap-4",
     },
-    topStrip,
-    constraintBanner,
+    stickyHeader,
+    doublePointsBanner,
     pausedBanner,
     finalizingBanner,
     scoringErrorBanner,
     isSpectator || localCanPlay || localJoinedMidRound ? guessCardSlot : null,
     progressCard,
   );
+
+  const computeCompactMobile = (): boolean => {
+    if (typeof window === "undefined") return false;
+    const vv = window.visualViewport;
+    const viewportWidth = vv ? vv.width : window.innerWidth;
+    if (viewportWidth >= COMPACT_MOBILE_MAX_WIDTH) return false;
+    const viewportHeight = vv ? vv.height : window.innerHeight;
+    const shrunkByKeyboard = vv
+      ? window.innerHeight - vv.height > COMPACT_MOBILE_KEYBOARD_DELTA
+      : false;
+    return viewportHeight <= COMPACT_MOBILE_MAX_HEIGHT || shrunkByKeyboard;
+  };
+
+  const syncCompactMobileState = (): void => {
+    const compact = computeCompactMobile();
+    main.dataset.compactMobile = compact ? "true" : "false";
+    if (!compact && ruleDescriptionEl.dataset.ruleExpanded === "true") {
+      ruleDescriptionEl.dataset.ruleExpanded = "false";
+    }
+  };
+
+  const visualViewport = typeof window !== "undefined" ? window.visualViewport : null;
+  const handleViewportResize = (): void => {
+    syncCompactMobileState();
+  };
+  syncCompactMobileState();
+  visualViewport?.addEventListener("resize", handleViewportResize);
+  if (typeof window !== "undefined") {
+    window.addEventListener("resize", handleViewportResize);
+  }
 
   let alertedUrgent = false;
   let lastDisplayedSec = initialSecs;
@@ -1767,7 +2210,7 @@ export function createInputScreen(
       pauseToggleBtn.disabled = isFinalizing;
       if (isPaused !== lastPauseButtonState) {
         lastPauseButtonState = isPaused;
-        pauseToggleBtn.setAttribute("aria-pressed", String(isPaused));
+        syncActionButton(pauseToggleBtn);
         if (isPaused) {
           pauseToggleBtn.className =
             "min-h-[44px] px-4 rounded-xl btn-action-emerald disabled:opacity-40 disabled:pointer-events-none border border-emerald-400/70 text-white text-sm font-bold inline-flex items-center justify-center gap-2 transition";
@@ -1815,7 +2258,7 @@ export function createInputScreen(
 
     const activeCountryMeta = getCountryMeta(room.settings.country);
     if (guessInput) {
-      applyCountryNameAttributes(guessInput, room.settings.country);
+      syncCountryInputAttributes(guessInput, room.settings.country, uiLocale);
       if (guessInput.getAttribute("placeholder") !== activeCountryMeta.inputPlaceholder) {
         guessInput.setAttribute("placeholder", activeCountryMeta.inputPlaceholder);
       }
@@ -1828,6 +2271,21 @@ export function createInputScreen(
     }
     if (liveFeedbackMsgEl) {
       applyUiLocaleAttributes(liveFeedbackMsgEl, uiLocale);
+    }
+    if (shadowInput) {
+      applyCountryNameAttributes(shadowInput, room.settings.country);
+      if (shadowInput.getAttribute("placeholder") !== activeCountryMeta.inputPlaceholder) {
+        shadowInput.setAttribute("placeholder", activeCountryMeta.inputPlaceholder);
+      }
+    }
+    if (shadowLabel) {
+      if (shadowLabel.textContent !== activeCountryMeta.inputLabel) {
+        shadowLabel.textContent = activeCountryMeta.inputLabel;
+      }
+      applyUiLocaleAttributes(shadowLabel, uiLocale);
+    }
+    if (shadowLiveFeedbackEl) {
+      applyUiLocaleAttributes(shadowLiveFeedbackEl, uiLocale);
     }
     if (finalizingBannerTextEl.textContent !== activeCountryMeta.finalizingBannerText) {
       finalizingBannerTextEl.textContent = activeCountryMeta.finalizingBannerText;
@@ -1872,6 +2330,10 @@ export function createInputScreen(
       }
     },
     dispose: () => {
+      visualViewport?.removeEventListener("resize", handleViewportResize);
+      if (typeof window !== "undefined") {
+        window.removeEventListener("resize", handleViewportResize);
+      }
       kickConfirmController.dispose();
       clearSendTimeout();
       clearLiveFeedbackAnnounceTimer();

@@ -1,4 +1,8 @@
+// @vitest-environment node
+import type { Server } from "node:http";
+import type { AddressInfo } from "node:net";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { createAppServer } from "./index";
 import {
   type RelayLogRecord,
   setRelayLogLevelForTests,
@@ -44,15 +48,12 @@ async function post(
   data: Record<string, unknown>;
 }> {
   const headers: Record<string, string> = { "Content-Type": "application/json" };
-  if (clientIp) {
-    headers["x-nf-client-connection-ip"] = clientIp;
-  }
   const req = new Request("https://namesis.netlify.app/api/room", {
     method: "POST",
     headers,
     body: JSON.stringify(body),
   });
-  const res = await handler(req);
+  const res = await handler(req, clientIp ? { ip: clientIp } : undefined);
   expect(res.headers.get("Cache-Control")).toBe("no-store");
   return {
     status: res.status,
@@ -2826,15 +2827,12 @@ async function postToInstance(
   data: Record<string, unknown>;
 }> {
   const headers: Record<string, string> = { "Content-Type": "application/json" };
-  if (clientIp) {
-    headers["x-nf-client-connection-ip"] = clientIp;
-  }
   const req = new Request("https://namesis.netlify.app/api/room", {
     method: "POST",
     headers,
     body: JSON.stringify(body),
   });
-  const res = await mod.default(req);
+  const res = await mod.default(req, clientIp ? { ip: clientIp } : undefined);
   return {
     status: res.status,
     headers: res.headers,
@@ -3245,6 +3243,274 @@ describe("netlify/functions/room Blob-backed client quotas and multi-instance ra
     expect(closeRes.status).toBe(200);
 
     expect(listMemoryStoreKeysForTests("room:CLN01:")).toEqual([]);
+  });
+
+  it("coordinates overlapping host_poll acknowledgments with concurrent client_send calls with zero quota CAS retries and zero inbox rebuild lists", async () => {
+    const shared = createSharedBlobStore();
+    const delay = () => new Promise<void>((resolve) => setTimeout(resolve, 2));
+    let tracking = false;
+    let quotaCasFailures = 0;
+    let inboxListCalls = 0;
+
+    const instrumentedStore: BlobStoreLike = {
+      async get(key) {
+        await delay();
+        return shared.store.get(key);
+      },
+      async getWithMetadata(key) {
+        await delay();
+        return shared.store.getWithMetadata(key);
+      },
+      async set(key, value, options) {
+        await delay();
+        const result = await shared.store.set(key, value, options);
+        if (tracking && key === "room:OVR01:inbox_quota" && !result.modified) {
+          quotaCasFailures += 1;
+        }
+        return result;
+      },
+      async delete(key) {
+        await delay();
+        return shared.store.delete(key);
+      },
+      async list(options) {
+        await delay();
+        if (tracking && options?.prefix === "room:OVR01:inbox:") {
+          inboxListCalls += 1;
+        }
+        return shared.store.list(options);
+      },
+    };
+
+    const logs: Array<Extract<RelayLogRecord, { event: "relay.request" }>> = [];
+    setRelayLogLevelForTests("info");
+    setRelayLogSinkForTests((_line, record) => {
+      if (tracking && record.event === "relay.request") {
+        logs.push(record);
+      }
+    });
+    setStoreForTests(instrumentedStore);
+
+    try {
+      expect(
+        (await post({ action: "host_open", code: "OVR01", hostToken: "host-ovr1" }, "192.0.2.1"))
+          .status,
+      ).toBe(200);
+
+      const playerCount = 6;
+      const tokens: string[] = [];
+      for (let i = 1; i <= playerCount; i += 1) {
+        const joinRes = await post(
+          {
+            action: "client_send",
+            code: "OVR01",
+            senderId: `ovr_sender_${i}`,
+            payload: { type: "JOIN", playerId: `p_${i}`, nickname: `Player ${i}` },
+          },
+          `198.51.100.${i}`,
+        );
+        expect(joinRes.status).toBe(200);
+        tokens.push(joinRes.data["clientToken"] as string);
+      }
+
+      const initialPoll = await post(
+        { action: "host_poll", code: "OVR01", hostToken: "host-ovr1", afterSeq: 0 },
+        "192.0.2.1",
+      );
+      expect(initialPoll.status).toBe(200);
+      const joinAckIds = (initialPoll.data["messages"] as Array<{ id: string }>).map((m) => m.id);
+      expect(joinAckIds).toHaveLength(playerCount);
+
+      tracking = true;
+      const [sendResults, ackPollRes] = await Promise.all([
+        Promise.all(
+          tokens.map((clientToken, idx) =>
+            post(
+              {
+                action: "client_send",
+                code: "OVR01",
+                senderId: `ovr_sender_${idx + 1}`,
+                clientToken,
+                payload: {
+                  type: "SUBMIT_GUESS",
+                  playerId: `p_${idx + 1}`,
+                  round: 1,
+                  guess: "נועה",
+                },
+              },
+              `198.51.100.${idx + 1}`,
+            ),
+          ),
+        ),
+        post(
+          {
+            action: "host_poll",
+            code: "OVR01",
+            hostToken: "host-ovr1",
+            afterSeq: 0,
+            ackIds: joinAckIds,
+          },
+          "192.0.2.1",
+        ),
+      ]);
+      tracking = false;
+
+      expect(ackPollRes.status).toBe(200);
+      expect(sendResults.every((r) => r.status === 200)).toBe(true);
+      expect(quotaCasFailures).toBe(0);
+      // Only host_poll lists inboxPrefix; client_send performs 0 inbox rebuild lists
+      expect(inboxListCalls).toBe(1);
+      expect(logs).toHaveLength(playerCount + 1);
+      expect(logs.every((record) => record.casRetries === 0)).toBe(true);
+
+      const remainingInboxKeys = [...shared.backing.keys()].filter((k) =>
+        k.startsWith("room:OVR01:inbox:"),
+      );
+      expect(remainingInboxKeys).toHaveLength(playerCount);
+
+      const rawQuota = shared.backing.get("room:OVR01:inbox_quota")?.value;
+      expect(rawQuota).toBeDefined();
+      const parsedQuota = JSON.parse(rawQuota ?? "{}") as {
+        total?: number;
+        invalidated?: boolean;
+      };
+      expect(parsedQuota.invalidated).toBeUndefined();
+      expect(parsedQuota.total).toBe(playerCount);
+    } finally {
+      setRelayLogSinkForTests(null);
+      setRelayLogLevelForTests(null);
+    }
+  });
+
+  it("releases withInProcessRoomLock before sleepCasJitter so other same-room client_send calls proceed during a forced quota CAS retry", async () => {
+    const shared = createSharedBlobStore();
+    const events: string[] = [];
+    let injectQuotaConflict = false;
+    let conflictInjected = false;
+    let resolveConflictHit!: () => void;
+    const conflictHitPromise = new Promise<void>((resolve) => {
+      resolveConflictHit = resolve;
+    });
+
+    const faultStore: BlobStoreLike = {
+      get: (key) => shared.store.get(key),
+      getWithMetadata: (key) => shared.store.getWithMetadata(key),
+      delete: (key) => shared.store.delete(key),
+      list: (options) => shared.store.list(options),
+      async set(key, value, options) {
+        if (injectQuotaConflict && !conflictInjected && key === "room:CAS01:inbox_quota") {
+          conflictInjected = true;
+          events.push("sender_1_cas_conflict");
+          resolveConflictHit();
+          return { modified: false };
+        }
+        const result = await shared.store.set(key, value, options);
+        if (conflictInjected && key === "room:CAS01:inbox_quota" && result.modified) {
+          events.push("quota_write_committed");
+        }
+        return result;
+      },
+    };
+
+    const logs: Array<Extract<RelayLogRecord, { event: "relay.request" }>> = [];
+    let captureLogs = false;
+    setRelayLogLevelForTests("info");
+    setRelayLogSinkForTests((_line, record) => {
+      if (captureLogs && record.event === "relay.request" && record.action === "client_send") {
+        logs.push(record);
+      }
+    });
+    setStoreForTests(faultStore);
+
+    try {
+      expect(
+        (await post({ action: "host_open", code: "CAS01", hostToken: "host-cas1" }, "192.0.2.1"))
+          .status,
+      ).toBe(200);
+
+      const join1 = await post(
+        {
+          action: "client_send",
+          code: "CAS01",
+          senderId: "cas_sender_1",
+          payload: { type: "JOIN", playerId: "p1", nickname: "Alice" },
+        },
+        "198.51.100.1",
+      );
+      const join2 = await post(
+        {
+          action: "client_send",
+          code: "CAS01",
+          senderId: "cas_sender_2",
+          payload: { type: "JOIN", playerId: "p2", nickname: "Bob" },
+        },
+        "198.51.100.2",
+      );
+      expect(join1.status).toBe(200);
+      expect(join2.status).toBe(200);
+      const token1 = join1.data["clientToken"] as string;
+      const token2 = join2.data["clientToken"] as string;
+
+      injectQuotaConflict = true;
+      captureLogs = true;
+
+      const sender1Promise = post(
+        {
+          action: "client_send",
+          code: "CAS01",
+          senderId: "cas_sender_1",
+          clientToken: token1,
+          payload: { type: "SUBMIT_GUESS", playerId: "p1", round: 1, guess: "נועה" },
+        },
+        "198.51.100.1",
+      ).then((res) => {
+        events.push("sender_1_done");
+        return res;
+      });
+
+      // Wait until sender_1 hits the forced quota CAS conflict and releases the lock to sleep
+      await conflictHitPromise;
+
+      const sender2Promise = post(
+        {
+          action: "client_send",
+          code: "CAS01",
+          senderId: "cas_sender_2",
+          clientToken: token2,
+          payload: { type: "SUBMIT_GUESS", playerId: "p2", round: 1, guess: "אורי" },
+        },
+        "198.51.100.2",
+      ).then((res) => {
+        events.push("sender_2_done");
+        return res;
+      });
+
+      const [res1, res2] = await Promise.all([sender1Promise, sender2Promise]);
+      captureLogs = false;
+
+      expect(res1.status).toBe(200);
+      expect(res2.status).toBe(200);
+
+      // sender_2 must complete while sender_1 is waiting in sleepCasJitter outside the room lock
+      expect(events.indexOf("sender_1_cas_conflict")).toBeGreaterThanOrEqual(0);
+      expect(events.indexOf("sender_2_done")).toBeGreaterThan(
+        events.indexOf("sender_1_cas_conflict"),
+      );
+      expect(events.indexOf("sender_2_done")).toBeLessThan(events.indexOf("sender_1_done"));
+
+      const retryCounts = logs.map((r) => r.casRetries).sort((a, b) => a - b);
+      expect(retryCounts).toEqual([0, 1]);
+
+      const inboxKeys = [...shared.backing.keys()].filter((k) => k.startsWith("room:CAS01:inbox:"));
+      expect(inboxKeys).toHaveLength(4);
+      const parsedQuota = JSON.parse(
+        shared.backing.get("room:CAS01:inbox_quota")?.value ?? "{}",
+      ) as { total?: number };
+      expect(parsedQuota.total).toBe(4);
+    } finally {
+      setRelayLogSinkForTests(null);
+      setRelayLogLevelForTests(null);
+    }
   });
 });
 
@@ -4190,14 +4456,17 @@ describe("memoryStore secondary indexes and per-room pending count indexing", ()
     ).toBe(200);
     expect(listMemoryStoreKeysForTests("ratelimit:")).toHaveLength(2000);
 
-    // Inserting a 2001st global rate-limit key evicts the oldest key (ratelimit:host_open:10.0.0.0)
+    // Inserting a 2001st global rate-limit key evicts a 10% batch (200 oldest keys) in FIFO order
     expect(
       (await post({ action: "host_open", code: "RLNEW1", hostToken: "tok-rl" }, "10.99.0.1"))
         .status,
     ).toBe(200);
     const globalKeysAfter = listMemoryStoreKeysForTests("ratelimit:");
-    expect(globalKeysAfter).toHaveLength(2000);
+    expect(globalKeysAfter).toHaveLength(1801);
     expect(globalKeysAfter).not.toContain("ratelimit:host_open:10.0.0.0");
+    expect(globalKeysAfter).not.toContain("ratelimit:client_register:10.1.0.1");
+    expect(globalKeysAfter).not.toContain("ratelimit:host_open:10.0.0.198");
+    expect(globalKeysAfter).toContain("ratelimit:host_open:10.0.0.199");
     expect(globalKeysAfter).toContain("ratelimit:host_open:10.99.0.1");
 
     // Room-scoped rate-limit keys remain untouched in roomKeyIndexes
@@ -4325,6 +4594,172 @@ describe("memoryStore secondary indexes and per-room pending count indexing", ()
     );
     expect(stillFullAfterClose.status).toBe(429);
     expect(stillFullAfterClose.data["error"]).toBe("INBOX_QUOTA_EXCEEDED");
+  });
+});
+
+describe("server/room trusted proxy client IP extraction and /api/room HTTP routing", () => {
+  let server: Server | null = null;
+  let baseUrl = "";
+
+  async function startRoomTestServer(): Promise<{ server: Server; baseUrl: string }> {
+    const appServer = createAppServer();
+    await new Promise<void>((resolve) => {
+      appServer.listen(0, "127.0.0.1", () => resolve());
+    });
+    const addr = appServer.address() as AddressInfo;
+    return { server: appServer, baseUrl: `http://127.0.0.1:${addr.port}` };
+  }
+
+  async function stopRoomTestServer(appServer: Server | null): Promise<void> {
+    if (!appServer) return;
+    await new Promise<void>((resolve) => {
+      appServer.close(() => resolve());
+    });
+  }
+
+  beforeEach(async () => {
+    resetMemoryStoreForTests();
+    const started = await startRoomTestServer();
+    server = started.server;
+    baseUrl = started.baseUrl;
+  });
+
+  afterEach(async () => {
+    await stopRoomTestServer(server);
+    server = null;
+    resetMemoryStoreForTests();
+  });
+
+  it("isolates 11 distinct X-Forwarded-For client IPs without x-nf-client-connection-ip", async () => {
+    for (let i = 1; i <= HOST_OPEN_RATE_LIMIT_MAX + 1; i += 1) {
+      const res = await fetch(`${baseUrl}/api/room`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-Forwarded-For": `198.51.100.${i}`,
+        },
+        body: JSON.stringify({
+          action: "host_open",
+          code: `SHRD${String(i).padStart(2, "0")}`,
+          hostToken: `tok-${i}`,
+        }),
+      });
+      expect(res.status).toBe(200);
+    }
+  });
+
+  it("ignores varying x-nf-client-connection-ip headers and throttles at HOST_OPEN_RATE_LIMIT_MAX", async () => {
+    const statuses: number[] = [];
+    for (let i = 1; i <= HOST_OPEN_RATE_LIMIT_MAX + 2; i += 1) {
+      const res = await fetch(`${baseUrl}/api/room`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-Forwarded-For": "203.0.113.10",
+          "x-nf-client-connection-ip": `203.0.113.${100 + i}`,
+        },
+        body: JSON.stringify({
+          action: "host_open",
+          code: `SPOF${String(i).padStart(2, "0")}`,
+          hostToken: `tok-spoof-${i}`,
+        }),
+      });
+      statuses.push(res.status);
+      if (i === HOST_OPEN_RATE_LIMIT_MAX + 1) {
+        expect(await res.json()).toEqual({ ok: false, error: "RATE_LIMITED" });
+      }
+    }
+
+    expect(statuses.slice(0, HOST_OPEN_RATE_LIMIT_MAX)).toEqual(
+      Array(HOST_OPEN_RATE_LIMIT_MAX).fill(200),
+    );
+    expect(statuses.slice(HOST_OPEN_RATE_LIMIT_MAX)).toEqual([429, 429]);
+  });
+
+  it("ignores prepended spoofed X-Forwarded-For entries and buckets by the right-most proxy-appended IP", async () => {
+    const statuses: number[] = [];
+    for (let i = 1; i <= HOST_OPEN_RATE_LIMIT_MAX + 2; i += 1) {
+      const res = await fetch(`${baseUrl}/api/room`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-Forwarded-For": `192.0.2.${i}, 203.0.113.10`,
+        },
+        body: JSON.stringify({
+          action: "host_open",
+          code: `XFFS${String(i).padStart(2, "0")}`,
+          hostToken: `tok-xff-${i}`,
+        }),
+      });
+      statuses.push(res.status);
+      if (i === HOST_OPEN_RATE_LIMIT_MAX + 1) {
+        expect(await res.json()).toEqual({ ok: false, error: "RATE_LIMITED" });
+      }
+    }
+
+    expect(statuses.slice(0, HOST_OPEN_RATE_LIMIT_MAX)).toEqual(
+      Array(HOST_OPEN_RATE_LIMIT_MAX).fill(200),
+    );
+    expect(statuses.slice(HOST_OPEN_RATE_LIMIT_MAX)).toEqual([429, 429]);
+  });
+
+  it("falls back to req.socket.remoteAddress (and normalized IPv4-mapped IPv6 context.ip) when X-Forwarded-For is absent", async () => {
+    // Exhaust quota via direct HTTP socket connection (no X-Forwarded-For header)
+    for (let i = 1; i <= HOST_OPEN_RATE_LIMIT_MAX; i += 1) {
+      const res = await fetch(`${baseUrl}/api/room`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "host_open",
+          code: `DIRC${String(i).padStart(2, "0")}`,
+          hostToken: `tok-direct-${i}`,
+        }),
+      });
+      expect(res.status).toBe(200);
+    }
+
+    // 11th direct request from the same loopback socket is throttled under 127.0.0.1 (not "unknown")
+    const blockedDirect = await fetch(`${baseUrl}/api/room`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        action: "host_open",
+        code: "DIRC11",
+        hostToken: "tok-direct-11",
+      }),
+    });
+    expect(blockedDirect.status).toBe(429);
+    expect(await blockedDirect.json()).toEqual({ ok: false, error: "RATE_LIMITED" });
+
+    // IPv4-mapped IPv6 ::ffff:127.0.0.1 maps to the exact same 127.0.0.1 bucket
+    const mappedDirect = await handler(
+      new Request("http://127.0.0.1/api/room", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "host_open",
+          code: "DIRC12",
+          hostToken: "tok-direct-12",
+        }),
+      }),
+      { ip: "::ffff:127.0.0.1" },
+    );
+    expect(mappedDirect.status).toBe(429);
+
+    // An explicit context.ip for another IPv6 address has its own isolated bucket
+    const ipv6Allowed = await handler(
+      new Request("http://127.0.0.1/api/room", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "host_open",
+          code: "IPV601",
+          hostToken: "tok-ipv6",
+        }),
+      }),
+      { ip: "2001:DB8::42" },
+    );
+    expect(ipv6Allowed.status).toBe(200);
   });
 });
 
@@ -4680,5 +5115,616 @@ describe("host_broadcast_reaction ring buffer and incremental client_poll delive
     });
     expect(rejectedPoll.status).toBe(200);
     expect(rejectedPoll.data["reactions"]).toEqual([]);
+  });
+});
+
+describe("memoryStore typed object fast-path and string-store fallback", () => {
+  it("serves host_broadcast, client_poll, client_send, and host_poll without JSON.parse on stored records", async () => {
+    const code = "FAST1";
+    const hostToken = "host-fast-token";
+
+    expect((await post({ action: "host_open", code, hostToken })).status).toBe(200);
+
+    const aliceJoin = await post({
+      action: "client_send",
+      code,
+      senderId: "sender-alice",
+      payload: { type: "JOIN", playerId: "p_alice", nickname: "Alice" },
+    });
+    const bobJoin = await post({
+      action: "client_send",
+      code,
+      senderId: "sender-bob",
+      payload: { type: "JOIN", playerId: "p_bob", nickname: "Bob" },
+    });
+    const aliceToken = aliceJoin.data["clientToken"] as string;
+    const bobToken = bobJoin.data["clientToken"] as string;
+
+    // Seed initial broadcast so host_broadcast exercises reading the previous BroadcastState
+    expect(
+      (
+        await post({
+          action: "host_broadcast",
+          code,
+          hostToken,
+          serverNow: 1_000,
+          baseRoom: { phase: "input", round: 1, version: 1, submissions: { 1: {} } },
+          playerCurrentSubmissions: {
+            p_alice: { name: "אחיתופל" },
+            p_bob: { name: "זרובבל" },
+          },
+          senderToPlayerId: {
+            "sender-alice": "p_alice",
+            "sender-bob": "p_bob",
+          },
+        })
+      ).status,
+    ).toBe(200);
+
+    // Helper that invokes handler directly and counts JSON.parse calls inside handler
+    const runAndCountJsonParse = async (body: Record<string, unknown>) => {
+      const req = new Request("https://example.com/api/room", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      const parseSpy = vi.spyOn(JSON, "parse");
+      try {
+        const res = await handler(req, { ip: "198.51.100.42" });
+        const parseCount = parseSpy.mock.calls.length;
+        const data = (await res.json()) as Record<string, unknown>;
+        return { status: res.status, data, parseCount };
+      } finally {
+        parseSpy.mockRestore();
+      }
+    };
+
+    // Each request should call JSON.parse exactly once (for the incoming HTTP request body),
+    // with zero JSON.parse calls on stored records in memoryStore.
+    const bcRes = await runAndCountJsonParse({
+      action: "host_broadcast",
+      code,
+      hostToken,
+      serverNow: 2_000,
+      baseRoom: { phase: "input", round: 1, version: 2, submissions: { 1: {} } },
+      playerCurrentSubmissions: {
+        p_alice: { name: "אחיתופל" },
+        p_bob: { name: "זרובבל" },
+      },
+      senderToPlayerId: {
+        "sender-alice": "p_alice",
+        "sender-bob": "p_bob",
+      },
+    });
+    expect(bcRes.status).toBe(200);
+    expect(bcRes.parseCount).toBe(1);
+
+    const alicePoll = await runAndCountJsonParse({
+      action: "client_poll",
+      code,
+      senderId: "sender-alice",
+      clientToken: aliceToken,
+      afterSeq: 0,
+      sinceVersion: 1,
+    });
+    expect(alicePoll.status).toBe(200);
+    expect(alicePoll.parseCount).toBe(1);
+    expect(
+      (alicePoll.data["roomSync"] as { room: { sanitizedForPlayerId: string; version: number } })
+        .room,
+    ).toMatchObject({ sanitizedForPlayerId: "p_alice", version: 2 });
+
+    const bobPoll = await runAndCountJsonParse({
+      action: "client_poll",
+      code,
+      senderId: "sender-bob",
+      clientToken: bobToken,
+      afterSeq: 0,
+      sinceVersion: 1,
+    });
+    expect(bobPoll.status).toBe(200);
+    expect(bobPoll.parseCount).toBe(1);
+    expect(
+      (bobPoll.data["roomSync"] as { room: { sanitizedForPlayerId: string; version: number } })
+        .room,
+    ).toMatchObject({ sanitizedForPlayerId: "p_bob", version: 2 });
+
+    const sendRes = await runAndCountJsonParse({
+      action: "client_send",
+      code,
+      senderId: "sender-alice",
+      clientToken: aliceToken,
+      payload: { type: "SUBMIT_GUESS", playerId: "p_alice", round: 1, guess: "עתליה" },
+    });
+    expect(sendRes.status).toBe(200);
+    expect(sendRes.parseCount).toBe(1);
+
+    const hostPoll = await runAndCountJsonParse({
+      action: "host_poll",
+      code,
+      hostToken,
+      afterSeq: 0,
+    });
+    expect(hostPoll.status).toBe(200);
+    expect(hostPoll.parseCount).toBe(1);
+    expect((hostPoll.data["messages"] as Array<unknown>).length).toBe(3);
+  });
+
+  it("falls back to string get/getWithMetadata/set and preserves CAS on string-only BlobStoreLike stores", async () => {
+    const backing = new Map<string, { value: string; etag: string }>();
+    let etagSeq = 0;
+    let stringGetCalls = 0;
+    let stringGetWithMetaCalls = 0;
+    let stringSetCalls = 0;
+    let casConflicts = 0;
+    let failFirstBroadcastUpdate = true;
+
+    const stringOnlyStore: BlobStoreLike = {
+      async get(key: string): Promise<string | null> {
+        stringGetCalls += 1;
+        return backing.get(key)?.value ?? null;
+      },
+      async getWithMetadata(key: string): Promise<BlobGetWithMetadataResult | null> {
+        stringGetWithMetaCalls += 1;
+        const entry = backing.get(key);
+        return entry ? { data: entry.value, etag: entry.etag } : null;
+      },
+      async set(key: string, value: string, options?: BlobSetOptions): Promise<BlobWriteResult> {
+        stringSetCalls += 1;
+        const existing = backing.get(key);
+        if (options?.onlyIfNew && existing !== undefined) {
+          casConflicts += 1;
+          return { modified: false };
+        }
+        if (options?.onlyIfMatch !== undefined) {
+          if (failFirstBroadcastUpdate && key === "room:STR01:broadcast") {
+            failFirstBroadcastUpdate = false;
+            casConflicts += 1;
+            return { modified: false };
+          }
+          if (!existing || existing.etag !== options.onlyIfMatch) {
+            casConflicts += 1;
+            return { modified: false };
+          }
+        }
+        etagSeq += 1;
+        backing.set(key, { value, etag: `"str-${etagSeq}"` });
+        return { modified: true };
+      },
+      async delete(key: string): Promise<void> {
+        backing.delete(key);
+      },
+      async list(options?: { prefix?: string }): Promise<BlobListResult> {
+        const prefix = options?.prefix ?? "";
+        const keys = [...backing.keys()].filter((k) => !prefix || k.startsWith(prefix)).sort();
+        return { blobs: keys.map((key) => ({ key })) };
+      },
+    };
+
+    setStoreForTests(stringOnlyStore);
+
+    expect(
+      (await post({ action: "host_open", code: "STR01", hostToken: "host-str-token" })).status,
+    ).toBe(200);
+
+    const joinRes = await post({
+      action: "client_send",
+      code: "STR01",
+      senderId: "sender-alice",
+      payload: { type: "JOIN", playerId: "p_alice", nickname: "Alice" },
+    });
+    expect(joinRes.status).toBe(200);
+    const aliceToken = joinRes.data["clientToken"] as string;
+
+    expect(
+      (
+        await post({
+          action: "host_broadcast",
+          code: "STR01",
+          hostToken: "host-str-token",
+          serverNow: 1_000,
+          baseRoom: { phase: "input", round: 1, version: 1, submissions: { 1: {} } },
+          playerCurrentSubmissions: { p_alice: { name: "אחיתופל" } },
+          senderToPlayerId: { "sender-alice": "p_alice" },
+        })
+      ).status,
+    ).toBe(200);
+
+    // Second broadcast triggers one simulated CAS conflict and retries cleanly
+    expect(
+      (
+        await post({
+          action: "host_broadcast",
+          code: "STR01",
+          hostToken: "host-str-token",
+          serverNow: 2_000,
+          baseRoom: { phase: "input", round: 1, version: 2, submissions: { 1: {} } },
+          playerCurrentSubmissions: { p_alice: { name: "עתליה" } },
+          senderToPlayerId: { "sender-alice": "p_alice" },
+        })
+      ).status,
+    ).toBe(200);
+    expect(casConflicts).toBe(1);
+
+    const pollRes = await post({
+      action: "client_poll",
+      code: "STR01",
+      senderId: "sender-alice",
+      clientToken: aliceToken,
+      afterSeq: 0,
+    });
+    expect(pollRes.status).toBe(200);
+    expect(
+      (
+        pollRes.data["roomSync"] as {
+          room: { version: number; submissions: Record<number, Record<string, { name: string }>> };
+        }
+      ).room,
+    ).toMatchObject({
+      version: 2,
+      submissions: { 1: { p_alice: { name: "עתליה" } } },
+    });
+
+    const hostPoll = await post({
+      action: "host_poll",
+      code: "STR01",
+      hostToken: "host-str-token",
+      afterSeq: 0,
+    });
+    expect(hostPoll.status).toBe(200);
+    expect((hostPoll.data["messages"] as Array<unknown>).length).toBe(1);
+
+    expect(stringGetCalls).toBeGreaterThan(0);
+    expect(stringGetWithMetaCalls).toBeGreaterThan(0);
+    expect(stringSetCalls).toBeGreaterThan(0);
+  });
+
+  it("never mutates stored objects in place across RoomMeta, BroadcastState, rate-limit, and inbox-quota updates", async () => {
+    const deepFreeze = <T>(obj: T): T => {
+      if (obj && typeof obj === "object" && !Object.isFrozen(obj)) {
+        Object.freeze(obj);
+        for (const value of Object.values(obj as Record<string, unknown>)) {
+          deepFreeze(value);
+        }
+      }
+      return obj;
+    };
+
+    const backing = new Map<string, { objectValue: unknown; etag: string }>();
+    let etagSeq = 0;
+
+    const frozenObjectStore: BlobStoreLike = {
+      async get(key: string): Promise<string | null> {
+        const entry = backing.get(key);
+        return entry ? JSON.stringify(entry.objectValue) : null;
+      },
+      async getWithMetadata(key: string): Promise<BlobGetWithMetadataResult | null> {
+        const entry = backing.get(key);
+        return entry ? { data: JSON.stringify(entry.objectValue), etag: entry.etag } : null;
+      },
+      async set(key: string, value: string, options?: BlobSetOptions): Promise<BlobWriteResult> {
+        return this.setObject!(key, JSON.parse(value), options);
+      },
+      async getObject<T = unknown>(key: string): Promise<T | null> {
+        const entry = backing.get(key);
+        return entry ? (entry.objectValue as T) : null;
+      },
+      async getObjectWithMetadata<T = unknown>(key: string) {
+        const entry = backing.get(key);
+        return entry ? { data: entry.objectValue as T, etag: entry.etag } : null;
+      },
+      async setObject<T = unknown>(
+        key: string,
+        value: T,
+        options?: BlobSetOptions,
+      ): Promise<BlobWriteResult> {
+        const existing = backing.get(key);
+        if (options?.onlyIfNew && existing !== undefined) {
+          return { modified: false };
+        }
+        if (options?.onlyIfMatch !== undefined) {
+          if (!existing || existing.etag !== options.onlyIfMatch) {
+            return { modified: false };
+          }
+        }
+        etagSeq += 1;
+        backing.set(key, { objectValue: deepFreeze(value), etag: `"frz-${etagSeq}"` });
+        return { modified: true };
+      },
+      async delete(key: string): Promise<void> {
+        backing.delete(key);
+      },
+      async list(options?: { prefix?: string }): Promise<BlobListResult> {
+        const prefix = options?.prefix ?? "";
+        const keys = [...backing.keys()].filter((k) => !prefix || k.startsWith(prefix)).sort();
+        return { blobs: keys.map((key) => ({ key })) };
+      },
+    };
+
+    setStoreForTests(frozenObjectStore);
+
+    const code = "IMM01";
+    const hostToken = "host-imm-token";
+    expect((await post({ action: "host_open", code, hostToken })).status).toBe(200);
+    const metaSnapshot1 = backing.get(`room:${code}:meta`)?.objectValue;
+
+    const aliceJoin = await post({
+      action: "client_send",
+      code,
+      senderId: "sender-alice",
+      payload: { type: "JOIN", playerId: "p_alice", nickname: "Alice" },
+    });
+    const bobJoin = await post({
+      action: "client_send",
+      code,
+      senderId: "sender-bob",
+      payload: { type: "JOIN", playerId: "p_bob", nickname: "Bob" },
+    });
+    const aliceToken = aliceJoin.data["clientToken"] as string;
+    const bobToken = bobJoin.data["clientToken"] as string;
+
+    const quotaSnapshot1 = backing.get(`room:${code}:inbox_quota`)?.objectValue;
+    const rateSnapshot1 = backing.get(`room:${code}:ratelimit:send:sender-alice`)?.objectValue;
+
+    // Trigger updates to send-rate bucket and inbox quota
+    expect(
+      (
+        await post({
+          action: "client_send",
+          code,
+          senderId: "sender-alice",
+          clientToken: aliceToken,
+          payload: { type: "SUBMIT_GUESS", playerId: "p_alice", round: 1, guess: "אחיתופל" },
+        })
+      ).status,
+    ).toBe(200);
+
+    // Previously stored snapshots must remain untouched and distinct from new snapshots
+    expect(backing.get(`room:${code}:inbox_quota`)?.objectValue).not.toBe(quotaSnapshot1);
+    expect(backing.get(`room:${code}:ratelimit:send:sender-alice`)?.objectValue).not.toBe(
+      rateSnapshot1,
+    );
+
+    // Broadcast and advance RoomMeta.broadcastVersion
+    expect(
+      (
+        await post({
+          action: "host_broadcast",
+          code,
+          hostToken,
+          serverNow: 3_000,
+          baseRoom: { phase: "input", round: 1, version: 5, submissions: { 1: {} } },
+          playerCurrentSubmissions: {
+            p_alice: { name: "אחיתופל" },
+            p_bob: { name: "זרובבל" },
+          },
+          senderToPlayerId: {
+            "sender-alice": "p_alice",
+            "sender-bob": "p_bob",
+          },
+        })
+      ).status,
+    ).toBe(200);
+    expect(backing.get(`room:${code}:meta`)?.objectValue).not.toBe(metaSnapshot1);
+
+    // Mutating projected response from Alice's poll must not affect Bob's poll
+    const alicePoll = await post({
+      action: "client_poll",
+      code,
+      senderId: "sender-alice",
+      clientToken: aliceToken,
+      afterSeq: 0,
+    });
+    expect(alicePoll.status).toBe(200);
+    const aliceRoom = (alicePoll.data["roomSync"] as { room: Record<string, unknown> }).room;
+    aliceRoom["phase"] = "corrupted";
+    aliceRoom["sanitizedForPlayerId"] = "hacked";
+
+    const bobPoll = await post({
+      action: "client_poll",
+      code,
+      senderId: "sender-bob",
+      clientToken: bobToken,
+      afterSeq: 0,
+    });
+    expect(bobPoll.status).toBe(200);
+    expect((bobPoll.data["roomSync"] as { room: Record<string, unknown> }).room).toMatchObject({
+      phase: "input",
+      version: 5,
+      sanitizedForPlayerId: "p_bob",
+      submissions: { 1: { p_bob: { name: "זרובבל" } } },
+    });
+
+    // Host poll ack + reaction broadcast also update frozen entries without in-place mutation
+    const hp1 = await post({ action: "host_poll", code, hostToken, afterSeq: 0 });
+    expect(hp1.status).toBe(200);
+    const ackIds = (hp1.data["messages"] as Array<{ id: string }>).map((m) => m.id);
+    const hp2 = await post({ action: "host_poll", code, hostToken, ackIds, afterSeq: 0 });
+    expect(hp2.status).toBe(200);
+  });
+});
+
+describe("saturated rate limiter batch eviction and throttled sweeps", () => {
+  beforeEach(() => {
+    resetMemoryStoreForTests();
+    vi.useRealTimers();
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    resetMemoryStoreForTests();
+  });
+
+  it("evicts 200 oldest global rate-limit keys on saturation and preserves 503 CAPACITY_EXCEEDED without per-request sweep thrashing", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-06-01T14:00:00Z"));
+    setMaxMemoryRoomsForTests(2);
+
+    // Fill room capacity with 2 active rooms
+    expect(
+      (await post({ action: "host_open", code: "SAT01", hostToken: "tok-1" }, "10.10.0.0")).status,
+    ).toBe(200);
+    expect(
+      (await post({ action: "host_open", code: "SAT02", hostToken: "tok-2" }, "10.10.0.1")).status,
+    ).toBe(200);
+
+    // Saturate global rateLimitKeys to MAX_MEMORY_RATE_LIMIT_KEYS (2,000) via 503 host_open rejections
+    // (host_open consumes the IP rate-limit bucket before failing room capacity with 503)
+    for (let i = 2; i < 2000; i += 1) {
+      const ip = `10.10.${Math.floor(i / 256)}.${i % 256}`;
+      const res = await post({ action: "host_open", code: "SATXX", hostToken: "tok-x" }, ip);
+      expect(res.status).toBe(503);
+      expect(res.data).toEqual({ ok: false, error: "CAPACITY_EXCEEDED" });
+    }
+    expect(listMemoryStoreKeysForTests("ratelimit:")).toHaveLength(2000);
+
+    // 2001st unique IP triggers a 10% batch eviction (200 oldest keys -> 1801 keys remain)
+    const overflowRes = await post(
+      { action: "host_open", code: "SATXX", hostToken: "tok-x" },
+      "10.20.0.1",
+    );
+    expect(overflowRes.status).toBe(503);
+    expect(overflowRes.data).toEqual({ ok: false, error: "CAPACITY_EXCEEDED" });
+    expect(listMemoryStoreKeysForTests("ratelimit:")).toHaveLength(1801);
+
+    // Next 199 unique IPs grow monotonically back to 2,000 without triggering another eviction
+    for (let i = 2; i <= 200; i += 1) {
+      const res = await post(
+        { action: "host_open", code: "SATXX", hostToken: "tok-x" },
+        `10.20.0.${i}`,
+      );
+      expect(res.status).toBe(503);
+      expect(res.data).toEqual({ ok: false, error: "CAPACITY_EXCEEDED" });
+    }
+    expect(listMemoryStoreKeysForTests("ratelimit:")).toHaveLength(2000);
+
+    // Backward clock jump bypasses sweep throttle cleanly without errors
+    vi.setSystemTime(new Date("2026-06-01T13:59:00Z"));
+    const backwardRes = await post(
+      { action: "host_open", code: "SATXX", hostToken: "tok-x" },
+      "10.20.1.1",
+    );
+    expect(backwardRes.status).toBe(503);
+    expect(listMemoryStoreKeysForTests("ratelimit:")).toHaveLength(1801);
+  });
+
+  it("evicts 10% oldest clientPollRateBuckets on saturation while preserving 429 Retry-After on recent pollers", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-06-01T15:00:00Z"));
+    setMaxMemoryRoomsForTests(40);
+
+    // Create 26 rooms x 39 senders = 1,014 unique poll keys (> MAX_RATE_LIMIT_BUCKETS = 1,000)
+    const firstSender = { code: "PL0000", senderId: "s0", token: "" };
+    const recentSender = { code: "PL0025", senderId: "s38", token: "" };
+    const pollers: Array<{ code: string; senderId: string; token: string }> = [];
+
+    for (let r = 0; r < 26; r += 1) {
+      const code = `PL${String(r).padStart(4, "0")}`;
+      const hostIp = `10.30.0.${r + 1}`;
+      expect(
+        (await post({ action: "host_open", code, hostToken: `tok-${r}` }, hostIp)).status,
+      ).toBe(200);
+      for (let s = 0; s < 39; s += 1) {
+        const senderId = `s${s}`;
+        const clientIp = `10.31.${r}.${s + 1}`;
+        const joinRes = await post(
+          {
+            action: "client_send",
+            code,
+            senderId,
+            payload: { type: "JOIN", playerId: `p_${r}_${s}`, nickname: `שחקן${s}` },
+          },
+          clientIp,
+        );
+        expect(joinRes.status).toBe(200);
+        const token = String(joinRes.data["clientToken"]);
+        pollers.push({ code, senderId, token });
+        if (r === 0 && s === 0) firstSender.token = token;
+        if (r === 25 && s === 38) recentSender.token = token;
+      }
+    }
+
+    // Exhaust firstSender up to MAX_CLIENT_POLL_PER_WINDOW - 1 polls, then poll all 1,000 keys
+    for (let i = 0; i < MAX_CLIENT_POLL_PER_WINDOW; i += 1) {
+      const res = await post({
+        action: "client_poll",
+        code: firstSender.code,
+        senderId: firstSender.senderId,
+        clientToken: firstSender.token,
+        afterSeq: 0,
+      });
+      expect(res.status).toBe(200);
+    }
+    // Confirm firstSender is currently rate-limited with 429 Retry-After
+    const firstLimited = await post({
+      action: "client_poll",
+      code: firstSender.code,
+      senderId: firstSender.senderId,
+      clientToken: firstSender.token,
+      afterSeq: 0,
+    });
+    expect(firstLimited.status).toBe(429);
+    expect(Number(firstLimited.headers.get("Retry-After"))).toBeGreaterThanOrEqual(1);
+
+    // Poll the next 999 unique senders (reaching MAX_RATE_LIMIT_BUCKETS = 1,000)
+    for (let i = 1; i < 1000; i += 1) {
+      const p = pollers[i]!;
+      const res = await post({
+        action: "client_poll",
+        code: p.code,
+        senderId: p.senderId,
+        clientToken: p.token,
+        afterSeq: 0,
+      });
+      expect(res.status).toBe(200);
+    }
+
+    // 1,001st unique poller triggers 10% batch eviction (100 oldest buckets evicted, including firstSender)
+    const overflowPoller = pollers[1000]!;
+    expect(
+      (
+        await post({
+          action: "client_poll",
+          code: overflowPoller.code,
+          senderId: overflowPoller.senderId,
+          clientToken: overflowPoller.token,
+          afterSeq: 0,
+        })
+      ).status,
+    ).toBe(200);
+
+    // firstSender was in the oldest 100 buckets so its bucket was evicted and it can poll again
+    expect(
+      (
+        await post({
+          action: "client_poll",
+          code: firstSender.code,
+          senderId: firstSender.senderId,
+          clientToken: firstSender.token,
+          afterSeq: 0,
+        })
+      ).status,
+    ).toBe(200);
+
+    // A recent poller (not in the oldest 100) still enforces MAX_CLIENT_POLL_PER_WINDOW with 429 Retry-After
+    for (let i = 0; i < MAX_CLIENT_POLL_PER_WINDOW; i += 1) {
+      const res = await post({
+        action: "client_poll",
+        code: recentSender.code,
+        senderId: recentSender.senderId,
+        clientToken: recentSender.token,
+        afterSeq: 0,
+      });
+      expect(res.status).toBe(200);
+    }
+    const recentLimited = await post({
+      action: "client_poll",
+      code: recentSender.code,
+      senderId: recentSender.senderId,
+      clientToken: recentSender.token,
+      afterSeq: 0,
+    });
+    expect(recentLimited.status).toBe(429);
+    expect(Number(recentLimited.headers.get("Retry-After"))).toBeGreaterThanOrEqual(1);
   });
 });

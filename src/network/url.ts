@@ -6,10 +6,23 @@
  */
 
 import { isValidDailyDateKey } from "@/engine/dailyDate";
-import { type GameCountry, isValidGameCountry, isValidRoomCode, sanitizeRoomCode } from "@/types";
+import {
+  DEFAULT_COUNTRY_CODE,
+  type GameCountry,
+  isValidGameCountry,
+  isValidRoomCode,
+  isValidUiLocale,
+  sanitizeRoomCode,
+  type UiLocale,
+} from "@/types";
 
 const LOCALHOST_HOSTNAMES = new Set(["localhost", "127.0.0.1", "0.0.0.0", "::1", "[::1]"]);
 const URL_SCHEME_PATTERN = /^[a-zA-Z][a-zA-Z\d+\-.]*:/;
+const EMBEDDED_HTTP_URL_PATTERN = /https?:\/\/\S+/gi;
+const EMBEDDED_NON_HTTP_SCHEME_PATTERN =
+  /(?:^|\s)(?:javascript|data|vbscript|file|blob):|[a-zA-Z][a-zA-Z\d+\-.]*:\/\//i;
+const TRAILING_URL_PUNCTUATION_PATTERN =
+  /[.,!?;:'")\]}”’״׳\u200e\u200f\u202a-\u202e\u2066-\u2069]+$/;
 const STRICT_NON_NEGATIVE_INT_PATTERN = /^\d{1,6}$/;
 // biome-ignore lint/suspicious/noControlCharactersInRegex: intentional check to block ASCII control characters in untrusted URL params
 const UNSAFE_CHALLENGER_NAME_PATTERN = /[<>"'`\\\u0000-\u001F\u007F]/;
@@ -105,8 +118,39 @@ export function buildInviteUrl(baseUrl: string, roomCode: string): string | null
   return `${cleanBase}?room=${encodeURIComponent(cleanCode)}`;
 }
 
+function normalizeValidRoomParam(rawRoom: string | null): string | null {
+  const trimmedRoom = (rawRoom ?? "").trim();
+  if (!/^[A-Za-z0-9]{4,6}$/.test(trimmedRoom)) {
+    return null;
+  }
+  const clean = sanitizeRoomCode(trimmedRoom);
+  return isValidRoomCode(clean) ? clean : null;
+}
+
 /**
- * Safely extracts and validates a `?room=` code from a full URL or query string.
+ * Builds a clean, XSS-safe share URL for a country dataset (`https://example.com/?country=US`
+ * or `https://example.com/path?country=US`) with untrusted query params and `#hash` stripped.
+ * Returns the bare sanitized base URL for the default country (`IL`) or missing/invalid country
+ * values, and returns `null` if `baseUrl` is invalid or non-http(s).
+ */
+export function buildCountryShareUrl(
+  baseUrl: string,
+  country?: GameCountry | string | null,
+): string | null {
+  const cleanBase = sanitizeBaseUrl(baseUrl);
+  if (!cleanBase) {
+    return null;
+  }
+  const normalizedCountry = typeof country === "string" ? country.trim().toUpperCase() : "";
+  if (!isValidGameCountry(normalizedCountry) || normalizedCountry === DEFAULT_COUNTRY_CODE) {
+    return cleanBase;
+  }
+  return `${cleanBase}?country=${encodeURIComponent(normalizedCountry)}`;
+}
+
+/**
+ * Safely extracts and validates a `?room=` code from a full URL, query string,
+ * or share message containing an embedded `http(s)://` URL.
  * Enforces strict raw alphanumeric validation (`/^[A-Za-z0-9]{4,6}$/`) so malformed
  * or XSS payloads return `null` instead of producing synthetic room codes.
  */
@@ -114,32 +158,46 @@ export function extractRoomCodeFromUrl(urlOrSearch: string): string | null {
   const input = String(urlOrSearch || "").trim();
   if (!input) return null;
 
-  let rawRoom: string | null = null;
   try {
     if (input.startsWith("?")) {
       const hashIdx = input.indexOf("#");
       const cleanSearch = hashIdx >= 0 ? input.slice(0, hashIdx) : input;
-      rawRoom = new URLSearchParams(cleanSearch).get("room");
-    } else if (/^https?:\/\//i.test(input)) {
-      rawRoom = new URL(input).searchParams.get("room");
-    } else {
-      const qIdx = input.indexOf("?");
-      const searchPart = qIdx >= 0 ? input.slice(qIdx) : input;
-      const hashIdx = searchPart.indexOf("#");
-      const cleanSearch = hashIdx >= 0 ? searchPart.slice(0, hashIdx) : searchPart;
-      rawRoom = new URLSearchParams(cleanSearch).get("room");
+      return normalizeValidRoomParam(new URLSearchParams(cleanSearch).get("room"));
     }
+
+    const urlMatches = input.match(EMBEDDED_HTTP_URL_PATTERN);
+    if (urlMatches) {
+      for (const rawToken of urlMatches) {
+        const cleanedToken = rawToken.replace(TRAILING_URL_PUNCTUATION_PATTERN, "");
+        try {
+          const parsed = new URL(cleanedToken);
+          if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+            continue;
+          }
+          const code = normalizeValidRoomParam(parsed.searchParams.get("room"));
+          if (code !== null) {
+            return code;
+          }
+        } catch {
+          // benign-catch: ignore malformed URL token and continue scanning remaining tokens
+        }
+      }
+      return null;
+    }
+
+    if (URL_SCHEME_PATTERN.test(input) || EMBEDDED_NON_HTTP_SCHEME_PATTERN.test(input)) {
+      return null;
+    }
+
+    const qIdx = input.indexOf("?");
+    const searchPart = qIdx >= 0 ? input.slice(qIdx) : input;
+    const hashIdx = searchPart.indexOf("#");
+    const cleanSearch = hashIdx >= 0 ? searchPart.slice(0, hashIdx) : searchPart;
+    return normalizeValidRoomParam(new URLSearchParams(cleanSearch).get("room"));
   } catch {
     // benign-catch: malformed URL query string returns null
     return null;
   }
-
-  const trimmedRoom = (rawRoom ?? "").trim();
-  if (!/^[A-Za-z0-9]{4,6}$/.test(trimmedRoom)) {
-    return null;
-  }
-  const clean = sanitizeRoomCode(trimmedRoom);
-  return isValidRoomCode(clean) ? clean : null;
 }
 
 export type LaunchMode = "solo" | "daily";
@@ -214,6 +272,40 @@ export function extractCountryFromUrl(urlOrSearch: string): GameCountry | null {
 
   const normalized = (rawCountry ?? "").trim().toUpperCase();
   return isValidGameCountry(normalized) ? normalized : null;
+}
+
+/**
+ * Safely extracts and validates a `?lang=` query parameter (`he` or `en`) from a full URL
+ * or query string. Rejects non-http(s) protocols and returns `null` for missing or unsupported values.
+ */
+export function extractLocaleFromUrl(urlOrSearch: string): UiLocale | null {
+  const input = String(urlOrSearch || "").trim();
+  if (!input) return null;
+
+  let rawLang: string | null = null;
+  try {
+    if (input.startsWith("?")) {
+      const hashIdx = input.indexOf("#");
+      const cleanSearch = hashIdx >= 0 ? input.slice(0, hashIdx) : input;
+      rawLang = new URLSearchParams(cleanSearch).get("lang");
+    } else if (/^https?:\/\//i.test(input)) {
+      rawLang = new URL(input).searchParams.get("lang");
+    } else if (URL_SCHEME_PATTERN.test(input)) {
+      return null;
+    } else {
+      const qIdx = input.indexOf("?");
+      const searchPart = qIdx >= 0 ? input.slice(qIdx) : input;
+      const hashIdx = searchPart.indexOf("#");
+      const cleanSearch = hashIdx >= 0 ? searchPart.slice(0, hashIdx) : searchPart;
+      rawLang = new URLSearchParams(cleanSearch).get("lang");
+    }
+  } catch {
+    // benign-catch: malformed URL query string returns null
+    return null;
+  }
+
+  const normalized = (rawLang ?? "").trim().toLowerCase();
+  return isValidUiLocale(normalized) ? normalized : null;
 }
 
 /**

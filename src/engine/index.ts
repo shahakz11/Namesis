@@ -114,8 +114,15 @@ export {
   extractDailyRoundOutcomes,
   getRarityTier,
   rankLeaderboard,
+  type ScoreRoundOptions,
   scoreRound,
 } from "./scoring";
+export {
+  type EvaluateShadowGuessOptions,
+  evaluateShadowGuess,
+  type ShadowGuessEvaluation,
+  type ShadowGuessStatus,
+} from "./shadowGuess";
 export {
   formatDailyShareSummary,
   formatShareSummary,

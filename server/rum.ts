@@ -1,3 +1,14 @@
+import { extractClientIp } from "./clientIp.js";
+import {
+  buildIngestHeaders,
+  createSlidingWindowRateLimiter,
+  hasOnlyAllowedKeys,
+  isContentLengthExceeding,
+  isPlainObject,
+  RESERVED_KEYS,
+  readAndParseJsonBody,
+} from "./ingestHelpers.js";
+import { createStructuredLogger } from "./logger.js";
 import {
   hashRelayIdentifier,
   mapResponseLogLevel,
@@ -178,7 +189,6 @@ const VALID_NAVIGATION_TYPES: ReadonlySet<string> = new Set<RumNavigationType>([
   "restore",
 ]);
 
-const RESERVED_KEYS: ReadonlySet<string> = new Set(["__proto__", "constructor", "prototype"]);
 const SAFE_SESSION_ID_REGEX = /^[A-Za-z0-9_-]{8,64}$/;
 const SAFE_CHUNK_NAME_REGEX = /^[A-Za-z0-9_-]{1,48}$/;
 const MAX_DURATION_MS = 300_000;
@@ -186,40 +196,12 @@ const MAX_VITAL_MS = 600_000;
 const MAX_CLS_VALUE = 100;
 const MAX_TS_MS = 86_400_000; // 24 hours relative page session time
 
-const LOG_LEVEL_WEIGHT: Record<RelayLogLevel, number> = {
-  debug: 10,
-  info: 20,
-  warn: 30,
-  error: 40,
-  silent: 100,
-};
-
-const ipRateBuckets = new Map<string, number[]>();
-let rumLogSinkOverrideForTests: RumLogSink | null = null;
-let rumLogLevelOverrideForTests: RelayLogLevel | null = null;
-
-function isPlainObject(raw: unknown): raw is Record<string, unknown> {
-  return Boolean(raw) && typeof raw === "object" && !Array.isArray(raw);
-}
-
-function hasOnlyAllowedKeys(
-  obj: Record<string, unknown>,
-  allowed: ReadonlySet<string>,
-): { ok: true } | { ok: false; unknownKey: string } {
-  for (const key of Object.keys(obj)) {
-    if (RESERVED_KEYS.has(key) || !allowed.has(key)) {
-      return { ok: false, unknownKey: key };
-    }
-  }
-  return { ok: true };
-}
-
-function normalizeClientIp(raw: string | null | undefined): string | null {
-  if (typeof raw !== "string") return null;
-  const trimmed = raw.trim();
-  if (!trimmed || trimmed.length > 128) return null;
-  return trimmed;
-}
+const rumRateLimiter = createSlidingWindowRateLimiter({
+  windowMs: RUM_RATE_LIMIT_WINDOW_MS,
+  maxRequests: RUM_RATE_LIMIT_MAX_REQUESTS,
+  maxBuckets: MAX_RUM_RATE_LIMIT_BUCKETS,
+});
+const rumLogger = createStructuredLogger<RumIngestLogRecord>(["RUM_LOG_LEVEL", "RELAY_LOG_LEVEL"]);
 
 function parseTrustedProxyHops(raw: string | undefined): number | null {
   if (!raw) return null;
@@ -244,138 +226,6 @@ function resolveTrustedProxyHops(context?: RumRequestContext): number {
   }
   const kService = process.env["K_SERVICE"]?.trim();
   return kService ? 1 : 0;
-}
-
-function extractClientIp(req: Request, context?: RumRequestContext): string {
-  const fromContext = normalizeClientIp(context?.ip);
-  const trustedProxyHops = resolveTrustedProxyHops(context);
-  if (trustedProxyHops > 0) {
-    const forwarded = req.headers.get("x-forwarded-for");
-    if (forwarded) {
-      const entries = forwarded
-        .split(",")
-        .map((segment) => normalizeClientIp(segment))
-        .filter((entry): entry is string => entry !== null);
-      const targetIndex = entries.length - trustedProxyHops;
-      if (targetIndex >= 0) {
-        const fromForwarded = entries[targetIndex];
-        if (fromForwarded) {
-          return fromForwarded;
-        }
-      }
-    }
-  }
-  if (fromContext) {
-    return fromContext;
-  }
-  return "unknown";
-}
-
-function checkRateLimit(
-  clientIp: string,
-  now: number,
-): { allowed: true } | { allowed: false; retryAfterSeconds: number } {
-  const cutoff = now - RUM_RATE_LIMIT_WINDOW_MS;
-  const existing = ipRateBuckets.get(clientIp);
-  const recent = existing ? existing.filter((ts) => ts > cutoff) : [];
-
-  if (recent.length >= RUM_RATE_LIMIT_MAX_REQUESTS) {
-    ipRateBuckets.set(clientIp, recent);
-    const oldest = recent[0] ?? now;
-    const retryAfterSeconds = Math.max(
-      1,
-      Math.ceil((oldest + RUM_RATE_LIMIT_WINDOW_MS - now) / 1000),
-    );
-    return { allowed: false, retryAfterSeconds };
-  }
-
-  recent.push(now);
-  if (!ipRateBuckets.has(clientIp) && ipRateBuckets.size >= MAX_RUM_RATE_LIMIT_BUCKETS) {
-    for (const [key, timestamps] of ipRateBuckets) {
-      const active = timestamps.filter((ts) => ts > cutoff);
-      if (active.length === 0) {
-        ipRateBuckets.delete(key);
-      } else {
-        ipRateBuckets.set(key, active);
-      }
-    }
-    if (ipRateBuckets.size >= MAX_RUM_RATE_LIMIT_BUCKETS) {
-      const oldestKey = ipRateBuckets.keys().next().value;
-      if (oldestKey !== undefined) {
-        ipRateBuckets.delete(oldestKey);
-      }
-    }
-  }
-  ipRateBuckets.set(clientIp, recent);
-  return { allowed: true };
-}
-
-function parseLogLevel(raw: string | undefined): RelayLogLevel | null {
-  if (!raw) return null;
-  const normalized = raw.trim().toLowerCase();
-  if (
-    normalized === "debug" ||
-    normalized === "info" ||
-    normalized === "warn" ||
-    normalized === "error" ||
-    normalized === "silent"
-  ) {
-    return normalized;
-  }
-  return null;
-}
-
-function getEffectiveRumLogLevel(): RelayLogLevel {
-  if (rumLogLevelOverrideForTests !== null) {
-    return rumLogLevelOverrideForTests;
-  }
-  const envLevel =
-    parseLogLevel(process.env["RUM_LOG_LEVEL"]) ?? parseLogLevel(process.env["RELAY_LOG_LEVEL"]);
-  if (envLevel !== null) {
-    return envLevel;
-  }
-  if (rumLogSinkOverrideForTests !== null) {
-    return "info";
-  }
-  if (process.env["VITEST"] === "true" || process.env["NODE_ENV"] === "test") {
-    return "silent";
-  }
-  return "info";
-}
-
-function emitRumLog(record: RumIngestLogRecord): void {
-  try {
-    const threshold = getEffectiveRumLogLevel();
-    if (threshold === "silent" || LOG_LEVEL_WEIGHT[record.level] < LOG_LEVEL_WEIGHT[threshold]) {
-      return;
-    }
-    const line = JSON.stringify(record);
-    if (rumLogSinkOverrideForTests !== null) {
-      rumLogSinkOverrideForTests(line, record);
-      return;
-    }
-    if (record.level === "error") {
-      console.error(line);
-    } else if (record.level === "warn") {
-      console.warn(line);
-    } else {
-      console.log(line);
-    }
-  } catch {
-    // benign-catch: logging must never fail a RUM response
-  }
-}
-
-function buildHeaders(
-  requestId: string,
-  extraHeaders?: Record<string, string>,
-): Record<string, string> {
-  return {
-    "Content-Type": "application/json; charset=utf-8",
-    "Cache-Control": "no-store",
-    "X-Request-Id": requestId,
-    ...extraHeaders,
-  };
 }
 
 function validateOptionalTs(raw: unknown): { ok: true; value?: number } | { ok: false } {
@@ -602,7 +452,9 @@ export default async function handleRumRequest(
 ): Promise<Response> {
   const requestId = resolveRequestId(context?.requestId, req.headers.get("x-request-id"));
   const now = context?.now ? context.now() : Date.now();
-  const clientIp = extractClientIp(req, context);
+  const clientIp = extractClientIp(req, context, {
+    trustedProxyHops: resolveTrustedProxyHops(context),
+  });
   const ipHash = clientIp !== "unknown" ? hashRelayIdentifier("ip", clientIp) : null;
 
   const logAndRespond = (params: {
@@ -612,7 +464,7 @@ export default async function handleRumRequest(
     payload?: ValidatedRumPayload;
     extraHeaders?: Record<string, string>;
   }): Response => {
-    emitRumLog({
+    rumLogger.emit({
       timestamp: new Date(now).toISOString(),
       level: mapResponseLogLevel(params.status),
       event: "rum.ingest",
@@ -630,7 +482,7 @@ export default async function handleRumRequest(
 
     return new Response(JSON.stringify(params.body), {
       status: params.status,
-      headers: buildHeaders(requestId, params.extraHeaders),
+      headers: buildIngestHeaders(requestId, true, params.extraHeaders),
     });
   };
 
@@ -643,19 +495,15 @@ export default async function handleRumRequest(
     });
   }
 
-  const contentLengthHeader = req.headers.get("content-length");
-  if (contentLengthHeader !== null) {
-    const declaredBytes = Number(contentLengthHeader);
-    if (Number.isFinite(declaredBytes) && declaredBytes > MAX_RUM_BODY_BYTES) {
-      return logAndRespond({
-        status: 413,
-        body: { ok: false, error: "PAYLOAD_TOO_LARGE" },
-        errorCode: "PAYLOAD_TOO_LARGE",
-      });
-    }
+  if (isContentLengthExceeding(req, MAX_RUM_BODY_BYTES)) {
+    return logAndRespond({
+      status: 413,
+      body: { ok: false, error: "PAYLOAD_TOO_LARGE" },
+      errorCode: "PAYLOAD_TOO_LARGE",
+    });
   }
 
-  const rateCheck = checkRateLimit(clientIp, now);
+  const rateCheck = rumRateLimiter.check(clientIp, now);
   if (!rateCheck.allowed) {
     return logAndRespond({
       status: 429,
@@ -665,48 +513,16 @@ export default async function handleRumRequest(
     });
   }
 
-  let rawBytes: Uint8Array;
-  try {
-    rawBytes = new Uint8Array(await req.arrayBuffer());
-  } catch {
-    // benign-catch: invalid request body is recorded via logAndRespond(400)
+  const bodyResult = await readAndParseJsonBody(req, MAX_RUM_BODY_BYTES);
+  if (!bodyResult.ok) {
     return logAndRespond({
-      status: 400,
-      body: { ok: false, error: "INVALID_BODY" },
-      errorCode: "INVALID_BODY",
+      status: bodyResult.status,
+      body: { ok: false, error: bodyResult.error },
+      errorCode: bodyResult.error,
     });
   }
 
-  if (rawBytes.byteLength === 0) {
-    return logAndRespond({
-      status: 400,
-      body: { ok: false, error: "EMPTY_BODY" },
-      errorCode: "EMPTY_BODY",
-    });
-  }
-
-  if (rawBytes.byteLength > MAX_RUM_BODY_BYTES) {
-    return logAndRespond({
-      status: 413,
-      body: { ok: false, error: "PAYLOAD_TOO_LARGE" },
-      errorCode: "PAYLOAD_TOO_LARGE",
-    });
-  }
-
-  let parsed: unknown;
-  try {
-    const rawText = new TextDecoder("utf-8", { fatal: true }).decode(rawBytes);
-    parsed = JSON.parse(rawText);
-  } catch {
-    // benign-catch: malformed JSON body is recorded via logAndRespond(400)
-    return logAndRespond({
-      status: 400,
-      body: { ok: false, error: "INVALID_JSON" },
-      errorCode: "INVALID_JSON",
-    });
-  }
-
-  const validated = validateRumPayload(parsed);
+  const validated = validateRumPayload(bodyResult.data);
   if (!validated.ok) {
     return logAndRespond({
       status: 400,
@@ -723,13 +539,13 @@ export default async function handleRumRequest(
 }
 
 export function resetRumRateLimitForTests(): void {
-  ipRateBuckets.clear();
+  rumRateLimiter.reset();
 }
 
 export function setRumLogSinkForTests(sink: RumLogSink | null): void {
-  rumLogSinkOverrideForTests = sink;
+  rumLogger.setSinkForTests(sink);
 }
 
 export function setRumLogLevelForTests(level: RelayLogLevel | null): void {
-  rumLogLevelOverrideForTests = level;
+  rumLogger.setLevelForTests(level);
 }

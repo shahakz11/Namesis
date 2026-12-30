@@ -7,14 +7,11 @@
  * - Automatic static live-chip strip fallback under `prefers-reduced-motion: reduce`
  */
 
-import { registerHeCatalog, type TranslationKey, t } from "@/i18n";
-import { deferredHeCatalog } from "@/i18n/deferredHe";
+import { type TranslationKey, t } from "@/i18n";
 import { type AvatarColor, REACTION_EMOJIS, type ReactionBurst, type ReactionEmoji } from "@/types";
 import { announcePolite } from "../announcer";
 import { el, isReducedMotion } from "../dom";
 import { AVATAR_COLOR_STYLES } from "./avatarBadge";
-
-registerHeCatalog(deferredHeCatalog);
 
 export const MAX_CONCURRENT_REACTION_NODES = 12;
 export const REACTION_ANNOUNCE_THROTTLE_MS = 1_500;
@@ -270,7 +267,7 @@ export function createReactionOverlay(): ReactionOverlayHandle {
 
   const reducedStrip = el("div", {
     className:
-      "reaction-reduced-strip pointer-events-none fixed inset-x-0 bottom-3 z-30 mx-auto flex max-w-md flex-wrap items-center justify-center gap-1.5 px-3",
+      "reaction-reduced-strip safe-area-bottom-offset pointer-events-none fixed inset-x-0 z-30 mx-auto flex max-w-md flex-wrap items-center justify-center gap-1.5",
     attrs: {
       hidden: true,
     },

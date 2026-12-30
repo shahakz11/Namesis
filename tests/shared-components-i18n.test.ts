@@ -253,7 +253,7 @@ describe("Shared UI components & nameInsights localization (he / en)", () => {
     });
     shareBtn?.click();
     await vi.waitFor(() => {
-      expect(onNotify).toHaveBeenCalledWith("Link copied! Send it to friends on WhatsApp");
+      expect(onNotify).toHaveBeenCalledWith("Invite message copied! Ready to paste anywhere");
     });
 
     // Check ARIA attributes for zero Hebrew

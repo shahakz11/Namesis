@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createRoomState } from "@/engine";
+import { resetI18nForTests, setLocale } from "@/i18n";
 import {
   isValidResultsAutoAdvanceSec,
   isValidRoomState,
@@ -9,6 +10,7 @@ import {
   resolveResultsAutoAdvanceSec,
 } from "@/types";
 import type { NameInsights } from "../data/nameInsights";
+import { getActiveAnnouncerElement, mountAnnouncerScope } from "./announcer";
 import { mountNamesisApp } from "./app";
 import { nameInsightsDataLoader } from "./lazyModules";
 import { createLobbyScreen } from "./screens/lobby";
@@ -601,7 +603,7 @@ describe("Results auto-advance settings, validation, UI controls, smart pause, a
       expect(pausedSvg).not.toBeNull();
       expect(pausedSvg).not.toBe(initialSvg);
       expect(bar.dataset["paused"]).toBe("true");
-      expect(pauseBtn.getAttribute("aria-pressed")).toBe("true");
+      expect(pauseBtn.getAttribute("aria-pressed")).toBeNull();
       expect(pauseBtn.textContent).toContain("המשך");
       expect(label.textContent).toContain("מושהה");
       const manualCaption = caption.textContent;
@@ -632,7 +634,7 @@ describe("Results auto-advance settings, validation, UI controls, smart pause, a
       expect(resumedSvg).not.toBeNull();
       expect(resumedSvg).not.toBe(pausedSvg);
       expect(bar.dataset["paused"]).toBe("false");
-      expect(pauseBtn.getAttribute("aria-pressed")).toBe("false");
+      expect(pauseBtn.getAttribute("aria-pressed")).toBeNull();
       expect(pauseBtn.textContent).toContain("השהה");
       expect(caption.textContent).not.toBe(manualCaption);
       expect(label.textContent).toBe("הסיבוב הבא בעוד 5 שנ׳");
@@ -840,7 +842,8 @@ describe("Results auto-advance settings, validation, UI controls, smart pause, a
         // Should now be in Round 2 Input (not paused!)
         expect(hostRoot.textContent).toContain("סיבוב 2");
         const inputPauseBtn = hostRoot.querySelector<HTMLButtonElement>("#btn-toggle-pause");
-        expect(inputPauseBtn?.getAttribute("aria-pressed")).toBe("false");
+        expect(inputPauseBtn?.getAttribute("aria-pressed")).toBeNull();
+        expect(inputPauseBtn?.textContent).toContain("השהה סיבוב");
       } finally {
         disposeHost();
       }
@@ -1185,6 +1188,308 @@ describe("Results auto-advance settings, validation, UI controls, smart pause, a
       } finally {
         disposeHost();
         disposeGuest();
+      }
+    });
+
+    it.each([
+      {
+        locale: "he" as const,
+        expectedPauseText: "השהה",
+        expectedResumeText: "המשך",
+        expectedPausedSr: "המעבר האוטומטי הושהה",
+        expectedResumedSr: "המעבר האוטומטי חודש",
+      },
+      {
+        locale: "en" as const,
+        expectedPauseText: "Pause",
+        expectedResumeText: "Resume",
+        expectedPausedSr: "Auto-advance paused",
+        expectedResumedSr: "Auto-advance resumed",
+      },
+    ])(
+      "omits aria-pressed on #btn-results-pause-auto-advance and announces pause/resume politely in $locale",
+      async ({
+        locale,
+        expectedPauseText,
+        expectedResumeText,
+        expectedPausedSr,
+        expectedResumedSr,
+      }) => {
+        await setLocale(locale, { includeDeferred: true });
+
+        const hostRoot = document.createElement("div");
+        document.body.replaceChildren(hostRoot);
+        const disposeHost = mountNamesisApp(hostRoot);
+
+        const getPoliteText = (): string => {
+          const announcer = getActiveAnnouncerElement();
+          if (!announcer) return "";
+          return Array.from(
+            announcer.querySelectorAll<HTMLElement>('[data-namesis-live-region="polite"]'),
+          )
+            .map((slot) => slot.textContent?.trim() ?? "")
+            .filter(Boolean)
+            .join(" ");
+        };
+
+        try {
+          hostRoot.querySelector<HTMLButtonElement>("#btn-create-room")!.click();
+          await vi.advanceTimersByTimeAsync(100);
+          hostRoot.querySelector<HTMLButtonElement>("#btn-toggle-host-plays")!.click();
+          hostRoot.querySelector<HTMLButtonElement>("#btn-add-bot")!.click();
+
+          // Ensure 15s results auto-advance is enabled
+          const radio15 = hostRoot.querySelector<HTMLInputElement>(
+            'input[name="lobby-results-auto-advance"][value="15"]',
+          );
+          if (radio15 && !radio15.checked) {
+            radio15.checked = true;
+            radio15.dispatchEvent(new Event("change", { bubbles: true }));
+          }
+
+          hostRoot.querySelector<HTMLButtonElement>("#btn-start-game")!.click();
+          await vi.advanceTimersByTimeAsync(3200);
+
+          // Finish round early to reach Results screen
+          hostRoot.querySelector<HTMLButtonElement>("#btn-finish-round-early")!.click();
+          hostRoot.querySelector<HTMLButtonElement>("#btn-confirm-finish-round-early")?.click();
+          await vi.advanceTimersByTimeAsync(500);
+
+          hostRoot.querySelector<HTMLButtonElement>("#btn-skip-reveal")?.click();
+          await vi.advanceTimersByTimeAsync(100);
+
+          const pauseBtn = hostRoot.querySelector<HTMLButtonElement>(
+            "#btn-results-pause-auto-advance",
+          )!;
+          expect(pauseBtn).not.toBeNull();
+          expect(pauseBtn.hidden).toBe(false);
+          expect(pauseBtn.getAttribute("aria-pressed")).toBeNull();
+          expect(pauseBtn.textContent?.trim()).toBe(expectedPauseText);
+
+          // Pause -> stays without aria-pressed, flips label to Resume, announces politely
+          pauseBtn.click();
+          await vi.advanceTimersByTimeAsync(50);
+          expect(pauseBtn.getAttribute("aria-pressed")).toBeNull();
+          expect(pauseBtn.textContent?.trim()).toBe(expectedResumeText);
+          expect(getPoliteText()).toContain(expectedPausedSr);
+
+          // Resume -> stays without aria-pressed, flips label back to Pause, announces politely
+          pauseBtn.click();
+          await vi.advanceTimersByTimeAsync(50);
+          expect(pauseBtn.getAttribute("aria-pressed")).toBeNull();
+          expect(pauseBtn.textContent?.trim()).toBe(expectedPauseText);
+          expect(getPoliteText()).toContain(expectedResumedSr);
+        } finally {
+          disposeHost();
+          resetI18nForTests();
+        }
+      },
+    );
+
+    it("announces host auto-advance pause (manual, insights, kick), resume, and repeated +10s extensions via polite announcer in Hebrew and English while keeping 1-second ticks silent", async () => {
+      for (const locale of ["he", "en"] as const) {
+        localStorage.clear();
+        MockBroadcastChannel.reset();
+        await setLocale(locale, { persist: false });
+
+        const guestRoot = document.createElement("div");
+        const hostRoot = document.createElement("div");
+        document.body.replaceChildren(guestRoot, hostRoot);
+        const disposeGuest = mountNamesisApp(guestRoot);
+        const disposeHost = mountNamesisApp(hostRoot);
+
+        const getPoliteSlots = (): [string, string] => {
+          const announcer = hostRoot.querySelector<HTMLElement>(
+            '[data-namesis-announcer-scope="root"]',
+          )!;
+          const slots = announcer.querySelectorAll<HTMLElement>(
+            '[data-namesis-live-region="polite"]',
+          );
+          return [slots[0]?.textContent ?? "", slots[1]?.textContent ?? ""];
+        };
+
+        try {
+          hostRoot.querySelector<HTMLButtonElement>("#btn-create-room")!.click();
+          await vi.advanceTimersByTimeAsync(100);
+
+          const roomCode =
+            hostRoot.querySelector('#btn-room-invite span[dir="ltr"]')?.textContent?.trim() ?? "";
+          hostRoot.querySelector<HTMLButtonElement>("#btn-add-bot")!.click();
+          await vi.advanceTimersByTimeAsync(50);
+
+          const joinCodeInput = guestRoot.querySelector<HTMLInputElement>("#inp-room")!;
+          const joinNickInput = guestRoot.querySelector<HTMLInputElement>("#inp-nick")!;
+          joinCodeInput.value = roomCode;
+          joinCodeInput.dispatchEvent(new Event("input", { bubbles: true }));
+          joinNickInput.value = "נועה";
+          joinNickInput.dispatchEvent(new Event("input", { bubbles: true }));
+          guestRoot.querySelector<HTMLButtonElement>("#btn-join-room")!.click();
+          await vi.advanceTimersByTimeAsync(200);
+
+          hostRoot.querySelector<HTMLButtonElement>("#btn-start-game")!.click();
+
+          for (let i = 0; i < 400; i += 1) {
+            if (hostRoot.querySelector("#btn-skip-reveal")) break;
+            await vi.advanceTimersByTimeAsync(100);
+          }
+          hostRoot.querySelector<HTMLButtonElement>("#btn-skip-reveal")?.click();
+          await vi.advanceTimersByTimeAsync(50);
+
+          const pauseBtn = hostRoot.querySelector<HTMLButtonElement>(
+            "#btn-results-pause-auto-advance",
+          )!;
+          const extendBtn = hostRoot.querySelector<HTMLButtonElement>(
+            "#btn-results-extend-auto-advance",
+          )!;
+          expect(pauseBtn).not.toBeNull();
+          expect(extendBtn).not.toBeNull();
+
+          // Routine 1-second countdown ticks must NOT emit announcements
+          const slotsBeforeTicks = getPoliteSlots();
+          await vi.advanceTimersByTimeAsync(2000);
+          expect(getPoliteSlots()).toEqual(slotsBeforeTicks);
+
+          // Manual pause announces localized paused state
+          pauseBtn.click();
+          const pausedSlots = getPoliteSlots();
+          expect(pausedSlots.join("")).toContain(
+            locale === "he" ? "המעבר האוטומטי הושהה" : "Auto-advance paused",
+          );
+
+          // Resume announces localized resumed state
+          pauseBtn.click();
+          const resumedSlots = getPoliteSlots();
+          expect(resumedSlots.join("")).toContain(
+            locale === "he" ? "המעבר האוטומטי חודש" : "Auto-advance resumed",
+          );
+
+          // Repeated +10s clicks each announce and alternate slots
+          extendBtn.click();
+          const extend1Slots = getPoliteSlots();
+          expect(extend1Slots.join("")).toContain(
+            locale === "he" ? "נוספו 10 שניות למעבר האוטומטי" : "Added 10 seconds to auto-advance",
+          );
+
+          extendBtn.click();
+          const extend2Slots = getPoliteSlots();
+          expect(extend2Slots.join("")).toContain(
+            locale === "he" ? "נוספו 10 שניות למעבר האוטומטי" : "Added 10 seconds to auto-advance",
+          );
+          expect(extend2Slots).not.toEqual(extend1Slots);
+
+          // Smart-pause on human kick confirmation announces kick pause reason
+          const noaRow = Array.from(
+            hostRoot.querySelectorAll<HTMLLIElement>("[data-leaderboard-player-id]"),
+          ).find((li) => li.textContent?.includes("נועה"))!;
+          const kickBtn = noaRow.querySelector<HTMLButtonElement>('button[data-kick-btn="true"]')!;
+          kickBtn.click();
+          expect(getPoliteSlots().join("")).toBe(
+            locale === "he"
+              ? "הטיימר הושהה אוטומטית בזמן אישור הסרת שחקן"
+              : "Auto-advance paused while confirming player removal",
+          );
+
+          // Resume, then smart-pause on name insights click
+          pauseBtn.click();
+          const insightBtn = hostRoot.querySelector<HTMLButtonElement>(
+            'button[data-insight-name], button[data-winner-insight-trigger="true"]',
+          );
+          if (insightBtn) {
+            insightBtn.click();
+            expect(getPoliteSlots().join("")).toBe(
+              locale === "he"
+                ? "הטיימר הושהה אוטומטית בצפייה בנתוני שם"
+                : "Auto-advance paused while viewing name stats",
+            );
+          }
+        } finally {
+          disposeHost();
+          disposeGuest();
+          resetI18nForTests();
+        }
+      }
+    });
+
+    it("announces synced non-host results auto-advance pause and resume transitions via polite announcer without announcing initial render or 1-second ticks", async () => {
+      const unmountAnnouncer = mountAnnouncerScope(root, "root");
+      const getPoliteSlots = (): [string, string] => {
+        const announcer = getActiveAnnouncerElement()!;
+        const slots = announcer.querySelectorAll<HTMLElement>(
+          '[data-namesis-live-region="polite"]',
+        );
+        return [slots[0]?.textContent ?? "", slots[1]?.textContent ?? ""];
+      };
+
+      try {
+        for (const locale of ["he", "en"] as const) {
+          await setLocale(locale, { persist: false });
+
+          const room = makeResultsRoom({
+            roundRemainingMs: 15_000,
+            roundTotalDurationMs: 15_000,
+            roundEndsAt: Date.now() + 15_000,
+            isPaused: false,
+          });
+          const view = createResultsScreen(
+            room,
+            "player",
+            "p1",
+            new Map(),
+            { onNextRound: vi.fn(), onPlayCue: vi.fn() },
+            { locale, skipReveal: true },
+          );
+          root.appendChild(view.element);
+
+          // Initial synced render and routine 1-second ticks must stay silent
+          const slotsAfterMount = getPoliteSlots();
+          view.updateAutoAdvanceTimer(14_000, 15_000);
+          view.updateAutoAdvanceTimer(13_000, 15_000);
+          expect(getPoliteSlots()).toEqual(slotsAfterMount);
+
+          // Host pauses -> non-host announces host pause once
+          const pausedRoom: RoomState = {
+            ...room,
+            isPaused: true,
+            roundRemainingMs: 13_000,
+            roundEndsAt: null,
+          };
+          view.patch(pausedRoom);
+          const pausedSlots = getPoliteSlots();
+          expect(pausedSlots.join("")).toBe(
+            locale === "he"
+              ? "המארח השהה את המעבר האוטומטי (13 שנ׳ נותרו)"
+              : "Host paused auto-advance (13s remaining)",
+          );
+
+          // Unchanged paused patch must not re-announce
+          view.patch(pausedRoom);
+          expect(getPoliteSlots()).toEqual(pausedSlots);
+
+          // Host resumes -> non-host announces host resume once
+          const resumedRoom: RoomState = {
+            ...room,
+            isPaused: false,
+            roundRemainingMs: 13_000,
+            roundEndsAt: Date.now() + 13_000,
+          };
+          view.patch(resumedRoom);
+          const resumedSlots = getPoliteSlots();
+          expect(resumedSlots.join("")).toBe(
+            locale === "he"
+              ? "המארח חידש את המעבר האוטומטי (13 שנ׳ נותרו)"
+              : "Host resumed auto-advance (13s remaining)",
+          );
+
+          // Subsequent 1-second ticks remain silent
+          view.updateAutoAdvanceTimer(12_000, 15_000);
+          expect(getPoliteSlots()).toEqual(resumedSlots);
+
+          view.dispose();
+          view.element.remove();
+        }
+      } finally {
+        unmountAnnouncer();
+        resetI18nForTests();
       }
     });
   });

@@ -3,6 +3,8 @@
  * rarity tiers/meters, leaderboard & podium tie-breakers, and WhatsApp share summary.
  */
 
+import { recordDailyChallengeResult, recordSoloGameResult } from "@/network/matchRecorder";
+import type { SoloRarestNameRecord } from "@/network/storage";
 import {
   type ConstraintId,
   type CountryCode,
@@ -10,6 +12,7 @@ import {
   getOwnRecordValue,
   type LookupSource,
   type MostConsistentRecord,
+  type NameHighlightRecord,
   type Player,
   type PodiumEntry,
   type RankedLeaderboardEntry,
@@ -77,6 +80,11 @@ const STATUS_SORT_ORDER: Readonly<Record<SubmissionStatus, number>> = {
   no_submission: 4,
 };
 
+export interface ScoreRoundOptions {
+  /** Round score multiplier (defaults to 1; e.g. 2 for Final Round 2×). */
+  multiplier?: number;
+}
+
 /**
  * Evaluates and scores all active (`!joinedMidRound`) players' submissions for a round.
  *
@@ -85,6 +93,7 @@ const STATUS_SORT_ORDER: Readonly<Record<SubmissionStatus, number>> = {
  * - Detects duplicates using final-letter-unified canonical keys (`אברהמ` === `אברהם`).
  * - Applies standard competition ranking (`1, 1, 3, 4`) for population count ties.
  * - Awards `+20` Uniqueness Bonus (`rarityBonus`) for valid unique names with `count > 0 && count < 15`.
+ * - Multiplies `(basePoints + rarityBonus)` by `options.multiplier` (default `1`) for valid submissions.
  */
 export async function scoreRound(
   players: readonly Player[],
@@ -92,7 +101,13 @@ export async function scoreRound(
   constraintId: ConstraintId,
   db: NameDatabase,
   calibration?: CountryCalibrationInput,
+  options?: ScoreRoundOptions,
 ): Promise<RoundResult[]> {
+  const rawMultiplier = options?.multiplier;
+  const multiplier =
+    typeof rawMultiplier === "number" && Number.isFinite(rawMultiplier) && rawMultiplier >= 1
+      ? rawMultiplier
+      : 1;
   const cal = getCountryCalibration(calibration ?? db.country ?? DEFAULT_COUNTRY_CODE);
   const activeCountry: CountryCode = cal.country;
   const normalizer = getCountryNormalizer(activeCountry);
@@ -248,7 +263,8 @@ export async function scoreRound(
         rank,
         basePoints,
         rarityBonus,
-        points: basePoints + rarityBonus,
+        multiplier,
+        points: (basePoints + rarityBonus) * multiplier,
         rarityTier: getRarityTier(item.count, cal),
         rarityPct: computeRarityPct(item.count, cal),
         source: item.source,
@@ -265,6 +281,7 @@ export async function scoreRound(
       rank: null,
       basePoints: 0,
       rarityBonus: 0,
+      multiplier,
       points: 0,
       rarityTier: hasCount ? getRarityTier(item.count, cal) : null,
       rarityPct: hasCount ? computeRarityPct(item.count, cal) : 0,
@@ -474,3 +491,93 @@ export function extractDailyRoundOutcomes(
   }
   return outcomes;
 }
+
+function createNameHighlightRecord(res: RoundResult, round: number): NameHighlightRecord {
+  return {
+    name: res.canonicalName || res.submittedName,
+    count: res.count,
+    playerId: res.playerId,
+    nickname: res.nickname,
+    round,
+  };
+}
+
+function updateMostCommonHighlight(
+  targetRoom: RoomState,
+  res: RoundResult,
+  targetRound: number,
+): void {
+  if (
+    res.count > 0 &&
+    (!targetRoom.mostCommonOverall || res.count > targetRoom.mostCommonOverall.count)
+  ) {
+    targetRoom.mostCommonOverall = createNameHighlightRecord(res, targetRound);
+  }
+}
+
+export function applyRoundResultsToRoom(
+  targetRoom: RoomState,
+  targetRound: number,
+  results: readonly RoundResult[],
+): void {
+  targetRoom.roundResults[targetRound] = [...results];
+
+  const duplicateGroups = new Set<string>();
+  for (const res of results) {
+    const player = getOwnRecordValue(targetRoom.players, res.playerId);
+    if (!player) continue;
+
+    player.score += res.points;
+
+    if (res.status === "valid") {
+      player.validRounds += 1;
+      if (res.rank === 1) {
+        player.streak += 1;
+        player.firstPlaceCount += 1;
+      } else {
+        player.streak = 0;
+      }
+      if (res.count > 0) {
+        player.bestRarityCount =
+          player.bestRarityCount === null ? res.count : Math.min(player.bestRarityCount, res.count);
+
+        if (!targetRoom.rarestOverall || res.count < targetRoom.rarestOverall.count) {
+          targetRoom.rarestOverall = createNameHighlightRecord(res, targetRound);
+        }
+        updateMostCommonHighlight(targetRoom, res, targetRound);
+      }
+    } else {
+      player.streak = 0;
+      if (res.status === "duplicate") {
+        duplicateGroups.add(res.canonicalName || res.submittedName);
+        updateMostCommonHighlight(targetRoom, res, targetRound);
+      }
+    }
+  }
+
+  targetRoom.totalDuplicateCollisions += duplicateGroups.size;
+  targetRoom.mostConsistentPlayer = computeMostConsistent(targetRoom);
+}
+
+export function findPlayerRarestValidName(
+  targetRoom: RoomState,
+  playerId: string | null,
+): SoloRarestNameRecord | null {
+  if (!playerId) return null;
+  let best: SoloRarestNameRecord | null = null;
+  for (const roundEntries of Object.values(targetRoom.roundResults)) {
+    for (const res of roundEntries) {
+      if (res.playerId !== playerId || res.status !== "valid" || res.count <= 0) {
+        continue;
+      }
+      const name = (res.canonicalName || res.submittedName).trim();
+      if (!name) continue;
+      if (!best || res.count < best.count) {
+        best = { name, count: res.count };
+      }
+    }
+  }
+  return best;
+}
+
+export { recordDailyChallengeResult, recordSoloGameResult };

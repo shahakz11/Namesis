@@ -36,8 +36,19 @@ import {
   getDailyDateKey,
   getMsUntilNextDailyReset,
 } from "@/engine/dailyDate";
-import { getLocale, getLocaleDir, t } from "@/i18n";
-import type { DailyChallengeDeepLink, DailyChallengeResult, SoloCareerStats } from "@/network";
+import {
+  getLocale,
+  getLocaleDir,
+  isDeferredEnglishCatalogLoaded,
+  isDeferredHebrewCatalogLoaded,
+  t,
+} from "@/i18n";
+import type {
+  DailyChallengeDeepLink,
+  DailyChallengeResult,
+  RulePresetDeepLink,
+  SoloCareerStats,
+} from "@/network";
 import { extractRoomCodeFromUrl } from "@/network/url";
 import {
   type CountryCode,
@@ -63,7 +74,11 @@ import {
   setFieldError,
   transferFocusIfContained,
 } from "../dom";
-import { dailyChallengeBannerLoader, soloCareerStripLoader } from "../lazyModules";
+import {
+  dailyChallengeBannerLoader,
+  importedPresetBannerLoader,
+  soloCareerStripLoader,
+} from "../lazyModules";
 import type { PwaInstallMode } from "../pwaInstall";
 
 export interface ResumeSessionInfo {
@@ -102,6 +117,9 @@ export interface HomeScreenCallbacks {
   onStartDailyChallenge?: () => void;
   onAcceptDailyChallenge?: (challenge: DailyChallengeDeepLink) => void;
   onDismissDailyChallenge?: () => void;
+  onHostImportedPreset?: (preset: RulePresetDeepLink) => void;
+  onImportedPresetSaveResult?: (saved: boolean, toastMessage: string | null) => void;
+  onDismissImportedPreset?: () => void;
   onViewDailySummary?: () => void;
   onOpenDailyHub?: () => void;
   onDailyRollover?: () => void;
@@ -142,6 +160,8 @@ export interface HomeScreenState {
   dailyChallenge?: HomeDailyChallengeState | null;
   pendingDailyChallenge?: DailyChallengeDeepLink | null;
   pendingDailyChallengeCompleted?: boolean;
+  pendingRulePreset?: RulePresetDeepLink | null;
+  pendingRulePresetSaved?: boolean;
   dbCount?: number;
   selectedCountry?: GameCountry;
   isOffline?: boolean;
@@ -339,9 +359,8 @@ export function createHomeScreen(
     clearRoomBtn.hidden = !deepLinked;
     errorBannerView.setVisible(false);
     homeSpectatorPill.hidden = true;
-    joinBtn.disabled = false;
-    joinBtn.removeAttribute("aria-disabled");
     spectateSecondaryBtn.hidden = false;
+    syncOnlineControlsState();
   };
 
   const clearErrorBanner = (): void => {
@@ -374,6 +393,22 @@ export function createHomeScreen(
     syncRoomInputUi();
   });
 
+  const isUnparseableRoomPaste = (raw: string): boolean => {
+    const trimmed = raw.trim();
+    if (!trimmed) return false;
+    if (
+      /(?:https?:\/\/|\bwww\.|^[a-zA-Z][a-zA-Z\d+\-.]*:|[a-zA-Z][a-zA-Z\d+\-.]*:\/\/)/i.test(
+        trimmed,
+      )
+    ) {
+      return true;
+    }
+    if (/[/?]/.test(trimmed)) {
+      return true;
+    }
+    return /\s/.test(trimmed);
+  };
+
   roomInput.addEventListener("paste", (event) => {
     const pasted = event.clipboardData?.getData("text/plain");
     if (!pasted) return;
@@ -383,6 +418,9 @@ export function createHomeScreen(
     let nextValue: string;
     if (extracted !== null) {
       nextValue = extracted;
+    } else if (isUnparseableRoomPaste(pasted)) {
+      updateJoinStatus(false, t("home.pasteNoRoomCode"), "room");
+      return;
     } else {
       const start = roomInput.selectionStart ?? roomInput.value.length;
       const end = roomInput.selectionEnd ?? roomInput.value.length;
@@ -745,7 +783,10 @@ export function createHomeScreen(
   if (initial.soloCareerStats && initial.soloCareerStats.gamesPlayed >= 1) {
     const careerStats = initial.soloCareerStats;
     const cachedStripMod = soloCareerStripLoader.get();
-    if (cachedStripMod) {
+    const needsDeferredCatalog =
+      (getLocale() === "he" && !isDeferredHebrewCatalogLoaded()) ||
+      (getLocale() === "en" && !isDeferredEnglishCatalogLoaded());
+    if (cachedStripMod && !needsDeferredCatalog) {
       soloStatsStrip = cachedStripMod.createSoloCareerStrip(careerStats, {
         id: "home-solo-stats-strip",
       });
@@ -766,7 +807,7 @@ export function createHomeScreen(
           );
         })
         .catch(() => {
-          // Non-critical career strip chunk; ignore transient load failures.
+          // benign-catch: non-critical career strip chunk; ignore transient load failures
         });
     }
   }
@@ -1019,6 +1060,24 @@ export function createHomeScreen(
     resumeBtn = playerResume.actionBtn;
   }
 
+  let importedPresetBanner: HTMLElement | null = null;
+  const pendingPreset = !deepLinked ? (initial.pendingRulePreset ?? null) : null;
+  const cachedPresetBannerMod = pendingPreset ? importedPresetBannerLoader.get() : null;
+  if (pendingPreset && cachedPresetBannerMod) {
+    importedPresetBanner = cachedPresetBannerMod.createImportedPresetBanner({
+      preset: pendingPreset,
+      alreadySaved: Boolean(initial.pendingRulePresetSaved),
+      onHost: (preset: RulePresetDeepLink) => {
+        callbacks.onHostImportedPreset?.(preset);
+      },
+      onSaveResult: callbacks.onImportedPresetSaveResult,
+      onDismiss: (bannerEl: HTMLElement) => {
+        transferFocusIfContained(bannerEl, createHostBtn, soloBtn, roomInput, nickInput);
+        callbacks.onDismissImportedPreset?.();
+      },
+    });
+  }
+
   let dailyCountdownInterval: number | null = null;
   let dailyCard: HTMLElement | null = null;
   const dailyState = initial.dailyChallenge ?? null;
@@ -1038,7 +1097,10 @@ export function createHomeScreen(
       },
     };
     const cachedBannerMod = dailyChallengeBannerLoader.get();
-    if (cachedBannerMod) {
+    const needsDeferredCatalog =
+      (getLocale() === "he" && !isDeferredHebrewCatalogLoaded()) ||
+      (getLocale() === "en" && !isDeferredEnglishCatalogLoaded());
+    if (cachedBannerMod && !needsDeferredCatalog) {
       dailyCard = cachedBannerMod.createDailyChallengeBanner(bannerOptions);
     } else {
       const placeholder = el("section", {
@@ -1056,7 +1118,7 @@ export function createHomeScreen(
           placeholder.replaceWith(rendered);
         })
         .catch(() => {
-          // Non-critical banner chunk failure; keep Home interactive.
+          // benign-catch: non-critical banner chunk failure; keep Home interactive
         });
     }
   } else if (dailyState) {
@@ -1285,6 +1347,7 @@ export function createHomeScreen(
         "relative z-10 flex-1 w-full max-w-4xl mx-auto px-4 pt-2 safe-bottom-clearance flex flex-col gap-4 sm:gap-5",
     },
     hero,
+    importedPresetBanner,
     resumeHostBanner,
     resumeBanner,
     deepLinked ? null : dailyCard,

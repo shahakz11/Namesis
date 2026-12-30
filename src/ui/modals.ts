@@ -23,7 +23,6 @@ import {
   QrCode,
   RefreshCw,
   Share,
-  Share2,
   Smartphone,
   Sparkles,
   SquarePlus,
@@ -43,11 +42,9 @@ import {
   getMsUntilNextDailyReset,
 } from "@/engine";
 import { DAILY_ARCHIVE_WINDOW_DAYS, getDailyArchiveDateKeys } from "@/engine/dailyArchive";
+import { buildDailyScorecardModel, shareOrDownloadScorecard } from "@/engine/scorecardImage";
 import { formatDailyShareSummary } from "@/engine/shareSummary";
-import { registerHeCatalog, type TranslationKey, t } from "@/i18n";
-import { deferredHeCatalog } from "@/i18n/deferredHe";
-
-registerHeCatalog(deferredHeCatalog);
+import { formatRankOrdinal, getLocale, getLocaleDir, type TranslationKey, t } from "@/i18n";
 
 import { computeDailyCareerStats } from "@/network/dailyStats";
 import {
@@ -61,7 +58,9 @@ import { announceAssertive, announcePolite, mountAnnouncerScope } from "./announ
 import { createDailyChallengeComparisonCard } from "./components/dailyChallengeComparison";
 import { createDailyRarityGrid } from "./components/dailyRarityGrid";
 import { createInvitePanel } from "./components/invitePanel";
-import { type DomChild, decorativeSeparator, el, formatNumber, icon, shareOrCopy } from "./dom";
+import { createScorecardShareButton } from "./components/scorecardShareButton";
+import { type DomChild, decorativeSeparator, el, formatNumber, icon } from "./dom";
+import { createShareActionRow } from "./shareIntents";
 
 export interface ModalHandle {
   element: HTMLDialogElement;
@@ -737,6 +736,9 @@ export function openRoomInviteModal(
       localWarning: "modal-invite-local-warning",
       copyLinkBtn: "btn-modal-copy-invite",
       shareLinkBtn: "btn-modal-share-invite",
+      whatsappBtn: "btn-modal-invite-whatsapp",
+      telegramBtn: "btn-modal-invite-telegram",
+      xBtn: "btn-modal-invite-x",
       lockToggleBtn: "btn-modal-room-lock",
       spectatorsToggleBtn: "btn-modal-allow-spectators",
     },
@@ -1042,27 +1044,48 @@ export function openDailySummaryModal(
     onNotify,
     onOpenDailyHub,
   } = options;
+  const activeLocale = locale ?? getLocale();
   const streakLabel =
     currentStreak === 1
       ? t("home.dailyStreakOne")
       : t("home.dailyStreakMany", { count: formatNumber(currentStreak) });
   const timezoneLabel = getDailyTimezoneLabel(country, locale);
 
-  const countdownTextEl = el("bdi", {
-    id: "daily-modal-countdown",
-    className: "font-black text-amber-200 tabular-nums",
-    attrs: { dir: "ltr" },
-    text: formatDailyCountdown(getMsUntilNextDailyReset(undefined, country)),
-  });
+  let countdownTimer: number | null = null;
+  let countdownBox: HTMLElement | null = null;
+  if (!isArchive) {
+    const countdownTextEl = el("bdi", {
+      id: "daily-modal-countdown",
+      className: "font-black text-amber-200 tabular-nums",
+      attrs: { dir: "ltr" },
+      text: formatDailyCountdown(getMsUntilNextDailyReset(undefined, country)),
+    });
 
-  const countdownTimer =
-    typeof window !== "undefined"
-      ? window.setInterval(() => {
-          countdownTextEl.textContent = formatDailyCountdown(
-            getMsUntilNextDailyReset(undefined, country),
-          );
-        }, 1_000)
-      : null;
+    countdownTimer =
+      typeof window !== "undefined"
+        ? window.setInterval(() => {
+            countdownTextEl.textContent = formatDailyCountdown(
+              getMsUntilNextDailyReset(undefined, country),
+            );
+          }, 1_000)
+        : null;
+
+    countdownBox = el(
+      "div",
+      {
+        className:
+          "inline-flex flex-wrap items-center justify-center gap-2 px-3.5 py-2 rounded-xl bg-slate-900/70 border border-slate-700/70 text-xs text-slate-300",
+      },
+      icon(Clock, "w-3.5 h-3.5 text-amber-300 shrink-0"),
+      el("span", { text: t("home.dailyNextIn") }),
+      countdownTextEl,
+      el("span", {
+        className: "text-slate-400",
+        text: timezoneLabel,
+        attrs: { lang: activeLocale, dir: getLocaleDir(activeLocale) },
+      }),
+    );
+  }
 
   const stopTimer = (): void => {
     if (countdownTimer !== null && typeof window !== "undefined") {
@@ -1070,43 +1093,68 @@ export function openDailySummaryModal(
     }
   };
 
-  const shareBtn = el(
-    "button",
-    {
-      id: "btn-daily-modal-share",
-      className:
-        "w-full min-h-[48px] rounded-2xl bg-emerald-700 hover:bg-emerald-800 border border-emerald-300/40 text-white font-black text-base px-5 inline-flex items-center justify-center gap-2 transition",
-      attrs: { type: "button" },
-      on: {
-        click: async () => {
-          const summary = formatDailyShareSummary(
-            {
-              puzzleNumber: result.puzzleNumber,
-              score: result.score,
-              streak: currentStreak,
-              rounds: result.rounds,
-              shareUrl,
-            },
-            country,
-            locale,
-          );
-          const outcome = await shareOrCopy(
-            {
-              title: `Namesis #${result.puzzleNumber}`,
-              text: summary,
-            },
-            summary,
-          );
-          if (outcome === "shared" || outcome === "aborted") {
-            return;
-          }
-          onNotify(outcome === "copied" ? t("podium.copiedDaily") : t("podium.copyFailed"));
+  const shareImageBtn = createScorecardShareButton({
+    id: "btn-daily-modal-share-image",
+    label: t("podium.shareDailyImage"),
+    variant: "daily",
+    compact: true,
+    onClick: async () => {
+      const activeLocale = locale ?? getLocale();
+      const model = buildDailyScorecardModel(
+        {
+          puzzleNumber: result.puzzleNumber,
+          score: result.score,
+          streak: isArchive ? 0 : currentStreak,
+          rounds: result.rounds,
+          shareUrl,
+          rank: result.rank,
         },
-      },
+        country,
+        activeLocale,
+      );
+      const outcome = await shareOrDownloadScorecard(model);
+      if (outcome === "shared" || outcome === "aborted") {
+        return;
+      }
+      onNotify(
+        outcome === "downloaded" ? t("podium.scorecardDownloaded") : t("podium.scorecardFailed"),
+      );
     },
-    icon(Share2, "w-5 h-5"),
-    el("span", { text: t("modals.daily.shareSpoilerFree") }),
-  );
+  });
+
+  const shareRow = createShareActionRow({
+    getPayload: () => {
+      const summary = formatDailyShareSummary(
+        {
+          puzzleNumber: result.puzzleNumber,
+          score: result.score,
+          streak: isArchive ? 0 : currentStreak,
+          rounds: result.rounds,
+          shareUrl,
+          isArchive,
+        },
+        country,
+        locale,
+      );
+      return {
+        title: `Namesis #${result.puzzleNumber}`,
+        text: summary,
+        url: shareUrl,
+        fallbackText: summary,
+      };
+    },
+    onCopied: () => onNotify(t("podium.copiedDaily")),
+    onFailed: () => onNotify(t("podium.copyFailed")),
+    compact: true,
+    columns: 2,
+    ids: {
+      container: "daily-modal-share-row",
+      whatsapp: "btn-daily-modal-share-whatsapp",
+      telegram: "btn-daily-modal-share-telegram",
+      x: "btn-daily-modal-share-x",
+      primary: "btn-daily-modal-share",
+    },
+  });
 
   let handle: ModalHandle | null = null;
   const hubShortcutBtn = onOpenDailyHub
@@ -1120,12 +1168,14 @@ export function openDailySummaryModal(
           on: {
             click: () => {
               handle?.close();
-              onOpenDailyHub("stats");
+              onOpenDailyHub(isArchive ? "archive" : "stats");
             },
           },
         },
-        icon(ChartColumn, "w-4 h-4 text-amber-300 shrink-0"),
-        el("span", { text: t("home.dailyArchiveBtn") }),
+        icon(isArchive ? Calendar : ChartColumn, "w-4 h-4 text-amber-300 shrink-0"),
+        el("span", {
+          text: isArchive ? t("modals.daily.openArchiveBtn") : t("home.dailyArchiveBtn"),
+        }),
       )
     : null;
 
@@ -1145,7 +1195,7 @@ export function openDailySummaryModal(
           text: isArchive ? t("modals.daily.archiveCompleted") : t("modals.daily.todayCompleted"),
         }),
       ),
-      currentStreak > 0
+      !isArchive && currentStreak > 0
         ? el(
             "span",
             {
@@ -1187,7 +1237,7 @@ export function openDailySummaryModal(
         decorativeSeparator(),
         el("span", {
           className: "text-xs font-bold text-slate-300 whitespace-nowrap",
-          text: t("modals.daily.rankVsBots", { rank: result.rank }),
+          text: t("modals.daily.rankVsBots", { rank: formatRankOrdinal(result.rank) }),
         }),
         bestStreak > 1 ? decorativeSeparator() : null,
         bestStreak > 1
@@ -1206,20 +1256,16 @@ export function openDailySummaryModal(
           challengerName: challenger.challengerName,
         })
       : null,
-    el(
-      "div",
-      {
-        className:
-          "inline-flex items-center justify-center gap-2 px-3.5 py-2 rounded-xl bg-slate-900/70 border border-slate-700/70 text-xs text-slate-300",
-      },
-      icon(Clock, "w-3.5 h-3.5 text-amber-300 shrink-0"),
-      el("span", { text: t("home.dailyNextIn") }),
-      countdownTextEl,
-      el("span", { className: "text-slate-400", text: `(${timezoneLabel})` }),
-    ),
+    countdownBox,
   );
 
-  const footer = el("div", { className: "flex flex-col gap-2" }, shareBtn, hubShortcutBtn);
+  const footer = el(
+    "div",
+    { className: "flex flex-col gap-2" },
+    shareImageBtn.wrapper,
+    shareRow.element,
+    hubShortcutBtn,
+  );
 
   handle = createAccessibleDialog(container, {
     id: "daily-summary-modal",
@@ -1240,9 +1286,10 @@ export function openDailySummaryModal(
     footer,
     closeLabel: t("modals.daily.closeSummaryAria"),
     maxWidthClass: "max-w-md",
-    initialFocus: shareBtn,
+    initialFocus: shareRow.whatsappButton,
     onClose: () => {
       stopTimer();
+      shareRow.dispose();
       options.onClose?.();
     },
   });
@@ -1251,6 +1298,7 @@ export function openDailySummaryModal(
     element: handle.element,
     close: () => {
       stopTimer();
+      shareRow.dispose();
       handle.close();
     },
   };
@@ -1266,7 +1314,7 @@ export interface DailyHubModalOptions {
   onClose?: () => void;
 }
 
-const DAILY_RARITY_ROWS: ReadonlyArray<{
+export const DAILY_RARITY_ROWS: ReadonlyArray<{
   key: DailyRoundOutcome;
   labelKey: TranslationKey;
   labelClass: string;
@@ -1275,26 +1323,26 @@ const DAILY_RARITY_ROWS: ReadonlyArray<{
   {
     key: "legendary",
     labelKey: "modals.daily.tierLegendary",
-    labelClass: "text-amber-300",
-    barClass: "bg-gradient-to-l from-amber-400 to-yellow-500",
+    labelClass: "text-violet-300",
+    barClass: "bg-gradient-to-l from-violet-400 to-purple-500",
   },
   {
     key: "very_rare",
     labelKey: "modals.daily.tierVeryRare",
-    labelClass: "text-purple-300",
-    barClass: "bg-gradient-to-l from-purple-400 to-fuchsia-500",
+    labelClass: "text-amber-300",
+    barClass: "bg-gradient-to-l from-amber-400 to-yellow-500",
   },
   {
     key: "rare",
     labelKey: "modals.daily.tierRare",
-    labelClass: "text-sky-300",
-    barClass: "bg-gradient-to-l from-sky-400 to-blue-500",
+    labelClass: "text-emerald-300",
+    barClass: "bg-gradient-to-l from-emerald-400 to-teal-500",
   },
   {
     key: "familiar",
     labelKey: "modals.daily.tierFamiliar",
-    labelClass: "text-emerald-300",
-    barClass: "bg-gradient-to-l from-emerald-400 to-teal-500",
+    labelClass: "text-sky-300",
+    barClass: "bg-gradient-to-l from-sky-400 to-blue-500",
   },
   {
     key: "mainstream",
@@ -1804,9 +1852,11 @@ export function openDailyHubModal(
     if (isStats) {
       footerHintEl.textContent = t("modals.daily.footerStatsHint");
       footerSwitchBtn.textContent = t("modals.daily.goToArchive");
+      footerSwitchBtn.hidden = stats.played === 0;
     } else {
       footerHintEl.textContent = t("modals.daily.footerArchiveHint");
       footerSwitchBtn.textContent = t("modals.daily.backToStats");
+      footerSwitchBtn.hidden = false;
     }
 
     if (moveFocus) {
@@ -1873,6 +1923,11 @@ export function openIosInstallGuideModal(
     t("pwa.iosModalDescSuffix"),
   );
 
+  const iosStep2Label = t("pwa.iosStep2Label");
+  const englishIosStep2Hint = "Add to Home Screen";
+  const showEnglishIosStep2Hint =
+    iosStep2Label.trim().toLowerCase() !== englishIosStep2Hint.toLowerCase();
+
   const steps: ReadonlyArray<{
     num: string;
     iconNode: HTMLElement;
@@ -1917,15 +1972,19 @@ export function openIosInstallGuideModal(
         t("pwa.iosStep2DescPrefix"),
         el("span", {
           className: "font-semibold text-slate-100",
-          text: t("pwa.iosStep2Label"),
+          text: iosStep2Label,
         }),
-        " (",
-        el("bdi", {
-          className: "font-semibold text-slate-200",
-          attrs: { dir: "ltr", lang: "en" },
-          text: "Add to Home Screen",
-        }),
-        ")",
+        ...(showEnglishIosStep2Hint
+          ? [
+              " (",
+              el("bdi", {
+                className: "font-semibold text-slate-200",
+                attrs: { dir: "ltr", lang: "en" },
+                text: englishIosStep2Hint,
+              }),
+              ")",
+            ]
+          : []),
         t("pwa.iosStep2DescSuffix"),
       ],
     },

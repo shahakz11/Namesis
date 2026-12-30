@@ -15,8 +15,10 @@ import {
   getLocale,
   getLocaleDir,
   getNumberLocale,
+  hasTranslationKey,
   initI18n,
   isDeferredEnglishCatalogLoaded,
+  isDeferredHebrewCatalogLoaded,
   isEnglishCatalogLoaded,
   registerHeCatalog,
   resetI18nForTests,
@@ -34,8 +36,10 @@ import { heCatalog } from "@/i18n/he";
 import { initAppBootstrap, renderStartupRecoveryCard, showRuntimeRecoveryBanner } from "@/main";
 import {
   clearUiLanguage,
+  extractLocaleFromUrl,
   loadUiLanguage,
   recordDailyChallengeResult,
+  recordSoloGameResult,
   saveUiLanguage,
   UI_LANG_STORAGE_KEY,
 } from "@/network";
@@ -219,7 +223,8 @@ describe("top-bar switcher, persistence, and all 5 RTL/LTR edge cases", () => {
 
     const switcher = root.querySelector<HTMLButtonElement>("#btn-lang-switcher");
     expect(switcher).not.toBeNull();
-    expect(switcher?.getAttribute("aria-pressed")).toBe("false");
+    expect(switcher?.getAttribute("aria-pressed")).toBeNull();
+    expect(switcher?.dataset.uiLocale).toBe("he");
     expect(document.documentElement.lang).toBe("he");
     expect(document.documentElement.dir).toBe("rtl");
 
@@ -231,7 +236,8 @@ describe("top-bar switcher, persistence, and all 5 RTL/LTR edge cases", () => {
     });
 
     expect(window.localStorage.getItem(UI_LANG_STORAGE_KEY)).toBe("en");
-    expect(switcher?.getAttribute("aria-pressed")).toBe("true");
+    expect(switcher?.getAttribute("aria-pressed")).toBeNull();
+    expect(switcher?.dataset.uiLocale).toBe("en");
     expect(document.title).toContain("The Rare Names Party Game");
     expect(root.querySelector("#btn-how-to-play")?.textContent).toContain("How to play?");
     expect(root.querySelector("#btn-solo-quick-play")?.textContent).toContain("Play Solo vs. Bots");
@@ -909,7 +915,7 @@ describe("Dynamic active UI locale resolution across app, screens, modals, and c
       );
       root.replaceChildren(view.element);
 
-      const expectedTz = country === "IL" ? "(Israel Time (IST))" : "(ET (US Eastern))";
+      const expectedTz = country === "IL" ? "Israel Time (IST)" : "ET (US Eastern)";
       const tzSpan = Array.from(root.querySelectorAll<HTMLElement>('span[lang="en"]')).find(
         (node) => node.textContent === expectedTz,
       );
@@ -1120,5 +1126,296 @@ describe("Dynamic active UI locale resolution across app, screens, modals, and c
       vi.doUnmock("@/i18n/deferredEn");
       vi.resetModules();
     }
+  });
+
+  it("keeps deferredHe unloaded during English sessions even when lazy UI mounts and recognizes loaded deferred English keys", async () => {
+    resetI18nForTests({ clearCatalogCache: true, clearExtraHeCatalog: true });
+    try {
+      await setLocale("en", { persist: false });
+      recordSoloGameResult({
+        score: 320,
+        won: true,
+        rarestName: { name: "Calliope", count: 6098 },
+      });
+
+      cleanup = mountNamesisApp(root);
+
+      // Returning solo player loads soloCareerStrip in English without fetching deferredHe
+      await vi.waitFor(() => {
+        expect(root.querySelector("#home-solo-stats-strip")).not.toBeNull();
+      });
+      expect(isDeferredEnglishCatalogLoaded()).toBe(true);
+      expect(isDeferredHebrewCatalogLoaded()).toBe(false);
+      expect(hasTranslationKey("title.roundOf")).toBe(true);
+
+      // Opening a modal in English also never loads deferredHe
+      root.querySelector<HTMLButtonElement>("#btn-how-to-play")?.click();
+      await vi.waitFor(() => {
+        expect(root.querySelector("#modal-how-to-play")).not.toBeNull();
+      });
+      expect(isDeferredHebrewCatalogLoaded()).toBe(false);
+      expect(root.querySelector("#modal-how-to-play")?.textContent).toContain(
+        "How to Play Namesis",
+      );
+    } finally {
+      registerHeCatalog(deferredHeCatalog);
+    }
+  });
+
+  it("defers deferredHe at Hebrew Home boot and loads it on demand for deferred UI", async () => {
+    resetI18nForTests({ clearCatalogCache: true, clearExtraHeCatalog: true });
+    try {
+      expect(getLocale()).toBe("he");
+      expect(isDeferredHebrewCatalogLoaded()).toBe(false);
+      expect(tLocale("he", "title.roundOf", { round: 2, roundsCount: 5 })).toBe("title.roundOf");
+
+      cleanup = mountNamesisApp(root);
+      expect(isDeferredHebrewCatalogLoaded()).toBe(false);
+
+      // Opening a cached deferred modal in Hebrew awaits deferredHe before mounting
+      root.querySelector<HTMLButtonElement>("#btn-how-to-play")?.click();
+      await vi.waitFor(() => {
+        expect(root.querySelector("#modal-how-to-play")).not.toBeNull();
+      });
+      expect(isDeferredHebrewCatalogLoaded()).toBe(true);
+      expect(t("title.roundOf", { round: 2, roundsCount: 5 })).toBe("סיבוב 2 מתוך 5");
+    } finally {
+      registerHeCatalog(deferredHeCatalog);
+    }
+  });
+
+  it("loads deferredHe when switching live from English to Hebrew with open deferred UI", async () => {
+    resetI18nForTests({ clearCatalogCache: true, clearExtraHeCatalog: true });
+    try {
+      await setLocale("en", { persist: false });
+      cleanup = mountNamesisApp(root);
+
+      // Start Solo room in English (deferredHe not loaded yet)
+      root.querySelector<HTMLButtonElement>("#btn-solo-quick-play")?.click();
+      await vi.waitFor(() => {
+        expect(root.querySelector("#btn-mode-custom")).not.toBeNull();
+      });
+      expect(isDeferredEnglishCatalogLoaded()).toBe(true);
+      expect(isDeferredHebrewCatalogLoaded()).toBe(false);
+
+      // Switch live to Hebrew via the top-bar switcher while in room screen
+      root.querySelector<HTMLButtonElement>("#btn-lang-switcher")?.click();
+      await vi.waitFor(() => {
+        expect(getLocale()).toBe("he");
+        expect(isDeferredHebrewCatalogLoaded()).toBe(true);
+        expect(root.textContent).toContain("משחק יחיד מול בוטים");
+      });
+      expect(t("title.soloLobby")).toBe("משחק יחיד");
+    } finally {
+      registerHeCatalog(deferredHeCatalog);
+    }
+  });
+
+  it("retries ensureDeferredHebrewCatalog cleanly after a transient import failure", async () => {
+    vi.resetModules();
+    vi.doMock("@/i18n/deferredHe", () => {
+      throw new Error("Simulated deferredHe chunk network error");
+    });
+
+    try {
+      const freshI18n = await import("@/i18n");
+      freshI18n.resetI18nForTests({ clearCatalogCache: true, clearExtraHeCatalog: true });
+
+      expect(freshI18n.getLocale()).toBe("he");
+      expect(freshI18n.isDeferredHebrewCatalogLoaded()).toBe(false);
+
+      await expect(freshI18n.ensureDeferredHebrewCatalog()).rejects.toThrow();
+      expect(freshI18n.isDeferredHebrewCatalogLoaded()).toBe(false);
+
+      // Subsequent attempt retries cleanly and resolves once the module is reachable again
+      vi.doUnmock("@/i18n/deferredHe");
+      await freshI18n.ensureDeferredHebrewCatalog();
+      expect(freshI18n.isDeferredHebrewCatalogLoaded()).toBe(true);
+      expect(freshI18n.t("title.roundOf", { round: 2, roundsCount: 5 })).toBe("סיבוב 2 מתוך 5");
+    } finally {
+      vi.doUnmock("@/i18n/deferredHe");
+      vi.resetModules();
+    }
+  });
+});
+
+describe("URL ?lang= parity, manifest neutrality, and bilingual landmarks", () => {
+  const originalUrl = window.location.href;
+  let root: HTMLDivElement;
+  let cleanup: (() => void) | null = null;
+
+  beforeEach(() => {
+    window.localStorage.clear();
+    window.sessionStorage.clear();
+    window.history.replaceState({}, "", "/");
+    delete window.__NAMESIS_LOCALE__;
+    resetI18nForTests({ clearCatalogCache: true });
+    root = document.createElement("div");
+    root.id = "app";
+    document.body.replaceChildren(root);
+  });
+
+  afterEach(() => {
+    cleanup?.();
+    cleanup = null;
+    document.body.replaceChildren();
+    window.localStorage.clear();
+    window.sessionStorage.clear();
+    window.history.replaceState({}, "", originalUrl);
+    delete window.__NAMESIS_LOCALE__;
+    resetI18nForTests();
+  });
+
+  it("extractLocaleFromUrl parses ?lang=he|en safely and rejects unsupported values and non-http(s) URLs", () => {
+    expect(extractLocaleFromUrl("?lang=en")).toBe("en");
+    expect(extractLocaleFromUrl("?lang=he")).toBe("he");
+    expect(extractLocaleFromUrl("?lang=EN")).toBe("en");
+    expect(extractLocaleFromUrl("?lang=%20he%20")).toBe("he");
+    expect(extractLocaleFromUrl("https://namesis.netlify.app/?lang=en&country=US#top")).toBe("en");
+    expect(extractLocaleFromUrl("http://localhost:5173/?room=K7P2M&lang=he")).toBe("he");
+    expect(extractLocaleFromUrl("/?lang=en#hash")).toBe("en");
+
+    expect(extractLocaleFromUrl("?lang=fr")).toBeNull();
+    expect(extractLocaleFromUrl("?lang=en-US")).toBeNull();
+    expect(extractLocaleFromUrl("?lang=")).toBeNull();
+    expect(extractLocaleFromUrl("?country=US&room=K7P2M")).toBeNull();
+    expect(extractLocaleFromUrl("javascript:alert(1)?lang=en")).toBeNull();
+    expect(extractLocaleFromUrl("file:///index.html?lang=en")).toBeNull();
+    expect(extractLocaleFromUrl("data:text/html,?lang=en")).toBeNull();
+    expect(extractLocaleFromUrl("")).toBeNull();
+  });
+
+  it("resolveInitialLocale prioritizes ?lang= over saved preference and browser languages, falling back on invalid values", () => {
+    expect(
+      resolveInitialLocale({
+        urlSearch: "?lang=en",
+        saved: "he",
+        browserLanguages: ["he-IL"],
+      }),
+    ).toBe("en");
+    expect(
+      resolveInitialLocale({
+        urlSearch: "?lang=he",
+        saved: "en",
+        browserLanguages: ["en-US"],
+      }),
+    ).toBe("he");
+    expect(
+      resolveInitialLocale({
+        urlSearch: "?lang=fr",
+        saved: "en",
+        browserLanguages: ["he-IL"],
+      }),
+    ).toBe("en");
+    expect(
+      resolveInitialLocale({
+        urlSearch: "?lang=invalid",
+        saved: null,
+        browserLanguages: ["en-US"],
+      }),
+    ).toBe("en");
+    expect(
+      resolveInitialLocale({
+        urlSearch: "?country=US",
+        saved: null,
+        browserLanguages: ["fr-FR"],
+      }),
+    ).toBe("he");
+
+    window.history.replaceState({}, "", "/?lang=en");
+    saveUiLanguage("he");
+    expect(resolveInitialLocale()).toBe("en");
+  });
+
+  it("boots into English LTR on ?lang=en without overwriting saved namesis_ui_lang_v1 preference", async () => {
+    saveUiLanguage("he");
+    window.history.replaceState({}, "", "/?lang=en");
+
+    const locale = await initI18n();
+    expect(locale).toBe("en");
+    expect(document.documentElement.lang).toBe("en");
+    expect(document.documentElement.dir).toBe("ltr");
+    expect(window.localStorage.getItem(UI_LANG_STORAGE_KEY)).toBe("he");
+  });
+
+  it("pre-paint ES5 script in index.html respects ?lang=he|en ahead of localStorage", () => {
+    const indexHtml = readFileSync(resolve(process.cwd(), "index.html"), "utf8");
+    const bootStylesIndex = indexHtml.indexOf('id="namesis-boot-styles"');
+    const scriptMatch = indexHtml.slice(0, bootStylesIndex).match(/<script>([\s\S]*?)<\/script>/);
+    expect(scriptMatch).not.toBeNull();
+    const prePaintScript = scriptMatch![1] ?? "";
+
+    // ?lang=en overrides saved "he"
+    saveUiLanguage("he");
+    window.history.replaceState({}, "", "/?country=US&lang=en");
+    // biome-ignore lint/security/noGlobalEval: test executes repository's own inline pre-paint locale script
+    window.eval(prePaintScript);
+    expect(window.__NAMESIS_LOCALE__).toBe("en");
+    expect(document.documentElement.lang).toBe("en");
+    expect(document.documentElement.dir).toBe("ltr");
+
+    // ?lang=he overrides saved "en"
+    saveUiLanguage("en");
+    window.history.replaceState({}, "", "/?lang=he");
+    // biome-ignore lint/security/noGlobalEval: test executes repository's own inline pre-paint locale script
+    window.eval(prePaintScript);
+    expect(window.__NAMESIS_LOCALE__).toBe("he");
+    expect(document.documentElement.lang).toBe("he");
+    expect(document.documentElement.dir).toBe("rtl");
+
+    // Invalid ?lang= falls back to saved "en"
+    saveUiLanguage("en");
+    window.history.replaceState({}, "", "/?lang=fr");
+    // biome-ignore lint/security/noGlobalEval: test executes repository's own inline pre-paint locale script
+    window.eval(prePaintScript);
+    expect(window.__NAMESIS_LOCALE__).toBe("en");
+    expect(document.documentElement.lang).toBe("en");
+    expect(document.documentElement.dir).toBe("ltr");
+  });
+
+  it("keeps public/manifest.webmanifest direction-neutral while preserving bilingual metadata and start_url", () => {
+    const manifest = JSON.parse(
+      readFileSync(resolve(process.cwd(), "public/manifest.webmanifest"), "utf8"),
+    ) as Record<string, unknown>;
+
+    expect("lang" in manifest).toBe(false);
+    expect(manifest["dir"]).toBe("auto");
+    expect(manifest["start_url"]).toBe("/");
+    expect(String(manifest["name"])).toContain("משחק השמות הנדירים");
+    expect(String(manifest["name"])).toContain("Rare Names Party Game");
+    expect(String(manifest["description"])).toContain("משחק מסיבות");
+    expect(String(manifest["description"])).toContain("rare names party game");
+  });
+
+  it("labels both static and noscript overview landmarks bilingually with English h3 subheadings", () => {
+    const indexHtml = readFileSync(resolve(process.cwd(), "index.html"), "utf8");
+    const doc = new DOMParser().parseFromString(indexHtml, "text/html");
+
+    const staticOverview = doc.getElementById("namesis-static-overview");
+    expect(staticOverview).not.toBeNull();
+    expect(staticOverview?.getAttribute("aria-labelledby")).toBe(
+      "namesis-overview-heading namesis-overview-heading-en",
+    );
+    expect(doc.getElementById("namesis-overview-heading")?.tagName).toBe("H2");
+    expect(doc.getElementById("namesis-overview-heading-en")?.tagName).toBe("H2");
+    const staticEnSection = staticOverview?.querySelector('[dir="ltr"][lang="en"]');
+    const staticEnH3 = staticEnSection?.querySelector("h3.namesis-overview-subheading");
+    expect(staticEnH3).not.toBeNull();
+    expect(staticEnH3?.textContent?.trim().length).toBeGreaterThan(0);
+
+    const noscriptMatches = [...indexHtml.matchAll(/<noscript>([\s\S]*?)<\/noscript>/g)];
+    const bodyNoscriptHtml = noscriptMatches[noscriptMatches.length - 1]?.[1] ?? "";
+    const noscriptDoc = new DOMParser().parseFromString(bodyNoscriptHtml, "text/html");
+    const noscriptGuide = noscriptDoc.querySelector("section.namesis-overview-card");
+    expect(noscriptGuide).not.toBeNull();
+    expect(noscriptGuide?.getAttribute("aria-labelledby")).toBe(
+      "namesis-noscript-guide-heading namesis-noscript-guide-heading-en",
+    );
+    expect(noscriptDoc.getElementById("namesis-noscript-guide-heading")?.tagName).toBe("H2");
+    expect(noscriptDoc.getElementById("namesis-noscript-guide-heading-en")?.tagName).toBe("H2");
+    const noscriptEnSection = noscriptGuide?.querySelector('[dir="ltr"][lang="en"]');
+    const noscriptEnH3 = noscriptEnSection?.querySelector("h3.namesis-overview-subheading");
+    expect(noscriptEnH3).not.toBeNull();
+    expect(noscriptEnH3?.textContent?.trim().length).toBeGreaterThan(0);
   });
 });

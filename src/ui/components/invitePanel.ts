@@ -7,12 +7,10 @@
  */
 
 import { Check, Copy, Eye, EyeOff, Lock, LockOpen, QrCode, Share2, TriangleAlert } from "lucide";
-import { registerHeCatalog, t } from "@/i18n";
-import { deferredHeCatalog } from "@/i18n/deferredHe";
+import { t } from "@/i18n";
 import { buildInviteUrl, isLocalhostUrl } from "@/network/url";
 import { copyToClipboard, el, icon, type LucideIconNode, shareOrCopy } from "../dom";
-
-registerHeCatalog(deferredHeCatalog);
+import { createShareActionRow, supportsNativeWebShare } from "../shareIntents";
 
 const COPY_FEEDBACK_MS = 2000;
 
@@ -48,6 +46,9 @@ export interface InvitePanelIds {
   localWarning?: string;
   copyLinkBtn?: string;
   shareLinkBtn?: string;
+  whatsappBtn?: string;
+  telegramBtn?: string;
+  xBtn?: string;
   lockToggleBtn?: string;
   spectatorsToggleBtn?: string;
 }
@@ -243,6 +244,7 @@ export function createInvitePanel(options: InvitePanelOptions): InvitePanelHandl
         qrPlaceholder.hidden = true;
       })
       .catch(() => {
+        // benign-catch: QR code render failure falls back to placeholder
         if (disposed || reqSeq !== qrRequestSeq || lastQrInviteUrl !== inviteUrl) return;
         qrImg.hidden = true;
         qrPlaceholder.hidden = false;
@@ -282,14 +284,21 @@ export function createInvitePanel(options: InvitePanelOptions): InvitePanelHandl
     copyLinkLabel,
   );
 
-  const shareLinkLabel = el("span", { text: t("vSh") });
+  const buildInviteMessage = (roomCode: string, link: string): string =>
+    `${t("vShX", { code: roomCode })}\n${link}`;
+
+  const hasNativeShare = supportsNativeWebShare();
+  const shareButtonIcon: LucideIconNode = hasNativeShare ? Share2 : Copy;
+  const shareButtonText = hasNativeShare ? t("vSh") : t("vCpM");
+  const shareLinkLabel = el("span", { text: shareButtonText });
   const shareLinkBtn = el(
     "button",
     {
       id: ids.shareLinkBtn,
       className:
-        "min-h-[44px] rounded-2xl bg-slate-800/85 hover:bg-slate-700 border border-slate-600/70 text-slate-100 font-bold text-sm px-4 inline-flex items-center justify-center gap-2 transition",
+        "min-h-[44px] rounded-2xl bg-slate-800/85 hover:bg-slate-700 border border-slate-600/70 text-slate-100 font-bold text-sm px-4 inline-flex items-center justify-center gap-2 transition whitespace-nowrap",
       attrs: { type: "button" },
+      dataset: { shareMode: hasNativeShare ? "native" : "copy" },
       on: {
         click: async () => {
           const link = buildInviteUrl(currentBaseUrl, currentRoomCode);
@@ -297,13 +306,15 @@ export function createInvitePanel(options: InvitePanelOptions): InvitePanelHandl
             options.onNotify(t("vNoL"));
             return;
           }
+          const inviteText = t("vShX", { code: currentRoomCode });
+          const fullInviteMessage = buildInviteMessage(currentRoomCode, link);
           const outcome = await shareOrCopy(
             {
               title: t("vShT", { code: currentRoomCode }),
-              text: t("vShX", { code: currentRoomCode }),
+              text: inviteText,
               url: link,
             },
-            link,
+            fullInviteMessage,
           );
           if (outcome === "shared" || outcome === "aborted") {
             return;
@@ -312,20 +323,41 @@ export function createInvitePanel(options: InvitePanelOptions): InvitePanelHandl
             flashCopiedState(
               shareLinkBtn,
               shareLinkLabel,
-              Share2,
-              t("vSh"),
+              shareButtonIcon,
+              shareButtonText,
               "w-4 h-4 text-emerald-300",
             );
-            options.onNotify(t("vLOk"));
+            options.onNotify(t("vMOk"));
           } else {
             options.onNotify(t("vShE"));
           }
         },
       },
     },
-    icon(Share2, "w-4 h-4"),
+    icon(shareButtonIcon, "w-4 h-4"),
     shareLinkLabel,
   );
+
+  const directShareRow = createShareActionRow({
+    getPayload: () => {
+      const link = buildInviteUrl(currentBaseUrl, currentRoomCode);
+      if (!link) return null;
+      return {
+        title: t("vShT", { code: currentRoomCode }),
+        text: t("vShX", { code: currentRoomCode }),
+        url: link,
+        fallbackText: buildInviteMessage(currentRoomCode, link),
+      };
+    },
+    onUnavailable: () => options.onNotify(t("vNoL")),
+    includePrimaryAction: false,
+    compact: true,
+    ids: {
+      whatsapp: ids.whatsappBtn,
+      telegram: ids.telegramBtn,
+      x: ids.xBtn,
+    },
+  });
 
   const showLockToggle = Boolean(options.canToggleLock && options.onToggleLock);
   let lockToggleBtn: HTMLButtonElement | null = null;
@@ -462,6 +494,7 @@ export function createInvitePanel(options: InvitePanelOptions): InvitePanelHandl
     el("div", { className: "flex items-center justify-center" }, qrImg, qrPlaceholder),
     localOriginWarning,
     el("div", { className: "w-full flex items-center gap-2.5" }, copyLinkBtn, shareLinkBtn),
+    directShareRow.element,
     lockToggleBtn
       ? el("div", { className: "w-full space-y-1.5" }, lockToggleBtn, lockStatusHint)
       : null,
@@ -499,6 +532,7 @@ export function createInvitePanel(options: InvitePanelOptions): InvitePanelHandl
       window.clearTimeout(timer);
     }
     copyResetTimers.clear();
+    directShareRow.dispose();
   };
 
   refreshQr(currentRoomCode, currentBaseUrl);

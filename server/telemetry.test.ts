@@ -2,8 +2,10 @@
 import type { Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { ALLOWED_DIAGNOSTIC_METADATA_KEYS as CLIENT_ALLOWED_DIAGNOSTIC_METADATA_KEYS } from "../src/telemetry/diagnostics.js";
 import { createAppServer } from "./index.js";
 import handleTelemetryRequest, {
+  ALLOWED_DIAGNOSTIC_METADATA_KEYS,
   MAX_TELEMETRY_BODY_BYTES,
   resetTelemetryRateLimitForTests,
   setTelemetryLogLevelForTests,
@@ -239,6 +241,228 @@ describe("server/telemetry ingestion handler", () => {
       now,
     });
     expect(recoveredRes.status).toBe(204);
+  });
+
+  it("accepts kind: diagnostic with validated scope, level, and allowlisted scrubbed metadata while returning 204", async () => {
+    expect(ALLOWED_DIAGNOSTIC_METADATA_KEYS).toEqual(CLIENT_ALLOWED_DIAGNOSTIC_METADATA_KEYS);
+
+    const logs: Array<{ line: string; record: TelemetryLogRecord }> = [];
+    setTelemetryLogSinkForTests((line, record) => {
+      logs.push({ line, record });
+    });
+
+    const diagPayload = {
+      v: 1,
+      kind: "diagnostic",
+      scope: "network.relay_post",
+      level: "warn",
+      name: "TypeError",
+      message: "Failed at https://namesis.app/join?room=ABCDE#frag with hostToken=htok_secret_123",
+      phase: "room:input",
+      release: "a1b2c3d4e5f6",
+      path: "/?room=ABCDE",
+      ts: 4321,
+      metadata: {
+        failureStage: "fetch",
+        country: "IL",
+        httpStatus: 503,
+        transportMode: "relay",
+        errorKind: "network",
+        recoverable: true,
+        reason: "redirect https://namesis.app/play?room=ABCDE&clientToken=ctok_meta_999",
+      },
+    };
+
+    const res = await handleTelemetryRequest(makeTelemetryRequest(diagPayload));
+    expect(res.status).toBe(204);
+    expect(res.headers.get("Cache-Control")).toBe("no-store");
+    expect(logs).toHaveLength(1);
+
+    const entry = logs[0]!;
+    expect(entry.record.event).toBe("telemetry.error");
+    expect(entry.record.kind).toBe("diagnostic");
+    expect(entry.record.scope).toBe("network.relay_post");
+    expect(entry.record.diagnosticLevel).toBe("warn");
+    expect(entry.record.phase).toBe("room:input");
+    expect(entry.record.release).toBe("a1b2c3d4e5f6");
+    expect(entry.record.path).toBe("/");
+    expect(entry.record.metadata).toEqual({
+      failureStage: "fetch",
+      country: "IL",
+      httpStatus: 503,
+      transportMode: "relay",
+      errorKind: "network",
+      recoverable: true,
+      reason: "redirect https://namesis.app/play",
+    });
+
+    expect(entry.line).not.toContain("ABCDE");
+    expect(entry.line).not.toContain("?room=");
+    expect(entry.line).not.toContain("htok_secret_123");
+    expect(entry.line).not.toContain("ctok_meta_999");
+  });
+
+  it("rejects kind: diagnostic with invalid scope, invalid level, unknown/prototype-pollution metadata keys, or non-flat metadata values", async () => {
+    const baseDiagnostic = {
+      v: 1,
+      kind: "diagnostic",
+      scope: "ui.db_preload",
+      level: "error",
+      name: "Error",
+      message: "DB chunk failed",
+      phase: "home",
+      release: "a1b2c3d4e5f6",
+    };
+
+    const invalidScopeRes = await handleTelemetryRequest(
+      makeTelemetryRequest({ ...baseDiagnostic, scope: "bad scope with spaces!" }),
+    );
+    expect(invalidScopeRes.status).toBe(400);
+    expect(await invalidScopeRes.json()).toEqual({ ok: false, error: "INVALID_SCOPE" });
+
+    const invalidLevelRes = await handleTelemetryRequest(
+      makeTelemetryRequest({ ...baseDiagnostic, level: "debug" }),
+    );
+    expect(invalidLevelRes.status).toBe(400);
+    expect(await invalidLevelRes.json()).toEqual({ ok: false, error: "INVALID_LEVEL" });
+
+    const unknownMetaKeyRes = await handleTelemetryRequest(
+      makeTelemetryRequest({
+        ...baseDiagnostic,
+        metadata: { failureStage: "fetch", nickname: "DanaSecret" },
+      }),
+    );
+    expect(unknownMetaKeyRes.status).toBe(400);
+    expect(await unknownMetaKeyRes.json()).toEqual({ ok: false, error: "INVALID_METADATA_KEY" });
+
+    const protoMetaKeyRaw = JSON.stringify(baseDiagnostic).replace(
+      /\}$/,
+      ',"metadata":{"__proto__":"polluted"}}',
+    );
+    const protoMetaKeyRes = await handleTelemetryRequest(makeTelemetryRequest(protoMetaKeyRaw));
+    expect(protoMetaKeyRes.status).toBe(400);
+    expect(await protoMetaKeyRes.json()).toEqual({ ok: false, error: "INVALID_METADATA_KEY" });
+
+    const nestedMetaValRes = await handleTelemetryRequest(
+      makeTelemetryRequest({
+        ...baseDiagnostic,
+        metadata: { failureStage: { nested: true } },
+      }),
+    );
+    expect(nestedMetaValRes.status).toBe(400);
+    expect(await nestedMetaValRes.json()).toEqual({ ok: false, error: "INVALID_METADATA_VALUE" });
+
+    const arrayMetaRes = await handleTelemetryRequest(
+      makeTelemetryRequest({
+        ...baseDiagnostic,
+        metadata: ["not-an-object"],
+      }),
+    );
+    expect(arrayMetaRes.status).toBe(400);
+    expect(await arrayMetaRes.json()).toEqual({ ok: false, error: "INVALID_METADATA" });
+  });
+
+  it("uses the right-most proxy-appended X-Forwarded-For IP rather than spoofed left-most entries", async () => {
+    let currentTime = Date.UTC(2026, 6, 1, 13, 0, 0);
+    const now = () => currentTime;
+
+    for (let i = 0; i < TELEMETRY_RATE_LIMIT_MAX_REQUESTS; i += 1) {
+      const res = await handleTelemetryRequest(
+        makeTelemetryRequest(makeValidPayload(), {
+          "x-forwarded-for": `192.0.2.${i + 1}, 203.0.113.88`,
+        }),
+        { now },
+      );
+      expect(res.status).toBe(204);
+    }
+
+    const limitedRes = await handleTelemetryRequest(
+      makeTelemetryRequest(makeValidPayload(), {
+        "x-forwarded-for": "192.0.2.250, 203.0.113.88",
+      }),
+      { now },
+    );
+    expect(limitedRes.status).toBe(429);
+    expect(await limitedRes.json()).toEqual({ ok: false, error: "RATE_LIMITED" });
+    currentTime += 1;
+  });
+
+  it("evicts a 10% batch of oldest IP buckets at saturation while preserving 429 Retry-After on recent IPs", async () => {
+    let currentTime = Date.UTC(2026, 6, 1, 14, 0, 0);
+    const now = () => currentTime;
+
+    // Exhaust the oldest IP up to TELEMETRY_RATE_LIMIT_MAX_REQUESTS
+    for (let i = 0; i < TELEMETRY_RATE_LIMIT_MAX_REQUESTS; i += 1) {
+      const res = await handleTelemetryRequest(makeTelemetryRequest(makeValidPayload()), {
+        ip: "10.70.0.0",
+        now,
+      });
+      expect(res.status).toBe(204);
+    }
+    const oldestLimited = await handleTelemetryRequest(makeTelemetryRequest(makeValidPayload()), {
+      ip: "10.70.0.0",
+      now,
+    });
+    expect(oldestLimited.status).toBe(429);
+    expect(Number(oldestLimited.headers.get("Retry-After"))).toBeGreaterThanOrEqual(1);
+
+    // Fill the remaining 1,999 buckets (reaching MAX_TELEMETRY_RATE_LIMIT_BUCKETS = 2,000)
+    for (let i = 1; i < 2000; i += 1) {
+      const ip = `10.70.${Math.floor(i / 256)}.${i % 256}`;
+      const res = await handleTelemetryRequest(makeTelemetryRequest(makeValidPayload()), {
+        ip,
+        now,
+      });
+      expect(res.status).toBe(204);
+    }
+
+    // Exhaust a recent IP (index 1999) so we can verify it stays rate-limited after batch eviction
+    const recentIp = `10.70.${Math.floor(1999 / 256)}.${1999 % 256}`;
+    for (let i = 1; i < TELEMETRY_RATE_LIMIT_MAX_REQUESTS; i += 1) {
+      const res = await handleTelemetryRequest(makeTelemetryRequest(makeValidPayload()), {
+        ip: recentIp,
+        now,
+      });
+      expect(res.status).toBe(204);
+    }
+    expect(
+      (
+        await handleTelemetryRequest(makeTelemetryRequest(makeValidPayload()), {
+          ip: recentIp,
+          now,
+        })
+      ).status,
+    ).toBe(429);
+
+    // 2,001st unique IP triggers a 10% batch eviction (200 oldest IPs, including 10.70.0.0)
+    currentTime += 50;
+    const overflowRes = await handleTelemetryRequest(makeTelemetryRequest(makeValidPayload()), {
+      ip: "10.80.0.1",
+      now,
+    });
+    expect(overflowRes.status).toBe(204);
+
+    // Evicted oldest IP is allowed again, while recentIp remains 429 with Retry-After
+    const oldestAfterEvict = await handleTelemetryRequest(
+      makeTelemetryRequest(makeValidPayload()),
+      { ip: "10.70.0.0", now },
+    );
+    expect(oldestAfterEvict.status).toBe(204);
+
+    const recentStillLimited = await handleTelemetryRequest(
+      makeTelemetryRequest(makeValidPayload()),
+      { ip: recentIp, now },
+    );
+    expect(recentStillLimited.status).toBe(429);
+    expect(Number(recentStillLimited.headers.get("Retry-After"))).toBeGreaterThanOrEqual(1);
+
+    // After the window elapses, expired buckets are swept and recentIp recovers
+    currentTime += TELEMETRY_RATE_LIMIT_WINDOW_MS + 1;
+    const recentRecovered = await handleTelemetryRequest(makeTelemetryRequest(makeValidPayload()), {
+      ip: recentIp,
+      now,
+    });
+    expect(recentRecovered.status).toBe(204);
   });
 });
 

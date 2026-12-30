@@ -161,6 +161,107 @@ describe("scoring", () => {
       });
     });
 
+    it("supports optional round multiplier (1x default, 2x final round with ultra-rare bonus, duplicates stay 0)", async () => {
+      const db = createNameDatabase({
+        אחיתופל: 9, // < 15 -> +20 ultra-rare bonus
+        אליעזר: 1420,
+        אברהם: 8910,
+        אורי: 5000,
+      });
+
+      const players = [
+        makePlayer({ id: "p1", nickname: "מיה" }),
+        makePlayer({ id: "p2", nickname: "נועם" }),
+        makePlayer({ id: "p3", nickname: "דן" }),
+        makePlayer({ id: "p4", nickname: "תמר" }),
+        makePlayer({ id: "p5", nickname: "גיל" }),
+        makePlayer({ id: "p6", nickname: "יעל" }),
+      ];
+
+      const subs: Record<string, Submission> = {
+        p1: makeSub("p1", "אחיתופל", 100),
+        p2: makeSub("p2", "אליעזר", 200),
+        p3: makeSub("p3", "אברהם", 300),
+        p4: makeSub("p4", "אורי", 400),
+        p5: makeSub("p5", "אורי", 450), // duplicate with p4
+        // p6: no submission
+      };
+
+      // Omitted options defaults to multiplier = 1
+      const defaultResults = await scoreRound(players, subs, "none", db);
+      const defaultById = new Map(defaultResults.map((r) => [r.playerId, r]));
+      expect(defaultById.get("p1")).toMatchObject({
+        basePoints: 100,
+        rarityBonus: 20,
+        multiplier: 1,
+        points: 120,
+      });
+      expect(defaultById.get("p2")).toMatchObject({
+        basePoints: 70,
+        rarityBonus: 0,
+        multiplier: 1,
+        points: 70,
+      });
+
+      // Explicit multiplier: 1 matches default
+      const explicit1x = await scoreRound(players, subs, "none", db, undefined, { multiplier: 1 });
+      const byId1x = new Map(explicit1x.map((r) => [r.playerId, r]));
+      expect(byId1x.get("p1")?.points).toBe(120);
+      expect(byId1x.get("p1")?.multiplier).toBe(1);
+
+      // Final round multiplier: 2 doubles (basePoints + rarityBonus), keeps duplicates & misses at 0
+      const doubleResults = await scoreRound(players, subs, "none", db, undefined, {
+        multiplier: 2,
+      });
+      const doubleById = new Map(doubleResults.map((r) => [r.playerId, r]));
+
+      expect(doubleById.get("p1")).toMatchObject({
+        status: "valid",
+        rank: 1,
+        basePoints: 100,
+        rarityBonus: 20,
+        multiplier: 2,
+        points: 240,
+      });
+      expect(doubleById.get("p2")).toMatchObject({
+        status: "valid",
+        rank: 2,
+        basePoints: 70,
+        rarityBonus: 0,
+        multiplier: 2,
+        points: 140,
+      });
+      expect(doubleById.get("p3")).toMatchObject({
+        status: "valid",
+        rank: 3,
+        basePoints: 50,
+        rarityBonus: 0,
+        multiplier: 2,
+        points: 100,
+      });
+      expect(doubleById.get("p4")).toMatchObject({
+        status: "duplicate",
+        basePoints: 0,
+        rarityBonus: 0,
+        multiplier: 2,
+        points: 0,
+      });
+      expect(doubleById.get("p5")).toMatchObject({
+        status: "duplicate",
+        basePoints: 0,
+        rarityBonus: 0,
+        multiplier: 2,
+        points: 0,
+      });
+      expect(doubleById.get("p6")).toMatchObject({
+        status: "no_submission",
+        basePoints: 0,
+        rarityBonus: 0,
+        multiplier: 2,
+        points: 0,
+      });
+    });
+
     it("awards +20 uniqueness bonus strictly for valid unique count < 15 (14 -> +20, 15 -> 0, duplicate count 10 -> 0)", async () => {
       const db = createNameDatabase({
         אחיתופל: 14,
@@ -718,6 +819,102 @@ describe("scoring", () => {
 
       const partyText = formatShareSummary(room, dailyUrl);
       expect(partyText.trim().split("\n").pop()).toBe("https://namesis.app/");
+    });
+
+    it("appends ?country=US to Solo and Party share URLs while keeping IL bare and US Daily links unchanged", () => {
+      const usRoom = createRoomState("US123", { country: "US" });
+      usRoom.players = {
+        p1: makePlayer({ id: "p1", nickname: "Alex", score: 420 }),
+        p2: makePlayer({ id: "p2", nickname: "Sam", score: 310 }),
+      };
+
+      const usPartyRoot = formatShareSummary(usRoom, "https://namesis.app/");
+      expect(usPartyRoot.trim().split("\n").pop()).toBe("https://namesis.app/?country=US");
+
+      const usSoloRoot = formatShareSummary(usRoom, "https://namesis.app/", {
+        soloMode: true,
+        soloPlayerId: "p1",
+      });
+      expect(usSoloRoot.trim().split("\n").pop()).toBe("https://namesis.app/?country=US");
+
+      // Subpath deployments append ?country=US without adding a duplicate slash
+      const usPartySubpath = formatShareSummary(
+        usRoom,
+        "https://example.com/namesis/?room=US123&extra=drop#podium",
+      );
+      expect(usPartySubpath.trim().split("\n").pop()).toBe(
+        "https://example.com/namesis?country=US",
+      );
+      expect(usPartySubpath).not.toContain("room=");
+      expect(usPartySubpath).not.toContain("extra=");
+      expect(usPartySubpath).not.toContain("#podium");
+
+      // Untrusted query params (including ?daily=... and arbitrary keys) are stripped before appending ?country=US
+      const usDailyUrl =
+        "https://namesis.app/?daily=2026-03-15&c=US&target=420&by=Alex&extra=drop#frag";
+      const usSoloFromDirtyUrl = formatShareSummary(usRoom, usDailyUrl, {
+        soloMode: true,
+        soloPlayerId: "p1",
+      });
+      expect(usSoloFromDirtyUrl.trim().split("\n").pop()).toBe("https://namesis.app/?country=US");
+      expect(usSoloFromDirtyUrl).not.toContain("daily=");
+      expect(usSoloFromDirtyUrl).not.toContain("extra=");
+
+      // Invalid, empty, or non-http(s) share URLs fall back to CANONICAL_ORIGIN with ?country=US
+      for (const badUrl of [
+        "",
+        "   ",
+        "not-a-url",
+        "file:///index.html",
+        "about:blank",
+        "javascript:alert(1)",
+      ]) {
+        const partyFallback = formatShareSummary(usRoom, badUrl);
+        expect(partyFallback.trim().split("\n").pop()).toBe(`${CANONICAL_ORIGIN}/?country=US`);
+
+        const soloFallback = formatShareSummary(usRoom, badUrl, {
+          soloMode: true,
+          soloPlayerId: "p1",
+        });
+        expect(soloFallback.trim().split("\n").pop()).toBe(`${CANONICAL_ORIGIN}/?country=US`);
+      }
+
+      // Daily Challenge shares keep validated ?daily=...&c=US&target=... unchanged
+      const usDailyShare = formatShareSummary(usRoom, usDailyUrl, {
+        soloMode: true,
+        soloPlayerId: "p1",
+        dailyChallenge: {
+          puzzleNumber: 74,
+          streak: 2,
+          rounds: ["legendary", "rare", "familiar", "mainstream", "miss"],
+          score: 420,
+        },
+      });
+      expect(usDailyShare.trim().split("\n").pop()).toBe(
+        "https://namesis.app/?daily=2026-03-15&c=US&target=420&by=Alex",
+      );
+      expect(usDailyShare).not.toContain("country=US");
+
+      // IL Solo and Party recaps remain bare (default country omitted)
+      const ilRoom = createRoomState("IL123", { country: "IL" });
+      ilRoom.players = {
+        p1: makePlayer({ id: "p1", nickname: "יעל", score: 300 }),
+      };
+      expect(
+        formatShareSummary(ilRoom, "https://namesis.app/?country=US&room=IL123#top")
+          .trim()
+          .split("\n")
+          .pop(),
+      ).toBe("https://namesis.app/");
+      expect(
+        formatShareSummary(ilRoom, "https://namesis.app/?country=US&room=IL123#top", {
+          soloMode: true,
+          soloPlayerId: "p1",
+        })
+          .trim()
+          .split("\n")
+          .pop(),
+      ).toBe("https://namesis.app/");
     });
   });
 

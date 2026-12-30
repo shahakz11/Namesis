@@ -50,6 +50,8 @@ import {
   DEFAULT_LOCAL_PROBE_TIMEOUT_MS,
   DEFAULT_PEER_UNAVAILABLE_RETRY_DELAY_MS,
   DEFAULT_RECONNECT_BASE_DELAY_MS,
+  DEFAULT_RELAY_HANDSHAKE_FAST_WINDOW_MS,
+  DEFAULT_RELAY_HANDSHAKE_POLL_INTERVAL_MS,
   isValidBroadcastEnvelope,
   MAX_CLIENT_RECONNECT_ATTEMPTS,
   MAX_PEER_UNAVAILABLE_RETRIES,
@@ -128,6 +130,7 @@ interface ClientTransportOptions extends BaseTransportOptions {
   peerUnavailableRetryDelayMs?: number;
   connectTimeoutMs?: number;
   localProbeTimeoutMs?: number;
+  relayHandshakePollIntervalMs?: number;
   heartbeatIntervalMs?: number;
   heartbeatTimeoutMs?: number;
 }
@@ -155,6 +158,11 @@ export function createClientTransport(
     options.peerUnavailableRetryDelayMs ?? DEFAULT_PEER_UNAVAILABLE_RETRY_DELAY_MS;
   const connectTimeoutMs = options.connectTimeoutMs ?? DEFAULT_CONNECT_TIMEOUT_MS;
   const localProbeTimeoutMs = options.localProbeTimeoutMs ?? DEFAULT_LOCAL_PROBE_TIMEOUT_MS;
+  const relayHandshakePollIntervalMs =
+    options.relayHandshakePollIntervalMs ??
+    (relayPollIntervalMs > 0
+      ? Math.min(DEFAULT_RELAY_HANDSHAKE_POLL_INTERVAL_MS, relayPollIntervalMs)
+      : 0);
   const heartbeatIntervalMs = options.heartbeatIntervalMs ?? DEFAULT_HEARTBEAT_INTERVAL_MS;
   const heartbeatTimeoutMs = options.heartbeatTimeoutMs ?? DEFAULT_HEARTBEAT_TIMEOUT_MS;
 
@@ -196,6 +204,8 @@ export function createClientTransport(
   let relayLastOutboxSeq = 0;
   let relayLastReactionSeq = 0;
   const relayPoll = createRelayPollController();
+  let relayHandshakePending = false;
+  let relayHandshakeStepDownTimer: ReturnType<typeof setTimeout> | null = null;
   let relayConsecutiveErrors = 0;
   let lastAutoRejoinAt = 0;
   let relayPendingAckIds: string[] = [];
@@ -334,6 +344,8 @@ export function createClientTransport(
   }
 
   function stopRelayPolling(): void {
+    relayHandshakeStepDownTimer = clearTimer(relayHandshakeStepDownTimer);
+    relayHandshakePending = false;
     relayPoll.stop();
     relayConsecutiveErrors = 0;
     relayPendingAckIds = [];
@@ -645,6 +657,11 @@ export function createClientTransport(
           maxAttempts: maxReconnectAttempts,
           reason: null,
         });
+        if (relayMode && relayHandshakePending) {
+          relayHandshakePending = false;
+          relayHandshakeStepDownTimer = clearTimer(relayHandshakeStepDownTimer);
+          relayPoll.start(pollRelayOutbox, relayPollIntervalMs, false, relayHiddenPollIntervalMs);
+        }
         setStatus("ready");
         callbacks.onJoinAck(raw);
         startHeartbeat();
@@ -958,7 +975,12 @@ export function createClientTransport(
           }
           attachPeerListeners(peer, useRejoin);
         })
-        .catch(() => {
+        .catch((err) => {
+          reportDiagnostic("network.client_transport", err, {
+            failureStage: "peer_init",
+            transportMode: "peer",
+            errorKind: classifyErrorKind(err),
+          });
           if (disposed || kicked || leftIntentionally || initSeq !== peerInitSeq) return;
           connectTimer = clearTimer(connectTimer);
           handleUnexpectedDisconnect();
@@ -1201,7 +1223,38 @@ export function createClientTransport(
               ok: true,
               httpStatus,
             });
-            relayPoll.start(pollRelayOutbox, relayPollIntervalMs, true, relayHiddenPollIntervalMs);
+            relayHandshakePending = true;
+            relayHandshakeStepDownTimer = clearTimer(relayHandshakeStepDownTimer);
+            relayPoll.start(
+              pollRelayOutbox,
+              relayHandshakePollIntervalMs,
+              false,
+              relayHiddenPollIntervalMs,
+            );
+            if (
+              relayHandshakePollIntervalMs > 0 &&
+              relayHandshakePollIntervalMs < relayPollIntervalMs
+            ) {
+              relayHandshakeStepDownTimer = setTimeout(() => {
+                relayHandshakeStepDownTimer = null;
+                if (
+                  disposed ||
+                  kicked ||
+                  leftIntentionally ||
+                  !relayMode ||
+                  !relayHandshakePending
+                ) {
+                  return;
+                }
+                relayHandshakePending = false;
+                relayPoll.start(
+                  pollRelayOutbox,
+                  relayPollIntervalMs,
+                  false,
+                  relayHiddenPollIntervalMs,
+                );
+              }, DEFAULT_RELAY_HANDSHAKE_FAST_WINDOW_MS);
+            }
             return;
           }
         } catch {

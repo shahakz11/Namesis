@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { sanitizeRoomForPeer } from "@/engine";
+import { getAllActiveConstraintIds, sanitizeRoomForPeer } from "@/engine";
+import { type DiagnosticRecord, registerDiagnosticSink } from "@/telemetry/diagnostics";
 import type { HostToClientMessage, PeerStatus, RoomState, SanitizedRoomState } from "@/types";
 import {
   DEFAULT_GAME_SETTINGS,
@@ -22,29 +23,49 @@ import {
   BROADCAST_CHANNEL_NAME,
   type BroadcastChannelLike,
   type BroadcastChannelMessageEventLike,
+  buildCountryShareUrl,
   buildDailyChallengeUrl,
   buildInviteUrl,
+  buildRulePresetUrl,
+  CUSTOM_RULE_PRESETS_STORAGE_KEY,
+  clearHomeCountry,
   clearHostSession,
+  clearHostSettings,
   clearPlayerSession,
+  clearRulePresets,
   clearSoloCareerStats,
+  clearUiLanguage,
   createClientTransport,
   createHostTransport,
   type DataConnectionLike,
+  deleteRulePreset,
   detectSafeBaseUrl,
   extractCountryFromUrl,
   extractDailyChallengeFromUrl,
   extractLaunchModeFromUrl,
   extractRoomCodeFromUrl,
+  extractRulePresetFromUrl,
+  getActiveConstraintIdsForCountry,
+  getCustomRulePresetsStorageKey,
   getSoloCareerStatsStorageKey,
+  HOME_COUNTRY_STORAGE_KEY,
   HOST_SESSION_STORAGE_KEY,
+  HOST_SETTINGS_STORAGE_KEY,
   type HostTransportCallbacks,
   isLocalhostUrl,
+  loadHomeCountry,
   loadHostSession,
+  loadHostSettings,
   loadPlayerAvatar,
   loadPlayerProfile,
   loadPlayerSession,
+  loadRulePresets,
   loadSoloCareerStats,
+  loadUiLanguage,
   MAX_DAILY_CHALLENGE_TARGET_SCORE,
+  MAX_RULE_PRESET_NAME_LENGTH,
+  MAX_RULE_PRESET_URL_LENGTH,
+  MAX_SAVED_RULE_PRESETS_PER_COUNTRY,
   type PeerErrorLike,
   type PeerLike,
   PLAYER_AVATAR_STORAGE_KEY,
@@ -57,12 +78,18 @@ import {
   type SoloCareerStats,
   sanitizeBaseUrl,
   sanitizeChallengerName,
+  sanitizeRulePresetName,
+  saveHomeCountry,
   saveHostSession,
+  saveHostSettings,
   savePlayerAvatar,
   savePlayerProfile,
   savePlayerSession,
+  saveRulePreset,
   saveSoloCareerStats,
+  saveUiLanguage,
   type TransportDiagnosticEvent,
+  UI_LANG_STORAGE_KEY,
 } from "./index";
 import { createTransportDiagnosticBus } from "./transportHelpers";
 
@@ -2015,10 +2042,75 @@ describe("network module", () => {
       expect(buildInviteUrl("javascript:alert(1)", "K7P2M")).toBeNull();
       expect(buildInviteUrl("https://namesis.app/", "1")).toBeNull();
 
+      expect(buildCountryShareUrl("https://namesis.app", "US")).toBe(
+        "https://namesis.app/?country=US",
+      );
+      expect(buildCountryShareUrl("https://namesis.app/", "US")).toBe(
+        "https://namesis.app/?country=US",
+      );
+      expect(buildCountryShareUrl("https://example.com/namesis", "US")).toBe(
+        "https://example.com/namesis?country=US",
+      );
+      expect(buildCountryShareUrl("https://example.com/namesis/", "US")).toBe(
+        "https://example.com/namesis?country=US",
+      );
+      expect(buildCountryShareUrl("https://namesis.app/?room=K7P2M&foo=1#podium", "US")).toBe(
+        "https://namesis.app/?country=US",
+      );
+      expect(buildCountryShareUrl("https://example.com/namesis/?daily=2026-03-15#top", "us")).toBe(
+        "https://example.com/namesis?country=US",
+      );
+      expect(buildCountryShareUrl("https://namesis.app/?room=K7P2M#podium", "IL")).toBe(
+        "https://namesis.app/",
+      );
+      expect(buildCountryShareUrl("https://example.com/namesis/?foo=1#hash", "IL")).toBe(
+        "https://example.com/namesis",
+      );
+      expect(buildCountryShareUrl("https://namesis.app/", undefined)).toBe("https://namesis.app/");
+      expect(buildCountryShareUrl("https://namesis.app/", null)).toBe("https://namesis.app/");
+      expect(buildCountryShareUrl("https://namesis.app/", "UK")).toBe("https://namesis.app/");
+      expect(buildCountryShareUrl("", "US")).toBeNull();
+      expect(buildCountryShareUrl("not-a-url", "US")).toBeNull();
+      expect(buildCountryShareUrl("javascript:alert(1)", "US")).toBeNull();
+      expect(buildCountryShareUrl("file:///index.html", "US")).toBeNull();
+
       expect(extractRoomCodeFromUrl("https://namesis.app/?room=ab12c")).toBe("AB12C");
       expect(extractRoomCodeFromUrl("?room=ab12c#hash")).toBe("AB12C");
+      expect(
+        extractRoomCodeFromUrl("Join Namesis: https://namesis.app/?room=k7p2m come play!"),
+      ).toBe("K7P2M");
+      expect(
+        extractRoomCodeFromUrl("בואו לשחק Namesis: https://namesis.app/?room=k7p2m מחכים לכם!"),
+      ).toBe("K7P2M");
+      expect(extractRoomCodeFromUrl("https://namesis.app/?room=K7P2M!")).toBe("K7P2M");
+      expect(extractRoomCodeFromUrl("https://namesis.app/?room=K7P2M.")).toBe("K7P2M");
+      expect(extractRoomCodeFromUrl("https://namesis.app/?room=K7P2M, join now")).toBe("K7P2M");
+      expect(extractRoomCodeFromUrl("(https://namesis.app/?room=K7P2M)")).toBe("K7P2M");
+      expect(extractRoomCodeFromUrl("[https://namesis.app/?room=K7P2M]")).toBe("K7P2M");
+      expect(extractRoomCodeFromUrl("https://namesis.app/?room=K7P2M; see you!")).toBe("K7P2M");
+      expect(extractRoomCodeFromUrl("https://namesis.app/?room=K7P2M:")).toBe("K7P2M");
+      expect(extractRoomCodeFromUrl('"https://namesis.app/?room=K7P2M"')).toBe("K7P2M");
+      expect(extractRoomCodeFromUrl("'https://namesis.app/?room=K7P2M'")).toBe("K7P2M");
+      expect(
+        extractRoomCodeFromUrl(
+          "Check https://namesis.app/ or join https://namesis.app/?room=K7P2M!",
+        ),
+      ).toBe("K7P2M");
+      expect(extractRoomCodeFromUrl("https://namesis.app/")).toBeNull();
+      expect(
+        extractRoomCodeFromUrl("https://namesis.app/?daily=2026-04-01&c=IL&target=120"),
+      ).toBeNull();
+      expect(extractRoomCodeFromUrl("javascript:alert(1)?room=K7P2M")).toBeNull();
+      expect(extractRoomCodeFromUrl("file:///index.html?room=K7P2M")).toBeNull();
+      expect(extractRoomCodeFromUrl("data:text/html,?room=K7P2M")).toBeNull();
+      expect(extractRoomCodeFromUrl("ftp://namesis.app/?room=K7P2M")).toBeNull();
+      expect(extractRoomCodeFromUrl("Check javascript:alert(1)?room=K7P2M")).toBeNull();
       expect(extractRoomCodeFromUrl("?room=<img src=x onerror=alert(1)>")).toBeNull();
+      expect(
+        extractRoomCodeFromUrl("https://namesis.app/?room=<img src=x onerror=alert(1)>"),
+      ).toBeNull();
       expect(extractRoomCodeFromUrl("?room=!!")).toBeNull();
+      expect(extractRoomCodeFromUrl("https://namesis.app/?room=!!")).toBeNull();
       expect(extractRoomCodeFromUrl("?room=abc")).toBeNull();
       expect(extractRoomCodeFromUrl("?room=abcdefg")).toBeNull();
       expect(extractRoomCodeFromUrl("?room=ab-12")).toBeNull();
@@ -5990,7 +6082,7 @@ describe("network module", () => {
       expect(onClientSetReady).toHaveBeenCalledTimes(2);
       expect(onClientSetReady).toHaveBeenLastCalledWith("p_noa", false);
 
-      // Outside lobby phase -> returns READY_LOBBY_ONLY error
+      // Outside lobby/podium phases (input, results) -> returns READY_LOBBY_ONLY error
       host.broadcast(makeTestRoom({ code: "RDY01", phase: "input" }), sanitizeRoomForPeer);
       connNoa.simulateData({
         type: "SET_READY",
@@ -5999,6 +6091,41 @@ describe("network module", () => {
       });
       expect(connNoa.sent.at(-1)).toMatchObject({ type: "ERROR", code: "READY_LOBBY_ONLY" });
       expect(onClientSetReady).toHaveBeenCalledTimes(2);
+
+      host.broadcast(makeTestRoom({ code: "RDY01", phase: "results" }), sanitizeRoomForPeer);
+      connNoa.simulateData({
+        type: "SET_READY",
+        playerId: "p_noa",
+        ready: true,
+      });
+      expect(connNoa.sent.at(-1)).toMatchObject({ type: "ERROR", code: "READY_LOBBY_ONLY" });
+      expect(onClientSetReady).toHaveBeenCalledTimes(2);
+
+      // Valid SET_READY in podium succeeds for true and false
+      host.broadcast(makeTestRoom({ code: "RDY01", phase: "podium" }), sanitizeRoomForPeer);
+      connNoa.simulateData({
+        type: "SET_READY",
+        playerId: "p_noa",
+        ready: true,
+      });
+      expect(onClientSetReady).toHaveBeenCalledTimes(3);
+      expect(onClientSetReady).toHaveBeenLastCalledWith("p_noa", true);
+
+      connNoa.simulateData({
+        type: "SET_READY",
+        playerId: "p_noa",
+        ready: false,
+      });
+      expect(onClientSetReady).toHaveBeenCalledTimes(4);
+      expect(onClientSetReady).toHaveBeenLastCalledWith("p_noa", false);
+
+      // Spectator SET_READY in podium is silently ignored
+      connSpec.simulateData({
+        type: "SET_READY",
+        playerId: "spec_1",
+        ready: true,
+      });
+      expect(onClientSetReady).toHaveBeenCalledTimes(4);
 
       host.dispose();
     });
@@ -6881,6 +7008,637 @@ describe("network module", () => {
 
       host.dispose();
       expect(host.getDiagnostics?.()).toEqual([]);
+    });
+
+    it("reports network.host_transport diagnostic on async peerFactory rejection and respects disposed guard", async () => {
+      const records: DiagnosticRecord[] = [];
+      const unsubscribe = registerDiagnosticSink((record) => {
+        records.push(record);
+      });
+
+      try {
+        // Active host: reports diagnostic and transitions to offline
+        const activeStatuses: PeerStatus[] = [];
+        const activeHost = createHostTransport(
+          {
+            onPeerStatusChange: (status) => activeStatuses.push(status),
+            onClientJoin: () => ({ accepted: false, reason: "test" }),
+            onClientSubmit: vi.fn(),
+            onClientLeave: vi.fn(),
+            onPeerDisconnected: vi.fn(),
+          },
+          {
+            peerFactory: () => Promise.reject(new TypeError("Failed to fetch peer chunk")),
+            broadcastChannelFactory: () => null,
+          },
+        );
+        activeHost.start("ASYN1");
+        await flushMicrotasks();
+
+        expect(records).toContainEqual(
+          expect.objectContaining({
+            scope: "network.host_transport",
+            metadata: expect.objectContaining({
+              failureStage: "peer_init",
+              transportMode: "peer",
+              errorKind: "network",
+            }),
+          }),
+        );
+        expect(activeStatuses).toContain("offline");
+        activeHost.dispose();
+
+        // Stale/disposed host: still reports diagnostic, but must not mutate status after dispose
+        records.length = 0;
+        let rejectStalePeer!: (err: Error) => void;
+        const staleStatuses: PeerStatus[] = [];
+        const staleHost = createHostTransport(
+          {
+            onPeerStatusChange: (status) => staleStatuses.push(status),
+            onClientJoin: () => ({ accepted: false, reason: "test" }),
+            onClientSubmit: vi.fn(),
+            onClientLeave: vi.fn(),
+            onPeerDisconnected: vi.fn(),
+          },
+          {
+            peerFactory: () =>
+              new Promise<PeerLike>((_, reject) => {
+                rejectStalePeer = reject;
+              }),
+            broadcastChannelFactory: () => null,
+          },
+        );
+        staleHost.start("ASYN2");
+        const statusCountBeforeDispose = staleStatuses.length;
+        staleHost.dispose();
+        rejectStalePeer(new Error("Request timeout while loading peer"));
+        await flushMicrotasks();
+
+        expect(records).toContainEqual(
+          expect.objectContaining({
+            scope: "network.host_transport",
+            metadata: expect.objectContaining({
+              failureStage: "peer_init",
+              transportMode: "peer",
+              errorKind: "timeout",
+            }),
+          }),
+        );
+        expect(staleStatuses.slice(statusCountBeforeDispose)).not.toContain("offline");
+      } finally {
+        unsubscribe();
+      }
+    });
+
+    it("reports network.client_transport diagnostic on async peerFactory rejection and respects disposed guard", async () => {
+      const records: DiagnosticRecord[] = [];
+      const unsubscribe = registerDiagnosticSink((record) => {
+        records.push(record);
+      });
+
+      try {
+        // Active client: reports diagnostic and transitions through disconnect recovery
+        const activeStatuses: PeerStatus[] = [];
+        const activeClient = createClientTransport(
+          {
+            onStatusChange: (status) => activeStatuses.push(status),
+            onRoomSync: vi.fn(),
+            onJoinAck: vi.fn(),
+            onKicked: vi.fn(),
+            onError: vi.fn(),
+            onHostDisconnected: vi.fn(),
+          },
+          {
+            peerFactory: () => Promise.reject(new TypeError("Failed to fetch peer chunk")),
+            broadcastChannelFactory: () => null,
+          },
+        );
+        activeClient.connect("CLNT1", "p_test_1", "Tester");
+        await flushMicrotasks();
+
+        expect(records).toContainEqual(
+          expect.objectContaining({
+            scope: "network.client_transport",
+            metadata: expect.objectContaining({
+              failureStage: "peer_init",
+              transportMode: "peer",
+              errorKind: "network",
+            }),
+          }),
+        );
+        expect(activeStatuses.some((s) => s === "reconnecting" || s === "offline")).toBe(true);
+        activeClient.dispose();
+
+        // Stale/disposed client: still reports diagnostic, but must not emit status changes after dispose
+        records.length = 0;
+        let rejectStalePeer!: (err: Error) => void;
+        const staleStatuses: PeerStatus[] = [];
+        const staleClient = createClientTransport(
+          {
+            onStatusChange: (status) => staleStatuses.push(status),
+            onRoomSync: vi.fn(),
+            onJoinAck: vi.fn(),
+            onKicked: vi.fn(),
+            onError: vi.fn(),
+            onHostDisconnected: vi.fn(),
+          },
+          {
+            peerFactory: () =>
+              new Promise<PeerLike>((_, reject) => {
+                rejectStalePeer = reject;
+              }),
+            broadcastChannelFactory: () => null,
+          },
+        );
+        staleClient.connect("CLNT2", "p_test_2", "Tester");
+        staleClient.dispose();
+        const statusCountAfterDispose = staleStatuses.length;
+        rejectStalePeer(new Error("Request timeout while loading peer"));
+        await flushMicrotasks();
+
+        expect(records).toContainEqual(
+          expect.objectContaining({
+            scope: "network.client_transport",
+            metadata: expect.objectContaining({
+              failureStage: "peer_init",
+              transportMode: "peer",
+              errorKind: "timeout",
+            }),
+          }),
+        );
+        expect(staleStatuses).toHaveLength(statusCountAfterDispose);
+      } finally {
+        unsubscribe();
+      }
+    });
+  });
+
+  describe("Host settings localStorage persistence", () => {
+    beforeEach(() => {
+      clearHostSettings();
+      localStorage.removeItem(HOST_SETTINGS_STORAGE_KEY);
+    });
+
+    afterEach(() => {
+      vi.restoreAllMocks();
+      clearHostSettings();
+      localStorage.removeItem(HOST_SETTINGS_STORAGE_KEY);
+    });
+
+    it("returns null when unset and round-trips versioned host settings cleanly", () => {
+      expect(loadHostSettings()).toBeNull();
+
+      const saved = saveHostSettings({
+        country: "US",
+        roundsCount: 7,
+        roundDurationSec: 45,
+        constraintMode: "spicy",
+        customConstraintId: "starts_a",
+        customConstraintPool: ["starts_a", "ends_y"],
+        botDifficulty: "hard",
+        hostPlays: true,
+        resultsAutoAdvanceSec: 10,
+        allowSpectators: false,
+        finalRoundMultiplier: false,
+        countdownSec: 5,
+      });
+      expect(saved).toBe(true);
+
+      const raw = localStorage.getItem(HOST_SETTINGS_STORAGE_KEY);
+      expect(raw).not.toBeNull();
+      const parsed = JSON.parse(raw ?? "{}") as { version: unknown; settings: unknown };
+      expect(parsed.version).toBe(1);
+
+      expect(loadHostSettings()).toEqual({
+        country: "US",
+        roundsCount: 7,
+        roundDurationSec: 45,
+        constraintMode: "spicy",
+        customConstraintId: "starts_a",
+        customConstraintPool: ["starts_a", "ends_y"],
+        botDifficulty: "hard",
+        hostPlays: true,
+        resultsAutoAdvanceSec: 10,
+        allowSpectators: false,
+        finalRoundMultiplier: false,
+        countdownSec: 5,
+      });
+
+      clearHostSettings();
+      expect(localStorage.getItem(HOST_SETTINGS_STORAGE_KEY)).toBeNull();
+      expect(loadHostSettings()).toBeNull();
+    });
+
+    it("merges partial updates and falls back invalid fields to DEFAULT_GAME_SETTINGS", () => {
+      expect(saveHostSettings({ roundsCount: 3, botDifficulty: "easy" })).toBe(true);
+      expect(saveHostSettings({ roundDurationSec: 20, hostPlays: true })).toBe(true);
+
+      expect(loadHostSettings()).toEqual({
+        ...DEFAULT_GAME_SETTINGS,
+        roundsCount: 3,
+        roundDurationSec: 20,
+        botDifficulty: "easy",
+        hostPlays: true,
+      });
+
+      // Partial + invalid fields in stored v1 payload merge with DEFAULT_GAME_SETTINGS
+      localStorage.setItem(
+        HOST_SETTINGS_STORAGE_KEY,
+        JSON.stringify({
+          version: 1,
+          settings: {
+            country: "INVALID",
+            roundsCount: 99,
+            roundDurationSec: 45,
+            constraintMode: "bogus",
+            botDifficulty: "hard",
+            hostPlays: "yes",
+            resultsAutoAdvanceSec: 999,
+            countdownSec: -5,
+          },
+        }),
+      );
+
+      expect(loadHostSettings()).toEqual({
+        ...DEFAULT_GAME_SETTINGS,
+        roundDurationSec: 45,
+        botDifficulty: "hard",
+      });
+    });
+
+    it("normalizes customConstraintPool and customConstraintId across IL and US packs", () => {
+      // Every built-in IL and US active constraint ID must be accepted
+      const ilIds = [...getAllActiveConstraintIds("IL")];
+      expect(
+        saveHostSettings({
+          country: "IL",
+          constraintMode: "custom",
+          customConstraintPool: ilIds,
+          customConstraintId: ilIds[0],
+        }),
+      ).toBe(true);
+      expect(loadHostSettings()?.customConstraintPool).toEqual(ilIds);
+
+      const usIds = [...getAllActiveConstraintIds("US")];
+      expect(
+        saveHostSettings({
+          country: "US",
+          constraintMode: "custom",
+          customConstraintPool: usIds,
+          customConstraintId: usIds[0],
+        }),
+      ).toBe(true);
+      expect(loadHostSettings()?.customConstraintPool).toEqual(usIds);
+
+      // Switching from IL -> US strips IL-only constraints and remaps invalid customConstraintId
+      clearHostSettings();
+      saveHostSettings({
+        country: "IL",
+        constraintMode: "custom",
+        customConstraintPool: ["starts_alef", "unisex", "ends_he"],
+        customConstraintId: "starts_alef",
+      });
+      saveHostSettings({ country: "US" });
+      const switchedToUs = loadHostSettings();
+      expect(switchedToUs?.country).toBe("US");
+      expect(switchedToUs?.customConstraintPool).toEqual(["unisex"]);
+      expect(switchedToUs?.customConstraintId).toBe("unisex");
+
+      // Switching from US -> IL strips US-only constraints and resets customConstraintId to "none" when pool becomes empty
+      saveHostSettings({
+        country: "US",
+        customConstraintPool: ["starts_a", "ends_y"],
+        customConstraintId: "starts_a",
+      });
+      saveHostSettings({ country: "IL" });
+      const switchedToIl = loadHostSettings();
+      expect(switchedToIl?.country).toBe("IL");
+      expect(switchedToIl?.customConstraintPool).toBeUndefined();
+      expect(switchedToIl?.customConstraintId).toBe("none");
+
+      // Country override normalizes on read without mutating stored IL settings
+      saveHostSettings({
+        country: "IL",
+        customConstraintPool: ["starts_alef", "ends_vowel"],
+        customConstraintId: "starts_alef",
+      });
+      const overridden = loadHostSettings("US");
+      expect(overridden?.country).toBe("US");
+      expect(overridden?.customConstraintPool).toEqual(["ends_vowel"]);
+      expect(overridden?.customConstraintId).toBe("ends_vowel");
+      expect(loadHostSettings()?.country).toBe("IL");
+    });
+
+    it("clears storage and returns null on corrupt JSON or unsupported schema version", () => {
+      const corruptPayloads = [
+        "{not-valid-json",
+        "null",
+        "[]",
+        '"hello"',
+        JSON.stringify({ version: 2, settings: { country: "US" } }),
+        JSON.stringify({ version: 0, settings: { country: "US" } }),
+        JSON.stringify({ settings: { country: "US" } }),
+        JSON.stringify({ version: 1, settings: null }),
+        JSON.stringify({ version: 1, settings: [] }),
+      ];
+
+      for (const payload of corruptPayloads) {
+        localStorage.setItem(HOST_SETTINGS_STORAGE_KEY, payload);
+        expect(loadHostSettings()).toBeNull();
+        expect(localStorage.getItem(HOST_SETTINGS_STORAGE_KEY)).toBeNull();
+      }
+    });
+
+    it("handles blocked localStorage and QuotaExceededError gracefully without throwing", () => {
+      vi.spyOn(Storage.prototype, "getItem").mockImplementation(() => {
+        throw new DOMException("Blocked", "SecurityError");
+      });
+      vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
+        throw new DOMException("Quota exceeded", "QuotaExceededError");
+      });
+      vi.spyOn(Storage.prototype, "removeItem").mockImplementation(() => {
+        throw new DOMException("Blocked", "SecurityError");
+      });
+
+      expect(loadHostSettings()).toBeNull();
+      expect(saveHostSettings({ country: "US", roundsCount: 7 })).toBe(false);
+      expect(() => clearHostSettings()).not.toThrow();
+    });
+  });
+
+  describe("Custom rule presets localStorage CRUD & stateless ?preset= URLs", () => {
+    beforeEach(() => {
+      window.localStorage.clear();
+    });
+
+    afterEach(() => {
+      window.localStorage.clear();
+    });
+
+    it("keeps canonical active constraint IDs aligned with src/engine/constraints for both IL and US", () => {
+      expect(getActiveConstraintIdsForCountry("IL")).toEqual(getAllActiveConstraintIds("IL"));
+      expect(getActiveConstraintIdsForCountry("US")).toEqual(getAllActiveConstraintIds("US"));
+      expect(getActiveConstraintIdsForCountry("IL")).toHaveLength(17);
+      expect(getActiveConstraintIdsForCountry("US")).toHaveLength(17);
+    });
+
+    it("round-trips IL and US presets through buildRulePresetUrl and extractRulePresetFromUrl under 240 chars", () => {
+      const usRules = [
+        "short_4",
+        "long_7",
+        "ends_a",
+        "unisex",
+        "no_repeated_letters",
+        "has_double_letter",
+        "ends_consonant",
+      ] as const;
+      const usUrl = buildRulePresetUrl("https://namesis.app/", {
+        country: "US",
+        ruleIds: [...usRules],
+        name: "  Chaos   Night  ",
+      });
+      expect(usUrl).not.toBeNull();
+      expect(usUrl?.length ?? 999).toBeLessThan(MAX_RULE_PRESET_URL_LENGTH);
+      expect(extractRulePresetFromUrl(usUrl!)).toEqual({
+        country: "US",
+        ruleIds: [
+          "short_4",
+          "long_7",
+          "ends_a",
+          "unisex",
+          "ends_consonant",
+          "no_repeated_letters",
+          "has_double_letter",
+        ],
+        name: "Chaos Night",
+      });
+
+      const longHebrewName = "אבגדהוזחטיכלמנסעפצקרשתאבגדה";
+      const ilUrl = buildRulePresetUrl("https://namesis.app/", {
+        country: "IL",
+        ruleIds: ["starts_alef", "unisex", "starts_rare_letter"],
+        name: longHebrewName,
+      });
+      expect(ilUrl).not.toBeNull();
+      expect(ilUrl?.length ?? 999).toBeLessThan(MAX_RULE_PRESET_URL_LENGTH);
+      const parsedIl = extractRulePresetFromUrl(ilUrl!);
+      expect(parsedIl).toEqual({
+        country: "IL",
+        ruleIds: ["starts_alef", "unisex", "starts_rare_letter"],
+        name: longHebrewName.slice(0, MAX_RULE_PRESET_NAME_LENGTH),
+      });
+
+      // Unnamed preset omits &n= and parses without name
+      const unnamedUrl = buildRulePresetUrl("https://namesis.app/", {
+        country: "US",
+        ruleIds: ["starts_a"],
+      });
+      expect(unnamedUrl).toBe("https://namesis.app/?preset=1&c=US");
+      expect(extractRulePresetFromUrl(unnamedUrl!)).toEqual({
+        country: "US",
+        ruleIds: ["starts_a"],
+      });
+    });
+
+    it("rejects XSS strings, control characters, unknown countries, zero-rule payloads, and non-http(s) URLs", () => {
+      // Non-http(s) base URLs & schemes
+      expect(
+        buildRulePresetUrl("javascript:alert(1)", { country: "US", ruleIds: ["starts_a"] }),
+      ).toBeNull();
+      expect(
+        buildRulePresetUrl("file:///index.html", { country: "US", ruleIds: ["starts_a"] }),
+      ).toBeNull();
+      expect(extractRulePresetFromUrl("javascript:alert(1)?preset=1&c=US")).toBeNull();
+      expect(extractRulePresetFromUrl("data:text/html,?preset=1&c=US")).toBeNull();
+
+      // XSS & control chars in preset name
+      expect(sanitizeRulePresetName("<script>alert(1)</script>")).toBeNull();
+      expect(sanitizeRulePresetName('bad"quote')).toBeNull();
+      expect(sanitizeRulePresetName("bad'quote")).toBeNull();
+      expect(sanitizeRulePresetName("bad`tick")).toBeNull();
+      expect(sanitizeRulePresetName("bad\\slash")).toBeNull();
+      expect(sanitizeRulePresetName("bad\u0007bell")).toBeNull();
+      expect(
+        extractRulePresetFromUrl(
+          "https://namesis.app/?preset=7&c=US&n=%3Cscript%3Ealert(1)%3C%2Fscript%3E",
+        ),
+      ).toBeNull();
+      expect(
+        buildRulePresetUrl("https://namesis.app/", {
+          country: "US",
+          ruleIds: ["starts_a"],
+          name: "<img src=x onerror=alert(1)>",
+        }),
+      ).toBeNull();
+
+      // Unknown countries
+      expect(extractRulePresetFromUrl("https://namesis.app/?preset=7&c=UK&n=Test")).toBeNull();
+      expect(extractRulePresetFromUrl("https://namesis.app/?preset=7")).toBeNull();
+
+      // Zero-rule / empty / out-of-range masks
+      expect(buildRulePresetUrl("https://namesis.app/", { country: "US", ruleIds: [] })).toBeNull();
+      expect(
+        buildRulePresetUrl("https://namesis.app/", {
+          country: "US",
+          ruleIds: ["starts_alef"], // IL-only rule on US country
+        }),
+      ).toBeNull();
+      expect(extractRulePresetFromUrl("https://namesis.app/?preset=0&c=US")).toBeNull();
+      expect(extractRulePresetFromUrl("https://namesis.app/?preset=&c=US")).toBeNull();
+      expect(extractRulePresetFromUrl("https://namesis.app/?preset=20000&c=US")).toBeNull();
+      expect(extractRulePresetFromUrl("https://namesis.app/?preset=nothex&c=US")).toBeNull();
+    });
+
+    it("supports safe per-country localStorage CRUD, 12-preset cap, overwrite, and corrupt storage recovery", () => {
+      expect(getCustomRulePresetsStorageKey("US")).toBe(`${CUSTOM_RULE_PRESETS_STORAGE_KEY}:US`);
+      expect(loadRulePresets("US")).toEqual([]);
+
+      const first = saveRulePreset({
+        name: "Chaos Night",
+        country: "US",
+        ruleIds: ["short_4", "ends_a", "unisex"],
+      });
+      expect(first.saved).not.toBeNull();
+      expect(first.presets).toHaveLength(1);
+      expect(loadRulePresets("US")).toHaveLength(1);
+      // Country isolation
+      expect(loadRulePresets("IL")).toEqual([]);
+
+      // Case-insensitive name overwrite updates in place
+      const updated = saveRulePreset({
+        name: "chaos night",
+        country: "US",
+        ruleIds: ["starts_a", "ends_y"],
+      });
+      expect(updated.saved?.id).toBe(first.saved?.id);
+      expect(updated.presets).toHaveLength(1);
+      expect(updated.saved?.ruleIds).toEqual(["starts_a", "ends_y"]);
+
+      // Validation errors
+      expect(saveRulePreset({ name: "<bad>", country: "US", ruleIds: ["starts_a"] }).reason).toBe(
+        "invalid_name",
+      );
+      expect(saveRulePreset({ name: "Empty", country: "US", ruleIds: [] }).reason).toBe(
+        "empty_rules",
+      );
+
+      // Enforce 12-preset per-country cap
+      for (let i = 2; i <= MAX_SAVED_RULE_PRESETS_PER_COUNTRY; i += 1) {
+        const res = saveRulePreset({
+          name: `Pack ${i}`,
+          country: "US",
+          ruleIds: ["starts_a"],
+        });
+        expect(res.saved).not.toBeNull();
+      }
+      expect(loadRulePresets("US")).toHaveLength(MAX_SAVED_RULE_PRESETS_PER_COUNTRY);
+      const overflow = saveRulePreset({
+        name: "Pack 13",
+        country: "US",
+        ruleIds: ["starts_a"],
+      });
+      expect(overflow.saved).toBeNull();
+      expect(overflow.reason).toBe("limit_reached");
+
+      // Delete & clear
+      const afterDelete = deleteRulePreset(first.saved!.id, "US");
+      expect(afterDelete).toHaveLength(MAX_SAVED_RULE_PRESETS_PER_COUNTRY - 1);
+      clearRulePresets("US");
+      expect(loadRulePresets("US")).toEqual([]);
+
+      // Corrupt JSON & unsafe stored entries are safely ignored
+      window.localStorage.setItem(getCustomRulePresetsStorageKey("IL"), "{broken-json");
+      expect(loadRulePresets("IL")).toEqual([]);
+      window.localStorage.setItem(
+        getCustomRulePresetsStorageKey("IL"),
+        JSON.stringify([
+          { id: "bad1", name: "<script>", ruleIds: ["starts_alef"], updatedAt: 1 },
+          { id: "bad2", name: "NoValidRules", ruleIds: ["starts_a"], updatedAt: 2 },
+          { id: "ok1", name: "לילה חריף", ruleIds: ["starts_alef", "unisex"], updatedAt: 3 },
+        ]),
+      );
+      expect(loadRulePresets("IL")).toEqual([
+        {
+          id: "ok1",
+          name: "לילה חריף",
+          country: "IL",
+          ruleIds: ["starts_alef", "unisex"],
+          updatedAt: 3,
+        },
+      ]);
+    });
+  });
+
+  describe("Home country preference persistence (loadHomeCountry / saveHomeCountry / clearHomeCountry)", () => {
+    it("exports HOME_COUNTRY_STORAGE_KEY and round-trips valid country codes via localStorage", () => {
+      expect(HOME_COUNTRY_STORAGE_KEY).toBe("namesis_home_country_v1");
+      expect(loadHomeCountry()).toBeNull();
+
+      expect(saveHomeCountry("US")).toBe(true);
+      expect(window.localStorage.getItem(HOME_COUNTRY_STORAGE_KEY)).toBe("US");
+      expect(loadHomeCountry()).toBe("US");
+
+      expect(saveHomeCountry("IL")).toBe(true);
+      expect(window.localStorage.getItem(HOME_COUNTRY_STORAGE_KEY)).toBe("IL");
+      expect(loadHomeCountry()).toBe("IL");
+
+      clearHomeCountry();
+      expect(window.localStorage.getItem(HOME_COUNTRY_STORAGE_KEY)).toBeNull();
+      expect(loadHomeCountry()).toBeNull();
+    });
+
+    it("rejects invalid or corrupted country values safely without throwing", () => {
+      for (const bad of ["FR", "UK", "", "us", "il", "123", "null", "{}"]) {
+        window.localStorage.setItem(HOME_COUNTRY_STORAGE_KEY, bad);
+        expect(loadHomeCountry()).toBeNull();
+      }
+
+      clearHomeCountry();
+      expect(saveHomeCountry("FR" as never)).toBe(false);
+      expect(saveHomeCountry("" as never)).toBe(false);
+      expect(window.localStorage.getItem(HOME_COUNTRY_STORAGE_KEY)).toBeNull();
+    });
+
+    it("handles blocked or throwing localStorage silently", () => {
+      const getSpy = vi.spyOn(Storage.prototype, "getItem").mockImplementation(() => {
+        throw new Error("SecurityError: storage blocked");
+      });
+      const setSpy = vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
+        throw new Error("QuotaExceededError");
+      });
+      const removeSpy = vi.spyOn(Storage.prototype, "removeItem").mockImplementation(() => {
+        throw new Error("SecurityError: storage blocked");
+      });
+
+      try {
+        expect(loadHomeCountry()).toBeNull();
+        expect(saveHomeCountry("US")).toBe(false);
+        expect(() => clearHomeCountry()).not.toThrow();
+      } finally {
+        getSpy.mockRestore();
+        setSpy.mockRestore();
+        removeSpy.mockRestore();
+      }
+    });
+
+    it("stays strictly independent from UI language persistence (namesis_ui_lang_v1)", () => {
+      saveUiLanguage("en");
+      saveHomeCountry("US");
+      expect(window.localStorage.getItem(UI_LANG_STORAGE_KEY)).toBe("en");
+      expect(window.localStorage.getItem(HOME_COUNTRY_STORAGE_KEY)).toBe("US");
+
+      saveHomeCountry("IL");
+      expect(loadUiLanguage()).toBe("en");
+      expect(loadHomeCountry()).toBe("IL");
+
+      clearHomeCountry();
+      expect(loadUiLanguage()).toBe("en");
+      expect(loadHomeCountry()).toBeNull();
+
+      saveHomeCountry("US");
+      clearUiLanguage();
+      expect(loadHomeCountry()).toBe("US");
+      expect(loadUiLanguage()).toBeNull();
     });
   });
 });

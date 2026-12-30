@@ -13,8 +13,10 @@ import {
   Bot,
   Check,
   ChevronLeft,
+  Clock,
   Crown,
   Eye,
+  Link2,
   Lock,
   Pencil,
   Play,
@@ -27,6 +29,7 @@ import {
   Wifi,
   WifiOff,
   X,
+  Zap,
 } from "lucide";
 import { getCountryMeta } from "@/data/countryMeta";
 import { getCountryCalibration, stripBotSuffix } from "@/engine/calibration";
@@ -38,10 +41,17 @@ import {
   getSpicyActiveConstraintIds,
   normalizeCustomConstraintPool,
 } from "@/engine/constraints";
-import { getLocale, getLocaleDir, registerHeCatalog, t, tLocale, type UiLocale } from "@/i18n";
-import { deferredHeCatalog } from "@/i18n/deferredHe";
-
-registerHeCatalog(deferredHeCatalog);
+import { getLocale, getLocaleDir, t, tLocale, type UiLocale } from "@/i18n";
+import {
+  buildRulePresetUrl,
+  deleteRulePreset,
+  loadRulePresets,
+  MAX_RULE_PRESET_NAME_LENGTH,
+  MAX_SAVED_RULE_PRESETS_PER_COUNTRY,
+  type SavedRulePreset,
+  saveRulePreset,
+} from "@/network/rulePresets";
+import { detectSafeBaseUrl } from "@/network/url";
 
 import {
   type AppRole,
@@ -71,7 +81,7 @@ import {
   resolveGameCountry,
   resolveResultsAutoAdvanceSec,
 } from "@/types";
-import { announcePolite } from "../announcer";
+import { announceAssertive, announcePolite } from "../announcer";
 import { applyUiLocaleAttributes, isolateUiLocaleText } from "../bidi";
 import {
   createPlayerAvatarBadge,
@@ -93,6 +103,7 @@ import {
 import { createRadioPillGroup, type RadioPillGroupView } from "../components/radioPillGroup";
 import { createRecoveryActionButton } from "../components/recoveryBanner";
 import {
+  copyToClipboard,
   el,
   formatCount,
   icon,
@@ -181,6 +192,7 @@ export interface LobbyOptions {
   blockedPlayers?: readonly BlockedPlayerInfo[];
   spectatorAvatar?: PlayerAvatar;
   locale?: UiLocale;
+  initialPresetName?: string;
 }
 
 export interface LobbyView {
@@ -191,6 +203,7 @@ export interface LobbyView {
     blockedPlayers?: readonly BlockedPlayerInfo[],
   ) => void;
   resetClaimPending?: () => void;
+  showRulesResetNotice?: () => void;
   dispose: () => void;
 }
 
@@ -435,6 +448,9 @@ export function createLobbyScreen(
         localWarning: "qr-local-warning",
         copyLinkBtn: "btn-copy-invite",
         shareLinkBtn: "btn-share-invite",
+        whatsappBtn: "btn-invite-whatsapp",
+        telegramBtn: "btn-invite-telegram",
+        xBtn: "btn-invite-x",
         lockToggleBtn: "btn-lobby-room-lock",
       },
     });
@@ -799,6 +815,7 @@ export function createLobbyScreen(
                   lobbyAvatarPicker?.focusSelected();
                 })
                 .catch(() => {
+                  // benign-catch: avatar picker chunk failure handled via user notification
                   if (!disposed && isLobbyPickerOpen) {
                     isLobbyPickerOpen = false;
                     renderPlayerList(currentRoom);
@@ -875,6 +892,7 @@ export function createLobbyScreen(
           const trimmed = guestNickDraft.trim().slice(0, 18);
           if (trimmed.length < 2) {
             guestNickError = t("lobby.guestNickMinError");
+            announceAssertive(guestNickError);
             renderPlayerList(currentRoom);
             playerList.querySelector<HTMLInputElement>("#inp-guest-nick")?.focus();
             return;
@@ -934,7 +952,6 @@ export function createLobbyScreen(
             className: "text-xs font-semibold text-rose-300",
             text: guestNickError ?? "",
             attrs: {
-              role: "alert",
               hidden: !guestNickError,
             },
           });
@@ -1348,7 +1365,18 @@ export function createLobbyScreen(
   let rebuildCustomRuleDrawer: ((country: CountryCode) => void) | null = null;
   let customPoolCountBadge: HTMLElement | null = null;
   let customPoolGuardrail: HTMLElement | null = null;
+  let customPoolCountryNotice: HTMLElement | null = null;
+  let customPoolCountryNoticeText: HTMLElement | null = null;
   let customPoolGuestPreviewBadge: HTMLElement | null = null;
+  let customPresetNameInput: HTMLInputElement | null = null;
+  let customPresetCountLabel: HTMLElement | null = null;
+  let customPresetCopiedPill: HTMLElement | null = null;
+  let customPresetFeedbackEl: HTMLElement | null = null;
+  let customPresetChipsList: HTMLElement | null = null;
+  let customPresetCopiedTimer: number | null = null;
+  let renderSavedPresetChips:
+    | ((country: CountryCode, activePool: readonly ConstraintId[]) => void)
+    | null = null;
   const customRuleItems = new Map<
     ConstraintId,
     {
@@ -1360,7 +1388,18 @@ export function createLobbyScreen(
     }
   >();
   let customGuardrailTriggered = false;
+  let lastCustomDrawerCountry: CountryCode = resolveGameCountry(initialRoom.settings.country);
+  let lastCustomDrawerPool: readonly ConstraintId[] = normalizeCustomConstraintPool(
+    initialRoom.settings.customConstraintPool,
+    lastCustomDrawerCountry,
+  );
+  let customCountrySwitchNotice: {
+    country: CountryCode;
+    selected: number;
+    total: number;
+  } | null = null;
   let allowSpectatorsSwitch: HTMLButtonElement | null = null;
+  let finalRoundMultiplierSwitch: HTMLButtonElement | null = null;
   const spectatorSwitchBase =
     "min-h-[44px] px-3.5 rounded-2xl border flex items-center justify-between gap-3 w-full transition";
   const spectatorKnobBase =
@@ -1472,6 +1511,7 @@ export function createLobbyScreen(
   const applyCustomPoolUpdate = (nextPool: readonly ConstraintId[]): void => {
     const normalized = normalizeCustomConstraintPool(nextPool, getRoomCountry());
     customGuardrailTriggered = false;
+    customCountrySwitchNotice = null;
     callbacks.onUpdateSettings({
       constraintMode: "custom",
       customConstraintPool: normalized,
@@ -1481,6 +1521,42 @@ export function createLobbyScreen(
 
   const syncCustomDrawer = (mode: LobbyConstraintMode, pool?: readonly ConstraintId[]): void => {
     const country = getRoomCountry();
+    const totalActiveConstraints = getAllActiveConstraintIds(country).length;
+    const normalized = normalizeCustomConstraintPool(pool, country);
+
+    if (country !== lastCustomDrawerCountry) {
+      if (mode === "custom") {
+        const prevTotal = getAllActiveConstraintIds(lastCustomDrawerCountry).length;
+        const hadPartialSubset =
+          lastCustomDrawerPool.length > 0 && lastCustomDrawerPool.length < prevTotal;
+        const lostCountryRules =
+          hadPartialSubset &&
+          normalized.length > 0 &&
+          normalized.length < lastCustomDrawerPool.length;
+        if (lostCountryRules) {
+          customCountrySwitchNotice = {
+            country,
+            selected: normalized.length,
+            total: totalActiveConstraints,
+          };
+          const countryShort = country === "US" ? t("country.us.short") : t("country.il.short");
+          announcePolite(
+            t("lobby.custom.countrySwitchNotice", {
+              country: countryShort,
+              selected: normalized.length,
+              total: totalActiveConstraints,
+            }),
+          );
+        } else {
+          customCountrySwitchNotice = null;
+        }
+      } else {
+        customCountrySwitchNotice = null;
+      }
+      lastCustomDrawerCountry = country;
+    }
+    lastCustomDrawerPool = normalized;
+
     if (renderedCustomDrawerCountry !== country && rebuildCustomRuleDrawer) {
       rebuildCustomRuleDrawer(country);
     }
@@ -1495,11 +1571,14 @@ export function createLobbyScreen(
     }
     if (!isCustom) {
       customGuardrailTriggered = false;
+      customCountrySwitchNotice = null;
+      if (customPoolCountryNotice) {
+        customPoolCountryNotice.hidden = true;
+        customPoolCountryNotice.classList.add("hidden");
+      }
       return;
     }
 
-    const totalActiveConstraints = getAllActiveConstraintIds(country).length;
-    const normalized = normalizeCustomConstraintPool(pool, country);
     const selectedSet = new Set<ConstraintId>(normalized);
 
     if (customPoolCountBadge) {
@@ -1515,6 +1594,26 @@ export function createLobbyScreen(
       const showGuardrail = customGuardrailTriggered || normalized.length === 0;
       customPoolGuardrail.hidden = !showGuardrail;
     }
+    if (customPoolCountryNotice && customPoolCountryNoticeText) {
+      if (customCountrySwitchNotice) {
+        const countryShort =
+          customCountrySwitchNotice.country === "US"
+            ? t("country.us.short")
+            : t("country.il.short");
+        customPoolCountryNoticeText.textContent = t("lobby.custom.countrySwitchNotice", {
+          country: countryShort,
+          selected: customCountrySwitchNotice.selected,
+          total: customCountrySwitchNotice.total,
+        });
+        customPoolCountryNotice.hidden = false;
+        customPoolCountryNotice.classList.remove("hidden");
+      } else {
+        customPoolCountryNotice.hidden = true;
+        customPoolCountryNotice.classList.add("hidden");
+      }
+    }
+
+    renderSavedPresetChips?.(country, normalized);
 
     for (const [id, item] of customRuleItems) {
       const checked = selectedSet.has(id);
@@ -1691,6 +1790,70 @@ export function createLobbyScreen(
       attrs: { hidden: true },
     });
 
+    customPoolCountryNoticeText = el("span", {
+      id: "custom-pool-country-notice-text",
+      className: "text-xs font-medium text-amber-200 leading-snug min-w-0 flex-1",
+    });
+
+    const customCountryNoticeSelectAllBtn = el("button", {
+      id: "btn-custom-country-notice-select-all",
+      className:
+        "min-h-[36px] px-2.5 py-1 rounded-lg bg-amber-400/15 hover:bg-amber-400/25 border border-amber-400/35 text-amber-200 text-xs font-bold transition shrink-0",
+      text: t("lobby.custom.countrySwitchSelectAll"),
+      attrs: { type: "button" },
+      on: {
+        click: () => {
+          const ids = getAllActiveConstraintIds(getRoomCountry());
+          applyCustomPoolUpdate(ids);
+          announcePolite(t("lobby.custom.srAll", { count: ids.length }));
+        },
+      },
+    });
+
+    const customCountryNoticeDismissBtn = el(
+      "button",
+      {
+        id: "btn-custom-country-notice-dismiss",
+        className:
+          "min-h-[36px] min-w-[36px] inline-flex items-center justify-center rounded-lg text-amber-300/80 hover:text-amber-100 hover:bg-amber-400/15 transition shrink-0",
+        attrs: {
+          type: "button",
+          "aria-label": t("lobby.custom.countrySwitchDismiss"),
+        },
+        on: {
+          click: () => {
+            customCountrySwitchNotice = null;
+            if (customPoolCountryNotice) {
+              customPoolCountryNotice.hidden = true;
+              customPoolCountryNotice.classList.add("hidden");
+            }
+          },
+        },
+      },
+      icon(X, "w-4 h-4"),
+    );
+
+    customPoolCountryNotice = el(
+      "div",
+      {
+        id: "custom-pool-country-notice",
+        className:
+          "hidden flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-400/30 bg-amber-400/10 px-3 py-2 text-start",
+        attrs: {
+          dir: getLocaleDir(),
+          role: "status",
+          hidden: true,
+        },
+      },
+      customPoolCountryNoticeText,
+      el(
+        "div",
+        { className: "flex items-center gap-1.5 shrink-0" },
+        customCountryNoticeSelectAllBtn,
+        customCountryNoticeDismissBtn,
+      ),
+    );
+
     const buildRuleSection = (
       title: string,
       tier: "classic" | "spicy",
@@ -1792,10 +1955,351 @@ export function createLobbyScreen(
       );
     };
 
-    customPoolGuestPreviewBadge = el("span", {
-      id: "custom-pool-guest-preview-badge",
-      className: "text-amber-300 font-semibold",
+    let customPoolGuestPreview: HTMLElement | null = null;
+    if (!soloMode) {
+      customPoolGuestPreviewBadge = el("span", {
+        id: "custom-pool-guest-preview-badge",
+        className: "text-amber-300 font-semibold",
+      });
+      customPoolGuestPreview = el(
+        "div",
+        {
+          id: "custom-pool-guest-preview",
+          className:
+            "pt-2.5 border-t border-slate-700/60 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-400",
+        },
+        el("span", {}, t("lobby.custom.guestPreviewPrefix"), customPoolGuestPreviewBadge),
+        el("span", {
+          className: "text-slate-400",
+          text: t("lobby.custom.shareFooterHint"),
+        }),
+      );
+    }
+
+    const showPresetFeedback = (message: string, isError = false): void => {
+      if (!customPresetFeedbackEl) return;
+      customPresetFeedbackEl.textContent = message;
+      customPresetFeedbackEl.className = isError
+        ? "text-xs font-semibold text-rose-300"
+        : "text-xs font-semibold text-amber-200";
+      customPresetFeedbackEl.hidden = !message;
+    };
+
+    const flashPresetLinkCopied = (): void => {
+      if (customPresetCopiedTimer !== null) {
+        window.clearTimeout(customPresetCopiedTimer);
+        customPresetCopiedTimer = null;
+      }
+      if (customPresetCopiedPill) {
+        customPresetCopiedPill.hidden = false;
+      }
+      customPresetCopiedTimer = window.setTimeout(() => {
+        customPresetCopiedTimer = null;
+        if (!disposed && customPresetCopiedPill) {
+          customPresetCopiedPill.hidden = true;
+        }
+      }, 2500);
+    };
+
+    const copyRulePresetLink = async (
+      ruleIds: readonly ConstraintId[],
+      presetName?: string,
+    ): Promise<void> => {
+      const country = getRoomCountry();
+      const shareBase = initialBaseUrl || detectSafeBaseUrl() || "";
+      const url = buildRulePresetUrl(shareBase, {
+        country,
+        ruleIds: [...ruleIds],
+        name: presetName?.trim() || undefined,
+      });
+      if (!url) {
+        showPresetFeedback(t("lobby.custom.linkCopyError"), true);
+        callbacks.onNotify(t("lobby.custom.linkCopyError"));
+        return;
+      }
+      const copied = await copyToClipboard(url);
+      if (disposed) return;
+      if (copied) {
+        showPresetFeedback("");
+        flashPresetLinkCopied();
+        announcePolite(t("lobby.custom.linkCopiedToast"));
+        callbacks.onNotify(t("lobby.custom.linkCopiedToast"));
+      } else {
+        showPresetFeedback(t("lobby.custom.linkCopyError"), true);
+        callbacks.onNotify(t("lobby.custom.linkCopyError"));
+      }
+    };
+
+    const isSameRuleSet = (a: readonly ConstraintId[], b: readonly ConstraintId[]): boolean => {
+      if (a.length !== b.length) return false;
+      const setB = new Set<ConstraintId>(b);
+      return a.every((id) => setB.has(id));
+    };
+
+    customPresetCountLabel = el("span", {
+      id: "custom-presets-count-label",
+      className: "text-[11px] font-semibold text-slate-400 tabular-nums",
     });
+
+    customPresetNameInput = el("input", {
+      id: "inp-custom-preset-name",
+      className:
+        "flex-1 min-w-[160px] min-h-[44px] rounded-xl bg-slate-950/85 border border-slate-700/80 px-3.5 py-2 text-sm text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-amber-400 focus:border-amber-400/70 transition",
+      attrs: {
+        type: "text",
+        maxlength: String(MAX_RULE_PRESET_NAME_LENGTH),
+        placeholder: t("lobby.custom.presetNamePlaceholder"),
+        "aria-label": t("lobby.custom.presetNameAria"),
+        value: options?.initialPresetName ?? "",
+      },
+      on: {
+        input: () => {
+          showPresetFeedback("");
+        },
+        keydown: (ev: KeyboardEvent) => {
+          if (ev.key === "Enter") {
+            ev.preventDefault();
+            saveCustomPresetBtn.click();
+          }
+        },
+      },
+    });
+
+    const saveCustomPresetBtn = el("button", {
+      id: "btn-save-custom-preset",
+      className:
+        "min-h-[44px] px-4 py-2 rounded-full bg-amber-400 hover:bg-amber-300 text-slate-950 text-xs font-extrabold transition active:scale-95 shrink-0",
+      text: t("lobby.custom.savePreset"),
+      attrs: { type: "button" },
+      on: {
+        click: () => {
+          const country = getRoomCountry();
+          const currentPool = normalizeCustomConstraintPool(
+            currentRoom.settings.customConstraintPool,
+            country,
+          );
+          const rawName = customPresetNameInput?.value ?? "";
+          const result = saveRulePreset({
+            name: rawName,
+            country,
+            ruleIds: currentPool,
+          });
+          if (!result.saved) {
+            const msg =
+              result.reason === "limit_reached"
+                ? t("lobby.custom.limitReachedError", { max: MAX_SAVED_RULE_PRESETS_PER_COUNTRY })
+                : result.reason === "empty_rules"
+                  ? t("lobby.custom.guardrail")
+                  : t("lobby.custom.invalidNameError");
+            showPresetFeedback(msg, true);
+            announcePolite(msg);
+            return;
+          }
+          if (customPresetNameInput) {
+            customPresetNameInput.value = result.saved.name;
+          }
+          showPresetFeedback("");
+          renderSavedPresetChips?.(country, currentPool);
+          const toastMsg = t("lobby.custom.savedToast", {
+            name: result.saved.name,
+            count: result.saved.ruleIds.length,
+          });
+          announcePolite(toastMsg);
+          callbacks.onNotify(toastMsg);
+        },
+      },
+    });
+
+    const copyCustomPresetLinkBtn = el(
+      "button",
+      {
+        id: "btn-copy-custom-preset-link",
+        className:
+          "min-h-[44px] px-3.5 py-2 rounded-full bg-indigo-950/75 border border-indigo-400/40 hover:bg-indigo-900/75 text-indigo-200 text-xs font-bold inline-flex items-center justify-center gap-1.5 transition active:scale-95 shrink-0",
+        attrs: { type: "button" },
+        on: {
+          click: () => {
+            const country = getRoomCountry();
+            const currentPool = normalizeCustomConstraintPool(
+              currentRoom.settings.customConstraintPool,
+              country,
+            );
+            void copyRulePresetLink(currentPool, customPresetNameInput?.value);
+          },
+        },
+      },
+      icon(Link2, "w-4 h-4 shrink-0"),
+      el("span", { text: t("lobby.custom.copyLink") }),
+    );
+
+    customPresetCopiedPill = el(
+      "span",
+      {
+        id: "custom-preset-copied-pill",
+        className:
+          "min-h-[36px] px-3 py-1 rounded-full bg-amber-500/15 border border-amber-400/40 text-amber-200 text-xs font-bold inline-flex items-center gap-1.5 shrink-0",
+        attrs: { hidden: true, role: "status", "aria-live": "polite" },
+      },
+      icon(Check, "w-3.5 h-3.5 text-amber-300 shrink-0"),
+      el("span", { text: t("lobby.custom.linkCopied") }),
+    );
+
+    customPresetFeedbackEl = el("p", {
+      id: "custom-preset-feedback",
+      className: "text-xs font-semibold text-rose-300",
+      attrs: { hidden: true, role: "status", "aria-live": "polite" },
+    });
+
+    customPresetChipsList = el("div", {
+      id: "custom-preset-chips-list",
+      className: "flex flex-wrap items-center gap-2",
+    });
+
+    renderSavedPresetChips = (country: CountryCode, activePool: readonly ConstraintId[]): void => {
+      const presets: SavedRulePreset[] = loadRulePresets(country);
+      if (customPresetCountLabel) {
+        customPresetCountLabel.textContent =
+          presets.length > 0
+            ? t("lobby.custom.presetsCount", {
+                count: presets.length,
+                max: MAX_SAVED_RULE_PRESETS_PER_COUNTRY,
+              })
+            : "";
+      }
+      if (!customPresetChipsList) return;
+      if (presets.length === 0) {
+        customPresetChipsList.replaceChildren(
+          el("p", {
+            id: "custom-presets-empty-hint",
+            className: "text-xs text-slate-400",
+            text: t("lobby.custom.emptyState"),
+          }),
+        );
+        return;
+      }
+
+      const chips = presets.map((preset) => {
+        const isActive = isSameRuleSet(preset.ruleIds, activePool);
+        const applyBtn = el(
+          "button",
+          {
+            className: isActive
+              ? "min-h-[44px] ps-3.5 pe-2 text-xs font-bold text-amber-200 hover:text-white transition inline-flex items-center gap-1"
+              : "min-h-[44px] ps-3.5 pe-2 text-xs font-bold text-slate-200 hover:text-white transition inline-flex items-center gap-1",
+            attrs: { type: "button", "aria-pressed": String(isActive) },
+            dataset: { presetApplyId: preset.id },
+            on: {
+              click: () => {
+                if (customPresetNameInput) {
+                  customPresetNameInput.value = preset.name;
+                }
+                showPresetFeedback("");
+                applyCustomPoolUpdate(preset.ruleIds);
+                announcePolite(
+                  t("lobby.custom.srApplied", {
+                    name: preset.name,
+                    count: preset.ruleIds.length,
+                  }),
+                );
+              },
+            },
+          },
+          el("bdi", { text: preset.name }),
+          el("span", {
+            className: isActive ? "text-amber-300/90 tabular-nums" : "text-slate-400 tabular-nums",
+            text: `(${preset.ruleIds.length})`,
+          }),
+        );
+
+        const shareBtn = el(
+          "button",
+          {
+            className:
+              "min-h-[44px] min-w-[44px] inline-flex items-center justify-center text-slate-300 hover:text-white transition",
+            attrs: {
+              type: "button",
+              "aria-label": t("lobby.custom.chipShareAria", { name: preset.name }),
+            },
+            dataset: { presetShareId: preset.id },
+            on: {
+              click: () => {
+                void copyRulePresetLink(preset.ruleIds, preset.name);
+              },
+            },
+          },
+          icon(Link2, "w-3.5 h-3.5"),
+        );
+
+        const deleteBtn = el(
+          "button",
+          {
+            className:
+              "min-h-[44px] min-w-[44px] pe-1 inline-flex items-center justify-center text-slate-400 hover:text-rose-300 transition",
+            attrs: {
+              type: "button",
+              "aria-label": t("lobby.custom.chipDeleteAria", { name: preset.name }),
+            },
+            dataset: { presetDeleteId: preset.id },
+            on: {
+              click: () => {
+                deleteRulePreset(preset.id, country);
+                const latestPool = normalizeCustomConstraintPool(
+                  currentRoom.settings.customConstraintPool,
+                  country,
+                );
+                renderSavedPresetChips?.(country, latestPool);
+                announcePolite(t("lobby.custom.srDeleted", { name: preset.name }));
+              },
+            },
+          },
+          icon(X, "w-3.5 h-3.5"),
+        );
+
+        return el(
+          "div",
+          {
+            className: isActive
+              ? "inline-flex items-center rounded-full bg-amber-500/20 border border-amber-400/50 transition"
+              : "inline-flex items-center rounded-full bg-slate-800/85 border border-slate-700/80 hover:border-slate-500 transition",
+            dataset: { presetChipId: preset.id, presetActive: String(isActive) },
+          },
+          applyBtn,
+          shareBtn,
+          deleteBtn,
+        );
+      });
+
+      customPresetChipsList.replaceChildren(...chips);
+    };
+
+    const customPresetsPanel = el(
+      "div",
+      {
+        id: "custom-presets-panel",
+        className:
+          "rounded-2xl bg-slate-900/75 border border-slate-700/70 p-3 sm:p-3.5 space-y-2.5",
+      },
+      el(
+        "div",
+        { className: "flex items-center justify-between gap-2" },
+        el("span", {
+          id: "custom-presets-heading",
+          className: "text-xs font-bold text-slate-300",
+          text: t("lobby.custom.presetsHeading"),
+        }),
+        customPresetCountLabel,
+      ),
+      el(
+        "div",
+        { className: "flex flex-wrap items-center gap-2" },
+        customPresetNameInput,
+        saveCustomPresetBtn,
+        copyCustomPresetLinkBtn,
+        customPresetCopiedPill,
+      ),
+      customPresetFeedbackEl,
+      customPresetChipsList,
+    );
 
     customRuleListContainer = el("div", {
       id: "custom-rule-list-container",
@@ -1879,17 +2383,21 @@ export function createLobbyScreen(
           customPresetSpicyBtn,
         ),
       ),
+      customPresetsPanel,
       customPoolGuardrail,
+      customPoolCountryNotice,
       customRuleListContainer,
-      el(
-        "div",
-        {
-          id: "custom-pool-guest-preview",
-          className: "pt-2.5 border-t border-slate-700/60 text-xs text-slate-400",
-        },
-        t("lobby.custom.guestPreviewPrefix"),
-        customPoolGuestPreviewBadge,
-      ),
+      customPoolGuestPreview ??
+        el(
+          "div",
+          {
+            className: "pt-2.5 border-t border-slate-700/60 text-xs text-slate-400",
+          },
+          el("span", {
+            className: "text-slate-400",
+            text: t("lobby.custom.shareFooterHint"),
+          }),
+        ),
     );
     syncCustomDrawer(initialMode, initialRoom.settings.customConstraintPool);
 
@@ -1984,6 +2492,52 @@ export function createLobbyScreen(
       onChange: (botDifficulty) => callbacks.onUpdateSettings({ botDifficulty }),
     });
 
+    const initialFinalRoundMultiplier = initialRoom.settings.finalRoundMultiplier !== false;
+    const finalMultKnob = el("span", {
+      className: `${spectatorKnobBase} translate-x-0`,
+    });
+    finalRoundMultiplierSwitch = el(
+      "button",
+      {
+        id: "btn-toggle-final-round-multiplier",
+        className: spectatorSwitchBase,
+        attrs: {
+          type: "button",
+          role: "switch",
+          "aria-checked": String(initialFinalRoundMultiplier),
+        },
+        on: {
+          click: () => {
+            const next = currentRoom.settings.finalRoundMultiplier === false;
+            callbacks.onUpdateSettings({ finalRoundMultiplier: next });
+          },
+        },
+      },
+      el(
+        "span",
+        { className: "flex items-center gap-2 text-sm font-bold text-white" },
+        icon(Zap, "w-4 h-4 text-amber-300"),
+        el(
+          "span",
+          {},
+          t("lobby.finalRoundMultiplierPrefix"),
+          el("bdi", { attrs: { dir: "ltr" }, text: "2×" }),
+        ),
+      ),
+      el(
+        "span",
+        {
+          className:
+            "namesis-switch-track w-11 h-6 rounded-full inline-flex items-center justify-start transition-colors",
+          dataset: {
+            switchTrack: "true",
+            checked: String(initialFinalRoundMultiplier),
+          },
+        },
+        finalMultKnob,
+      ),
+    );
+
     if (!soloMode) {
       const initialAllowSpectators = initialRoom.settings.allowSpectators !== false;
       const specKnob = el("span", {
@@ -2044,25 +2598,26 @@ export function createLobbyScreen(
         { className: "space-y-2" },
         el("div", {
           className: "text-xs font-bold text-slate-300",
-          text: t("lobby.gameModeLabel"),
+          text: t("lobby.countryLabel"),
         }),
-        modeGroup,
-        modePreviewBox,
-        customRuleDrawer,
+        countryGroup,
       ),
       el(
         "div",
         { className: "space-y-2" },
         el("div", {
           className: "text-xs font-bold text-slate-300",
-          text: t("lobby.countryLabel"),
+          text: t("lobby.gameModeLabel"),
         }),
-        countryGroup,
+        modeGroup,
+        modePreviewBox,
+        customRuleDrawer,
       ),
       roundsGroup.element,
       timerGroup.element,
       ...(resultsAutoAdvanceGroup ? [resultsAutoAdvanceGroup.element] : []),
       diffGroup.element,
+      ...(finalRoundMultiplierSwitch ? [finalRoundMultiplierSwitch] : []),
       ...(allowSpectatorsSwitch ? [allowSpectatorsSwitch] : []),
     );
   } else {
@@ -2089,7 +2644,7 @@ export function createLobbyScreen(
       spectatorClaimNickError = el("p", {
         id: "spectator-claim-nick-error",
         className: "text-xs font-semibold text-rose-300 text-center",
-        attrs: { role: "alert", hidden: true },
+        attrs: { hidden: true },
       });
 
       const avatarBadgeSlot = el(
@@ -2154,9 +2709,11 @@ export function createLobbyScreen(
         if (isClaimingSeat || !spectatorClaimNickInput || !spectatorClaimNickError) return;
         const trimmed = spectatorClaimNickInput.value.trim().slice(0, 18);
         if (trimmed.length < 2) {
-          spectatorClaimNickError.textContent = t("lobby.guestNickMinError");
+          const errorMessage = t("lobby.guestNickMinError");
+          spectatorClaimNickError.textContent = errorMessage;
           spectatorClaimNickError.hidden = false;
           setFieldError(spectatorClaimNickInput, "spectator-claim-nick-error", true);
+          announceAssertive(errorMessage);
           spectatorClaimNickInput.focus();
           return;
         }
@@ -2266,6 +2823,7 @@ export function createLobbyScreen(
         },
         on: {
           click: () => {
+            if (guestReadyBtn?.disabled) return;
             const self = localPlayerId ? currentRoom.players[localPlayerId] : undefined;
             const nextReady = !(self?.ready === true);
             callbacks.onToggleReady?.(nextReady);
@@ -2312,16 +2870,28 @@ export function createLobbyScreen(
     dataset: { readyCounterText: "true" },
   });
 
+  const readyCounterIconSlot = el(
+    "span",
+    {
+      className: "inline-flex items-center justify-center shrink-0",
+      dataset: { readyCounterIcon: "waiting" },
+    },
+    icon(Clock, "w-4 h-4 text-slate-400 shrink-0"),
+  );
+
+  const READY_COUNTER_BASE_CLASS =
+    "inline-flex items-center justify-center gap-2 px-4 min-h-[54px] rounded-full border text-sm font-bold whitespace-nowrap shadow-md shrink-0 transition-colors";
+  const READY_COUNTER_WAITING_CLASS = "bg-slate-900/90 border-slate-600/60 text-slate-200";
+  const READY_COUNTER_ALL_READY_CLASS = "bg-emerald-950/90 border-emerald-500/40 text-emerald-300";
+
   const readyCounterPill = el(
     "div",
     {
       id: "lobby-ready-counter",
-      className:
-        "hidden inline-flex items-center justify-center gap-2 px-4 min-h-[54px] rounded-full bg-emerald-950/90 border border-emerald-500/40 text-emerald-300 text-sm font-bold whitespace-nowrap shadow-md shrink-0",
-      attrs: { role: "status", "aria-live": "polite" },
-      dataset: { readyCounter: "true" },
+      className: `hidden ${READY_COUNTER_BASE_CLASS} ${READY_COUNTER_WAITING_CLASS}`,
+      dataset: { readyCounter: "true", readyState: "waiting" },
     },
-    icon(Check, "w-4 h-4 text-emerald-400 shrink-0"),
+    readyCounterIconSlot,
     readyCounterText,
   );
   readyCounterPill.hidden = true;
@@ -2541,34 +3111,32 @@ export function createLobbyScreen(
       ? el("div", { className: "space-y-5" }, settingsCard, playersCard)
       : el("div", { className: "space-y-5" }, playersCard, settingsCard);
 
+    const inviteColumn = el("div", { className: "lg:col-span-5" }, inviteCard);
+    const rightColumnWrapper = el("div", { className: "lg:col-span-7" }, rightColumn);
+
     main = el(
       "div",
       {
         className: `relative z-10 flex-1 w-full max-w-5xl mx-auto px-4 pt-2 ${isHost ? "pb-[calc(var(--namesis-scroll-padding-bottom,7.5rem)_+_1rem)]" : "pb-10"} grid grid-cols-1 lg:grid-cols-12 gap-5 items-start`,
       },
       lobbyHeading,
-      el(
-        "div",
-        { className: isSpectator ? "order-2 lg:order-none lg:col-span-5" : "lg:col-span-5" },
-        inviteCard,
-      ),
-      el(
-        "div",
-        { className: isSpectator ? "order-1 lg:order-none lg:col-span-7" : "lg:col-span-7" },
-        rightColumn,
-      ),
+      ...(isSpectator ? [rightColumnWrapper, inviteColumn] : [inviteColumn, rightColumnWrapper]),
       stickyStartBar,
     );
   }
 
   let lastPlayerListSignature: string | null = null;
   let lastCanStart: boolean | null = null;
+  let lastStartHelperVisible: boolean | null = null;
+  let lastReadyCounterAllReady: boolean | null = null;
+  let rulesResetNoticeVisible = false;
+  let lastReadyCounterKey: string | null = null;
   let lastSettingsSummarySignature: string | null = null;
   let prevMembership = new Map<string, { nickname: string; isBot: boolean }>(
     Object.values(initialRoom.players).map((p) => [p.id, { nickname: p.nickname, isBot: p.isBot }]),
   );
 
-  const announceMembershipDelta = (room: RoomState): void => {
+  const announceMembershipDelta = (room: RoomState): boolean => {
     const nextPlayers = Object.values(room.players);
     const nextMembership = new Map<string, { nickname: string; isBot: boolean }>(
       nextPlayers.map((p) => [p.id, { nickname: p.nickname, isBot: p.isBot }]),
@@ -2590,7 +3158,7 @@ export function createLobbyScreen(
 
     prevMembership = nextMembership;
 
-    if (joined.length === 0 && left.length === 0) return;
+    if (joined.length === 0 && left.length === 0) return false;
 
     if (soloMode) {
       const botCount = nextPlayers.filter((p) => p.isBot).length;
@@ -2610,7 +3178,7 @@ export function createLobbyScreen(
       } else {
         announcePolite(t("lobby.sr.botsUpdated", { countText: botCountText }));
       }
-      return;
+      return true;
     }
 
     const totalCount = nextPlayers.length;
@@ -2638,6 +3206,7 @@ export function createLobbyScreen(
     } else {
       announcePolite(t("lobby.sr.playersUpdated", { countText: totalCountText }));
     }
+    return true;
   };
 
   const patch = (
@@ -2671,7 +3240,7 @@ export function createLobbyScreen(
       lastPlayerListSignature = nextPlayerListSignature;
       renderPlayerList(room);
     }
-    announceMembershipDelta(room);
+    const membershipAnnounced = announceMembershipDelta(room);
 
     if (soloMode && soloAvatarControls) {
       const soloPlayer = Object.values(room.players).find((p) => p.isHost);
@@ -2732,6 +3301,22 @@ export function createLobbyScreen(
       resultsAutoAdvanceGroup?.setValue(resolveResultsAutoAdvanceSec(room.settings, { soloMode }));
       diffGroup?.setValue(room.settings.botDifficulty);
 
+      if (finalRoundMultiplierSwitch) {
+        const finalRoundDouble = room.settings.finalRoundMultiplier !== false;
+        finalRoundMultiplierSwitch.setAttribute("aria-checked", String(finalRoundDouble));
+        finalRoundMultiplierSwitch.className = `${spectatorSwitchBase} ${
+          finalRoundDouble
+            ? "border-amber-400/50 bg-amber-400/15"
+            : "border-slate-500/70 bg-slate-900/65"
+        }`;
+        const track = finalRoundMultiplierSwitch.querySelector<HTMLElement>("[data-switch-track]");
+        const knob = track?.firstElementChild as HTMLElement | null;
+        if (track && knob) {
+          track.dataset["checked"] = String(finalRoundDouble);
+          knob.className = `${spectatorKnobBase} ${finalRoundDouble ? "rtl:-translate-x-5 ltr:translate-x-5" : "translate-x-0"}`;
+        }
+      }
+
       if (allowSpectatorsSwitch) {
         const allowSpectators = room.settings.allowSpectators !== false;
         allowSpectatorsSwitch.setAttribute("aria-checked", String(allowSpectators));
@@ -2757,39 +3342,86 @@ export function createLobbyScreen(
       const humanGuests = players.filter((p) => !p.isHost && !p.isBot && p.connected);
       const readyGuestsCount = humanGuests.filter((p) => p.ready === true).length;
       const showReadyCounter = !soloMode && humanGuests.length > 0;
+      const allGuestsReady = showReadyCounter && readyGuestsCount === humanGuests.length;
+      if (readyGuestsCount > 0 || !showReadyCounter) {
+        rulesResetNoticeVisible = false;
+      }
+      const readyCounterKey = showReadyCounter ? `${readyGuestsCount}/${humanGuests.length}` : "";
       readyCounterPill.hidden = !showReadyCounter;
-      readyCounterPill.classList.toggle("hidden", !showReadyCounter);
+      readyCounterPill.className = `${showReadyCounter ? "" : "hidden "}${READY_COUNTER_BASE_CLASS} ${allGuestsReady ? READY_COUNTER_ALL_READY_CLASS : READY_COUNTER_WAITING_CLASS}`;
+      readyCounterPill.dataset["readyState"] = allGuestsReady ? "all-ready" : "waiting";
+      if (allGuestsReady !== lastReadyCounterAllReady) {
+        lastReadyCounterAllReady = allGuestsReady;
+        readyCounterIconSlot.dataset["readyCounterIcon"] = allGuestsReady ? "all-ready" : "waiting";
+        readyCounterIconSlot.replaceChildren(
+          allGuestsReady
+            ? icon(Check, "w-4 h-4 text-emerald-400 shrink-0")
+            : icon(Clock, "w-4 h-4 text-slate-400 shrink-0"),
+        );
+      }
+
       if (showReadyCounter) {
-        readyCounterText.textContent = t("lobby.readyCounter", {
+        const readyLabel = t("lobby.readyCounter", {
           ready: readyGuestsCount,
           total: humanGuests.length,
         });
+        readyCounterText.textContent = readyLabel;
+        if (
+          lastReadyCounterKey !== null &&
+          lastReadyCounterKey !== readyCounterKey &&
+          !membershipAnnounced
+        ) {
+          announcePolite(readyLabel);
+        }
       }
+      lastReadyCounterKey = readyCounterKey;
 
       const canStart = connectedCount >= 2 && hasValidCustomPool;
       startBtn.disabled = !canStart;
+      const showRulesResetNotice = canStart && rulesResetNoticeVisible && showReadyCounter;
       if (connectedCount < 2) {
         startHelper.textContent = soloMode ? t("lobby.needOneBot") : t("lobby.needTwoPlayers");
       } else if (!hasValidCustomPool) {
         startHelper.textContent = t("lobby.needCustomRule");
+      } else if (showRulesResetNotice) {
+        startHelper.textContent = t("lobby.readyResetNotice");
       }
-      startHelper.hidden = canStart;
+      const nextHelperVisible = !canStart || showRulesResetNotice;
+      startHelper.hidden = !nextHelperVisible;
       const canStartChanged = lastCanStart !== null && canStart !== lastCanStart;
+      const helperVisibilityChanged =
+        lastStartHelperVisible !== null && nextHelperVisible !== lastStartHelperVisible;
       lastCanStart = canStart;
-      if (!startBarResizeObserver && canStartChanged) {
+      lastStartHelperVisible = nextHelperVisible;
+      if (!startBarResizeObserver && (canStartChanged || helperVisibilityChanged)) {
         syncScrollPaddingBottom();
       }
     } else if (playerSettingsSummary) {
       if (guestReadyBtn) {
         const selfPlayer = localPlayerId ? room.players[localPlayerId] : undefined;
         const isReady = Boolean(selfPlayer?.ready);
+        const isPeerReady = peerStatus === "ready";
+        guestReadyBtn.disabled = !isPeerReady;
         guestReadyBtn.setAttribute("aria-pressed", String(isReady));
-        guestReadyBtn.textContent = isReady
-          ? t("lobby.guest.readyChecked")
-          : t("lobby.guest.ready");
-        guestReadyBtn.className = isReady
-          ? "w-full min-h-[48px] rounded-2xl border border-emerald-400/50 bg-emerald-500/20 hover:bg-emerald-500/25 text-emerald-200 font-black text-base px-5 inline-flex items-center justify-center gap-2 transition active:scale-[0.99] shadow-[0_0_20px_rgba(16,185,129,0.2)]"
-          : "w-full min-h-[48px] rounded-2xl border border-emerald-500/35 bg-emerald-950/50 hover:bg-emerald-900/60 text-emerald-100 font-black text-base px-5 inline-flex items-center justify-center gap-2 transition active:scale-[0.99]";
+        if (!isPeerReady) {
+          const offlineLabel =
+            peerStatus === "connecting" || peerStatus === "idle"
+              ? t("lobby.guest.readyConnecting")
+              : t("lobby.guest.readyReconnecting");
+          guestReadyBtn.replaceChildren(
+            icon(RefreshCw, "w-4 h-4 animate-spin shrink-0"),
+            el("span", { text: offlineLabel }),
+          );
+          guestReadyBtn.className =
+            "w-full min-h-[48px] rounded-2xl border border-slate-600/50 bg-slate-800/70 text-slate-300 font-black text-base px-5 inline-flex items-center justify-center gap-2 transition opacity-65 cursor-not-allowed";
+        } else {
+          guestReadyBtn.textContent = isReady
+            ? t("lobby.guest.readyChecked")
+            : t("lobby.guest.ready");
+          guestReadyBtn.className = isReady
+            ? "w-full min-h-[48px] rounded-2xl border border-emerald-400/50 bg-emerald-500/20 hover:bg-emerald-500/25 text-emerald-200 font-black text-base px-5 inline-flex items-center justify-center gap-2 transition active:scale-[0.99] shadow-[0_0_20px_rgba(16,185,129,0.2)]"
+            : "w-full min-h-[48px] rounded-2xl border border-emerald-500/35 bg-emerald-950/50 hover:bg-emerald-900/60 text-emerald-100 font-black text-base px-5 inline-flex items-center justify-center gap-2 transition active:scale-[0.99]";
+        }
       }
       if (isSpectator) {
         syncSpectatorClaimCard(room, peerStatus);
@@ -2800,7 +3432,8 @@ export function createLobbyScreen(
           ? normalizeCustomConstraintPool(room.settings.customConstraintPool, activeCountry)
           : [];
       const autoAdvanceSec = resolveResultsAutoAdvanceSec(room.settings, { soloMode });
-      const nextSettingsSummarySignature = `${activeCountry}|${activeMode}|${room.settings.roundsCount}|${room.settings.roundDurationSec}|${autoAdvanceSec}|${customPool.join(",")}`;
+      const finalRoundDouble = room.settings.finalRoundMultiplier !== false;
+      const nextSettingsSummarySignature = `${activeCountry}|${activeMode}|${room.settings.roundsCount}|${room.settings.roundDurationSec}|${autoAdvanceSec}|${finalRoundDouble ? 1 : 0}|${customPool.join(",")}`;
       if (nextSettingsSummarySignature !== lastSettingsSummarySignature) {
         lastSettingsSummarySignature = nextSettingsSummarySignature;
         const countryMeta = getCountryMeta(activeCountry);
@@ -2871,6 +3504,26 @@ export function createLobbyScreen(
               text: label,
             }),
           ),
+          ...(finalRoundDouble
+            ? [
+                el(
+                  "span",
+                  {
+                    id: "guest-final-round-multiplier-badge",
+                    className:
+                      "inline-flex items-center gap-1 px-3 py-1 rounded-full border border-amber-400/50 bg-amber-400/15 text-amber-200 text-xs font-bold",
+                    dataset: { finalRoundMultiplier: "true" },
+                  },
+                  icon(Zap, "w-3.5 h-3.5 text-amber-300 shrink-0"),
+                  el(
+                    "span",
+                    {},
+                    t("lobby.summary.finalRoundMultiplierPrefix"),
+                    el("bdi", { attrs: { dir: "ltr" }, text: "2×" }),
+                  ),
+                ),
+              ]
+            : []),
           ...(customSummaryLine ? [customSummaryLine] : []),
         );
       }
@@ -2887,6 +3540,10 @@ export function createLobbyScreen(
       isClaimingSeat = false;
       syncSpectatorClaimCard(currentRoom, currentPeerStatusForClaim);
     },
+    showRulesResetNotice: () => {
+      if (!isHost || soloMode) return;
+      rulesResetNoticeVisible = true;
+    },
     dispose: () => {
       disposed = true;
       soloAvatarControls?.dispose();
@@ -2902,6 +3559,10 @@ export function createLobbyScreen(
       }
       flushHostNickChange();
       clearBlockedRefreshTimer();
+      if (customPresetCopiedTimer !== null) {
+        window.clearTimeout(customPresetCopiedTimer);
+        customPresetCopiedTimer = null;
+      }
       kickConfirmController.dispose();
       invitePanel?.dispose();
     },
