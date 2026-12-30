@@ -119,7 +119,7 @@ interface FormatShareSummaryOptions {
 
 const DEFAULT_SHARE_URL = CANONICAL_ORIGIN;
 
-function normalizeShareUrl(
+export function normalizeShareUrl(
   rawUrl: string,
   options?: { preserveDailyParams?: boolean; country?: GameCountry },
 ): string {
