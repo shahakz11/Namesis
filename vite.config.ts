@@ -540,6 +540,7 @@ export default defineConfig({
           globPatterns: [
             "index.html",
             "manifest.webmanifest",
+            "manifest.en.webmanifest",
             "favicon.svg",
             "icon-192.png",
             "icon-512.png",

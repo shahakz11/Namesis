@@ -47,7 +47,6 @@ import {
 } from "./protocol";
 import {
   buildRulePresetUrl,
-  clearRulePresets,
   deleteRulePreset,
   extractRulePresetFromUrl,
   getActiveConstraintIdsForCountry,
@@ -59,12 +58,9 @@ import {
   saveRulePreset,
 } from "./rulePresets";
 import {
-  clearHomeCountry,
   clearHostSession,
   clearHostSettings,
   clearPlayerSession,
-  clearSoloCareerStats,
-  clearUiLanguage,
   loadHomeCountry,
   loadHostSession,
   loadHostSettings,
@@ -3487,7 +3483,8 @@ describe("network module", () => {
     });
 
     it("persists, updates, validates, and guards solo career stats in localStorage", () => {
-      clearSoloCareerStats();
+      localStorage.removeItem(getSoloCareerStatsStorageKey("IL"));
+      localStorage.removeItem(SOLO_CAREER_STATS_STORAGE_KEY);
       expect(loadSoloCareerStats()).toBeNull();
 
       // 1. First game win with score 320 and rarest name "אביגילון" (14)
@@ -3538,7 +3535,8 @@ describe("network module", () => {
       expect(third.stats.rarestName).toEqual({ name: "אחיתופל", count: 9 });
 
       // 4. Zero-point first game does not flag isNewBestScore
-      clearSoloCareerStats();
+      localStorage.removeItem(getSoloCareerStatsStorageKey("IL"));
+      localStorage.removeItem(SOLO_CAREER_STATS_STORAGE_KEY);
       const zeroGame = recordSoloGameResult({ won: false, score: 0, rarestName: null });
       expect(zeroGame.isNewBestScore).toBe(false);
       expect(zeroGame.isNewRarestName).toBe(false);
@@ -3626,8 +3624,9 @@ describe("network module", () => {
       expect(sanitized?.rarestName).toBeNull();
 
       // 6b. Country-scoped isolation & legacy v1 IL migration
-      clearSoloCareerStats("IL");
-      clearSoloCareerStats("US");
+      localStorage.removeItem(getSoloCareerStatsStorageKey("IL"));
+      localStorage.removeItem(SOLO_CAREER_STATS_STORAGE_KEY);
+      localStorage.removeItem(getSoloCareerStatsStorageKey("US"));
       const legacyIlStats = {
         version: 1,
         gamesPlayed: 4,
@@ -3654,7 +3653,7 @@ describe("network module", () => {
       expect(usMatch.stats.gamesPlayed).toBe(1);
       expect(usMatch.stats.rarestName).toEqual({ name: "Aurelia", count: 42 });
       expect(loadSoloCareerStats("IL")).toEqual(legacyIlStats);
-      clearSoloCareerStats("US");
+      localStorage.removeItem(getSoloCareerStatsStorageKey("US"));
 
       // 7. Private browsing storage errors never throw
       const setItemSpy = vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
@@ -3691,7 +3690,8 @@ describe("network module", () => {
       ).toBe(false);
       setItemSpy.mockRestore();
       getItemSpy.mockRestore();
-      clearSoloCareerStats();
+      localStorage.removeItem(getSoloCareerStatsStorageKey("IL"));
+      localStorage.removeItem(SOLO_CAREER_STATS_STORAGE_KEY);
     });
 
     it("sanitizes host session relayPlayerSenders and playerReconnectTokens against prototype pollution, invalid entries, and 64-entry caps", () => {
@@ -3876,7 +3876,8 @@ describe("network module", () => {
     });
 
     it("returns boolean write status from saveSoloCareerStats across valid, invalid, error, and null storage cases", () => {
-      clearSoloCareerStats();
+      localStorage.removeItem(getSoloCareerStatsStorageKey("IL"));
+      localStorage.removeItem(SOLO_CAREER_STATS_STORAGE_KEY);
       const validStats: SoloCareerStats = {
         version: 1,
         gamesPlayed: 3,
@@ -3926,7 +3927,8 @@ describe("network module", () => {
         }
       }
 
-      clearSoloCareerStats();
+      localStorage.removeItem(getSoloCareerStatsStorageKey("IL"));
+      localStorage.removeItem(SOLO_CAREER_STATS_STORAGE_KEY);
     });
 
     it("saveHostSession prunes prior submissions while preserving roundResults up to room.round and falls back on QuotaExceededError", () => {
@@ -7916,10 +7918,10 @@ describe("network module", () => {
       expect(overflow.saved).toBeNull();
       expect(overflow.reason).toBe("limit_reached");
 
-      // Delete & clear
+      // Delete & reset
       const afterDelete = deleteRulePreset(first.saved!.id, "US");
       expect(afterDelete).toHaveLength(MAX_SAVED_RULE_PRESETS_PER_COUNTRY - 1);
-      clearRulePresets("US");
+      window.localStorage.removeItem(getCustomRulePresetsStorageKey("US"));
       expect(loadRulePresets("US")).toEqual([]);
 
       // Corrupt JSON & unsafe stored entries are safely ignored
@@ -7945,7 +7947,7 @@ describe("network module", () => {
     });
   });
 
-  describe("Home country preference persistence (loadHomeCountry / saveHomeCountry / clearHomeCountry)", () => {
+  describe("Home country preference persistence (loadHomeCountry / saveHomeCountry)", () => {
     it("exports HOME_COUNTRY_STORAGE_KEY and round-trips valid country codes via localStorage", () => {
       expect(HOME_COUNTRY_STORAGE_KEY).toBe("namesis_home_country_v1");
       expect(loadHomeCountry()).toBeNull();
@@ -7958,8 +7960,7 @@ describe("network module", () => {
       expect(window.localStorage.getItem(HOME_COUNTRY_STORAGE_KEY)).toBe("IL");
       expect(loadHomeCountry()).toBe("IL");
 
-      clearHomeCountry();
-      expect(window.localStorage.getItem(HOME_COUNTRY_STORAGE_KEY)).toBeNull();
+      window.localStorage.removeItem(HOME_COUNTRY_STORAGE_KEY);
       expect(loadHomeCountry()).toBeNull();
     });
 
@@ -7969,7 +7970,7 @@ describe("network module", () => {
         expect(loadHomeCountry()).toBeNull();
       }
 
-      clearHomeCountry();
+      window.localStorage.removeItem(HOME_COUNTRY_STORAGE_KEY);
       expect(saveHomeCountry("FR" as never)).toBe(false);
       expect(saveHomeCountry("" as never)).toBe(false);
       expect(window.localStorage.getItem(HOME_COUNTRY_STORAGE_KEY)).toBeNull();
@@ -7982,18 +7983,13 @@ describe("network module", () => {
       const setSpy = vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
         throw new Error("QuotaExceededError");
       });
-      const removeSpy = vi.spyOn(Storage.prototype, "removeItem").mockImplementation(() => {
-        throw new Error("SecurityError: storage blocked");
-      });
 
       try {
         expect(loadHomeCountry()).toBeNull();
         expect(saveHomeCountry("US")).toBe(false);
-        expect(() => clearHomeCountry()).not.toThrow();
       } finally {
         getSpy.mockRestore();
         setSpy.mockRestore();
-        removeSpy.mockRestore();
       }
     });
 
@@ -8007,12 +8003,12 @@ describe("network module", () => {
       expect(loadUiLanguage()).toBe("en");
       expect(loadHomeCountry()).toBe("IL");
 
-      clearHomeCountry();
+      window.localStorage.removeItem(HOME_COUNTRY_STORAGE_KEY);
       expect(loadUiLanguage()).toBe("en");
       expect(loadHomeCountry()).toBeNull();
 
       saveHomeCountry("US");
-      clearUiLanguage();
+      window.localStorage.removeItem(UI_LANG_STORAGE_KEY);
       expect(loadHomeCountry()).toBe("US");
       expect(loadUiLanguage()).toBeNull();
     });

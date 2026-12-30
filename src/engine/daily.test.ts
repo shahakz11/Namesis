@@ -39,8 +39,6 @@ import {
   getSoloCareerStatsStorageKey,
 } from "@/network/protocol";
 import {
-  clearDailyChallengeState,
-  clearSoloCareerStats,
   getDailyResultForDate,
   getEffectiveDailyStreak,
   loadDailyChallengeState,
@@ -437,10 +435,7 @@ describe("daily challenge persistence & calendar streaks", () => {
   });
 
   afterEach(() => {
-    clearDailyChallengeState("IL");
-    clearDailyChallengeState("US");
-    clearSoloCareerStats("IL");
-    clearSoloCareerStats("US");
+    localStorage.clear();
   });
 
   it("locks one play per day, increments consecutive calendar streaks, resets after a missed day, and stays isolated from SoloCareerStats", () => {

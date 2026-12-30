@@ -5,20 +5,22 @@ import {
   DEFAULT_RUM_ENDPOINT,
   DEFAULT_RUM_SAMPLE_RATE,
   flushRumQueue,
-  formatRumScreenPhase,
   getRumScreenPhase,
   initRumTelemetry,
   parseRumSampleRate,
   type RumBatchPayload,
-  recordChunkLoad,
-  recordShardFetch,
   resolveRumEndpoint,
   sanitizeRumEvent,
   sanitizeRumPayload,
-  setRumScreenPhase,
   type WebVitalsMetricLike,
   type WebVitalsModuleLike,
 } from "./rum";
+import {
+  formatRumScreenPhase,
+  recordChunkLoad,
+  recordShardFetch,
+  setRumScreenPhase,
+} from "./rumState";
 
 async function readBeaconBody(blobOrData: BodyInit | null | undefined): Promise<string> {
   if (typeof blobOrData === "string") {

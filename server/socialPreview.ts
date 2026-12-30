@@ -65,6 +65,7 @@ const UNSAFE_CHALLENGER_NAME_PATTERN = /[<>"'`\\\u0000-\u001F\u007F]/;
 
 const CANONICAL_LINK_PATTERN = /<link\s+[^>]*rel=["']canonical["'][^>]*>/i;
 const CANONICAL_HREF_PATTERN = /href=["']([^"']+)["']/i;
+const MANIFEST_LINK_PATTERN = /<link\s+[^>]*rel=["']manifest["'][^>]*>/i;
 
 /**
  * Escapes HTML special characters (`&`, `"`, `'`, `<`, `>`) for safe injection
@@ -581,8 +582,8 @@ function rewriteJsonLd(html: string, metadata: SocialPreviewMetadata): string {
 
 /**
  * Rewrites `<html lang dir>`, `<head>` Open Graph, Twitter Card, `<title>`,
- * description, `<link rel="canonical">`, and `application/ld+json` tags for
- * the given request query string.
+ * description, `<link rel="manifest">`, `<link rel="canonical">`, and
+ * `application/ld+json` tags for the given request query string.
  * Returns `html` unchanged when no recognized valid query parameters are present.
  */
 export function rewriteSocialPreviewHtml(
@@ -601,6 +602,14 @@ export function rewriteSocialPreviewHtml(
   }
 
   let next = rewriteHtmlLangDir(html, metadata.locale);
+
+  if (metadata.locale === "en") {
+    next = upsertHeadTag(
+      next,
+      MANIFEST_LINK_PATTERN,
+      '<link rel="manifest" href="/manifest.en.webmanifest" />',
+    );
+  }
 
   next = upsertHeadTag(
     next,

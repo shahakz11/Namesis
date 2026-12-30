@@ -1,4 +1,4 @@
-import { readdirSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join, relative, resolve } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { getCountryMeta } from "@/data/countryMeta";
@@ -32,13 +32,12 @@ import { heCatalog } from "@/i18n/he";
 import { initAppBootstrap, renderStartupRecoveryCard, showRuntimeRecoveryBanner } from "@/main";
 import { UI_LANG_STORAGE_KEY } from "@/network/protocol";
 import {
-  clearUiLanguage,
   loadUiLanguage,
   recordDailyChallengeResult,
   recordSoloGameResult,
   saveUiLanguage,
 } from "@/network/storage";
-import { extractLocaleFromUrl } from "@/network/url";
+import { extractCountryHintFromUrl, extractLocaleFromUrl } from "@/network/url";
 import { formatDocumentTitle, mountNamesisApp } from "@/ui/app";
 import * as avatarPickerModule from "@/ui/components/avatarPicker";
 import * as dailyChallengeBannerModule from "@/ui/components/dailyChallengeBanner";
@@ -133,8 +132,8 @@ describe("i18n core module", () => {
     window.localStorage.setItem(UI_LANG_STORAGE_KEY, "fr");
     expect(loadUiLanguage()).toBeNull();
 
-    clearUiLanguage();
-    expect(window.localStorage.getItem(UI_LANG_STORAGE_KEY)).toBeNull();
+    window.localStorage.removeItem(UI_LANG_STORAGE_KEY);
+    expect(loadUiLanguage()).toBeNull();
 
     const getItemSpy = vi.spyOn(Storage.prototype, "getItem").mockImplementation(() => {
       throw new Error("SecurityError");
@@ -1450,7 +1449,22 @@ describe("URL ?lang= parity, manifest neutrality, and bilingual landmarks", () =
     expect(extractLocaleFromUrl("")).toBeNull();
   });
 
-  it("resolveInitialLocale prioritizes ?lang= over saved preference and browser languages, falling back on invalid values", () => {
+  it("extractCountryHintFromUrl reads country first then c and rejects invalid values or non-http(s) URLs", () => {
+    expect(extractCountryHintFromUrl("?country=US")).toBe("US");
+    expect(extractCountryHintFromUrl("?country=il")).toBe("IL");
+    expect(extractCountryHintFromUrl("?c=US")).toBe("US");
+    expect(extractCountryHintFromUrl("?daily=2026-05-01&c=US&target=420")).toBe("US");
+    expect(extractCountryHintFromUrl("?preset=1f&c=us&n=Mix")).toBe("US");
+    expect(extractCountryHintFromUrl("?country=IL&c=US")).toBe("IL");
+    expect(extractCountryHintFromUrl("?country=INVALID&c=US")).toBe("US");
+    expect(extractCountryHintFromUrl("https://namesis.netlify.app/?c=US#top")).toBe("US");
+    expect(extractCountryHintFromUrl("?c=FR")).toBeNull();
+    expect(extractCountryHintFromUrl("?c=")).toBeNull();
+    expect(extractCountryHintFromUrl("javascript:alert(1)?c=US")).toBeNull();
+    expect(extractCountryHintFromUrl("")).toBeNull();
+  });
+
+  it("resolveInitialLocale prioritizes ?lang=, saved preference, ?country=US/?c=US, and browser languages", () => {
     expect(
       resolveInitialLocale({
         urlSearch: "?lang=en",
@@ -1462,6 +1476,20 @@ describe("URL ?lang= parity, manifest neutrality, and bilingual landmarks", () =
       resolveInitialLocale({
         urlSearch: "?lang=he",
         saved: "en",
+        browserLanguages: ["en-US"],
+      }),
+    ).toBe("he");
+    expect(
+      resolveInitialLocale({
+        urlSearch: "?country=US&lang=he",
+        saved: null,
+        browserLanguages: ["en-US"],
+      }),
+    ).toBe("he");
+    expect(
+      resolveInitialLocale({
+        urlSearch: "?daily=2026-05-01&c=US&target=420&lang=he",
+        saved: null,
         browserLanguages: ["en-US"],
       }),
     ).toBe("he");
@@ -1483,13 +1511,77 @@ describe("URL ?lang= parity, manifest neutrality, and bilingual landmarks", () =
       resolveInitialLocale({
         urlSearch: "?country=US",
         saved: null,
+        browserLanguages: ["he-IL"],
+      }),
+    ).toBe("en");
+    expect(
+      resolveInitialLocale({
+        urlSearch: "?daily=2026-05-01&c=US&target=420",
+        saved: null,
+        browserLanguages: ["he-IL"],
+      }),
+    ).toBe("en");
+    expect(
+      resolveInitialLocale({
+        urlSearch: "?preset=1f&c=US",
+        saved: null,
         browserLanguages: ["fr-FR"],
+      }),
+    ).toBe("en");
+    expect(
+      resolveInitialLocale({
+        urlSearch: "?country=US",
+        saved: "he",
+        browserLanguages: ["en-US"],
+      }),
+    ).toBe("he");
+    expect(
+      resolveInitialLocale({
+        urlSearch: "?daily=2026-05-01&c=US&target=420",
+        saved: "he",
+        browserLanguages: ["en-US"],
+      }),
+    ).toBe("he");
+    expect(
+      resolveInitialLocale({
+        urlSearch: "?country=IL&c=US",
+        saved: null,
+        browserLanguages: ["he-IL"],
       }),
     ).toBe("he");
 
     window.history.replaceState({}, "", "/?lang=en");
     saveUiLanguage("he");
     expect(resolveInitialLocale()).toBe("en");
+
+    window.localStorage.clear();
+    window.history.replaceState({}, "", "/?daily=2026-05-01&c=US&target=420");
+    expect(resolveInitialLocale()).toBe("en");
+  });
+
+  it("applyDocumentLocale swaps <link rel=manifest> href between English and Hebrew manifests", () => {
+    const existing = document.head.querySelector<HTMLLinkElement>('link[rel="manifest"]');
+    const created = !existing;
+    const manifestLink = existing ?? document.createElement("link");
+    manifestLink.rel = "manifest";
+    manifestLink.setAttribute("href", "/manifest.webmanifest");
+    if (created) {
+      document.head.appendChild(manifestLink);
+    }
+
+    try {
+      applyDocumentLocale("en");
+      expect(manifestLink.getAttribute("href")).toBe("/manifest.en.webmanifest");
+
+      applyDocumentLocale("he");
+      expect(manifestLink.getAttribute("href")).toBe("/manifest.webmanifest");
+    } finally {
+      if (created) {
+        manifestLink.remove();
+      } else {
+        manifestLink.setAttribute("href", "/manifest.webmanifest");
+      }
+    }
   });
 
   it("boots into English LTR on ?lang=en without overwriting saved namesis_ui_lang_v1 preference", async () => {
@@ -1563,6 +1655,52 @@ describe("URL ?lang= parity, manifest neutrality, and bilingual landmarks", () =
     expect(window.__NAMESIS_LOCALE__).toBe("he");
     expect(document.documentElement.lang).toBe("he");
     expect(document.documentElement.dir).toBe("rtl");
+
+    // ?c=US (daily/preset deep link) without ?lang= or saved locale selects English LTR
+    window.localStorage.clear();
+    window.history.replaceState({}, "", "/?daily=2026-05-01&c=US&target=420");
+    // biome-ignore lint/security/noGlobalEval: test executes repository's own inline pre-paint locale script
+    window.eval(prePaintScript);
+    expect(window.__NAMESIS_LOCALE__).toBe("en");
+    expect(document.documentElement.lang).toBe("en");
+    expect(document.documentElement.dir).toBe("ltr");
+
+    // Saved "he" takes precedence over ?c=US when ?lang= is absent
+    saveUiLanguage("he");
+    window.history.replaceState({}, "", "/?preset=1f&c=US");
+    // biome-ignore lint/security/noGlobalEval: test executes repository's own inline pre-paint locale script
+    window.eval(prePaintScript);
+    expect(window.__NAMESIS_LOCALE__).toBe("he");
+    expect(document.documentElement.lang).toBe("he");
+    expect(document.documentElement.dir).toBe("rtl");
+
+    // Explicit ?lang=he overrides ?c=US even without saved locale
+    window.localStorage.clear();
+    window.history.replaceState({}, "", "/?preset=1f&c=US&lang=he");
+    // biome-ignore lint/security/noGlobalEval: test executes repository's own inline pre-paint locale script
+    window.eval(prePaintScript);
+    expect(window.__NAMESIS_LOCALE__).toBe("he");
+    expect(document.documentElement.lang).toBe("he");
+    expect(document.documentElement.dir).toBe("rtl");
+
+    // country=IL takes precedence over c=US
+    window.localStorage.clear();
+    window.history.replaceState({}, "", "/?country=IL&c=US");
+    const origLangs = Object.getOwnPropertyDescriptor(navigator, "languages");
+    Object.defineProperty(navigator, "languages", { value: ["he-IL"], configurable: true });
+    try {
+      // biome-ignore lint/security/noGlobalEval: test executes repository's own inline pre-paint locale script
+      window.eval(prePaintScript);
+      expect(window.__NAMESIS_LOCALE__).toBe("he");
+      expect(document.documentElement.lang).toBe("he");
+      expect(document.documentElement.dir).toBe("rtl");
+    } finally {
+      if (origLangs) {
+        Object.defineProperty(navigator, "languages", origLangs);
+      } else {
+        delete (navigator as { languages?: unknown }).languages;
+      }
+    }
   });
 
   it("keeps public/manifest.webmanifest direction-neutral while preserving bilingual metadata and start_url", () => {
@@ -1577,6 +1715,66 @@ describe("URL ?lang= parity, manifest neutrality, and bilingual landmarks", () =
     expect(String(manifest["name"])).toContain("Rare Names Party Game");
     expect(String(manifest["description"])).toContain("משחק מסיבות");
     expect(String(manifest["description"])).toContain("rare names party game");
+  });
+
+  it("publishes public/manifest.en.webmanifest with shared id, English metadata, localized shortcuts, and English screenshot labels", () => {
+    const repoRoot = process.cwd();
+    const manifest = JSON.parse(
+      readFileSync(resolve(repoRoot, "public/manifest.en.webmanifest"), "utf8"),
+    ) as {
+      id?: string;
+      lang?: string;
+      dir?: string;
+      start_url?: string;
+      name?: string;
+      short_name?: string;
+      description?: string;
+      shortcuts?: Array<{
+        name?: string;
+        short_name?: string;
+        description?: string;
+        url?: string;
+      }>;
+      screenshots?: Array<{
+        src?: string;
+        form_factor?: string;
+        label?: string;
+      }>;
+    };
+
+    const hebrewPattern = /[\u0590-\u05FF]/;
+    expect(manifest.id).toBe("/");
+    expect(manifest.lang).toBe("en");
+    expect(manifest.dir).toBe("ltr");
+    expect(manifest.start_url).toBe("/?lang=en");
+    expect(manifest.name).toBeTruthy();
+    expect(manifest.description).toBeTruthy();
+    expect(manifest.name).not.toMatch(hebrewPattern);
+    expect(manifest.description).not.toMatch(hebrewPattern);
+
+    const dailyShortcut = manifest.shortcuts?.find((s) => s.url === "/?mode=daily&lang=en");
+    const soloShortcut = manifest.shortcuts?.find((s) => s.url === "/?mode=solo&lang=en");
+    expect(dailyShortcut).toBeDefined();
+    expect(soloShortcut).toBeDefined();
+    for (const shortcut of [dailyShortcut!, soloShortcut!]) {
+      expect(shortcut.name).toBeTruthy();
+      expect(shortcut.short_name).toBeTruthy();
+      expect(shortcut.description).toBeTruthy();
+      expect(shortcut.name).not.toMatch(hebrewPattern);
+      expect(shortcut.short_name).not.toMatch(hebrewPattern);
+      expect(shortcut.description).not.toMatch(hebrewPattern);
+    }
+
+    const narrowShot = manifest.screenshots?.find((s) => s.form_factor === "narrow");
+    const wideShot = manifest.screenshots?.find((s) => s.form_factor === "wide");
+    expect(narrowShot).toBeDefined();
+    expect(wideShot).toBeDefined();
+    for (const shot of [narrowShot!, wideShot!]) {
+      expect(shot.label).toBeTruthy();
+      expect(shot.label).not.toMatch(hebrewPattern);
+      const localPath = resolve(repoRoot, "public", shot.src!.replace(/^\/+/, ""));
+      expect(existsSync(localPath)).toBe(true);
+    }
   });
 
   it("labels both static and noscript overview landmarks bilingually with English h3 subheadings", () => {

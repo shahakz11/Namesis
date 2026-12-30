@@ -788,7 +788,11 @@ function getCacheControlForStaticFile(pathname: string, ext: string): string {
   if (ROOT_IMAGE_ASSETS.has(pathname) || isScreenshotImageAsset(pathname)) {
     return ROOT_IMAGE_CACHE_CONTROL;
   }
-  if (pathname === "/manifest.webmanifest" || pathname in EXPLICIT_CRAWL_CONTENT_TYPES) {
+  if (
+    pathname === "/manifest.webmanifest" ||
+    pathname === "/manifest.en.webmanifest" ||
+    pathname in EXPLICIT_CRAWL_CONTENT_TYPES
+  ) {
     return "public, max-age=3600";
   }
   return "public, max-age=3600";
