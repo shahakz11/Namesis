@@ -8,6 +8,7 @@ on:
       - opened
       - reopened
       - ready_for_review
+      - labeled
       - unlabeled
   workflow_dispatch:
 
@@ -136,6 +137,47 @@ jobs:
             return { status: res.status, ok: res.ok, payload };
           }
 
+          async function disableAutoMerge(nodeId) {
+            const query = `
+              mutation($pullRequestId: ID!) {
+                disablePullRequestAutoMerge(input: {
+                  pullRequestId: $pullRequestId
+                }) {
+                  pullRequest {
+                    number
+                    autoMergeRequest {
+                      enabledAt
+                      mergeMethod
+                    }
+                  }
+                }
+              }
+            `;
+
+            const res = await fetch("https://api.github.com/graphql", {
+              method: "POST",
+              headers: {
+                ...restHeaders,
+                "Content-Type": "application/json",
+              },
+              body: JSON.stringify({
+                query,
+                variables: {
+                  pullRequestId: nodeId,
+                },
+              }),
+            });
+
+            const bodyText = await res.text();
+            let payload;
+            try {
+              payload = JSON.parse(bodyText);
+            } catch {
+              payload = { message: bodyText };
+            }
+            return { status: res.status, ok: res.ok, payload };
+          }
+
           async function mergeCleanPr(pr) {
             const res = await fetch(`${apiBase}/pulls/${pr.number}/merge`, {
               method: "PUT",
@@ -177,6 +219,56 @@ jobs:
                 OPT_OUT_LABELS.has(String(label.name || "").toLowerCase()),
               );
             if (hasOptOut) {
+              if (pr.auto_merge) {
+                const { status, ok, payload } = await disableAutoMerge(pr.node_id);
+                const errors = Array.isArray(payload?.errors) ? payload.errors : [];
+                const errorMessages = errors.length > 0
+                  ? errors.map((e) => e.message).join("; ")
+                  : String(payload?.message || "");
+
+                if (ok && errors.length === 0) {
+                  console.log(
+                    `Disabled auto-merge on PR #${pr.number} (${pr.title}) due to opt-out label.`,
+                  );
+                  results.push(
+                    `- #${pr.number} (${pr.head.ref}): auto-merge disabled (opt-out label)`,
+                  );
+                  continue;
+                }
+
+                if (/not enabled|already disabled/i.test(errorMessages)) {
+                  console.log(
+                    `::notice::PR #${pr.number} (${pr.head.ref}) auto-merge was already disabled (${errorMessages}).`,
+                  );
+                  results.push(
+                    `- #${pr.number} (${pr.head.ref}): already disabled (opt-out label)`,
+                  );
+                  continue;
+                }
+
+                if (
+                  status === 403
+                  || /not accessible|forbidden|resource not accessible/i.test(errorMessages)
+                ) {
+                  console.log(
+                    `::warning::Skipping auto-merge disable on PR #${pr.number} (${pr.head.ref}): permission denied (${errorMessages || `HTTP ${status}`}).`,
+                  );
+                  results.push(
+                    `- #${pr.number} (${pr.head.ref}): skipped disable (permission denied)`,
+                  );
+                  continue;
+                }
+
+                unexpectedFailures += 1;
+                console.log(
+                  `::error::Failed to disable auto-merge on PR #${pr.number} (HTTP ${status}): ${errorMessages || JSON.stringify(payload)}`,
+                );
+                results.push(
+                  `- #${pr.number} (${pr.head.ref}): error disabling auto-merge`,
+                );
+                continue;
+              }
+
               console.log(
                 `::notice::Skipping PR #${pr.number} (${pr.head.ref}): opt-out label present.`,
               );

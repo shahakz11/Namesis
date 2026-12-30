@@ -71,9 +71,15 @@ jobs:
             return prs;
           }
 
+          const OPT_OUT_LABELS = new Set(["no-auto-merge", "do-not-merge"]);
           const allPrs = await listOpenMainPrs();
           const eligible = allPrs.filter((pr) => {
             if (pr.draft) return false;
+            const hasOptOut = Array.isArray(pr.labels)
+              && pr.labels.some((label) =>
+                OPT_OUT_LABELS.has(String(label.name || "").toLowerCase()),
+              );
+            if (hasOptOut) return false;
             const hasAutoMerge = Boolean(pr.auto_merge);
             const hasAutoUpdateLabel = Array.isArray(pr.labels)
               && pr.labels.some((label) => label.name === "auto-update");
