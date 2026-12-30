@@ -20699,6 +20699,99 @@ describe("Spectator Lobby Direct Seat Claim & Rematch Prompt", () => {
     lobby.dispose();
   });
 
+  it("aligns spectator lobby DOM order with visual order without CSS order classes while keeping non-spectator order intact", () => {
+    const baseCallbacks = {
+      onUpdateSettings: vi.fn(),
+      onToggleHostPlays: vi.fn(),
+      onHostNicknameChange: vi.fn(),
+      onAddBot: vi.fn(),
+      onKickPlayer: vi.fn(),
+      onStartGame: vi.fn(),
+      onNotify: vi.fn(),
+      onClaimSeat: vi.fn(() => true),
+    };
+
+    const room = createRoomState("ORD1");
+    room.players = {
+      p1: makePlayer({ id: "p1", nickname: "עומר", isHost: true }),
+      p2: makePlayer({ id: "p2", nickname: "נועה" }),
+    };
+    room.spectators = {
+      spec_dana: {
+        id: "spec_dana",
+        nickname: "דנה",
+        connected: true,
+        joinedAt: Date.now(),
+      },
+    };
+
+    const spectatorLobby = createLobbyScreen(
+      room,
+      "spectator",
+      "spec_dana",
+      "ready",
+      "https://example.com",
+      "",
+      baseCallbacks,
+    );
+    root.appendChild(spectatorLobby.element);
+
+    const claimCard = root.querySelector<HTMLElement>("#spectator-seat-claim-card")!;
+    const specCopyBtn = root.querySelector<HTMLButtonElement>("#btn-copy-invite")!;
+    const specInviteCol = specCopyBtn.closest<HTMLElement>(".lg\\:col-span-5")!;
+    const specRightCol = claimCard.closest<HTMLElement>(".lg\\:col-span-7")!;
+
+    expect(claimCard).not.toBeNull();
+    expect(specCopyBtn).not.toBeNull();
+    expect(
+      Boolean(claimCard.compareDocumentPosition(specCopyBtn) & Node.DOCUMENT_POSITION_FOLLOWING),
+    ).toBe(true);
+    for (const col of [specInviteCol, specRightCol]) {
+      expect(col.classList.contains("order-1")).toBe(false);
+      expect(col.classList.contains("order-2")).toBe(false);
+      expect(col.classList.contains("lg:order-none")).toBe(false);
+    }
+
+    spectatorLobby.dispose();
+    root.innerHTML = "";
+
+    for (const role of ["host", "player"] as const) {
+      const nonSpectatorLobby = createLobbyScreen(
+        room,
+        role,
+        role === "host" ? "p1" : "p2",
+        "ready",
+        "https://example.com",
+        "",
+        baseCallbacks,
+      );
+      root.appendChild(nonSpectatorLobby.element);
+
+      const copyBtn = root.querySelector<HTMLButtonElement>("#btn-copy-invite")!;
+      const inviteCol = copyBtn.closest<HTMLElement>(".lg\\:col-span-5")!;
+      const rightCol = root.querySelector<HTMLElement>(".lg\\:col-span-7")!;
+      const rightSections = Array.from(rightCol.querySelectorAll<HTMLElement>("section"));
+      const playersCard = rightSections[0]!;
+      const settingsCard = rightSections[1]!;
+
+      expect(rightSections.length).toBeGreaterThanOrEqual(2);
+      expect(
+        Boolean(copyBtn.compareDocumentPosition(playersCard) & Node.DOCUMENT_POSITION_FOLLOWING),
+      ).toBe(true);
+      expect(
+        Boolean(copyBtn.compareDocumentPosition(settingsCard) & Node.DOCUMENT_POSITION_FOLLOWING),
+      ).toBe(true);
+      for (const col of [inviteCol, rightCol]) {
+        expect(col.classList.contains("order-1")).toBe(false);
+        expect(col.classList.contains("order-2")).toBe(false);
+        expect(col.classList.contains("lg:order-none")).toBe(false);
+      }
+
+      nonSpectatorLobby.dispose();
+      root.innerHTML = "";
+    }
+  });
+
   it("host promotes spectator in unlocked open lobby and rejects locked, full, non-lobby, and kick-blocked claims", () => {
     type HostCbs = Parameters<typeof createHostTransport>[0];
     let capturedHostCallbacks: HostCbs | null = null;
