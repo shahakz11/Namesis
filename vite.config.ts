@@ -641,7 +641,7 @@ export default defineConfig({
             sideEffects: false,
           },
           {
-            test: /src[\\/]network[\\/](?:index|dailyStats)\.ts$/,
+            test: /src[\\/]network[\\/](?:index|dailyStats|storage|matchRecorder)\.ts$/,
             sideEffects: false,
           },
           {
