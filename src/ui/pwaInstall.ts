@@ -258,11 +258,7 @@ export function createPwaInstallController(
     if (typeof win.matchMedia === "function") {
       try {
         standaloneMql = win.matchMedia("(display-mode: standalone)");
-        if (typeof standaloneMql.addEventListener === "function") {
-          standaloneMql.addEventListener("change", handleStandaloneChange);
-        } else if (typeof standaloneMql.addListener === "function") {
-          standaloneMql.addListener(handleStandaloneChange);
-        }
+        standaloneMql.addEventListener("change", handleStandaloneChange);
       } catch {
         // benign-catch: matchMedia listener unsupported in restricted environments
         standaloneMql = null;
@@ -315,11 +311,7 @@ export function createPwaInstallController(
       win.removeEventListener("appinstalled", handleAppInstalled);
     }
     if (standaloneMql) {
-      if (typeof standaloneMql.removeEventListener === "function") {
-        standaloneMql.removeEventListener("change", handleStandaloneChange);
-      } else if (typeof standaloneMql.removeListener === "function") {
-        standaloneMql.removeListener(handleStandaloneChange);
-      }
+      standaloneMql.removeEventListener("change", handleStandaloneChange);
       standaloneMql = null;
     }
   };

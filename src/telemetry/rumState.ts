@@ -1,9 +1,7 @@
 /**
- * Lightweight RUM screen-phase state and recorder bridge.
- *
- * Kept tiny in the initial bundle so `src/telemetry/rum.ts` (queueing,
- * sanitization, beacon flushing, and `web-vitals` wiring) is loaded lazily
- * only when `VITE_RUM_ENDPOINT` is configured.
+ * Lightweight shared RUM screen-phase state and no-op-until-initialized event
+ * recorder hooks so the initial landing bundle does not need to eagerly load
+ * the full RUM collector (`src/telemetry/rum.ts`).
  */
 
 import type { CountryCode } from "@/engine/normalize";
@@ -39,7 +37,7 @@ export interface RumRecorders {
 }
 
 let currentPhase: RumScreenPhase = "home";
-let registeredRecorders: RumRecorders | null = null;
+let activeRecorders: RumRecorders | null = null;
 
 export function formatRumScreenPhase(screen: AppScreen, phase?: RoundPhase | null): RumScreenPhase {
   if (screen === "room" && phase) {
@@ -59,16 +57,12 @@ export function getRumScreenPhase(): RumScreenPhase {
   return currentPhase;
 }
 
-export function resetRumScreenPhase(): void {
-  currentPhase = "home";
-}
-
-export function registerRumRecorders(recorders: RumRecorders): void {
-  registeredRecorders = recorders;
+export function setRumRecorders(recorders: RumRecorders | null): void {
+  activeRecorders = recorders;
 }
 
 export function recordChunkLoad(chunk: string, durationMs: number, outcome: "ok" | "error"): void {
-  registeredRecorders?.recordChunkLoad(chunk, durationMs, outcome);
+  activeRecorders?.recordChunkLoad(chunk, durationMs, outcome);
 }
 
 export function recordShardFetch(
@@ -77,5 +71,10 @@ export function recordShardFetch(
   outcome: "ok" | "http_error" | "network_error",
   httpStatus?: number,
 ): void {
-  registeredRecorders?.recordShardFetch(country, durationMs, outcome, httpStatus);
+  activeRecorders?.recordShardFetch(country, durationMs, outcome, httpStatus);
+}
+
+export function __resetRumScreenPhaseForTests(): void {
+  currentPhase = "home";
+  activeRecorders = null;
 }

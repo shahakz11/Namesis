@@ -6,7 +6,14 @@
  */
 
 import { isValidDailyDateKey } from "@/engine/dailyDate";
-import { type GameCountry, isValidGameCountry, isValidRoomCode, sanitizeRoomCode } from "@/types";
+import {
+  type GameCountry,
+  isValidGameCountry,
+  isValidRoomCode,
+  isValidUiLocale,
+  sanitizeRoomCode,
+  type UiLocale,
+} from "@/types";
 
 const LOCALHOST_HOSTNAMES = new Set(["localhost", "127.0.0.1", "0.0.0.0", "::1", "[::1]"]);
 const URL_SCHEME_PATTERN = /^[a-zA-Z][a-zA-Z\d+\-.]*:/;
@@ -243,6 +250,40 @@ export function extractCountryFromUrl(urlOrSearch: string): GameCountry | null {
 
   const normalized = (rawCountry ?? "").trim().toUpperCase();
   return isValidGameCountry(normalized) ? normalized : null;
+}
+
+/**
+ * Safely extracts and validates a `?lang=` query parameter (`he` or `en`) from a full URL
+ * or query string. Rejects non-http(s) protocols and returns `null` for missing or unsupported values.
+ */
+export function extractLocaleFromUrl(urlOrSearch: string): UiLocale | null {
+  const input = String(urlOrSearch || "").trim();
+  if (!input) return null;
+
+  let rawLang: string | null = null;
+  try {
+    if (input.startsWith("?")) {
+      const hashIdx = input.indexOf("#");
+      const cleanSearch = hashIdx >= 0 ? input.slice(0, hashIdx) : input;
+      rawLang = new URLSearchParams(cleanSearch).get("lang");
+    } else if (/^https?:\/\//i.test(input)) {
+      rawLang = new URL(input).searchParams.get("lang");
+    } else if (URL_SCHEME_PATTERN.test(input)) {
+      return null;
+    } else {
+      const qIdx = input.indexOf("?");
+      const searchPart = qIdx >= 0 ? input.slice(qIdx) : input;
+      const hashIdx = searchPart.indexOf("#");
+      const cleanSearch = hashIdx >= 0 ? searchPart.slice(0, hashIdx) : searchPart;
+      rawLang = new URLSearchParams(cleanSearch).get("lang");
+    }
+  } catch {
+    // benign-catch: malformed URL query string returns null
+    return null;
+  }
+
+  const normalized = (rawLang ?? "").trim().toLowerCase();
+  return isValidUiLocale(normalized) ? normalized : null;
 }
 
 /**
