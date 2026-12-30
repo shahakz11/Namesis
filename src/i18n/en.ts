@@ -29,6 +29,8 @@ export const enCatalog: Record<TranslationKey, string> = {
   "nav.open": "Room open",
   "nav.lockedAria": "Room locked — click to unlock room",
   "nav.openAria": "Room open — click to lock room",
+  "nav.blockedBtn": "Blocked ({count})",
+  "nav.blockedBtnAria": "Blocked ({count}) — view and unblock players",
   "nav.help": "How to play?",
   "nav.helpErr": "Failed to load game guide — please try again",
   "nav.mute": "Mute sounds",
@@ -37,6 +39,12 @@ export const enCatalog: Record<TranslationKey, string> = {
   "nav.unmuteTitle": "Unmute sounds (Alt+M)",
   "nav.mutedToast": "Sounds muted",
   "nav.unmutedToast": "Sounds enabled",
+  "nav.fullscreenEnter": "Enter fullscreen",
+  "nav.fullscreenExit": "Exit fullscreen",
+  "nav.fullscreenEnterTitle": "Enter fullscreen (F)",
+  "nav.fullscreenExitTitle": "Exit fullscreen (F)",
+  "nav.fullscreenEnteredToast": "Fullscreen enabled",
+  "nav.fullscreenExitedToast": "Exited fullscreen",
   "nav.langEnAria": "עב | EN — Switch language to English",
   "nav.langHeAria": "עב | EN — Switch language to Hebrew",
   "nav.langHeCode": "עב",
@@ -57,6 +65,7 @@ export const enCatalog: Record<TranslationKey, string> = {
   // App controller defaults and Home/loader errors
   "app.defaultPlayerNick": "Player",
   "app.inviteLoadErr": "Failed to load invite dialog — please try again",
+  "app.blockedLoadErr": "Failed to load blocked players list — please try again",
   "app.hostConnectionLost": "Lost connection to host — try reconnecting",
   "app.namesDbLoadErr": "Failed to load names dataset — please try again",
   "app.namesDbOfflineErr":
@@ -199,6 +208,7 @@ export const enCatalog: Record<TranslationKey, string> = {
   "pwa.updateAvailableToast": "A new version of Namesis is available",
   "pwa.updateAction": "Update now",
   "pwa.updateActionAria": "Update now — reload to the latest version of Namesis",
+  "pwa.updateApplyingAction": "Updating...",
   "pwa.updateDismissAria": "Dismiss app update notification",
   "pwa.offlineChunkErr": "No internet connection — check your connection and try again",
 };

@@ -342,6 +342,152 @@ describe("createSwUpdateCoordinator", () => {
 
     coordinator.dispose();
   });
+
+  it("ignores re-entrant applyUpdate calls while already applying an update", () => {
+    const swContainer = createMockSwContainer(true);
+    const waitingWorker = createMockWorker("installed");
+    const registration = createMockRegistration({ waiting: waitingWorker });
+    const reload = vi.fn();
+
+    const coordinator = createSwUpdateCoordinator({
+      serviceWorker: swContainer as unknown as ServiceWorkerContainer,
+      reload,
+    });
+    coordinator.attachRegistration(registration as unknown as ServiceWorkerRegistration);
+
+    coordinator.applyUpdate();
+    coordinator.applyUpdate();
+    coordinator.applyUpdate();
+
+    expect(coordinator.getState().applyingUpdate).toBe(true);
+    expect(waitingWorker.postMessage).toHaveBeenCalledTimes(1);
+    expect(reload).not.toHaveBeenCalled();
+
+    swContainer.emitControllerChange();
+    expect(reload).toHaveBeenCalledTimes(1);
+    coordinator.dispose();
+  });
+
+  it("falls back to reload when the waiting worker transitions to redundant after SKIP_WAITING", () => {
+    vi.useFakeTimers();
+    try {
+      const swContainer = createMockSwContainer(true);
+      const waitingWorker = createMockWorker("installed");
+      const registration = createMockRegistration({ waiting: waitingWorker });
+      const reload = vi.fn();
+
+      const coordinator = createSwUpdateCoordinator({
+        serviceWorker: swContainer as unknown as ServiceWorkerContainer,
+        reload,
+      });
+      coordinator.attachRegistration(registration as unknown as ServiceWorkerRegistration);
+
+      coordinator.applyUpdate();
+      expect(waitingWorker.postMessage).toHaveBeenCalledTimes(1);
+      expect(reload).not.toHaveBeenCalled();
+
+      waitingWorker.emitStateChange("redundant");
+      expect(reload).toHaveBeenCalledTimes(1);
+      expect(waitingWorker.removeEventListener).toHaveBeenCalledWith(
+        "statechange",
+        expect.any(Function),
+      );
+
+      // Timeout and late controllerchange must not double-reload
+      vi.advanceTimersByTime(10_000);
+      swContainer.emitControllerChange();
+      expect(reload).toHaveBeenCalledTimes(1);
+      coordinator.dispose();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("falls back to reload immediately without posting SKIP_WAITING if waiting worker is already redundant", () => {
+    const swContainer = createMockSwContainer(true);
+    const waitingWorker = createMockWorker("redundant");
+    const registration = createMockRegistration({ waiting: waitingWorker });
+    const reload = vi.fn();
+
+    const coordinator = createSwUpdateCoordinator({
+      serviceWorker: swContainer as unknown as ServiceWorkerContainer,
+      reload,
+    });
+    coordinator.attachRegistration(registration as unknown as ServiceWorkerRegistration);
+
+    coordinator.applyUpdate();
+    expect(waitingWorker.postMessage).not.toHaveBeenCalled();
+    expect(reload).toHaveBeenCalledTimes(1);
+    coordinator.dispose();
+  });
+
+  it("falls back to reload after activationTimeoutMs when controllerchange never fires", () => {
+    vi.useFakeTimers();
+    try {
+      const swContainer = createMockSwContainer(true);
+      const waitingWorker = createMockWorker("installed");
+      const registration = createMockRegistration({ waiting: waitingWorker });
+      const reload = vi.fn();
+
+      const coordinator = createSwUpdateCoordinator({
+        serviceWorker: swContainer as unknown as ServiceWorkerContainer,
+        reload,
+      });
+      coordinator.attachRegistration(registration as unknown as ServiceWorkerRegistration);
+
+      coordinator.applyUpdate();
+      expect(waitingWorker.postMessage).toHaveBeenCalledTimes(1);
+
+      vi.advanceTimersByTime(4_999);
+      expect(reload).not.toHaveBeenCalled();
+
+      vi.advanceTimersByTime(1);
+      expect(reload).toHaveBeenCalledTimes(1);
+      expect(waitingWorker.removeEventListener).toHaveBeenCalledWith(
+        "statechange",
+        expect.any(Function),
+      );
+
+      // Subsequent controllerchange or redundant events must not double-reload
+      waitingWorker.emitStateChange("redundant");
+      swContainer.emitControllerChange();
+      expect(reload).toHaveBeenCalledTimes(1);
+      coordinator.dispose();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("clears activation fallback timeout and listener on controllerchange and dispose", () => {
+    vi.useFakeTimers();
+    try {
+      const swContainer = createMockSwContainer(true);
+      const waitingWorker = createMockWorker("installed");
+      const registration = createMockRegistration({ waiting: waitingWorker });
+      const reload = vi.fn();
+
+      const coordinator = createSwUpdateCoordinator({
+        serviceWorker: swContainer as unknown as ServiceWorkerContainer,
+        reload,
+        activationTimeoutMs: 2_000,
+      });
+      coordinator.attachRegistration(registration as unknown as ServiceWorkerRegistration);
+
+      coordinator.applyUpdate();
+      coordinator.dispose();
+
+      vi.advanceTimersByTime(5_000);
+      waitingWorker.emitStateChange("redundant");
+      swContainer.emitControllerChange();
+      expect(reload).not.toHaveBeenCalled();
+      expect(waitingWorker.removeEventListener).toHaveBeenCalledWith(
+        "statechange",
+        expect.any(Function),
+      );
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
 
 describe("SW update toast UI integration", () => {
@@ -578,6 +724,134 @@ describe("SW update toast UI integration", () => {
     });
     root.querySelector<HTMLButtonElement>('[data-toast-dismiss="true"]')?.click();
     expect(onDismiss).toHaveBeenCalledTimes(1);
+
+    controller.dispose();
+  });
+
+  it("disables the update action button with localized updating copy while applyingUpdate is true", async () => {
+    const swContainer = createMockSwContainer(true);
+    const waitingWorker = createMockWorker("installed");
+    const registration = createMockRegistration({ waiting: waitingWorker });
+    const reloadSpy = vi.fn();
+    const swUpdate = createSwUpdateCoordinator({
+      serviceWorker: swContainer as unknown as ServiceWorkerContainer,
+      reload: reloadSpy,
+    });
+
+    const dispose = mountNamesisApp(root, { reloadPage: reloadSpy, swUpdate });
+    try {
+      swUpdate.attachRegistration(registration as unknown as ServiceWorkerRegistration);
+
+      const toastBanner = root.querySelector<HTMLElement>("#toast-banner")!;
+      const initialBtn = toastBanner.querySelector<HTMLButtonElement>(
+        '[data-toast-action="true"]',
+      )!;
+      expect(initialBtn.disabled).toBe(false);
+      expect(initialBtn.textContent?.trim()).toBe("עדכון עכשיו");
+
+      initialBtn.click();
+      expect(waitingWorker.postMessage).toHaveBeenCalledTimes(1);
+
+      const applyingBtnHe = toastBanner.querySelector<HTMLButtonElement>(
+        '[data-toast-action="true"]',
+      )!;
+      expect(applyingBtnHe.disabled).toBe(true);
+      expect(applyingBtnHe.textContent?.trim()).toBe("מעדכן...");
+
+      // Clicking disabled button must not post duplicate SKIP_WAITING
+      applyingBtnHe.click();
+      expect(waitingWorker.postMessage).toHaveBeenCalledTimes(1);
+
+      // Switching locale while applying preserves disabled state with English updating copy
+      await setLocale("en", { persist: false });
+      const applyingBtnEn = toastBanner.querySelector<HTMLButtonElement>(
+        '[data-toast-action="true"]',
+      )!;
+      expect(applyingBtnEn.disabled).toBe(true);
+      expect(applyingBtnEn.textContent?.trim()).toBe("Updating...");
+    } finally {
+      dispose();
+      swUpdate.dispose();
+    }
+  });
+
+  it("restores the sw-update toast after a transient toast closes in a safe phase, but keeps it hidden during active gameplay", async () => {
+    vi.useFakeTimers();
+    const swContainer = createMockSwContainer(true);
+    const waitingWorker = createMockWorker("installed");
+    const registration = createMockRegistration({ waiting: waitingWorker });
+    const swUpdate = createSwUpdateCoordinator({
+      serviceWorker: swContainer as unknown as ServiceWorkerContainer,
+      reload: vi.fn(),
+    });
+
+    const dispose = mountNamesisApp(root, { swUpdate });
+    try {
+      swUpdate.attachRegistration(registration as unknown as ServiceWorkerRegistration);
+
+      const toastBanner = root.querySelector<HTMLElement>("#toast-banner")!;
+      expect(toastBanner.classList.contains("opacity-100")).toBe(true);
+      expect(toastBanner.dataset.toastTag).toBe("sw-update");
+
+      // Show a transient toast (offline chunk error) alongside sw-update in the info slot
+      dispose.notifyOfflinePreloadError?.();
+      expect(toastBanner.dataset.toastTag).toBe("sw-update");
+      expect(toastBanner.querySelector<HTMLElement>('[data-toast-slot="info"]')?.hidden).toBe(
+        false,
+      );
+      expect(toastBanner.textContent).toContain("אין חיבור לאינטרנט");
+
+      // Once transient toast auto-hides (3200ms + 200ms fade), info slot clears while sw-update remains visible on Home
+      await vi.advanceTimersByTimeAsync(3_500);
+      expect(toastBanner.querySelector<HTMLElement>('[data-toast-slot="info"]')?.hidden).toBe(true);
+      expect(toastBanner.classList.contains("opacity-100")).toBe(true);
+      expect(toastBanner.dataset.toastTag).toBe("sw-update");
+
+      // Start an active gameplay round (countdown) and trigger a transient toast
+      root.querySelector<HTMLButtonElement>("#btn-solo-quick-play")!.click();
+      root.querySelector<HTMLInputElement>('input[name="lobby-rounds"][value="3"]')!.click();
+      root.querySelector<HTMLInputElement>('input[name="lobby-timer"][value="20"]')!.click();
+      root.querySelector<HTMLButtonElement>("#btn-start-game")!.click();
+      expect(toastBanner.classList.contains("opacity-0")).toBe(true);
+
+      dispose.notifyOfflinePreloadError?.();
+      expect(toastBanner.classList.contains("opacity-100")).toBe(true);
+
+      // Transient toast closes during active gameplay (input phase) -> sw-update stays hidden
+      await vi.advanceTimersByTimeAsync(3_500);
+      expect(toastBanner.classList.contains("opacity-0")).toBe(true);
+      expect(toastBanner.dataset.toastTag).toBeUndefined();
+    } finally {
+      dispose();
+      swUpdate.dispose();
+    }
+  });
+
+  it("supports disabled ToastAction and fires onIdle when a transient toast closes", async () => {
+    vi.useFakeTimers();
+    const modalRoot = document.createElement("div");
+    root.appendChild(modalRoot);
+    const onIdle = vi.fn();
+    const controller = createToastController(root, modalRoot, { onIdle });
+    root.appendChild(controller.element);
+
+    const onClick = vi.fn();
+    controller.showToast("Updating", {
+      action: { label: "Updating...", disabled: true, onClick },
+      durationMs: 0,
+      tag: "sw-update",
+    });
+
+    const actionBtn = root.querySelector<HTMLButtonElement>('[data-toast-action="true"]')!;
+    expect(actionBtn.disabled).toBe(true);
+    actionBtn.click();
+    expect(onClick).not.toHaveBeenCalled();
+
+    // Replace with transient toast -> auto-hide triggers onIdle with null tag
+    controller.showToast("Copied!", { durationMs: 1_000 });
+    await vi.advanceTimersByTimeAsync(1_250);
+    expect(onIdle).toHaveBeenCalledTimes(1);
+    expect(onIdle).toHaveBeenCalledWith(null);
 
     controller.dispose();
   });

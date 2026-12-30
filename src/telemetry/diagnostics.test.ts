@@ -6,18 +6,29 @@ import { postRelayJson, postRelayJsonWithTiming } from "@/network/protocol";
 import {
   __resetDiagnosticsForTests,
   classifyErrorKind,
+  createDiagnosticTelemetrySink,
   type DiagnosticRecord,
+  initDiagnosticTelemetry,
+  MAX_DIAGNOSTIC_TELEMETRY_EVENTS_PER_SESSION,
   normalizeDiagnosticError,
+  parseDiagnosticSampleRate,
   registerDiagnosticSink,
   reportDiagnostic,
 } from "@/telemetry/diagnostics";
+import {
+  __resetErrorReporterForTests,
+  reportClientError,
+  TELEMETRY_ENDPOINT,
+} from "@/telemetry/errorReporter";
+import { __resetRumForTests, setRumScreenPhase } from "@/telemetry/rum";
 import { mountNamesisApp } from "@/ui/app";
 import {
+  logRelayDiagnostic,
   type RelayLogRecord,
   setRelayLogLevelForTests,
   setRelayLogSinkForTests,
 } from "../../server/relayLogger";
-import roomHandler, { resetMemoryStoreForTests, setStoreFactoryForTests } from "../../server/room";
+import roomHandler, { resetMemoryStoreForTests } from "../../server/room";
 
 vi.mock("canvas-confetti", () => ({
   default: {
@@ -345,33 +356,31 @@ describe("src/telemetry/diagnostics", () => {
     }
   });
 
-  it("emits structured JSON diagnostics from server/room.ts on store fallback and malformed JSON", async () => {
+  it("emits structured JSON diagnostics from server/relayLogger.ts and server/room.ts with secret redaction and malformed JSON", async () => {
     const serverLogs: RelayLogRecord[] = [];
     setRelayLogLevelForTests("debug");
     setRelayLogSinkForTests((_line, record) => {
       serverLogs.push(record);
     });
 
-    // 1. Store factory failure falls back cleanly to memoryStore and emits relay.store_fallback
-    setStoreFactoryForTests(() => {
-      throw new Error("Blobs unavailable with hostToken=htok_secret_999");
-    });
+    // 1. Server diagnostic logging redacts sensitive tokens, collapses newlines, and truncates overlong errors
+    logRelayDiagnostic(
+      "server.room.test_diagnostic",
+      new Error(`Relay failure with hostToken=htok_secret_999\nline2 ${"x".repeat(250)}`),
+      { failureStage: "diagnostic_check" },
+    );
 
-    const openReq = new Request("https://namesis.app/api/room", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        action: "host_open",
-        code: "DIAG1",
-        hostToken: "host-token-1234567890",
-      }),
-    });
-    const openRes = await roomHandler(openReq);
-    expect(openRes.status).toBe(200);
-
-    const fallbackLog = serverLogs.find((r) => r.event === "relay.store_fallback");
-    expect(fallbackLog).toBeDefined();
-    expect(JSON.stringify(fallbackLog)).not.toContain("htok_secret_999");
+    const diagLog = serverLogs.find(
+      (r) => r.event === "relay.diagnostic" && r.scope === "server.room.test_diagnostic",
+    );
+    expect(diagLog).toBeDefined();
+    expect(JSON.stringify(diagLog)).not.toContain("htok_secret_999");
+    if (diagLog && diagLog.event === "relay.diagnostic") {
+      expect(diagLog.errorMessage).toContain("hostToken=[redacted]");
+      expect(diagLog.errorMessage).not.toContain("\n");
+      expect(diagLog.errorMessage.length).toBeLessThanOrEqual(200);
+      expect(diagLog.errorMessage.endsWith("...")).toBe(true);
+    }
 
     // 2. Malformed JSON request emits relay.diagnostic and preserves 400 INVALID_JSON contract
     const badReq = new Request("https://namesis.app/api/room", {
@@ -395,5 +404,272 @@ describe("src/telemetry/diagnostics", () => {
         errorCode: "INVALID_JSON",
       },
     );
+  });
+});
+
+async function readBeaconBody(data: BodyInit | null | undefined): Promise<string> {
+  if (typeof data === "string") return data;
+  if (data instanceof Blob) {
+    return new Promise<string>((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result ?? ""));
+      reader.onerror = () => reject(reader.error ?? new Error("FileReader failed"));
+      reader.readAsText(data);
+    });
+  }
+  return String(data ?? "");
+}
+
+describe("diagnostic telemetry sink forwarding", () => {
+  const originalSendBeacon = Object.getOwnPropertyDescriptor(navigator, "sendBeacon");
+  const originalFetch = globalThis.fetch;
+
+  beforeEach(() => {
+    __resetDiagnosticsForTests();
+    __resetErrorReporterForTests();
+    __resetRumForTests();
+    window.localStorage.clear();
+    window.sessionStorage.clear();
+    window.history.replaceState({}, "", "/");
+  });
+
+  afterEach(() => {
+    __resetDiagnosticsForTests();
+    __resetErrorReporterForTests();
+    __resetRumForTests();
+    window.localStorage.clear();
+    window.sessionStorage.clear();
+    window.history.replaceState({}, "", "/");
+    vi.restoreAllMocks();
+    if (originalSendBeacon) {
+      Object.defineProperty(navigator, "sendBeacon", originalSendBeacon);
+    } else {
+      delete (navigator as { sendBeacon?: unknown }).sendBeacon;
+    }
+    globalThis.fetch = originalFetch;
+  });
+
+  it("forwards warn and error records via sendBeacon while dropping debug records", async () => {
+    const beacons: Array<{ url: string; data: BodyInit | null | undefined }> = [];
+    Object.defineProperty(navigator, "sendBeacon", {
+      configurable: true,
+      value: vi.fn((url: string, data: BodyInit | null | undefined) => {
+        beacons.push({ url, data });
+        return true;
+      }),
+    });
+
+    setRumScreenPhase("room", "input");
+    const unsubscribe = registerDiagnosticSink(
+      createDiagnosticTelemetrySink({
+        warnSampleRate: 1,
+        release: "deadbeef1234",
+      }),
+    );
+
+    try {
+      reportDiagnostic("ui.debug_only", new Error("ignore me"), { level: "debug" });
+      expect(beacons).toHaveLength(0);
+
+      reportDiagnostic("network.relay_post", new TypeError("Failed to fetch"), {
+        level: "warn",
+        failureStage: "fetch",
+        transportMode: "relay",
+        httpStatus: 503,
+      });
+      reportDiagnostic("ui.round_scoring", new Error("Scoring failed"), {
+        level: "error",
+        failureStage: "scoring_failed",
+        phase: "room:finalizing",
+      });
+
+      expect(beacons).toHaveLength(2);
+      expect(beacons[0]?.url).toBe(TELEMETRY_ENDPOINT);
+      expect(beacons[1]?.url).toBe(TELEMETRY_ENDPOINT);
+
+      const warnPayload = JSON.parse(await readBeaconBody(beacons[0]?.data)) as Record<
+        string,
+        unknown
+      >;
+      expect(warnPayload).toMatchObject({
+        v: 1,
+        kind: "diagnostic",
+        scope: "network.relay_post",
+        level: "warn",
+        name: "TypeError",
+        message: "Failed to fetch",
+        phase: "room:input",
+        release: "deadbeef1234",
+        path: "/",
+        metadata: {
+          failureStage: "fetch",
+          transportMode: "relay",
+          httpStatus: 503,
+        },
+      });
+
+      const errorPayload = JSON.parse(await readBeaconBody(beacons[1]?.data)) as Record<
+        string,
+        unknown
+      >;
+      expect(errorPayload).toMatchObject({
+        v: 1,
+        kind: "diagnostic",
+        scope: "ui.round_scoring",
+        level: "error",
+        name: "Error",
+        message: "Scoring failed",
+        phase: "room:finalizing",
+        release: "deadbeef1234",
+      });
+    } finally {
+      unsubscribe();
+    }
+  });
+
+  it("falls back to keepalive fetch with credentials: omit when sendBeacon is unavailable or returns false", () => {
+    Object.defineProperty(navigator, "sendBeacon", {
+      configurable: true,
+      value: vi.fn(() => false),
+    });
+    const fetchSpy = vi.fn(() => Promise.resolve(new Response(null, { status: 204 })));
+    globalThis.fetch = fetchSpy as unknown as typeof fetch;
+
+    const unsubscribe = registerDiagnosticSink(
+      createDiagnosticTelemetrySink({ warnSampleRate: 1 }),
+    );
+    try {
+      reportDiagnostic("storage.save", new Error("QuotaExceeded"), {
+        level: "warn",
+        storageKind: "localStorage",
+      });
+      expect(fetchSpy).toHaveBeenCalledTimes(1);
+      expect(fetchSpy).toHaveBeenCalledWith(
+        TELEMETRY_ENDPOINT,
+        expect.objectContaining({
+          method: "POST",
+          keepalive: true,
+          credentials: "omit",
+        }),
+      );
+    } finally {
+      unsubscribe();
+    }
+  });
+
+  it("applies deterministic per-session sampling for warn while sampling error at 100% by default", () => {
+    const sendBeaconSpy = vi.fn(() => true);
+    Object.defineProperty(navigator, "sendBeacon", {
+      configurable: true,
+      value: sendBeaconSpy,
+    });
+
+    // Roll 0.5 >= warnSampleRate 0.25 -> warns dropped for entire session, errors still forwarded
+    const unsubDropped = registerDiagnosticSink(
+      createDiagnosticTelemetrySink({
+        warnSampleRate: 0.25,
+        rng: () => 0.5,
+      }),
+    );
+    try {
+      reportDiagnostic("net.retry", new Error("Retry 1"), { level: "warn" });
+      reportDiagnostic("net.retry", new Error("Retry 2"), { level: "warn" });
+      expect(sendBeaconSpy).toHaveBeenCalledTimes(0);
+
+      reportDiagnostic("ui.crash", new Error("Hard failure"), { level: "error" });
+      expect(sendBeaconSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      unsubDropped();
+    }
+
+    sendBeaconSpy.mockClear();
+
+    // Roll 0.1 < warnSampleRate 0.25 -> warns sampled in for entire session
+    const unsubKept = registerDiagnosticSink(
+      createDiagnosticTelemetrySink({
+        warnSampleRate: 0.25,
+        rng: () => 0.1,
+      }),
+    );
+    try {
+      reportDiagnostic("net.retry", new Error("Retry 1"), { level: "warn" });
+      reportDiagnostic("net.retry", new Error("Retry 2"), { level: "warn" });
+      expect(sendBeaconSpy).toHaveBeenCalledTimes(2);
+    } finally {
+      unsubKept();
+    }
+
+    expect(parseDiagnosticSampleRate("0.4", 0.25)).toBe(0.4);
+    expect(parseDiagnosticSampleRate("-1", 0.25)).toBe(0);
+    expect(parseDiagnosticSampleRate("2", 0.25)).toBe(1);
+    expect(parseDiagnosticSampleRate("invalid", 0.25)).toBe(0.25);
+    expect(parseDiagnosticSampleRate(undefined, 0.25)).toBe(0.25);
+  });
+
+  it("deduplicates identical diagnostics per session and isolates diagnostic cap from fatal reportClientError", () => {
+    const sendBeaconSpy = vi.fn(() => true);
+    Object.defineProperty(navigator, "sendBeacon", {
+      configurable: true,
+      value: sendBeaconSpy,
+    });
+
+    const unsubscribe = registerDiagnosticSink(
+      createDiagnosticTelemetrySink({ warnSampleRate: 1 }),
+    );
+    try {
+      // Duplicate fingerprint (same scope, level, errorName, message, phase) sends only once
+      for (let i = 0; i < 5; i += 1) {
+        reportDiagnostic("net.poll", new Error("Transient timeout"), {
+          level: "warn",
+          attempt: i + 1,
+        });
+      }
+      expect(sendBeaconSpy).toHaveBeenCalledTimes(1);
+
+      // Fill up to dedicated per-session diagnostic cap (10 total)
+      for (let i = 1; i < MAX_DIAGNOSTIC_TELEMETRY_EVENTS_PER_SESSION + 5; i += 1) {
+        reportDiagnostic("net.poll", new Error(`Distinct failure #${i}`), {
+          level: "warn",
+        });
+      }
+      expect(sendBeaconSpy).toHaveBeenCalledTimes(MAX_DIAGNOSTIC_TELEMETRY_EVENTS_PER_SESSION);
+
+      // Fatal error reporting uses its own separate quota and is NOT starved
+      const sentFatal = reportClientError({
+        kind: "error",
+        error: new Error("Fatal crash after diagnostic flood"),
+      });
+      expect(sentFatal).toBe(true);
+      expect(sendBeaconSpy).toHaveBeenCalledTimes(MAX_DIAGNOSTIC_TELEMETRY_EVENTS_PER_SESSION + 1);
+    } finally {
+      unsubscribe();
+    }
+  });
+
+  it("skips automatic registration in Vitest by default unless allowInTest is true", () => {
+    const sendBeaconSpy = vi.fn(() => true);
+    Object.defineProperty(navigator, "sendBeacon", {
+      configurable: true,
+      value: sendBeaconSpy,
+    });
+
+    const noopCleanup = initDiagnosticTelemetry({ warnSampleRate: 1 });
+    reportDiagnostic("test.quiet", new Error("Should not send in Vitest by default"), {
+      level: "error",
+    });
+    expect(sendBeaconSpy).toHaveBeenCalledTimes(0);
+    noopCleanup();
+
+    const activeCleanup = initDiagnosticTelemetry({ allowInTest: true, warnSampleRate: 1 });
+    reportDiagnostic("test.active", new Error("Sends when allowInTest is true"), {
+      level: "error",
+    });
+    expect(sendBeaconSpy).toHaveBeenCalledTimes(1);
+
+    activeCleanup();
+    reportDiagnostic("test.after_cleanup", new Error("Does not send after cleanup"), {
+      level: "error",
+    });
+    expect(sendBeaconSpy).toHaveBeenCalledTimes(1);
   });
 });

@@ -6,7 +6,6 @@ import {
   getActiveRelayRequestContext,
   logRelayDiagnostic,
   logRelayRequest,
-  logRelayStoreFallback,
   type RelayStoreMode,
   recordRelayCasRetry,
   recordRelayErrorCode,
@@ -54,6 +53,8 @@ export const MAX_CLIENT_REGISTER_PER_IP = 24;
 export const STALE_SENDER_IDLE_TTL_MS = 75_000; // 75 seconds
 export const UNPOLLED_SENDER_GRACE_MS = 15_000; // 15 seconds
 const MAX_RATE_LIMIT_BUCKETS = 1_000;
+const RATE_LIMIT_MAP_EVICT_BATCH = Math.max(1, Math.floor(MAX_RATE_LIMIT_BUCKETS * 0.1));
+const RATE_LIMIT_SWEEP_MIN_INTERVAL_MS = 1_000;
 const MAX_PRESENCE_CACHE_ENTRIES = 2_000;
 const MAX_INBOX_COUNT_ENTRIES = 2_000;
 const SEND_PRUNE_FALLBACK_INTERVAL = 50;
@@ -64,8 +65,10 @@ const CAS_RETRY_MIN_JITTER_MS = 5;
 const CAS_RETRY_MAX_JITTER_MS = 20;
 const HOST_OPEN_RATE_LIMIT_WINDOW_MS = 10 * 60 * 1000; // 10 minutes
 export const HOST_OPEN_RATE_LIMIT_MAX = 10;
-const DEFAULT_MAX_MEMORY_ROOMS = 250;
+export const DEFAULT_MAX_MEMORY_ROOMS = 250;
 const MAX_MEMORY_RATE_LIMIT_KEYS = 2000;
+const MEMORY_RATE_LIMIT_EVICT_BATCH = Math.max(1, Math.floor(MAX_MEMORY_RATE_LIMIT_KEYS * 0.1));
+const MEMORY_SWEEP_MIN_INTERVAL_MS = 1_000;
 const ROOM_KEY_PREFIX = "room:";
 const RATE_LIMIT_GLOBAL_PREFIX = "ratelimit:";
 const RATE_LIMIT_KEY_PREFIX = "ratelimit:host_open:";
@@ -190,6 +193,8 @@ interface MemoryBlobEntry {
   objectValue?: unknown;
   hasObjectValue: boolean;
   etag: string;
+  updatedAt?: number;
+  expiresAt?: number;
 }
 
 interface RateLimitBucket {
@@ -222,7 +227,7 @@ interface RoomKeyIndex {
   outboxBySender: Map<string, Set<string>>;
 }
 
-// Safe in-memory fallback for local unit tests when Netlify Blobs env is absent
+// Primary in-memory room store for the single-instance relay server
 const memoryStoreMap = new Map<string, MemoryBlobEntry>();
 const roomKeyIndexes = new Map<string, RoomKeyIndex>();
 const roomMetaCodes = new Set<string>();
@@ -230,14 +235,16 @@ const rateLimitKeys = new Set<string>();
 let memoryEtagCounter = 0;
 let maxMemoryRooms = DEFAULT_MAX_MEMORY_ROOMS;
 let memoryStoreSetCount = 0;
+let lastRoomMetaSweepAt = -Infinity;
+let lastRateLimitKeySweepAt = -Infinity;
 let storeOverrideForTests: BlobStoreLike | null = null;
-let storeFactoryForTests: (() => BlobStoreLike) | null = null;
 
 let sortableCounter = 0;
 let lastGeneratedSeq = 0;
 
 const clientPollRateBuckets = new Map<string, number[]>();
 const ipLookupFailureRateBuckets = new Map<string, number[]>();
+const rateLimitMapLastSweepAt = new Map<Map<string, number[]>, number>();
 const senderPresenceCache = new Map<string, CachedPresenceState>();
 const roomInboxPendingCounts = new Map<string, number>();
 const senderInboxPendingCounts = new Map<string, number>();
@@ -370,7 +377,62 @@ function unindexMemoryKey(key: string): void {
   }
 }
 
+function computeMemoryRoomUpdatedAt(entry: MemoryBlobEntry): number | undefined {
+  const parsed = entry.hasObjectValue
+    ? isPlainObject(entry.objectValue)
+      ? (entry.objectValue as Partial<RoomMeta>)
+      : null
+    : parseJson<Partial<RoomMeta>>(entry.value ?? null);
+  if (
+    !parsed ||
+    typeof parsed.hostToken !== "string" ||
+    typeof parsed.updatedAt !== "number" ||
+    !Number.isFinite(parsed.updatedAt)
+  ) {
+    return undefined;
+  }
+  return parsed.updatedAt;
+}
+
+function computeRateLimitBucketExpiresAt(key: string, entry: MemoryBlobEntry): number | undefined {
+  const windowMs = key.startsWith(CLIENT_REGISTER_IP_RATE_LIMIT_KEY_PREFIX)
+    ? CLIENT_REGISTER_RATE_WINDOW_MS
+    : HOST_OPEN_RATE_LIMIT_WINDOW_MS;
+  let parsed: Partial<RateLimitBucket> | null;
+  if (entry.hasObjectValue) {
+    parsed = isPlainObject(entry.objectValue)
+      ? (entry.objectValue as Partial<RateLimitBucket>)
+      : null;
+  } else {
+    try {
+      parsed = JSON.parse(entry.value ?? "") as Partial<RateLimitBucket>;
+    } catch (err) {
+      logRelayDiagnostic("server.room.rate_limit_parse", err, {
+        level: "warn",
+        failureStage: "rate_limit_expired_check",
+        errorKind: "syntax",
+      });
+      return undefined;
+    }
+  }
+  if (!parsed || !Array.isArray(parsed.timestamps)) {
+    return undefined;
+  }
+  let maxTs = -Infinity;
+  for (const ts of parsed.timestamps) {
+    if (typeof ts === "number" && Number.isFinite(ts) && ts > maxTs) {
+      maxTs = ts;
+    }
+  }
+  return maxTs === -Infinity ? undefined : maxTs + windowMs;
+}
+
 function setMemoryEntry(key: string, entry: MemoryBlobEntry): void {
+  if (extractRoomCodeFromMetaKey(key) !== null) {
+    entry.updatedAt = computeMemoryRoomUpdatedAt(entry);
+  } else if (key.startsWith(RATE_LIMIT_GLOBAL_PREFIX)) {
+    entry.expiresAt = computeRateLimitBucketExpiresAt(key, entry);
+  }
   const isNew = !memoryStoreMap.has(key);
   memoryStoreMap.set(key, entry);
   if (isNew) {
@@ -483,16 +545,11 @@ function memoryRoomHasJoinedClients(code: string): boolean {
 }
 
 function isMemoryRoomMetaExpired(code: string, entry: MemoryBlobEntry, now: number): boolean {
-  const parsed = entry.hasObjectValue
-    ? isPlainObject(entry.objectValue)
-      ? (entry.objectValue as Partial<RoomMeta>)
-      : null
-    : parseJson<Partial<RoomMeta>>(entry.value ?? null);
-  if (!parsed || typeof parsed.hostToken !== "string" || typeof parsed.updatedAt !== "number") {
+  if (entry.updatedAt === undefined) {
     return true;
   }
   const ttlMs = memoryRoomHasJoinedClients(code) ? ROOM_TTL_MS : IDLE_ROOM_TTL_MS;
-  return now - parsed.updatedAt > ttlMs;
+  return now - entry.updatedAt > ttlMs;
 }
 
 function deleteMemoryRoomKeys(code: string): void {
@@ -508,40 +565,23 @@ function deleteMemoryRoomKeys(code: string): void {
   roomKeyIndexes.delete(code);
 }
 
-function isRateLimitBucketExpired(key: string, entry: MemoryBlobEntry, now: number): boolean {
-  const windowMs = key.startsWith(CLIENT_REGISTER_IP_RATE_LIMIT_KEY_PREFIX)
-    ? CLIENT_REGISTER_RATE_WINDOW_MS
-    : HOST_OPEN_RATE_LIMIT_WINDOW_MS;
-  let parsed: Partial<RateLimitBucket> | null;
-  if (entry.hasObjectValue) {
-    parsed = isPlainObject(entry.objectValue)
-      ? (entry.objectValue as Partial<RateLimitBucket>)
-      : null;
-  } else {
-    try {
-      parsed = JSON.parse(entry.value ?? "") as Partial<RateLimitBucket>;
-    } catch (err) {
-      logRelayDiagnostic("server.room.rate_limit_parse", err, {
-        level: "warn",
-        failureStage: "rate_limit_expired_check",
-        errorKind: "syntax",
-      });
-      return true;
-    }
-  }
-  if (!parsed || !Array.isArray(parsed.timestamps)) {
-    return true;
-  }
-  return !parsed.timestamps.some(
-    (ts) => typeof ts === "number" && Number.isFinite(ts) && now - ts < windowMs,
-  );
+function isRateLimitBucketExpired(entry: MemoryBlobEntry, now: number): boolean {
+  return entry.expiresAt === undefined || now >= entry.expiresAt;
 }
 
 function countMemoryRooms(): number {
   return roomMetaCodes.size;
 }
 
-function pruneExpiredMemoryEntries(now: number): void {
+function pruneExpiredMemoryRooms(now: number, force = false): void {
+  if (
+    !force &&
+    now >= lastRoomMetaSweepAt &&
+    now - lastRoomMetaSweepAt < MEMORY_SWEEP_MIN_INTERVAL_MS
+  ) {
+    return;
+  }
+  lastRoomMetaSweepAt = now;
   const expiredRoomCodes: string[] = [];
   for (const code of roomMetaCodes) {
     const entry = memoryStoreMap.get(metaKey(code));
@@ -552,10 +592,20 @@ function pruneExpiredMemoryEntries(now: number): void {
   for (const code of expiredRoomCodes) {
     deleteMemoryRoomKeys(code);
   }
+}
+
+function pruneExpiredMemoryRateLimitKeys(now: number): void {
+  if (
+    now >= lastRateLimitKeySweepAt &&
+    now - lastRateLimitKeySweepAt < MEMORY_SWEEP_MIN_INTERVAL_MS
+  ) {
+    return;
+  }
+  lastRateLimitKeySweepAt = now;
   const expiredRateLimitKeys: string[] = [];
   for (const key of rateLimitKeys) {
     const entry = memoryStoreMap.get(key);
-    if (!entry || isRateLimitBucketExpired(key, entry, now)) {
+    if (!entry || isRateLimitBucketExpired(entry, now)) {
       expiredRateLimitKeys.push(key);
     }
   }
@@ -601,7 +651,7 @@ function writeMemoryBlobEntry(
       return { modified: false };
     }
     if (countMemoryRooms() >= maxMemoryRooms) {
-      pruneExpiredMemoryEntries(now);
+      pruneExpiredMemoryRooms(now);
       if (countMemoryRooms() >= maxMemoryRooms) {
         throw new CapacityExceededError();
       }
@@ -625,11 +675,19 @@ function writeMemoryBlobEntry(
     !memoryStoreMap.has(key) &&
     rateLimitKeys.size >= MAX_MEMORY_RATE_LIMIT_KEYS
   ) {
-    pruneExpiredMemoryEntries(now);
+    pruneExpiredMemoryRateLimitKeys(now);
     if (rateLimitKeys.size >= MAX_MEMORY_RATE_LIMIT_KEYS) {
-      const oldestKey = rateLimitKeys.values().next().value;
-      if (oldestKey !== undefined) {
+      const evictCount = Math.max(
+        MEMORY_RATE_LIMIT_EVICT_BATCH,
+        rateLimitKeys.size - MAX_MEMORY_RATE_LIMIT_KEYS + 1,
+      );
+      let evicted = 0;
+      for (const oldestKey of rateLimitKeys) {
         deleteMemoryEntry(oldestKey);
+        evicted += 1;
+        if (evicted >= evictCount) {
+          break;
+        }
       }
     }
   }
@@ -726,12 +784,14 @@ export function resetMemoryStoreForTests(): void {
   memoryEtagCounter = 0;
   maxMemoryRooms = DEFAULT_MAX_MEMORY_ROOMS;
   memoryStoreSetCount = 0;
+  lastRoomMetaSweepAt = -Infinity;
+  lastRateLimitKeySweepAt = -Infinity;
   storeOverrideForTests = null;
-  storeFactoryForTests = null;
   sortableCounter = 0;
   lastGeneratedSeq = 0;
   clientPollRateBuckets.clear();
   ipLookupFailureRateBuckets.clear();
+  rateLimitMapLastSweepAt.clear();
   senderPresenceCache.clear();
   roomInboxPendingCounts.clear();
   senderInboxPendingCounts.clear();
@@ -762,10 +822,6 @@ export function setStoreForTests(store: BlobStoreLike | null): void {
   clientSendPruneCounter = 0;
 }
 
-export function setStoreFactoryForTests(factory: (() => BlobStoreLike) | null): void {
-  storeFactoryForTests = factory;
-}
-
 export function setMaxMemoryRoomsForTests(limit: number): void {
   maxMemoryRooms = Math.max(1, Math.floor(limit));
 }
@@ -787,28 +843,33 @@ export interface RoomStoreHealthMetadata {
   ready: boolean;
   activeRooms: number;
   maxRooms: number;
+  atCapacity: boolean;
+  utilizationPercent: number;
 }
 
-export function getRoomStoreHealthMetadata(): RoomStoreHealthMetadata {
+export function getRoomStoreHealthMetadata(now: number = Date.now()): RoomStoreHealthMetadata {
+  pruneExpiredMemoryRooms(now, true);
+  const activeRooms = countMemoryRooms();
+  const maxRooms = maxMemoryRooms;
+  const ready = activeRooms < maxRooms;
+  const atCapacity = !ready;
+  const utilizationPercent =
+    maxRooms > 0
+      ? Math.min(100, Math.max(0, Math.round((activeRooms / maxRooms) * 10000) / 100))
+      : 100;
   return {
     type: "memory",
-    ready: true,
-    activeRooms: countMemoryRooms(),
-    maxRooms: maxMemoryRooms,
+    ready,
+    activeRooms,
+    maxRooms,
+    atCapacity,
+    utilizationPercent,
   };
 }
 
 function resolveStore(): { store: BlobStoreLike; storeMode: RelayStoreMode } {
   if (storeOverrideForTests) {
     return { store: storeOverrideForTests, storeMode: "test_override" };
-  }
-  if (storeFactoryForTests) {
-    try {
-      return { store: storeFactoryForTests(), storeMode: "blobs" };
-    } catch (err) {
-      logRelayStoreFallback(err);
-      return { store: memoryStore, storeMode: "memory_fallback" };
-    }
   }
   return { store: memoryStore, storeMode: "memory" };
 }
@@ -1962,23 +2023,28 @@ function serializedByteLength(raw: string): number {
   return Buffer.byteLength(raw, "utf8");
 }
 
-function pruneRateLimitMap(buckets: Map<string, number[]>, cutoff: number): void {
+function pruneRateLimitMap(buckets: Map<string, number[]>, cutoff: number, now: number): void {
   if (buckets.size <= MAX_RATE_LIMIT_BUCKETS) return;
-  for (const [bucketKey, timestamps] of buckets) {
-    const active = timestamps.filter((ts) => ts > cutoff);
-    if (active.length === 0) {
-      buckets.delete(bucketKey);
-    } else {
-      buckets.set(bucketKey, active);
-    }
-    if (buckets.size <= MAX_RATE_LIMIT_BUCKETS) {
-      break;
+  const lastSweepAt = rateLimitMapLastSweepAt.get(buckets) ?? -Infinity;
+  if (now < lastSweepAt || now - lastSweepAt >= RATE_LIMIT_SWEEP_MIN_INTERVAL_MS) {
+    rateLimitMapLastSweepAt.set(buckets, now);
+    for (const [bucketKey, timestamps] of buckets) {
+      const lastTs = timestamps[timestamps.length - 1];
+      if (lastTs === undefined || lastTs <= cutoff) {
+        buckets.delete(bucketKey);
+      }
     }
   }
-  while (buckets.size > MAX_RATE_LIMIT_BUCKETS) {
-    const oldestKey = buckets.keys().next().value;
-    if (oldestKey === undefined) break;
-    buckets.delete(oldestKey);
+  if (buckets.size > MAX_RATE_LIMIT_BUCKETS) {
+    const evictCount = Math.max(RATE_LIMIT_MAP_EVICT_BATCH, buckets.size - MAX_RATE_LIMIT_BUCKETS);
+    let evicted = 0;
+    for (const oldestKey of buckets.keys()) {
+      buckets.delete(oldestKey);
+      evicted += 1;
+      if (evicted >= evictCount) {
+        break;
+      }
+    }
   }
 }
 
@@ -2000,7 +2066,7 @@ function consumeRateLimit(
 
   recent.push(now);
   buckets.set(key, recent);
-  pruneRateLimitMap(buckets, cutoff);
+  pruneRateLimitMap(buckets, cutoff, now);
 
   return true;
 }
@@ -4171,6 +4237,12 @@ async function executeHandler(
     logOutcome(response.status, requestContext.errorCode);
     return response;
   } catch (err) {
+    logRelayDiagnostic("server.room.unhandled", err, {
+      level: "error",
+      action: loggedAction,
+      errorCode: "INTERNAL_ERROR",
+      httpStatus: 500,
+    });
     logOutcome(500, "INTERNAL_ERROR", "error");
     throw err;
   }

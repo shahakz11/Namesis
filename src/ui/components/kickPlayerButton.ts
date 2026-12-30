@@ -4,12 +4,9 @@
  */
 
 import { X } from "lucide";
-import { registerHeCatalog, t } from "@/i18n";
-import { deferredHeCatalog } from "@/i18n/deferredHe";
+import { t } from "@/i18n";
 import type { Player } from "@/types";
 import { el, icon } from "../dom";
-
-registerHeCatalog(deferredHeCatalog);
 
 export const KICK_CONFIRM_TIMEOUT_MS = 0;
 
@@ -381,7 +378,7 @@ export function getStandingsKickSignature(
     .sort((a, b) => a.id.localeCompare(b.id))
     .map(
       (p) =>
-        `${p.id}|${p.nickname}|${p.score}|${p.bestRarityCount ?? ""}|${p.firstPlaceCount}|${p.isHost ? 1 : 0}|${p.isBot ? 1 : 0}|${p.connected ? 1 : 0}|${p.avatarEmoji ?? ""}|${p.avatarColor ?? ""}|${p.botEmoji ?? ""}`,
+        `${p.id}|${p.nickname}|${p.score}|${p.bestRarityCount ?? ""}|${p.firstPlaceCount}|${p.isHost ? 1 : 0}|${p.isBot ? 1 : 0}|${p.connected ? 1 : 0}|${p.ready ? 1 : 0}|${p.avatarEmoji ?? ""}|${p.avatarColor ?? ""}|${p.botEmoji ?? ""}`,
     )
     .join("\n")}`;
 }

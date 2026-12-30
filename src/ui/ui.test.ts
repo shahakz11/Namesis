@@ -14251,6 +14251,12 @@ describe("WCAG 2.2 SC 2.5.3 Label in Name Guard", () => {
       },
     );
     root.replaceChildren(podiumView.element);
+    const unmountAnnouncer = mountAnnouncerScope(root, "root");
+    const getPoliteSlots = (): [string, string] => {
+      const announcer = getActiveAnnouncerElement()!;
+      const slots = announcer.querySelectorAll<HTMLElement>('[data-namesis-live-region="polite"]');
+      return [slots[0]?.textContent ?? "", slots[1]?.textContent ?? ""];
+    };
 
     const rarestBtn = root.querySelector<HTMLButtonElement>(
       '[data-podium-highlight-inspect="rarest"]',
@@ -14261,7 +14267,7 @@ describe("WCAG 2.2 SC 2.5.3 Label in Name Guard", () => {
     const slot = root.querySelector<HTMLElement>("#podium-insights-slot")!;
 
     try {
-      // Click first highlight while uncached -> skeleton renders immediately
+      // Click first highlight while uncached -> skeleton renders immediately and announces politely via shared announcer
       rarestBtn.click();
       expect(loadSpy).toHaveBeenCalledTimes(1);
       expect(slot.hidden).toBe(false);
@@ -14270,15 +14276,25 @@ describe("WCAG 2.2 SC 2.5.3 Label in Name Guard", () => {
 
       const skeleton = slot.querySelector<HTMLElement>('[data-podium-insights-loading="true"]');
       expect(skeleton).not.toBeNull();
-      expect(skeleton?.getAttribute("role")).toBe("status");
+      expect(skeleton?.getAttribute("role")).toBeNull();
       expect(skeleton?.getAttribute("aria-busy")).toBe("true");
       expect(skeleton?.textContent).toContain(t("podium.insightsLoading"));
+      const politeSlotsFirst = getPoliteSlots();
+      expect(politeSlotsFirst.join("")).toBe(t("podium.insightsLoading"));
 
-      // Click second highlight while first chunk load is still pending -> updates active highlight
+      // Click second highlight while first chunk load is still pending -> updates active highlight and alternates polite slot
       commonBtn.click();
       expect(rarestBtn.getAttribute("aria-expanded")).toBe("false");
       expect(commonBtn.getAttribute("aria-expanded")).toBe("true");
-      expect(slot.querySelector('[data-podium-insights-loading="true"]')).not.toBeNull();
+      const secondSkeleton = slot.querySelector<HTMLElement>(
+        '[data-podium-insights-loading="true"]',
+      );
+      expect(secondSkeleton).not.toBeNull();
+      expect(secondSkeleton?.getAttribute("role")).toBeNull();
+      expect(secondSkeleton?.getAttribute("aria-busy")).toBe("true");
+      const politeSlotsSecond = getPoliteSlots();
+      expect(politeSlotsSecond.join("")).toBe(t("podium.insightsLoading"));
+      expect(politeSlotsSecond).not.toEqual(politeSlotsFirst);
 
       // Resolving the chunk replaces the skeleton with the card selected to the latest highlight ("דוד")
       const actualMod = await import("./components/nameInsightsCard");
@@ -14293,6 +14309,7 @@ describe("WCAG 2.2 SC 2.5.3 Label in Name Guard", () => {
     } finally {
       loadSpy.mockRestore();
       podiumView.dispose?.();
+      unmountAnnouncer();
     }
   });
 
@@ -14334,6 +14351,19 @@ describe("WCAG 2.2 SC 2.5.3 Label in Name Guard", () => {
       },
     );
     root.replaceChildren(podiumView.element);
+    const unmountAnnouncer = mountAnnouncerScope(root, "root");
+    const getPoliteSlots = (): [string, string] => {
+      const announcer = getActiveAnnouncerElement()!;
+      const slots = announcer.querySelectorAll<HTMLElement>('[data-namesis-live-region="polite"]');
+      return [slots[0]?.textContent ?? "", slots[1]?.textContent ?? ""];
+    };
+    const getAssertiveSlots = (): [string, string] => {
+      const announcer = getActiveAnnouncerElement()!;
+      const slots = announcer.querySelectorAll<HTMLElement>(
+        '[data-namesis-live-region="assertive"]',
+      );
+      return [slots[0]?.textContent ?? "", slots[1]?.textContent ?? ""];
+    };
 
     const rarestBtn = root.querySelector<HTMLButtonElement>(
       '[data-podium-highlight-inspect="rarest"]',
@@ -14342,28 +14372,40 @@ describe("WCAG 2.2 SC 2.5.3 Label in Name Guard", () => {
 
     try {
       rarestBtn.click();
+      const politeSlotsInitial = getPoliteSlots();
+      expect(politeSlotsInitial.join("")).toBe(t("podium.insightsLoading"));
       await Promise.resolve();
       await Promise.resolve();
 
-      // Slot stays visible with error card and retry button
+      // Slot stays visible with error card (without ephemeral role="alert") and retry button outside [role="alert"]
       expect(slot.hidden).toBe(false);
       expect(rarestBtn.getAttribute("aria-expanded")).toBe("true");
       const errorCard = slot.querySelector<HTMLElement>('[data-podium-insights-error="true"]');
       expect(errorCard).not.toBeNull();
-      expect(errorCard?.getAttribute("role")).toBe("alert");
+      expect(errorCard?.getAttribute("role")).toBeNull();
       expect(errorCard?.textContent).toContain(t("podium.insightsLoadError"));
+      expect(getAssertiveSlots().join("")).toBe(t("podium.insightsLoadError"));
 
       const retryBtn = slot.querySelector<HTMLButtonElement>('[data-podium-insights-retry="true"]');
       expect(retryBtn).not.toBeNull();
+      expect(retryBtn?.closest('[role="alert"]')).toBeNull();
       expect(retryBtn?.textContent).toContain(t("podium.insightsRetry"));
       assertButtonAriaLabelsMatchVisibleText(slot, "podium-insights-error");
 
-      // Clicking retry shows skeleton again and re-invokes loader
+      // Clicking retry shows skeleton again (without ephemeral role="status"), announces politely on alternate slot, and re-invokes loader
       retryBtn!.click();
       expect(loadSpy).toHaveBeenCalledTimes(2);
       expect(slot.hidden).toBe(false);
-      expect(slot.querySelector('[data-podium-insights-loading="true"]')).not.toBeNull();
+      const retrySkeleton = slot.querySelector<HTMLElement>(
+        '[data-podium-insights-loading="true"]',
+      );
+      expect(retrySkeleton).not.toBeNull();
+      expect(retrySkeleton?.getAttribute("role")).toBeNull();
+      expect(retrySkeleton?.getAttribute("aria-busy")).toBe("true");
       expect(slot.querySelector('[data-podium-insights-error="true"]')).toBeNull();
+      const politeSlotsRetry = getPoliteSlots();
+      expect(politeSlotsRetry.join("")).toBe(t("podium.insightsLoading"));
+      expect(politeSlotsRetry).not.toEqual(politeSlotsInitial);
 
       // Resolving retry mounts the insights card
       const actualMod = await import("./components/nameInsightsCard");
@@ -14378,6 +14420,7 @@ describe("WCAG 2.2 SC 2.5.3 Label in Name Guard", () => {
     } finally {
       loadSpy.mockRestore();
       podiumView.dispose?.();
+      unmountAnnouncer();
     }
   });
 
@@ -18916,6 +18959,7 @@ describe("Shared kickPlayerButton & roundBadges helpers", () => {
     expect(getStandingsKickSignature([p1, p2], "p2")).not.toBe(sigA);
     expect(getStandingsKickSignature([p1, { ...p2, score: 95 }], null)).not.toBe(sigA);
     expect(getStandingsKickSignature([p1, { ...p2, connected: false }], null)).not.toBe(sigA);
+    expect(getStandingsKickSignature([p1, { ...p2, ready: true }], null)).not.toBe(sigA);
   });
 
   it("reconcileStandingsKickRender skips unchanged signatures, bypasses skip for focus targets, and disarms disconnected players", () => {
@@ -24178,6 +24222,466 @@ describe("PWA manifest metadata, iOS capability tag, and ?mode= startup shortcut
     }
   });
 
+  it("createToastController isolates actionable toasts from routine informational toasts and preserves persistAcrossNav across multiple unmounts", () => {
+    vi.useFakeTimers();
+    const root = document.createElement("div");
+    const main = document.createElement("main");
+    const triggerBtn = document.createElement("button");
+    triggerBtn.type = "button";
+    triggerBtn.textContent = "פעולה";
+    main.appendChild(triggerBtn);
+    const modalRoot = document.createElement("div");
+    const controller = createToastController(root, modalRoot);
+    root.append(main, controller.element, modalRoot);
+    document.body.appendChild(root);
+
+    try {
+      const toastEl = root.querySelector<HTMLDivElement>("#toast-banner")!;
+      toastEl.style.display = "flex";
+      const onAction = vi.fn();
+      const onDismiss = vi.fn();
+
+      triggerBtn.focus();
+      controller.showToast("תומר הוסר/ה מהחדר", {
+        persistAcrossNav: true,
+        tag: "kick-unblock:p_tomer",
+        onDismiss,
+        action: {
+          label: "בטל חסימה",
+          ariaLabel: "בטל חסימה ל-תומר",
+          onClick: onAction,
+        },
+      });
+
+      const actionBtn = toastEl.querySelector<HTMLButtonElement>('[data-toast-action="true"]')!;
+      expect(actionBtn).not.toBeNull();
+      actionBtn.focus();
+      expect(document.activeElement).toBe(actionBtn);
+
+      // Routine informational toast must NOT overwrite or dismiss the actionable toast
+      controller.showToast("קוד החדר הועתק!");
+      expect(toastEl.querySelector('[data-toast-slot="info"]')?.textContent).toBe(
+        "קוד החדר הועתק!",
+      );
+      expect(toastEl.querySelector<HTMLButtonElement>('[data-toast-action="true"]')).toBe(
+        actionBtn,
+      );
+      expect(document.activeElement).toBe(actionBtn);
+      expect(controller.getActiveTag()).toBe("kick-unblock:p_tomer");
+
+      // Multiple screen unmounts dismiss the non-persistent info toast but keep the actionable toast alive
+      controller.handleScreenUnmount();
+      expect(toastEl.querySelector<HTMLElement>('[data-toast-slot="info"]')?.hidden).toBe(true);
+      expect(toastEl.querySelector<HTMLElement>('[data-toast-slot="action"]')?.hidden).toBe(false);
+      expect(controller.element.hidden).toBe(false);
+      expect(toastEl.classList.contains("opacity-100")).toBe(true);
+
+      controller.handleScreenUnmount();
+      expect(toastEl.querySelector<HTMLElement>('[data-toast-slot="action"]')?.hidden).toBe(false);
+
+      // Routine toast auto-dismisses after 3,200ms + 200ms without hiding the actionable toast
+      controller.showToast("החדר נעול");
+      expect(toastEl.querySelector<HTMLElement>('[data-toast-slot="info"]')?.hidden).toBe(false);
+      vi.advanceTimersByTime(3_400);
+      expect(toastEl.querySelector<HTMLElement>('[data-toast-slot="info"]')?.hidden).toBe(true);
+      expect(toastEl.querySelector<HTMLElement>('[data-toast-slot="action"]')?.hidden).toBe(false);
+      expect(controller.element.hidden).toBe(false);
+
+      // Escape dismisses ONLY the actionable toast and restores focus back to triggerBtn
+      actionBtn.focus();
+      document.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }),
+      );
+      expect(onDismiss).toHaveBeenCalledTimes(1);
+      expect(controller.element.hidden).toBe(true);
+      expect(document.activeElement).toBe(triggerBtn);
+    } finally {
+      controller.dispose();
+      root.remove();
+      vi.useRealTimers();
+    }
+  });
+
+  it("persists kick Unblock toast across input -> results transitions and routine toasts, and exposes host-only mid-match blocked-players sheet", async () => {
+    vi.useFakeTimers();
+    const root = document.createElement("div");
+    document.body.appendChild(root);
+    try {
+      window.history.replaceState({}, "", "/");
+      localStorage.clear();
+      sessionStorage.clear();
+      const hostTransportMock = vi.mocked(createHostTransport);
+      hostTransportMock.mockClear();
+
+      const dispose = mountNamesisApp(root);
+      root.querySelector<HTMLButtonElement>("#btn-create-room")!.click();
+      const hostCallbacks = hostTransportMock.mock.calls[0]![0];
+
+      // Join 3 human players
+      expect(hostCallbacks.onClientJoin("p_maya", "מאיה", false).accepted).toBe(true);
+      expect(hostCallbacks.onClientJoin("p_tomer", "תומר", false).accepted).toBe(true);
+      expect(hostCallbacks.onClientJoin("p_amit", "עמית", false).accepted).toBe(true);
+
+      // Header blocked-players trigger is hidden in Lobby and when 0 players are blocked
+      const headerBlockedBtn = root.querySelector<HTMLButtonElement>(
+        "#btn-header-blocked-players",
+      )!;
+      expect(headerBlockedBtn).not.toBeNull();
+      expect(headerBlockedBtn.hidden).toBe(true);
+
+      // Start match (1 round so results can transition directly to podium later)
+      const oneRoundRadio = root.querySelector<HTMLInputElement>(
+        'input[name="lobby-rounds"][value="1"]',
+      );
+      if (oneRoundRadio) {
+        oneRoundRadio.checked = true;
+        oneRoundRadio.dispatchEvent(new Event("change", { bubbles: true }));
+      }
+      root.querySelector<HTMLButtonElement>("#btn-start-game")!.click();
+      await vi.advanceTimersByTimeAsync(3_500); // finish countdown -> enter input
+
+      // Maya and Amit submit valid names; Tomer is the ONLY remaining unsubmitted player
+      hostCallbacks.onClientSubmit("p_maya", 1, "דניאל");
+      hostCallbacks.onClientSubmit("p_amit", 1, "נועה");
+
+      // Host kicks Tomer during input -> advances to results while keeping Unblock toast visible
+      root.querySelector<HTMLButtonElement>('[data-kick-player-id="p_tomer"]')!.click();
+      root.querySelector<HTMLButtonElement>('[data-confirm-kick-player-id="p_tomer"]')!.click();
+      await vi.advanceTimersByTimeAsync(200); // let async finalizeRound() mount Results screen
+
+      // We are now on Results screen
+      expect(root.querySelector("#btn-next-round")).not.toBeNull();
+      const unblockToastBtn = root.querySelector<HTMLButtonElement>(
+        '#toast-banner button[data-toast-action="true"]',
+      )!;
+      expect(unblockToastBtn).not.toBeNull();
+      expect(unblockToastBtn.textContent).toBe("בטל חסימה");
+
+      // Header mid-match blocked-players trigger is now visible to host with count (1)
+      expect(headerBlockedBtn.hidden).toBe(false);
+      expect(headerBlockedBtn.textContent).toContain("חסומים (1)");
+      expect(headerBlockedBtn.getAttribute("aria-label")).toContain("חסומים (1)");
+
+      // Triggering routine toasts (mute + room lock) does NOT remove the Unblock toast button
+      root.querySelector<HTMLButtonElement>("#btn-mute")!.click();
+      expect(root.querySelector('#toast-banner [data-toast-slot="info"]')?.textContent).toContain(
+        "הצלילים הושתקו",
+      );
+      expect(
+        root.querySelector<HTMLButtonElement>('#toast-banner button[data-toast-action="true"]'),
+      ).toBe(unblockToastBtn);
+
+      root.querySelector<HTMLButtonElement>("#btn-header-room-lock")!.click();
+      expect(root.querySelector('#toast-banner [data-toast-slot="info"]')?.textContent).toContain(
+        "החדר ננעל",
+      );
+      expect(
+        root.querySelector<HTMLButtonElement>('#toast-banner button[data-toast-action="true"]'),
+      ).toBe(unblockToastBtn);
+
+      // Dismiss the Unblock toast via close button -> host can still recover via mid-match sheet
+      root
+        .querySelector<HTMLButtonElement>('#toast-banner button[data-toast-dismiss="true"]')!
+        .click();
+      expect(
+        root.querySelector<HTMLButtonElement>('#toast-banner button[data-toast-action="true"]'),
+      ).toBeNull();
+      expect(headerBlockedBtn.hidden).toBe(false);
+
+      // Open mid-match blocked-players sheet from header button
+      headerBlockedBtn.focus();
+      headerBlockedBtn.click();
+      const sheet = root.querySelector<HTMLDialogElement>("#modal-blocked-players")!;
+      expect(sheet).not.toBeNull();
+      expect(sheet.textContent).toContain("תומר");
+
+      // Escape dismisses the sheet and restores focus to headerBlockedBtn
+      const cancelEv = new Event("cancel", { cancelable: true });
+      sheet.dispatchEvent(cancelEv);
+      expect(root.querySelector("#modal-blocked-players")).toBeNull();
+      expect(document.activeElement).toBe(headerBlockedBtn);
+
+      // Re-open sheet and unblock Tomer -> removes from blockedPlayers, closes sheet, hides trigger
+      headerBlockedBtn.click();
+      const reopenedSheet = root.querySelector<HTMLDialogElement>("#modal-blocked-players")!;
+      const unblockBtnInSheet = reopenedSheet.querySelector<HTMLButtonElement>(
+        'button[data-unblock-player-id="p_tomer"]',
+      )!;
+      expect(unblockBtnInSheet).not.toBeNull();
+      expect(unblockBtnInSheet.className).toContain("min-h-[44px]");
+      unblockBtnInSheet.click();
+
+      expect(root.querySelector("#modal-blocked-players")).toBeNull();
+      expect(headerBlockedBtn.hidden).toBe(true);
+      expect(root.querySelector("#toast-banner")?.textContent).toContain("שוחרר/ה מחסימה");
+
+      // Unlock room so Tomer can rejoin
+      root.querySelector<HTMLButtonElement>("#btn-header-room-lock")!.click();
+      expect(hostCallbacks.onClientJoin("p_tomer_rejoin", "תומר", false).accepted).toBe(true);
+
+      // Kick Tomer during Results -> advance to Podium -> trigger stays visible on Podium & expires on TTL
+      root.querySelector<HTMLButtonElement>('[data-kick-player-id="p_tomer_rejoin"]')!.click();
+      root
+        .querySelector<HTMLButtonElement>('[data-confirm-kick-player-id="p_tomer_rejoin"]')!
+        .click();
+      expect(headerBlockedBtn.hidden).toBe(false);
+
+      const podiumBtn = root.querySelector<HTMLButtonElement>(
+        "#btn-next-round, #results-podium-btn",
+      );
+      if (podiumBtn) {
+        podiumBtn.click();
+      }
+      // Unblock toast and header trigger both survive transition to Podium
+      expect(
+        root.querySelector<HTMLButtonElement>('#toast-banner button[data-toast-action="true"]'),
+      ).not.toBeNull();
+      expect(headerBlockedBtn.hidden).toBe(false);
+
+      // Advancing past 5-minute block TTL auto-hides the header trigger and clears the stale Unblock toast
+      vi.advanceTimersByTime(5 * 60 * 1000 + 200);
+      expect(headerBlockedBtn.hidden).toBe(true);
+      expect(
+        root.querySelector<HTMLButtonElement>('#toast-banner button[data-toast-action="true"]'),
+      ).toBeNull();
+
+      dispose();
+    } finally {
+      root.remove();
+      window.history.replaceState({}, "", "/");
+      localStorage.clear();
+      sessionStorage.clear();
+      vi.useRealTimers();
+    }
+  });
+
+  describe("Podium rematch ready check", () => {
+    it("renders #btn-podium-ready for connected human guests, updates aria-pressed, counter, and standings ready badges via patch", () => {
+      const root = document.createElement("div");
+      document.body.appendChild(root);
+
+      const room = createRoomState("PRDY1", { hostPlays: true });
+      room.phase = "podium";
+      room.players["p_host"] = makePlayer({
+        id: "p_host",
+        nickname: "מאיה",
+        isHost: true,
+        score: 300,
+      });
+      room.players["p_g1"] = makePlayer({
+        id: "p_g1",
+        nickname: "נועה",
+        score: 240,
+        ready: false,
+      });
+      room.players["p_g2"] = makePlayer({
+        id: "p_g2",
+        nickname: "ליאם",
+        score: 200,
+        ready: true,
+      });
+
+      const onToggleReady = vi.fn((nextReady: boolean) => {
+        room.players["p_g1"]!.ready = nextReady;
+        podium.patch(room);
+      });
+
+      const podium = createPodiumScreen(room, "player", "p_g1", "https://namesis.app/?room=PRDY1", {
+        onPlayAgain: vi.fn(),
+        onReturnHome: vi.fn(),
+        onNotify: vi.fn(),
+        onPlayCue: vi.fn(),
+        onToggleReady,
+      });
+      root.replaceChildren(podium.element);
+
+      const readyBtn = root.querySelector<HTMLButtonElement>("#btn-podium-ready");
+      const counter = root.querySelector<HTMLElement>("#podium-ready-counter");
+      expect(readyBtn).not.toBeNull();
+      expect(readyBtn?.getAttribute("aria-pressed")).toBe("false");
+      expect(readyBtn?.textContent).toBe("מוכן למשחק חוזר!");
+      expect(counter?.hidden).toBe(false);
+      expect(counter?.textContent).toContain("1/2 מוכנים");
+
+      // Standings shows ready badge on p_g2 only initially
+      expect(
+        root.querySelector('[data-podium-standing-player-id="p_g2"] [data-ready-badge="true"]'),
+      ).not.toBeNull();
+      expect(
+        root.querySelector('[data-podium-standing-player-id="p_g1"] [data-ready-badge="true"]'),
+      ).toBeNull();
+
+      // Click to mark ready
+      readyBtn!.click();
+      expect(onToggleReady).toHaveBeenCalledWith(true);
+      expect(readyBtn?.getAttribute("aria-pressed")).toBe("true");
+      expect(readyBtn?.textContent).toBe("מוכן למשחק חוזר ✓");
+      expect(counter?.textContent).toContain("2/2 מוכנים");
+      expect(
+        root.querySelector('[data-podium-standing-player-id="p_g1"] [data-ready-badge="true"]'),
+      ).not.toBeNull();
+
+      // Click again to unready
+      readyBtn!.click();
+      expect(onToggleReady).toHaveBeenCalledWith(false);
+      expect(readyBtn?.getAttribute("aria-pressed")).toBe("false");
+      expect(counter?.textContent).toContain("1/2 מוכנים");
+      expect(
+        root.querySelector('[data-podium-standing-player-id="p_g1"] [data-ready-badge="true"]'),
+      ).toBeNull();
+
+      podium.dispose?.();
+      root.remove();
+    });
+
+    it("shows live X/Y ready pill beside #btn-play-again for multiplayer hosts, excludes disconnected/bots, and keeps #btn-play-again enabled", () => {
+      const root = document.createElement("div");
+      document.body.appendChild(root);
+
+      const room = createRoomState("PRDY2", { hostPlays: true });
+      room.phase = "podium";
+      room.players["p_host"] = makePlayer({
+        id: "p_host",
+        nickname: "מאיה",
+        isHost: true,
+        score: 300,
+      });
+      room.players["p_g1"] = makePlayer({
+        id: "p_g1",
+        nickname: "נועה",
+        score: 240,
+        ready: false,
+        connected: true,
+      });
+      room.players["p_g2"] = makePlayer({
+        id: "p_g2",
+        nickname: "ליאם",
+        score: 200,
+        ready: false,
+        connected: true,
+      });
+      room.players["p_offline"] = makePlayer({
+        id: "p_offline",
+        nickname: "עומר",
+        score: 180,
+        ready: true,
+        connected: false,
+      });
+      room.players["bot_1"] = makePlayer({
+        id: "bot_1",
+        nickname: "בוט",
+        score: 150,
+        isBot: true,
+        ready: true,
+        connected: true,
+      });
+
+      const podium = createPodiumScreen(room, "host", "p_host", "https://namesis.app/?room=PRDY2", {
+        onPlayAgain: vi.fn(),
+        onReturnHome: vi.fn(),
+        onNotify: vi.fn(),
+        onPlayCue: vi.fn(),
+        onKickPlayer: vi.fn(),
+      });
+      root.replaceChildren(podium.element);
+
+      const playAgainBtn = root.querySelector<HTMLButtonElement>("#btn-play-again")!;
+      const counter = root.querySelector<HTMLElement>("#podium-ready-counter")!;
+      expect(playAgainBtn.disabled).toBe(false);
+      expect(counter.hidden).toBe(false);
+      expect(counter.textContent).toContain("0/2 מוכנים");
+      expect(root.querySelector("#btn-podium-ready")).toBeNull();
+
+      // Offline and bot players never show ready badges in standings
+      expect(
+        root.querySelector(
+          '[data-podium-standing-player-id="p_offline"] [data-ready-badge="true"]',
+        ),
+      ).toBeNull();
+      expect(
+        root.querySelector('[data-podium-standing-player-id="bot_1"] [data-ready-badge="true"]'),
+      ).toBeNull();
+
+      // Patch ready state update
+      room.players["p_g1"]!.ready = true;
+      podium.patch(room);
+      expect(counter.textContent).toContain("1/2 מוכנים");
+      expect(playAgainBtn.disabled).toBe(false);
+      expect(
+        root.querySelector('[data-podium-standing-player-id="p_g1"] [data-ready-badge="true"]'),
+      ).not.toBeNull();
+
+      // If all connected human guests leave, ready counter hides
+      room.players["p_g1"]!.connected = false;
+      room.players["p_g2"]!.connected = false;
+      podium.patch(room);
+      expect(counter.hidden).toBe(true);
+
+      podium.dispose?.();
+      root.remove();
+    });
+
+    it("keeps spectators on passive #podium-guest-waiting without ready toggle and excludes solo mode", () => {
+      const root = document.createElement("div");
+      document.body.appendChild(root);
+
+      const room = createRoomState("PRDY3", { hostPlays: true });
+      room.phase = "podium";
+      room.players["p_host"] = makePlayer({
+        id: "p_host",
+        nickname: "מאיה",
+        isHost: true,
+        score: 300,
+      });
+      room.players["p_g1"] = makePlayer({
+        id: "p_g1",
+        nickname: "נועה",
+        score: 240,
+        ready: true,
+      });
+
+      const spectatorPodium = createPodiumScreen(
+        room,
+        "spectator",
+        "spec_1",
+        "https://namesis.app/?room=PRDY3",
+        {
+          onPlayAgain: vi.fn(),
+          onReturnHome: vi.fn(),
+          onNotify: vi.fn(),
+          onPlayCue: vi.fn(),
+          onToggleReady: vi.fn(),
+        },
+      );
+      root.replaceChildren(spectatorPodium.element);
+      expect(root.querySelector("#podium-guest-waiting")).not.toBeNull();
+      expect(root.querySelector("#btn-podium-ready")).toBeNull();
+      expect(root.querySelector("#podium-ready-counter")).toBeNull();
+      spectatorPodium.dispose?.();
+
+      const soloPodium = createPodiumScreen(
+        room,
+        "host",
+        "p_host",
+        "https://namesis.app/?room=PRDY3",
+        {
+          onPlayAgain: vi.fn(),
+          onReturnHome: vi.fn(),
+          onNotify: vi.fn(),
+          onPlayCue: vi.fn(),
+        },
+        { soloMode: true },
+      );
+      root.replaceChildren(soloPodium.element);
+      expect(root.querySelector("#btn-podium-ready")).toBeNull();
+      expect(root.querySelector<HTMLElement>("#podium-ready-counter")?.hidden).toBe(true);
+      expect(root.querySelector('[data-ready-badge="true"]')).toBeNull();
+      soloPodium.dispose?.();
+
+      root.remove();
+    });
+  });
+
   it("persists selectedHomeCountry across reload while keeping ?daily= deep links in-memory only", () => {
     const dispose1 = mountNamesisApp(root);
     try {
@@ -25586,5 +26090,272 @@ describe("Propagate relocalized nicknames into result and highlight records on l
         vi.restoreAllMocks();
       }
     }
+  });
+});
+
+describe("topNav fullscreen presentation toggle", () => {
+  let root: HTMLElement;
+  let origFullscreenEnabledDesc: PropertyDescriptor | undefined;
+  let origFullscreenElementDesc: PropertyDescriptor | undefined;
+  let origRequestFullscreenDesc: PropertyDescriptor | undefined;
+  let origExitFullscreenDesc: PropertyDescriptor | undefined;
+
+  const setFullscreenApi = (options: {
+    enabled: boolean;
+    fullscreenElement?: Element | null;
+    requestFullscreen?: (() => Promise<void>) | undefined;
+    exitFullscreen?: (() => Promise<void>) | undefined;
+  }) => {
+    let currentEl: Element | null = options.fullscreenElement ?? null;
+    Object.defineProperty(document, "fullscreenEnabled", {
+      configurable: true,
+      get: () => options.enabled,
+    });
+    Object.defineProperty(document, "fullscreenElement", {
+      configurable: true,
+      get: () => currentEl,
+    });
+    Object.defineProperty(document.documentElement, "requestFullscreen", {
+      configurable: true,
+      writable: true,
+      value: options.requestFullscreen,
+    });
+    Object.defineProperty(document, "exitFullscreen", {
+      configurable: true,
+      writable: true,
+      value: options.exitFullscreen,
+    });
+    return {
+      setElement(el: Element | null) {
+        currentEl = el;
+      },
+    };
+  };
+
+  beforeEach(() => {
+    localStorage.clear();
+    sessionStorage.clear();
+    history.replaceState({}, "", "/");
+    resetI18nForTests();
+    root = document.createElement("div");
+    root.id = "app";
+    document.body.innerHTML = "";
+    document.body.append(root);
+    origFullscreenEnabledDesc = Object.getOwnPropertyDescriptor(document, "fullscreenEnabled");
+    origFullscreenElementDesc = Object.getOwnPropertyDescriptor(document, "fullscreenElement");
+    origRequestFullscreenDesc = Object.getOwnPropertyDescriptor(
+      document.documentElement,
+      "requestFullscreen",
+    );
+    origExitFullscreenDesc = Object.getOwnPropertyDescriptor(document, "exitFullscreen");
+  });
+
+  afterEach(() => {
+    if (origFullscreenEnabledDesc) {
+      Object.defineProperty(document, "fullscreenEnabled", origFullscreenEnabledDesc);
+    } else {
+      Reflect.deleteProperty(document, "fullscreenEnabled");
+    }
+    if (origFullscreenElementDesc) {
+      Object.defineProperty(document, "fullscreenElement", origFullscreenElementDesc);
+    } else {
+      Reflect.deleteProperty(document, "fullscreenElement");
+    }
+    if (origRequestFullscreenDesc) {
+      Object.defineProperty(
+        document.documentElement,
+        "requestFullscreen",
+        origRequestFullscreenDesc,
+      );
+    } else {
+      Reflect.deleteProperty(document.documentElement, "requestFullscreen");
+    }
+    if (origExitFullscreenDesc) {
+      Object.defineProperty(document, "exitFullscreen", origExitFullscreenDesc);
+    } else {
+      Reflect.deleteProperty(document, "exitFullscreen");
+    }
+    document.body.innerHTML = "";
+    localStorage.clear();
+    sessionStorage.clear();
+    resetI18nForTests();
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+
+  it("hides #btn-fullscreen and ignores F shortcut when Fullscreen API is unsupported", () => {
+    setFullscreenApi({ enabled: false, requestFullscreen: undefined });
+    const dispose = mountNamesisApp(root);
+    try {
+      const btn = root.querySelector<HTMLButtonElement>("#btn-fullscreen")!;
+      expect(btn).not.toBeNull();
+      expect(btn.hidden).toBe(true);
+
+      const keyEv = new KeyboardEvent("keydown", {
+        key: "f",
+        code: "KeyF",
+        bubbles: true,
+        cancelable: true,
+      });
+      document.dispatchEvent(keyEv);
+      expect(keyEv.defaultPrevented).toBe(false);
+    } finally {
+      dispose();
+    }
+  });
+
+  it("toggles fullscreen on click with toast feedback, syncs on fullscreenchange, and handles rejections safely", async () => {
+    let api!: ReturnType<typeof setFullscreenApi>;
+    const requestFullscreen = vi.fn(() => {
+      api.setElement(document.documentElement);
+      document.dispatchEvent(new Event("fullscreenchange"));
+      return Promise.resolve();
+    });
+    const exitFullscreen = vi.fn(() => {
+      api.setElement(null);
+      document.dispatchEvent(new Event("fullscreenchange"));
+      return Promise.resolve();
+    });
+    api = setFullscreenApi({
+      enabled: true,
+      requestFullscreen,
+      exitFullscreen,
+    });
+
+    const dispose = mountNamesisApp(root);
+    try {
+      const btn = root.querySelector<HTMLButtonElement>("#btn-fullscreen")!;
+      expect(btn.hidden).toBe(false);
+      expect(btn.getAttribute("aria-pressed")).toBe("false");
+      expect(btn.getAttribute("aria-keyshortcuts")).toBe("F");
+      expect(btn.getAttribute("aria-label")).toBe("מסך מלא");
+      expect(btn.getAttribute("title")).toBe("מעבר למסך מלא (F)");
+      const initialIconHtml = btn.innerHTML;
+
+      // Enter fullscreen via click
+      btn.click();
+      await Promise.resolve();
+      expect(requestFullscreen).toHaveBeenCalledTimes(1);
+      expect(btn.getAttribute("aria-pressed")).toBe("true");
+      expect(btn.getAttribute("aria-label")).toBe("יציאה ממסך מלא");
+      expect(btn.getAttribute("title")).toBe("יציאה ממסך מלא (F)");
+      expect(btn.innerHTML).not.toBe(initialIconHtml);
+      expect(root.querySelector("#toast-region")?.textContent ?? "").toContain("מצב מסך מלא הופעל");
+
+      // Exit fullscreen via click
+      btn.click();
+      await Promise.resolve();
+      expect(exitFullscreen).toHaveBeenCalledTimes(1);
+      expect(btn.getAttribute("aria-pressed")).toBe("false");
+      expect(btn.getAttribute("aria-label")).toBe("מסך מלא");
+      expect(btn.getAttribute("title")).toBe("מעבר למסך מלא (F)");
+      expect(root.querySelector("#toast-region")?.textContent ?? "").toContain(
+        "יציאה ממצב מסך מלא",
+      );
+
+      // External fullscreenchange (e.g. Escape key) keeps state synchronized
+      api.setElement(document.documentElement);
+      document.dispatchEvent(new Event("fullscreenchange"));
+      expect(btn.getAttribute("aria-pressed")).toBe("true");
+      api.setElement(null);
+      document.dispatchEvent(new Event("fullscreenchange"));
+      expect(btn.getAttribute("aria-pressed")).toBe("false");
+
+      // Rejection does not cause unhandled rejection and keeps button synced
+      requestFullscreen.mockImplementationOnce(() => Promise.reject(new Error("gesture required")));
+      btn.click();
+      await new Promise((r) => setTimeout(r, 0));
+      expect(btn.getAttribute("aria-pressed")).toBe("false");
+    } finally {
+      dispose();
+    }
+  });
+
+  it("handles bare F shortcut, respects modifiers/modals/inputs, updates on locale switch, and cleans up on dispose", async () => {
+    let api!: ReturnType<typeof setFullscreenApi>;
+    const requestFullscreen = vi.fn(() => {
+      api.setElement(document.documentElement);
+      document.dispatchEvent(new Event("fullscreenchange"));
+      return Promise.resolve();
+    });
+    const exitFullscreen = vi.fn(() => {
+      api.setElement(null);
+      document.dispatchEvent(new Event("fullscreenchange"));
+      return Promise.resolve();
+    });
+    api = setFullscreenApi({
+      enabled: true,
+      requestFullscreen,
+      exitFullscreen,
+    });
+
+    const dispose = mountNamesisApp(root);
+    const btn = root.querySelector<HTMLButtonElement>("#btn-fullscreen")!;
+
+    // Modified and repeated KeyF events must NOT toggle fullscreen
+    for (const init of [
+      { key: "f", code: "KeyF", ctrlKey: true },
+      { key: "f", code: "KeyF", altKey: true },
+      { key: "f", code: "KeyF", metaKey: true },
+      { key: "F", code: "KeyF", shiftKey: true },
+      { key: "f", code: "KeyF", repeat: true },
+    ]) {
+      const ev = new KeyboardEvent("keydown", { ...init, bubbles: true, cancelable: true });
+      document.dispatchEvent(ev);
+      expect(ev.defaultPrevented).toBe(false);
+    }
+    expect(requestFullscreen).not.toHaveBeenCalled();
+
+    // Editable input guard blocks F shortcut
+    const nickInput = root.querySelector<HTMLInputElement>("#inp-nick")!;
+    nickInput.focus();
+    const inputEv = new KeyboardEvent("keydown", {
+      key: "f",
+      code: "KeyF",
+      bubbles: true,
+      cancelable: true,
+    });
+    nickInput.dispatchEvent(inputEv);
+    expect(inputEv.defaultPrevented).toBe(false);
+    expect(requestFullscreen).not.toHaveBeenCalled();
+
+    // Modal guard blocks F shortcut while How-to-Play dialog is open
+    root.querySelector<HTMLButtonElement>("#btn-how-to-play")!.click();
+    expect(root.querySelector("dialog#modal-how-to-play")).not.toBeNull();
+    const modalEv = new KeyboardEvent("keydown", {
+      key: "f",
+      code: "KeyF",
+      bubbles: true,
+      cancelable: true,
+    });
+    document.dispatchEvent(modalEv);
+    expect(modalEv.defaultPrevented).toBe(false);
+    expect(requestFullscreen).not.toHaveBeenCalled();
+
+    // Close modal -> bare F toggles fullscreen
+    document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    const soloBtn = root.querySelector<HTMLButtonElement>("#btn-solo-quick-play")!;
+    soloBtn.focus();
+    const toggleEv = new KeyboardEvent("keydown", {
+      key: "f",
+      code: "KeyF",
+      bubbles: true,
+      cancelable: true,
+    });
+    soloBtn.dispatchEvent(toggleEv);
+    await Promise.resolve();
+    expect(toggleEv.defaultPrevented).toBe(true);
+    expect(requestFullscreen).toHaveBeenCalledTimes(1);
+    expect(btn.getAttribute("aria-pressed")).toBe("true");
+
+    // Live locale switch updates aria-label & title
+    await setLocale("en", { persist: false });
+    expect(btn.getAttribute("aria-label")).toBe("Exit fullscreen");
+    expect(btn.getAttribute("title")).toBe("Exit fullscreen (F)");
+
+    // Dispose removes fullscreenchange listener
+    const removeSpy = vi.spyOn(document, "removeEventListener");
+    dispose();
+    expect(removeSpy).toHaveBeenCalledWith("fullscreenchange", expect.any(Function));
   });
 });

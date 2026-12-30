@@ -136,6 +136,38 @@ describe("server/ingestHelpers", () => {
       limiterA.reset();
       expect(limiterA.check("198.51.100.7", 1_002)).toEqual({ allowed: true });
     });
+
+    it("evicts a 10% batch of oldest keys on saturation and throttles full sweeps to 1,000 ms (bypassing on backward clock)", () => {
+      const limiter = createSlidingWindowRateLimiter({
+        windowMs: 60_000,
+        maxRequests: 1,
+        maxBuckets: 20,
+      });
+
+      // Fill all 20 buckets at t = 10_000
+      for (let i = 0; i < 20; i += 1) {
+        expect(limiter.check(`ip-${i}`, 10_000)).toEqual({ allowed: true });
+      }
+
+      // 21st unique IP triggers a sweep (none expired) + 10% batch eviction (2 oldest keys: ip-0, ip-1)
+      expect(limiter.check("ip-20", 10_100)).toEqual({ allowed: true });
+
+      // ip-0 and ip-1 were evicted so they are allowed again; ip-2..ip-19 remain rate-limited
+      expect(limiter.check("ip-2", 10_150)).toEqual({ allowed: false, retryAfterSeconds: 60 });
+      expect(limiter.check("ip-0", 10_150)).toEqual({ allowed: true });
+      // After re-inserting ip-0, map is back to size 20 (still within 1000ms of lastSweepAt=10_100)
+      expect(limiter.check("ip-1", 10_200)).toEqual({ allowed: true });
+
+      // After window elapses (> 1000ms since lastSweepAt), sweep cleans expired entries without batch-evicting fresh ones
+      expect(limiter.check("ip-fresh", 75_000)).toEqual({ allowed: true });
+      expect(limiter.check("ip-fresh", 75_010)).toEqual({
+        allowed: false,
+        retryAfterSeconds: 60,
+      });
+
+      // Backward clock jump bypasses sweep throttle without throwing
+      expect(limiter.check("ip-back", 5_000)).toEqual({ allowed: true });
+    });
   });
 
   describe("readAndParseJsonBody", () => {

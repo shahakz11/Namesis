@@ -23,8 +23,7 @@ import {
   Users,
   WifiOff,
 } from "lucide";
-import { getLocale, getLocaleDir, registerHeCatalog, type TranslationKey, t } from "@/i18n";
-import { deferredHeCatalog } from "@/i18n/deferredHe";
+import { getLocale, getLocaleDir, type TranslationKey, t } from "@/i18n";
 import { classifyErrorKind, reportDiagnostic } from "@/telemetry/diagnostics";
 import type { CountryCode } from "@/types";
 import { DEFAULT_COUNTRY_CODE } from "@/types";
@@ -37,8 +36,6 @@ import { announceAssertive, announcePolite } from "../announcer";
 import { applyCountryNameAttributes, isolateCountryNameText } from "../bidi";
 import { isBrowserOffline } from "../connectivity";
 import { el, formatNumber, icon } from "../dom";
-
-registerHeCatalog(deferredHeCatalog);
 
 const SVG_NS = "http://www.w3.org/2000/svg";
 

@@ -12,6 +12,7 @@
 import {
   Calendar,
   ChartColumn,
+  Check,
   ChevronDown,
   Clock,
   Crown,
@@ -42,8 +43,7 @@ import {
 } from "@/engine";
 import { buildRoomScorecardModel, shareOrDownloadScorecard } from "@/engine/scorecardImage";
 import { formatShareSummary } from "@/engine/shareSummary";
-import { formatRankOrdinal, getLocale, getLocaleDir, registerHeCatalog, t, tLocale } from "@/i18n";
-import { deferredHeCatalog } from "@/i18n/deferredHe";
+import { formatRankOrdinal, getLocale, getLocaleDir, t, tLocale } from "@/i18n";
 import type { SoloCareerStats, SoloRarestNameRecord } from "@/network/storage";
 import {
   buildDailyChallengeUrl,
@@ -64,7 +64,7 @@ import {
   type RoundResult,
   type UiLocale,
 } from "@/types";
-import { announcePolite } from "../announcer";
+import { announceAssertive, announcePolite } from "../announcer";
 import {
   applyCountryNameAttributes,
   applyUiLocaleAttributes,
@@ -87,9 +87,11 @@ import { createSoloCareerStrip } from "../components/soloCareerStrip";
 import { triggerConfetti } from "../confetti";
 import {
   el,
+  focusFirstAvailable,
   formatCount,
   formatNumber,
   icon,
+  isFocusWithin,
   isReducedMotion,
   transferFocusIfContained,
 } from "../dom";
@@ -100,8 +102,6 @@ import type { DailyHubTab } from "../modals";
 import type { PwaInstallMode } from "../pwaInstall";
 import { createShareActionRow, type ShareIntentPayload } from "../shareIntents";
 
-registerHeCatalog(deferredHeCatalog);
-
 export interface PodiumCallbacks {
   onPlayAgain: () => void;
   onReturnHome: () => void;
@@ -109,6 +109,7 @@ export interface PodiumCallbacks {
   onPlayCue: (cue: AudioCue) => void;
   onOpenDailyHub?: (initialTab: DailyHubTab) => void;
   onKickPlayer?: (playerId: string) => void;
+  onToggleReady?: (ready: boolean) => void;
   onSendReaction?: (emoji: ReactionEmoji) => void;
   onInstallClick?: () => void;
   onDismissInstallPrompt?: () => void;
@@ -627,6 +628,7 @@ export function createPodiumScreen(
 ): PodiumView {
   const isHost = role === "host";
   const soloMode = Boolean(options.soloMode);
+  const isGuestPlayer = role === "player" && !soloMode;
   const calibration = getCountryCalibration(room.settings.country);
   const players = Object.values(room.players);
   const podiumEntries = computePodium(players, calibration);
@@ -1047,8 +1049,11 @@ export function createPodiumScreen(
   const podiumInsightsSlot = el("div", {
     id: "podium-insights-slot",
     className: "space-y-2",
-    attrs: { hidden: true },
+    attrs: { hidden: true, tabindex: "-1" },
   });
+
+  const getHighlightInspectButton = (name: string): HTMLButtonElement | null =>
+    highlightInspectButtons.find((entry) => entry.name === name)?.button ?? null;
 
   const scrollPodiumInsightsIntoView = (): void => {
     if (typeof podiumInsightsSlot.scrollIntoView === "function") {
@@ -1066,7 +1071,6 @@ export function createPodiumScreen(
         className:
           "glass-card-highlight rounded-3xl p-4 sm:p-5 space-y-4 overflow-hidden border border-indigo-400/25",
         attrs: {
-          role: "status",
           "aria-busy": "true",
           dir: getLocaleDir(),
           lang: getLocale(),
@@ -1127,9 +1131,18 @@ export function createPodiumScreen(
       ),
     );
     podiumInsightsSlot.replaceChildren(loadingCard);
+    announcePolite(t("podium.insightsLoading"));
   };
 
-  const renderPodiumInsightsError = (failedName: string): void => {
+  const renderPodiumInsightsError = (
+    failedName: string,
+    restoreFocusAnchor: HTMLElement | null = null,
+  ): void => {
+    const shouldRestoreFocus = Boolean(
+      restoreFocusAnchor &&
+        typeof document !== "undefined" &&
+        document.activeElement === restoreFocusAnchor,
+    );
     const retryBtn = el(
       "button",
       {
@@ -1153,7 +1166,6 @@ export function createPodiumScreen(
         className:
           "glass-card-highlight rounded-3xl p-4 sm:p-5 border border-amber-400/30 flex flex-col items-center text-center gap-3 overflow-hidden",
         attrs: {
-          role: "alert",
           dir: getLocaleDir(),
           lang: getLocale(),
         },
@@ -1175,6 +1187,10 @@ export function createPodiumScreen(
       retryBtn,
     );
     podiumInsightsSlot.replaceChildren(errorCard);
+    if (shouldRestoreFocus) {
+      focusFirstAvailable(retryBtn, podiumInsightsSlot);
+    }
+    announceAssertive(t("podium.insightsLoadError"));
   };
 
   const syncHighlightInspectButtons = (): void => {
@@ -1191,7 +1207,13 @@ export function createPodiumScreen(
   const mountOrSelectPodiumInsights = (
     name: string,
     createCard: typeof import("../components/nameInsightsCard").createNameInsightsCard,
+    restoreFocusAnchor: HTMLElement | null = null,
   ): void => {
+    const shouldRestoreFocus = Boolean(
+      restoreFocusAnchor &&
+        typeof document !== "undefined" &&
+        document.activeElement === restoreFocusAnchor,
+    );
     if (!podiumInsightsHandle) {
       podiumInsightsHandle = createCard({
         candidates: podiumInsightCandidates,
@@ -1212,12 +1234,20 @@ export function createPodiumScreen(
     activeHighlightName = podiumInsightsHandle.getSelectedName() ?? name;
     podiumInsightsSlot.hidden = false;
     syncHighlightInspectButtons();
+    if (shouldRestoreFocus) {
+      const activeSwitcherBtn = podiumInsightsHandle.element.querySelector<HTMLButtonElement>(
+        '[data-winner-switch-index][aria-pressed="true"]',
+      );
+      const cardHeading = podiumInsightsHandle.element.querySelector<HTMLElement>("h2");
+      focusFirstAvailable(activeSwitcherBtn, cardHeading, podiumInsightsSlot);
+    }
     scrollPodiumInsightsIntoView();
   };
 
   const inspectHighlightName = (name: string, options?: { forceRetry?: boolean }): void => {
     if (!options?.forceRetry && !podiumInsightsSlot.hidden && activeHighlightName === name) {
       insightsLoadToken += 1;
+      transferFocusIfContained(podiumInsightsSlot, getHighlightInspectButton(name));
       podiumInsightsSlot.hidden = true;
       activeHighlightName = null;
       pendingHighlightName = null;
@@ -1228,11 +1258,20 @@ export function createPodiumScreen(
       return;
     }
 
+    const focusStartedInSlot = isFocusWithin(podiumInsightsSlot);
+    const temporaryFocusAnchor = focusStartedInSlot
+      ? transferFocusIfContained(
+          podiumInsightsSlot,
+          getHighlightInspectButton(name),
+          podiumInsightsSlot,
+        )
+      : null;
+
     const loadedCard = nameInsightsCardLoader.get();
     if (loadedCard) {
       insightsLoadToken += 1;
       pendingHighlightName = null;
-      mountOrSelectPodiumInsights(name, loadedCard.createNameInsightsCard);
+      mountOrSelectPodiumInsights(name, loadedCard.createNameInsightsCard, temporaryFocusAnchor);
       return;
     }
 
@@ -1258,7 +1297,7 @@ export function createPodiumScreen(
         }
         const targetName = pendingHighlightName;
         pendingHighlightName = null;
-        mountOrSelectPodiumInsights(targetName, mod.createNameInsightsCard);
+        mountOrSelectPodiumInsights(targetName, mod.createNameInsightsCard, temporaryFocusAnchor);
       })
       .catch(() => {
         // benign-catch: podium insights card load failure handled via inline error state
@@ -1273,7 +1312,7 @@ export function createPodiumScreen(
         const failedName = pendingHighlightName;
         pendingHighlightName = null;
         activeHighlightName = failedName;
-        renderPodiumInsightsError(failedName);
+        renderPodiumInsightsError(failedName, temporaryFocusAnchor);
         syncHighlightInspectButtons();
       });
   };
@@ -1507,12 +1546,30 @@ export function createPodiumScreen(
     );
     const canHostKick = isHost && !soloMode && Boolean(callbacks.onKickPlayer);
     const hasKickable = canHostKick && standings.some((entry) => !entry.player.isHost);
-    const rows = hasKickable ? standings : standings.length > 3 ? standings.slice(3) : [];
+    const hasReadyGuest =
+      !soloMode &&
+      !dailyChallenge &&
+      standings.some(
+        (entry) =>
+          Boolean(entry.player.ready) &&
+          entry.player.connected &&
+          !entry.player.isHost &&
+          !entry.player.isBot,
+      );
+    const rows =
+      hasKickable || hasReadyGuest ? standings : standings.length > 3 ? standings.slice(3) : [];
 
     const fragment = document.createDocumentFragment();
     for (const entry of rows) {
       const showExtraNewBest =
         soloMode && entry.player.id === localPlayerId && Boolean(options.isNewBestScore);
+      const showReadyBadge =
+        !soloMode &&
+        !dailyChallenge &&
+        Boolean(entry.player.ready) &&
+        entry.player.connected &&
+        !entry.player.isHost &&
+        !entry.player.isBot;
       const { isArmed, controls: kickControls } = createStandingsKickControls({
         player: entry.player,
         canHostKick,
@@ -1540,6 +1597,14 @@ export function createPodiumScreen(
             el("bdi", { attrs: { dir: "ltr" }, text: `#${entry.rank}` }),
             createPlayerAvatarBadge(entry.player, { size: "xs" }),
             el("bdi", { className: "truncate", text: entry.player.nickname }),
+            showReadyBadge
+              ? el("span", {
+                  className:
+                    "inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-emerald-500/20 border border-emerald-500/35 text-emerald-300 text-[11px] font-bold shrink-0",
+                  text: t("podium.badge.ready"),
+                  dataset: { readyBadge: "true" },
+                })
+              : null,
             showExtraNewBest ? buildNewPersonalBestBadge() : null,
           ),
           el(
@@ -1673,7 +1738,78 @@ export function createPodiumScreen(
     el("span", { text: isHost ? t("podium.returnHome") : t("podium.exitHome") }),
   );
 
+  const readyCounterText = el("span", {
+    text: t("podium.readyCounter", { ready: 0, total: 0 }),
+    dataset: { readyCounterText: "true" },
+  });
+
+  const readyCounterPill = el(
+    "div",
+    {
+      id: "podium-ready-counter",
+      className:
+        "hidden inline-flex items-center justify-center gap-2 px-4 min-h-[52px] rounded-full bg-emerald-950/90 border border-emerald-500/40 text-emerald-300 text-sm font-bold whitespace-nowrap shadow-md shrink-0 tabular-nums",
+      attrs: { role: "status", "aria-live": "polite" },
+      dataset: { readyCounter: "true" },
+    },
+    icon(Check, "w-4 h-4 text-emerald-400 shrink-0"),
+    readyCounterText,
+  );
+  readyCounterPill.hidden = true;
+
+  const guestReadyBtn = isGuestPlayer
+    ? el("button", {
+        id: "btn-podium-ready",
+        className:
+          "flex-1 min-h-[52px] rounded-2xl border font-black text-base px-5 inline-flex items-center justify-center gap-2 transition active:scale-[0.99]",
+        text: t("podium.readyForRematch"),
+        attrs: {
+          type: "button",
+          "aria-pressed": "false",
+        },
+        on: {
+          click: () => {
+            const self = localPlayerId
+              ? getOwnRecordValue(latestRoom.players, localPlayerId)
+              : undefined;
+            const nextReady = !(self?.ready === true);
+            callbacks.onToggleReady?.(nextReady);
+          },
+        },
+      })
+    : null;
+
+  const syncReadyState = (targetRoom: RoomState): void => {
+    const playersList = Object.values(targetRoom.players);
+    const humanGuests = playersList.filter((p) => !p.isHost && !p.isBot && p.connected);
+    const readyGuestsCount = humanGuests.filter((p) => p.ready === true).length;
+    const showReadyCounter =
+      !soloMode && !dailyChallenge && humanGuests.length > 0 && (isHost || isGuestPlayer);
+    readyCounterPill.hidden = !showReadyCounter;
+    readyCounterPill.classList.toggle("hidden", !showReadyCounter);
+    if (showReadyCounter) {
+      readyCounterText.textContent = t("podium.readyCounter", {
+        ready: readyGuestsCount,
+        total: humanGuests.length,
+      });
+    }
+    if (guestReadyBtn) {
+      const selfPlayer = localPlayerId
+        ? getOwnRecordValue(targetRoom.players, localPlayerId)
+        : undefined;
+      const isReady = Boolean(selfPlayer?.ready);
+      guestReadyBtn.setAttribute("aria-pressed", String(isReady));
+      guestReadyBtn.textContent = isReady
+        ? t("podium.readyForRematchChecked")
+        : t("podium.readyForRematch");
+      guestReadyBtn.className = isReady
+        ? "flex-1 min-h-[52px] rounded-2xl border border-emerald-400/50 bg-emerald-500/20 hover:bg-emerald-500/25 text-emerald-200 font-black text-base px-5 inline-flex items-center justify-center gap-2 transition active:scale-[0.99] shadow-[0_0_20px_rgba(16,185,129,0.2)]"
+        : "flex-1 min-h-[52px] rounded-2xl border border-emerald-500/35 bg-emerald-950/50 hover:bg-emerald-900/60 text-emerald-100 font-black text-base px-5 inline-flex items-center justify-center gap-2 transition active:scale-[0.99]";
+    }
+  };
+
   renderStandings(room);
+  syncReadyState(room);
 
   const reactionTray = callbacks.onSendReaction
     ? createReactionTray(callbacks.onSendReaction, {
@@ -1689,7 +1825,13 @@ export function createPodiumScreen(
         shareImageBtn?.wrapper ?? null,
         shareRow?.element ?? null,
         dailyHubBtn,
-        el("div", { className: "flex flex-col sm:flex-row gap-3" }, playAgainOrWaiting, homeBtn),
+        el(
+          "div",
+          { className: "flex flex-col sm:flex-row sm:items-center gap-3" },
+          playAgainOrWaiting,
+          readyCounterPill,
+          homeBtn,
+        ),
       )
     : el(
         "section",
@@ -1698,6 +1840,14 @@ export function createPodiumScreen(
         shareRow?.element ?? null,
         dailyHubBtn,
         reactionTray?.element ?? null,
+        guestReadyBtn
+          ? el(
+              "div",
+              { className: "flex flex-col sm:flex-row sm:items-center gap-3" },
+              guestReadyBtn,
+              readyCounterPill,
+            )
+          : null,
         playAgainOrWaiting,
         el("div", { className: "flex justify-center pt-1" }, homeBtn),
       );
@@ -1831,6 +1981,7 @@ export function createPodiumScreen(
     element: main,
     patch: (nextRoom: RoomState) => {
       renderStandings(nextRoom);
+      syncReadyState(nextRoom);
     },
     setInstallPromptState,
     dispose: () => {

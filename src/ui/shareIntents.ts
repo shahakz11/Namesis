@@ -7,11 +7,8 @@
  */
 
 import { Check, Copy, MessageCircle, Send, Share2 } from "lucide";
-import { registerHeCatalog, t } from "@/i18n";
-import { deferredHeCatalog } from "@/i18n/deferredHe";
+import { t } from "@/i18n";
 import { el, icon, type LucideIconNode, shareOrCopy } from "./dom";
-
-registerHeCatalog(deferredHeCatalog);
 
 const COPY_FEEDBACK_MS = 2000;
 

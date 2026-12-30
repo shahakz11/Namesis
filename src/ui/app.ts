@@ -15,7 +15,10 @@ import {
   Eye,
   Lock,
   LockOpen,
+  Maximize2,
+  Minimize2,
   QrCode,
+  TriangleAlert,
   Volume2,
   VolumeX,
   WifiOff,
@@ -44,6 +47,7 @@ import {
   hasExtraHeCatalog,
   hasTranslationKey,
   isDeferredEnglishCatalogLoaded,
+  isDeferredHebrewCatalogLoaded,
   setLocale,
   subscribeLocale,
   type TranslationKey,
@@ -141,9 +145,11 @@ import {
   clientTransportLoader,
   constraintsLoader,
   countdownScreenLoader,
+  dailyChallengeBannerLoader,
   dailyEngineLoader,
   databaseLoader,
   hostStatusBannerLoader,
+  hostTransportBridgeLoader,
   hostTransportLoader,
   importedPresetBannerLoader,
   inputScreenLoader,
@@ -155,8 +161,10 @@ import {
   resultsScreenLoader,
   roomEngineLoader,
   scoringLoader,
+  soloCareerStripLoader,
 } from "./lazyModules";
 import type {
+  BlockedPlayersModalHandle,
   HostReconnectOverlayHandle,
   HostReconnectOverlayState,
   ModalHandle,
@@ -175,6 +183,7 @@ import { createSwUpdateCoordinator, type SwUpdateCoordinator } from "./swUpdate"
 export interface ToastAction {
   label: string;
   ariaLabel?: string;
+  disabled?: boolean;
   onClick: () => void;
 }
 
@@ -199,18 +208,31 @@ export interface ToastController {
   dispose: () => void;
 }
 
+export interface ToastControllerOptions {
+  onIdle?: (closedTag: string | null) => void;
+}
+
 const TOAST_STICKY_FOOTER_GAP_PX = 12;
 
-export function createToastController(root: HTMLElement, modalRoot: HTMLElement): ToastController {
-  let toastTimeoutHandle: number | null = null;
-  let toastHideTimeoutHandle: number | null = null;
+export function createToastController(
+  root: HTMLElement,
+  modalRoot: HTMLElement,
+  options?: ToastControllerOptions,
+): ToastController {
+  const onIdle = options?.onIdle;
+  interface ToastSlotState {
+    el: HTMLElement;
+    timeout: number | null;
+    hideTimeout: number | null;
+    visible: boolean;
+    persistAcrossNav: boolean;
+    persistent: boolean;
+    tag: string | null;
+  }
+
+  let actionOnDismiss: (() => void) | null = null;
+  let actionPreviouslyFocusedEl: HTMLElement | null = null;
   let isToastPopoverOpen = false;
-  let isActionableToastOpen = false;
-  let activeToastPersistAcrossNav = false;
-  let activeToastPersistent = false;
-  let activeToastTag: string | null = null;
-  let activeOnDismiss: (() => void) | null = null;
-  let previouslyFocusedEl: HTMLElement | null = null;
   let disposed = false;
 
   // Visual toast overlay (`popover="manual"` in Top Layer anchored at bottom; screen-reader announcements go through the shared persistent announcer)
@@ -222,11 +244,36 @@ export function createToastController(root: HTMLElement, modalRoot: HTMLElement)
       popover: "manual",
     },
   });
-  const toastInner = el("div", {
-    className:
-      "pointer-events-none namesis-toast-pill rounded-full px-5 py-2 text-sm font-bold text-white max-w-md text-center",
+  const INFO_PILL_BASE =
+    "namesis-toast-pill rounded-full px-5 py-2 text-sm font-bold text-white max-w-[min(28rem,calc(100vw-2rem))] text-center transition-[opacity,transform] duration-200";
+  const ACTION_PILL_BASE =
+    "namesis-toast-pill w-full max-w-[min(28rem,calc(100vw-2rem))] rounded-2xl sm:rounded-full py-1.5 ps-3.5 pe-1.5 text-xs sm:text-sm font-bold text-white flex flex-wrap items-center justify-between gap-x-2.5 gap-y-2 transition-[opacity,transform] duration-200";
+  const HIDDEN_PILL_CLS = "pointer-events-none opacity-0 translate-y-2";
+  const SHOWN_PILL_CLS = "pointer-events-auto opacity-100 translate-y-0";
+
+  const infoToastInner = el("div", {
+    className: `${HIDDEN_PILL_CLS} ${INFO_PILL_BASE}`,
+    attrs: { hidden: true },
+    dataset: { toastSlot: "info" },
   });
-  toastEl.appendChild(toastInner);
+  const actionToastInner = el("div", {
+    className: `${HIDDEN_PILL_CLS} ${ACTION_PILL_BASE}`,
+    attrs: { hidden: true },
+    dataset: { toastSlot: "action" },
+  });
+  toastEl.append(infoToastInner, actionToastInner);
+
+  const makeSlot = (slotEl: HTMLElement): ToastSlotState => ({
+    el: slotEl,
+    timeout: null,
+    hideTimeout: null,
+    visible: false,
+    persistAcrossNav: false,
+    persistent: false,
+    tag: null,
+  });
+  const infoSlot = makeSlot(infoToastInner);
+  const actionSlot = makeSlot(actionToastInner);
 
   const toastRegion = el(
     "div",
@@ -291,33 +338,35 @@ export function createToastController(root: HTMLElement, modalRoot: HTMLElement)
     toastEl.style.setProperty("--namesis-toast-bottom-offset", `${bottomOffsetPx}px`);
   };
 
-  const syncToastMountTarget = (): boolean => {
+  const syncToastMountTarget = (): { mountedInModal: boolean; reparented: boolean } => {
     const openDialog = modalRoot.querySelector<HTMLDialogElement>("dialog[open]");
     const mountedInModal = openDialog !== null;
     const targetParent: HTMLElement = openDialog ?? toastRegion;
+    let reparented = false;
     if (toastEl.parentElement !== targetParent) {
       safeHideToastPopover();
       targetParent.appendChild(toastEl);
+      reparented = true;
     }
     syncBottomOffset(mountedInModal);
-    return mountedInModal;
+    return { mountedInModal, reparented };
   };
 
-  const clearToastTimeouts = (): void => {
-    if (toastTimeoutHandle !== null) {
-      window.clearTimeout(toastTimeoutHandle);
-      toastTimeoutHandle = null;
+  const clearSlotTimeouts = (slot: ToastSlotState): void => {
+    if (slot.timeout !== null) {
+      window.clearTimeout(slot.timeout);
+      slot.timeout = null;
     }
-    if (toastHideTimeoutHandle !== null) {
-      window.clearTimeout(toastHideTimeoutHandle);
-      toastHideTimeoutHandle = null;
+    if (slot.hideTimeout !== null) {
+      window.clearTimeout(slot.hideTimeout);
+      slot.hideTimeout = null;
     }
   };
 
-  const isFocusInsideToast = (): boolean =>
+  const isFocusInsideActionToast = (): boolean =>
     typeof document !== "undefined" &&
     document.activeElement instanceof Node &&
-    toastEl.contains(document.activeElement);
+    actionToastInner.contains(document.activeElement);
 
   const restoreFocusAfterDismiss = (candidate: HTMLElement | null): void => {
     if (typeof document === "undefined") return;
@@ -325,7 +374,9 @@ export function createToastController(root: HTMLElement, modalRoot: HTMLElement)
       candidate?.isConnected &&
       !toastEl.contains(candidate) &&
       !candidate.hasAttribute("disabled") &&
-      candidate.getAttribute("aria-disabled") !== "true"
+      candidate.getAttribute("aria-disabled") !== "true" &&
+      !candidate.hidden &&
+      candidate.closest("[hidden], [inert]") === null
     ) {
       candidate.focus();
       return;
@@ -335,101 +386,181 @@ export function createToastController(root: HTMLElement, modalRoot: HTMLElement)
     );
     for (const elCandidate of fallbackCandidates) {
       if (toastRegion.contains(elCandidate) || toastEl.contains(elCandidate)) continue;
-      if (elCandidate.closest("[hidden]")) continue;
+      if (elCandidate.closest("[hidden], [inert]")) continue;
       elCandidate.focus();
       return;
     }
   };
 
-  const dismissToastInternal = (userInitiated: boolean): void => {
-    const shouldRestoreFocus = isFocusInsideToast();
-    const focusTarget = previouslyFocusedEl;
-    const onDismiss = userInitiated ? activeOnDismiss : null;
-    clearToastTimeouts();
-    isActionableToastOpen = false;
-    activeToastPersistAcrossNav = false;
-    activeToastPersistent = false;
-    activeToastTag = null;
-    activeOnDismiss = null;
-    previouslyFocusedEl = null;
-    delete toastEl.dataset.toastTag;
+  const syncToastTagAttr = (): void => {
+    const activeTag = actionSlot.tag ?? infoSlot.tag;
+    if (activeTag) {
+      toastEl.dataset.toastTag = activeTag;
+    } else {
+      delete toastEl.dataset.toastTag;
+    }
+  };
+
+  const syncContainerHide = (hideImmediately: boolean): void => {
+    if (infoSlot.visible || actionSlot.visible) return;
     toastEl.classList.remove("opacity-100", "translate-y-0");
     toastEl.classList.add("opacity-0", "translate-y-2");
-    toastInner.classList.remove("pointer-events-auto");
-    toastInner.classList.add("pointer-events-none");
-    safeHideToastPopover();
-    toastRegion.hidden = true;
-    toastInner.replaceChildren();
-    if (shouldRestoreFocus) {
-      restoreFocusAfterDismiss(focusTarget);
+    if (hideImmediately) {
+      safeHideToastPopover();
+      toastRegion.hidden = true;
     }
-    onDismiss?.();
+  };
+
+  const dismissSlot = (slot: ToastSlotState, immediate: boolean, afterHide?: () => void): void => {
+    const wasVisible = slot.visible;
+    const closedTag = slot.tag;
+    clearSlotTimeouts(slot);
+    slot.visible = false;
+    slot.persistAcrossNav = false;
+    slot.persistent = false;
+    slot.tag = null;
+    slot.el.classList.remove("pointer-events-auto", "opacity-100", "translate-y-0");
+    slot.el.classList.add("pointer-events-none", "opacity-0", "translate-y-2");
+    syncToastTagAttr();
+    if (immediate) {
+      slot.el.hidden = true;
+      slot.el.replaceChildren();
+      syncContainerHide(true);
+      afterHide?.();
+      if (wasVisible && !disposed && !slot.visible) {
+        onIdle?.(closedTag);
+      }
+      return;
+    }
+    syncContainerHide(false);
+    slot.hideTimeout = window.setTimeout(() => {
+      slot.el.hidden = true;
+      slot.el.replaceChildren();
+      slot.hideTimeout = null;
+      if (!infoSlot.visible && !actionSlot.visible) {
+        safeHideToastPopover();
+        toastRegion.hidden = true;
+      }
+      afterHide?.();
+      if (wasVisible && !disposed && !slot.visible) {
+        onIdle?.(closedTag);
+      }
+    }, 200);
+  };
+
+  const dismissActionSlot = (userInitiated: boolean, immediate: boolean): void => {
+    const shouldRestoreFocus = isFocusInsideActionToast();
+    const focusTarget = actionPreviouslyFocusedEl;
+    const onDismiss = userInitiated ? actionOnDismiss : null;
+    actionOnDismiss = null;
+    actionPreviouslyFocusedEl = null;
+    dismissSlot(actionSlot, immediate, () => {
+      if (shouldRestoreFocus) {
+        restoreFocusAfterDismiss(focusTarget);
+      }
+      if (immediate) {
+        onDismiss?.();
+      }
+    });
   };
 
   const dismissToast = (): void => {
-    dismissToastInternal(false);
+    dismissSlot(infoSlot, true);
+    dismissActionSlot(false, true);
   };
 
   const dismissToastByTag = (tag: string): void => {
-    if (activeToastTag !== tag) return;
-    dismissToastInternal(false);
+    if (actionSlot.tag === tag) {
+      dismissActionSlot(false, true);
+    }
+    if (infoSlot.tag === tag) {
+      dismissSlot(infoSlot, true);
+    }
   };
 
-  const getActiveTag = (): string | null => activeToastTag;
+  const getActiveTag = (): string | null => actionSlot.tag ?? infoSlot.tag;
 
   const handleScreenUnmount = (): void => {
-    if (activeToastPersistent) {
-      return;
+    if (infoSlot.visible && !infoSlot.persistent) {
+      if (infoSlot.persistAcrossNav) {
+        infoSlot.persistAcrossNav = false;
+      } else {
+        dismissSlot(infoSlot, true);
+      }
     }
-    if (activeToastPersistAcrossNav) {
-      activeToastPersistAcrossNav = false;
-      return;
+    if (actionSlot.visible && !actionSlot.persistent && !actionSlot.persistAcrossNav) {
+      dismissActionSlot(false, true);
     }
-    dismissToast();
+  };
+
+  const promoteToastContainer = (preserveActionFocus: boolean): void => {
+    const { mountedInModal, reparented } = syncToastMountTarget();
+    toastRegion.hidden = mountedInModal;
+    const hasPopoverApi =
+      typeof toastEl.showPopover === "function" && typeof toastEl.hidePopover === "function";
+    if (hasPopoverApi) {
+      const alreadyOpenInPlace = isToastOpenInTopLayer() && !reparented;
+      if (!(preserveActionFocus && alreadyOpenInPlace)) {
+        if (isToastOpenInTopLayer()) {
+          try {
+            toastEl.hidePopover();
+          } catch {
+            // benign-catch: ignore if toast popover is already closed
+          }
+          isToastPopoverOpen = false;
+        }
+        try {
+          toastEl.showPopover();
+          isToastPopoverOpen = true;
+        } catch {
+          // benign-catch: showPopover may fail when unsupported or toast is detached
+          isToastPopoverOpen = false;
+        }
+      }
+    }
+    toastEl.classList.remove("opacity-0", "translate-y-2");
+    toastEl.classList.add("opacity-100", "translate-y-0");
   };
 
   const showToast = (message: string, options?: ToastOptions): void => {
     if (disposed || !message) return;
 
-    if (
-      typeof document !== "undefined" &&
-      document.activeElement instanceof HTMLElement &&
-      !toastEl.contains(document.activeElement)
-    ) {
-      previouslyFocusedEl = document.activeElement;
-    }
-
-    clearToastTimeouts();
     const action = options?.action;
     const durationMs = options?.durationMs ?? (action ? 0 : 3200);
-    activeToastPersistAcrossNav = Boolean(options?.persistAcrossNav);
-    activeToastPersistent = Boolean(options?.persistAcrossNav && durationMs === 0);
-    activeToastTag = options?.tag ?? null;
-    activeOnDismiss = options?.onDismiss ?? null;
-    if (activeToastTag) {
-      toastEl.dataset.toastTag = activeToastTag;
-    } else {
-      delete toastEl.dataset.toastTag;
-    }
 
-    const mountedInModal = syncToastMountTarget();
-    toastRegion.hidden = mountedInModal;
-    isActionableToastOpen = Boolean(action);
     if (action) {
-      toastInner.className =
-        "pointer-events-auto namesis-toast-pill w-full max-w-[min(28rem,calc(100vw-2rem))] rounded-2xl sm:rounded-full py-1.5 ps-3.5 pe-1.5 text-xs sm:text-sm font-bold text-white flex flex-wrap items-center justify-between gap-x-2.5 gap-y-2";
+      if (
+        typeof document !== "undefined" &&
+        document.activeElement instanceof HTMLElement &&
+        !toastEl.contains(document.activeElement)
+      ) {
+        actionPreviouslyFocusedEl = document.activeElement;
+      }
+
+      clearSlotTimeouts(actionSlot);
+      actionSlot.visible = true;
+      actionSlot.persistAcrossNav = Boolean(options?.persistAcrossNav);
+      actionSlot.persistent = Boolean(options?.persistAcrossNav && durationMs === 0);
+      actionSlot.tag = options?.tag ?? null;
+      actionOnDismiss = options?.onDismiss ?? null;
+      syncToastTagAttr();
+
+      actionToastInner.hidden = false;
+      actionToastInner.className = `${SHOWN_PILL_CLS} ${ACTION_PILL_BASE}`;
       const actionBtn = el(
         "button",
         {
           className:
-            "min-h-[44px] px-3.5 rounded-full bg-amber-400/20 hover:bg-amber-400/30 border border-amber-400/40 text-amber-200 font-bold text-xs shrink-0 active:scale-95 transition inline-flex items-center justify-center whitespace-nowrap focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber-400",
+            "min-h-[44px] px-3.5 rounded-full bg-amber-400/20 hover:bg-amber-400/30 border border-amber-400/40 text-amber-200 font-bold text-xs shrink-0 active:scale-95 disabled:opacity-60 disabled:cursor-wait disabled:hover:bg-amber-400/20 disabled:active:scale-100 transition inline-flex items-center justify-center whitespace-nowrap focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber-400",
           attrs: {
             type: "button",
             ...(action.ariaLabel ? { "aria-label": action.ariaLabel } : {}),
+            ...(action.disabled ? { disabled: true } : {}),
           },
           dataset: { toastAction: "true" },
           on: {
             click: () => {
+              if (action.disabled) return;
               action.onClick();
             },
           },
@@ -448,14 +579,14 @@ export function createToastController(root: HTMLElement, modalRoot: HTMLElement)
           dataset: { toastDismiss: "true" },
           on: {
             click: () => {
-              dismissToastInternal(true);
+              dismissActionSlot(true, true);
             },
           },
         },
         icon(X, "w-4 h-4"),
       );
       const indicatorToneClass = options?.tone === "update" ? "bg-emerald-400" : "bg-rose-400";
-      toastInner.replaceChildren(
+      actionToastInner.replaceChildren(
         el(
           "span",
           { className: "flex items-center gap-2 min-w-[10rem] flex-1 text-start leading-snug" },
@@ -472,76 +603,45 @@ export function createToastController(root: HTMLElement, modalRoot: HTMLElement)
           closeBtn,
         ),
       );
-    } else {
-      toastInner.className =
-        "pointer-events-auto namesis-toast-pill rounded-full px-5 py-2 text-sm font-bold text-white max-w-[min(28rem,calc(100vw-2rem))] text-center";
-      toastInner.textContent = message;
+      announcePolite(message);
+      promoteToastContainer(false);
+
+      if (durationMs > 0) {
+        actionSlot.timeout = window.setTimeout(() => {
+          actionSlot.timeout = null;
+          dismissActionSlot(false, false);
+        }, durationMs);
+      }
+      return;
     }
+
+    clearSlotTimeouts(infoSlot);
+    infoSlot.visible = true;
+    infoSlot.persistAcrossNav = Boolean(options?.persistAcrossNav);
+    infoSlot.persistent = Boolean(options?.persistAcrossNav && durationMs === 0);
+    infoSlot.tag = options?.tag ?? null;
+    syncToastTagAttr();
+
+    infoToastInner.hidden = false;
+    infoToastInner.className = `${SHOWN_PILL_CLS} ${INFO_PILL_BASE}`;
+    infoToastInner.textContent = message;
     announcePolite(message);
-
-    const hasPopoverApi =
-      typeof toastEl.showPopover === "function" && typeof toastEl.hidePopover === "function";
-    if (hasPopoverApi) {
-      if (isToastOpenInTopLayer()) {
-        try {
-          toastEl.hidePopover();
-        } catch {
-          // benign-catch: ignore if toast popover is already closed
-        }
-        isToastPopoverOpen = false;
-      }
-      try {
-        toastEl.showPopover();
-        isToastPopoverOpen = true;
-      } catch {
-        // benign-catch: showPopover may fail when unsupported or toast is detached
-        isToastPopoverOpen = false;
-      }
-    }
-
-    toastEl.classList.remove("opacity-0", "translate-y-2");
-    toastEl.classList.add("opacity-100", "translate-y-0");
-    toastInner.classList.remove("pointer-events-none");
-    toastInner.classList.add("pointer-events-auto");
+    promoteToastContainer(isFocusInsideActionToast());
 
     if (durationMs > 0) {
-      toastTimeoutHandle = window.setTimeout(() => {
-        const shouldRestoreFocus = isFocusInsideToast();
-        const focusTarget = previouslyFocusedEl;
-        isActionableToastOpen = false;
-        activeToastPersistAcrossNav = false;
-        activeToastPersistent = false;
-        activeToastTag = null;
-        activeOnDismiss = null;
-        previouslyFocusedEl = null;
-        delete toastEl.dataset.toastTag;
-        toastEl.classList.remove("opacity-100", "translate-y-0");
-        toastEl.classList.add("opacity-0", "translate-y-2");
-        toastInner.classList.remove("pointer-events-auto");
-        toastInner.classList.add("pointer-events-none");
-        toastTimeoutHandle = null;
-
-        toastHideTimeoutHandle = window.setTimeout(() => {
-          if (hasPopoverApi) {
-            safeHideToastPopover();
-          }
-          toastRegion.hidden = true;
-          toastInner.replaceChildren();
-          toastHideTimeoutHandle = null;
-          if (shouldRestoreFocus) {
-            restoreFocusAfterDismiss(focusTarget);
-          }
-        }, 200);
+      infoSlot.timeout = window.setTimeout(() => {
+        infoSlot.timeout = null;
+        dismissSlot(infoSlot, false);
       }, durationMs);
     }
   };
 
   const handleDocumentKeyDown = (ev: KeyboardEvent): void => {
-    if (ev.key !== "Escape" || ev.defaultPrevented || !isActionableToastOpen) return;
+    if (ev.key !== "Escape" || ev.defaultPrevented || !actionSlot.visible) return;
     if (typeof document !== "undefined" && document.querySelector("dialog[open]")) {
       return;
     }
-    const focusInsideToast = isFocusInsideToast();
+    const focusInsideToast = isFocusInsideActionToast();
     if (
       !focusInsideToast &&
       typeof document !== "undefined" &&
@@ -551,7 +651,7 @@ export function createToastController(root: HTMLElement, modalRoot: HTMLElement)
     }
     ev.preventDefault();
     ev.stopImmediatePropagation();
-    dismissToastInternal(true);
+    dismissActionSlot(true, true);
   };
 
   if (typeof document !== "undefined") {
@@ -685,44 +785,11 @@ function generatePlayerId(): string {
   return `p_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
 }
 
-function updateUrlRoomParam(roomCode: string | null): void {
+function mutateUrlSearchParams(mutate: (params: URLSearchParams) => boolean): void {
   try {
     const url = new URL(window.location.href);
-    if (roomCode && isValidRoomCode(roomCode)) {
-      url.searchParams.set("room", roomCode);
-    } else {
-      url.searchParams.delete("room");
-    }
-    const nextUrl = `${url.pathname}${url.search}${url.hash}`;
-    window.history.replaceState(window.history.state, "", nextUrl);
-  } catch {
-    // benign-catch: ignore history API restrictions
-  }
-}
-
-function updateUrlCountryParam(country: GameCountry | null): void {
-  try {
-    const url = new URL(window.location.href);
-    if (country && isValidGameCountry(country)) {
-      url.searchParams.set("country", country);
-    } else {
-      url.searchParams.delete("country");
-    }
-    const nextUrl = `${url.pathname}${url.search}${url.hash}`;
-    window.history.replaceState(window.history.state, "", nextUrl);
-  } catch {
-    // benign-catch: ignore history API restrictions
-  }
-}
-
-function clearUrlParams(keys: readonly string[]): void {
-  try {
-    const url = new URL(window.location.href);
-    if (!keys.some((key) => url.searchParams.has(key))) {
+    if (!mutate(url.searchParams)) {
       return;
-    }
-    for (const key of keys) {
-      url.searchParams.delete(key);
     }
     window.history.replaceState(
       window.history.state,
@@ -732,6 +799,40 @@ function clearUrlParams(keys: readonly string[]): void {
   } catch {
     // benign-catch: ignore history API restrictions
   }
+}
+
+function updateUrlRoomParam(roomCode: string | null): void {
+  mutateUrlSearchParams((params) => {
+    if (roomCode && isValidRoomCode(roomCode)) {
+      params.set("room", roomCode);
+    } else {
+      params.delete("room");
+    }
+    return true;
+  });
+}
+
+function updateUrlCountryParam(country: GameCountry | null): void {
+  mutateUrlSearchParams((params) => {
+    if (country && isValidGameCountry(country)) {
+      params.set("country", country);
+    } else {
+      params.delete("country");
+    }
+    return true;
+  });
+}
+
+function clearUrlParams(keys: readonly string[]): void {
+  mutateUrlSearchParams((params) => {
+    if (!keys.some((key) => params.has(key))) {
+      return false;
+    }
+    for (const key of keys) {
+      params.delete(key);
+    }
+    return true;
+  });
 }
 
 function clearUrlDailyParams(): void {
@@ -749,8 +850,10 @@ function runDeferredModule<T>(
 ): void {
   const needsDeferredEn =
     Boolean(loader.requiresDeferredEn) && getLocale() === "en" && !isDeferredEnglishCatalogLoaded();
+  const needsDeferredHe =
+    Boolean(loader.requiresDeferredHe) && getLocale() === "he" && !isDeferredHebrewCatalogLoaded();
   const loaded = loader.get();
-  if (loaded && !needsDeferredEn) {
+  if (loaded && !needsDeferredEn && !needsDeferredHe) {
     onLoaded(loaded, false);
     return;
   }
@@ -1143,6 +1246,8 @@ export function mountNamesisApp(
   let pendingHostStorageSave = false;
   let activeModal: ModalHandle | null = null;
   let activeInviteModal: RoomInviteModalHandle | null = null;
+  let activeBlockedPlayersModal: BlockedPlayersModalHandle | null = null;
+  let blockedPlayersExpiryTimer: number | null = null;
   let reconnectOverlay: HostReconnectOverlayHandle | null = null;
   let screenMountGeneration = 0;
   let transportGeneration = 0;
@@ -1157,10 +1262,35 @@ export function mountNamesisApp(
     { playerId: string; nickname: string; normalizedNickname: string; expiresAt: number }
   >();
 
+  const KICK_UNBLOCK_TOAST_PREFIX = "kick-unblock:";
+  const getKickUnblockToastTag = (playerId: string): string =>
+    `${KICK_UNBLOCK_TOAST_PREFIX}${playerId}`;
+
+  const clearBlockedPlayersExpiryTimer = (): void => {
+    if (blockedPlayersExpiryTimer !== null && typeof window !== "undefined") {
+      window.clearTimeout(blockedPlayersExpiryTimer);
+      blockedPlayersExpiryTimer = null;
+    }
+  };
+
+  const dismissActiveKickUnblockToast = (playerId?: string): void => {
+    const activeTag = toastController.getActiveTag();
+    if (!activeTag) return;
+    if (playerId !== undefined) {
+      toastController.dismissToastByTag(getKickUnblockToastTag(playerId));
+      return;
+    }
+    if (activeTag.startsWith(KICK_UNBLOCK_TOAST_PREFIX)) {
+      toastController.dismissToastByTag(activeTag);
+    }
+  };
+
   const clearKickBlocklist = (): void => {
+    clearBlockedPlayersExpiryTimer();
     blockedPlayerIds.clear();
     blockedNicknames.clear();
     blockedPlayers.clear();
+    dismissActiveKickUnblockToast();
   };
 
   const pruneKickBlocklist = (now = Date.now()): void => {
@@ -1235,7 +1365,18 @@ export function mountNamesisApp(
 
   const modalRoot = el("div", { id: "modal-root" });
 
-  const toastController = createToastController(root, modalRoot);
+  const SW_UPDATE_TOAST_TAG = "sw-update";
+  let lastUpdateToastApplying: boolean | null = null;
+  const toastController = createToastController(root, modalRoot, {
+    onIdle: (closedTag) => {
+      if (
+        closedTag !== SW_UPDATE_TOAST_TAG &&
+        !toastController.getActiveTag()?.startsWith("kick-unblock:")
+      ) {
+        syncUpdateToastVisibility();
+      }
+    },
+  });
   const toastRegion = toastController.element;
   const showToast = toastController.showToast;
   const syncToastBottomOffset = toastController.syncBottomOffset;
@@ -1244,17 +1385,22 @@ export function mountNamesisApp(
   const pwaInstall = options.pwaInstall ?? createPwaInstallController();
   const ownsSwUpdate = !options.swUpdate;
   const swUpdate = options.swUpdate ?? createSwUpdateCoordinator({ reload: reloadPage });
-  const SW_UPDATE_TOAST_TAG = "sw-update";
 
   const syncUpdateToastVisibility = (forceRefreshCopy = false): void => {
     if (disposed) return;
     const state = swUpdate.getState();
     if (state.shouldShowPrompt) {
-      if (forceRefreshCopy || toastController.getActiveTag() !== SW_UPDATE_TOAST_TAG) {
+      if (
+        forceRefreshCopy ||
+        toastController.getActiveTag() !== SW_UPDATE_TOAST_TAG ||
+        lastUpdateToastApplying !== state.applyingUpdate
+      ) {
+        lastUpdateToastApplying = state.applyingUpdate;
         showToast(t("pwa.updateAvailableToast"), {
           action: {
-            label: t("pwa.updateAction"),
-            ariaLabel: t("pwa.updateActionAria"),
+            label: state.applyingUpdate ? t("pwa.updateApplyingAction") : t("pwa.updateAction"),
+            ...(state.applyingUpdate ? {} : { ariaLabel: t("pwa.updateActionAria") }),
+            disabled: state.applyingUpdate,
             onClick: () => {
               swUpdate.applyUpdate();
             },
@@ -1273,6 +1419,7 @@ export function mountNamesisApp(
       }
       return;
     }
+    lastUpdateToastApplying = null;
     toastController.dismissToastByTag(SW_UPDATE_TOAST_TAG);
   };
 
@@ -1392,9 +1539,7 @@ export function mountNamesisApp(
             if (activeInviteModal === inviteModal) {
               activeInviteModal = null;
             }
-            activeModal = null;
-            reopenActiveModalForLocale = null;
-            syncToastBottomOffset(false);
+            clearActiveModalState();
           },
         });
         activeInviteModal = inviteModal;
@@ -1434,6 +1579,97 @@ export function mountNamesisApp(
     headerOfflineLabel,
   );
 
+  const headerBlockedPlayersLabel = el("span", { text: "" });
+  const headerBlockedPlayersBtn = el(
+    "button",
+    {
+      id: "btn-header-blocked-players",
+      className:
+        "min-h-[44px] px-2.5 sm:px-3 rounded-xl bg-amber-500/15 hover:bg-amber-500/25 border border-amber-400/45 text-amber-200 text-xs font-bold inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 transition",
+      attrs: {
+        type: "button",
+        hidden: true,
+      },
+      on: {
+        click: () => {
+          sound.unlock();
+          openBlockedPlayersModalForCurrentRoom();
+        },
+      },
+    },
+    icon(TriangleAlert, "w-3.5 h-3.5 text-amber-300 shrink-0"),
+    headerBlockedPlayersLabel,
+  );
+
+  const isActiveMatchPhaseForBlockedSheet = (phase: RoundPhase | null | undefined): boolean =>
+    phase === "input" || phase === "finalizing" || phase === "results" || phase === "podium";
+
+  const focusScreenFallbackAfterHeaderHide = (): void => {
+    const heading = screenMount.querySelector<HTMLElement>("h1");
+    if (heading) {
+      heading.tabIndex = -1;
+      heading.focus({ preventScroll: true });
+    } else {
+      screenMount.focus({ preventScroll: true });
+    }
+  };
+
+  const openBlockedPlayersModalForCurrentRoom = (): void => {
+    if (
+      !room ||
+      role !== "host" ||
+      isSoloSession ||
+      !isActiveMatchPhaseForBlockedSheet(room.phase)
+    ) {
+      return;
+    }
+    const activeBlocked = getActiveBlockedPlayers();
+    if (activeBlocked.length === 0) {
+      syncBlockedPlayersChrome();
+      return;
+    }
+    openDeferredModal({
+      guard: () =>
+        Boolean(
+          room &&
+            role === "host" &&
+            !isSoloSession &&
+            isActiveMatchPhaseForBlockedSheet(room.phase) &&
+            getActiveBlockedPlayers().length > 0,
+        ),
+      open: (mod) => {
+        const latestBlocked = getActiveBlockedPlayers();
+        if (latestBlocked.length === 0) return null;
+        const blockedModal = mod.openBlockedPlayersModal(modalRoot, {
+          blockedPlayers: latestBlocked,
+          onUnblockPlayer: (playerId) => {
+            unblockPlayerFromRoom(playerId);
+          },
+          onUnblockAllPlayers: () => {
+            unblockAllPlayersFromRoom();
+          },
+          onClose: () => {
+            if (activeBlockedPlayersModal === blockedModal) {
+              activeBlockedPlayersModal = null;
+            }
+            if (activeModal === blockedModal) {
+              activeModal = null;
+            }
+            reopenActiveModalForLocale = null;
+            syncToastBottomOffset(false);
+            if (headerBlockedPlayersBtn.hidden && document.activeElement === document.body) {
+              focusScreenFallbackAfterHeaderHide();
+            }
+          },
+        });
+        activeBlockedPlayersModal = blockedModal;
+        return blockedModal;
+      },
+      reopenForLocale: openBlockedPlayersModalForCurrentRoom,
+      getErrorMessage: () => t("app.blockedLoadErr"),
+    });
+  };
+
   const headerStatusStrip = el(
     "div",
     {
@@ -1442,12 +1678,92 @@ export function mountNamesisApp(
         "order-3 basis-full flex flex-wrap items-center gap-1.5 sm:order-2 sm:basis-auto sm:flex-nowrap sm:gap-2",
       attrs: { hidden: true },
     },
+    headerBlockedPlayersBtn,
     headerSpectatorPill,
     headerOfflinePill,
   );
 
   const syncHeaderStatusStrip = (): void => {
-    headerStatusStrip.hidden = headerSpectatorPill.hidden && headerOfflinePill.hidden;
+    headerStatusStrip.hidden =
+      headerBlockedPlayersBtn.hidden && headerSpectatorPill.hidden && headerOfflinePill.hidden;
+  };
+
+  const syncBlockedPlayersChrome = (): void => {
+    clearBlockedPlayersExpiryTimer();
+    const now = Date.now();
+    const expiredIds: string[] = [];
+    for (const [id, entry] of blockedPlayers.entries()) {
+      if (entry.expiresAt <= now) {
+        expiredIds.push(id);
+      }
+    }
+    const activeBlocked = getActiveBlockedPlayers(now);
+    for (const expiredId of expiredIds) {
+      dismissActiveKickUnblockToast(expiredId);
+    }
+
+    const canShowMidMatchTrigger =
+      screen === "room" &&
+      room !== null &&
+      role === "host" &&
+      !isSoloSession &&
+      isActiveMatchPhaseForBlockedSheet(room.phase) &&
+      activeBlocked.length > 0;
+
+    headerBlockedPlayersBtn.hidden = !canShowMidMatchTrigger;
+    if (canShowMidMatchTrigger) {
+      const label = t("nav.blockedBtn", { count: activeBlocked.length });
+      const aria = t("nav.blockedBtnAria", { count: activeBlocked.length });
+      headerBlockedPlayersLabel.textContent = label;
+      headerBlockedPlayersBtn.setAttribute("aria-label", aria);
+      headerBlockedPlayersBtn.setAttribute("title", aria);
+      headerBlockedPlayersBtn.dataset.blockedCount = String(activeBlocked.length);
+    } else {
+      headerBlockedPlayersLabel.textContent = "";
+      delete headerBlockedPlayersBtn.dataset.blockedCount;
+    }
+
+    if (activeBlockedPlayersModal) {
+      if (!canShowMidMatchTrigger) {
+        const modalToClose = activeBlockedPlayersModal;
+        activeBlockedPlayersModal = null;
+        if (activeModal === modalToClose) {
+          activeModal = null;
+        }
+        modalToClose.close();
+      } else {
+        activeBlockedPlayersModal.updateBlockedPlayers(activeBlocked);
+      }
+    }
+
+    const activeEl = document.activeElement;
+    if (
+      activeEl instanceof HTMLElement &&
+      headerBlockedPlayersBtn.hidden &&
+      headerBlockedPlayersBtn.contains(activeEl)
+    ) {
+      focusScreenFallbackAfterHeaderHide();
+    }
+
+    if (room && role === "host" && !isSoloSession && room.phase === "lobby") {
+      mountedView?.lobby?.patch(room, getEffectiveRoomPeerStatus(), activeBlocked);
+    }
+
+    syncHeaderStatusStrip();
+
+    if (activeBlocked.length > 0 && typeof window !== "undefined") {
+      const soonestExpiry = activeBlocked.reduce(
+        (min, entry) => Math.min(min, entry.expiresAt),
+        Number.POSITIVE_INFINITY,
+      );
+      const delayMs = Math.max(100, soonestExpiry - now + 50);
+      blockedPlayersExpiryTimer = window.setTimeout(() => {
+        blockedPlayersExpiryTimer = null;
+        if (!disposed) {
+          syncBlockedPlayersChrome();
+        }
+      }, delayMs);
+    }
   };
 
   const syncOfflineIndicator = (): void => {
@@ -1502,16 +1818,18 @@ export function mountNamesisApp(
     helpBtnLabel,
   );
 
+  const clearActiveModalState = (): void => {
+    activeModal = null;
+    reopenActiveModalForLocale = null;
+    syncToastBottomOffset(false);
+  };
+
   const openHowToPlayModalForCurrentContext = (): void => {
     openDeferredModal({
       open: (mod) =>
         mod.openHowToPlayModal(
           modalRoot,
-          () => {
-            activeModal = null;
-            reopenActiveModalForLocale = null;
-            syncToastBottomOffset(false);
-          },
+          clearActiveModalState,
           room ? resolveGameCountry(room.settings.country) : selectedHomeCountry,
         ),
       reopenForLocale: openHowToPlayModalForCurrentContext,
@@ -1522,12 +1840,7 @@ export function mountNamesisApp(
   const openIosInstallGuideModalForCurrentContext = (): void => {
     openDeferredModal({
       guard: () => !pwaInstall.getState().isInstalled,
-      open: (mod) =>
-        mod.openIosInstallGuideModal(modalRoot, () => {
-          activeModal = null;
-          reopenActiveModalForLocale = null;
-          syncToastBottomOffset(false);
-        }),
+      open: (mod) => mod.openIosInstallGuideModal(modalRoot, clearActiveModalState),
       reopenForLocale: openIosInstallGuideModalForCurrentContext,
       getErrorMessage: () => t("pwa.guideLoadErr"),
     });
@@ -1573,19 +1886,20 @@ export function mountNamesisApp(
           const hasDeferredHomeWidgets =
             screen === "home" &&
             (Boolean(pendingDailyChallenge) ||
+              Boolean(soloCareerStripLoader.get()) ||
+              Boolean(dailyChallengeBannerLoader.get()) ||
+              Boolean(importedPresetBannerLoader.get()) ||
               Boolean(
                 root.querySelector(
-                  "#home-solo-stats-strip, #home-solo-stats-strip-slot, #home-daily-challenge-banner, #home-daily-challenge-banner-slot, #home-avatar-picker:not([hidden])",
+                  "#home-solo-stats-strip, #home-solo-stats-strip-slot, #home-daily-challenge-banner, #home-daily-challenge-banner-slot, #home-imported-preset-banner, #home-avatar-picker:not([hidden])",
                 ),
               ));
-          const localeOptions =
-            nextLocale === "en" &&
-            (screen === "room" ||
-              Boolean(activeModal) ||
-              hasDeferredHomeWidgets ||
-              hasExtraHeCatalog())
-              ? { includeDeferred: true }
-              : undefined;
+          const hasActiveDeferredUi =
+            screen === "room" ||
+            Boolean(activeModal) ||
+            hasDeferredHomeWidgets ||
+            (nextLocale === "en" && hasExtraHeCatalog());
+          const localeOptions = hasActiveDeferredUi ? { includeDeferred: true } : undefined;
           void setLocale(nextLocale, localeOptions)
             .then(() => {
               if (!disposed) {
@@ -1654,13 +1968,84 @@ export function mountNamesisApp(
     );
   };
 
-  muteBtn.addEventListener("click", () => {
-    sound.unlock();
+  const toggleSoundMuted = (): void => {
     const nextMuted = sound.toggleMuted();
     syncMuteButton();
     showToast(nextMuted ? t("nav.mutedToast") : t("nav.unmutedToast"));
+  };
+
+  muteBtn.addEventListener("click", () => {
+    sound.unlock();
+    toggleSoundMuted();
   });
   syncMuteButton();
+
+  const isFullscreenSupported = (): boolean =>
+    typeof document !== "undefined" &&
+    Boolean(document.fullscreenEnabled) &&
+    typeof document.documentElement?.requestFullscreen === "function";
+
+  const fullscreenBtn = el("button", {
+    id: "btn-fullscreen",
+    className:
+      "min-h-[44px] min-w-[44px] rounded-xl glass-pill hover:bg-slate-800/90 text-slate-100 inline-flex items-center justify-center shrink-0 transition",
+    attrs: { type: "button", "aria-keyshortcuts": "F" },
+  });
+
+  const syncFullscreenButton = (): void => {
+    fullscreenBtn.hidden = !isFullscreenSupported();
+    const isFullscreen = Boolean(document.fullscreenElement);
+    syncToggleButton(fullscreenBtn, {
+      pressed: isFullscreen,
+      ariaLabel: isFullscreen ? t("nav.fullscreenExit") : t("nav.fullscreenEnter"),
+      title: isFullscreen ? t("nav.fullscreenExitTitle") : t("nav.fullscreenEnterTitle"),
+    });
+    fullscreenBtn.replaceChildren(
+      icon(
+        isFullscreen ? Minimize2 : Maximize2,
+        isFullscreen ? "w-5 h-5 text-amber-300" : "w-5 h-5 text-slate-200",
+      ),
+    );
+  };
+
+  const toggleFullscreen = (): void => {
+    if (!isFullscreenSupported()) return;
+    const exiting = Boolean(document.fullscreenElement);
+    if (exiting && typeof document.exitFullscreen !== "function") return;
+    try {
+      const result = exiting
+        ? document.exitFullscreen()
+        : document.documentElement.requestFullscreen();
+      void Promise.resolve(result)
+        .then(() => {
+          if (disposed) return;
+          syncFullscreenButton();
+          showToast(exiting ? t("nav.fullscreenExitedToast") : t("nav.fullscreenEnteredToast"));
+        })
+        .catch(() => {
+          // benign-catch: Fullscreen API may reject without user gesture or inside restricted iframes
+          if (disposed) return;
+          syncFullscreenButton();
+        });
+    } catch {
+      // benign-catch: Fullscreen API may throw synchronously in restricted browser contexts
+      if (!disposed) {
+        syncFullscreenButton();
+      }
+    }
+  };
+
+  const onFullscreenChange = (): void => {
+    if (disposed) return;
+    syncFullscreenButton();
+  };
+
+  fullscreenBtn.addEventListener("click", () => {
+    sound.unlock();
+    toggleFullscreen();
+  });
+  document.addEventListener("fullscreenchange", onFullscreenChange);
+  syncFullscreenButton();
 
   const skipLink = el("a", {
     id: "skip-to-main",
@@ -1694,6 +2079,7 @@ export function mountNamesisApp(
     langSwitcherBtn,
     helpBtn,
     muteBtn,
+    fullscreenBtn,
   );
 
   const topNav = el(
@@ -1867,13 +2253,7 @@ export function mountNamesisApp(
       ((headerRoomPill.hidden && headerRoomPill.contains(activeEl)) ||
         (headerLockBtn.hidden && headerLockBtn.contains(activeEl)))
     ) {
-      const heading = screenMount.querySelector<HTMLElement>("h1");
-      if (heading) {
-        heading.tabIndex = -1;
-        heading.focus({ preventScroll: true });
-      } else {
-        screenMount.focus({ preventScroll: true });
-      }
+      focusMountedScreen(true);
     }
     if (showHeaderLock && room) {
       const locked = Boolean(room.isLocked);
@@ -1946,7 +2326,7 @@ export function mountNamesisApp(
       headerSpectatorCountLabel.textContent = "";
       lastAnnouncedSpectatorCount = null;
     }
-    syncHeaderStatusStrip();
+    syncBlockedPlayersChrome();
     syncHostStatusBanner();
   };
 
@@ -2019,7 +2399,10 @@ export function mountNamesisApp(
     if (ev.repeat) return;
     const isAltOnly = ev.altKey && !ev.ctrlKey && !ev.metaKey && !ev.shiftKey;
     const isMuteKey = ev.code === "KeyM" || ev.key === "m" || ev.key === "M" || ev.key === "\u05E6";
-    if (isAltOnly && isMuteKey) {
+    const isNoModifiers = !ev.altKey && !ev.ctrlKey && !ev.metaKey && !ev.shiftKey;
+    const isFullscreenKey = isNoModifiers && ev.code === "KeyF";
+
+    if ((isAltOnly && isMuteKey) || (isFullscreenKey && isFullscreenSupported())) {
       if (activeModal || reconnectOverlay || modalRoot.querySelector("dialog[open]")) {
         return;
       }
@@ -2029,9 +2412,11 @@ export function mountNamesisApp(
         return;
       }
       ev.preventDefault();
-      const nextMuted = sound.toggleMuted();
-      syncMuteButton();
-      showToast(nextMuted ? t("nav.mutedToast") : t("nav.unmutedToast"));
+      if (isFullscreenKey) {
+        toggleFullscreen();
+      } else {
+        toggleSoundMuted();
+      }
     }
   };
   document.addEventListener("keydown", onGlobalKeyDown);
@@ -2504,15 +2889,7 @@ export function mountNamesisApp(
     // Snapshot ranks before this round for leaderboard arrows (skip Round 1 where all players start tied at 0)
     scoringLoader.prefetch();
     databaseLoader.prefetch();
-    const scoringForRanks = scoringLoader.get();
-    previousRanks =
-      room.round <= 1 || !scoringForRanks
-        ? new Map()
-        : new Map(
-            scoringForRanks
-              .rankLeaderboard(Object.values(room.players), undefined, room.settings.country)
-              .map((e) => [e.player.id, e.rank]),
-          );
+    previousRanks = room.round <= 1 ? new Map() : buildRankMap(room);
 
     // Admit any mid-round joiners cleanly for the upcoming round and clear lobby readiness
     for (const p of Object.values(room.players)) {
@@ -2783,60 +3160,16 @@ export function mountNamesisApp(
   ): void => {
     if (!room || role !== "host") return;
     if (!allowDuringFinalizing && (room.phase !== "input" || room.isFinalizingRound)) return;
-
-    const targetRound = room.round;
-    const roundSubs = room.submissions[targetRound] ?? {};
-    const activePendingBots = Object.values(room.players).filter(
-      (p) => p.isBot && !p.joinedMidRound && !getOwnRecordValue(roundSubs, p.id),
-    );
-    if (activePendingBots.length === 0) return;
-
+    const botsMod = botsLoader.get();
+    if (!botsMod) return;
     const resolvedDb = activeDb ?? getSyncDb(resolveGameCountry(room.settings.country));
-    const normalizer = getActiveNormalizer(resolvedDb);
-    const alreadyPicked = new Set<string>(
-      Object.values(roundSubs).map((s) => normalizer.toDedupeKey(s.normalizedName)),
+    botsMod.flushPendingBotGuessesForRoom(
+      room,
+      pendingBotGuesses,
+      room.round === pendingBotGuessesRound && room.roundToken === pendingBotGuessesToken,
+      resolvedDb,
+      getActiveNormalizer(resolvedDb),
     );
-    const now = Date.now();
-
-    for (const bot of activePendingBots) {
-      const preselected =
-        room.round === pendingBotGuessesRound && room.roundToken === pendingBotGuessesToken
-          ? pendingBotGuesses.get(bot.id)
-          : undefined;
-      const botsMod = botsLoader.get();
-      const guess =
-        preselected ??
-        (resolvedDb && botsMod
-          ? botsMod.pickBotGuess(
-              room.constraint,
-              bot.botDifficulty ?? room.settings.botDifficulty,
-              resolvedDb,
-              alreadyPicked,
-              undefined,
-              normalizer.country,
-            )
-          : undefined);
-      if (!guess) continue;
-      const trimmed = String(guess || "")
-        .trim()
-        .slice(0, 60);
-      if (!trimmed) continue;
-
-      const normalized = normalizer.normalize(trimmed);
-      alreadyPicked.add(normalizer.toDedupeKey(normalized));
-      roundSubs[bot.id] = {
-        playerId: bot.id,
-        rawName: trimmed,
-        normalizedName: normalized,
-        submittedAt: now,
-      };
-      if (!room.submittedPlayerIds.includes(bot.id)) {
-        room.submittedPlayerIds = [...room.submittedPlayerIds, bot.id];
-      }
-      pendingBotGuesses.delete(bot.id);
-    }
-
-    room.submissions[targetRound] = roundSubs;
   };
 
   const beginInputPhase = (expectedToken: number): void => {
@@ -2922,6 +3255,44 @@ export function mountNamesisApp(
     }
   };
 
+  const applyExtendedPhaseTimer = (
+    phase: "input" | "results",
+    nextRemainingMs: number,
+    nextTotalMs: number,
+  ): void => {
+    if (!room) return;
+    room.roundRemainingMs = nextRemainingMs;
+    room.roundTotalDurationMs = nextTotalMs;
+
+    if (!room.isPaused) {
+      room.roundEndsAt = Date.now() + nextRemainingMs;
+      if (phaseTimerInterval !== null) {
+        timerAnchorPerfMs = performance.now();
+        timerAnchorRemainingMs = nextRemainingMs;
+        timerTotalDurationMs = Math.max(1000, nextTotalMs);
+        lastTickWholeSec = Math.ceil(nextRemainingMs / 1000);
+      } else {
+        startSyncedPhaseTimer(phase, nextRemainingMs, nextTotalMs, room.roundToken);
+      }
+    } else {
+      room.roundEndsAt = null;
+      timerTotalDurationMs = Math.max(1000, nextTotalMs);
+    }
+  };
+
+  const getEffectiveResultsAutoAdvanceSec = (settings: GameSettings): number =>
+    resolveResultsAutoAdvanceSec(settings, {
+      soloMode: isSoloSession,
+      dailyChallenge: Boolean(activeDailyChallenge),
+    });
+
+  const syncResultsAutoAdvanceView = (remainingMs: number, totalMs: number): void => {
+    if (!room) return;
+    broadcastHostRoom();
+    mountedView?.results?.patch(room);
+    mountedView?.results?.updateAutoAdvanceTimer(remainingMs, totalMs);
+  };
+
   const extendRoundTimer = (): void => {
     if (!room || role !== "host") return;
     if (room.phase !== "input" || room.isFinalizingRound) return;
@@ -2936,23 +3307,7 @@ export function mountNamesisApp(
         : room.settings.roundDurationSec * 1000;
     const nextTotalMs = baseTotalMs + ROUND_EXTENSION_MS;
 
-    room.roundRemainingMs = nextRemainingMs;
-    room.roundTotalDurationMs = nextTotalMs;
-
-    if (!room.isPaused) {
-      room.roundEndsAt = Date.now() + nextRemainingMs;
-      if (phaseTimerInterval !== null) {
-        timerAnchorPerfMs = performance.now();
-        timerAnchorRemainingMs = nextRemainingMs;
-        timerTotalDurationMs = Math.max(1000, nextTotalMs);
-        lastTickWholeSec = Math.ceil(nextRemainingMs / 1000);
-      } else {
-        startSyncedPhaseTimer("input", nextRemainingMs, nextTotalMs, room.roundToken);
-      }
-    } else {
-      room.roundEndsAt = null;
-      timerTotalDurationMs = Math.max(1000, nextTotalMs);
-    }
+    applyExtendedPhaseTimer("input", nextRemainingMs, nextTotalMs);
 
     broadcastHostRoom();
     mountedView?.input?.patchRoom(room);
@@ -2962,10 +3317,7 @@ export function mountNamesisApp(
   const canAutoAdvanceFromResults = (targetRoom: RoomState): boolean => {
     if (isSoloSession || activeDailyChallenge) return false;
     if (targetRoom.phase !== "results" || targetRoom.scoringError) return false;
-    const autoAdvanceSec = resolveResultsAutoAdvanceSec(targetRoom.settings, {
-      soloMode: isSoloSession,
-      dailyChallenge: Boolean(activeDailyChallenge),
-    });
+    const autoAdvanceSec = getEffectiveResultsAutoAdvanceSec(targetRoom.settings);
     if (autoAdvanceSec <= 0) return false;
     const isFinalRound = targetRoom.round >= targetRoom.settings.roundsCount;
     return isFinalRound || countActivePlayers(targetRoom) >= 2;
@@ -2979,9 +3331,7 @@ export function mountNamesisApp(
     room.roundRemainingMs = 0;
     room.roundTotalDurationMs = 0;
     room.roundEndsAt = null;
-    broadcastHostRoom();
-    mountedView?.results?.patch(room);
-    mountedView?.results?.updateAutoAdvanceTimer(0, 0);
+    syncResultsAutoAdvanceView(0, 0);
   };
 
   const startResultsAutoAdvanceIfEligible = (): void => {
@@ -2989,10 +3339,7 @@ export function mountNamesisApp(
     if (!canAutoAdvanceFromResults(room)) return;
     if (resultsAutoAdvanceStartedToken === room.roundToken) return;
 
-    const autoAdvanceSec = resolveResultsAutoAdvanceSec(room.settings, {
-      soloMode: isSoloSession,
-      dailyChallenge: Boolean(activeDailyChallenge),
-    });
+    const autoAdvanceSec = getEffectiveResultsAutoAdvanceSec(room.settings);
     const durationMs = autoAdvanceSec * 1000;
     if (durationMs <= 0) return;
 
@@ -3004,9 +3351,7 @@ export function mountNamesisApp(
     room.roundEndsAt = Date.now() + durationMs;
 
     startSyncedPhaseTimer("results", durationMs, durationMs, room.roundToken);
-    broadcastHostRoom();
-    mountedView?.results?.patch(room);
-    mountedView?.results?.updateAutoAdvanceTimer(durationMs, durationMs);
+    syncResultsAutoAdvanceView(durationMs, durationMs);
   };
 
   const pauseResultsAutoAdvance = (reason?: ResultsAutoAdvancePauseReason): void => {
@@ -3022,9 +3367,7 @@ export function mountNamesisApp(
     room.roundEndsAt = null;
     resultsAutoAdvancePauseReason = reason ?? null;
 
-    broadcastHostRoom();
-    mountedView?.results?.patch(room);
-    mountedView?.results?.updateAutoAdvanceTimer(remainingMs, room.roundTotalDurationMs);
+    syncResultsAutoAdvanceView(remainingMs, room.roundTotalDurationMs);
     const remainingSec = Math.max(0, Math.ceil(remainingMs / 1000));
     announcePolite(
       reason === "insights"
@@ -3048,10 +3391,7 @@ export function mountNamesisApp(
     if (!canAutoAdvanceFromResults(room)) return;
 
     const remainingMs = Math.max(0, room.roundRemainingMs);
-    const autoAdvanceSec = resolveResultsAutoAdvanceSec(room.settings, {
-      soloMode: isSoloSession,
-      dailyChallenge: Boolean(activeDailyChallenge),
-    });
+    const autoAdvanceSec = getEffectiveResultsAutoAdvanceSec(room.settings);
     const totalMs = Math.max(1000, room.roundTotalDurationMs || autoAdvanceSec * 1000);
 
     room.isPaused = false;
@@ -3064,9 +3404,7 @@ export function mountNamesisApp(
 
     room.roundEndsAt = Date.now() + remainingMs;
     startSyncedPhaseTimer("results", remainingMs, totalMs, room.roundToken);
-    broadcastHostRoom();
-    mountedView?.results?.patch(room);
-    mountedView?.results?.updateAutoAdvanceTimer(remainingMs, totalMs);
+    syncResultsAutoAdvanceView(remainingMs, totalMs);
     const remainingSec = Math.max(0, Math.ceil(remainingMs / 1000));
     announcePolite(t("results.srResumed", { sec: remainingSec }));
   };
@@ -3087,35 +3425,13 @@ export function mountNamesisApp(
 
     const currentRemainingMs = computeCurrentRemainingMs();
     const nextRemainingMs = currentRemainingMs + RESULTS_AUTO_ADVANCE_EXTENSION_MS;
-    const autoAdvanceSec = resolveResultsAutoAdvanceSec(room.settings, {
-      soloMode: isSoloSession,
-      dailyChallenge: Boolean(activeDailyChallenge),
-    });
+    const autoAdvanceSec = getEffectiveResultsAutoAdvanceSec(room.settings);
     const baseTotalMs =
       room.roundTotalDurationMs > 0 ? room.roundTotalDurationMs : autoAdvanceSec * 1000;
     const nextTotalMs = baseTotalMs + RESULTS_AUTO_ADVANCE_EXTENSION_MS;
 
-    room.roundRemainingMs = nextRemainingMs;
-    room.roundTotalDurationMs = nextTotalMs;
-
-    if (!room.isPaused) {
-      room.roundEndsAt = Date.now() + nextRemainingMs;
-      if (phaseTimerInterval !== null) {
-        timerAnchorPerfMs = performance.now();
-        timerAnchorRemainingMs = nextRemainingMs;
-        timerTotalDurationMs = Math.max(1000, nextTotalMs);
-        lastTickWholeSec = Math.ceil(nextRemainingMs / 1000);
-      } else {
-        startSyncedPhaseTimer("results", nextRemainingMs, nextTotalMs, room.roundToken);
-      }
-    } else {
-      room.roundEndsAt = null;
-      timerTotalDurationMs = Math.max(1000, nextTotalMs);
-    }
-
-    broadcastHostRoom();
-    mountedView?.results?.patch(room);
-    mountedView?.results?.updateAutoAdvanceTimer(nextRemainingMs, nextTotalMs);
+    applyExtendedPhaseTimer("results", nextRemainingMs, nextTotalMs);
+    syncResultsAutoAdvanceView(nextRemainingMs, nextTotalMs);
     const remainingSec = Math.max(0, Math.ceil(nextRemainingMs / 1000));
     announcePolite(t("results.srExtended10s", { sec: remainingSec }));
   };
@@ -3129,14 +3445,19 @@ export function mountNamesisApp(
     }
   };
 
-  const syncHostAfterPlayerDeparture = (): void => {
+  const stopResultsAutoAdvanceIfIneligible = (targetRoom: RoomState): boolean => {
     if (
-      room &&
-      room.phase === "results" &&
-      !canAutoAdvanceFromResults(room) &&
-      (phaseTimerInterval !== null || room.roundTotalDurationMs > 0 || room.isPaused)
+      !canAutoAdvanceFromResults(targetRoom) &&
+      (phaseTimerInterval !== null || targetRoom.roundTotalDurationMs > 0 || targetRoom.isPaused)
     ) {
       stopResultsAutoAdvance();
+      return true;
+    }
+    return false;
+  };
+
+  const syncHostAfterPlayerDeparture = (): void => {
+    if (room && room.phase === "results" && stopResultsAutoAdvanceIfIneligible(room)) {
       return;
     }
     broadcastHostRoom();
@@ -3191,6 +3512,18 @@ export function mountNamesisApp(
     maybeAdvanceInputRound();
   };
 
+  const transitionRoomToResultsPhase = (targetRoom: RoomState): void => {
+    targetRoom.isFinalizingRound = false;
+    targetRoom.isPaused = false;
+    targetRoom.roundRemainingMs = 0;
+    targetRoom.roundTotalDurationMs = 0;
+    targetRoom.roundEndsAt = null;
+    resultsAutoAdvancePauseReason = null;
+    targetRoom.phase = "results";
+    broadcastHostRoom({ immediateStorage: true });
+    syncScreenView();
+  };
+
   const finalizeRound = async (options?: {
     flushPendingBots?: boolean;
     allowRetry?: boolean;
@@ -3232,6 +3565,7 @@ export function mountNamesisApp(
     const activePlayers = Object.values(room.players).filter((p) => !p.joinedMidRound);
 
     let results: RoundResult[] = [];
+    let scoringModForApply: typeof import("@/engine/scoring") | null = null;
     let failureStage: ScoringErrorKind = "db_load_failed";
     try {
       const activeDb = await ensureHostDb(resolveGameCountry(room.settings.country));
@@ -3240,6 +3574,7 @@ export function mountNamesisApp(
       }
       failureStage = "scoring_failed";
       const scoringMod = await scoringLoader.load();
+      scoringModForApply = scoringMod;
       if (isStaleFinalizingRound()) {
         return;
       }
@@ -3295,16 +3630,8 @@ export function mountNamesisApp(
 
     pendingFlushBotsOnRetry = false;
     room.scoringError = null;
-    scoringLoader.get()?.applyRoundResultsToRoom(room, targetRound, results);
-    room.isFinalizingRound = false;
-    room.isPaused = false;
-    room.roundRemainingMs = 0;
-    room.roundTotalDurationMs = 0;
-    room.roundEndsAt = null;
-    resultsAutoAdvancePauseReason = null;
-    room.phase = "results";
-    broadcastHostRoom({ immediateStorage: true });
-    syncScreenView();
+    scoringModForApply?.applyRoundResultsToRoom(room, targetRound, results);
+    transitionRoomToResultsPhase(room);
   };
 
   const retryFinalizeRound = (): void => {
@@ -3330,15 +3657,7 @@ export function mountNamesisApp(
     } else {
       room.roundResults[targetRound] = [];
     }
-    room.isFinalizingRound = false;
-    room.isPaused = false;
-    room.roundRemainingMs = 0;
-    room.roundTotalDurationMs = 0;
-    room.roundEndsAt = null;
-    resultsAutoAdvancePauseReason = null;
-    room.phase = "results";
-    broadcastHostRoom({ immediateStorage: true });
-    syncScreenView();
+    transitionRoomToResultsPhase(room);
   };
 
   const advanceFromResults = (): void => {
@@ -3352,58 +3671,58 @@ export function mountNamesisApp(
     if (room.round >= room.settings.roundsCount) {
       const activeCountry = room.settings.country ?? DEFAULT_COUNTRY_CODE;
       const scoringMod = scoringLoader.get();
+      const targetRoom = room;
+      const resolveLocalPodiumStanding = (playerId: string) => {
+        const soloPlayer = getOwnRecordValue(targetRoom.players, playerId);
+        if (!soloPlayer || !scoringMod) return null;
+        const standings = scoringMod.rankLeaderboard(
+          Object.values(targetRoom.players),
+          undefined,
+          targetRoom.settings.country,
+        );
+        const soloEntry = standings.find((entry) => entry.player.id === playerId);
+        return { soloPlayer, soloEntry, scoringMod };
+      };
       if (activeDailyChallenge && localPlayerId) {
-        const soloPlayer = getOwnRecordValue(room.players, localPlayerId);
-        if (soloPlayer) {
-          if (scoringMod) {
-            const standings = scoringMod.rankLeaderboard(
-              Object.values(room.players),
-              undefined,
-              room.settings.country,
-            );
-            const soloEntry = standings.find((entry) => entry.player.id === localPlayerId);
-            const rounds = scoringMod.extractDailyRoundOutcomes(
-              room,
-              localPlayerId,
-              DAILY_ROUNDS_COUNT,
-            );
-            const recorded = scoringMod.recordDailyChallengeResult(
-              {
-                dateKey: activeDailyChallenge.dateKey,
-                puzzleNumber: activeDailyChallenge.puzzleNumber,
-                score: soloPlayer.score,
-                rank: soloEntry?.rank ?? 1,
-                rounds,
-              },
-              undefined,
-              activeCountry,
-            );
-            const todayDateKey = getDailyDateKey(undefined, activeCountry);
-            const isArchive = activeDailyChallenge.dateKey !== todayDateKey;
-            lastDailyPodiumInfo = {
+        const standing = resolveLocalPodiumStanding(localPlayerId);
+        if (standing) {
+          const { soloPlayer, soloEntry, scoringMod: activeScoring } = standing;
+          const rounds = activeScoring.extractDailyRoundOutcomes(
+            room,
+            localPlayerId,
+            DAILY_ROUNDS_COUNT,
+          );
+          const recorded = activeScoring.recordDailyChallengeResult(
+            {
               dateKey: activeDailyChallenge.dateKey,
               puzzleNumber: activeDailyChallenge.puzzleNumber,
-              score: recorded.result.score,
-              streak: isArchive ? 0 : getEffectiveDailyStreak(recorded.state, todayDateKey),
-              bestStreak: recorded.state.bestStreak,
-              rounds: recorded.result.rounds,
-              challenger: activeDailyChallenge.challenger ?? null,
-              isArchive,
-            };
-          }
+              score: soloPlayer.score,
+              rank: soloEntry?.rank ?? 1,
+              rounds,
+            },
+            undefined,
+            activeCountry,
+          );
+          const todayDateKey = getDailyDateKey(undefined, activeCountry);
+          const isArchive = activeDailyChallenge.dateKey !== todayDateKey;
+          lastDailyPodiumInfo = {
+            dateKey: activeDailyChallenge.dateKey,
+            puzzleNumber: activeDailyChallenge.puzzleNumber,
+            score: recorded.result.score,
+            streak: isArchive ? 0 : getEffectiveDailyStreak(recorded.state, todayDateKey),
+            bestStreak: recorded.state.bestStreak,
+            rounds: recorded.result.rounds,
+            challenger: activeDailyChallenge.challenger ?? null,
+            isArchive,
+          };
         }
       } else if (isSoloSession && localPlayerId) {
-        const soloPlayer = getOwnRecordValue(room.players, localPlayerId);
-        if (soloPlayer && scoringMod) {
-          const standings = scoringMod.rankLeaderboard(
-            Object.values(room.players),
-            undefined,
-            room.settings.country,
-          );
-          const soloEntry = standings.find((entry) => entry.player.id === localPlayerId);
-          const matchRarest = scoringMod.findPlayerRarestValidName(room, localPlayerId);
+        const standing = resolveLocalPodiumStanding(localPlayerId);
+        if (standing) {
+          const { soloPlayer, soloEntry, scoringMod: activeScoring } = standing;
+          const matchRarest = activeScoring.findPlayerRarestValidName(room, localPlayerId);
           lastSoloMatchRarest = matchRarest;
-          lastSoloPodiumRecord = scoringMod.recordSoloGameResult(
+          lastSoloPodiumRecord = activeScoring.recordSoloGameResult(
             {
               won: soloEntry?.rank === 1,
               score: soloPlayer.score,
@@ -3432,9 +3751,7 @@ export function mountNamesisApp(
     resultsRevealCompletedToken = -1;
     resultsAutoAdvancePauseReason = null;
     activeDailyChallenge = null;
-    lastDailyPodiumInfo = null;
-    lastSoloPodiumRecord = null;
-    lastSoloMatchRarest = null;
+    clearPodiumRecords();
 
     room.roundToken += 1;
     room.isFinalizingRound = false;
@@ -3608,14 +3925,12 @@ export function mountNamesisApp(
       }
     }
     if (!entry && !hadId) {
-      if (room.phase === "lobby") {
-        mountedView?.lobby?.patch(room, getEffectiveRoomPeerStatus(), getActiveBlockedPlayers());
-      }
+      dismissActiveKickUnblockToast(playerId);
+      syncBlockedPlayersChrome();
       return false;
     }
-    if (room.phase === "lobby") {
-      mountedView?.lobby?.patch(room, getEffectiveRoomPeerStatus(), getActiveBlockedPlayers());
-    }
+    dismissActiveKickUnblockToast(playerId);
+    syncBlockedPlayersChrome();
     const label = entry?.nickname ?? t("app.defaultKickedLabel");
     showToast(t("app.playerUnblocked", { name: label }));
     return true;
@@ -3626,9 +3941,7 @@ export function mountNamesisApp(
     pruneKickBlocklist();
     const count = blockedPlayers.size;
     clearKickBlocklist();
-    if (room.phase === "lobby") {
-      mountedView?.lobby?.patch(room, getEffectiveRoomPeerStatus(), getActiveBlockedPlayers());
-    }
+    syncBlockedPlayersChrome();
     if (count > 0) {
       showToast(count === 1 ? t("app.singleBlockCleared") : t("app.allBlocksCleared", { count }));
     }
@@ -3688,12 +4001,7 @@ export function mountNamesisApp(
     }
 
     if (room.phase === "results") {
-      if (
-        !canAutoAdvanceFromResults(room) &&
-        (phaseTimerInterval !== null || room.roundTotalDurationMs > 0 || room.isPaused)
-      ) {
-        stopResultsAutoAdvance();
-      } else {
+      if (!stopResultsAutoAdvanceIfIneligible(room)) {
         broadcastHostRoom();
         if (resultsAutoAdvancePauseReason === "kick") {
           clearResultsAutoAdvanceKickPauseReason();
@@ -3719,7 +4027,10 @@ export function mountNamesisApp(
     } else if (target.isBot) {
       showToast(t("app.playerRemovedRoom", { name: target.nickname }));
     } else {
+      syncBlockedPlayersChrome();
       showToast(t("app.playerRemovedBlocked", { name: target.nickname }), {
+        persistAcrossNav: true,
+        tag: getKickUnblockToastTag(target.id),
         action: {
           label: t("app.unblock"),
           ariaLabel: t("app.unblockAria", { name: target.nickname }),
@@ -3731,160 +4042,238 @@ export function mountNamesisApp(
     }
   };
 
-  const createAppHostTransport = (
-    createTransport: typeof import("@/network/hostTransport").createHostTransport,
-  ): HostTransport => {
-    const roomEngine = roomEngineLoader.get();
-    const clientHandlers = roomEngine?.createHostRoomEventHandlers({
+  const createAppHostTransportContext =
+    (): import("./hostTransportBridge").AppHostTransportContext => ({
+      isDisposed: () => disposed,
       getRoom: () => room,
-      isHost: () => role === "host",
-      getActiveUiLocale,
-      getDefaultSpectatorNickname,
+      getRole: () => role,
+      isSoloSession: () => isSoloSession,
+      getHostBatchDepth: () => hostBatchDepth,
+      setHostBatchDepth: (depth) => {
+        hostBatchDepth = depth;
+      },
+      consumeHostBatchFlags: () => {
+        const flags = {
+          shouldPersistImmediately: hostBatchPendingImmediateStorage,
+          shouldScheduleStorage: hostBatchPendingScheduledStorage,
+          shouldPatchView: hostBatchPendingViewPatch,
+        };
+        resetHostBatchPending();
+        return flags;
+      },
+      persistHostSessionNow,
+      scheduleHostStorageSave,
+      applyActiveRoomViewPatch,
+      getPeerStatus: () => peerStatus,
+      setPeerStatus: (status) => {
+        peerStatus = status;
+      },
+      getHostHadConnectionDrop: () => hostHadConnectionDrop,
+      setHostHadConnectionDrop: (dropped) => {
+        hostHadConnectionDrop = dropped;
+      },
+      isHostAlertStatus,
+      showToast,
+      syncHeaderChrome,
+      syncHostStatusBanner,
+      patchLobbyView: (activeRoom) => {
+        mountedView?.lobby?.patch(activeRoom, getEffectiveRoomPeerStatus());
+      },
+      hostPlayerIdFor,
+      setLocalPlayerId: (id) => {
+        localPlayerId = id;
+      },
+      broadcastHostRoom,
+      patchActiveRoomView,
       localizeJoinRejectCode,
       isPlayerBlockedFromRoom,
-      isInHostBatch: () => hostBatchDepth > 0,
-      broadcastHostRoom,
-      syncHeaderChrome,
-      patchActiveRoomView,
-      playJoinCue: () => playCue("join"),
+      getDefaultSpectatorNickname,
+      getActiveUiLocale,
+      playCue,
       recordHostSubmission,
       dispatchHostReactionBurst,
       syncHostAfterPlayerDeparture,
     });
-    const inactiveReject = () => ({
-      accepted: false as const,
-      reasonCode: "ROOM_INACTIVE" as const,
-      reason: localizeJoinRejectCode("ROOM_INACTIVE", false),
-    });
-
-    return createTransport({
-      onBatchStart: () => {
-        hostBatchDepth += 1;
-      },
-      onBatchEnd: () => {
-        if (hostBatchDepth <= 0) return;
-        hostBatchDepth -= 1;
-        if (hostBatchDepth > 0) return;
-
-        const shouldPersistImmediately = hostBatchPendingImmediateStorage;
-        const shouldScheduleStorage = hostBatchPendingScheduledStorage;
-        const shouldPatchView = hostBatchPendingViewPatch;
-        resetHostBatchPending();
-
-        if (disposed || !room || role !== "host") return;
-
-        if (!isSoloSession) {
-          if (shouldPersistImmediately) {
-            persistHostSessionNow();
-          } else if (shouldScheduleStorage) {
-            scheduleHostStorageSave();
-          }
-        }
-
-        if (shouldPatchView) {
-          applyActiveRoomViewPatch();
-        }
-      },
-      onPeerStatusChange: (status, activeCode) => {
-        if (disposed || !room || role !== "host") return;
-        const wasDropped = hostHadConnectionDrop;
-        peerStatus = status;
-        if (isHostAlertStatus(status)) {
-          hostHadConnectionDrop = true;
-        } else if (status === "ready" && wasDropped) {
-          hostHadConnectionDrop = false;
-          if (!isSoloSession) {
-            showToast(t("app.reconnected"));
-          }
-        }
-        if (activeCode && room.code !== activeCode) {
-          room.code = activeCode;
-          syncHeaderChrome();
-        } else {
-          syncHostStatusBanner();
-        }
-        mountedView?.lobby?.patch(room, getEffectiveRoomPeerStatus());
-      },
-      onRoomCodeChanged: (newCode) => {
-        if (disposed || !room || role !== "host") return;
-        const oldHostId = hostPlayerIdFor(room.code);
-        const newHostId = hostPlayerIdFor(newCode);
-        const existingHost = getOwnRecordValue(room.players, oldHostId);
-        if (existingHost) {
-          delete room.players[oldHostId];
-          room.players[newHostId] = { ...existingHost, id: newHostId };
-          localPlayerId = newHostId;
-        }
-        room.code = newCode;
-        syncHeaderChrome();
-        broadcastHostRoom({ immediateStorage: true });
-        mountedView?.lobby?.patch(room, getEffectiveRoomPeerStatus());
-      },
-      onClientJoin: clientHandlers?.onClientJoin ?? inactiveReject,
-      onClientUpdateAvatar: clientHandlers?.onClientUpdateAvatar ?? (() => {}),
-      onClientUpdateNickname: clientHandlers?.onClientUpdateNickname ?? (() => {}),
-      onClientSetReady: clientHandlers?.onClientSetReady ?? (() => {}),
-      onClientClaimSeat: clientHandlers?.onClientClaimSeat ?? inactiveReject,
-      onClientSubmit: clientHandlers?.onClientSubmit ?? (() => {}),
-      onClientReaction: clientHandlers?.onClientReaction ?? (() => {}),
-      onClientLeave: clientHandlers?.onClientLeave ?? (() => {}),
-      onPeerDisconnected: clientHandlers?.onPeerDisconnected ?? (() => {}),
-    });
-  };
 
   const startDeferredHostTransport = (startTransport: (transport: HostTransport) => void): void => {
     const transportGen = ++transportGeneration;
-    runDeferredModule(
-      hostTransportLoader,
-      (mod, isAsync) => {
-        if (
-          disposed ||
-          transportGen !== transportGeneration ||
-          screen !== "room" ||
-          role !== "host" ||
-          !room ||
-          isSoloSession
-        ) {
-          return;
-        }
-        const transport = createAppHostTransport(mod.createHostTransport);
-        hostTransport = transport;
-        startTransport(transport);
-        if (isAsync) {
-          broadcastHostRoom({ immediateStorage: true });
-        }
-      },
-      (err) => {
-        reportDiagnostic("ui.transport_import", err, {
-          level: "error",
-          failureStage: "host_transport_import",
-          transportMode: "host",
-          errorKind: classifyErrorKind(err),
-        });
-        if (
-          disposed ||
-          transportGen !== transportGeneration ||
-          screen !== "room" ||
-          role !== "host"
-        ) {
-          return;
-        }
-        peerStatus = "offline";
-        syncHostStatusBanner();
-        if (room) {
-          mountedView?.lobby?.patch(room, getEffectiveRoomPeerStatus());
-        }
-        showToast(t("app.transportLoadErr"));
-      },
+    const finishStart = (
+      transportMod: typeof import("@/network/hostTransport"),
+      bridgeMod: typeof import("./hostTransportBridge"),
+      isAsync: boolean,
+    ): void => {
+      if (
+        disposed ||
+        transportGen !== transportGeneration ||
+        screen !== "room" ||
+        role !== "host" ||
+        !room ||
+        isSoloSession
+      ) {
+        return;
+      }
+      const transport = bridgeMod.createAppHostTransportWithBridge(
+        transportMod.createHostTransport,
+        createAppHostTransportContext(),
+      );
+      hostTransport = transport;
+      startTransport(transport);
+      if (isAsync) {
+        broadcastHostRoom({ immediateStorage: true });
+      }
+    };
+
+    const handleLoadError = (err: unknown): void => {
+      reportDiagnostic("ui.transport_import", err, {
+        level: "error",
+        failureStage: "host_transport_import",
+        transportMode: "host",
+        errorKind: classifyErrorKind(err),
+      });
+      if (
+        disposed ||
+        transportGen !== transportGeneration ||
+        screen !== "room" ||
+        role !== "host"
+      ) {
+        return;
+      }
+      peerStatus = "offline";
+      syncHostStatusBanner();
+      if (room) {
+        mountedView?.lobby?.patch(room, getEffectiveRoomPeerStatus());
+      }
+      showToast(t("app.transportLoadErr"));
+    };
+
+    const cachedTransport = hostTransportLoader.get();
+    const cachedBridge = hostTransportBridgeLoader.get();
+    if (cachedTransport && cachedBridge) {
+      finishStart(cachedTransport, cachedBridge, false);
+      return;
+    }
+
+    void Promise.all([hostTransportLoader.load(), hostTransportBridgeLoader.load()])
+      .then(([transportMod, bridgeMod]) => {
+        finishStart(transportMod, bridgeMod, true);
+      })
+      .catch(handleLoadError);
+  };
+
+  const notifyExistingScreenRecoveryError = (recoveryKey: string): boolean => {
+    if (mountedView?.key !== recoveryKey || !mountedView.recovery) {
+      return false;
+    }
+    mountedView.recovery.setBusy(false);
+    mountedView.recovery.resetAnnouncement();
+    mountedView.recovery.announceError();
+    showToast(t("app.screenLoadErr"));
+    return true;
+  };
+
+  const clearPodiumRecords = (): void => {
+    lastDailyPodiumInfo = null;
+    lastSoloPodiumRecord = null;
+    lastSoloMatchRarest = null;
+  };
+
+  const buildRankMap = (targetRoom: RoomState): Map<string, number> => {
+    const scoring = scoringLoader.get();
+    if (!scoring) return new Map();
+    return new Map(
+      scoring
+        .rankLeaderboard(Object.values(targetRoom.players), undefined, targetRoom.settings.country)
+        .map((e) => [e.player.id, e.rank]),
     );
   };
 
+  const resetHostSessionTransientState = (): void => {
+    clearPodiumRecords();
+    hostDisconnected = false;
+    hostHadConnectionDrop = false;
+    pendingPlayerSubmitRound = null;
+    submittedSoundRound = -1;
+  };
+
+  const setHomeJoinError = (error: HomeErrorDescriptor, field: HomeJoinErrorField): string => {
+    homeError = error;
+    homeErrorField = field;
+    homeCanSpectate = false;
+    homeSpectatorCount = 0;
+    const errorMessage = resolveHomeErrorMessage();
+    mountedView?.home?.updateJoinStatus(false, errorMessage, homeErrorField);
+    return errorMessage;
+  };
+
+  const relocalizeHostBots = (
+    country: GameCountry,
+    onAsyncApplied: () => void,
+    failureStage: "country_relocalize" | "locale_relocalize",
+  ): boolean => {
+    if (!room) return false;
+    const syncBots = botsLoader.get();
+    if (syncBots) {
+      room.players = syncBots.relocalizeBotsForCountry(room.players, country, getActiveUiLocale());
+      return true;
+    }
+    if (Object.values(room.players).some((p) => p.isBot)) {
+      const targetRoomCode = room.code;
+      void botsLoader
+        .load()
+        .then((botsMod) => {
+          if (disposed || !room || role !== "host" || room.code !== targetRoomCode) {
+            return;
+          }
+          if (!Object.values(room.players).some((p) => p.isBot)) {
+            return;
+          }
+          room.players = botsMod.relocalizeBotsForCountry(
+            room.players,
+            room.settings.country,
+            getActiveUiLocale(),
+          );
+          if (failureStage === "locale_relocalize") {
+            syncStoredPlayerNicknames(room);
+          }
+          broadcastHostRoom();
+          onAsyncApplied();
+        })
+        .catch((err) => {
+          reportDiagnostic("ui.bots_load", err, {
+            failureStage,
+            ...(failureStage === "country_relocalize" ? { country } : {}),
+            errorKind: classifyErrorKind(err),
+          });
+          if (disposed || !room || role !== "host" || room.code !== targetRoomCode) {
+            return;
+          }
+          showToast(t("app.botsLoadErr"));
+        });
+    }
+    return false;
+  };
+
+  const patchCurrentPlayerSession = (
+    patch: Partial<
+      Pick<
+        NonNullable<ReturnType<typeof loadPlayerSession>>,
+        "avatarEmoji" | "avatarColor" | "nickname"
+      >
+    >,
+  ): void => {
+    if (!room) return;
+    const currentSession = loadPlayerSession();
+    if (currentSession && sanitizeRoomCode(currentSession.roomCode) === room.code) {
+      savePlayerSession({
+        ...currentSession,
+        ...patch,
+        savedAt: Date.now(),
+      });
+    }
+  };
+
   const showSessionLoadRecovery = (recoveryKey: string, onRetry: () => void): void => {
-    if (mountedView?.key === recoveryKey && mountedView.recovery) {
-      mountedView.recovery.setBusy(false);
-      mountedView.recovery.resetAnnouncement();
-      mountedView.recovery.announceError();
-      showToast(t("app.screenLoadErr"));
+    if (notifyExistingScreenRecoveryError(recoveryKey)) {
       return;
     }
     const hadPreviousView = mountedView !== null;
@@ -4048,14 +4437,8 @@ export function mountNamesisApp(
               challenger: options.dailyChallenge.challenger ?? null,
             }
           : null;
-      lastDailyPodiumInfo = null;
-      lastSoloPodiumRecord = null;
-      lastSoloMatchRarest = null;
+      resetHostSessionTransientState();
       peerStatus = options.soloMode ? "offline" : "connecting";
-      hostDisconnected = false;
-      hostHadConnectionDrop = false;
-      pendingPlayerSubmitRound = null;
-      submittedSoundRound = -1;
       previousRanks = new Map();
 
       if (options.soloMode) {
@@ -4183,11 +4566,9 @@ export function mountNamesisApp(
     teardownTransports();
 
     const finishResumeHostSession = (): void => {
-      const restoredRoom = JSON.parse(JSON.stringify(saved.room)) as RoomState;
-      restoredRoom.settings = {
-        ...restoredRoom.settings,
-        country: resolveGameCountry(restoredRoom.settings?.country),
-      };
+      const roomEngine = roomEngineLoader.get();
+      if (!roomEngine) return;
+      const restoredRoom = roomEngine.cloneSavedHostRoomForResume(saved.room);
       // Begin loading the restored room's country dataset in parallel
       void ensureHostDb(restoredRoom.settings.country).catch((err) => {
         reportDiagnostic("ui.db_preload", err, {
@@ -4199,33 +4580,15 @@ export function mountNamesisApp(
           showToast(getNamesDbLoadErrToast());
         }
       });
-      restoredRoom.isLocked = Boolean(restoredRoom.isLocked);
-      restoredRoom.spectators = restoredRoom.spectators ?? {};
       clearKickBlocklist();
-      for (const player of Object.values(restoredRoom.players)) {
-        if (!player.isBot && !player.isHost) {
-          player.connected = false;
-        } else {
-          player.connected = true;
-        }
-      }
-      for (const spectator of Object.values(restoredRoom.spectators)) {
-        spectator.connected = false;
-      }
 
       role = "host";
       room = restoredRoom;
       screen = "room";
       isSoloSession = false;
       activeDailyChallenge = null;
-      lastDailyPodiumInfo = null;
-      lastSoloPodiumRecord = null;
-      lastSoloMatchRarest = null;
+      resetHostSessionTransientState();
       peerStatus = "connecting";
-      hostDisconnected = false;
-      hostHadConnectionDrop = false;
-      pendingPlayerSubmitRound = null;
-      submittedSoundRound = -1;
       hostNickname = saved.hostNickname || getDefaultHostNickname();
       if (restoredRoom.settings.hostPlays) {
         const defaultHostId = hostPlayerIdFor(restoredRoom.code);
@@ -4243,18 +4606,7 @@ export function mountNamesisApp(
       scoringLoader.prefetch();
       hostStatusBannerLoader.prefetch();
       reactionsLoader.prefetch();
-      const scoringForResume = scoringLoader.get();
-      previousRanks = scoringForResume
-        ? new Map(
-            scoringForResume
-              .rankLeaderboard(
-                Object.values(restoredRoom.players),
-                undefined,
-                restoredRoom.settings.country,
-              )
-              .map((e) => [e.player.id, e.rank]),
-          )
-        : new Map();
+      previousRanks = buildRankMap(restoredRoom);
 
       startDeferredHostTransport((transport) => {
         transport.start(
@@ -4452,14 +4804,8 @@ export function mountNamesisApp(
   ): void => {
     if (connectivity.isOffline()) {
       sound.unlock();
-      homeError = { kind: "i18n", key: "offJ" };
-      homeErrorField = null;
-      homeCanSpectate = false;
-      homeSpectatorCount = 0;
-      const errorMessage = resolveHomeErrorMessage();
       mountedView?.home?.setOffline(true);
-      mountedView?.home?.updateJoinStatus(false, errorMessage, null);
-      showToast(errorMessage);
+      showToast(setHomeJoinError({ kind: "i18n", key: "offJ" }, null));
       return;
     }
     const allowFreshFallback = options.allowFreshFallback ?? true;
@@ -4483,19 +4829,11 @@ export function mountNamesisApp(
     }
 
     if (!isValidRoomCode(code)) {
-      homeError = { kind: "i18n", key: "app.invalidRoomCode" };
-      homeErrorField = "room";
-      homeCanSpectate = false;
-      homeSpectatorCount = 0;
-      mountedView?.home?.updateJoinStatus(false, resolveHomeErrorMessage(), homeErrorField);
+      setHomeJoinError({ kind: "i18n", key: "app.invalidRoomCode" }, "room");
       return;
     }
     if (!asSpectator && (nickname.length < 2 || nickname.length > 18)) {
-      homeError = { kind: "i18n", key: "app.invalidNickname" };
-      homeErrorField = "nick";
-      homeCanSpectate = false;
-      homeSpectatorCount = 0;
-      mountedView?.home?.updateJoinStatus(false, resolveHomeErrorMessage(), homeErrorField);
+      setHomeJoinError({ kind: "i18n", key: "app.invalidNickname" }, "nick");
       return;
     }
 
@@ -4556,187 +4894,104 @@ export function mountNamesisApp(
           isValidAvatarColor(latestSession.avatarColor),
       );
 
-    const startClientWithModule = (mod: typeof import("@/network/clientTransport")): void => {
+    const startClientWithModules = (
+      mod: typeof import("@/network/clientTransport"),
+      bridgeMod: typeof import("./hostTransportBridge"),
+    ): void => {
       if (disposed || transportGen !== transportGeneration || !isJoining) {
         return;
       }
-      clientTransport = mod.createClientTransport({
-        onStatusChange: (status) => {
-          if (disposed) return;
+      clientTransport = bridgeMod.createAppClientTransportWithBridge(mod.createClientTransport, {
+        code,
+        nickname,
+        isRejoin,
+        allowFreshFallback,
+        asSpectator,
+        hasExplicitAvatar,
+        activeAvatar,
+        savedReconnectToken,
+        isDisposed: () => disposed,
+        getScreen: () => screen,
+        setScreen: (next) => {
+          screen = next;
+        },
+        getRoom: () => room,
+        getRole: () => role,
+        setRole: (next) => {
+          role = next;
+        },
+        getPreferredAvatar: () => preferredAvatar,
+        getClientTransport: () => clientTransport,
+        setPeerStatus: (status) => {
           peerStatus = status;
-          if (status === "ready") {
-            setReconnectOverlayVisible(false);
-          } else {
-            clearSeatClaimTimeout();
-            if (status === "reconnecting" && screen === "room") {
-              syncReconnectOverlay(
-                clientTransport?.reconnectState ?? {
-                  state: "reconnecting",
-                  attempt: 1,
-                  maxAttempts: 3,
-                  reason: null,
-                },
-              );
-            }
-          }
-          if (room && room.phase === "lobby") {
-            mountedView?.lobby?.patch(room, getEffectiveRoomPeerStatus());
-          }
         },
-        onReconnectStateChange: (state) => {
-          if (disposed) return;
-          syncReconnectOverlay(state);
+        setIsJoining: (joining) => {
+          isJoining = joining;
         },
-        onJoinAck: (ack) => {
-          if (disposed) return;
-          clearJoinTimeout();
-          clearSeatClaimTimeout();
-          isJoining = false;
-
-          if (!ack.accepted) {
-            if (isRejoin) {
-              clearPlayerSession();
-              mountedView?.home?.clearResumeSession();
-              if (allowFreshFallback && isInvalidReconnectTokenReason(ack)) {
-                teardownTransports();
-                joinExistingRoom(code, nickname, hasExplicitAvatar ? activeAvatar : undefined, {
-                  allowFreshFallback: false,
-                  asSpectator,
-                });
-                return;
-              }
-              updateUrlRoomParam(null);
-              isDeepLinked = false;
-              initialRoomCode = "";
-              mountedView?.home?.clearDeepLink({ preserveRoomCode: true });
-            }
-            teardownTransports();
-            homeError = {
-              kind: "joinReject",
-              ack: {
-                reasonCode: ack.reasonCode,
-                reason: ack.reason,
-                canSpectate: ack.canSpectate,
-              },
-            };
-            homeErrorField = "form";
-            homeCanSpectate = Boolean(ack.canSpectate);
-            homeSpectatorCount =
-              typeof ack.spectatorCount === "number" && ack.spectatorCount > 0
-                ? ack.spectatorCount
-                : 0;
-            mountedView?.home?.updateJoinStatus(false, resolveHomeErrorMessage(), homeErrorField, {
-              canSpectate: homeCanSpectate,
-              spectatorCount: homeSpectatorCount,
-            });
-            return;
-          }
-
-          const prevRole = role;
-          const resolvedClientRole: "player" | "spectator" =
-            ack.role === "spectator"
-              ? "spectator"
-              : ack.role === "player"
-                ? "player"
-                : asSpectator
-                  ? "spectator"
-                  : "player";
-          const promotedFromSpectator = prevRole === "spectator" && resolvedClientRole === "player";
-          role = resolvedClientRole;
-          const existingSession = loadPlayerSession();
-          const finalNick = ack.assignedNickname || existingSession?.nickname || nickname;
-          localPlayerId = ack.playerId;
-          const syncedPromotedPlayer = ack.room
-            ? getOwnRecordValue(ack.room.players, ack.playerId)
-            : undefined;
-          const resolvedAvatarEmoji =
-            syncedPromotedPlayer?.avatarEmoji ??
-            (promotedFromSpectator ? preferredAvatar.emoji : activeAvatar.emoji);
-          const resolvedAvatarColor =
-            syncedPromotedPlayer?.avatarColor ??
-            (promotedFromSpectator ? preferredAvatar.color : activeAvatar.color);
-          savePlayerSession({
-            playerId: ack.playerId,
-            roomCode: code,
-            nickname: finalNick,
-            role: resolvedClientRole,
-            avatarEmoji: resolvedAvatarEmoji,
-            avatarColor: resolvedAvatarColor,
-            reconnectToken:
-              ack.reconnectToken ?? existingSession?.reconnectToken ?? savedReconnectToken,
-            savedAt: Date.now(),
+        setLocalPlayerId: (id) => {
+          localPlayerId = id;
+        },
+        setReconnectOverlayVisible,
+        syncReconnectOverlay,
+        clearJoinTimeout,
+        clearSeatClaimTimeout,
+        patchLobbyView: (activeRoom) => {
+          mountedView?.lobby?.patch(activeRoom, getEffectiveRoomPeerStatus());
+        },
+        resetLobbyClaimPending: () => {
+          mountedView?.lobby?.resetClaimPending?.();
+        },
+        clearHomeResumeSession: () => {
+          mountedView?.home?.clearResumeSession();
+        },
+        clearHomeDeepLink: () => {
+          mountedView?.home?.clearDeepLink({ preserveRoomCode: true });
+        },
+        isInvalidReconnectTokenReason,
+        teardownTransports,
+        retryFreshJoin: () => {
+          joinExistingRoom(code, nickname, hasExplicitAvatar ? activeAvatar : undefined, {
+            allowFreshFallback: false,
+            asSpectator,
           });
-          updateUrlRoomParam(code);
-
-          if (promotedFromSpectator) {
-            syncHeaderChrome();
-            showToast(t("app.seatClaimed"));
-          }
-
-          if (ack.room) {
-            applyIncomingRoomSync(ack.room);
-          } else {
-            screen = "room";
-            syncScreenView();
-          }
         },
-        onRoomSync: (incomingRoom, serverNow) => {
-          if (disposed) return;
-          clearJoinTimeout();
-          isJoining = false;
-          setReconnectOverlayVisible(false);
-          applyIncomingRoomSync(incomingRoom, serverNow);
-        },
-        onKicked: (reason, reasonCode) => {
-          if (disposed) return;
-          clearPlayerSession();
-          updateUrlRoomParam(null);
+        updateUrlRoomParam,
+        clearDeepLinkState: () => {
           isDeepLinked = false;
           initialRoomCode = "";
-          leaveToHome();
-          showToast(localizeKickReason(reason, reasonCode));
         },
-        onReactionBurst: (burst) => {
-          if (disposed || !room || !isReactionPhase(room.phase)) return;
-          pushReactionBurst(burst);
+        setJoinRejectError: (ack) => {
+          homeError = {
+            kind: "joinReject",
+            ack: {
+              reasonCode: ack.reasonCode,
+              reason: ack.reason,
+              canSpectate: ack.canSpectate,
+            },
+          };
+          homeErrorField = "form";
+          homeCanSpectate = Boolean(ack.canSpectate);
+          homeSpectatorCount =
+            typeof ack.spectatorCount === "number" && ack.spectatorCount > 0
+              ? ack.spectatorCount
+              : 0;
+          mountedView?.home?.updateJoinStatus(false, resolveHomeErrorMessage(), homeErrorField, {
+            canSpectate: homeCanSpectate,
+            spectatorCount: homeSpectatorCount,
+          });
         },
-        onError: (errCode, message) => {
-          if (disposed) return;
-          clearJoinTimeout();
-          clearSeatClaimTimeout();
-          if (screen === "home") {
-            if (errCode === "JOIN_REJECTED") {
-              return;
-            }
-            isJoining = false;
-            homeError = { kind: "wireError", code: errCode, message };
-            homeErrorField = "form";
-            homeCanSpectate = false;
-            homeSpectatorCount = 0;
-            mountedView?.home?.updateJoinStatus(false, resolveHomeErrorMessage(), homeErrorField);
-          } else {
-            mountedView?.lobby?.resetClaimPending?.();
-            showToast(localizeWireError(errCode, message, "room"));
-          }
+        setWireErrorOnHome: (errCode, message) => {
+          setHomeJoinError({ kind: "wireError", code: errCode, message }, "form");
         },
-        onHostDisconnected: () => {
-          if (disposed) return;
-          clearSeatClaimTimeout();
-          mountedView?.lobby?.resetClaimPending?.();
-          if (screen === "room") {
-            const transportState = clientTransport?.reconnectState;
-            syncReconnectOverlay(
-              transportState && transportState.state === "offline"
-                ? transportState
-                : {
-                    state: "offline",
-                    attempt: transportState?.attempt ?? 0,
-                    maxAttempts: transportState?.maxAttempts ?? 3,
-                    reason: transportState?.reason ?? "connection_lost",
-                  },
-            );
-          }
-        },
+        syncHeaderChrome,
+        showToast,
+        applyIncomingRoomSync,
+        syncScreenView,
+        leaveToHome,
+        localizeKickReason,
+        isReactionPhase,
+        pushReactionBurst,
+        localizeWireError,
       });
 
       if (asSpectator) {
@@ -4764,12 +5019,18 @@ export function mountNamesisApp(
     };
 
     const loadedClientTransport = clientTransportLoader.get();
-    if (loadedClientTransport && (getLocale() !== "en" || isDeferredEnglishCatalogLoaded())) {
-      startClientWithModule(loadedClientTransport);
+    const loadedBridge = hostTransportBridgeLoader.get();
+    if (
+      loadedClientTransport &&
+      loadedBridge &&
+      (getLocale() !== "en" || isDeferredEnglishCatalogLoaded())
+    ) {
+      startClientWithModules(loadedClientTransport, loadedBridge);
     } else {
-      void clientTransportLoader
-        .load()
-        .then(startClientWithModule)
+      void Promise.all([clientTransportLoader.load(), hostTransportBridgeLoader.load()])
+        .then(([mod, bridgeMod]) => {
+          startClientWithModules(mod, bridgeMod);
+        })
         .catch((err) => {
           reportDiagnostic("ui.transport_import", err, {
             level: "error",
@@ -4780,13 +5041,7 @@ export function mountNamesisApp(
           if (disposed || transportGen !== transportGeneration) return;
           clearJoinTimeout();
           isJoining = false;
-          homeError = { kind: "i18n", key: "app.clientLoadErr" };
-          homeErrorField = "form";
-          homeCanSpectate = false;
-          homeSpectatorCount = 0;
-          const errorMessage = resolveHomeErrorMessage();
-          mountedView?.home?.updateJoinStatus(false, errorMessage, homeErrorField);
-          showToast(errorMessage);
+          showToast(setHomeJoinError({ kind: "i18n", key: "app.clientLoadErr" }, "form"));
         });
     }
   };
@@ -4914,15 +5169,7 @@ export function mountNamesisApp(
     scoringLoader.prefetch();
     reactionsLoader.prefetch();
     if (room && prevPhase !== "results" && incoming.phase === "results") {
-      const scoringForSync = scoringLoader.get();
-      previousRanks =
-        incoming.round <= 1 || !scoringForSync
-          ? new Map()
-          : new Map(
-              scoringForSync
-                .rankLeaderboard(Object.values(room.players), undefined, room.settings.country)
-                .map((e) => [e.player.id, e.rank]),
-            );
+      previousRanks = incoming.round <= 1 ? new Map() : buildRankMap(room);
     }
 
     room = incoming;
@@ -5130,6 +5377,7 @@ export function mountNamesisApp(
       activeModal = null;
     }
     activeInviteModal = null;
+    activeBlockedPlayersModal = null;
     reopenActiveModalForLocale = null;
     clearKickBlocklist();
     if ((role === "player" || role === "spectator") && clientTransport) {
@@ -5143,9 +5391,7 @@ export function mountNamesisApp(
     hasRoomHistoryGuard = false;
     isSoloSession = false;
     activeDailyChallenge = null;
-    lastDailyPodiumInfo = null;
-    lastSoloPodiumRecord = null;
-    lastSoloMatchRarest = null;
+    clearPodiumRecords();
     peerStatus = "idle";
     hostHadConnectionDrop = false;
     isJoining = false;
@@ -5191,11 +5437,7 @@ export function mountNamesisApp(
             reopenActiveModalForLocale = null;
             exitRoomToHome();
           },
-          onCancel: () => {
-            activeModal = null;
-            reopenActiveModalForLocale = null;
-            syncToastBottomOffset(false);
-          },
+          onCancel: clearActiveModalState,
         }),
       reopenForLocale: () => requestRoomExit(),
       getErrorMessage: () => t("app.exitModalLoadErr"),
@@ -5647,11 +5889,7 @@ export function mountNamesisApp(
 
     const handleScreenLoadError = (): void => {
       if (!isMountCurrent() || !room) return;
-      if (mountedView?.key === recoveryKey && mountedView.recovery) {
-        mountedView.recovery.setBusy(false);
-        mountedView.recovery.resetAnnouncement();
-        mountedView.recovery.announceError();
-        showToast(t("app.screenLoadErr"));
+      if (notifyExistingScreenRecoveryError(recoveryKey)) {
         return;
       }
       const recoveryView = createScreenRecoveryCard({
@@ -5718,41 +5956,13 @@ export function mountNamesisApp(
                     customConstraintId: nextPool[0] ?? "none",
                   };
                 }
-                const syncBots = botsLoader.get();
-                if (syncBots) {
-                  room.players = syncBots.relocalizeBotsForCountry(
-                    room.players,
-                    nextCountry,
-                    getActiveUiLocale(),
-                  );
-                } else if (Object.values(room.players).some((p) => p.isBot)) {
-                  const targetRoomCode = room.code;
-                  void botsLoader
-                    .load()
-                    .then((botsMod) => {
-                      if (disposed || !room || role !== "host" || room.code !== targetRoomCode) {
-                        return;
-                      }
-                      room.players = botsMod.relocalizeBotsForCountry(
-                        room.players,
-                        room.settings.country,
-                        getActiveUiLocale(),
-                      );
-                      broadcastHostRoom();
-                      mountedView?.lobby?.patch(room, getEffectiveRoomPeerStatus());
-                    })
-                    .catch((err) => {
-                      reportDiagnostic("ui.bots_load", err, {
-                        failureStage: "country_relocalize",
-                        country: nextCountry,
-                        errorKind: classifyErrorKind(err),
-                      });
-                      if (disposed || !room || role !== "host" || room.code !== targetRoomCode) {
-                        return;
-                      }
-                      showToast(t("app.botsLoadErr"));
-                    });
-                }
+                relocalizeHostBots(
+                  nextCountry,
+                  () => {
+                    if (room) mountedView?.lobby?.patch(room, getEffectiveRoomPeerStatus());
+                  },
+                  "country_relocalize",
+                );
                 selectedHomeCountry = nextCountry;
                 saveHomeCountry(nextCountry);
                 updateUrlCountryParam(nextCountry);
@@ -5878,15 +6088,10 @@ export function mountNamesisApp(
                   selfPlayer.avatarColor = nextAvatar.color;
                   lobbyView.patch(room, getEffectiveRoomPeerStatus());
                 }
-                const currentSession = loadPlayerSession();
-                if (currentSession && sanitizeRoomCode(currentSession.roomCode) === room.code) {
-                  savePlayerSession({
-                    ...currentSession,
-                    avatarEmoji: nextAvatar.emoji,
-                    avatarColor: nextAvatar.color,
-                    savedAt: Date.now(),
-                  });
-                }
+                patchCurrentPlayerSession({
+                  avatarEmoji: nextAvatar.emoji,
+                  avatarColor: nextAvatar.color,
+                });
               }
             },
             onUpdateNickname: (nextNickname) => {
@@ -5901,14 +6106,7 @@ export function mountNamesisApp(
                 selfPlayer.nickname = trimmed;
                 lobbyView.patch(room, getEffectiveRoomPeerStatus());
               }
-              const currentSession = loadPlayerSession();
-              if (currentSession && sanitizeRoomCode(currentSession.roomCode) === room.code) {
-                savePlayerSession({
-                  ...currentSession,
-                  nickname: trimmed,
-                  savedAt: Date.now(),
-                });
-              }
+              patchCurrentPlayerSession({ nickname: trimmed });
             },
             onToggleReady: (ready) => {
               if (room?.phase !== "lobby") return;
@@ -6228,6 +6426,17 @@ export function mountNamesisApp(
             onNotify: showToast,
             onPlayCue: (cue) => playCue(cue),
             onKickPlayer: (pid) => kickPlayerFromRoom(pid),
+            onToggleReady: (ready) => {
+              if (room?.phase !== "podium") return;
+              if (role !== "player" || !localPlayerId || !clientTransport) return;
+              const sent = clientTransport.setReady?.(ready);
+              if (sent === false) return;
+              const selfPlayer = getOwnRecordValue(room.players, localPlayerId);
+              if (selfPlayer && !selfPlayer.isHost && !selfPlayer.isBot) {
+                selfPlayer.ready = ready;
+                podiumView.patch(room);
+              }
+            },
             onSendReaction: isSoloSession ? undefined : (emoji) => sendLocalReaction(emoji),
             onInstallClick: () => {
               handleInstallAction();
@@ -6354,56 +6563,31 @@ export function mountNamesisApp(
         }
       }
 
-      if (Object.values(room.players).some((p) => p.isBot)) {
-        const syncBots = botsLoader.get();
-        if (syncBots) {
-          room.players = syncBots.relocalizeBotsForCountry(
-            room.players,
-            room.settings.country,
-            getActiveUiLocale(),
-          );
-          roomPlayersChanged = true;
-        } else {
-          const targetRoomCode = room.code;
-          void botsLoader
-            .load()
-            .then((botsMod) => {
-              if (disposed || !room || role !== "host" || room.code !== targetRoomCode) {
-                return;
+      if (
+        Object.values(room.players).some((p) => p.isBot) &&
+        relocalizeHostBots(
+          room.settings.country,
+          () => {
+            if (
+              room &&
+              screen === "room" &&
+              (room.phase === "results" || room.phase === "podium")
+            ) {
+              unmountCurrentView();
+              isLocaleRerender = true;
+              try {
+                syncScreenView();
+              } finally {
+                isLocaleRerender = false;
               }
-              if (!Object.values(room.players).some((p) => p.isBot)) {
-                return;
-              }
-              room.players = botsMod.relocalizeBotsForCountry(
-                room.players,
-                room.settings.country,
-                getActiveUiLocale(),
-              );
-              syncStoredPlayerNicknames(room);
-              broadcastHostRoom();
-              if (screen === "room" && (room.phase === "results" || room.phase === "podium")) {
-                unmountCurrentView();
-                isLocaleRerender = true;
-                try {
-                  syncScreenView();
-                } finally {
-                  isLocaleRerender = false;
-                }
-              } else {
-                patchActiveRoomView();
-              }
-            })
-            .catch((err) => {
-              reportDiagnostic("ui.bots_load", err, {
-                failureStage: "locale_relocalize",
-                errorKind: classifyErrorKind(err),
-              });
-              if (disposed || !room || role !== "host" || room.code !== targetRoomCode) {
-                return;
-              }
-              showToast(t("app.botsLoadErr"));
-            });
-        }
+            } else {
+              patchActiveRoomView();
+            }
+          },
+          "locale_relocalize",
+        )
+      ) {
+        roomPlayersChanged = true;
       }
 
       if (roomPlayersChanged) {
@@ -6419,6 +6603,7 @@ export function mountNamesisApp(
     lastHeaderLockState = null;
     syncLangSwitcherButton();
     syncMuteButton();
+    syncFullscreenButton();
     syncOfflineIndicator();
     unmountCurrentView();
 
@@ -6464,6 +6649,7 @@ export function mountNamesisApp(
       activeModal.close();
       activeModal = null;
       activeInviteModal = null;
+      activeBlockedPlayersModal = null;
       reopen();
       reopenedModal = true;
     }
@@ -6642,11 +6828,13 @@ export function mountNamesisApp(
     disarmAudioUnlockListeners();
     document.removeEventListener("visibilitychange", onVisibilityChange);
     unsubscribeAudioState();
+    document.removeEventListener("fullscreenchange", onFullscreenChange);
     document.removeEventListener("keydown", onGlobalKeyDown);
     window.removeEventListener("beforeunload", onBeforeUnload);
     window.removeEventListener("pagehide", onPageHide);
     window.removeEventListener("popstate", onPopState);
     cancelPendingHostStorageSave();
+    clearBlockedPlayersExpiryTimer();
     toastController.dispose();
     stopActiveConfetti();
     activeModal?.close();

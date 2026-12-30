@@ -36,7 +36,13 @@ import {
   getDailyDateKey,
   getMsUntilNextDailyReset,
 } from "@/engine/dailyDate";
-import { getLocale, getLocaleDir, t } from "@/i18n";
+import {
+  getLocale,
+  getLocaleDir,
+  isDeferredEnglishCatalogLoaded,
+  isDeferredHebrewCatalogLoaded,
+  t,
+} from "@/i18n";
 import type {
   DailyChallengeDeepLink,
   DailyChallengeResult,
@@ -65,6 +71,7 @@ import {
   formatNumber,
   icon,
   renderCountryLabel,
+  setDisabledPreservingFocus,
   setFieldError,
   transferFocusIfContained,
 } from "../dom";
@@ -777,7 +784,10 @@ export function createHomeScreen(
   if (initial.soloCareerStats && initial.soloCareerStats.gamesPlayed >= 1) {
     const careerStats = initial.soloCareerStats;
     const cachedStripMod = soloCareerStripLoader.get();
-    if (cachedStripMod) {
+    const needsDeferredCatalog =
+      (getLocale() === "he" && !isDeferredHebrewCatalogLoaded()) ||
+      (getLocale() === "en" && !isDeferredEnglishCatalogLoaded());
+    if (cachedStripMod && !needsDeferredCatalog) {
       soloStatsStrip = cachedStripMod.createSoloCareerStrip(careerStats, {
         id: "home-solo-stats-strip",
       });
@@ -1088,7 +1098,10 @@ export function createHomeScreen(
       },
     };
     const cachedBannerMod = dailyChallengeBannerLoader.get();
-    if (cachedBannerMod) {
+    const needsDeferredCatalog =
+      (getLocale() === "he" && !isDeferredHebrewCatalogLoaded()) ||
+      (getLocale() === "en" && !isDeferredEnglishCatalogLoaded());
+    if (cachedBannerMod && !needsDeferredCatalog) {
       dailyCard = cachedBannerMod.createDailyChallengeBanner(bannerOptions);
     } else {
       const placeholder = el("section", {
@@ -1353,7 +1366,7 @@ export function createHomeScreen(
     ariaDisabled: boolean,
   ): void => {
     if (!button) return;
-    button.disabled = disabled;
+    setDisabledPreservingFocus(button, disabled, soloBtn, roomInput, nickInput);
     if (ariaDisabled) {
       button.setAttribute("aria-disabled", "true");
     } else {

@@ -6,25 +6,9 @@
 
 import type { CountryCode } from "@/engine/normalize";
 import type { AppScreen, RoundPhase } from "@/types";
+import { type RumScreenPhase, VALID_SCREEN_PHASES } from "../../shared/rum.js";
 
-export type RumScreenPhase =
-  | "home"
-  | "room:lobby"
-  | "room:countdown"
-  | "room:input"
-  | "room:finalizing"
-  | "room:results"
-  | "room:podium";
-
-export const VALID_SCREEN_PHASES: ReadonlySet<string> = new Set<RumScreenPhase>([
-  "home",
-  "room:lobby",
-  "room:countdown",
-  "room:input",
-  "room:finalizing",
-  "room:results",
-  "room:podium",
-]);
+export { type RumScreenPhase, VALID_SCREEN_PHASES };
 
 export interface RumRecorders {
   readonly recordChunkLoad: (chunk: string, durationMs: number, outcome: "ok" | "error") => void;

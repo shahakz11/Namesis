@@ -11,7 +11,40 @@
  * - src/ui/       : XSS-safe DOM rendering, responsive RTL screens, modals, QR, confetti, live input hints
  */
 
+import {
+  AVATAR_COLORS,
+  AVATAR_EMOJIS,
+  type AvatarColor,
+  type AvatarEmoji,
+  type ClientToHostMessage,
+  isReservedLocalPlayerId,
+  isSafeIdentifier,
+  isUnsafePropertyKey,
+  isValidAvatarColor,
+  isValidAvatarEmoji,
+  isValidReactionEmoji,
+  isValidReconnectToken,
+  REACTION_EMOJIS,
+  type ReactionEmoji,
+} from "../shared/clientMessage.js";
 import type { CountryCode } from "./engine/normalize";
+
+export {
+  AVATAR_COLORS,
+  AVATAR_EMOJIS,
+  type AvatarColor,
+  type AvatarEmoji,
+  type ClientToHostMessage,
+  isReservedLocalPlayerId,
+  isSafeIdentifier,
+  isUnsafePropertyKey,
+  isValidAvatarColor,
+  isValidAvatarEmoji,
+  isValidReactionEmoji,
+  isValidReconnectToken,
+  REACTION_EMOJIS,
+  type ReactionEmoji,
+};
 
 export const DEFAULT_COUNTRY_CODE: CountryCode = "IL";
 export type { CountryCode };
@@ -174,47 +207,6 @@ export interface GameSettings {
 export const MAX_PLAYERS_PER_ROOM = 24;
 export const MAX_SPECTATORS_PER_ROOM = 16;
 
-/**
- * Curated allowlist of 16 playful emojis for human player avatars.
- * Strictly validated on the wire to prevent arbitrary string/emoji injection.
- */
-export const AVATAR_EMOJIS = [
-  "🦁",
-  "🐼",
-  "🦄",
-  "🐸",
-  "🐙",
-  "🚀",
-  "⚡",
-  "🌵",
-  "🍕",
-  "🎸",
-  "🦊",
-  "🦉",
-  "🦋",
-  "🦖",
-  "🌈",
-  "🎯",
-] as const;
-
-export type AvatarEmoji = (typeof AVATAR_EMOJIS)[number];
-
-/**
- * Curated allowlist of 8 high-contrast ring colors for player avatars.
- */
-export const AVATAR_COLORS = [
-  "amber",
-  "orange",
-  "pink",
-  "violet",
-  "indigo",
-  "sky",
-  "emerald",
-  "teal",
-] as const;
-
-export type AvatarColor = (typeof AVATAR_COLORS)[number];
-
 export interface PlayerAvatar {
   emoji: AvatarEmoji;
   color: AvatarColor;
@@ -225,25 +217,6 @@ export const DEFAULT_PLAYER_AVATAR: Readonly<PlayerAvatar> = Object.freeze({
   color: "amber",
 });
 
-const VALID_AVATAR_EMOJIS: ReadonlySet<string> = new Set<string>(AVATAR_EMOJIS);
-const VALID_AVATAR_COLORS: ReadonlySet<string> = new Set<string>(AVATAR_COLORS);
-
-export function isValidAvatarEmoji(value: unknown): value is AvatarEmoji {
-  return typeof value === "string" && VALID_AVATAR_EMOJIS.has(value);
-}
-
-export function isValidAvatarColor(value: unknown): value is AvatarColor {
-  return typeof value === "string" && VALID_AVATAR_COLORS.has(value);
-}
-
-/**
- * Curated allowlist of 6 ephemeral reaction emojis for the results & podium tray.
- * Strictly validated on the wire to prevent arbitrary string/emoji injection.
- */
-export const REACTION_EMOJIS = ["🔥", "😂", "🤯", "👏", "💎", "💀"] as const;
-
-export type ReactionEmoji = (typeof REACTION_EMOJIS)[number];
-
 export interface ReactionBurst {
   playerId: string;
   nickname: string;
@@ -251,12 +224,6 @@ export interface ReactionBurst {
   avatarColor: AvatarColor;
   emoji: ReactionEmoji;
   sentAt: number;
-}
-
-const VALID_REACTION_EMOJIS: ReadonlySet<string> = new Set<string>(REACTION_EMOJIS);
-
-export function isValidReactionEmoji(value: unknown): value is ReactionEmoji {
-  return typeof value === "string" && VALID_REACTION_EMOJIS.has(value);
 }
 
 function hashPlayerId(playerId: string): number {
@@ -534,68 +501,6 @@ export type AudioCue =
 /* Network Protocol (Host <-> Player) + Runtime Validators                    */
 /* -------------------------------------------------------------------------- */
 
-export type ClientToHostMessage =
-  | {
-      type: "JOIN";
-      playerId: string;
-      nickname: string;
-      avatarEmoji?: AvatarEmoji;
-      avatarColor?: AvatarColor;
-      asSpectator?: boolean;
-    }
-  | {
-      type: "REJOIN";
-      playerId: string;
-      nickname?: string;
-      reconnectToken?: string;
-      avatarEmoji?: AvatarEmoji;
-      avatarColor?: AvatarColor;
-      asSpectator?: boolean;
-    }
-  | {
-      type: "UPDATE_AVATAR";
-      playerId: string;
-      avatarEmoji: AvatarEmoji;
-      avatarColor: AvatarColor;
-    }
-  | {
-      type: "UPDATE_NICKNAME";
-      playerId: string;
-      nickname: string;
-    }
-  | {
-      type: "SET_READY";
-      playerId: string;
-      ready: boolean;
-    }
-  | {
-      type: "CLAIM_SEAT";
-      playerId: string;
-      nickname?: string;
-      avatarEmoji?: AvatarEmoji;
-      avatarColor?: AvatarColor;
-    }
-  | {
-      type: "SUBMIT_GUESS";
-      playerId: string;
-      round: number;
-      guess: string;
-    }
-  | {
-      type: "SEND_REACTION";
-      playerId: string;
-      emoji: ReactionEmoji;
-    }
-  | {
-      type: "LEAVE";
-      playerId: string;
-    }
-  | {
-      type: "PING";
-      playerId: string;
-      ts: number;
-    };
-
 export type JoinRejectReasonCode =
   | "ROOM_INACTIVE"
   | "INVALID_PLAYER_ID"
@@ -695,32 +600,6 @@ const VALID_PHASES: ReadonlySet<string> = new Set<RoundPhase>([
 ]);
 
 const ROOM_CODE_REGEX = /^[A-Z0-9]{4,6}$/;
-const RECONNECT_TOKEN_REGEX = /^[A-Za-z0-9_-]{32,128}$/;
-const SAFE_IDENTIFIER_REGEX = /^[A-Za-z0-9_-]+$/;
-const RESERVED_PROPERTY_KEYS: ReadonlySet<string> = new Set([
-  "__proto__",
-  "constructor",
-  "prototype",
-]);
-const RESERVED_LOCAL_PLAYER_ID_REGEX = /^(?:host|bot)_/i;
-
-/**
- * Returns true if `key` is a reserved prototype key or exists on `Object.prototype`.
- */
-export function isUnsafePropertyKey(key: string): boolean {
-  return RESERVED_PROPERTY_KEYS.has(key) || Object.hasOwn(Object.prototype, key);
-}
-
-/**
- * Validates an identifier (such as `playerId` or `senderId`) against a strict
- * alphanumeric/hyphen/underscore allowlist and rejects reserved prototype keys.
- */
-export function isSafeIdentifier(value: unknown, minLen = 2, maxLen = 64): value is string {
-  if (typeof value !== "string") return false;
-  if (value.length < minLen || value.length > maxLen) return false;
-  if (!SAFE_IDENTIFIER_REGEX.test(value)) return false;
-  return !isUnsafePropertyKey(value);
-}
 
 /**
  * Safely reads an own property from a plain-object map without resolving
@@ -732,14 +611,6 @@ export function getOwnRecordValue<T>(
 ): T | undefined {
   if (!record || !Object.hasOwn(record, key)) return undefined;
   return record[key];
-}
-
-export function isReservedLocalPlayerId(playerId: string): boolean {
-  return RESERVED_LOCAL_PLAYER_ID_REGEX.test(playerId.trim());
-}
-
-export function isValidReconnectToken(value: unknown): value is string {
-  return typeof value === "string" && RECONNECT_TOKEN_REGEX.test(value);
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

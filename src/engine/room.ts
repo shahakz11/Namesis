@@ -226,4 +226,21 @@ export function areAllActiveSubmitted(room: RoomState): boolean {
   return active.every((p) => getOwnRecordValue(subs, p.id) !== undefined);
 }
 
+export function cloneSavedHostRoomForResume(savedRoom: RoomState): RoomState {
+  const restoredRoom = JSON.parse(JSON.stringify(savedRoom)) as RoomState;
+  restoredRoom.settings = {
+    ...restoredRoom.settings,
+    country: resolveGameCountry(restoredRoom.settings?.country),
+  };
+  restoredRoom.isLocked = Boolean(restoredRoom.isLocked);
+  restoredRoom.spectators = restoredRoom.spectators ?? {};
+  for (const player of Object.values(restoredRoom.players)) {
+    player.connected = Boolean(player.isBot || player.isHost);
+  }
+  for (const spectator of Object.values(restoredRoom.spectators)) {
+    spectator.connected = false;
+  }
+  return restoredRoom;
+}
+
 export { saveHostSession } from "@/network/matchRecorder";

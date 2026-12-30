@@ -95,8 +95,8 @@ jobs:
 
           pkg = json.loads(pathlib.Path("package.json").read_text(encoding="utf-8"))
           scripts = pkg.get("scripts", {})
-          if scripts.get("start") != "node dist-server/index.js":
-            sys.exit(f"Expected package.json scripts.start == 'node dist-server/index.js', got {scripts.get('start')!r}")
+          if scripts.get("start") != "node dist-server/server/index.js":
+            sys.exit(f"Expected package.json scripts.start == 'node dist-server/server/index.js', got {scripts.get('start')!r}")
 
           dist = pathlib.Path("dist")
           for required in [dist / "index.html", dist / "manifest.webmanifest", dist / "assets"]:
@@ -108,9 +108,12 @@ jobs:
 
           dist_server = pathlib.Path("dist-server")
           for required in [
-            dist_server / "index.js",
-            dist_server / "room.js",
-            dist_server / "telemetry.js",
+            dist_server / "server" / "index.js",
+            dist_server / "server" / "room.js",
+            dist_server / "server" / "telemetry.js",
+            dist_server / "shared" / "clientMessage.js",
+            dist_server / "shared" / "rum.js",
+            dist_server / "shared" / "telemetry.js",
           ]:
             if not required.is_file():
               sys.exit(f"Missing required compiled server output: {required}")
@@ -245,5 +248,7 @@ jobs:
             --allow-unauthenticated \
             --max=1 \
             --no-cpu-boost \
+            --startup-probe=httpGet.path=/api/health,initialDelaySeconds=0,timeoutSeconds=3,periodSeconds=10,failureThreshold=3 \
+            --liveness-probe=httpGet.path=/api/health,initialDelaySeconds=10,timeoutSeconds=3,periodSeconds=30,failureThreshold=3 \
             --labels=managed-by=antigravity \
             --quiet
