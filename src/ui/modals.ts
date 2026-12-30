@@ -43,8 +43,9 @@ import {
   getMsUntilNextDailyReset,
 } from "@/engine";
 import { DAILY_ARCHIVE_WINDOW_DAYS, getDailyArchiveDateKeys } from "@/engine/dailyArchive";
+import { buildDailyScorecardModel, shareOrDownloadScorecard } from "@/engine/scorecardImage";
 import { formatDailyShareSummary } from "@/engine/shareSummary";
-import { registerHeCatalog, type TranslationKey, t } from "@/i18n";
+import { getLocale, registerHeCatalog, type TranslationKey, t } from "@/i18n";
 import { deferredHeCatalog } from "@/i18n/deferredHe";
 
 registerHeCatalog(deferredHeCatalog);
@@ -61,6 +62,7 @@ import { announceAssertive, announcePolite, mountAnnouncerScope } from "./announ
 import { createDailyChallengeComparisonCard } from "./components/dailyChallengeComparison";
 import { createDailyRarityGrid } from "./components/dailyRarityGrid";
 import { createInvitePanel } from "./components/invitePanel";
+import { createScorecardShareButton } from "./components/scorecardShareButton";
 import { type DomChild, decorativeSeparator, el, formatNumber, icon, shareOrCopy } from "./dom";
 
 export interface ModalHandle {
@@ -1070,6 +1072,35 @@ export function openDailySummaryModal(
     }
   };
 
+  const shareImageBtn = createScorecardShareButton({
+    id: "btn-daily-modal-share-image",
+    label: t("podium.shareDailyImage"),
+    variant: "daily",
+    compact: true,
+    onClick: async () => {
+      const activeLocale = locale ?? getLocale();
+      const model = buildDailyScorecardModel(
+        {
+          puzzleNumber: result.puzzleNumber,
+          score: result.score,
+          streak: currentStreak,
+          rounds: result.rounds,
+          shareUrl,
+          rank: result.rank,
+        },
+        country,
+        activeLocale,
+      );
+      const outcome = await shareOrDownloadScorecard(model);
+      if (outcome === "shared" || outcome === "aborted") {
+        return;
+      }
+      onNotify(
+        outcome === "downloaded" ? t("podium.scorecardDownloaded") : t("podium.scorecardFailed"),
+      );
+    },
+  });
+
   const shareBtn = el(
     "button",
     {
@@ -1219,7 +1250,13 @@ export function openDailySummaryModal(
     ),
   );
 
-  const footer = el("div", { className: "flex flex-col gap-2" }, shareBtn, hubShortcutBtn);
+  const footer = el(
+    "div",
+    { className: "flex flex-col gap-2" },
+    shareImageBtn.wrapper,
+    shareBtn,
+    hubShortcutBtn,
+  );
 
   handle = createAccessibleDialog(container, {
     id: "daily-summary-modal",

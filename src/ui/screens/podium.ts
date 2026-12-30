@@ -39,6 +39,7 @@ import {
   getMsUntilNextDailyReset,
   rankLeaderboard,
 } from "@/engine";
+import { buildRoomScorecardModel, shareOrDownloadScorecard } from "@/engine/scorecardImage";
 import { formatShareSummary } from "@/engine/shareSummary";
 import { getLocale, getLocaleDir, registerHeCatalog, t, tLocale } from "@/i18n";
 import { deferredHeCatalog } from "@/i18n/deferredHe";
@@ -76,6 +77,7 @@ import {
 import type { NameInsightCandidate, NameInsightsCardHandle } from "../components/nameInsightsCard";
 import { createReactionTray } from "../components/reactions";
 import { getNonValidStatusBadge, getRarityTierBadge } from "../components/roundBadges";
+import { createScorecardShareButton } from "../components/scorecardShareButton";
 import { createSoloCareerStrip } from "../components/soloCareerStrip";
 import {
   decorativeSeparator,
@@ -734,6 +736,70 @@ export function createPodiumScreen(
     );
   };
 
+  const shareScorecardImageAction = async (): Promise<void> => {
+    const cleanShareUrl = sanitizeBaseUrl(shareUrl) ?? CANONICAL_ORIGIN;
+    const localPlayerNickname = localPlayerId
+      ? getOwnRecordValue(room.players, localPlayerId)?.nickname?.trim()
+      : undefined;
+    const defaultPlayerNick = t("app.defaultPlayerNick");
+    const heDefaultPlayerNick = tLocale("he", "app.defaultPlayerNick");
+    const challengerName =
+      localPlayerNickname &&
+      localPlayerNickname !== defaultPlayerNick &&
+      localPlayerNickname !== heDefaultPlayerNick &&
+      localPlayerNickname !== "Player"
+        ? localPlayerNickname
+        : undefined;
+    const dailyShareUrl = dailyChallenge
+      ? (buildDailyChallengeUrl(cleanShareUrl, {
+          dateKey: dailyChallenge.dateKey,
+          country,
+          targetScore: dailyChallenge.score,
+          challengerName,
+        }) ?? cleanShareUrl)
+      : cleanShareUrl;
+    const activeLocale = options.locale ?? getLocale();
+    const model = dailyChallenge
+      ? buildRoomScorecardModel(
+          room,
+          dailyShareUrl,
+          {
+            soloMode: true,
+            soloPlayerId: localPlayerId,
+            dailyChallenge: {
+              puzzleNumber: dailyChallenge.puzzleNumber,
+              streak: dailyChallenge.streak,
+              rounds: dailyChallenge.rounds,
+              score: dailyChallenge.score,
+            },
+          },
+          calibration,
+          activeLocale,
+        )
+      : soloMode
+        ? buildRoomScorecardModel(
+            room,
+            cleanShareUrl,
+            {
+              soloMode: true,
+              soloPlayerId: localPlayerId,
+              soloRarestName: options.soloMatchRarestName,
+              isNewBestScore: options.isNewBestScore,
+            },
+            calibration,
+            activeLocale,
+          )
+        : buildRoomScorecardModel(room, cleanShareUrl, undefined, calibration, activeLocale);
+
+    const outcome = await shareOrDownloadScorecard(model);
+    if (outcome === "shared" || outcome === "aborted") {
+      return;
+    }
+    callbacks.onNotify(
+      outcome === "downloaded" ? t("podium.scorecardDownloaded") : t("podium.scorecardFailed"),
+    );
+  };
+
   const activeUiLocale = options.locale ?? getLocale();
   const country = room.settings.country ?? DEFAULT_COUNTRY_CODE;
   const timezoneLabel = getDailyTimezoneLabel(country, activeUiLocale);
@@ -838,16 +904,27 @@ export function createPodiumScreen(
           })
         : null,
       el(
-        "button",
-        {
-          id: "btn-daily-podium-share",
-          className:
-            "w-full min-h-[48px] rounded-2xl btn-daily-glow text-slate-950 font-black text-sm sm:text-base px-5 inline-flex items-center justify-center gap-2",
-          attrs: { type: "button" },
-          on: { click: () => void shareSummaryAction() },
-        },
-        icon(Share2, "w-4 h-4 shrink-0"),
-        el("span", { text: t("podium.shareDailySpoilerFree") }),
+        "div",
+        { className: "flex flex-col gap-2.5" },
+        createScorecardShareButton({
+          id: "btn-daily-podium-share-image",
+          label: t("podium.shareDailyImage"),
+          variant: "daily",
+          compact: true,
+          onClick: shareScorecardImageAction,
+        }).wrapper,
+        el(
+          "button",
+          {
+            id: "btn-daily-podium-share",
+            className:
+              "w-full min-h-[48px] rounded-2xl btn-daily-glow text-slate-950 font-black text-sm sm:text-base px-5 inline-flex items-center justify-center gap-2",
+            attrs: { type: "button" },
+            on: { click: () => void shareSummaryAction() },
+          },
+          icon(Share2, "w-4 h-4 shrink-0"),
+          el("span", { text: t("podium.shareDailySpoilerFree") }),
+        ),
       ),
     );
   }
@@ -1305,7 +1382,14 @@ export function createPodiumScreen(
 
   const roundRecapAccordion = buildRoundRecapAccordion(room, localPlayerId, activeUiLocale);
 
-  // Share WhatsApp Summary + Play Again + Home Actions
+  // Share Scorecard Image + Share WhatsApp Summary + Play Again + Home Actions
+  const shareImageBtn = createScorecardShareButton({
+    id: "btn-share-scorecard-image",
+    label: dailyChallenge ? t("podium.shareDailyImage") : t("podium.shareScorecardImage"),
+    variant: dailyChallenge ? "daily" : "podium",
+    onClick: shareScorecardImageAction,
+  });
+
   const shareBtn = el(
     "button",
     {
@@ -1383,12 +1467,14 @@ export function createPodiumScreen(
         "section",
         { className: "space-y-3 pt-1" },
         reactionTray?.element ?? null,
+        shareImageBtn.wrapper,
         shareBtn,
         el("div", { className: "flex flex-col sm:flex-row gap-3" }, playAgainOrWaiting, homeBtn),
       )
     : el(
         "section",
         { className: "space-y-3 pt-1" },
+        shareImageBtn.wrapper,
         shareBtn,
         reactionTray?.element ?? null,
         playAgainOrWaiting,
