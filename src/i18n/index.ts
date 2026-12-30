@@ -25,9 +25,13 @@ export type LocaleListener = (locale: UiLocale) => void;
 type TranslationCatalog = Readonly<Record<string, string>>;
 
 let activeLocale: UiLocale = "he";
-let enCatalogCache: TranslationCatalog | null = null;
-let enCatalogPromise: Promise<TranslationCatalog> | null = null;
+let enCoreCatalogCache: TranslationCatalog | null = null;
+let enCoreCatalogPromise: Promise<TranslationCatalog> | null = null;
 const extraHeCatalog: Record<string, string> = {};
+let extraHeCatalogCount = 0;
+const extraEnCatalog: Record<string, string> = {};
+let enDeferredCatalogLoaded = false;
+let enDeferredCatalogPromise: Promise<void> | null = null;
 let localeRequestSeq = 0;
 
 /**
@@ -36,6 +40,20 @@ let localeRequestSeq = 0;
  */
 export function registerHeCatalog(entries: Readonly<Record<string, string>>): void {
   Object.assign(extraHeCatalog, entries);
+  extraHeCatalogCount = Object.keys(extraHeCatalog).length;
+}
+
+/**
+ * Registers additional English catalog entries from the deferred English chunk
+ * without adding them to the initial English boot payload.
+ */
+export function registerEnCatalog(entries: Readonly<Record<string, string>>): void {
+  Object.assign(extraEnCatalog, entries);
+  enDeferredCatalogLoaded = true;
+}
+
+function hasExtraHeCatalog(): boolean {
+  return extraHeCatalogCount > 0;
 }
 
 const listeners = new Set<LocaleListener>();
@@ -53,7 +71,11 @@ export function getNumberLocale(locale: UiLocale = activeLocale): NumberLocale {
 }
 
 export function isEnglishCatalogLoaded(): boolean {
-  return enCatalogCache !== null;
+  return enCoreCatalogCache !== null;
+}
+
+export function isDeferredEnglishCatalogLoaded(): boolean {
+  return enDeferredCatalogLoaded;
 }
 
 function isVitestRuntime(): boolean {
@@ -153,22 +175,44 @@ export function applyDocumentLocale(locale: UiLocale = activeLocale): void {
   }
 }
 
-async function loadEnglishCatalog(): Promise<TranslationCatalog> {
-  if (enCatalogCache) {
-    return enCatalogCache;
+async function loadEnglishCoreCatalog(): Promise<TranslationCatalog> {
+  if (enCoreCatalogCache) {
+    return enCoreCatalogCache;
   }
-  if (!enCatalogPromise) {
-    enCatalogPromise = Promise.all([import("./en"), import("./deferredEn")])
-      .then(([coreMod, deferredMod]) => {
-        enCatalogCache = { ...coreMod.enCatalog, ...deferredMod.deferredEnCatalog };
-        return enCatalogCache;
+  if (!enCoreCatalogPromise) {
+    enCoreCatalogPromise = import("./en")
+      .then((coreMod) => {
+        enCoreCatalogCache = coreMod.enCatalog;
+        return enCoreCatalogCache;
       })
       .catch((err) => {
-        enCatalogPromise = null;
+        enCoreCatalogPromise = null;
         throw err;
       });
   }
-  return enCatalogPromise;
+  return enCoreCatalogPromise;
+}
+
+/**
+ * Lazily loads the deferred English catalog (`./deferredEn`) on demand using a
+ * single-flight promise. Clears the pending promise on failure so subsequent
+ * attempts can retry cleanly.
+ */
+export async function ensureDeferredEnglishCatalog(): Promise<void> {
+  if (enDeferredCatalogLoaded) {
+    return;
+  }
+  if (!enDeferredCatalogPromise) {
+    enDeferredCatalogPromise = import("./deferredEn")
+      .then((deferredMod) => {
+        registerEnCatalog(deferredMod.deferredEnCatalog);
+      })
+      .catch((err) => {
+        enDeferredCatalogPromise = null;
+        throw err;
+      });
+  }
+  return enDeferredCatalogPromise;
 }
 
 function notifyListeners(locale: UiLocale): void {
@@ -179,12 +223,15 @@ function notifyListeners(locale: UiLocale): void {
 
 export interface SetLocaleOptions {
   persist?: boolean;
+  includeDeferred?: boolean;
 }
 
 /**
- * Switches the active UI locale, lazily loading the English catalog on demand
- * when switching to `"en"`. Persists to `namesis_ui_lang_v1` by default,
- * updates `document.documentElement.lang` & `dir`, and notifies subscribers.
+ * Switches the active UI locale, lazily loading the core English catalog on
+ * demand when switching to `"en"`. Also loads the deferred English catalog when
+ * `extraHeCatalog` is already populated or `options.includeDeferred` is true.
+ * Persists to `namesis_ui_lang_v1` by default, updates
+ * `document.documentElement.lang` & `dir`, and notifies subscribers.
  */
 export async function setLocale(
   nextLocale: UiLocale,
@@ -194,10 +241,20 @@ export async function setLocale(
   const persist = options.persist !== false;
   const seq = ++localeRequestSeq;
 
-  if (target === "en" && !enCatalogCache) {
-    await loadEnglishCatalog();
-    if (seq !== localeRequestSeq) {
-      return activeLocale;
+  if (target === "en") {
+    const shouldLoadDeferred = options.includeDeferred ?? hasExtraHeCatalog();
+    const loads: Promise<unknown>[] = [];
+    if (!enCoreCatalogCache) {
+      loads.push(loadEnglishCoreCatalog());
+    }
+    if (shouldLoadDeferred && !enDeferredCatalogLoaded) {
+      loads.push(ensureDeferredEnglishCatalog());
+    }
+    if (loads.length > 0) {
+      await Promise.all(loads);
+      if (seq !== localeRequestSeq) {
+        return activeLocale;
+      }
     }
   }
 
@@ -258,7 +315,8 @@ function interpolate(template: string, params?: TranslationParams): string {
  */
 export function tLocale(locale: UiLocale, key: TranslationKey, params?: TranslationParams): string {
   const heLookup = (heCatalog as TranslationCatalog)[key] ?? extraHeCatalog[key];
-  const template = locale === "en" && enCatalogCache ? (enCatalogCache[key] ?? heLookup) : heLookup;
+  const enLookup = enCoreCatalogCache?.[key] ?? extraEnCatalog[key];
+  const template = locale === "en" ? (enLookup ?? heLookup) : heLookup;
   return interpolate(template ?? key, params);
 }
 
@@ -299,13 +357,27 @@ export function formatLocalizedList(
 /**
  * Resets in-memory i18n state for hermetic unit tests.
  */
-export function resetI18nForTests(options?: { clearCatalogCache?: boolean }): void {
+export function resetI18nForTests(options?: {
+  clearCatalogCache?: boolean;
+  clearExtraHeCatalog?: boolean;
+}): void {
   localeRequestSeq += 1;
   activeLocale = "he";
   listeners.clear();
   if (options?.clearCatalogCache) {
-    enCatalogCache = null;
-    enCatalogPromise = null;
+    enCoreCatalogCache = null;
+    enCoreCatalogPromise = null;
+    for (const key of Object.keys(extraEnCatalog)) {
+      delete extraEnCatalog[key];
+    }
+    enDeferredCatalogLoaded = false;
+    enDeferredCatalogPromise = null;
+  }
+  if (options?.clearExtraHeCatalog) {
+    for (const key of Object.keys(extraHeCatalog)) {
+      delete extraHeCatalog[key];
+    }
+    extraHeCatalogCount = 0;
   }
   applyDocumentLocale("he");
 }

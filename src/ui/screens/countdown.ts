@@ -10,7 +10,7 @@ import { getConstraintById } from "@/engine";
 import { registerHeCatalog, t } from "@/i18n";
 import { deferredHeCatalog } from "@/i18n/deferredHe";
 import { DEFAULT_COUNTRY_CODE, type RoomState, type UiLocale } from "@/types";
-import { applyCountryTextAttributes } from "../bidi";
+import { applyUiLocaleAttributes } from "../bidi";
 import { el, icon } from "../dom";
 
 registerHeCatalog(deferredHeCatalog);
@@ -58,19 +58,19 @@ export function createCountdownScreen(
       icon(Sparkles, "w-3.5 h-3.5"),
       el("span", { text: t("countdown.upcomingConstraint") }),
     ),
-    applyCountryTextAttributes(
+    applyUiLocaleAttributes(
       el("h1", {
         className: "text-2xl sm:text-3xl font-black text-white",
         text: constraint.label,
       }),
-      country,
+      options.locale,
     ),
-    applyCountryTextAttributes(
+    applyUiLocaleAttributes(
       el("p", {
         className: "text-base text-slate-200",
         text: constraint.description,
       }),
-      country,
+      options.locale,
     ),
   );
 

@@ -1,26 +1,71 @@
 /**
- * Shared country-aware bidi (`dir`), language (`lang`, WCAG 2.2 SC 3.1.2),
- * `<bdi>` isolation, and canonicalized-name rendering helpers.
+ * Shared bidi (`dir`), language (`lang`, WCAG 2.2 SC 3.1.2), `<bdi>` isolation,
+ * and canonicalized-name rendering helpers.
  *
- * All helpers derive `dir` and `lang` from `CountryMetadata` (`inputDir`, `inputLang`)
- * so switching between `IL` (Hebrew RTL) and `US` (English LTR) cleanly updates or
- * restores attributes without leaving stale `lang="en"` overrides.
+ * Helpers are split into two explicit families to prevent cross-locale regressions:
+ * - **UI-locale helpers** (`applyUiLocaleAttributes`, `isolateUiLocaleText`):
+ *   derive `dir` and `lang` from active `UiLocale` (`getLocaleDir`) for localized
+ *   UI chrome such as constraint banners, custom rule cards, validation messages,
+ *   and recap badges.
+ * - **Name-only helpers** (`applyCountryNameAttributes`, `createCountryNameSpan`,
+ *   `isolateCountryNameText`, `renderCanonicalizedName`):
+ *   derive `dir` and `lang` from `CountryMetadata` (`inputDir`, `inputLang`)
+ *   exclusively for country-script player names, `#inp-guess`, canonicalized
+ *   name arrows, and raw country name chips.
  */
 
 import { getCountryMeta } from "@/data/countryMeta";
+import { getLocale, getLocaleDir, type UiLocale } from "@/i18n";
 import type { GameCountry, RoundResult } from "@/types";
 
-export interface CountryTextSpanOptions {
+export interface CountryNameSpanOptions {
   className?: string;
   /** Wrap in `<bdi>` instead of `<span>` to isolate inline mixed-direction text. */
   isolate?: boolean;
 }
 
 /**
- * Applies country-aware `dir` and `lang` attributes (`inputDir` / `inputLang`)
- * to `element` and returns it. Switching back to `IL` restores `dir="rtl"` and `lang="he"`.
+ * Applies active UI-locale `dir` and `lang` attributes (`"rtl"`/`"he"` or `"ltr"`/`"en"`)
+ * to `element` and returns it. Use for localized UI copy (banners, rule cards, feedback).
  */
-export function applyCountryTextAttributes<T extends Element>(
+export function applyUiLocaleAttributes<T extends Element>(
+  element: T,
+  locale?: UiLocale | null,
+): T {
+  const resolvedLocale: UiLocale = locale ?? getLocale();
+  const dir = getLocaleDir(resolvedLocale);
+  if (element.getAttribute("dir") !== dir) {
+    element.setAttribute("dir", dir);
+  }
+  if (element.getAttribute("lang") !== resolvedLocale) {
+    element.setAttribute("lang", resolvedLocale);
+  }
+  return element;
+}
+
+/**
+ * Returns `<bdi dir="..." lang="...">text</bdi>` scoped to the active UI locale
+ * for isolating localized inline strings (e.g., constraint labels or rule summaries).
+ */
+export function isolateUiLocaleText(
+  text: string,
+  locale?: UiLocale | null,
+  className?: string,
+): HTMLElement {
+  const node = document.createElement("bdi");
+  if (className) {
+    node.className = className;
+  }
+  node.textContent = text;
+  return applyUiLocaleAttributes(node, locale);
+}
+
+/**
+ * Applies country-derived `dir` and `lang` attributes (`inputDir` / `inputLang`)
+ * to `element` and returns it. Use strictly for country-script player names,
+ * `#inp-guess`, and raw country name chips — never for localized UI chrome.
+ */
+export function applyCountryNameAttributes<T extends Element>(
   element: T,
   country?: GameCountry | null,
 ): T {
@@ -36,31 +81,31 @@ export function applyCountryTextAttributes<T extends Element>(
 
 /**
  * Creates a `<span>` (or `<bdi>` when `options.isolate` is true) populated via `textContent`
- * with country-aware `dir` and `lang` attributes.
+ * with country-derived `dir` and `lang` attributes for country-script player names.
  */
-export function createCountryTextSpan(
+export function createCountryNameSpan(
   text: string,
   country?: GameCountry | null,
-  options?: CountryTextSpanOptions,
+  options?: CountryNameSpanOptions,
 ): HTMLElement {
   const node = document.createElement(options?.isolate ? "bdi" : "span");
   if (options?.className) {
     node.className = options.className;
   }
   node.textContent = text;
-  return applyCountryTextAttributes(node, country);
+  return applyCountryNameAttributes(node, country);
 }
 
 /**
  * Convenience wrapper returning `<bdi dir="..." lang="...">text</bdi>` for inline
- * foreign-language or mixed-direction isolation inside Hebrew RTL copy.
+ * isolation of country-script player names inside localized UI copy.
  */
-export function isolateCountryText(
+export function isolateCountryNameText(
   text: string,
   country?: GameCountry | null,
   className?: string,
 ): HTMLElement {
-  return createCountryTextSpan(text, country, { className, isolate: true });
+  return createCountryNameSpan(text, country, { className, isolate: true });
 }
 
 /**
@@ -83,7 +128,7 @@ export function renderCanonicalizedName(
   if (canonicalName && canonicalName !== submittedName) {
     const meta = getCountryMeta(country);
     const arrow = meta.inputDir === "ltr" ? "→" : "←";
-    return isolateCountryText(`${submittedName} ${arrow} ${canonicalName}`, country);
+    return isolateCountryNameText(`${submittedName} ${arrow} ${canonicalName}`, country);
   }
   return submittedName || canonicalName || "—";
 }
