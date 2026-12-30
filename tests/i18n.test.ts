@@ -553,6 +553,43 @@ describe("screens, modals, and country metadata i18n migration", () => {
     }
   });
 
+  it("satisfies WCAG 2.1 SC 2.5.3 (Label in Name) for paired visible labels and aria-labels in Hebrew and English catalogs", () => {
+    const normalizeAccessibleText = (value: string): string =>
+      value.trim().replace(/\s+/g, " ").toLowerCase();
+
+    type CatalogKey = keyof typeof heCatalog | keyof typeof deferredHeCatalog;
+    const catalogs: Array<{ locale: UiLocale; strings: Record<CatalogKey, string> }> = [
+      { locale: "he", strings: { ...heCatalog, ...deferredHeCatalog } },
+      { locale: "en", strings: { ...enCatalog, ...deferredEnCatalog } },
+    ];
+
+    const labelPairs: ReadonlyArray<{ visibleKey: CatalogKey; ariaKey: CatalogKey }> = [
+      { visibleKey: "nav.exit", ariaKey: "nav.exitRoomAria" },
+      { visibleKey: "nav.exit", ariaKey: "nav.exitGameAria" },
+      { visibleKey: "input.extend15s", ariaKey: "input.extend15sAria" },
+      { visibleKey: "iRet", ariaKey: "iRetA" },
+      { visibleKey: "nav.locked", ariaKey: "nav.lockedAria" },
+      { visibleKey: "nav.open", ariaKey: "nav.openAria" },
+      { visibleKey: "vCp", ariaKey: "vCpA" },
+      { visibleKey: "vSp", ariaKey: "vSp1" },
+      { visibleKey: "vSp", ariaKey: "vSp0" },
+    ];
+
+    for (const { locale, strings } of catalogs) {
+      for (const { visibleKey, ariaKey } of labelPairs) {
+        const visibleText = normalizeAccessibleText(strings[visibleKey]);
+        const ariaLabel = normalizeAccessibleText(strings[ariaKey]);
+        expect(visibleText.length, `${locale}:${visibleKey} should be non-empty`).toBeGreaterThan(
+          0,
+        );
+        expect(
+          ariaLabel,
+          `${locale}:${ariaKey} ("${strings[ariaKey]}") must contain visible label ${visibleKey} ("${strings[visibleKey]}")`,
+        ).toContain(visibleText);
+      }
+    }
+  });
+
   it("resolves getCountryMeta(country, lang) across all four (IL|US) x (he|en) combinations while keeping inputDir/inputLang bound to country", async () => {
     await setLocale("en");
 
