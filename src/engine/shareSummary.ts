@@ -1,7 +1,17 @@
 import { CANONICAL_ORIGIN } from "@/config/site";
 import { getCountryMeta } from "@/data/countryMeta";
-import { buildDailyChallengeUrl, extractDailyChallengeFromUrl } from "@/network/url";
-import { DEFAULT_UI_LOCALE, type RoomState, type UiLocale } from "@/types";
+import {
+  buildCountryShareUrl,
+  buildDailyChallengeUrl,
+  extractDailyChallengeFromUrl,
+} from "@/network/url";
+import {
+  DEFAULT_COUNTRY_CODE,
+  DEFAULT_UI_LOCALE,
+  type GameCountry,
+  type RoomState,
+  type UiLocale,
+} from "@/types";
 import {
   type CountryCalibrationInput,
   getCountryCalibration,
@@ -116,21 +126,25 @@ const DEFAULT_SHARE_URL = CANONICAL_ORIGIN;
 
 export function normalizeShareUrl(
   rawUrl: string,
-  options?: { preserveDailyParams?: boolean },
+  options?: { preserveDailyParams?: boolean; country?: GameCountry },
 ): string {
+  const fallbackUrl =
+    options?.country && options.country !== DEFAULT_COUNTRY_CODE
+      ? (buildCountryShareUrl(DEFAULT_SHARE_URL, options.country) ?? DEFAULT_SHARE_URL)
+      : DEFAULT_SHARE_URL;
   const trimmed = String(rawUrl || "").trim();
-  if (!trimmed) return DEFAULT_SHARE_URL;
+  if (!trimmed) return fallbackUrl;
 
   let parsed: URL;
   try {
     parsed = new URL(trimmed);
   } catch {
     // benign-catch: invalid share URL falls back to DEFAULT_SHARE_URL
-    return DEFAULT_SHARE_URL;
+    return fallbackUrl;
   }
 
   if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
-    return DEFAULT_SHARE_URL;
+    return fallbackUrl;
   }
 
   const cleanPath = parsed.pathname.replace(/\/+$/, "") || "/";
@@ -143,15 +157,16 @@ export function normalizeShareUrl(
     }
   }
 
-  return baseUrl;
+  return buildCountryShareUrl(baseUrl, options?.country) ?? baseUrl;
 }
 
 /**
  * Formats a WhatsApp/Telegram-ready post-game summary per docs/GAME_SPEC.md §7.5.
- * Emits a clean base app URL (stripping `?query` and `#hash`) for Solo/Party matches,
- * while preserving validated Daily Challenge query parameters when `options.dailyChallenge` is set.
+ * Emits a clean base app URL (stripping untrusted `?query` and `#hash`) for Solo/Party matches,
+ * appending `?country=<CODE>` for non-default country datasets (e.g. `US`), while preserving
+ * validated Daily Challenge query parameters when `options.dailyChallenge` is set.
  * When `options.dailyChallenge` is set, outputs a spoiler-free `Namesis #N` rarity emoji grid.
- * When `options.soloMode` is true, formats a solo-challenge recap with the clean base URL.
+ * When `options.soloMode` is true, formats a solo-challenge recap with the normalized share URL.
  */
 export function formatShareSummary(
   room: RoomState,
@@ -164,7 +179,7 @@ export function formatShareSummary(
   const explicitLocale: UiLocale | undefined = locale ?? options?.locale;
   const resolvedLocale: UiLocale = explicitLocale ?? DEFAULT_UI_LOCALE;
   const numberLocale = explicitLocale ? getNumberLocale(explicitLocale) : cal.locale;
-  const cleanShareUrl = normalizeShareUrl(shareUrl);
+  const cleanShareUrl = normalizeShareUrl(shareUrl, { country: cal.country });
 
   if (options?.dailyChallenge) {
     const standings = rankLeaderboard(Object.values(room.players), undefined, cal);
