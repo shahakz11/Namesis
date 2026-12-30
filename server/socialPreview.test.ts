@@ -41,6 +41,12 @@ function extractCanonicalHref(html: string): string {
   return match?.[1] ?? "";
 }
 
+function extractManifestHref(html: string): string {
+  const match = html.match(/<link\s+[^>]*rel=["']manifest["'][^>]*href=["']([^"']+)["'][^>]*>/i);
+  expect(match?.[1], 'Missing <link rel="manifest">').toBeDefined();
+  return match?.[1] ?? "";
+}
+
 function extractHtmlLangDir(html: string): { lang: string; dir: string } {
   const htmlTagMatch = html.match(/<html\s+([^>]*)>/i);
   expect(htmlTagMatch?.[1], "Missing <html> attributes").toBeDefined();
@@ -379,6 +385,7 @@ describe("server/socialPreview", () => {
         new URLSearchParams("country=US&lang=en"),
       );
       expect(extractHtmlLangDir(countryEnOut)).toEqual({ lang: "en", dir: "ltr" });
+      expect(extractManifestHref(countryEnOut)).toBe("/manifest.en.webmanifest");
       expect(extractCanonicalHref(countryEnOut)).toBe(`${DEFAULT_CANONICAL_ORIGIN}/?lang=en`);
       expect(extractMetaContent(countryEnOut, "property", "og:url")).toBe(
         `${DEFAULT_CANONICAL_ORIGIN}/?country=US&amp;lang=en`,
@@ -391,6 +398,7 @@ describe("server/socialPreview", () => {
         new URLSearchParams("country=US&lang=he"),
       );
       expect(extractHtmlLangDir(countryHeOut)).toEqual({ lang: "he", dir: "rtl" });
+      expect(extractManifestHref(countryHeOut)).toBe("/manifest.webmanifest");
       expect(extractCanonicalHref(countryHeOut)).toBe(`${DEFAULT_CANONICAL_ORIGIN}/`);
       expect(extractMetaContent(countryHeOut, "property", "og:url")).toBe(
         `${DEFAULT_CANONICAL_ORIGIN}/?country=US&amp;lang=he`,
@@ -455,6 +463,7 @@ describe("server/socialPreview", () => {
       expect(desc).toContain("U.S.");
 
       expect(extractHtmlLangDir(output)).toEqual({ lang: "en", dir: "ltr" });
+      expect(extractManifestHref(output)).toBe("/manifest.en.webmanifest");
       expect(extractCanonicalHref(output)).toBe(`${DEFAULT_CANONICAL_ORIGIN}/`);
       expect(extractMetaContent(output, "property", "og:locale")).toBe("en_US");
       expect(extractMetaContent(output, "property", "og:locale:alternate")).toBe("he_IL");
@@ -486,6 +495,7 @@ describe("server/socialPreview", () => {
     it("rewrites IL ?preset= metadata in Hebrew by default and honors lang=en / lang=he overrides", () => {
       const heOut = rewriteSocialPreviewHtml(INDEX_HTML, new URLSearchParams("preset=7&c=IL"));
       expect(extractHtmlLangDir(heOut)).toEqual({ lang: "he", dir: "rtl" });
+      expect(extractManifestHref(heOut)).toBe("/manifest.webmanifest");
       expect(extractMetaContent(heOut, "property", "og:locale")).toBe("he_IL");
       expect(extractMetaContent(heOut, "property", "og:image")).toBe(
         `${DEFAULT_CANONICAL_ORIGIN}/og-image.jpg`,
@@ -503,6 +513,7 @@ describe("server/socialPreview", () => {
         new URLSearchParams("preset=1&c=IL&lang=en"),
       );
       expect(extractHtmlLangDir(ilEnOut)).toEqual({ lang: "en", dir: "ltr" });
+      expect(extractManifestHref(ilEnOut)).toBe("/manifest.en.webmanifest");
       expect(extractMetaContent(ilEnOut, "property", "og:locale")).toBe("en_US");
       expect(extractMetaContent(ilEnOut, "property", "og:image")).toBe(
         `${DEFAULT_CANONICAL_ORIGIN}/og-image-en.jpg`,
@@ -515,6 +526,7 @@ describe("server/socialPreview", () => {
         new URLSearchParams("preset=1&c=US&lang=he"),
       );
       expect(extractHtmlLangDir(usHeOut)).toEqual({ lang: "he", dir: "rtl" });
+      expect(extractManifestHref(usHeOut)).toBe("/manifest.webmanifest");
       expect(extractMetaContent(usHeOut, "property", "og:locale")).toBe("he_IL");
       expect(extractMetaContent(usHeOut, "property", "og:image")).toBe(
         `${DEFAULT_CANONICAL_ORIGIN}/og-image.jpg`,
@@ -546,6 +558,29 @@ describe("server/socialPreview", () => {
       const rawJsonLd = extractJsonLdRaw(escapedOut);
       expect(rawJsonLd).not.toContain("&");
       expect(extractJsonLd(escapedOut)["description"]).toContain("R&D $& Mix");
+    });
+
+    it("rewrites <link rel=manifest> to /manifest.en.webmanifest for English previews (?lang=en, ?country=US, ?daily=...&c=US, ?room=...&country=US) and preserves /manifest.webmanifest for Hebrew", () => {
+      for (const query of [
+        "lang=en",
+        "country=US",
+        "daily=2026-05-01&c=US&target=420",
+        "room=ABCDE&country=US",
+      ]) {
+        const out = rewriteSocialPreviewHtml(INDEX_HTML, new URLSearchParams(query));
+        expect(extractHtmlLangDir(out)).toEqual({ lang: "en", dir: "ltr" });
+        expect(extractManifestHref(out)).toBe("/manifest.en.webmanifest");
+      }
+
+      for (const query of [
+        "daily=2026-05-01&c=IL&target=420",
+        "daily=2026-05-01&c=US&target=420&lang=he",
+        "room=ABCDE",
+      ]) {
+        const out = rewriteSocialPreviewHtml(INDEX_HTML, new URLSearchParams(query));
+        expect(extractHtmlLangDir(out)).toEqual({ lang: "he", dir: "rtl" });
+        expect(extractManifestHref(out)).toBe("/manifest.webmanifest");
+      }
     });
 
     it("returns null metadata for default root/he/IL-only params", () => {

@@ -20,6 +20,8 @@
       var locale = "he";
       var urlLang = null;
       var urlCountry = null;
+      var urlShortCountry = null;
+      var effectiveCountry = null;
       var search = "";
       var pairs;
       var pair;
@@ -67,6 +69,17 @@
                 if (val === "US" || val === "IL") {
                   urlCountry = val;
                 }
+              } else if (key === "c" && urlShortCountry === null) {
+                val = eqIdx >= 0 ? pair.slice(eqIdx + 1) : "";
+                try {
+                  val = decodeURIComponent(val.replace(/\+/g, " "));
+                } catch (_decodeShortCountryErr) {
+                  // Ignore malformed percent-encoding
+                }
+                val = val.replace(/^\s+|\s+$/g, "").toUpperCase();
+                if (val === "US" || val === "IL") {
+                  urlShortCountry = val;
+                }
               }
             }
           }
@@ -74,7 +87,9 @@
       } catch (_urlErr) {
         urlLang = null;
         urlCountry = null;
+        urlShortCountry = null;
       }
+      effectiveCountry = urlCountry !== null ? urlCountry : urlShortCountry;
       if (urlLang) {
         locale = urlLang;
       } else {
@@ -87,7 +102,7 @@
         }
         if (saved === "he" || saved === "en") {
           locale = saved;
-        } else if (urlCountry === "US") {
+        } else if (effectiveCountry === "US") {
           locale = "en";
         } else if (typeof navigator !== "undefined") {
           langs =
