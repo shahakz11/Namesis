@@ -1,3 +1,7 @@
+import { type ClientIpContext, type ExtractClientIpOptions, extractClientIp } from "./clientIp.js";
+import type { BaseStructuredLogRecord, StructuredLogger } from "./logger.js";
+import { hashRelayIdentifier, resolveRequestId } from "./relayLogger.js";
+
 export const RESERVED_KEYS: ReadonlySet<string> = new Set([
   "__proto__",
   "constructor",
@@ -147,4 +151,149 @@ export async function readAndParseJsonBody(
     // benign-catch: malformed UTF-8 or JSON body is returned as INVALID_JSON (400)
     return { ok: false, status: 400, error: "INVALID_JSON" };
   }
+}
+
+export interface IngestRequestContext extends ClientIpContext {
+  readonly requestId?: string;
+  readonly now?: () => number;
+}
+
+export type IngestValidationResult<TPayload> =
+  | { readonly ok: true; readonly payload: TPayload }
+  | { readonly ok: false; readonly error: string };
+
+export interface IngestSuccessResponse {
+  readonly status: number;
+  readonly body?: Record<string, unknown>;
+  readonly extraHeaders?: Record<string, string>;
+}
+
+export interface IngestLogContext<TPayload> {
+  readonly timestamp: string;
+  readonly now: number;
+  readonly requestId: string;
+  readonly ipHash: string | null;
+  readonly status: number;
+  readonly ok: boolean;
+  readonly errorCode: string | null;
+  readonly payload?: TPayload;
+}
+
+export interface JsonIngestPipelineOptions<TPayload, TLogRecord extends BaseStructuredLogRecord> {
+  readonly maxBodyBytes: number;
+  readonly rateLimiter: SlidingWindowRateLimiter;
+  readonly logger: StructuredLogger<TLogRecord>;
+  readonly extractClientIpOptions?: ExtractClientIpOptions;
+  readonly isAcceptableContentType?: (contentType: string | null) => boolean;
+  readonly validatePayload: (raw: unknown) => IngestValidationResult<TPayload>;
+  readonly buildSuccessResponse: (payload: TPayload) => IngestSuccessResponse;
+  readonly buildLogRecord: (logContext: IngestLogContext<TPayload>) => TLogRecord;
+}
+
+export async function runJsonIngestPipeline<TPayload, TLogRecord extends BaseStructuredLogRecord>(
+  req: Request,
+  context: IngestRequestContext | undefined,
+  options: JsonIngestPipelineOptions<TPayload, TLogRecord>,
+): Promise<Response> {
+  const requestId = resolveRequestId(context?.requestId, req.headers.get("x-request-id"));
+  const now = context?.now ? context.now() : Date.now();
+  const clientIp = extractClientIp(req, context, options.extractClientIpOptions);
+  const ipHash = clientIp !== "unknown" ? hashRelayIdentifier("ip", clientIp) : null;
+
+  const logAndRespond = (params: {
+    status: number;
+    body?: Record<string, unknown>;
+    errorCode?: string | null;
+    payload?: TPayload;
+    extraHeaders?: Record<string, string>;
+  }): Response => {
+    options.logger.emit(
+      options.buildLogRecord({
+        timestamp: new Date(now).toISOString(),
+        now,
+        requestId,
+        ipHash,
+        status: params.status,
+        ok: params.status >= 200 && params.status < 300,
+        errorCode: params.errorCode ?? null,
+        payload: params.payload,
+      }),
+    );
+
+    if (params.status === 204) {
+      return new Response(null, {
+        status: 204,
+        headers: buildIngestHeaders(requestId, false, params.extraHeaders),
+      });
+    }
+
+    return new Response(JSON.stringify(params.body ?? { ok: false }), {
+      status: params.status,
+      headers: buildIngestHeaders(requestId, true, params.extraHeaders),
+    });
+  };
+
+  if (req.method.toUpperCase() !== "POST") {
+    return logAndRespond({
+      status: 405,
+      body: { ok: false, error: "METHOD_NOT_ALLOWED" },
+      errorCode: "METHOD_NOT_ALLOWED",
+      extraHeaders: { Allow: "POST" },
+    });
+  }
+
+  if (
+    options.isAcceptableContentType &&
+    !options.isAcceptableContentType(req.headers.get("content-type"))
+  ) {
+    return logAndRespond({
+      status: 400,
+      body: { ok: false, error: "UNSUPPORTED_CONTENT_TYPE" },
+      errorCode: "UNSUPPORTED_CONTENT_TYPE",
+    });
+  }
+
+  if (isContentLengthExceeding(req, options.maxBodyBytes)) {
+    return logAndRespond({
+      status: 413,
+      body: { ok: false, error: "PAYLOAD_TOO_LARGE" },
+      errorCode: "PAYLOAD_TOO_LARGE",
+    });
+  }
+
+  const rateCheck = options.rateLimiter.check(clientIp, now);
+  if (!rateCheck.allowed) {
+    return logAndRespond({
+      status: 429,
+      body: { ok: false, error: "RATE_LIMITED" },
+      errorCode: "RATE_LIMITED",
+      extraHeaders: { "Retry-After": String(rateCheck.retryAfterSeconds) },
+    });
+  }
+
+  const bodyResult = await readAndParseJsonBody(req, options.maxBodyBytes);
+  if (!bodyResult.ok) {
+    return logAndRespond({
+      status: bodyResult.status,
+      body: { ok: false, error: bodyResult.error },
+      errorCode: bodyResult.error,
+    });
+  }
+
+  const validated = options.validatePayload(bodyResult.data);
+  if (!validated.ok) {
+    return logAndRespond({
+      status: 400,
+      body: { ok: false, error: validated.error },
+      errorCode: validated.error,
+    });
+  }
+
+  const success = options.buildSuccessResponse(validated.payload);
+  return logAndRespond({
+    status: success.status,
+    body: success.body,
+    payload: validated.payload,
+    extraHeaders: success.extraHeaders,
+  });
 }

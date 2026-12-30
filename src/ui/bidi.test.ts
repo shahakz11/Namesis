@@ -19,6 +19,8 @@ import {
   renderCanonicalizedName,
 } from "./bidi";
 import { createNameInsightsCard } from "./components/nameInsightsCard";
+import { createSoloCareerStrip } from "./components/soloCareerStrip";
+import { decorativeIcon, decorativeSeparator } from "./dom";
 import { createCountdownScreen } from "./screens/countdown";
 import { createInputScreen } from "./screens/input";
 import { createLobbyScreen } from "./screens/lobby";
@@ -141,9 +143,20 @@ describe("bidi helpers split (UI-locale vs. country-name)", () => {
 
     const canon = renderCanonicalizedName("zephaniah", "Zephaniah", "valid", "US");
     expect(canon).toBeInstanceOf(HTMLElement);
+    expect((canon as HTMLElement).tagName).toBe("BDI");
     expect((canon as HTMLElement).getAttribute("dir")).toBe("ltr");
     expect((canon as HTMLElement).getAttribute("lang")).toBe("en");
     expect((canon as HTMLElement).textContent).toBe("zephaniah → Zephaniah");
+
+    const plainIl = renderCanonicalizedName("נועם", "נועם", "valid", "IL");
+    expect(plainIl).toBeInstanceOf(HTMLElement);
+    expect((plainIl as HTMLElement).tagName).toBe("BDI");
+    expect((plainIl as HTMLElement).getAttribute("dir")).toBe("rtl");
+    expect((plainIl as HTMLElement).getAttribute("lang")).toBe("he");
+    expect((plainIl as HTMLElement).textContent).toBe("נועם");
+
+    expect(renderCanonicalizedName("", undefined, "no_submission", "US")).toBe("—");
+    expect(renderCanonicalizedName("", "", "valid", "IL")).toBe("—");
   });
 
   describe.each(CROSS_LOCALE_MATRIX)("cross-locale matrix: $label", (tc) => {
@@ -334,6 +347,19 @@ describe("bidi helpers split (UI-locale vs. country-name)", () => {
         bestRarityCount: 12,
         joinedMidRound: false,
       };
+      room.players["p2"] = {
+        id: "p2",
+        nickname: "Maya",
+        score: 80,
+        isBot: true,
+        isHost: false,
+        connected: true,
+        streak: 0,
+        validRounds: 1,
+        firstPlaceCount: 0,
+        bestRarityCount: 450,
+        joinedMidRound: false,
+      };
       const roundResults: RoundResult[] = [
         {
           playerId: "p1",
@@ -350,8 +376,37 @@ describe("bidi helpers split (UI-locale vs. country-name)", () => {
           rarityPct: 99,
           rarityTier: getRarityTier(12),
         },
+        {
+          playerId: "p2",
+          nickname: "Maya",
+          submittedName: tc.secondName,
+          canonicalName: tc.secondName,
+          count: 450,
+          source: "local_db",
+          status: "valid",
+          rank: 2,
+          basePoints: 70,
+          rarityBonus: 10,
+          points: 80,
+          rarityPct: 72,
+          rarityTier: getRarityTier(450),
+        },
       ];
       room.roundResults[1] = roundResults;
+      room.rarestOverall = {
+        playerId: "p1",
+        name: tc.canonicalName,
+        count: 12,
+        nickname: "Alex",
+        round: 1,
+      };
+      room.mostCommonOverall = {
+        playerId: "p2",
+        name: tc.secondName,
+        count: 12500,
+        nickname: "Maya",
+        round: 1,
+      };
 
       // Results screen
       const resultsView = createResultsScreen(
@@ -373,8 +428,17 @@ describe("bidi helpers split (UI-locale vs. country-name)", () => {
       ).find((node) => node.textContent === tc.expectedCanonicalText);
       expect(resultsNameBdi).toBeDefined();
       expect(resultsNameBdi?.getAttribute("dir")).toBe(tc.expectedNameDir);
-      expect(resultsNameBdi?.parentElement?.getAttribute("dir")).toBe(tc.expectedNameDir);
-      expect(resultsNameBdi?.parentElement?.getAttribute("lang")).toBe(tc.expectedNameLang);
+      expect(resultsNameBdi?.parentElement?.tagName).toBe("DIV");
+      expect(resultsNameBdi?.parentElement?.getAttribute("dir")).toBeNull();
+      expect(resultsNameBdi?.parentElement?.getAttribute("lang")).toBeNull();
+
+      const resultsPlainNameBdi = Array.from(
+        root.querySelectorAll<HTMLElement>(`bdi[lang="${tc.expectedNameLang}"]`),
+      ).find((node) => node.textContent === tc.secondName && node.parentElement?.tagName === "DIV");
+      expect(resultsPlainNameBdi).toBeDefined();
+      expect(resultsPlainNameBdi?.getAttribute("dir")).toBe(tc.expectedNameDir);
+      expect(resultsPlainNameBdi?.parentElement?.getAttribute("dir")).toBeNull();
+      expect(resultsPlainNameBdi?.parentElement?.getAttribute("lang")).toBeNull();
       resultsView.dispose();
 
       // Podium screen
@@ -400,6 +464,26 @@ describe("bidi helpers split (UI-locale vs. country-name)", () => {
       );
       expect(constraintBadge).not.toBeNull();
       expect(constraintBadge?.getAttribute("dir")).toBe(tc.expectedUiDir);
+
+      // Round history rarest-name chip isolates dataset name inside <bdi dir lang>
+      const recapRarestBdi = Array.from(
+        recapTrigger?.querySelectorAll<HTMLElement>(`bdi[lang="${tc.expectedNameLang}"]`) ?? [],
+      ).find((node) => node.textContent === tc.canonicalName);
+      expect(recapRarestBdi).toBeDefined();
+      expect(recapRarestBdi?.getAttribute("dir")).toBe(tc.expectedNameDir);
+
+      // Podium highlight cards isolate dataset names inside neutral title divs
+      for (const highlightName of [tc.canonicalName, tc.secondName]) {
+        const highlightBdi = Array.from(
+          root.querySelectorAll<HTMLElement>(`bdi[lang="${tc.expectedNameLang}"]`),
+        ).find(
+          (node) => node.textContent === highlightName && node.parentElement?.tagName === "DIV",
+        );
+        expect(highlightBdi).toBeDefined();
+        expect(highlightBdi?.getAttribute("dir")).toBe(tc.expectedNameDir);
+        expect(highlightBdi?.parentElement?.getAttribute("dir")).toBeNull();
+        expect(highlightBdi?.parentElement?.getAttribute("lang")).toBeNull();
+      }
 
       const podiumNameBdi = Array.from(
         root.querySelectorAll<HTMLElement>(`bdi[lang="${tc.expectedNameLang}"]`),
@@ -439,9 +523,80 @@ describe("bidi helpers split (UI-locale vs. country-name)", () => {
       for (const btn of switcherButtons) {
         expect(btn.getAttribute("dir")).toBe(tc.expectedNameDir);
         expect(btn.getAttribute("lang")).toBe(tc.expectedNameLang);
+        const btnBdi = btn.querySelector<HTMLElement>("bdi");
+        expect(btnBdi?.getAttribute("dir")).toBe(tc.expectedNameDir);
+        expect(btnBdi?.getAttribute("lang")).toBe(tc.expectedNameLang);
       }
 
       card.dispose();
+    });
+
+    it("keeps NameInsightsCard switcher buttons neutral when chipPrefix is used while isolating dataset names in <bdi>", () => {
+      const card = createNameInsightsCard({
+        country: tc.country,
+        candidates: [
+          {
+            name: tc.canonicalName,
+            playerNames: ["Alex"],
+            isWinner: true,
+            chipPrefix: [decorativeIcon("🥇"), " "],
+          },
+          {
+            name: tc.secondName,
+            playerNames: ["Sam"],
+            chipPrefix: ["You", " ", decorativeSeparator(""), " "],
+          },
+        ],
+        loader: async () => null,
+      });
+      root.replaceChildren(card.element);
+
+      const switcherButtons =
+        card.element.querySelectorAll<HTMLButtonElement>('[role="group"] button') ?? [];
+      expect(switcherButtons.length).toBe(2);
+      const expectedNames = [tc.canonicalName, tc.secondName];
+      switcherButtons.forEach((btn, idx) => {
+        expect(btn.getAttribute("dir")).toBeNull();
+        expect(btn.getAttribute("lang")).toBeNull();
+        const nameBdi = btn.querySelector<HTMLElement>("bdi");
+        expect(nameBdi).not.toBeNull();
+        expect(nameBdi?.getAttribute("dir")).toBe(tc.expectedNameDir);
+        expect(nameBdi?.getAttribute("lang")).toBe(tc.expectedNameLang);
+        expect(nameBdi?.textContent).toBe(expectedNames[idx]);
+      });
+
+      card.dispose();
+    });
+
+    it("isolates rarest name inside <bdi dir lang> separate from parenthesized count in SoloCareerStrip", () => {
+      const strip = createSoloCareerStrip(
+        {
+          version: 1,
+          gamesPlayed: 5,
+          wins: 3,
+          bestScore: 340,
+          currentStreak: 2,
+          bestStreak: 3,
+          rarestName: { name: tc.canonicalName, count: 12 },
+          updatedAt: Date.now(),
+        },
+        { id: "test-solo-career-strip", country: tc.country },
+      );
+      root.replaceChildren(strip);
+
+      const rarestStat = strip.querySelector<HTMLElement>('[data-stat="rarest-name"]');
+      expect(rarestStat).not.toBeNull();
+      const rarestBdi = rarestStat?.querySelector<HTMLElement>("bdi");
+      expect(rarestBdi).not.toBeNull();
+      expect(rarestBdi?.getAttribute("dir")).toBe(tc.expectedNameDir);
+      expect(rarestBdi?.getAttribute("lang")).toBe(tc.expectedNameLang);
+      expect(rarestBdi?.textContent).toBe(tc.canonicalName);
+
+      const parentSpan = rarestBdi?.parentElement;
+      expect(parentSpan?.tagName).toBe("SPAN");
+      expect(parentSpan?.getAttribute("dir")).toBeNull();
+      expect(parentSpan?.getAttribute("lang")).toBeNull();
+      expect(parentSpan?.textContent).toBe(`${tc.canonicalName} (12)`);
     });
   });
 
@@ -456,6 +611,7 @@ describe("bidi helpers split (UI-locale vs. country-name)", () => {
       "screens/results.ts",
       "screens/podium.ts",
       "components/nameInsightsCard.ts",
+      "components/soloCareerStrip.ts",
     ] as const;
 
     it("forbids legacy coupled country-text helper names across UI files", () => {
@@ -502,6 +658,17 @@ describe("bidi helpers split (UI-locale vs. country-name)", () => {
       // nameInsightsCard.ts must not hardcode lang="en" on the role="group" switcher container
       const insightsSource = readFileSync(resolve(uiDir, "components/nameInsightsCard.ts"), "utf8");
       expect(insightsSource).not.toMatch(/role:\s*"group"[\s\S]{0,120}lang:\s*"en"/);
+    });
+
+    it('forbids applying applyCountryNameAttributes directly to block el("div", ...) nodes', () => {
+      const forbiddenDivPattern = /\bapplyCountryNameAttributes\(\s*el\(\s*["']div["']/;
+      for (const relPath of targetFiles.filter((f) => f !== "bidi.ts" && f !== "dom.ts")) {
+        const source = readFileSync(resolve(uiDir, relPath), "utf8");
+        expect(
+          source,
+          `${relPath} must not call applyCountryNameAttributes on el("div", ...) — use inline isolateCountryNameText inside a neutral div instead`,
+        ).not.toMatch(forbiddenDivPattern);
+      }
     });
   });
 });

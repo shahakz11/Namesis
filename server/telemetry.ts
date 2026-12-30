@@ -20,23 +20,15 @@ import {
   VALID_TELEMETRY_ERROR_KINDS,
   type ValidatedTelemetryPayload,
 } from "../shared/telemetry.js";
-import { extractClientIp } from "./clientIp.js";
 import {
-  buildIngestHeaders,
   createSlidingWindowRateLimiter,
   hasOnlyAllowedKeys,
-  isContentLengthExceeding,
   isPlainObject,
   RESERVED_KEYS,
-  readAndParseJsonBody,
+  runJsonIngestPipeline,
 } from "./ingestHelpers.js";
 import { type CloudLogSeverity, createStructuredLogger, mapLogLevelToSeverity } from "./logger.js";
-import {
-  hashRelayIdentifier,
-  mapResponseLogLevel,
-  type RelayLogLevel,
-  resolveRequestId,
-} from "./relayLogger.js";
+import { mapResponseLogLevel, type RelayLogLevel } from "./relayLogger.js";
 
 export const MAX_TELEMETRY_BODY_BYTES = 16 * 1024; // 16 KiB
 export const TELEMETRY_RATE_LIMIT_WINDOW_MS = 60_000; // 1 minute
@@ -280,117 +272,43 @@ export default async function handleTelemetryRequest(
   req: Request,
   context?: TelemetryRequestContext,
 ): Promise<Response> {
-  const requestId = resolveRequestId(context?.requestId, req.headers.get("x-request-id"));
-  const now = context?.now ? context.now() : Date.now();
-  const clientIp = extractClientIp(req, context);
-  const ipHash = clientIp !== "unknown" ? hashRelayIdentifier("ip", clientIp) : null;
-
-  const logAndRespond = (params: {
-    status: number;
-    body?: Record<string, unknown>;
-    errorCode?: string | null;
-    payload?: ValidatedTelemetryPayload;
-    extraHeaders?: Record<string, string>;
-  }): Response => {
-    const level =
-      params.status === 204 && params.payload
-        ? mapTelemetryCrashLogLevel(params.payload.kind)
-        : mapResponseLogLevel(params.status);
-    const message =
-      params.payload?.message ??
-      `telemetry.error ${params.status}${params.errorCode ? ` ${params.errorCode}` : ""}`;
-    telemetryLogger.emit({
-      timestamp: new Date(now).toISOString(),
-      level,
-      severity: mapLogLevelToSeverity(level),
-      event: "telemetry.error",
-      requestId,
-      status: params.status,
-      ok: params.status >= 200 && params.status < 300,
-      errorCode: params.errorCode ?? null,
-      ipHash,
-      kind: params.payload?.kind ?? null,
-      name: params.payload?.name ?? null,
-      message,
-      ...(params.payload?.stack ? { stack: params.payload.stack } : {}),
-      phase: params.payload?.phase ?? null,
-      release: params.payload?.release ?? null,
-      ...(params.payload?.path ? { path: params.payload.path } : {}),
-      ...(params.payload?.ts !== undefined ? { ts: params.payload.ts } : {}),
-      ...(params.payload?.scope !== undefined ? { scope: params.payload.scope } : {}),
-      ...(params.payload?.level !== undefined ? { diagnosticLevel: params.payload.level } : {}),
-      ...(params.payload?.metadata !== undefined ? { metadata: params.payload.metadata } : {}),
-    });
-
-    if (params.status === 204) {
-      return new Response(null, {
-        status: 204,
-        headers: buildIngestHeaders(requestId, false, params.extraHeaders),
-      });
-    }
-
-    return new Response(JSON.stringify(params.body ?? { ok: false }), {
-      status: params.status,
-      headers: buildIngestHeaders(requestId, true, params.extraHeaders),
-    });
-  };
-
-  if (req.method.toUpperCase() !== "POST") {
-    return logAndRespond({
-      status: 405,
-      body: { ok: false, error: "METHOD_NOT_ALLOWED" },
-      errorCode: "METHOD_NOT_ALLOWED",
-      extraHeaders: { Allow: "POST" },
-    });
-  }
-
-  if (!isAcceptableContentType(req.headers.get("content-type"))) {
-    return logAndRespond({
-      status: 400,
-      body: { ok: false, error: "UNSUPPORTED_CONTENT_TYPE" },
-      errorCode: "UNSUPPORTED_CONTENT_TYPE",
-    });
-  }
-
-  if (isContentLengthExceeding(req, MAX_TELEMETRY_BODY_BYTES)) {
-    return logAndRespond({
-      status: 413,
-      body: { ok: false, error: "PAYLOAD_TOO_LARGE" },
-      errorCode: "PAYLOAD_TOO_LARGE",
-    });
-  }
-
-  const rateCheck = telemetryRateLimiter.check(clientIp, now);
-  if (!rateCheck.allowed) {
-    return logAndRespond({
-      status: 429,
-      body: { ok: false, error: "RATE_LIMITED" },
-      errorCode: "RATE_LIMITED",
-      extraHeaders: { "Retry-After": String(rateCheck.retryAfterSeconds) },
-    });
-  }
-
-  const bodyResult = await readAndParseJsonBody(req, MAX_TELEMETRY_BODY_BYTES);
-  if (!bodyResult.ok) {
-    return logAndRespond({
-      status: bodyResult.status,
-      body: { ok: false, error: bodyResult.error },
-      errorCode: bodyResult.error,
-    });
-  }
-
-  const validated = validateTelemetryPayload(bodyResult.data);
-  if (!validated.ok) {
-    return logAndRespond({
-      status: 400,
-      body: { ok: false, error: validated.error },
-      errorCode: validated.error,
-    });
-  }
-
-  return logAndRespond({
-    status: 204,
-    payload: validated.payload,
+  return runJsonIngestPipeline<ValidatedTelemetryPayload, TelemetryLogRecord>(req, context, {
+    maxBodyBytes: MAX_TELEMETRY_BODY_BYTES,
+    rateLimiter: telemetryRateLimiter,
+    logger: telemetryLogger,
+    isAcceptableContentType,
+    validatePayload: validateTelemetryPayload,
+    buildSuccessResponse: () => ({ status: 204 }),
+    buildLogRecord: ({ timestamp, requestId, ipHash, status, ok, errorCode, payload }) => {
+      const level =
+        status === 204 && payload
+          ? mapTelemetryCrashLogLevel(payload.kind)
+          : mapResponseLogLevel(status);
+      const message =
+        payload?.message ?? `telemetry.error ${status}${errorCode ? ` ${errorCode}` : ""}`;
+      return {
+        timestamp,
+        level,
+        severity: mapLogLevelToSeverity(level),
+        event: "telemetry.error",
+        requestId,
+        status,
+        ok,
+        errorCode,
+        ipHash,
+        kind: payload?.kind ?? null,
+        name: payload?.name ?? null,
+        message,
+        ...(payload?.stack ? { stack: payload.stack } : {}),
+        phase: payload?.phase ?? null,
+        release: payload?.release ?? null,
+        ...(payload?.path ? { path: payload.path } : {}),
+        ...(payload?.ts !== undefined ? { ts: payload.ts } : {}),
+        ...(payload?.scope !== undefined ? { scope: payload.scope } : {}),
+        ...(payload?.level !== undefined ? { diagnosticLevel: payload.level } : {}),
+        ...(payload?.metadata !== undefined ? { metadata: payload.metadata } : {}),
+      };
+    },
   });
 }
 

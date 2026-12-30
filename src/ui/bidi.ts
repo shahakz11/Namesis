@@ -147,7 +147,8 @@ export function isolateCountryNameText(
  * - Canonicalized name (`canonicalName !== submittedName`):
  *   - LTR (`US`): `<bdi dir="ltr" lang="en">${submittedName} → ${canonicalName}</bdi>`
  *   - RTL (`IL`): `<bdi dir="rtl" lang="he">${submittedName} ← ${canonicalName}</bdi>`
- * - Otherwise returns the plain submitted/canonical name (or `"—"` if empty).
+ * - Otherwise wraps the non-empty submitted/canonical name in `<bdi dir="..." lang="...">`
+ *   (or returns `"—"` if empty).
  */
 export function renderCanonicalizedName(
   submittedName: string,
@@ -163,5 +164,6 @@ export function renderCanonicalizedName(
     const arrow = meta.inputDir === "ltr" ? "→" : "←";
     return isolateCountryNameText(`${submittedName} ${arrow} ${canonicalName}`, country);
   }
-  return submittedName || canonicalName || "—";
+  const displayName = submittedName || canonicalName;
+  return displayName ? isolateCountryNameText(displayName, country) : "—";
 }
