@@ -46,6 +46,7 @@ import { announceAssertive, announcePolite } from "../announcer";
 import {
   applyCountryNameAttributes,
   applyUiLocaleAttributes,
+  isolateCountryNameText,
   syncCountryInputAttributes,
 } from "../bidi";
 import { createPlayerAvatarBadge } from "../components/avatarBadge";
@@ -1020,14 +1021,14 @@ export function createInputScreen(
           icon(Lock, "w-6 h-6"),
         ),
         lockedHeading,
-        applyCountryNameAttributes(
-          el("div", {
+        el(
+          "div",
+          {
             id: "shadow-locked-guess-value",
             className:
               "inline-block px-5 py-2 rounded-2xl bg-slate-950/80 border border-cyan-400/30 text-2xl font-black text-cyan-200",
-            text: guessText,
-          }),
-          latestRoom.settings.country,
+          },
+          isolateCountryNameText(guessText, latestRoom.settings.country),
         ),
         el("p", {
           className: "text-xs sm:text-sm text-slate-300",
