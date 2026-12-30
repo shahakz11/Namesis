@@ -1,0 +1,450 @@
+/**
+ * Bridges WebRTC and relay transport diagnostic events (`onDiagnostic`) into:
+ * 1. `reportDiagnostic` for high-signal failure and fallback events with strict
+ *    allowlisted metadata and burst throttling/deduplication.
+ * 2. RUM telemetry (`recordTransportRtt`) for bounded, aggregated RTT summaries
+ *    (`heartbeat_rtt` and `relay_rtt`).
+ *
+ * Guardrails:
+ * - Strictly privacy-safe: never emits raw room codes, player nicknames, or tokens.
+ * - Strictly non-throwing: never throws or blocks transport state transitions.
+ * - Zero initial bundle overhead: imported only by deferred transport modules.
+ */
+
+import type {
+  TransportDiagnosticEvent,
+  TransportDiagnosticSink,
+  TransportMode,
+  TransportRole,
+} from "@/network/protocol";
+import { type DiagnosticContext, reportDiagnostic } from "@/telemetry/diagnostics";
+import { flushRumQueue, type RumTransportRttSummary, recordTransportRtt } from "@/telemetry/rum";
+
+export const DEFAULT_TRANSPORT_DIAGNOSTIC_THROTTLE_MS = 10_000;
+export const DEFAULT_TRANSPORT_RTT_WINDOW_SIZE = 20;
+
+const MAX_THROTTLE_ENTRIES = 64;
+const MAX_RTT_SAMPLE_MS = 300_000;
+
+export interface TransportDiagnosticBridgeOptions {
+  readonly role?: TransportRole;
+  readonly throttleWindowMs?: number;
+  readonly rttWindowSize?: number;
+  readonly attachLifecycleListeners?: boolean;
+  readonly now?: () => number;
+  readonly report?: typeof reportDiagnostic;
+  readonly recordRtt?: (summary: RumTransportRttSummary) => void;
+  readonly flushRum?: () => void;
+}
+
+export interface TransportDiagnosticBridge {
+  readonly onDiagnostic: TransportDiagnosticSink;
+  flush(): void;
+  dispose(): void;
+}
+
+interface RttBucket {
+  readonly role: TransportRole;
+  readonly mode: TransportMode;
+  readonly metric: "heartbeat" | "relay";
+  samples: number[];
+}
+
+function roundMs(value: number): number {
+  if (!Number.isFinite(value) || value < 0) return 0;
+  return Math.round(value * 100) / 100;
+}
+
+function sanitizeHttpStatus(value: number | undefined): number | undefined {
+  if (typeof value !== "number" || !Number.isInteger(value)) {
+    return undefined;
+  }
+  return value === 0 || (value >= 100 && value <= 599) ? value : undefined;
+}
+
+function sanitizeRttMs(value: number | undefined): number | undefined {
+  if (typeof value !== "number" || !Number.isFinite(value) || value < 0) {
+    return undefined;
+  }
+  return roundMs(Math.min(value, MAX_RTT_SAMPLE_MS));
+}
+
+function sanitizeAttempt(value: number | undefined): number | undefined {
+  if (typeof value !== "number" || !Number.isInteger(value) || value < 0) {
+    return undefined;
+  }
+  return value;
+}
+
+function summarizeRttBucket(bucket: RttBucket): RumTransportRttSummary | null {
+  const count = bucket.samples.length;
+  if (count === 0) return null;
+
+  const sorted = [...bucket.samples].sort((a, b) => a - b);
+  let sum = 0;
+  for (const sample of sorted) {
+    sum += sample;
+  }
+  const minMs = roundMs(sorted[0] ?? 0);
+  const maxMs = roundMs(sorted[count - 1] ?? minMs);
+  const avgMs = roundMs(sum / count);
+  const p95Index = Math.min(count - 1, Math.max(0, Math.ceil(count * 0.95) - 1));
+  const p95Ms = roundMs(sorted[p95Index] ?? maxMs);
+
+  return {
+    role: bucket.role,
+    mode: bucket.mode,
+    metric: bucket.metric,
+    count,
+    minMs,
+    maxMs,
+    avgMs,
+    p95Ms,
+  };
+}
+
+interface MappedDiagnostic {
+  readonly scope: string;
+  readonly error: { readonly name: string; readonly message: string };
+  readonly context: DiagnosticContext;
+  readonly burstKey: string;
+}
+
+function mapFailureEventToDiagnostic(event: TransportDiagnosticEvent): MappedDiagnostic | null {
+  const scope = `network.transport.${event.role}`;
+
+  switch (event.kind) {
+    case "fallback_to_peer": {
+      const httpStatus = sanitizeHttpStatus(event.httpStatus);
+      const rttMs = sanitizeRttMs(event.rttMs);
+      return {
+        scope,
+        error: {
+          name: "TransportFallback",
+          message: `Transport fallback to peer (${event.reason})`,
+        },
+        context: {
+          level: "warn",
+          failureStage: "fallback_to_peer",
+          transportMode: event.mode,
+          reason: event.reason,
+          ...(httpStatus !== undefined ? { httpStatus } : {}),
+          ...(rttMs !== undefined ? { rttMs } : {}),
+          recoverable: true,
+        },
+        burstKey: `${event.role}|${event.mode}|fallback_to_peer|${event.reason}|${httpStatus ?? ""}`,
+      };
+    }
+
+    case "relay_open_failed": {
+      const isTerminal = event.terminalStatus === "offline" || event.terminalStatus === "error";
+      const reason = event.terminalStatus ?? "relay_open_failed";
+      const httpStatus = sanitizeHttpStatus(event.httpStatus);
+      const rttMs = sanitizeRttMs(event.rttMs);
+      const errorCode = event.errorCode;
+      return {
+        scope,
+        error: {
+          name: "RelayOpenFailed",
+          message: errorCode ? `Relay open failed (${errorCode})` : "Relay open failed",
+        },
+        context: {
+          level: isTerminal ? "error" : "warn",
+          failureStage: "relay_open_failed",
+          transportMode: event.mode,
+          reason,
+          ...(httpStatus !== undefined ? { httpStatus } : {}),
+          ...(errorCode ? { errorCode } : {}),
+          ...(rttMs !== undefined ? { rttMs } : {}),
+          recoverable: !isTerminal,
+        },
+        burstKey: `${event.role}|${event.mode}|relay_open_failed|${reason}|${errorCode ?? ""}|${httpStatus ?? ""}`,
+      };
+    }
+
+    case "relay_poll_failed": {
+      const httpStatus = sanitizeHttpStatus(event.httpStatus);
+      const rttMs = sanitizeRttMs(event.rttMs);
+      const attempt = sanitizeAttempt(event.consecutiveErrors);
+      const errorCode = event.errorCode;
+      return {
+        scope,
+        error: {
+          name: "RelayPollFailed",
+          message: errorCode ? `Relay poll failed (${errorCode})` : "Relay poll failed",
+        },
+        context: {
+          level: "warn",
+          failureStage: "relay_poll_failed",
+          transportMode: event.mode,
+          reason: "relay_poll_failed",
+          ...(httpStatus !== undefined ? { httpStatus } : {}),
+          ...(errorCode ? { errorCode } : {}),
+          ...(rttMs !== undefined ? { rttMs } : {}),
+          ...(attempt !== undefined ? { attempt } : {}),
+          recoverable: true,
+        },
+        burstKey: `${event.role}|${event.mode}|relay_poll_failed|${errorCode ?? ""}|${httpStatus ?? ""}`,
+      };
+    }
+
+    case "peer_error": {
+      const attempt = sanitizeAttempt(event.reconnectCount);
+      return {
+        scope,
+        error: {
+          name: "PeerTransportError",
+          message: `Peer ${event.source} error (${event.peerErrorType})`,
+        },
+        context: {
+          level: "warn",
+          failureStage: "peer_error",
+          transportMode: event.mode,
+          reason: event.peerErrorType,
+          errorCode: event.peerErrorType,
+          source: event.source,
+          ...(attempt !== undefined ? { attempt } : {}),
+          recoverable: true,
+        },
+        burstKey: `${event.role}|${event.mode}|peer_error|${event.source}|${event.peerErrorType}`,
+      };
+    }
+
+    case "connect_timeout": {
+      const attempt = sanitizeAttempt(event.reconnectCount);
+      return {
+        scope,
+        error: {
+          name: "TransportConnectTimeout",
+          message: "Transport connection timed out",
+        },
+        context: {
+          level: "error",
+          failureStage: "connect_timeout",
+          transportMode: event.mode,
+          reason: "connect_timeout",
+          ...(attempt !== undefined ? { attempt } : {}),
+          recoverable: true,
+        },
+        burstKey: `${event.role}|${event.mode}|connect_timeout`,
+      };
+    }
+
+    case "offline": {
+      const httpStatus = sanitizeHttpStatus(event.httpStatus);
+      const rttMs = sanitizeRttMs(event.rttMs);
+      const attempt = sanitizeAttempt(event.reconnectCount);
+      const errorCode = event.errorCode ?? event.peerErrorType;
+      return {
+        scope,
+        error: {
+          name: "TransportOffline",
+          message: `Transport offline (${event.reason})`,
+        },
+        context: {
+          level: "error",
+          failureStage: "offline",
+          transportMode: event.mode,
+          reason: event.reason,
+          ...(httpStatus !== undefined ? { httpStatus } : {}),
+          ...(errorCode ? { errorCode } : {}),
+          ...(rttMs !== undefined ? { rttMs } : {}),
+          ...(attempt !== undefined ? { attempt } : {}),
+          recoverable: false,
+        },
+        burstKey: `${event.role}|${event.mode}|offline|${event.reason}|${errorCode ?? ""}|${httpStatus ?? ""}`,
+      };
+    }
+
+    default:
+      return null;
+  }
+}
+
+export function createTransportDiagnosticBridge(
+  options: TransportDiagnosticBridgeOptions = {},
+): TransportDiagnosticBridge {
+  const throttleWindowMs =
+    typeof options.throttleWindowMs === "number" && Number.isFinite(options.throttleWindowMs)
+      ? Math.max(0, options.throttleWindowMs)
+      : DEFAULT_TRANSPORT_DIAGNOSTIC_THROTTLE_MS;
+  const rttWindowSize =
+    typeof options.rttWindowSize === "number" && Number.isFinite(options.rttWindowSize)
+      ? Math.max(1, Math.floor(options.rttWindowSize))
+      : DEFAULT_TRANSPORT_RTT_WINDOW_SIZE;
+  const now = options.now ?? (() => Date.now());
+  const report = options.report ?? reportDiagnostic;
+  const recordRtt = options.recordRtt ?? recordTransportRtt;
+  const flushRum = options.flushRum ?? flushRumQueue;
+  const attachLifecycleListeners = options.attachLifecycleListeners ?? true;
+
+  const lastEmittedAtByKey = new Map<string, number>();
+  const rttBuckets = new Map<string, RttBucket>();
+  let disposed = false;
+
+  const shouldThrottle = (burstKey: string): boolean => {
+    if (throttleWindowMs <= 0) {
+      return false;
+    }
+    const currentNow = now();
+    const prev = lastEmittedAtByKey.get(burstKey);
+    if (prev !== undefined && currentNow - prev < throttleWindowMs) {
+      return true;
+    }
+    if (lastEmittedAtByKey.size >= MAX_THROTTLE_ENTRIES) {
+      const oldestKey = lastEmittedAtByKey.keys().next().value;
+      if (oldestKey !== undefined) {
+        lastEmittedAtByKey.delete(oldestKey);
+      }
+    }
+    lastEmittedAtByKey.set(burstKey, currentNow);
+    return false;
+  };
+
+  const flushBucket = (bucketKey: string, bucket: RttBucket): void => {
+    const summary = summarizeRttBucket(bucket);
+    bucket.samples = [];
+    rttBuckets.delete(bucketKey);
+    if (!summary) return;
+    try {
+      recordRtt(summary);
+    } catch {
+      // benign-catch: RUM recording must never throw or block transport transitions
+    }
+  };
+
+  const flushAllRttBuckets = (): void => {
+    for (const [bucketKey, bucket] of Array.from(rttBuckets.entries())) {
+      flushBucket(bucketKey, bucket);
+    }
+  };
+
+  const recordRttSample = (
+    role: TransportRole,
+    mode: TransportMode,
+    metric: "heartbeat" | "relay",
+    rawRttMs: number,
+  ): void => {
+    const rttMs = sanitizeRttMs(rawRttMs);
+    if (rttMs === undefined) return;
+
+    const bucketKey = `${role}|${mode}|${metric}`;
+    let bucket = rttBuckets.get(bucketKey);
+    if (!bucket) {
+      bucket = { role, mode, metric, samples: [] };
+      rttBuckets.set(bucketKey, bucket);
+    }
+    bucket.samples.push(rttMs);
+    if (bucket.samples.length >= rttWindowSize) {
+      flushBucket(bucketKey, bucket);
+    }
+  };
+
+  const onVisibilityChange = (): void => {
+    try {
+      if (disposed) return;
+      if (typeof document !== "undefined" && document.visibilityState === "hidden") {
+        flushAllRttBuckets();
+        flushRum();
+      }
+    } catch {
+      // benign-catch: lifecycle flush must never throw
+    }
+  };
+
+  const onPageHide = (): void => {
+    try {
+      if (disposed) return;
+      flushAllRttBuckets();
+      flushRum();
+    } catch {
+      // benign-catch: lifecycle flush must never throw
+    }
+  };
+
+  if (attachLifecycleListeners) {
+    try {
+      if (typeof document !== "undefined" && typeof document.addEventListener === "function") {
+        document.addEventListener("visibilitychange", onVisibilityChange);
+      }
+      if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
+        window.addEventListener("pagehide", onPageHide);
+      }
+    } catch {
+      // benign-catch: ignore restricted DOM environments without event listeners
+    }
+  }
+
+  const onDiagnostic: TransportDiagnosticSink = (event: TransportDiagnosticEvent): void => {
+    try {
+      if (disposed || !event || typeof event !== "object") {
+        return;
+      }
+
+      if (event.kind === "heartbeat_rtt") {
+        recordRttSample(event.role, event.mode, "heartbeat", event.rttMs);
+        return;
+      }
+
+      if (event.kind === "relay_rtt") {
+        recordRttSample(event.role, event.mode, "relay", event.rttMs);
+        return;
+      }
+
+      if (event.kind === "offline") {
+        flushAllRttBuckets();
+      }
+
+      const mapped = mapFailureEventToDiagnostic(event);
+      if (!mapped) {
+        return;
+      }
+
+      if (shouldThrottle(mapped.burstKey)) {
+        return;
+      }
+
+      report(mapped.scope, mapped.error, mapped.context);
+    } catch {
+      // benign-catch: transport diagnostic bridge must never throw or block transport transitions
+    }
+  };
+
+  return {
+    onDiagnostic,
+
+    flush(): void {
+      try {
+        flushAllRttBuckets();
+      } catch {
+        // benign-catch: diagnostic flush must never throw
+      }
+    },
+
+    dispose(): void {
+      if (disposed) return;
+      disposed = true;
+      try {
+        flushAllRttBuckets();
+      } catch {
+        // benign-catch: diagnostic flush on dispose must never throw
+      }
+      lastEmittedAtByKey.clear();
+      if (attachLifecycleListeners) {
+        try {
+          if (
+            typeof document !== "undefined" &&
+            typeof document.removeEventListener === "function"
+          ) {
+            document.removeEventListener("visibilitychange", onVisibilityChange);
+          }
+          if (typeof window !== "undefined" && typeof window.removeEventListener === "function") {
+            window.removeEventListener("pagehide", onPageHide);
+          }
+        } catch {
+          // benign-catch: ignore cleanup errors in restricted DOM environments
+        }
+      }
+    },
+  };
+}

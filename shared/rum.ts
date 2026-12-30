@@ -58,7 +58,26 @@ export interface RumShardEventPayload {
   readonly ts?: number;
 }
 
-export type RumEventPayload = RumVitalEventPayload | RumChunkEventPayload | RumShardEventPayload;
+export type RumTransportRole = "host" | "client";
+export type RumTransportMode = "local" | "relay" | "peer";
+export type RumTransportRttMetric = "heartbeat" | "relay";
+
+export interface RumTransportRttEventPayload {
+  readonly kind: "transport_rtt";
+  readonly role: RumTransportRole;
+  readonly mode: RumTransportMode;
+  readonly metric: RumTransportRttMetric;
+  readonly count: number;
+  readonly minMs: number;
+  readonly maxMs: number;
+  readonly avgMs: number;
+  readonly p95Ms: number;
+  readonly phase: RumScreenPhase;
+  readonly ts?: number;
+}
+
+export type RumEventPayload =
+  RumVitalEventPayload | RumChunkEventPayload | RumShardEventPayload | RumTransportRttEventPayload;
 
 export interface RumBatchPayloadBase<TEvent extends RumEventPayload = RumEventPayload> {
   readonly v: 1;
@@ -113,6 +132,22 @@ export const VALID_NAVIGATION_TYPES: ReadonlySet<string> = new Set<RumNavigation
   "back-forward-cache",
   "prerender",
   "restore",
+]);
+
+export const VALID_TRANSPORT_ROLES: ReadonlySet<string> = new Set<RumTransportRole>([
+  "host",
+  "client",
+]);
+
+export const VALID_TRANSPORT_MODES: ReadonlySet<string> = new Set<RumTransportMode>([
+  "local",
+  "relay",
+  "peer",
+]);
+
+export const VALID_TRANSPORT_RTT_METRICS: ReadonlySet<string> = new Set<RumTransportRttMetric>([
+  "heartbeat",
+  "relay",
 ]);
 
 export const SAFE_SESSION_ID_REGEX = /^[A-Za-z0-9_-]{8,64}$/;

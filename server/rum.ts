@@ -7,6 +7,10 @@ import {
   type RumNavigationType,
   type RumScreenPhase,
   type RumShardEventPayload,
+  type RumTransportMode,
+  type RumTransportRole,
+  type RumTransportRttEventPayload,
+  type RumTransportRttMetric,
   type RumVitalEventPayload,
   type RumVitalName,
   type RumVitalRating,
@@ -16,6 +20,9 @@ import {
   VALID_DEVICE_CLASSES,
   VALID_NAVIGATION_TYPES,
   VALID_SCREEN_PHASES,
+  VALID_TRANSPORT_MODES,
+  VALID_TRANSPORT_ROLES,
+  VALID_TRANSPORT_RTT_METRICS,
   VALID_VITAL_NAMES,
   VALID_VITAL_RATINGS,
 } from "../shared/rum.js";
@@ -52,6 +59,10 @@ export type {
   RumNavigationType,
   RumScreenPhase,
   RumShardEventPayload as ValidatedRumShardEvent,
+  RumTransportMode,
+  RumTransportRole,
+  RumTransportRttEventPayload as ValidatedRumTransportRttEvent,
+  RumTransportRttMetric,
   RumVitalEventPayload as ValidatedRumVitalEvent,
   RumVitalName,
   RumVitalRating,
@@ -124,6 +135,22 @@ const ALLOWED_SHARD_KEYS: ReadonlySet<string> = new Set([
   "phase",
   "ts",
 ]);
+
+const ALLOWED_TRANSPORT_RTT_KEYS: ReadonlySet<string> = new Set([
+  "kind",
+  "role",
+  "mode",
+  "metric",
+  "count",
+  "minMs",
+  "maxMs",
+  "avgMs",
+  "p95Ms",
+  "phase",
+  "ts",
+]);
+
+const MAX_TRANSPORT_RTT_COUNT = 10_000;
 
 const MAX_DURATION_MS = 300_000;
 const MAX_VITAL_MS = 600_000;
@@ -313,6 +340,65 @@ function validateEvent(
         durationMs,
         outcome,
         ...(httpStatus !== undefined ? { httpStatus } : {}),
+        phase: phase as RumScreenPhase,
+        ...(tsCheck.value !== undefined ? { ts: tsCheck.value } : {}),
+      },
+    };
+  }
+
+  if (kind === "transport_rtt") {
+    const keyCheck = hasOnlyAllowedKeys(raw, ALLOWED_TRANSPORT_RTT_KEYS);
+    if (!keyCheck.ok) {
+      return { ok: false, error: "UNKNOWN_FIELD" };
+    }
+    const role = raw["role"];
+    const mode = raw["mode"];
+    const metric = raw["metric"];
+    const count = raw["count"];
+    const minMs = raw["minMs"];
+    const maxMs = raw["maxMs"];
+    const avgMs = raw["avgMs"];
+    const p95Ms = raw["p95Ms"];
+    if (typeof role !== "string" || !VALID_TRANSPORT_ROLES.has(role)) {
+      return { ok: false, error: "INVALID_TRANSPORT_ROLE" };
+    }
+    if (typeof mode !== "string" || !VALID_TRANSPORT_MODES.has(mode)) {
+      return { ok: false, error: "INVALID_TRANSPORT_MODE" };
+    }
+    if (typeof metric !== "string" || !VALID_TRANSPORT_RTT_METRICS.has(metric)) {
+      return { ok: false, error: "INVALID_TRANSPORT_METRIC" };
+    }
+    if (
+      typeof count !== "number" ||
+      !Number.isInteger(count) ||
+      count < 1 ||
+      count > MAX_TRANSPORT_RTT_COUNT
+    ) {
+      return { ok: false, error: "INVALID_COUNT" };
+    }
+    const isValidRtt = (value: unknown): value is number =>
+      typeof value === "number" && Number.isFinite(value) && value >= 0 && value <= MAX_DURATION_MS;
+    if (
+      !isValidRtt(minMs) ||
+      !isValidRtt(maxMs) ||
+      !isValidRtt(avgMs) ||
+      !isValidRtt(p95Ms) ||
+      maxMs < minMs
+    ) {
+      return { ok: false, error: "INVALID_DURATION" };
+    }
+    return {
+      ok: true,
+      event: {
+        kind: "transport_rtt",
+        role: role as RumTransportRole,
+        mode: mode as RumTransportMode,
+        metric: metric as RumTransportRttMetric,
+        count,
+        minMs,
+        maxMs,
+        avgMs,
+        p95Ms,
         phase: phase as RumScreenPhase,
         ...(tsCheck.value !== undefined ? { ts: tsCheck.value } : {}),
       },

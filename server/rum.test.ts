@@ -13,6 +13,7 @@ import handleRumRequest, {
   resetRumRateLimitForTests,
   setRumLogLevelForTests,
   setRumLogSinkForTests,
+  validateRumPayload,
 } from "./rum.js";
 
 function makeValidPayload(overrides: Record<string, unknown> = {}): Record<string, unknown> {
@@ -508,6 +509,76 @@ describe("server/rum ingestion handler", () => {
       now,
     });
     expect(recentRecovered.status).toBe(202);
+  });
+
+  it("accepts valid transport_rtt summary events and rejects malformed or extra fields", () => {
+    const valid = validateRumPayload({
+      v: 1,
+      sessionId: "sess_transport_rtt_1",
+      deviceClass: "desktop",
+      connectionType: "4g",
+      events: [
+        {
+          kind: "transport_rtt",
+          role: "host",
+          mode: "relay",
+          metric: "relay",
+          count: 10,
+          minMs: 20,
+          maxMs: 120,
+          avgMs: 55.5,
+          p95Ms: 110,
+          phase: "room:input",
+          ts: 5000,
+        },
+      ],
+    });
+    expect(valid.ok).toBe(true);
+
+    const extraField = validateRumPayload({
+      v: 1,
+      sessionId: "sess_transport_rtt_1",
+      deviceClass: "desktop",
+      connectionType: "4g",
+      events: [
+        {
+          kind: "transport_rtt",
+          role: "host",
+          mode: "relay",
+          metric: "relay",
+          count: 10,
+          minMs: 20,
+          maxMs: 120,
+          avgMs: 55.5,
+          p95Ms: 110,
+          phase: "room:input",
+          roomCode: "ABCDE",
+        },
+      ],
+    });
+    expect(extraField).toEqual({ ok: false, error: "UNKNOWN_FIELD" });
+
+    const invalidBounds = validateRumPayload({
+      v: 1,
+      sessionId: "sess_transport_rtt_1",
+      deviceClass: "desktop",
+      connectionType: "4g",
+      events: [
+        {
+          kind: "transport_rtt",
+          role: "host",
+          mode: "relay",
+          metric: "relay",
+          count: 2,
+          minMs: 100,
+          maxMs: 50,
+          avgMs: 75,
+          p95Ms: 100,
+          phase: "room:input",
+        },
+      ],
+    });
+    expect(invalidBounds).toEqual({ ok: false, error: "INVALID_DURATION" });
   });
 });
 
