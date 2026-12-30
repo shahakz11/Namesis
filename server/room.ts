@@ -1,5 +1,5 @@
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
-import { isValidClientMessage } from "./clientMessage.js";
+import { isValidClientMessage, isValidReactionBurstPayload } from "./clientMessage.js";
 import {
   type ActiveRelayRequestContext,
   getActiveRelayRequestContext,
@@ -23,6 +23,7 @@ const KNOWN_RELAY_ACTIONS: ReadonlySet<string> = new Set([
   "host_poll",
   "host_send",
   "host_broadcast",
+  "host_broadcast_reaction",
   "host_close",
   "client_send",
   "client_poll",
@@ -34,6 +35,7 @@ const PRESENCE_WRITE_THROTTLE_MS = 3_000; // 3 seconds
 export const MAX_INBOX_SIZE = 200;
 export const MAX_INBOX_PER_SENDER = 10;
 export const MAX_OUTBOX_PER_SENDER = 50;
+export const MAX_REACTIONS_PER_ROOM = 50;
 const MAX_STANDARD_REQUEST_BYTES = 16 * 1024; // 16 KB
 const MAX_BROADCAST_REQUEST_BYTES = 256 * 1024; // 256 KB
 const MAX_CLIENT_PAYLOAD_BYTES = 1024; // 1 KB
@@ -77,6 +79,19 @@ interface RoomMeta {
   updatedAt: number;
   hasLegacySnapshots?: boolean;
   broadcastVersion?: number;
+  reactionSeq?: number;
+}
+
+interface ReactionBufferEntry {
+  id: string;
+  seq: number;
+  payload: unknown;
+  createdAt: number;
+}
+
+interface ReactionBufferState {
+  seq: number;
+  entries: ReactionBufferEntry[];
 }
 
 interface InboxMessage {
@@ -1099,6 +1114,10 @@ function roomPrefix(code: string): string {
 
 function broadcastKey(code: string): string {
   return `room:${code}:broadcast`;
+}
+
+function reactionsKey(code: string): string {
+  return `room:${code}:reactions`;
 }
 
 function metaKey(code: string): string {
@@ -2786,6 +2805,12 @@ async function executeHandler(
                 } else if (currentVersion !== undefined) {
                   nextMeta.broadcastVersion = currentVersion;
                 }
+                if (
+                  typeof currentMeta.reactionSeq === "number" &&
+                  Number.isFinite(currentMeta.reactionSeq)
+                ) {
+                  nextMeta.reactionSeq = currentMeta.reactionSeq;
+                }
 
                 const metaWriteResult = await store.set(
                   metaKey(code),
@@ -2870,6 +2895,12 @@ async function executeHandler(
                 updatedAt: auth.meta.updatedAt,
                 hasLegacySnapshots: true,
               };
+              if (
+                typeof auth.meta.reactionSeq === "number" &&
+                Number.isFinite(auth.meta.reactionSeq)
+              ) {
+                updatedMeta.reactionSeq = auth.meta.reactionSeq;
+              }
               writes.push(store.set(metaKey(code), JSON.stringify(updatedMeta)));
             }
 
@@ -2882,6 +2913,175 @@ async function executeHandler(
             await Promise.all([...writes, ...staleDeletes, store.delete(broadcastKey(code))]);
           }
           return jsonResponse({ ok: true });
+        }
+
+        case "host_broadcast_reaction": {
+          const hostToken = body["hostToken"];
+          const rawReactions = body["reactions"];
+
+          if (
+            !Array.isArray(rawReactions) ||
+            rawReactions.length === 0 ||
+            rawReactions.length > MAX_REACTIONS_PER_ROOM
+          ) {
+            return jsonResponse({ ok: false, error: "INVALID_PAYLOAD" }, 400);
+          }
+
+          const validatedReactions: unknown[] = [];
+          for (const item of rawReactions) {
+            if (!isValidReactionBurstPayload(item)) {
+              return jsonResponse({ ok: false, error: "INVALID_PAYLOAD" }, 400);
+            }
+            validatedReactions.push(item);
+          }
+
+          const ipLimitResponse = checkIpLookupFailureRateLimit(clientIp, Date.now());
+          if (ipLimitResponse) return ipLimitResponse;
+
+          const [auth, initialReactionsEntry] = await Promise.all([
+            loadAuthorizedHostRoom(store, code, hostToken, clientIp),
+            store.getWithMetadata(reactionsKey(code)),
+          ]);
+          if (!auth.ok) return auth.response;
+
+          let prefetchedReactionsEntry: BlobGetWithMetadataResult | null | undefined =
+            initialReactionsEntry;
+
+          return runWithCasRetry(async () => {
+            const existingEntry =
+              prefetchedReactionsEntry !== undefined
+                ? prefetchedReactionsEntry
+                : await store.getWithMetadata(reactionsKey(code));
+            prefetchedReactionsEntry = undefined;
+
+            const existingState = parseJson<ReactionBufferState>(existingEntry?.data ?? null);
+            const existingEntries = Array.isArray(existingState?.entries)
+              ? existingState.entries
+              : [];
+            let nextSeq =
+              typeof existingState?.seq === "number" && Number.isFinite(existingState.seq)
+                ? existingState.seq
+                : 0;
+            if (
+              typeof auth.meta.reactionSeq === "number" &&
+              Number.isFinite(auth.meta.reactionSeq) &&
+              auth.meta.reactionSeq > nextSeq
+            ) {
+              nextSeq = auth.meta.reactionSeq;
+            }
+            for (const entry of existingEntries) {
+              if (
+                typeof entry?.seq === "number" &&
+                Number.isFinite(entry.seq) &&
+                entry.seq > nextSeq
+              ) {
+                nextSeq = entry.seq;
+              }
+            }
+
+            const now = Date.now();
+            const appended: ReactionBufferEntry[] = [];
+            for (const payload of validatedReactions) {
+              nextSeq += 1;
+              appended.push({
+                id: `r_${nextSeq}_${randomBytes(4).toString("hex")}`,
+                seq: nextSeq,
+                payload,
+                createdAt: now,
+              });
+            }
+
+            const combined = [...existingEntries, ...appended];
+            const boundedEntries =
+              combined.length > MAX_REACTIONS_PER_ROOM
+                ? combined.slice(combined.length - MAX_REACTIONS_PER_ROOM)
+                : combined;
+            const nextState: ReactionBufferState = {
+              seq: nextSeq,
+              entries: boundedEntries,
+            };
+
+            const writeOptions: BlobSetOptions | undefined =
+              existingEntry !== null
+                ? existingEntry.etag !== undefined
+                  ? { onlyIfMatch: existingEntry.etag }
+                  : undefined
+                : { onlyIfNew: true };
+
+            const writeResult = await store.set(
+              reactionsKey(code),
+              JSON.stringify(nextState),
+              writeOptions,
+            );
+            if (!writeResult.modified) {
+              return { committed: false };
+            }
+
+            let prefetchedMeta: { meta: RoomMeta; etag?: string } | undefined = {
+              meta: auth.meta,
+              etag: auth.etag,
+            };
+
+            const metaResponse = await runWithCasRetry(async () => {
+              let currentMeta: RoomMeta;
+              let currentEtag: string | undefined;
+              if (prefetchedMeta !== undefined) {
+                currentMeta = prefetchedMeta.meta;
+                currentEtag = prefetchedMeta.etag;
+                prefetchedMeta = undefined;
+              } else {
+                const reloaded = await loadRoomMetaWithEtag(store, code);
+                if (!reloaded) {
+                  recordIpLookupFailure(clientIp, Date.now());
+                  return {
+                    committed: true,
+                    response: jsonResponse({ ok: false, error: "ROOM_NOT_FOUND" }, 404),
+                  };
+                }
+                if (!tokensMatch(hostToken, reloaded.meta.hostToken)) {
+                  recordIpLookupFailure(clientIp, Date.now());
+                  return {
+                    committed: true,
+                    response: jsonResponse({ ok: false, error: "FORBIDDEN" }, 403),
+                  };
+                }
+                currentMeta = reloaded.meta;
+                currentEtag = reloaded.etag;
+              }
+
+              const currentReactionSeq =
+                typeof currentMeta.reactionSeq === "number" &&
+                Number.isFinite(currentMeta.reactionSeq)
+                  ? currentMeta.reactionSeq
+                  : 0;
+              if (nextSeq <= currentReactionSeq) {
+                return {
+                  committed: true,
+                  response: jsonResponse({ ok: true, reactionSeq: currentReactionSeq }),
+                };
+              }
+
+              const nextMeta: RoomMeta = {
+                ...currentMeta,
+                reactionSeq: nextSeq,
+              };
+              const metaWriteResult = await store.set(
+                metaKey(code),
+                JSON.stringify(nextMeta),
+                currentEtag !== undefined ? { onlyIfMatch: currentEtag } : undefined,
+              );
+              if (!metaWriteResult.modified) {
+                return { committed: false };
+              }
+
+              return {
+                committed: true,
+                response: jsonResponse({ ok: true, reactionSeq: nextSeq }),
+              };
+            });
+
+            return { committed: true, response: metaResponse };
+          });
         }
 
         case "host_close": {
@@ -3330,6 +3530,12 @@ async function executeHandler(
             typeof body["afterSeq"] === "number" && Number.isFinite(body["afterSeq"])
               ? body["afterSeq"]
               : 0;
+          const afterReactionSeq =
+            typeof body["afterReactionSeq"] === "number" &&
+            Number.isFinite(body["afterReactionSeq"]) &&
+            body["afterReactionSeq"] >= 0
+              ? body["afterReactionSeq"]
+              : 0;
           const ackIds = extractAckIds(body["ackIds"], MAX_OUTBOX_PER_SENDER);
           const sinceVersion =
             typeof body["sinceVersion"] === "number" && Number.isFinite(body["sinceVersion"])
@@ -3404,20 +3610,19 @@ async function executeHandler(
             sinceVersion >= meta.broadcastVersion &&
             meta.hasLegacySnapshots !== true;
 
-          let outboxList: BlobListResult;
-          let rawBroadcast: string | null = null;
-          if (skipBroadcastRead) {
-            [outboxList] = await Promise.all([
-              store.list({ prefix: outboxPrefix(code, senderId) }),
-              ...presenceOps,
-            ]);
-          } else {
-            [outboxList, rawBroadcast] = await Promise.all([
-              store.list({ prefix: outboxPrefix(code, senderId) }),
-              store.get(broadcastKey(code)),
-              ...presenceOps,
-            ]);
-          }
+          const metaReactionSeq =
+            typeof meta.reactionSeq === "number" && Number.isFinite(meta.reactionSeq)
+              ? meta.reactionSeq
+              : 0;
+          const shouldReadReactions =
+            metaReactionSeq > afterReactionSeq && expectedTokenEntry.rejectedAt === undefined;
+
+          const [outboxList, rawBroadcast, rawReactions] = await Promise.all([
+            store.list({ prefix: outboxPrefix(code, senderId) }),
+            skipBroadcastRead ? Promise.resolve(null) : store.get(broadcastKey(code)),
+            shouldReadReactions ? store.get(reactionsKey(code)) : Promise.resolve(null),
+            ...presenceOps,
+          ]);
 
           const broadcastState = skipBroadcastRead ? null : parseJson<BroadcastState>(rawBroadcast);
           const needsLegacySnapshot =
@@ -3498,10 +3703,57 @@ async function executeHandler(
             }
           }
 
+          const reactions: Array<{ id: string; seq: number; payload: unknown }> = [];
+          let reactionSeq = afterReactionSeq;
+          if (!shouldRevokeSender && expectedTokenEntry.rejectedAt === undefined) {
+            reactionSeq = Math.max(afterReactionSeq, metaReactionSeq);
+            if (shouldReadReactions && rawReactions !== null) {
+              const parsedReactions = parseJson<ReactionBufferState>(rawReactions);
+              if (parsedReactions && Array.isArray(parsedReactions.entries)) {
+                const senderCreatedAt =
+                  typeof expectedTokenEntry.createdAt === "number" &&
+                  Number.isFinite(expectedTokenEntry.createdAt)
+                    ? expectedTokenEntry.createdAt
+                    : 0;
+                for (const entry of parsedReactions.entries) {
+                  if (
+                    !entry ||
+                    typeof entry.id !== "string" ||
+                    typeof entry.seq !== "number" ||
+                    !Number.isFinite(entry.seq)
+                  ) {
+                    continue;
+                  }
+                  if (entry.seq > reactionSeq) {
+                    reactionSeq = entry.seq;
+                  }
+                  if (entry.seq <= afterReactionSeq) {
+                    continue;
+                  }
+                  if (
+                    afterReactionSeq === 0 &&
+                    typeof entry.createdAt === "number" &&
+                    Number.isFinite(entry.createdAt) &&
+                    entry.createdAt < senderCreatedAt
+                  ) {
+                    continue;
+                  }
+                  reactions.push({
+                    id: entry.id,
+                    seq: entry.seq,
+                    payload: entry.payload,
+                  });
+                }
+              }
+            }
+          }
+
           return jsonResponse({
             ok: true,
             messages,
             roomSync,
+            reactions,
+            reactionSeq,
           });
         }
 

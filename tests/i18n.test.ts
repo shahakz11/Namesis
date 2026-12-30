@@ -1,5 +1,5 @@
-import { readFileSync } from "node:fs";
-import { resolve } from "node:path";
+import { readdirSync, readFileSync } from "node:fs";
+import { join, relative, resolve } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { getCountryMeta } from "@/data/countryMeta";
 import {
@@ -16,12 +16,15 @@ import {
   getLocaleDir,
   getNumberLocale,
   initI18n,
+  isDeferredEnglishCatalogLoaded,
   isEnglishCatalogLoaded,
+  registerHeCatalog,
   resetI18nForTests,
   resolveInitialLocale,
   setLocale,
   subscribeLocale,
   t,
+  tLocale,
   type UiLocale,
 } from "@/i18n";
 import { deferredEnCatalog } from "@/i18n/deferredEn";
@@ -759,6 +762,54 @@ describe("screens, modals, and country metadata i18n migration", () => {
     }
     expect(violations).toEqual([]);
   });
+
+  it("contains zero hardcoded Hebrew characters across src/ui/ and src/engine/ outside explicit catalog/matcher allowlist", () => {
+    const repoRoot = process.cwd();
+    const walkTsFiles = (dir: string): string[] => {
+      const files: string[] = [];
+      for (const entry of readdirSync(dir, { withFileTypes: true })) {
+        const fullPath = join(dir, entry.name);
+        if (entry.isDirectory()) {
+          files.push(...walkTsFiles(fullPath));
+        } else if (entry.name.endsWith(".ts") && !entry.name.endsWith(".test.ts")) {
+          files.push(fullPath);
+        }
+      }
+      return files;
+    };
+
+    // Pure-engine locale maps, Hebrew dataset/constraint matchers, and the single
+    // Hebrew-locale-gated definite article prefix in nameInsightsCard.ts.
+    const allowedFiles = new Set([
+      "src/ui/components/nameInsightsCard.ts",
+      "src/engine/calibration.ts",
+      "src/engine/constraints.ts",
+      "src/engine/dailyDate.ts",
+      "src/engine/dailyRarity.ts",
+      "src/engine/database.ts",
+      "src/engine/normalize.ts",
+      "src/engine/room.ts",
+      "src/engine/shareSummary.ts",
+    ]);
+
+    const violations: string[] = [];
+    for (const scanRoot of ["src/ui", "src/engine"]) {
+      for (const absPath of walkTsFiles(resolve(repoRoot, scanRoot))) {
+        const relPath = relative(repoRoot, absPath).replace(/\\/g, "/");
+        if (allowedFiles.has(relPath)) continue;
+        const content = readFileSync(absPath, "utf8");
+        const withoutComments = content
+          .replace(/\/\*[\s\S]*?\*\//g, "")
+          .replace(/^\s*\/\/.*$/gm, "");
+        withoutComments.split("\n").forEach((line, idx) => {
+          if (/[\u0590-\u05FF]/.test(line)) {
+            violations.push(`${relPath}:${idx + 1}: ${line.trim()}`);
+          }
+        });
+      }
+    }
+    expect(violations).toEqual([]);
+  });
 });
 
 describe("Dynamic active UI locale resolution across app, screens, modals, and country metadata", () => {
@@ -1018,5 +1069,93 @@ describe("Dynamic active UI locale resolution across app, screens, modals, and c
       expect(ruleList?.textContent).toContain("Starts with Alef");
     });
     expect(getLocale()).toBe("he");
+  });
+
+  it("loads only core en catalog at English Home boot and defers deferredEn until demanded", async () => {
+    resetI18nForTests({ clearCatalogCache: true, clearExtraHeCatalog: true });
+    try {
+      await setLocale("en", { persist: false });
+
+      expect(getLocale()).toBe("en");
+      expect(isEnglishCatalogLoaded()).toBe(true);
+      expect(isDeferredEnglishCatalogLoaded()).toBe(false);
+      expect(t("nav.langTitle")).toBe(enCatalog["nav.langTitle"]);
+
+      // formatOnlyInCountry uses its English fallback while deferredEn is unloaded
+      expect(getCountryMeta("US", "en").formatOnlyInCountry("12")).toBe("only 12 in the US");
+      expect(getCountryMeta("IL", "en").formatOnlyInCountry("5")).toBe("only 5 in Israel");
+
+      // Deferred keys fall back cleanly without throwing
+      expect(tLocale("en", "title.roundOf", { round: 2, roundsCount: 5 })).toBe("title.roundOf");
+
+      // Opening a cached deferred modal in English awaits deferredEn before mounting
+      cleanup = mountNamesisApp(root);
+      root.querySelector<HTMLButtonElement>("#btn-how-to-play")?.click();
+      await vi.waitFor(() => {
+        expect(root.querySelector("#modal-how-to-play")).not.toBeNull();
+      });
+      expect(isDeferredEnglishCatalogLoaded()).toBe(true);
+      expect(root.querySelector("#modal-how-to-play")?.textContent).toContain(
+        "How to Play Namesis",
+      );
+      expect(t("title.roundOf", { round: 2, roundsCount: 5 })).toBe("Round 2 of 5");
+    } finally {
+      registerHeCatalog(deferredHeCatalog);
+    }
+  });
+
+  it("loads deferredEn when switching live from Hebrew to English with an open modal or room screen", async () => {
+    resetI18nForTests({ clearCatalogCache: true, clearExtraHeCatalog: true });
+    try {
+      cleanup = mountNamesisApp(root);
+
+      // Start Solo room in Hebrew (deferredEn not loaded yet)
+      root.querySelector<HTMLButtonElement>("#btn-solo-quick-play")?.click();
+      await vi.waitFor(() => {
+        expect(root.querySelector("#btn-mode-custom")).not.toBeNull();
+      });
+      expect(isDeferredEnglishCatalogLoaded()).toBe(false);
+
+      // Switch live to English via the top-bar switcher while in room screen
+      root.querySelector<HTMLButtonElement>("#btn-lang-switcher")?.click();
+      await vi.waitFor(() => {
+        expect(getLocale()).toBe("en");
+        expect(isDeferredEnglishCatalogLoaded()).toBe(true);
+        expect(root.textContent).toContain("Solo");
+      });
+      expect(t("title.soloLobby")).toBe("Solo Game");
+    } finally {
+      registerHeCatalog(deferredHeCatalog);
+    }
+  });
+
+  it("retries ensureDeferredEnglishCatalog cleanly after a transient import failure while falling back to Hebrew", async () => {
+    vi.resetModules();
+    vi.doMock("@/i18n/deferredEn", () => {
+      throw new Error("Simulated deferredEn chunk network error");
+    });
+
+    try {
+      const freshI18n = await import("@/i18n");
+      freshI18n.registerHeCatalog(deferredHeCatalog);
+      await freshI18n.setLocale("en", { persist: false, includeDeferred: false });
+
+      expect(freshI18n.isEnglishCatalogLoaded()).toBe(true);
+      expect(freshI18n.isDeferredEnglishCatalogLoaded()).toBe(false);
+
+      await expect(freshI18n.ensureDeferredEnglishCatalog()).rejects.toThrow();
+      expect(freshI18n.isDeferredEnglishCatalogLoaded()).toBe(false);
+      // Falls back to Hebrew without throwing
+      expect(freshI18n.t("title.roundOf", { round: 2, roundsCount: 5 })).toBe("סיבוב 2 מתוך 5");
+
+      // Subsequent attempt retries cleanly and resolves once the module is reachable again
+      vi.doUnmock("@/i18n/deferredEn");
+      await freshI18n.ensureDeferredEnglishCatalog();
+      expect(freshI18n.isDeferredEnglishCatalogLoaded()).toBe(true);
+      expect(freshI18n.t("title.roundOf", { round: 2, roundsCount: 5 })).toBe("Round 2 of 5");
+    } finally {
+      vi.doUnmock("@/i18n/deferredEn");
+      vi.resetModules();
+    }
   });
 });
