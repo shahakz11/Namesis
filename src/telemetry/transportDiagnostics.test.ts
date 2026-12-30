@@ -13,8 +13,8 @@ import {
   __resetRumForTests,
   initRumTelemetry,
   MAX_RUM_QUEUE_SIZE,
-  setRumScreenPhase,
 } from "@/telemetry/rum";
+import { setRumScreenPhase } from "@/telemetry/rumState";
 import { createTransportDiagnosticBridge } from "@/telemetry/transportDiagnostics";
 import {
   type AppClientTransportContext,
