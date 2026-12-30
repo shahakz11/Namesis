@@ -52,6 +52,7 @@ import {
   requiresKickConfirmation,
 } from "../components/kickPlayerButton";
 import { createRecoveryActionButton, createRecoveryBanner } from "../components/recoveryBanner";
+import { isBrowserOffline } from "../connectivity";
 import {
   el,
   focusFirstAvailable,
@@ -132,6 +133,7 @@ export interface InputCallbacks {
 export interface InputOptions {
   soloMode?: boolean;
   locale?: UiLocale;
+  isOffline?: () => boolean;
 }
 
 export interface InputView {
@@ -154,6 +156,7 @@ export function createInputScreen(
   const isHost = role === "host";
   const isSpectator = role === "spectator";
   const isSoloMode = Boolean(options.soloMode);
+  const checkOffline = options.isOffline ?? isBrowserOffline;
   const canHostKick = isHost && !isSoloMode;
   const showEarlyFinishControls = isHost && !isSoloMode;
   const country = initialRoom.settings.country ?? DEFAULT_COUNTRY_CODE;
@@ -1728,7 +1731,12 @@ export function createInputScreen(
 
     if (hasScoringError && room.scoringError) {
       const submittedCount = activePlayers.filter((p) => submittedSet.has(p.id)).length;
-      const baseReason = room.scoringError.kind === "db_load_failed" ? t("se.db") : t("se.calc");
+      const baseReason =
+        room.scoringError.kind === "db_load_failed"
+          ? checkOffline()
+            ? t("se.dbOffline")
+            : t("se.db")
+          : t("se.calc");
       const nextDetail = isHost
         ? submittedCount > 1
           ? t("se.many", { reason: baseReason, count: submittedCount })
