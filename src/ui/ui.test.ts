@@ -21037,6 +21037,51 @@ describe("Phase-aware lobby header chrome (hide duplicate invite & lock controls
       dispose();
     }
   });
+
+  it("tags #btn-lang-switcher segments with lang='he'/'en' and keeps aria-label/title single-language with SC 2.5.3 matching", async () => {
+    const dispose = mountNamesisApp(root);
+    try {
+      const langBtn = root.querySelector<HTMLButtonElement>("#btn-lang-switcher")!;
+      const [heSpan, dividerSpan, enSpan] = Array.from(langBtn.querySelectorAll("span"));
+
+      expect(heSpan?.getAttribute("lang")).toBe("he");
+      expect(enSpan?.getAttribute("lang")).toBe("en");
+      expect(dividerSpan?.getAttribute("aria-hidden")).toBe("true");
+
+      // Hebrew locale: pure Hebrew aria-label & title starting with active code "עב"
+      const heAria = langBtn.getAttribute("aria-label") ?? "";
+      const heTitle = langBtn.getAttribute("title") ?? "";
+      expect(heAria.startsWith("עב")).toBe(true);
+      expect(heAria).toContain(getVisibleButtonText(langBtn));
+      expect(/[A-Za-z]/.test(heAria)).toBe(false);
+      expect(/[A-Za-z]/.test(heTitle)).toBe(false);
+
+      // Switch to English: pure English aria-label & title starting with active code "EN"
+      langBtn.click();
+      await vi.waitFor(() => {
+        expect(document.documentElement.lang).toBe("en");
+      });
+
+      expect(heSpan?.getAttribute("lang")).toBe("he");
+      expect(enSpan?.getAttribute("lang")).toBe("en");
+      expect(dividerSpan?.getAttribute("aria-hidden")).toBe("true");
+
+      const enAria = langBtn.getAttribute("aria-label") ?? "";
+      const enTitle = langBtn.getAttribute("title") ?? "";
+      expect(enAria.startsWith("EN")).toBe(true);
+      expect(enAria).toContain(getVisibleButtonText(langBtn));
+      expect(/[\u0590-\u05FF]/.test(enAria)).toBe(false);
+      expect(/[\u0590-\u05FF]/.test(enTitle)).toBe(false);
+
+      // Restore Hebrew locale
+      langBtn.click();
+      await vi.waitFor(() => {
+        expect(document.documentElement.lang).toBe("he");
+      });
+    } finally {
+      dispose();
+    }
+  });
 });
 
 describe("Card backdrop-filter removal & gameplay aurora pausing", () => {
