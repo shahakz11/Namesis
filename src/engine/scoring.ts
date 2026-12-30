@@ -3,6 +3,8 @@
  * rarity tiers/meters, leaderboard & podium tie-breakers, and WhatsApp share summary.
  */
 
+import { recordDailyChallengeResult, recordSoloGameResult } from "@/network/matchRecorder";
+import type { SoloRarestNameRecord } from "@/network/storage";
 import {
   type ConstraintId,
   type CountryCode,
@@ -560,9 +562,9 @@ export function applyRoundResultsToRoom(
 export function findPlayerRarestValidName(
   targetRoom: RoomState,
   playerId: string | null,
-): { name: string; count: number } | null {
+): SoloRarestNameRecord | null {
   if (!playerId) return null;
-  let best: { name: string; count: number } | null = null;
+  let best: SoloRarestNameRecord | null = null;
   for (const roundEntries of Object.values(targetRoom.roundResults)) {
     for (const res of roundEntries) {
       if (res.playerId !== playerId || res.status !== "valid" || res.count <= 0) {
@@ -577,3 +579,5 @@ export function findPlayerRarestValidName(
   }
   return best;
 }
+
+export { recordDailyChallengeResult, recordSoloGameResult };

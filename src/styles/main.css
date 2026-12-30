@@ -533,6 +533,292 @@ dialog::backdrop {
   box-shadow: 0 0 8px rgba(245, 158, 11, 0.3);
 }
 
+/* Compact sticky timer & rule bar on mobile viewports when virtual keyboard is open */
+.input-screen[data-compact-mobile="true"] {
+  padding-top: 0.25rem;
+  gap: 0.5rem;
+}
+
+.input-screen[data-compact-mobile="true"] .input-sticky-header {
+  position: sticky;
+  top: 0;
+  z-index: 30;
+  width: calc(100% + 2rem);
+  margin-inline: -1rem;
+  padding: 0.5rem 1rem;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  grid-template-rows: auto auto auto;
+  align-items: center;
+  column-gap: 0.5rem;
+  row-gap: 0.375rem;
+  background: rgba(18, 22, 46, 0.84);
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
+  border-bottom: 1px solid rgba(255, 255, 255, 0.1);
+}
+
+.input-screen[data-compact-mobile="true"] .input-top-strip,
+.input-screen[data-compact-mobile="true"] .input-top-strip-row,
+.input-screen[data-compact-mobile="true"] .input-constraint-banner {
+  display: contents;
+}
+
+.input-screen[data-compact-mobile="true"] .input-round-pill {
+  grid-column: 1;
+  grid-row: 1;
+  justify-self: start;
+  padding: 0.25rem 0.625rem;
+  font-size: 0.6875rem;
+  line-height: 1.1;
+  white-space: nowrap;
+}
+
+.input-screen[data-compact-mobile="true"] .input-constraint-badge {
+  display: none;
+}
+
+.input-screen[data-compact-mobile="true"] .input-rule-title-wrap {
+  grid-column: 2;
+  grid-row: 1;
+  justify-self: center;
+  min-width: 0;
+  max-width: 100%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.375rem;
+}
+
+.input-screen[data-compact-mobile="true"] .input-rule-title-sparkle {
+  display: inline-block;
+}
+
+.input-screen[data-compact-mobile="true"] .input-rule-title {
+  font-size: 1rem;
+  line-height: 1.25;
+  font-weight: 800;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.input-screen[data-compact-mobile="true"] #timer-pill {
+  grid-column: 3;
+  grid-row: 1;
+  justify-self: end;
+  padding: 0.25rem 0.625rem;
+  gap: 0.25rem;
+  border-radius: 9999px;
+}
+
+.input-screen[data-compact-mobile="true"] #timer-pill svg {
+  width: 0.875rem;
+  height: 0.875rem;
+}
+
+.input-screen[data-compact-mobile="true"] #timer-seconds {
+  font-size: 0.875rem;
+  line-height: 1;
+}
+
+.input-screen[data-compact-mobile="true"] .input-timer-progress {
+  grid-column: 1 / -1;
+  grid-row: 2;
+  height: 0.375rem;
+  margin: 0;
+}
+
+.input-screen[data-compact-mobile="true"] .input-rule-desc {
+  grid-column: 1 / -1;
+  grid-row: 3;
+  margin: 0;
+  font-size: 0.6875rem;
+  line-height: 1.25;
+  color: rgba(203, 213, 225, 0.9);
+  text-align: center;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.input-screen[data-compact-mobile="true"] .input-rule-desc[data-rule-expanded="true"] {
+  white-space: normal;
+  overflow: visible;
+  text-overflow: clip;
+}
+
+.input-screen[data-compact-mobile="true"] .input-guess-form {
+  padding: 0.75rem;
+  gap: 0.375rem;
+}
+
+.input-screen[data-compact-mobile="true"] #inp-guess {
+  min-height: 48px;
+  font-size: 1.125rem;
+  line-height: 1.4;
+  scroll-margin-top: 6.5rem;
+}
+
+.input-screen[data-compact-mobile="true"] #inp-guess::placeholder {
+  font-size: 0.9375rem;
+}
+
+.input-screen[data-compact-mobile="true"] #guess-feedback-slot {
+  min-height: 1.25rem;
+}
+
+.input-screen[data-compact-mobile="true"] #btn-submit-guess,
+.input-screen[data-compact-mobile="true"] #btn-cancel-edit {
+  min-height: 46px;
+  font-size: 1rem;
+}
+
+/* CSS max-height fallback for browsers without window.visualViewport */
+@media (max-width: 639px) and (max-height: 520px) {
+  .input-screen {
+    padding-top: 0.25rem;
+    gap: 0.5rem;
+  }
+
+  .input-screen .input-sticky-header {
+    position: sticky;
+    top: 0;
+    z-index: 30;
+    width: calc(100% + 2rem);
+    margin-inline: -1rem;
+    padding: 0.5rem 1rem;
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    grid-template-rows: auto auto auto;
+    align-items: center;
+    column-gap: 0.5rem;
+    row-gap: 0.375rem;
+    background: rgba(18, 22, 46, 0.84);
+    backdrop-filter: blur(18px);
+    -webkit-backdrop-filter: blur(18px);
+    border-bottom: 1px solid rgba(255, 255, 255, 0.1);
+  }
+
+  .input-screen .input-top-strip,
+  .input-screen .input-top-strip-row,
+  .input-screen .input-constraint-banner {
+    display: contents;
+  }
+
+  .input-screen .input-round-pill {
+    grid-column: 1;
+    grid-row: 1;
+    justify-self: start;
+    padding: 0.25rem 0.625rem;
+    font-size: 0.6875rem;
+    line-height: 1.1;
+    white-space: nowrap;
+  }
+
+  .input-screen .input-constraint-badge {
+    display: none;
+  }
+
+  .input-screen .input-rule-title-wrap {
+    grid-column: 2;
+    grid-row: 1;
+    justify-self: center;
+    min-width: 0;
+    max-width: 100%;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.375rem;
+  }
+
+  .input-screen .input-rule-title-sparkle {
+    display: inline-block;
+  }
+
+  .input-screen .input-rule-title {
+    font-size: 1rem;
+    line-height: 1.25;
+    font-weight: 800;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .input-screen #timer-pill {
+    grid-column: 3;
+    grid-row: 1;
+    justify-self: end;
+    padding: 0.25rem 0.625rem;
+    gap: 0.25rem;
+    border-radius: 9999px;
+  }
+
+  .input-screen #timer-pill svg {
+    width: 0.875rem;
+    height: 0.875rem;
+  }
+
+  .input-screen #timer-seconds {
+    font-size: 0.875rem;
+    line-height: 1;
+  }
+
+  .input-screen .input-timer-progress {
+    grid-column: 1 / -1;
+    grid-row: 2;
+    height: 0.375rem;
+    margin: 0;
+  }
+
+  .input-screen .input-rule-desc {
+    grid-column: 1 / -1;
+    grid-row: 3;
+    margin: 0;
+    font-size: 0.6875rem;
+    line-height: 1.25;
+    color: rgba(203, 213, 225, 0.9);
+    text-align: center;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    cursor: pointer;
+  }
+
+  .input-screen .input-rule-desc[data-rule-expanded="true"] {
+    white-space: normal;
+    overflow: visible;
+    text-overflow: clip;
+  }
+
+  .input-screen .input-guess-form {
+    padding: 0.75rem;
+    gap: 0.375rem;
+  }
+
+  .input-screen #inp-guess {
+    min-height: 48px;
+    font-size: 1.125rem;
+    line-height: 1.4;
+    scroll-margin-top: 6.5rem;
+  }
+
+  .input-screen #inp-guess::placeholder {
+    font-size: 0.9375rem;
+  }
+
+  .input-screen #guess-feedback-slot {
+    min-height: 1.25rem;
+  }
+
+  .input-screen #btn-submit-guess,
+  .input-screen #btn-cancel-edit {
+    min-height: 46px;
+    font-size: 1rem;
+  }
+}
+
 /* Accessible reduced-motion safeguard */
 @media (prefers-reduced-motion: reduce) {
   .namesis-aurora::before,
