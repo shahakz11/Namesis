@@ -8,21 +8,32 @@
  *   initial landing JS bundle stays well within its gzip budget.
  * - Never collects PII, player nicknames, room codes, raw URLs/query strings,
  *   user agent strings, or cross-session identifiers.
- * - Silent no-op when `VITE_RUM_ENDPOINT` is unset or during Vitest runs.
+ * - Defaults to `/api/rum` in production builds when `VITE_RUM_ENDPOINT` is
+ *   unset; silent no-op in non-production/Vitest runs or when explicitly disabled.
  * - Never throws or surfaces runtime errors to gameplay.
  */
 
 import type { CountryCode } from "@/engine/normalize";
-import type { AppScreen, RoundPhase } from "@/types";
+import {
+  __resetRumScreenPhaseForTests,
+  formatRumScreenPhase,
+  getRumScreenPhase,
+  type RumScreenPhase,
+  recordChunkLoad,
+  recordShardFetch,
+  setRumRecorders,
+  setRumScreenPhase,
+  VALID_SCREEN_PHASES,
+} from "./rumState";
 
-export type RumScreenPhase =
-  | "home"
-  | "room:lobby"
-  | "room:countdown"
-  | "room:input"
-  | "room:finalizing"
-  | "room:results"
-  | "room:podium";
+export {
+  formatRumScreenPhase,
+  getRumScreenPhase,
+  type RumScreenPhase,
+  recordChunkLoad,
+  recordShardFetch,
+  setRumScreenPhase,
+};
 
 export type RumDeviceClass = "mobile" | "tablet" | "desktop";
 
@@ -101,6 +112,7 @@ export interface RumInitOptions {
   readonly scheduleIdle?: (cb: () => void) => () => void;
 }
 
+export const DEFAULT_RUM_ENDPOINT = "/api/rum";
 export const DEFAULT_RUM_SAMPLE_RATE = 0.1;
 export const MAX_RUM_QUEUE_SIZE = 50;
 export const AUTO_FLUSH_BATCH_SIZE = 25;
@@ -124,15 +136,6 @@ const VALID_NAVIGATION_TYPES: ReadonlySet<string> = new Set<RumNavigationType>([
   "back-forward-cache",
   "prerender",
   "restore",
-]);
-const VALID_SCREEN_PHASES: ReadonlySet<string> = new Set<RumScreenPhase>([
-  "home",
-  "room:lobby",
-  "room:countdown",
-  "room:input",
-  "room:finalizing",
-  "room:results",
-  "room:podium",
 ]);
 const VALID_DEVICE_CLASSES: ReadonlySet<string> = new Set<RumDeviceClass>([
   "mobile",
@@ -164,7 +167,6 @@ interface ActiveRumState {
   disposed: boolean;
 }
 
-let currentPhase: RumScreenPhase = "home";
 let activeState: ActiveRumState | null = null;
 let activeCleanup: (() => void) | null = null;
 
@@ -187,24 +189,6 @@ function nowRelativeMs(): number {
     // benign-catch: ignore restricted performance environments
   }
   return 0;
-}
-
-export function formatRumScreenPhase(screen: AppScreen, phase?: RoundPhase | null): RumScreenPhase {
-  if (screen === "room" && phase) {
-    const candidate = `room:${phase}`;
-    if (VALID_SCREEN_PHASES.has(candidate)) {
-      return candidate as RumScreenPhase;
-    }
-  }
-  return "home";
-}
-
-export function setRumScreenPhase(screen: AppScreen, phase?: RoundPhase | null): void {
-  currentPhase = formatRumScreenPhase(screen, phase);
-}
-
-export function getRumScreenPhase(): RumScreenPhase {
-  return currentPhase;
 }
 
 export function parseRumSampleRate(
@@ -525,7 +509,7 @@ export function flushRumQueue(): void {
   sendPayload(activeState.endpoint, payload);
 }
 
-export function recordChunkLoad(chunk: string, durationMs: number, outcome: "ok" | "error"): void {
+function recordChunkLoadImpl(chunk: string, durationMs: number, outcome: "ok" | "error"): void {
   try {
     if (!activeState || activeState.disposed) return;
     enqueueEvent(
@@ -534,7 +518,7 @@ export function recordChunkLoad(chunk: string, durationMs: number, outcome: "ok"
         chunk,
         durationMs,
         outcome,
-        phase: currentPhase,
+        phase: getRumScreenPhase(),
         ts: nowRelativeMs(),
       }),
     );
@@ -543,7 +527,7 @@ export function recordChunkLoad(chunk: string, durationMs: number, outcome: "ok"
   }
 }
 
-export function recordShardFetch(
+function recordShardFetchImpl(
   country: CountryCode,
   durationMs: number,
   outcome: "ok" | "http_error" | "network_error",
@@ -558,7 +542,7 @@ export function recordShardFetch(
         durationMs,
         outcome,
         ...(httpStatus !== undefined ? { httpStatus } : {}),
-        phase: currentPhase,
+        phase: getRumScreenPhase(),
         ts: nowRelativeMs(),
       }),
     );
@@ -598,7 +582,13 @@ export function initRumTelemetry(options: RumInitOptions = {}): () => void {
   }
 
   const rawEndpoint =
-    options.endpoint !== undefined ? options.endpoint : import.meta.env.VITE_RUM_ENDPOINT;
+    options.endpoint !== undefined
+      ? options.endpoint
+      : import.meta.env.VITE_RUM_ENDPOINT !== undefined
+        ? import.meta.env.VITE_RUM_ENDPOINT
+        : import.meta.env.PROD === true
+          ? DEFAULT_RUM_ENDPOINT
+          : undefined;
   const endpoint = resolveRumEndpoint(rawEndpoint);
   if (!endpoint) {
     return () => {};
@@ -626,6 +616,10 @@ export function initRumTelemetry(options: RumInitOptions = {}): () => void {
     disposed: false,
   };
   activeState = state;
+  setRumRecorders({
+    recordChunkLoad: recordChunkLoadImpl,
+    recordShardFetch: recordShardFetchImpl,
+  });
 
   const onVisibilityChange = (): void => {
     if (typeof document !== "undefined" && document.visibilityState === "hidden") {
@@ -653,7 +647,7 @@ export function initRumTelemetry(options: RumInitOptions = {}): () => void {
         rating: metric.rating,
         delta: metric.delta,
         navigationType: metric.navigationType,
-        phase: currentPhase,
+        phase: getRumScreenPhase(),
         ts: nowRelativeMs(),
       }),
     );
@@ -692,6 +686,7 @@ export function initRumTelemetry(options: RumInitOptions = {}): () => void {
     }
     if (activeState === state) {
       activeState = null;
+      setRumRecorders(null);
     }
     if (activeCleanup === dispose) {
       activeCleanup = null;
@@ -710,5 +705,5 @@ export function __resetRumForTests(): void {
   activeCleanup?.();
   activeCleanup = null;
   activeState = null;
-  currentPhase = "home";
+  __resetRumScreenPhaseForTests();
 }
