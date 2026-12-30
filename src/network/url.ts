@@ -7,6 +7,7 @@
 
 import { isValidDailyDateKey } from "@/engine/dailyDate";
 import {
+  DEFAULT_COUNTRY_CODE,
   type GameCountry,
   isValidGameCountry,
   isValidRoomCode,
@@ -124,6 +125,27 @@ function normalizeValidRoomParam(rawRoom: string | null): string | null {
   }
   const clean = sanitizeRoomCode(trimmedRoom);
   return isValidRoomCode(clean) ? clean : null;
+}
+
+/**
+ * Builds a clean, XSS-safe share URL for a country dataset (`https://example.com/?country=US`
+ * or `https://example.com/path?country=US`) with untrusted query params and `#hash` stripped.
+ * Returns the bare sanitized base URL for the default country (`IL`) or missing/invalid country
+ * values, and returns `null` if `baseUrl` is invalid or non-http(s).
+ */
+export function buildCountryShareUrl(
+  baseUrl: string,
+  country?: GameCountry | string | null,
+): string | null {
+  const cleanBase = sanitizeBaseUrl(baseUrl);
+  if (!cleanBase) {
+    return null;
+  }
+  const normalizedCountry = typeof country === "string" ? country.trim().toUpperCase() : "";
+  if (!isValidGameCountry(normalizedCountry) || normalizedCountry === DEFAULT_COUNTRY_CODE) {
+    return cleanBase;
+  }
+  return `${cleanBase}?country=${encodeURIComponent(normalizedCountry)}`;
 }
 
 /**
