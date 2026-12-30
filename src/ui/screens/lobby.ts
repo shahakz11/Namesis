@@ -27,6 +27,7 @@ import {
   Wifi,
   WifiOff,
   X,
+  Zap,
 } from "lucide";
 import { getCountryMeta } from "@/data/countryMeta";
 import { getCountryCalibration, stripBotSuffix } from "@/engine/calibration";
@@ -71,7 +72,7 @@ import {
   resolveGameCountry,
   resolveResultsAutoAdvanceSec,
 } from "@/types";
-import { announcePolite } from "../announcer";
+import { announceAssertive, announcePolite } from "../announcer";
 import { applyUiLocaleAttributes, isolateUiLocaleText } from "../bidi";
 import {
   createPlayerAvatarBadge,
@@ -875,6 +876,7 @@ export function createLobbyScreen(
           const trimmed = guestNickDraft.trim().slice(0, 18);
           if (trimmed.length < 2) {
             guestNickError = t("lobby.guestNickMinError");
+            announceAssertive(guestNickError);
             renderPlayerList(currentRoom);
             playerList.querySelector<HTMLInputElement>("#inp-guest-nick")?.focus();
             return;
@@ -934,7 +936,6 @@ export function createLobbyScreen(
             className: "text-xs font-semibold text-rose-300",
             text: guestNickError ?? "",
             attrs: {
-              role: "alert",
               hidden: !guestNickError,
             },
           });
@@ -1361,6 +1362,7 @@ export function createLobbyScreen(
   >();
   let customGuardrailTriggered = false;
   let allowSpectatorsSwitch: HTMLButtonElement | null = null;
+  let finalRoundMultiplierSwitch: HTMLButtonElement | null = null;
   const spectatorSwitchBase =
     "min-h-[44px] px-3.5 rounded-2xl border flex items-center justify-between gap-3 w-full transition";
   const spectatorKnobBase =
@@ -1984,6 +1986,52 @@ export function createLobbyScreen(
       onChange: (botDifficulty) => callbacks.onUpdateSettings({ botDifficulty }),
     });
 
+    const initialFinalRoundMultiplier = initialRoom.settings.finalRoundMultiplier !== false;
+    const finalMultKnob = el("span", {
+      className: `${spectatorKnobBase} translate-x-0`,
+    });
+    finalRoundMultiplierSwitch = el(
+      "button",
+      {
+        id: "btn-toggle-final-round-multiplier",
+        className: spectatorSwitchBase,
+        attrs: {
+          type: "button",
+          role: "switch",
+          "aria-checked": String(initialFinalRoundMultiplier),
+        },
+        on: {
+          click: () => {
+            const next = currentRoom.settings.finalRoundMultiplier === false;
+            callbacks.onUpdateSettings({ finalRoundMultiplier: next });
+          },
+        },
+      },
+      el(
+        "span",
+        { className: "flex items-center gap-2 text-sm font-bold text-white" },
+        icon(Zap, "w-4 h-4 text-amber-300"),
+        el(
+          "span",
+          {},
+          t("lobby.finalRoundMultiplierPrefix"),
+          el("bdi", { attrs: { dir: "ltr" }, text: "2×" }),
+        ),
+      ),
+      el(
+        "span",
+        {
+          className:
+            "namesis-switch-track w-11 h-6 rounded-full inline-flex items-center justify-start transition-colors",
+          dataset: {
+            switchTrack: "true",
+            checked: String(initialFinalRoundMultiplier),
+          },
+        },
+        finalMultKnob,
+      ),
+    );
+
     if (!soloMode) {
       const initialAllowSpectators = initialRoom.settings.allowSpectators !== false;
       const specKnob = el("span", {
@@ -2063,6 +2111,7 @@ export function createLobbyScreen(
       timerGroup.element,
       ...(resultsAutoAdvanceGroup ? [resultsAutoAdvanceGroup.element] : []),
       diffGroup.element,
+      ...(finalRoundMultiplierSwitch ? [finalRoundMultiplierSwitch] : []),
       ...(allowSpectatorsSwitch ? [allowSpectatorsSwitch] : []),
     );
   } else {
@@ -2089,7 +2138,7 @@ export function createLobbyScreen(
       spectatorClaimNickError = el("p", {
         id: "spectator-claim-nick-error",
         className: "text-xs font-semibold text-rose-300 text-center",
-        attrs: { role: "alert", hidden: true },
+        attrs: { hidden: true },
       });
 
       const avatarBadgeSlot = el(
@@ -2154,9 +2203,11 @@ export function createLobbyScreen(
         if (isClaimingSeat || !spectatorClaimNickInput || !spectatorClaimNickError) return;
         const trimmed = spectatorClaimNickInput.value.trim().slice(0, 18);
         if (trimmed.length < 2) {
-          spectatorClaimNickError.textContent = t("lobby.guestNickMinError");
+          const errorMessage = t("lobby.guestNickMinError");
+          spectatorClaimNickError.textContent = errorMessage;
           spectatorClaimNickError.hidden = false;
           setFieldError(spectatorClaimNickInput, "spectator-claim-nick-error", true);
+          announceAssertive(errorMessage);
           spectatorClaimNickInput.focus();
           return;
         }
@@ -2318,7 +2369,6 @@ export function createLobbyScreen(
       id: "lobby-ready-counter",
       className:
         "hidden inline-flex items-center justify-center gap-2 px-4 min-h-[54px] rounded-full bg-emerald-950/90 border border-emerald-500/40 text-emerald-300 text-sm font-bold whitespace-nowrap shadow-md shrink-0",
-      attrs: { role: "status", "aria-live": "polite" },
       dataset: { readyCounter: "true" },
     },
     icon(Check, "w-4 h-4 text-emerald-400 shrink-0"),
@@ -2563,12 +2613,13 @@ export function createLobbyScreen(
 
   let lastPlayerListSignature: string | null = null;
   let lastCanStart: boolean | null = null;
+  let lastReadyCounterKey: string | null = null;
   let lastSettingsSummarySignature: string | null = null;
   let prevMembership = new Map<string, { nickname: string; isBot: boolean }>(
     Object.values(initialRoom.players).map((p) => [p.id, { nickname: p.nickname, isBot: p.isBot }]),
   );
 
-  const announceMembershipDelta = (room: RoomState): void => {
+  const announceMembershipDelta = (room: RoomState): boolean => {
     const nextPlayers = Object.values(room.players);
     const nextMembership = new Map<string, { nickname: string; isBot: boolean }>(
       nextPlayers.map((p) => [p.id, { nickname: p.nickname, isBot: p.isBot }]),
@@ -2590,7 +2641,7 @@ export function createLobbyScreen(
 
     prevMembership = nextMembership;
 
-    if (joined.length === 0 && left.length === 0) return;
+    if (joined.length === 0 && left.length === 0) return false;
 
     if (soloMode) {
       const botCount = nextPlayers.filter((p) => p.isBot).length;
@@ -2610,7 +2661,7 @@ export function createLobbyScreen(
       } else {
         announcePolite(t("lobby.sr.botsUpdated", { countText: botCountText }));
       }
-      return;
+      return true;
     }
 
     const totalCount = nextPlayers.length;
@@ -2638,6 +2689,7 @@ export function createLobbyScreen(
     } else {
       announcePolite(t("lobby.sr.playersUpdated", { countText: totalCountText }));
     }
+    return true;
   };
 
   const patch = (
@@ -2671,7 +2723,7 @@ export function createLobbyScreen(
       lastPlayerListSignature = nextPlayerListSignature;
       renderPlayerList(room);
     }
-    announceMembershipDelta(room);
+    const membershipAnnounced = announceMembershipDelta(room);
 
     if (soloMode && soloAvatarControls) {
       const soloPlayer = Object.values(room.players).find((p) => p.isHost);
@@ -2732,6 +2784,22 @@ export function createLobbyScreen(
       resultsAutoAdvanceGroup?.setValue(resolveResultsAutoAdvanceSec(room.settings, { soloMode }));
       diffGroup?.setValue(room.settings.botDifficulty);
 
+      if (finalRoundMultiplierSwitch) {
+        const finalRoundDouble = room.settings.finalRoundMultiplier !== false;
+        finalRoundMultiplierSwitch.setAttribute("aria-checked", String(finalRoundDouble));
+        finalRoundMultiplierSwitch.className = `${spectatorSwitchBase} ${
+          finalRoundDouble
+            ? "border-amber-400/50 bg-amber-400/15"
+            : "border-slate-500/70 bg-slate-900/65"
+        }`;
+        const track = finalRoundMultiplierSwitch.querySelector<HTMLElement>("[data-switch-track]");
+        const knob = track?.firstElementChild as HTMLElement | null;
+        if (track && knob) {
+          track.dataset["checked"] = String(finalRoundDouble);
+          knob.className = `${spectatorKnobBase} ${finalRoundDouble ? "rtl:-translate-x-5 ltr:translate-x-5" : "translate-x-0"}`;
+        }
+      }
+
       if (allowSpectatorsSwitch) {
         const allowSpectators = room.settings.allowSpectators !== false;
         allowSpectatorsSwitch.setAttribute("aria-checked", String(allowSpectators));
@@ -2757,14 +2825,24 @@ export function createLobbyScreen(
       const humanGuests = players.filter((p) => !p.isHost && !p.isBot && p.connected);
       const readyGuestsCount = humanGuests.filter((p) => p.ready === true).length;
       const showReadyCounter = !soloMode && humanGuests.length > 0;
+      const readyCounterKey = showReadyCounter ? `${readyGuestsCount}/${humanGuests.length}` : "";
       readyCounterPill.hidden = !showReadyCounter;
       readyCounterPill.classList.toggle("hidden", !showReadyCounter);
       if (showReadyCounter) {
-        readyCounterText.textContent = t("lobby.readyCounter", {
+        const readyLabel = t("lobby.readyCounter", {
           ready: readyGuestsCount,
           total: humanGuests.length,
         });
+        readyCounterText.textContent = readyLabel;
+        if (
+          lastReadyCounterKey !== null &&
+          lastReadyCounterKey !== readyCounterKey &&
+          !membershipAnnounced
+        ) {
+          announcePolite(readyLabel);
+        }
       }
+      lastReadyCounterKey = readyCounterKey;
 
       const canStart = connectedCount >= 2 && hasValidCustomPool;
       startBtn.disabled = !canStart;
@@ -2800,7 +2878,8 @@ export function createLobbyScreen(
           ? normalizeCustomConstraintPool(room.settings.customConstraintPool, activeCountry)
           : [];
       const autoAdvanceSec = resolveResultsAutoAdvanceSec(room.settings, { soloMode });
-      const nextSettingsSummarySignature = `${activeCountry}|${activeMode}|${room.settings.roundsCount}|${room.settings.roundDurationSec}|${autoAdvanceSec}|${customPool.join(",")}`;
+      const finalRoundDouble = room.settings.finalRoundMultiplier !== false;
+      const nextSettingsSummarySignature = `${activeCountry}|${activeMode}|${room.settings.roundsCount}|${room.settings.roundDurationSec}|${autoAdvanceSec}|${finalRoundDouble ? 1 : 0}|${customPool.join(",")}`;
       if (nextSettingsSummarySignature !== lastSettingsSummarySignature) {
         lastSettingsSummarySignature = nextSettingsSummarySignature;
         const countryMeta = getCountryMeta(activeCountry);
@@ -2871,6 +2950,26 @@ export function createLobbyScreen(
               text: label,
             }),
           ),
+          ...(finalRoundDouble
+            ? [
+                el(
+                  "span",
+                  {
+                    id: "guest-final-round-multiplier-badge",
+                    className:
+                      "inline-flex items-center gap-1 px-3 py-1 rounded-full border border-amber-400/50 bg-amber-400/15 text-amber-200 text-xs font-bold",
+                    dataset: { finalRoundMultiplier: "true" },
+                  },
+                  icon(Zap, "w-3.5 h-3.5 text-amber-300 shrink-0"),
+                  el(
+                    "span",
+                    {},
+                    t("lobby.summary.finalRoundMultiplierPrefix"),
+                    el("bdi", { attrs: { dir: "ltr" }, text: "2×" }),
+                  ),
+                ),
+              ]
+            : []),
           ...(customSummaryLine ? [customSummaryLine] : []),
         );
       }
