@@ -9,11 +9,48 @@
  * tested in `tests/async-chunks.test.ts` after calling `resetLoadedDeferredModules()`.
  */
 
-import { beforeAll } from "vitest";
+import { beforeAll, vi } from "vitest";
 import { registerHeCatalog } from "@/i18n";
 import { deferredHeCatalog } from "@/i18n/deferredHe";
 import { attachDiagnosticsModule, attachErrorReporterModule } from "@/telemetry/bootBridge";
 import { registerLoadedDeferredModules } from "@/ui/lazyModules";
+
+// Prevent jsdom tests that exercise real HostTransport/ClientTransport over
+// BroadcastChannel from opening live outbound WebSockets to PeerJS cloud
+// signaling (which also triggers Node 22 undici Event/jsdom Event mismatch).
+vi.mock("peerjs", () => ({
+  default: class InertTestPeer {
+    readonly id?: string;
+    destroyed = false;
+    disconnected = false;
+
+    constructor(idOrOptions?: string | Record<string, unknown>) {
+      this.id = typeof idOrOptions === "string" ? idOrOptions : undefined;
+    }
+
+    connect() {
+      return {
+        peer: "",
+        open: false,
+        send: () => {},
+        close: () => {},
+        on() {
+          return this;
+        },
+      };
+    }
+
+    reconnect(): void {}
+
+    destroy(): void {
+      this.destroyed = true;
+    }
+
+    on() {
+      return this;
+    }
+  },
+}));
 
 beforeAll(async () => {
   registerHeCatalog(deferredHeCatalog);
