@@ -102,7 +102,7 @@ import {
   transferFocusIfContained,
   triggerConfetti,
 } from "./dom";
-import { botsLoader } from "./lazyModules";
+import { botsLoader, nameInsightsCardLoader } from "./lazyModules";
 import {
   createHostReconnectingOverlay,
   openDailySummaryModal,
@@ -13692,6 +13692,272 @@ describe("WCAG 2.2 SC 2.5.3 Label in Name Guard", () => {
       root.querySelector<HTMLButtonElement>('[data-podium-highlight-inspect="most_common"]'),
     ).toBeNull();
     telepathyView.dispose?.();
+  });
+
+  it("renders a loading skeleton while the insights chunk is pending and selects the latest clicked highlight on resolve", async () => {
+    nameInsightsCardLoader.reset();
+    type NameInsightsCardModule = typeof import("./components/nameInsightsCard");
+    let resolveChunk!: (mod: NameInsightsCardModule) => void;
+    const pendingChunk = new Promise<NameInsightsCardModule>((resolve) => {
+      resolveChunk = resolve;
+    });
+    const loadSpy = vi.spyOn(nameInsightsCardLoader, "load").mockImplementation(() => pendingChunk);
+
+    const podiumRoom = createRoomState("PODSK1", { hostPlays: true });
+    podiumRoom.phase = "podium";
+    podiumRoom.players["p1"] = makePlayer({ id: "p1", nickname: "יעל", isHost: true, score: 200 });
+    podiumRoom.rarestOverall = {
+      name: "עתליה",
+      count: 885,
+      playerId: "p1",
+      nickname: "יעל",
+      round: 1,
+    };
+    podiumRoom.mostCommonOverall = {
+      name: "דוד",
+      count: 97354,
+      playerId: "p2",
+      nickname: "דני",
+      round: 2,
+    };
+
+    const podiumView = createPodiumScreen(
+      podiumRoom,
+      "host",
+      "p1",
+      "https://namesis.app/?room=PODSK1",
+      {
+        onPlayAgain: vi.fn(),
+        onReturnHome: vi.fn(),
+        onNotify: vi.fn(),
+        onPlayCue: vi.fn(),
+      },
+    );
+    root.replaceChildren(podiumView.element);
+
+    const rarestBtn = root.querySelector<HTMLButtonElement>(
+      '[data-podium-highlight-inspect="rarest"]',
+    )!;
+    const commonBtn = root.querySelector<HTMLButtonElement>(
+      '[data-podium-highlight-inspect="most_common"]',
+    )!;
+    const slot = root.querySelector<HTMLElement>("#podium-insights-slot")!;
+
+    try {
+      // Click first highlight while uncached -> skeleton renders immediately
+      rarestBtn.click();
+      expect(loadSpy).toHaveBeenCalledTimes(1);
+      expect(slot.hidden).toBe(false);
+      expect(rarestBtn.getAttribute("aria-expanded")).toBe("true");
+      expect(commonBtn.getAttribute("aria-expanded")).toBe("false");
+
+      const skeleton = slot.querySelector<HTMLElement>('[data-podium-insights-loading="true"]');
+      expect(skeleton).not.toBeNull();
+      expect(skeleton?.getAttribute("role")).toBe("status");
+      expect(skeleton?.getAttribute("aria-busy")).toBe("true");
+      expect(skeleton?.textContent).toContain(t("podium.insightsLoading"));
+
+      // Click second highlight while first chunk load is still pending -> updates active highlight
+      commonBtn.click();
+      expect(rarestBtn.getAttribute("aria-expanded")).toBe("false");
+      expect(commonBtn.getAttribute("aria-expanded")).toBe("true");
+      expect(slot.querySelector('[data-podium-insights-loading="true"]')).not.toBeNull();
+
+      // Resolving the chunk replaces the skeleton with the card selected to the latest highlight ("דוד")
+      const actualMod = await import("./components/nameInsightsCard");
+      resolveChunk(actualMod);
+      await Promise.resolve();
+      await Promise.resolve();
+
+      expect(slot.querySelector('[data-podium-insights-loading="true"]')).toBeNull();
+      expect(slot.querySelector("#podium-insights-card")).not.toBeNull();
+      expect(rarestBtn.getAttribute("aria-expanded")).toBe("false");
+      expect(commonBtn.getAttribute("aria-expanded")).toBe("true");
+    } finally {
+      loadSpy.mockRestore();
+      podiumView.dispose?.();
+    }
+  });
+
+  it("shows a localized inline error card with a retry button on chunk load failure and recovers on retry", async () => {
+    nameInsightsCardLoader.reset();
+    type NameInsightsCardModule = typeof import("./components/nameInsightsCard");
+    let resolveRetry!: (mod: NameInsightsCardModule) => void;
+    const loadSpy = vi
+      .spyOn(nameInsightsCardLoader, "load")
+      .mockRejectedValueOnce(new Error("Chunk load failed"))
+      .mockImplementationOnce(
+        () =>
+          new Promise<NameInsightsCardModule>((resolve) => {
+            resolveRetry = resolve;
+          }),
+      );
+
+    const podiumRoom = createRoomState("PODER1", { hostPlays: true });
+    podiumRoom.phase = "podium";
+    podiumRoom.players["p1"] = makePlayer({ id: "p1", nickname: "יעל", isHost: true, score: 200 });
+    podiumRoom.rarestOverall = {
+      name: "עתליה",
+      count: 885,
+      playerId: "p1",
+      nickname: "יעל",
+      round: 1,
+    };
+
+    const podiumView = createPodiumScreen(
+      podiumRoom,
+      "host",
+      "p1",
+      "https://namesis.app/?room=PODER1",
+      {
+        onPlayAgain: vi.fn(),
+        onReturnHome: vi.fn(),
+        onNotify: vi.fn(),
+        onPlayCue: vi.fn(),
+      },
+    );
+    root.replaceChildren(podiumView.element);
+
+    const rarestBtn = root.querySelector<HTMLButtonElement>(
+      '[data-podium-highlight-inspect="rarest"]',
+    )!;
+    const slot = root.querySelector<HTMLElement>("#podium-insights-slot")!;
+
+    try {
+      rarestBtn.click();
+      await Promise.resolve();
+      await Promise.resolve();
+
+      // Slot stays visible with error card and retry button
+      expect(slot.hidden).toBe(false);
+      expect(rarestBtn.getAttribute("aria-expanded")).toBe("true");
+      const errorCard = slot.querySelector<HTMLElement>('[data-podium-insights-error="true"]');
+      expect(errorCard).not.toBeNull();
+      expect(errorCard?.getAttribute("role")).toBe("alert");
+      expect(errorCard?.textContent).toContain(t("podium.insightsLoadError"));
+
+      const retryBtn = slot.querySelector<HTMLButtonElement>('[data-podium-insights-retry="true"]');
+      expect(retryBtn).not.toBeNull();
+      expect(retryBtn?.textContent).toContain(t("podium.insightsRetry"));
+      assertButtonAriaLabelsMatchVisibleText(slot, "podium-insights-error");
+
+      // Clicking retry shows skeleton again and re-invokes loader
+      retryBtn!.click();
+      expect(loadSpy).toHaveBeenCalledTimes(2);
+      expect(slot.hidden).toBe(false);
+      expect(slot.querySelector('[data-podium-insights-loading="true"]')).not.toBeNull();
+      expect(slot.querySelector('[data-podium-insights-error="true"]')).toBeNull();
+
+      // Resolving retry mounts the insights card
+      const actualMod = await import("./components/nameInsightsCard");
+      resolveRetry(actualMod);
+      await Promise.resolve();
+      await Promise.resolve();
+
+      expect(slot.hidden).toBe(false);
+      expect(slot.querySelector('[data-podium-insights-loading="true"]')).toBeNull();
+      expect(slot.querySelector("#podium-insights-card")).not.toBeNull();
+      expect(rarestBtn.getAttribute("aria-expanded")).toBe("true");
+    } finally {
+      loadSpy.mockRestore();
+      podiumView.dispose?.();
+    }
+  });
+
+  it("collapses #podium-insights-slot when toggling the active highlight during loading or error and ignores late settlements or disposed views", async () => {
+    nameInsightsCardLoader.reset();
+    type NameInsightsCardModule = typeof import("./components/nameInsightsCard");
+    let resolvePending!: (mod: NameInsightsCardModule) => void;
+    let rejectDisposed!: (err: Error) => void;
+    const loadSpy = vi
+      .spyOn(nameInsightsCardLoader, "load")
+      .mockImplementationOnce(
+        () =>
+          new Promise<NameInsightsCardModule>((resolve) => {
+            resolvePending = resolve;
+          }),
+      )
+      .mockRejectedValueOnce(new Error("Offline"))
+      .mockImplementationOnce(
+        () =>
+          new Promise<NameInsightsCardModule>((_resolve, reject) => {
+            rejectDisposed = reject;
+          }),
+      );
+
+    const podiumRoom = createRoomState("PODCL1", { hostPlays: true });
+    podiumRoom.phase = "podium";
+    podiumRoom.players["p1"] = makePlayer({ id: "p1", nickname: "יעל", isHost: true, score: 200 });
+    podiumRoom.rarestOverall = {
+      name: "עתליה",
+      count: 885,
+      playerId: "p1",
+      nickname: "יעל",
+      round: 1,
+    };
+
+    const podiumView = createPodiumScreen(
+      podiumRoom,
+      "host",
+      "p1",
+      "https://namesis.app/?room=PODCL1",
+      {
+        onPlayAgain: vi.fn(),
+        onReturnHome: vi.fn(),
+        onNotify: vi.fn(),
+        onPlayCue: vi.fn(),
+      },
+    );
+    root.replaceChildren(podiumView.element);
+
+    const rarestBtn = root.querySelector<HTMLButtonElement>(
+      '[data-podium-highlight-inspect="rarest"]',
+    )!;
+    const slot = root.querySelector<HTMLElement>("#podium-insights-slot")!;
+
+    try {
+      // 1. Toggle collapse while loading
+      rarestBtn.click();
+      expect(slot.hidden).toBe(false);
+      expect(slot.querySelector('[data-podium-insights-loading="true"]')).not.toBeNull();
+      rarestBtn.click();
+      expect(slot.hidden).toBe(true);
+      expect(rarestBtn.getAttribute("aria-expanded")).toBe("false");
+
+      // Late resolution after collapse is ignored
+      const actualMod = await import("./components/nameInsightsCard");
+      resolvePending(actualMod);
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(slot.hidden).toBe(true);
+      expect(slot.querySelector("#podium-insights-card")).toBeNull();
+
+      // 2. Toggle collapse while in error state
+      rarestBtn.click();
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(slot.hidden).toBe(false);
+      expect(slot.querySelector('[data-podium-insights-error="true"]')).not.toBeNull();
+      expect(rarestBtn.getAttribute("aria-expanded")).toBe("true");
+
+      rarestBtn.click();
+      expect(slot.hidden).toBe(true);
+      expect(rarestBtn.getAttribute("aria-expanded")).toBe("false");
+
+      // 3. Disposing while a load is pending makes late rejection a no-op
+      rarestBtn.click();
+      expect(slot.hidden).toBe(false);
+      expect(slot.querySelector('[data-podium-insights-loading="true"]')).not.toBeNull();
+
+      podiumView.dispose?.();
+      rejectDisposed(new Error("Disposed failure"));
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(slot.querySelector('[data-podium-insights-error="true"]')).toBeNull();
+    } finally {
+      loadSpy.mockRestore();
+      podiumView.dispose?.();
+    }
   });
 });
 

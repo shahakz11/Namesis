@@ -23,6 +23,7 @@ import {
   Share2,
   Sparkles,
   Target,
+  TriangleAlert,
   Trophy,
   Users,
   X,
@@ -923,6 +924,7 @@ export function createPodiumScreen(
   let podiumInsightsHandle: NameInsightsCardHandle | null = null;
   let activeHighlightName: string | null = null;
   let pendingHighlightName: string | null = null;
+  let insightsLoadToken = 0;
   const highlightInspectButtons: Array<{ name: string; button: HTMLButtonElement }> = [];
 
   const podiumInsightsSlot = el("div", {
@@ -930,6 +932,133 @@ export function createPodiumScreen(
     className: "space-y-2",
     attrs: { hidden: true },
   });
+
+  const scrollPodiumInsightsIntoView = (): void => {
+    if (typeof podiumInsightsSlot.scrollIntoView === "function") {
+      podiumInsightsSlot.scrollIntoView({
+        behavior: isReducedMotion() ? "auto" : "smooth",
+        block: "nearest",
+      });
+    }
+  };
+
+  const renderPodiumInsightsLoading = (): void => {
+    const loadingCard = el(
+      "section",
+      {
+        className:
+          "glass-card-highlight rounded-3xl p-4 sm:p-5 space-y-4 overflow-hidden border border-indigo-400/25",
+        attrs: {
+          role: "status",
+          "aria-busy": "true",
+          dir: getLocaleDir(),
+          lang: getLocale(),
+        },
+        dataset: { podiumInsightsLoading: "true" },
+      },
+      el(
+        "div",
+        { className: "flex items-center gap-3" },
+        el(
+          "div",
+          {
+            className:
+              "w-10 h-10 rounded-xl bg-indigo-500/15 border border-indigo-400/30 flex items-center justify-center shrink-0",
+            attrs: { "aria-hidden": "true" },
+          },
+          icon(ChartColumn, "w-5 h-5 text-indigo-300"),
+        ),
+        el(
+          "div",
+          { className: "min-w-0 flex-1 space-y-1.5" },
+          el("p", {
+            className: "text-sm font-bold text-indigo-100 leading-snug",
+            text: t("podium.insightsLoading"),
+          }),
+          el("div", {
+            className:
+              "h-2.5 w-36 rounded-full bg-slate-700/60 animate-pulse motion-reduce:animate-none",
+            attrs: { "aria-hidden": "true" },
+          }),
+        ),
+      ),
+      el(
+        "div",
+        {
+          className: "space-y-3 animate-pulse motion-reduce:animate-none",
+          attrs: { "aria-hidden": "true" },
+        },
+        el(
+          "div",
+          { className: "flex flex-wrap items-center gap-2" },
+          el("div", {
+            className: "h-6 w-32 rounded-full bg-slate-700/60 border border-slate-600/35",
+          }),
+          el("div", {
+            className: "h-6 w-40 rounded-full bg-slate-700/50 border border-slate-600/35",
+          }),
+        ),
+        el(
+          "div",
+          { className: "space-y-2" },
+          el("div", { className: "h-3 w-28 rounded bg-slate-700/55" }),
+          el("div", { className: "h-3 w-full rounded-full bg-slate-700/65" }),
+        ),
+        el("div", {
+          className: "h-24 w-full rounded-2xl bg-slate-800/60 border border-slate-700/50",
+        }),
+      ),
+    );
+    podiumInsightsSlot.replaceChildren(loadingCard);
+  };
+
+  const renderPodiumInsightsError = (failedName: string): void => {
+    const retryBtn = el(
+      "button",
+      {
+        className:
+          "min-h-[44px] px-6 rounded-full bg-amber-400 hover:bg-amber-300 text-slate-950 font-bold text-sm shadow-[0_4px_16px_rgba(251,191,36,0.25)] inline-flex items-center justify-center gap-2 transition active:scale-[0.98]",
+        attrs: { type: "button" },
+        dataset: { podiumInsightsRetry: "true" },
+        on: {
+          click: () => {
+            inspectHighlightName(failedName, { forceRetry: true });
+          },
+        },
+      },
+      icon(RotateCcw, "w-4 h-4 shrink-0"),
+      el("span", { text: t("podium.insightsRetry") }),
+    );
+
+    const errorCard = el(
+      "section",
+      {
+        className:
+          "glass-card-highlight rounded-3xl p-4 sm:p-5 border border-amber-400/30 flex flex-col items-center text-center gap-3 overflow-hidden",
+        attrs: {
+          role: "alert",
+          dir: getLocaleDir(),
+          lang: getLocale(),
+        },
+        dataset: { podiumInsightsError: "true" },
+      },
+      el(
+        "div",
+        {
+          className:
+            "w-11 h-11 rounded-2xl bg-amber-500/15 border border-amber-400/25 flex items-center justify-center",
+          attrs: { "aria-hidden": "true" },
+        },
+        icon(TriangleAlert, "w-5 h-5 text-amber-400"),
+      ),
+      el("p", {
+        className: "text-sm font-bold text-white leading-snug max-w-sm",
+        text: t("podium.insightsLoadError"),
+      }),
+      retryBtn,
+    );
+    podiumInsightsSlot.replaceChildren(errorCard);
+  };
 
   const syncHighlightInspectButtons = (): void => {
     const isPanelOpen = !podiumInsightsSlot.hidden;
@@ -966,50 +1095,68 @@ export function createPodiumScreen(
     activeHighlightName = podiumInsightsHandle.getSelectedName() ?? name;
     podiumInsightsSlot.hidden = false;
     syncHighlightInspectButtons();
-
-    if (typeof podiumInsightsSlot.scrollIntoView === "function") {
-      podiumInsightsSlot.scrollIntoView({
-        behavior: isReducedMotion() ? "auto" : "smooth",
-        block: "nearest",
-      });
-    }
+    scrollPodiumInsightsIntoView();
   };
 
-  const inspectHighlightName = (name: string): void => {
-    if (!podiumInsightsSlot.hidden && activeHighlightName === name) {
+  const inspectHighlightName = (name: string, options?: { forceRetry?: boolean }): void => {
+    if (!options?.forceRetry && !podiumInsightsSlot.hidden && activeHighlightName === name) {
+      insightsLoadToken += 1;
       podiumInsightsSlot.hidden = true;
       activeHighlightName = null;
       pendingHighlightName = null;
+      if (!podiumInsightsHandle) {
+        podiumInsightsSlot.replaceChildren();
+      }
       syncHighlightInspectButtons();
       return;
     }
 
     const loadedCard = nameInsightsCardLoader.get();
     if (loadedCard) {
+      insightsLoadToken += 1;
+      pendingHighlightName = null;
       mountOrSelectPodiumInsights(name, loadedCard.createNameInsightsCard);
       return;
     }
 
+    insightsLoadToken += 1;
+    const requestToken = insightsLoadToken;
     pendingHighlightName = name;
     activeHighlightName = name;
+    renderPodiumInsightsLoading();
     podiumInsightsSlot.hidden = false;
     syncHighlightInspectButtons();
+    scrollPodiumInsightsIntoView();
 
     void nameInsightsCardLoader
       .load()
       .then((mod) => {
-        if (podiumDisposed || podiumInsightsSlot.hidden || !pendingHighlightName) return;
+        if (
+          podiumDisposed ||
+          requestToken !== insightsLoadToken ||
+          podiumInsightsSlot.hidden ||
+          !pendingHighlightName
+        ) {
+          return;
+        }
         const targetName = pendingHighlightName;
         pendingHighlightName = null;
         mountOrSelectPodiumInsights(targetName, mod.createNameInsightsCard);
       })
       .catch(() => {
-        if (!podiumDisposed) {
-          podiumInsightsSlot.hidden = true;
-          activeHighlightName = null;
-          pendingHighlightName = null;
-          syncHighlightInspectButtons();
+        if (
+          podiumDisposed ||
+          requestToken !== insightsLoadToken ||
+          podiumInsightsSlot.hidden ||
+          !pendingHighlightName
+        ) {
+          return;
         }
+        const failedName = pendingHighlightName;
+        pendingHighlightName = null;
+        activeHighlightName = failedName;
+        renderPodiumInsightsError(failedName);
+        syncHighlightInspectButtons();
       });
   };
 
@@ -1528,6 +1675,7 @@ export function createPodiumScreen(
     setInstallPromptState,
     dispose: () => {
       podiumDisposed = true;
+      insightsLoadToken += 1;
       kickConfirmController.dispose();
       if (dailyCountdownInterval !== null && typeof window !== "undefined") {
         window.clearInterval(dailyCountdownInterval);
