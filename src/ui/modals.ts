@@ -1563,6 +1563,7 @@ export interface DailyHubModalOptions {
   todayDateKey: string;
   storage: DailyChallengeStorage;
   initialTab?: DailyHubTab;
+  onTabChange?: (tab: DailyHubTab) => void;
   onPlayDate: (dateKey: string) => void;
   onViewResult: (dateKey: string) => void;
   onClose?: () => void;
@@ -1674,6 +1675,7 @@ export function openDailyHubModal(
     todayDateKey,
     storage,
     initialTab = "stats",
+    onTabChange,
     onPlayDate,
     onViewResult,
     onClose,
@@ -2536,6 +2538,7 @@ export function openDailyHubModal(
 
   const setActiveTab = (nextTab: DailyHubTab, moveFocus: boolean): void => {
     activeTab = nextTab;
+    onTabChange?.(nextTab);
     const isStats = nextTab === "stats";
 
     statsTabBtn.className = isStats ? ACTIVE_TAB_CLASS : INACTIVE_TAB_CLASS;
