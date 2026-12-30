@@ -2,7 +2,12 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, type Mock, vi } from "vitest";
 import { resetI18nForTests, setLocale } from "@/i18n";
-import { type DiagnosticRecord, registerDiagnosticSink } from "@/telemetry/diagnostics";
+import {
+  __resetDiagnosticsForTests,
+  type DiagnosticRecord,
+  registerDiagnosticSink,
+  reportDiagnostic,
+} from "@/telemetry/diagnostics";
 import { __resetErrorReporterForTests } from "@/telemetry/errorReporter";
 import {
   canRegisterServiceWorker,
@@ -1159,6 +1164,56 @@ describe("index.html async fonts, pre-paint localization, noscript, and PWA meta
       window.history.replaceState({}, "", "/");
       document.body.innerHTML = "";
       delete window.__NAMESIS_BOOT__;
+      if (originalSendBeacon) {
+        Object.defineProperty(navigator, "sendBeacon", originalSendBeacon);
+      } else {
+        delete (navigator as { sendBeacon?: unknown }).sendBeacon;
+      }
+    }
+  });
+
+  it("skips automatic diagnostic sink registration in Vitest by default and unregisters it on bootstrap cleanup when enabled", () => {
+    __resetDiagnosticsForTests();
+    const originalSendBeacon = Object.getOwnPropertyDescriptor(navigator, "sendBeacon");
+    const sendBeaconSpy = vi.fn(() => true);
+    Object.defineProperty(navigator, "sendBeacon", {
+      configurable: true,
+      value: sendBeaconSpy,
+    });
+
+    try {
+      document.body.innerHTML = '<div id="app"></div>';
+
+      // Default Vitest bootstrap skips automatic diagnostic sink registration
+      const defaultCleanup = initAppBootstrap({
+        mount: vi.fn(() => () => {}),
+        reload: vi.fn(),
+      });
+      reportDiagnostic("app.test_default", new Error("Should stay quiet in Vitest"), {
+        level: "error",
+      });
+      expect(sendBeaconSpy).toHaveBeenCalledTimes(0);
+      defaultCleanup();
+
+      // Enabling diagnosticTelemetry registers the sink and bootstrap cleanup removes it
+      const activeCleanup = initAppBootstrap({
+        mount: vi.fn(() => () => {}),
+        reload: vi.fn(),
+        diagnosticTelemetry: { allowInTest: true, warnSampleRate: 1 },
+      });
+      reportDiagnostic("app.test_enabled", new Error("Forwarded during active bootstrap"), {
+        level: "error",
+      });
+      expect(sendBeaconSpy).toHaveBeenCalledTimes(1);
+
+      activeCleanup();
+      reportDiagnostic("app.test_disposed", new Error("Not forwarded after cleanup"), {
+        level: "error",
+      });
+      expect(sendBeaconSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      __resetDiagnosticsForTests();
+      document.body.innerHTML = "";
       if (originalSendBeacon) {
         Object.defineProperty(navigator, "sendBeacon", originalSendBeacon);
       } else {

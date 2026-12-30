@@ -6192,6 +6192,17 @@ export function mountNamesisApp(
             onNotify: showToast,
             onPlayCue: (cue) => playCue(cue),
             onKickPlayer: (pid) => kickPlayerFromRoom(pid),
+            onToggleReady: (ready) => {
+              if (room?.phase !== "podium") return;
+              if (role !== "player" || !localPlayerId || !clientTransport) return;
+              const sent = clientTransport.setReady?.(ready);
+              if (sent === false) return;
+              const selfPlayer = getOwnRecordValue(room.players, localPlayerId);
+              if (selfPlayer && !selfPlayer.isHost && !selfPlayer.isBot) {
+                selfPlayer.ready = ready;
+                podiumView.patch(room);
+              }
+            },
             onSendReaction: isSoloSession ? undefined : (emoji) => sendLocalReaction(emoji),
             onInstallClick: () => {
               handleInstallAction();
