@@ -145,16 +145,28 @@ describe("Decorative glyph accessibility DOM guard (WCAG 2.2 SC 1.1.1)", () => {
     expect(findUnhiddenDecorativeGlyphs(sample)).toEqual([]);
   });
 
-  it("hides the pipe divider inside #btn-lang-switcher in the header", () => {
+  it("hides the pipe divider and inactive segment inside #btn-lang-switcher while tagging segment languages", async () => {
     const dispose = mountNamesisApp(root);
     try {
       const switcher = root.querySelector<HTMLButtonElement>("#btn-lang-switcher");
       expect(switcher).not.toBeNull();
       expect(findUnhiddenDecorativeGlyphs(switcher!)).toEqual([]);
-      const hiddenPipe = switcher!.querySelector('span[aria-hidden="true"]');
-      expect(hiddenPipe?.textContent).toBe("|");
-      expect(getAccessibleText(switcher!)).toBe("עב EN");
+      const [heSpan, pipeSpan, enSpan] = Array.from(switcher!.querySelectorAll("span"));
+      expect(heSpan?.getAttribute("lang")).toBe("he");
+      expect(enSpan?.getAttribute("lang")).toBe("en");
+      expect(pipeSpan?.getAttribute("aria-hidden")).toBe("true");
+      expect(pipeSpan?.textContent).toBe("|");
+      expect(heSpan?.getAttribute("aria-hidden")).toBeNull();
+      expect(enSpan?.getAttribute("aria-hidden")).toBe("true");
+      expect(getAccessibleText(switcher!)).toBe("עב");
       expect(getAccessibleText(switcher!)).not.toContain("|");
+
+      await setLocale("en", { persist: false });
+      expect(heSpan?.getAttribute("lang")).toBe("he");
+      expect(enSpan?.getAttribute("lang")).toBe("en");
+      expect(heSpan?.getAttribute("aria-hidden")).toBe("true");
+      expect(enSpan?.getAttribute("aria-hidden")).toBeNull();
+      expect(getAccessibleText(switcher!)).toBe("EN");
     } finally {
       dispose();
     }

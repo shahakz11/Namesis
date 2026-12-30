@@ -1892,9 +1892,15 @@ export function mountNamesisApp(
     }
   };
 
-  const langHeSegment = el("span", { text: t("nav.langHeCode") });
+  const langHeSegment = el("span", {
+    text: t("nav.langHeCode"),
+    attrs: { lang: "he" },
+  });
   const langDivider = decorativeIcon("|", "text-slate-500 font-normal");
-  const langEnSegment = el("span", { text: "EN" });
+  const langEnSegment = el("span", {
+    text: "EN",
+    attrs: { lang: "en" },
+  });
 
   const langSwitcherBtn = el(
     "button",
@@ -1978,6 +1984,13 @@ export function mountNamesisApp(
       : inRoom
         ? "hidden sm:inline text-slate-400 font-semibold"
         : "text-slate-400 font-semibold";
+    if (isEn) {
+      langHeSegment.setAttribute("aria-hidden", "true");
+      langEnSegment.removeAttribute("aria-hidden");
+    } else {
+      langHeSegment.removeAttribute("aria-hidden");
+      langEnSegment.setAttribute("aria-hidden", "true");
+    }
   };
   syncLangSwitcherButton();
 
