@@ -265,6 +265,84 @@ describe("server/telemetry ingestion handler", () => {
     expect(await limitedRes.json()).toEqual({ ok: false, error: "RATE_LIMITED" });
     currentTime += 1;
   });
+
+  it("evicts a 10% batch of oldest IP buckets at saturation while preserving 429 Retry-After on recent IPs", async () => {
+    let currentTime = Date.UTC(2026, 6, 1, 14, 0, 0);
+    const now = () => currentTime;
+
+    // Exhaust the oldest IP up to TELEMETRY_RATE_LIMIT_MAX_REQUESTS
+    for (let i = 0; i < TELEMETRY_RATE_LIMIT_MAX_REQUESTS; i += 1) {
+      const res = await handleTelemetryRequest(makeTelemetryRequest(makeValidPayload()), {
+        ip: "10.70.0.0",
+        now,
+      });
+      expect(res.status).toBe(204);
+    }
+    const oldestLimited = await handleTelemetryRequest(makeTelemetryRequest(makeValidPayload()), {
+      ip: "10.70.0.0",
+      now,
+    });
+    expect(oldestLimited.status).toBe(429);
+    expect(Number(oldestLimited.headers.get("Retry-After"))).toBeGreaterThanOrEqual(1);
+
+    // Fill the remaining 1,999 buckets (reaching MAX_TELEMETRY_RATE_LIMIT_BUCKETS = 2,000)
+    for (let i = 1; i < 2000; i += 1) {
+      const ip = `10.70.${Math.floor(i / 256)}.${i % 256}`;
+      const res = await handleTelemetryRequest(makeTelemetryRequest(makeValidPayload()), {
+        ip,
+        now,
+      });
+      expect(res.status).toBe(204);
+    }
+
+    // Exhaust a recent IP (index 1999) so we can verify it stays rate-limited after batch eviction
+    const recentIp = `10.70.${Math.floor(1999 / 256)}.${1999 % 256}`;
+    for (let i = 1; i < TELEMETRY_RATE_LIMIT_MAX_REQUESTS; i += 1) {
+      const res = await handleTelemetryRequest(makeTelemetryRequest(makeValidPayload()), {
+        ip: recentIp,
+        now,
+      });
+      expect(res.status).toBe(204);
+    }
+    expect(
+      (
+        await handleTelemetryRequest(makeTelemetryRequest(makeValidPayload()), {
+          ip: recentIp,
+          now,
+        })
+      ).status,
+    ).toBe(429);
+
+    // 2,001st unique IP triggers a 10% batch eviction (200 oldest IPs, including 10.70.0.0)
+    currentTime += 50;
+    const overflowRes = await handleTelemetryRequest(makeTelemetryRequest(makeValidPayload()), {
+      ip: "10.80.0.1",
+      now,
+    });
+    expect(overflowRes.status).toBe(204);
+
+    // Evicted oldest IP is allowed again, while recentIp remains 429 with Retry-After
+    const oldestAfterEvict = await handleTelemetryRequest(
+      makeTelemetryRequest(makeValidPayload()),
+      { ip: "10.70.0.0", now },
+    );
+    expect(oldestAfterEvict.status).toBe(204);
+
+    const recentStillLimited = await handleTelemetryRequest(
+      makeTelemetryRequest(makeValidPayload()),
+      { ip: recentIp, now },
+    );
+    expect(recentStillLimited.status).toBe(429);
+    expect(Number(recentStillLimited.headers.get("Retry-After"))).toBeGreaterThanOrEqual(1);
+
+    // After the window elapses, expired buckets are swept and recentIp recovers
+    currentTime += TELEMETRY_RATE_LIMIT_WINDOW_MS + 1;
+    const recentRecovered = await handleTelemetryRequest(makeTelemetryRequest(makeValidPayload()), {
+      ip: recentIp,
+      now,
+    });
+    expect(recentRecovered.status).toBe(204);
+  });
 });
 
 describe("server/index HTTP routing for /api/telemetry and .map blocking", () => {
