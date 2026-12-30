@@ -109,7 +109,10 @@ interface FormatShareSummaryOptions {
 
 const DEFAULT_SHARE_URL = CANONICAL_ORIGIN;
 
-function normalizeShareUrl(rawUrl: string, options?: { preserveDailyParams?: boolean }): string {
+export function normalizeShareUrl(
+  rawUrl: string,
+  options?: { preserveDailyParams?: boolean },
+): string {
   const trimmed = String(rawUrl || "").trim();
   if (!trimmed) return DEFAULT_SHARE_URL;
 
