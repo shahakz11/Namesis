@@ -844,6 +844,8 @@ export function mountNamesisApp(
     dbLoadPromises.set(country, pending);
     return pending;
   };
+  const getNamesDbLoadErrToast = (): string =>
+    t(connectivity.isOffline() ? "app.namesDbOfflineErr" : "app.namesDbLoadErr");
 
   const createLazySoundController = (): SoundController => {
     const preloaded = audioLoader.get();
@@ -2587,7 +2589,7 @@ export function mountNamesisApp(
           errorKind: classifyErrorKind(err),
         });
         if (!disposed && room && role === "host" && room.code === roomCode) {
-          showToast(t("app.namesDbLoadErr"));
+          showToast(getNamesDbLoadErrToast());
         }
       });
   };
@@ -3169,7 +3171,12 @@ export function mountNamesisApp(
       room.isFinalizingRound = false;
       room.scoringError = {
         kind: failureStage,
-        message: failureStage === "db_load_failed" ? t("se.db") : t("se.calc"),
+        message:
+          failureStage === "db_load_failed"
+            ? connectivity.isOffline()
+              ? t("se.dbOffline")
+              : t("se.db")
+            : t("se.calc"),
         occurredAt: Date.now(),
       };
       broadcastHostRoom({ immediateStorage: true });
@@ -4142,7 +4149,7 @@ export function mountNamesisApp(
           errorKind: classifyErrorKind(err),
         });
         if (!disposed && screen === "room" && role === "host") {
-          showToast(t("app.namesDbLoadErr"));
+          showToast(getNamesDbLoadErrToast());
         }
       });
 
@@ -4340,7 +4347,7 @@ export function mountNamesisApp(
           errorKind: classifyErrorKind(err),
         });
         if (!disposed && screen === "room" && role === "host") {
-          showToast(t("app.namesDbLoadErr"));
+          showToast(getNamesDbLoadErrToast());
         }
       });
       restoredRoom.isLocked = Boolean(restoredRoom.isLocked);
@@ -5834,7 +5841,7 @@ export function mountNamesisApp(
                 selectedHomeCountry = nextCountry;
                 void ensureHostDb(nextCountry).catch(() => {
                   if (!disposed && screen === "room" && role === "host") {
-                    showToast(t("app.namesDbLoadErr"));
+                    showToast(getNamesDbLoadErrToast());
                   }
                 });
               }
@@ -6144,6 +6151,7 @@ export function mountNamesisApp(
             soloMode: isSoloSession,
             dailyChallenge: Boolean(activeDailyChallenge),
             locale: getActiveUiLocale(),
+            isOffline: () => connectivity.isOffline(),
           },
         );
         finishRoomMount(

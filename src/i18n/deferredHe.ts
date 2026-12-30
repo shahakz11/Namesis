@@ -21,6 +21,7 @@ export const deferredHeCatalog = {
   // Scoring error recovery banner
   "se.head": "לא הצלחנו לחשב את תוצאות הסיבוב",
   "se.db": "שגיאה בטעינת מאגר השמות",
+  "se.dbOffline": "אין אינטרנט — מאגר השמות דורש חיבור חד-פעמי להורדה",
   "se.calc": "שגיאה בחישוב תוצאות הסיבוב",
   "se.many": "{reason}. כל {count} הניחושים שמורים ולא אבדו.",
   "se.one": "{reason}. הניחוש שהוגש שמור ולא אבד.",
