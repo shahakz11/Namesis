@@ -245,5 +245,7 @@ jobs:
             --allow-unauthenticated \
             --max=1 \
             --no-cpu-boost \
+            --startup-probe=httpGet.path=/api/health,initialDelaySeconds=0,timeoutSeconds=3,periodSeconds=10,failureThreshold=3 \
+            --liveness-probe=httpGet.path=/api/health,initialDelaySeconds=10,timeoutSeconds=3,periodSeconds=30,failureThreshold=3 \
             --labels=managed-by=antigravity \
             --quiet

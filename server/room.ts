@@ -65,7 +65,7 @@ const CAS_RETRY_MIN_JITTER_MS = 5;
 const CAS_RETRY_MAX_JITTER_MS = 20;
 const HOST_OPEN_RATE_LIMIT_WINDOW_MS = 10 * 60 * 1000; // 10 minutes
 export const HOST_OPEN_RATE_LIMIT_MAX = 10;
-const DEFAULT_MAX_MEMORY_ROOMS = 250;
+export const DEFAULT_MAX_MEMORY_ROOMS = 250;
 const MAX_MEMORY_RATE_LIMIT_KEYS = 2000;
 const MEMORY_RATE_LIMIT_EVICT_BATCH = Math.max(1, Math.floor(MAX_MEMORY_RATE_LIMIT_KEYS * 0.1));
 const MEMORY_SWEEP_MIN_INTERVAL_MS = 1_000;
@@ -573,8 +573,12 @@ function countMemoryRooms(): number {
   return roomMetaCodes.size;
 }
 
-function pruneExpiredMemoryRooms(now: number): void {
-  if (now >= lastRoomMetaSweepAt && now - lastRoomMetaSweepAt < MEMORY_SWEEP_MIN_INTERVAL_MS) {
+function pruneExpiredMemoryRooms(now: number, force = false): void {
+  if (
+    !force &&
+    now >= lastRoomMetaSweepAt &&
+    now - lastRoomMetaSweepAt < MEMORY_SWEEP_MIN_INTERVAL_MS
+  ) {
     return;
   }
   lastRoomMetaSweepAt = now;
@@ -839,14 +843,27 @@ export interface RoomStoreHealthMetadata {
   ready: boolean;
   activeRooms: number;
   maxRooms: number;
+  atCapacity: boolean;
+  utilizationPercent: number;
 }
 
-export function getRoomStoreHealthMetadata(): RoomStoreHealthMetadata {
+export function getRoomStoreHealthMetadata(now: number = Date.now()): RoomStoreHealthMetadata {
+  pruneExpiredMemoryRooms(now, true);
+  const activeRooms = countMemoryRooms();
+  const maxRooms = maxMemoryRooms;
+  const ready = activeRooms < maxRooms;
+  const atCapacity = !ready;
+  const utilizationPercent =
+    maxRooms > 0
+      ? Math.min(100, Math.max(0, Math.round((activeRooms / maxRooms) * 10000) / 100))
+      : 100;
   return {
     type: "memory",
-    ready: true,
-    activeRooms: countMemoryRooms(),
-    maxRooms: maxMemoryRooms,
+    ready,
+    activeRooms,
+    maxRooms,
+    atCapacity,
+    utilizationPercent,
   };
 }
 

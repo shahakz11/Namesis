@@ -5,11 +5,18 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import handleHealthRequest, {
   type HealthLogRecord,
   type HealthResponseBody,
+  handleReadyRequest,
+  type ReadyResponseBody,
   setHealthLogLevelForTests,
   setHealthLogSinkForTests,
 } from "./health.js";
 import { createAppServer, setServerLogLevelForTests, setServerLogSinkForTests } from "./index.js";
-import handleRoomRequest, { resetMemoryStoreForTests } from "./room.js";
+import handleRoomRequest, {
+  DEFAULT_MAX_MEMORY_ROOMS,
+  getRoomStoreHealthMetadata,
+  resetMemoryStoreForTests,
+  setMaxMemoryRoomsForTests,
+} from "./room.js";
 
 async function startTestServer(): Promise<{ server: Server; baseUrl: string }> {
   const server = createAppServer();
@@ -37,7 +44,26 @@ async function stopTestServer(server: Server | null): Promise<void> {
   });
 }
 
-describe("server/health readiness handler", () => {
+async function openRoomForTest(
+  code: string,
+  hostToken: string,
+  ip = "198.51.100.1",
+): Promise<Response> {
+  return handleRoomRequest(
+    new Request("http://localhost:8080/api/room", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        action: "host_open",
+        code,
+        hostToken,
+      }),
+    }),
+    { ip },
+  );
+}
+
+describe("server/health liveness and readiness handlers", () => {
   beforeEach(() => {
     resetMemoryStoreForTests();
     setHealthLogSinkForTests(null);
@@ -45,13 +71,14 @@ describe("server/health readiness handler", () => {
   });
 
   afterEach(() => {
+    vi.useRealTimers();
     vi.restoreAllMocks();
     setHealthLogSinkForTests(null);
     setHealthLogLevelForTests(null);
     resetMemoryStoreForTests();
   });
 
-  it("returns 200 JSON with readiness status, timestamp, uptime, runtime, and in-memory store metadata", async () => {
+  it("returns 200 JSON on /api/health with liveness status, timestamp, uptime, runtime, and in-memory store metadata", async () => {
     const fixedNow = Date.UTC(2026, 5, 15, 12, 30, 0);
     const req = new Request("http://localhost:8080/api/health", { method: "GET" });
     const res = handleHealthRequest(req, {
@@ -78,81 +105,228 @@ describe("server/health readiness handler", () => {
         type: "memory",
         ready: true,
         activeRooms: 0,
-        maxRooms: 250,
+        maxRooms: DEFAULT_MAX_MEMORY_ROOMS,
+        atCapacity: false,
+        utilizationPercent: 0,
       },
     });
   });
 
-  it("reflects active in-memory rooms without leaking room codes, tokens, or PII", async () => {
-    const openRes = await handleRoomRequest(
-      new Request("http://localhost:8080/api/room", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          action: "host_open",
-          code: "SECRET9",
-          hostToken: "super-secret-host-token-value",
-        }),
+  it("returns 200 JSON on /api/ready with capacity metadata and non-sensitive process memory diagnostics", async () => {
+    const fixedNow = Date.UTC(2026, 5, 15, 12, 30, 0);
+    const req = new Request("http://localhost:8080/api/ready", { method: "GET" });
+    const res = handleReadyRequest(req, {
+      now: () => fixedNow,
+      uptimeSeconds: () => 45.7,
+      getMemoryUsage: () => ({
+        rss: 64_000_000,
+        heapUsed: 24_000_000,
+        heapTotal: 32_000_000,
+        external: 1_500_000,
+        arrayBuffers: 250_000,
       }),
-    );
-    expect(openRes.status).toBe(200);
-
-    const res = handleHealthRequest(
-      new Request("http://localhost:8080/api/health", { method: "GET" }),
-    );
-    expect(res.status).toBe(200);
-    const rawText = await res.text();
-    const body = JSON.parse(rawText) as HealthResponseBody;
-
-    expect(body.store.type).toBe("memory");
-    expect(body.store.activeRooms).toBe(1);
-    expect(rawText).not.toContain("SECRET9");
-    expect(rawText).not.toContain("super-secret-host-token-value");
-    expect(rawText.toLowerCase()).not.toContain("netlify");
-    expect(rawText.toLowerCase()).not.toContain("blobs");
-  });
-
-  it("supports HEAD requests with matching headers and an empty body", async () => {
-    const req = new Request("http://localhost:8080/api/health", { method: "HEAD" });
-    const res = handleHealthRequest(req);
+    });
 
     expect(res.status).toBe(200);
     expect(res.headers.get("Content-Type")).toBe("application/json; charset=utf-8");
     expect(res.headers.get("Cache-Control")).toBe("no-store");
-    expect(await res.text()).toBe("");
+
+    const body = (await res.json()) as ReadyResponseBody;
+    expect(body).toEqual({
+      ok: true,
+      status: "ok",
+      service: "namesis",
+      timestamp: "2026-06-15T12:30:00.000Z",
+      uptimeSeconds: 45,
+      runtime: {
+        engine: "node",
+        platform: "cloud-run",
+      },
+      store: {
+        type: "memory",
+        ready: true,
+        activeRooms: 0,
+        maxRooms: DEFAULT_MAX_MEMORY_ROOMS,
+        atCapacity: false,
+        utilizationPercent: 0,
+      },
+      memory: {
+        rssBytes: 64_000_000,
+        heapUsedBytes: 24_000_000,
+        heapTotalBytes: 32_000_000,
+        externalBytes: 1_500_000,
+      },
+    });
   });
 
-  it("rejects unsupported HTTP methods with 405 Method Not Allowed", async () => {
-    for (const method of ["POST", "PUT", "DELETE", "PATCH"]) {
-      const res = handleHealthRequest(new Request("http://localhost:8080/api/health", { method }));
-      expect(res.status).toBe(405);
-      expect(res.headers.get("Allow")).toBe("GET, HEAD");
-      expect(res.headers.get("Cache-Control")).toBe("no-store");
-      expect(res.headers.get("Content-Type")).toBe("application/json; charset=utf-8");
-      const body = (await res.json()) as { ok: boolean; error: string };
-      expect(body).toEqual({ ok: false, error: "METHOD_NOT_ALLOWED" });
+  it("reflects active in-memory rooms on both /api/health and /api/ready without leaking room codes, tokens, IPs, or PII", async () => {
+    const openRes = await openRoomForTest(
+      "SECRET9",
+      "super-secret-host-token-value",
+      "203.0.113.42",
+    );
+    expect(openRes.status).toBe(200);
+
+    for (const [path, handler] of [
+      ["/api/health", handleHealthRequest],
+      ["/api/ready", handleReadyRequest],
+    ] as const) {
+      const res = handler(new Request(`http://localhost:8080${path}`, { method: "GET" }));
+      expect(res.status).toBe(200);
+      const rawText = await res.text();
+      const body = JSON.parse(rawText) as HealthResponseBody;
+
+      expect(body.store.type).toBe("memory");
+      expect(body.store.activeRooms).toBe(1);
+      expect(body.store.ready).toBe(true);
+      expect(body.store.atCapacity).toBe(false);
+      expect(body.store.utilizationPercent).toBe(0.4);
+      expect(rawText).not.toContain("SECRET9");
+      expect(rawText).not.toContain("super-secret-host-token-value");
+      expect(rawText).not.toContain("203.0.113.42");
+      expect(rawText.toLowerCase()).not.toContain("netlify");
+      expect(rawText.toLowerCase()).not.toContain("blobs");
     }
   });
 
-  it("returns 503 degraded when store reports not ready", async () => {
-    const res = handleHealthRequest(
-      new Request("http://localhost:8080/api/health", { method: "GET" }),
-      {
-        getStoreMetadata: () => ({
-          type: "memory",
-          ready: false,
-          activeRooms: 0,
-          maxRooms: 250,
-        }),
-      },
-    );
+  it("supports HEAD requests with matching headers and an empty body on both /api/health and /api/ready", async () => {
+    for (const [path, handler] of [
+      ["/api/health", handleHealthRequest],
+      ["/api/ready", handleReadyRequest],
+    ] as const) {
+      const req = new Request(`http://localhost:8080${path}`, { method: "HEAD" });
+      const res = handler(req);
 
-    expect(res.status).toBe(503);
-    expect(res.headers.get("Cache-Control")).toBe("no-store");
-    const body = (await res.json()) as HealthResponseBody;
-    expect(body.ok).toBe(false);
-    expect(body.status).toBe("degraded");
-    expect(body.store.ready).toBe(false);
+      expect(res.status).toBe(200);
+      expect(res.headers.get("Content-Type")).toBe("application/json; charset=utf-8");
+      expect(res.headers.get("Cache-Control")).toBe("no-store");
+      expect(await res.text()).toBe("");
+    }
+  });
+
+  it("rejects unsupported HTTP methods with 405 Method Not Allowed on both /api/health and /api/ready", async () => {
+    for (const [path, handler] of [
+      ["/api/health", handleHealthRequest],
+      ["/api/ready", handleReadyRequest],
+    ] as const) {
+      for (const method of ["POST", "PUT", "DELETE", "PATCH"]) {
+        const res = handler(new Request(`http://localhost:8080${path}`, { method }));
+        expect(res.status).toBe(405);
+        expect(res.headers.get("Allow")).toBe("GET, HEAD");
+        expect(res.headers.get("Cache-Control")).toBe("no-store");
+        expect(res.headers.get("Content-Type")).toBe("application/json; charset=utf-8");
+        const body = (await res.json()) as { ok: boolean; error: string };
+        expect(body).toEqual({ ok: false, error: "METHOD_NOT_ALLOWED" });
+      }
+    }
+  });
+
+  it("keeps /api/health at HTTP 200 ok while /api/ready returns HTTP 503 degraded when all 250 rooms are full, then recovers after expiry", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-06-15T12:00:00.000Z"));
+
+    for (let i = 0; i < DEFAULT_MAX_MEMORY_ROOMS; i += 1) {
+      const code = `RM${String(i).padStart(4, "0")}`;
+      const ip = `198.51.${Math.floor(i / 5)}.${(i % 5) + 1}`;
+      const openRes = await openRoomForTest(code, `tok-${i}`, ip);
+      expect(openRes.status).toBe(200);
+    }
+
+    // Liveness (/api/health) MUST remain 200 ok at full capacity so Cloud Run never restarts active games
+    const healthRes = handleHealthRequest(
+      new Request("http://localhost:8080/api/health", { method: "GET" }),
+    );
+    expect(healthRes.status).toBe(200);
+    expect(healthRes.headers.get("Cache-Control")).toBe("no-store");
+    const healthBody = (await healthRes.json()) as HealthResponseBody;
+    expect(healthBody.ok).toBe(true);
+    expect(healthBody.status).toBe("ok");
+    expect(healthBody.store).toEqual({
+      type: "memory",
+      ready: false,
+      activeRooms: DEFAULT_MAX_MEMORY_ROOMS,
+      maxRooms: DEFAULT_MAX_MEMORY_ROOMS,
+      atCapacity: true,
+      utilizationPercent: 100,
+    });
+
+    // Readiness (/api/ready) MUST return 503 degraded with memory diagnostics at full capacity
+    const readyRes = handleReadyRequest(
+      new Request("http://localhost:8080/api/ready", { method: "GET" }),
+    );
+    expect(readyRes.status).toBe(503);
+    expect(readyRes.headers.get("Cache-Control")).toBe("no-store");
+    const readyBody = (await readyRes.json()) as ReadyResponseBody;
+    expect(readyBody.ok).toBe(false);
+    expect(readyBody.status).toBe("degraded");
+    expect(readyBody.store).toEqual({
+      type: "memory",
+      ready: false,
+      activeRooms: DEFAULT_MAX_MEMORY_ROOMS,
+      maxRooms: DEFAULT_MAX_MEMORY_ROOMS,
+      atCapacity: true,
+      utilizationPercent: 100,
+    });
+    expect(readyBody.memory.rssBytes).toBeGreaterThan(0);
+    expect(readyBody.memory.heapUsedBytes).toBeGreaterThan(0);
+    expect(readyBody.memory.heapTotalBytes).toBeGreaterThan(0);
+    expect(readyBody.memory.externalBytes).toBeGreaterThanOrEqual(0);
+
+    // HEAD /api/ready also reflects 503 with an empty body
+    const readyHeadRes = handleReadyRequest(
+      new Request("http://localhost:8080/api/ready", { method: "HEAD" }),
+    );
+    expect(readyHeadRes.status).toBe(503);
+    expect(await readyHeadRes.text()).toBe("");
+
+    // Advance past 15-minute idle room TTL: /api/ready prunes expired rooms and recovers to 200 ok
+    vi.advanceTimersByTime(15 * 60 * 1000 + 1);
+    const recoveredRes = handleReadyRequest(
+      new Request("http://localhost:8080/api/ready", { method: "GET" }),
+    );
+    expect(recoveredRes.status).toBe(200);
+    const recoveredBody = (await recoveredRes.json()) as ReadyResponseBody;
+    expect(recoveredBody.ok).toBe(true);
+    expect(recoveredBody.status).toBe("ok");
+    expect(recoveredBody.store).toEqual({
+      type: "memory",
+      ready: true,
+      activeRooms: 0,
+      maxRooms: DEFAULT_MAX_MEMORY_ROOMS,
+      atCapacity: false,
+      utilizationPercent: 0,
+    });
+  });
+
+  it("prunes expired rooms in getRoomStoreHealthMetadata even within the normal sweep throttle window", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-06-15T12:00:00.000Z"));
+    setMaxMemoryRoomsForTests(2);
+
+    expect((await openRoomForTest("EXP01", "tok-1", "198.51.100.11")).status).toBe(200);
+    expect((await openRoomForTest("EXP02", "tok-2", "198.51.100.12")).status).toBe(200);
+
+    // Check just before 15m TTL boundary
+    vi.advanceTimersByTime(15 * 60 * 1000 - 100);
+    expect(getRoomStoreHealthMetadata()).toEqual({
+      type: "memory",
+      ready: false,
+      activeRooms: 2,
+      maxRooms: 2,
+      atCapacity: true,
+      utilizationPercent: 100,
+    });
+
+    // Advance 200ms (less than MEMORY_SWEEP_MIN_INTERVAL_MS = 1000ms) past expiry
+    vi.advanceTimersByTime(200);
+    expect(getRoomStoreHealthMetadata()).toEqual({
+      type: "memory",
+      ready: true,
+      activeRooms: 0,
+      maxRooms: 2,
+      atCapacity: false,
+      utilizationPercent: 0,
+    });
   });
 
   it("sets X-Request-Id and emits structured JSON logs to stdout for 200 (INFO), 405 (WARNING), and 503 (ERROR) without console.warn/console.error", () => {
@@ -180,22 +354,24 @@ describe("server/health readiness handler", () => {
     expect(methodRes.status).toBe(405);
     expect(methodRes.headers.get("X-Request-Id")).toBe("req-health-405");
 
-    const degradedRes = handleHealthRequest(
-      new Request("http://localhost:8080/api/health", {
+    const degradedRes = handleReadyRequest(
+      new Request("http://localhost:8080/api/ready", {
         method: "GET",
-        headers: { "x-request-id": "req-health-503" },
+        headers: { "x-request-id": "req-ready-503" },
       }),
       {
         getStoreMetadata: () => ({
           type: "memory",
           ready: false,
-          activeRooms: 0,
+          activeRooms: 250,
           maxRooms: 250,
+          atCapacity: true,
+          utilizationPercent: 100,
         }),
       },
     );
     expect(degradedRes.status).toBe(503);
-    expect(degradedRes.headers.get("X-Request-Id")).toBe("req-health-503");
+    expect(degradedRes.headers.get("X-Request-Id")).toBe("req-ready-503");
 
     expect(logSpy).toHaveBeenCalledTimes(3);
     expect(warnSpy).not.toHaveBeenCalled();
@@ -227,19 +403,19 @@ describe("server/health readiness handler", () => {
 
     const errorLog = JSON.parse(String(logSpy.mock.calls[2]?.[0])) as HealthLogRecord;
     expect(errorLog).toMatchObject({
-      event: "health.check",
+      event: "ready.check",
       level: "error",
       severity: "ERROR",
       status: 503,
       ok: false,
       errorCode: "SERVICE_UNAVAILABLE",
-      requestId: "req-health-503",
+      requestId: "req-ready-503",
     });
-    expect(errorLog.message).toBe("health.check GET 503 degraded");
+    expect(errorLog.message).toBe("ready.check GET 503 degraded");
   });
 });
 
-describe("server/index HTTP routing for /api/health and unknown /api/* routes", () => {
+describe("server/index HTTP routing for /api/health, /api/ready, and unknown /api/* routes", () => {
   let server: Server | null = null;
   let baseUrl = "";
 
@@ -292,21 +468,79 @@ describe("server/index HTTP routing for /api/health and unknown /api/* routes", 
     expect(await headRes.text()).toBe("");
 
     expect(healthLogs).toHaveLength(2);
+    expect(healthLogs[0]?.event).toBe("health.check");
     expect(healthLogs[0]?.requestId).toBe(getRes.headers.get("x-request-id"));
     expect(healthLogs[0]?.severity).toBe("INFO");
     expect(healthLogs[1]?.requestId).toBe(headRes.headers.get("x-request-id"));
   });
 
-  it("returns 405 JSON for POST /api/health", async () => {
-    const res = await fetch(`${baseUrl}/api/health`, { method: "POST" });
-    expect(res.status).toBe(405);
-    expect(res.headers.get("allow")).toBe("GET, HEAD");
-    expect(res.headers.get("cache-control")).toBe("no-store");
-    expect(await res.json()).toEqual({ ok: false, error: "METHOD_NOT_ALLOWED" });
+  it("serves GET and HEAD /api/ready with security headers, returns 503 when saturated while /api/health stays 200", async () => {
+    const getRes = await fetch(`${baseUrl}/api/ready`);
+    expect(getRes.status).toBe(200);
+    expect(getRes.headers.get("cache-control")).toBe("no-store");
+    expect(getRes.headers.get("content-type")).toBe("application/json; charset=utf-8");
+    expect(getRes.headers.get("x-content-type-options")).toBe("nosniff");
+    expect(getRes.headers.get("x-frame-options")).toBe("DENY");
+    expect(getRes.headers.get("x-request-id")).toBeTruthy();
+
+    const readyBody = (await getRes.json()) as ReadyResponseBody;
+    expect(readyBody.ok).toBe(true);
+    expect(readyBody.status).toBe("ok");
+    expect(readyBody.store.ready).toBe(true);
+    expect(readyBody.store.atCapacity).toBe(false);
+    expect(readyBody.memory.rssBytes).toBeGreaterThan(0);
+
+    const headRes = await fetch(`${baseUrl}/api/ready`, { method: "HEAD" });
+    expect(headRes.status).toBe(200);
+    expect(headRes.headers.get("cache-control")).toBe("no-store");
+    expect(headRes.headers.get("x-content-type-options")).toBe("nosniff");
+    expect(headRes.headers.get("x-frame-options")).toBe("DENY");
+    expect(await headRes.text()).toBe("");
+
+    // Saturate the room store via HTTP
+    setMaxMemoryRoomsForTests(1);
+    const openRes = await openRoomForTest("SAT01", "tok-sat-1", "198.51.100.50");
+    expect(openRes.status).toBe(200);
+
+    const saturatedReadyRes = await fetch(`${baseUrl}/api/ready`);
+    expect(saturatedReadyRes.status).toBe(503);
+    expect(saturatedReadyRes.headers.get("cache-control")).toBe("no-store");
+    expect(saturatedReadyRes.headers.get("x-content-type-options")).toBe("nosniff");
+    expect(saturatedReadyRes.headers.get("x-frame-options")).toBe("DENY");
+    const saturatedReadyBody = (await saturatedReadyRes.json()) as ReadyResponseBody;
+    expect(saturatedReadyBody.ok).toBe(false);
+    expect(saturatedReadyBody.status).toBe("degraded");
+    expect(saturatedReadyBody.store.ready).toBe(false);
+    expect(saturatedReadyBody.store.atCapacity).toBe(true);
+    expect(saturatedReadyBody.store.utilizationPercent).toBe(100);
+    expect(saturatedReadyBody.memory.heapUsedBytes).toBeGreaterThan(0);
+
+    const saturatedReadyHeadRes = await fetch(`${baseUrl}/api/ready`, { method: "HEAD" });
+    expect(saturatedReadyHeadRes.status).toBe(503);
+    expect(await saturatedReadyHeadRes.text()).toBe("");
+
+    // Liveness /api/health still returns 200 ok
+    const saturatedHealthRes = await fetch(`${baseUrl}/api/health`);
+    expect(saturatedHealthRes.status).toBe(200);
+    const saturatedHealthBody = (await saturatedHealthRes.json()) as HealthResponseBody;
+    expect(saturatedHealthBody.ok).toBe(true);
+    expect(saturatedHealthBody.status).toBe("ok");
+  });
+
+  it("returns 405 JSON for POST /api/health and POST /api/ready", async () => {
+    for (const path of ["/api/health", "/api/ready"]) {
+      const res = await fetch(`${baseUrl}${path}`, { method: "POST" });
+      expect(res.status).toBe(405);
+      expect(res.headers.get("allow")).toBe("GET, HEAD");
+      expect(res.headers.get("cache-control")).toBe("no-store");
+      expect(res.headers.get("x-content-type-options")).toBe("nosniff");
+      expect(res.headers.get("x-frame-options")).toBe("DENY");
+      expect(await res.json()).toEqual({ ok: false, error: "METHOD_NOT_ALLOWED" });
+    }
   });
 
   it("returns clean JSON 404 for unknown /api/* routes instead of SPA HTML fallback", async () => {
-    for (const path of ["/api/unknown", "/api/health/extra", "/api"]) {
+    for (const path of ["/api/unknown", "/api/health/extra", "/api/ready/extra", "/api"]) {
       const getRes = await fetch(`${baseUrl}${path}`);
       expect(getRes.status).toBe(404);
       expect(getRes.headers.get("content-type")).toBe("application/json; charset=utf-8");
