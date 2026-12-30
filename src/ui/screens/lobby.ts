@@ -105,10 +105,12 @@ import { createRecoveryActionButton } from "../components/recoveryBanner";
 import {
   copyToClipboard,
   el,
+  focusFirstAvailable,
   formatCount,
   icon,
   renderCountryLabel,
   replaceChildrenPreservingFocus,
+  setDisabledPreservingFocus,
   setFieldError,
   transferFocusIfContained,
 } from "../dom";
@@ -1415,6 +1417,7 @@ export function createLobbyScreen(
   let spectatorClaimBtnIconSlot: HTMLElement | null = null;
   let spectatorClaimBtnLabel: HTMLElement | null = null;
   let isClaimingSeat = false;
+  let lastFocusedClaimControl: HTMLElement | null = null;
   let currentPeerStatusForClaim: PeerStatus = initialPeerStatus;
   let spectatorClaimAvatar: PlayerAvatar =
     options?.spectatorAvatar &&
@@ -1438,6 +1441,7 @@ export function createLobbyScreen(
 
     if (isClaimingSeat && (isLocked || isFull || !isReady)) {
       isClaimingSeat = false;
+      lastFocusedClaimControl = null;
     }
 
     if (isLocked) {
@@ -1464,13 +1468,28 @@ export function createLobbyScreen(
     }
 
     const canClaim = !isLocked && !isFull && isReady && !isClaimingSeat;
-    spectatorClaimBtn.disabled = !canClaim;
-    if (spectatorClaimNickInput) {
-      spectatorClaimNickInput.disabled = isClaimingSeat;
+    if (isClaimingSeat) {
+      spectatorClaimHeading.setAttribute("aria-busy", "true");
+      if (typeof document !== "undefined") {
+        const active = document.activeElement;
+        const claimControls: Array<HTMLButtonElement | HTMLInputElement | null> = [
+          spectatorClaimBtn,
+          spectatorClaimNickInput,
+          spectatorAvatarBtn,
+        ];
+        const focusedControl = claimControls.find(
+          (ctrl): ctrl is HTMLButtonElement | HTMLInputElement => Boolean(ctrl && active === ctrl),
+        );
+        if (focusedControl) {
+          lastFocusedClaimControl = focusedControl;
+        }
+      }
+    } else {
+      spectatorClaimHeading.removeAttribute("aria-busy");
     }
-    if (spectatorAvatarBtn) {
-      spectatorAvatarBtn.disabled = isClaimingSeat;
-    }
+    setDisabledPreservingFocus(spectatorClaimBtn, !canClaim, spectatorClaimHeading);
+    setDisabledPreservingFocus(spectatorClaimNickInput, isClaimingSeat, spectatorClaimHeading);
+    setDisabledPreservingFocus(spectatorAvatarBtn, isClaimingSeat, spectatorClaimHeading);
     if (spectatorClaimBtnIconSlot) {
       spectatorClaimBtnIconSlot.replaceChildren(icon(isLocked ? Lock : UserPlus, "w-5 h-5"));
     }
@@ -2634,6 +2653,7 @@ export function createLobbyScreen(
         id: "spectator-claim-heading",
         className: "text-lg sm:text-xl font-black text-white text-center leading-snug",
         text: t("lobby.spectator.openHeading"),
+        attrs: { tabindex: "-1" },
       });
 
       spectatorSeatCapacity = el("p", {
@@ -3537,8 +3557,24 @@ export function createLobbyScreen(
     patch,
     resetClaimPending: () => {
       if (!isClaimingSeat) return;
+      const priorControl = lastFocusedClaimControl;
+      const shouldRestoreFocus = Boolean(
+        priorControl &&
+          spectatorClaimHeading &&
+          typeof document !== "undefined" &&
+          document.activeElement === spectatorClaimHeading,
+      );
       isClaimingSeat = false;
+      lastFocusedClaimControl = null;
       syncSpectatorClaimCard(currentRoom, currentPeerStatusForClaim);
+      if (shouldRestoreFocus) {
+        focusFirstAvailable(
+          priorControl,
+          spectatorClaimBtn,
+          spectatorClaimNickInput,
+          spectatorClaimHeading,
+        );
+      }
     },
     showRulesResetNotice: () => {
       if (!isHost || soloMode) return;
