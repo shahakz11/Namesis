@@ -386,7 +386,7 @@ function createAccessibleDialog(container: HTMLElement, config: DialogConfig): M
       "div",
       {
         className:
-          "flex-1 min-h-0 overflow-y-auto py-4 rounded-xl focus-visible:outline-2 focus-visible:outline-amber-400 focus-visible:-outline-offset-2",
+          "namesis-dialog-scroll-body flex-1 min-h-0 overflow-y-auto py-4 rounded-xl focus-visible:outline-2 focus-visible:outline-amber-400 focus-visible:-outline-offset-2",
         attrs: {
           role: "region",
           "aria-labelledby": config.titleId,

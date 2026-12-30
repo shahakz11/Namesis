@@ -209,7 +209,7 @@ export interface LobbyView {
   dispose: () => void;
 }
 
-const SCROLL_PADDING_BOTTOM_VAR = "--namesis-scroll-padding-bottom";
+const SCROLL_PADDING_BOTTOM_VAR = "--namesis-sticky-bar-offset";
 const SCROLL_PADDING_BOTTOM_BUFFER_PX = 16;
 const SCROLL_PADDING_BOTTOM_FALLBACK = "calc(7.5rem + env(safe-area-inset-bottom, 0px))";
 

@@ -213,6 +213,10 @@ export interface ToastControllerOptions {
 }
 
 const TOAST_STICKY_FOOTER_GAP_PX = 12;
+const TOAST_SCROLL_OFFSET_VAR = "--namesis-toast-offset";
+const TOAST_SCROLL_PADDING_BUFFER_PX = 16;
+const TOAST_MODAL_BOTTOM_INSET_PX = 16;
+const TOAST_SCROLL_OFFSET_FALLBACK = "calc(5.5rem + env(safe-area-inset-bottom, 0px))";
 
 export function createToastController(
   root: HTMLElement,
@@ -234,6 +238,10 @@ export function createToastController(
   let actionPreviouslyFocusedEl: HTMLElement | null = null;
   let isToastPopoverOpen = false;
   let disposed = false;
+  let toastResizeObserver: ResizeObserver | null = null;
+  let toastScrollOffsetRafId: number | null = null;
+  let lastToastScrollOffsetValue: string | null = null;
+  let lastMountedInModal = false;
 
   // Visual toast overlay (`popover="manual"` in Top Layer anchored at bottom; screen-reader announcements go through the shared persistent announcer)
   const toastEl = el("div", {
@@ -313,29 +321,78 @@ export function createToastController(
     isToastPopoverOpen = false;
   };
 
+  const isAnyToastVisible = (): boolean => infoSlot.visible || actionSlot.visible;
+
+  const clearToastScrollOffset = (): void => {
+    if (toastScrollOffsetRafId !== null && typeof cancelAnimationFrame === "function") {
+      cancelAnimationFrame(toastScrollOffsetRafId);
+      toastScrollOffsetRafId = null;
+    }
+    toastResizeObserver?.disconnect();
+    toastResizeObserver = null;
+    if (lastToastScrollOffsetValue !== null && typeof document !== "undefined") {
+      document.documentElement.style.removeProperty(TOAST_SCROLL_OFFSET_VAR);
+    }
+    lastToastScrollOffsetValue = null;
+  };
+
+  const syncToastScrollOffset = (mountedInModal = lastMountedInModal): void => {
+    lastMountedInModal = mountedInModal;
+    if (disposed || !isAnyToastVisible()) {
+      clearToastScrollOffset();
+      return;
+    }
+    if (typeof document === "undefined") return;
+    const toastHeight = toastEl.getBoundingClientRect().height || toastEl.offsetHeight;
+    const extraPx =
+      (mountedInModal ? TOAST_MODAL_BOTTOM_INSET_PX : TOAST_STICKY_FOOTER_GAP_PX) +
+      TOAST_SCROLL_PADDING_BUFFER_PX;
+    const nextValue =
+      toastHeight > 0 ? `${Math.ceil(toastHeight) + extraPx}px` : TOAST_SCROLL_OFFSET_FALLBACK;
+    if (nextValue === lastToastScrollOffsetValue) return;
+    lastToastScrollOffsetValue = nextValue;
+    document.documentElement.style.setProperty(TOAST_SCROLL_OFFSET_VAR, nextValue);
+  };
+
+  const ensureToastResizeObserver = (): void => {
+    if (toastResizeObserver || typeof ResizeObserver !== "function") return;
+    toastResizeObserver = new ResizeObserver(() => {
+      syncToastScrollOffset();
+    });
+    toastResizeObserver.observe(toastEl);
+  };
+
+  const scheduleToastScrollOffsetRaf = (): void => {
+    if (typeof requestAnimationFrame !== "function") return;
+    if (toastScrollOffsetRafId !== null && typeof cancelAnimationFrame === "function") {
+      cancelAnimationFrame(toastScrollOffsetRafId);
+    }
+    toastScrollOffsetRafId = requestAnimationFrame(() => {
+      toastScrollOffsetRafId = null;
+      syncToastScrollOffset();
+    });
+  };
+
   const syncBottomOffset = (mountedInModal: boolean): void => {
-    if (mountedInModal) {
-      toastEl.style.removeProperty("--namesis-toast-bottom-offset");
-      return;
+    let barHeight = 0;
+    if (!mountedInModal) {
+      const startBar = root.querySelector<HTMLElement>("#lobby-start-bar");
+      if (startBar && !startBar.hidden) {
+        const computed = window.getComputedStyle(startBar);
+        if (computed.display !== "none" && computed.visibility !== "hidden") {
+          barHeight = startBar.getBoundingClientRect().height || startBar.offsetHeight;
+        }
+      }
     }
-    const startBar = root.querySelector<HTMLElement>("#lobby-start-bar");
-    if (!startBar || startBar.hidden) {
+    if (barHeight > 0) {
+      toastEl.style.setProperty(
+        "--namesis-toast-bottom-offset",
+        `${Math.ceil(barHeight) + TOAST_STICKY_FOOTER_GAP_PX}px`,
+      );
+    } else {
       toastEl.style.removeProperty("--namesis-toast-bottom-offset");
-      return;
     }
-    const computed = window.getComputedStyle(startBar);
-    if (computed.display === "none" || computed.visibility === "hidden") {
-      toastEl.style.removeProperty("--namesis-toast-bottom-offset");
-      return;
-    }
-    const rectHeight = startBar.getBoundingClientRect().height;
-    const barHeight = rectHeight > 0 ? rectHeight : startBar.offsetHeight;
-    if (barHeight <= 0) {
-      toastEl.style.removeProperty("--namesis-toast-bottom-offset");
-      return;
-    }
-    const bottomOffsetPx = Math.ceil(barHeight) + TOAST_STICKY_FOOTER_GAP_PX;
-    toastEl.style.setProperty("--namesis-toast-bottom-offset", `${bottomOffsetPx}px`);
+    syncToastScrollOffset(mountedInModal);
   };
 
   const syncToastMountTarget = (): { mountedInModal: boolean; reparented: boolean } => {
@@ -405,6 +462,7 @@ export function createToastController(
     if (infoSlot.visible || actionSlot.visible) return;
     toastEl.classList.remove("opacity-100", "translate-y-0");
     toastEl.classList.add("opacity-0", "translate-y-2");
+    clearToastScrollOffset();
     if (hideImmediately) {
       safeHideToastPopover();
       toastRegion.hidden = true;
@@ -426,6 +484,9 @@ export function createToastController(
       slot.el.hidden = true;
       slot.el.replaceChildren();
       syncContainerHide(true);
+      if (isAnyToastVisible()) {
+        syncToastScrollOffset();
+      }
       afterHide?.();
       if (wasVisible && !disposed && !slot.visible) {
         onIdle?.(closedTag);
@@ -440,6 +501,8 @@ export function createToastController(
       if (!infoSlot.visible && !actionSlot.visible) {
         safeHideToastPopover();
         toastRegion.hidden = true;
+      } else {
+        syncToastScrollOffset();
       }
       afterHide?.();
       if (wasVisible && !disposed && !slot.visible) {
@@ -520,6 +583,9 @@ export function createToastController(
     }
     toastEl.classList.remove("opacity-0", "translate-y-2");
     toastEl.classList.add("opacity-100", "translate-y-0");
+    ensureToastResizeObserver();
+    syncToastScrollOffset(mountedInModal);
+    scheduleToastScrollOffsetRaf();
   };
 
   const showToast = (message: string, options?: ToastOptions): void => {
@@ -664,6 +730,7 @@ export function createToastController(
       document.removeEventListener("keydown", handleDocumentKeyDown);
     }
     dismissToast();
+    clearToastScrollOffset();
   };
 
   return {

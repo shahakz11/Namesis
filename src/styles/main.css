@@ -8,6 +8,10 @@
   html {
     color-scheme: dark;
     overflow-x: clip;
+    --namesis-scroll-padding-bottom: calc(
+      var(--namesis-sticky-bar-offset, 0px) +
+      var(--namesis-toast-offset, 0px)
+    );
     scroll-padding-bottom: var(--namesis-scroll-padding-bottom, 0px);
   }
 
@@ -116,6 +120,10 @@
   max-height: 90vh;
   /* biome-ignore lint/suspicious/noDuplicateProperties: 90vh fallback before 90dvh */
   max-height: 90dvh;
+}
+
+.namesis-dialog-scroll-body {
+  scroll-padding-bottom: var(--namesis-toast-offset, 0px);
 }
 
 .namesis-dialog-scroll-fade {
