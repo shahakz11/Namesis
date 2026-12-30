@@ -69,10 +69,6 @@ export const RARITY_TIER_META: Readonly<Record<RarityTier, RarityTierMeta>> = Ob
   ),
 });
 
-export function getRarityTierLabel(tier: RarityTier): string {
-  return RARITY_TIER_META[tier].label;
-}
-
 export function getRarityTierBadge(
   tier: RarityTier,
   options?: RarityTierBadgeOptions,
