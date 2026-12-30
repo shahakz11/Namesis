@@ -157,13 +157,17 @@ describe("country-aware UI constraint packs (IL vs US)", () => {
     const feedback = inputView.element.querySelector<HTMLElement>("#live-constraint-feedback");
     const submitBtn = inputView.element.querySelector<HTMLButtonElement>("#btn-submit-guess");
 
-    expect(guessInput?.getAttribute("dir")).toBe("ltr");
-    expect(guessInput?.getAttribute("lang")).toBe("en");
+    // Empty #inp-guess uses UI-locale direction (Hebrew RTL) for its placeholder
+    expect(guessInput?.getAttribute("dir")).toBe("rtl");
+    expect(guessInput?.getAttribute("lang")).toBe("he");
 
     if (guessInput) {
       guessInput.value = "Alice";
       guessInput.dispatchEvent(new Event("input", { bubbles: true }));
     }
+    // Typing switches #inp-guess to dataset-country direction (US LTR / en)
+    expect(guessInput?.getAttribute("dir")).toBe("ltr");
+    expect(guessInput?.getAttribute("lang")).toBe("en");
     expect(feedback?.textContent).toContain("Matches round constraint");
     expect(submitBtn?.getAttribute("aria-disabled")).toBeNull();
 
