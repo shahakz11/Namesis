@@ -14,6 +14,7 @@ import {
   ArrowDown,
   ArrowUp,
   ChartColumn,
+  Eye,
   FastForward,
   Flame,
   Gem,
@@ -26,7 +27,14 @@ import {
   Zap,
 } from "lucide";
 import { getCountryMeta } from "@/data/countryMeta";
-import { getConstraintById, getCountryCalibration, rankLeaderboard } from "@/engine";
+import {
+  evaluateShadowGuess,
+  getConstraintById,
+  getCountryCalibration,
+  loadNameDatabaseForCountry,
+  rankLeaderboard,
+  type ShadowGuessEvaluation,
+} from "@/engine";
 import { formatLocalizedList, registerHeCatalog, t } from "@/i18n";
 import { deferredHeCatalog } from "@/i18n/deferredHe";
 import {
@@ -53,15 +61,11 @@ import {
 import type { NameInsightCandidate, NameInsightsCardHandle } from "../components/nameInsightsCard";
 import { createReactionTray } from "../components/reactions";
 import { getNonValidStatusBadge, RARITY_TIER_META } from "../components/roundBadges";
-import {
-  el,
-  formatNumber,
-  icon,
-  isReducedMotion,
-  replaceChildrenPreservingFocus,
-  triggerConfetti,
-} from "../dom";
+import { triggerConfetti } from "../confetti";
+import { el, formatNumber, icon, isReducedMotion } from "../dom";
+import { replaceChildrenPreservingFocus } from "../domFocus";
 import { nameInsightsCardLoader, nameInsightsDataLoader } from "../lazyModules";
+import { loadShadowGuess } from "../shadowGuessStore";
 
 registerHeCatalog(deferredHeCatalog);
 
@@ -121,6 +125,37 @@ function formatRankBadge(result: RoundResult): { text: string; className: string
   }
 
   return getNonValidStatusBadge(result.status);
+}
+
+function formatShadowRankBadge(evaluation: ShadowGuessEvaluation): {
+  text: string;
+  className: string;
+} {
+  if (evaluation.status === "valid" && evaluation.hypotheticalRank !== null) {
+    if (evaluation.hypotheticalRank === 1) {
+      return {
+        text: t("results.shadowWouldRank1"),
+        className: "border-amber-400/60 bg-amber-400/20 text-amber-200",
+      };
+    }
+    if (evaluation.hypotheticalRank === 2) {
+      return {
+        text: t("results.shadowWouldRank2"),
+        className: "border-slate-300/45 bg-slate-300/15 text-slate-100",
+      };
+    }
+    if (evaluation.hypotheticalRank === 3) {
+      return {
+        text: t("results.shadowWouldRank3"),
+        className: "border-orange-400/45 bg-orange-500/15 text-orange-200",
+      };
+    }
+    return {
+      text: t("results.shadowWouldRankN", { rank: evaluation.hypotheticalRank }),
+      className: "border-cyan-400/45 bg-cyan-500/15 text-cyan-200",
+    };
+  }
+  return getNonValidStatusBadge(evaluation.status);
 }
 
 function buildDuplicateCallouts(results: readonly RoundResult[]): string[] {
@@ -659,6 +694,211 @@ export function createResultsScreen(
   syncInspectButtonStyles(winnerInsights?.getSelectedName() ?? null);
 
   // Post-reveal sections (gated behind revealComplete to prevent spoiling the winner & standings early)
+  const localHasOfficialResult =
+    localPlayerId !== null && results.some((r) => r.playerId === localPlayerId);
+  const savedShadowGuess =
+    !localHasOfficialResult && !isSkippedRound ? loadShadowGuess(room.code, room.round) : null;
+
+  const shadowResultsCard: HTMLElement | null = savedShadowGuess
+    ? el(
+        "section",
+        {
+          id: "shadow-results-card",
+          className:
+            "reveal-card glass-card rounded-2xl p-4 sm:p-5 space-y-2.5 border border-cyan-400/45 bg-gradient-to-b from-cyan-500/10 to-indigo-500/5 shadow-[0_0_24px_-8px_rgba(34,211,238,0.2)]",
+          attrs: { "aria-hidden": "true" },
+          dataset: { shadowResults: "true" },
+        },
+        el(
+          "div",
+          { className: "flex items-center gap-1.5" },
+          el(
+            "span",
+            {
+              className:
+                "inline-flex items-center gap-1.5 px-3 py-0.5 rounded-full bg-cyan-500/15 border border-cyan-400/35 text-cyan-200 text-xs font-bold",
+            },
+            icon(Eye, "w-3.5 h-3.5 text-cyan-300 shrink-0"),
+            el("span", { text: t("results.shadowBadge") }),
+          ),
+        ),
+        el("p", {
+          className: "text-sm font-medium text-slate-300",
+          text: t("results.shadowEvaluating"),
+        }),
+      )
+    : null;
+
+  if (shadowResultsCard && savedShadowGuess) {
+    const renderShadowEvaluation = (evaluation: ShadowGuessEvaluation): void => {
+      const rankBadge = formatShadowRankBadge(evaluation);
+      const tierMeta = evaluation.rarityTier ? RARITY_TIER_META[evaluation.rarityTier] : null;
+      const nameDisplay = renderCanonicalizedName(
+        evaluation.submittedName,
+        evaluation.canonicalName,
+        evaluation.status,
+        country,
+      );
+
+      const pointsBlock =
+        evaluation.points > 0
+          ? el(
+              "div",
+              { className: "text-end shrink-0 space-y-0.5" },
+              el("div", {
+                className: `text-xl sm:text-2xl font-black ${
+                  evaluation.hypotheticalRank === 1 ? "text-amber-300" : "text-cyan-300"
+                }`,
+                text: `+${evaluation.points}`,
+                attrs: { dir: "ltr" },
+                dataset: { shadowPoints: String(evaluation.points) },
+              }),
+              evaluation.rarityBonus > 0
+                ? el("div", {
+                    className: "text-[11px] font-bold text-violet-200",
+                    text: `${evaluation.basePoints} + ${evaluation.rarityBonus} 💎`,
+                    attrs: { dir: "ltr" },
+                  })
+                : null,
+              el("div", {
+                className: "text-[11px] font-semibold text-slate-300",
+                text: t("results.shadowHypotheticalPts"),
+              }),
+            )
+          : el("div", {
+              className: "text-xl font-black text-slate-400 shrink-0",
+              text: "0",
+              attrs: { dir: "ltr" },
+              dataset: { shadowPoints: "0" },
+            });
+
+      const duplicateNotice =
+        evaluation.status === "duplicate" && evaluation.duplicateWithNicknames.length > 0
+          ? el("p", {
+              id: "shadow-duplicate-notice",
+              className:
+                "rounded-xl border border-pink-400/40 bg-pink-500/15 px-3 py-2 text-xs sm:text-sm font-bold text-pink-100",
+              text: t("results.shadowDuplicateNotice", {
+                names: formatLocalizedList(evaluation.duplicateWithNicknames),
+              }),
+            })
+          : null;
+
+      const rarityRow =
+        evaluation.count > 0
+          ? el(
+              "div",
+              { className: "space-y-1.5 pt-1", dataset: { shadowRarityRow: "true" } },
+              el(
+                "div",
+                { className: "flex items-center justify-between gap-2 text-xs" },
+                el("span", {
+                  className: "font-semibold text-slate-200",
+                  text: countryMeta.formatPeopleInCountry(formatNumber(evaluation.count)),
+                }),
+                tierMeta && evaluation.rarityTier
+                  ? el("span", {
+                      className: `px-2 py-0.5 rounded-full border font-bold ${tierMeta.badgeClass}`,
+                      text: tierMeta.label,
+                      dataset: { shadowRarityTier: evaluation.rarityTier },
+                    })
+                  : null,
+              ),
+              el(
+                "div",
+                { className: "w-full h-2 rounded-full bg-slate-950/90 overflow-hidden" },
+                el("div", {
+                  className: `rarity-bar-fill h-full rounded-full ${tierMeta?.barClass ?? "bg-cyan-400"}`,
+                  attrs: { style: `width: ${Math.max(8, Math.min(100, evaluation.rarityPct))}%` },
+                }),
+              ),
+            )
+          : null;
+
+      shadowResultsCard.dataset["shadowStatus"] = evaluation.status;
+      if (evaluation.hypotheticalRank !== null) {
+        shadowResultsCard.dataset["shadowRank"] = String(evaluation.hypotheticalRank);
+      }
+
+      const children: HTMLElement[] = [
+        el(
+          "div",
+          { className: "flex items-start justify-between gap-3" },
+          el(
+            "div",
+            { className: "min-w-0 space-y-1.5" },
+            el(
+              "div",
+              { className: "flex items-center gap-1.5 flex-wrap" },
+              el(
+                "span",
+                {
+                  className:
+                    "inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-cyan-500/15 border border-cyan-400/35 text-cyan-200 text-xs font-bold",
+                },
+                icon(Eye, "w-3.5 h-3.5 text-cyan-300 shrink-0"),
+                el("span", { text: t("results.shadowBadge") }),
+              ),
+              el("span", {
+                className: `px-2.5 py-0.5 rounded-full border text-xs font-black ${rankBadge.className}`,
+                text: rankBadge.text,
+                dataset: { shadowRankBadge: "true" },
+              }),
+            ),
+            applyCountryNameAttributes(
+              el(
+                "div",
+                {
+                  id: "shadow-results-name",
+                  className: "text-lg sm:text-xl font-black text-cyan-100 break-words",
+                },
+                nameDisplay,
+              ),
+              country,
+            ),
+          ),
+          pointsBlock,
+        ),
+      ];
+      if (duplicateNotice) children.push(duplicateNotice);
+      if (rarityRow) children.push(rarityRow);
+      children.push(
+        el("p", {
+          className: "text-[11px] font-medium text-slate-400",
+          text: t("results.shadowLocalOnlyNote"),
+        }),
+      );
+      shadowResultsCard.replaceChildren(...children);
+    };
+
+    void loadNameDatabaseForCountry(country)
+      .then((db) =>
+        evaluateShadowGuess(savedShadowGuess, room.constraint, results, db, calibration),
+      )
+      .then((evaluation) => {
+        if (resultsDisposed) return;
+        renderShadowEvaluation(evaluation);
+      })
+      .catch(() => {
+        if (resultsDisposed) return;
+        shadowResultsCard.replaceChildren(
+          el(
+            "span",
+            {
+              className:
+                "inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-cyan-500/15 border border-cyan-400/35 text-cyan-200 text-xs font-bold",
+            },
+            icon(Eye, "w-3.5 h-3.5 text-cyan-300 shrink-0"),
+            el("span", { text: t("results.shadowBadge") }),
+          ),
+          el("p", {
+            className: "text-sm font-medium text-slate-300",
+            text: t("results.shadowEvalUnavailable"),
+          }),
+        );
+      });
+  }
+
   const roundGems = validResults.filter((r) => r.rarityBonus > 0);
   const gemBanner =
     roundGems.length > 0
@@ -1032,6 +1272,7 @@ export function createResultsScreen(
   let lastAutoAdvanceCaption: string | null = null;
   let lastPauseBtnPaused: boolean | null = null;
   let lastShowPlayerCountdown: boolean | null = null;
+  let lastAnnouncedPlayerPaused: boolean | null = null;
 
   const formatCountdownText = (sec: number): string =>
     isFinalRound ? t("results.autoPodiumIn", { sec }) : t("results.autoNextIn", { sec });
@@ -1164,6 +1405,20 @@ export function createResultsScreen(
       lastAutoAdvanceLabel = nextPlayerLabel;
       autoAdvanceLabel.textContent = nextPlayerLabel;
     }
+    if (showPlayerCountdown) {
+      if (lastAnnouncedPlayerPaused === null) {
+        lastAnnouncedPlayerPaused = isPaused;
+      } else if (lastAnnouncedPlayerPaused !== isPaused) {
+        lastAnnouncedPlayerPaused = isPaused;
+        announcePolite(
+          isPaused
+            ? t("results.srHostPaused", { sec: secondsLeft })
+            : t("results.srHostResumed", { sec: secondsLeft }),
+        );
+      }
+    } else {
+      lastAnnouncedPlayerPaused = null;
+    }
   };
 
   const syncNextRoundAvailability = (targetRoom: RoomState): void => {
@@ -1208,6 +1463,7 @@ export function createResultsScreen(
       className: "space-y-5",
       attrs: { hidden: true, "aria-hidden": "true" },
     },
+    shadowResultsCard,
     gemBanner,
     winnerInsightsNode,
     leaderboardCard,
@@ -1239,6 +1495,7 @@ export function createResultsScreen(
       button.removeAttribute("aria-hidden");
     }
     for (const section of [
+      shadowResultsCard,
       gemBanner,
       winnerInsightsNode,
       leaderboardCard,

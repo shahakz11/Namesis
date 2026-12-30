@@ -1,3 +1,9 @@
+/**
+ * Lightweight shared RUM screen-phase state and no-op-until-initialized event
+ * recorder hooks so the initial landing bundle does not need to eagerly load
+ * the full RUM collector (`src/telemetry/rum.ts`).
+ */
+
 import type { CountryCode } from "@/engine/normalize";
 import type { AppScreen, RoundPhase } from "@/types";
 
@@ -51,11 +57,7 @@ export function getRumScreenPhase(): RumScreenPhase {
   return currentPhase;
 }
 
-export function resetRumScreenPhase(): void {
-  currentPhase = "home";
-}
-
-export function registerRumRecorders(recorders: RumRecorders | null): void {
+export function setRumRecorders(recorders: RumRecorders | null): void {
   activeRecorders = recorders;
 }
 
@@ -70,4 +72,9 @@ export function recordShardFetch(
   httpStatus?: number,
 ): void {
   activeRecorders?.recordShardFetch(country, durationMs, outcome, httpStatus);
+}
+
+export function __resetRumScreenPhaseForTests(): void {
+  currentPhase = "home";
+  activeRecorders = null;
 }
