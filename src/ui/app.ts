@@ -168,6 +168,7 @@ import type { InputView } from "./screens/input";
 import type { BlockedPlayerInfo, LobbyView } from "./screens/lobby";
 import type { PodiumDailyChallengeInfo, PodiumView } from "./screens/podium";
 import type { ResultsAutoAdvancePauseReason, ResultsView } from "./screens/results";
+import { clearShadowGuess } from "./shadowGuessStore";
 import { createSwUpdateCoordinator, type SwUpdateCoordinator } from "./swUpdate";
 
 export interface ToastAction {
@@ -5861,6 +5862,7 @@ export function mountNamesisApp(
     };
 
     if (effectivePhase === "lobby") {
+      clearShadowGuess();
       const mountLobby = (mod: typeof import("./screens/lobby")): void => {
         if (!isMountCurrent() || !room) return;
         const lobbyView = mod.createLobbyScreen(
@@ -6153,6 +6155,7 @@ export function mountNamesisApp(
     }
 
     if (effectivePhase === "countdown") {
+      clearShadowGuess();
       const mountCountdown = (mod: typeof import("./screens/countdown")): void => {
         if (!isMountCurrent() || !room) return;
         const countdownView = mod.createCountdownScreen(
@@ -6328,6 +6331,7 @@ export function mountNamesisApp(
     }
 
     if (effectivePhase === "podium") {
+      clearShadowGuess();
       const mountPodium = (mod: typeof import("./screens/podium")): void => {
         if (!isMountCurrent() || !room) return;
         const shareUrl = sanitizeBaseUrl(publicBaseUrl) || CANONICAL_ORIGIN;
