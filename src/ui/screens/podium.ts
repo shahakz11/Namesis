@@ -82,6 +82,7 @@ import type { NameInsightCandidate, NameInsightsCardHandle } from "../components
 import { createReactionTray } from "../components/reactions";
 import { getNonValidStatusBadge, getRarityTierBadge } from "../components/roundBadges";
 import { createSoloCareerStrip } from "../components/soloCareerStrip";
+import { triggerConfetti } from "../confetti";
 import {
   decorativeSeparator,
   el,
@@ -89,11 +90,10 @@ import {
   formatNumber,
   icon,
   isReducedMotion,
-  mutateContainerPreservingFocus,
-  shareOrCopy,
   transferFocusIfContained,
-  triggerConfetti,
 } from "../dom";
+import { mutateContainerPreservingFocus } from "../domFocus";
+import { shareOrCopy } from "../domShare";
 import { nameInsightsCardLoader } from "../lazyModules";
 import type { PwaInstallMode } from "../pwaInstall";
 
