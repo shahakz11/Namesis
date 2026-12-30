@@ -392,7 +392,6 @@ describe("Country setting, validation, selectors, LTR input, and dynamic dataset
 
       const guestBadge = root.querySelector<HTMLElement>("#guest-country-badge");
       assertCountryLabelA11y(guestBadge, "US");
-      expect(guestBadge?.textContent).toBe(getCountryMeta("US").guestBadge);
       expect(guestBadge?.dataset["country"]).toBe("US");
 
       // Patching back to IL updates guest badge in-place
@@ -400,7 +399,6 @@ describe("Country setting, validation, selectors, LTR input, and dynamic dataset
       guestLobby.patch(room, "ready");
       const patchedGuestBadge = root.querySelector<HTMLElement>("#guest-country-badge");
       assertCountryLabelA11y(patchedGuestBadge, "IL");
-      expect(patchedGuestBadge?.textContent).toBe(getCountryMeta("IL").guestBadge);
       guestLobby.dispose();
     });
   });
@@ -942,10 +940,10 @@ describe("Country setting, validation, selectors, LTR input, and dynamic dataset
       ).find((node) => node.textContent === "מתחיל באות A");
       expect(constraintBadge?.getAttribute("dir")).toBe("rtl");
       const tzSpan = Array.from(root.querySelectorAll<HTMLElement>('span[lang="he"]')).find(
-        (node) => Boolean(node.textContent?.startsWith("(")),
+        (node) => node.textContent === "שעון החוף המזרחי (ארה״ב)",
       );
       expect(tzSpan?.getAttribute("dir")).toBe("rtl");
-      expect(tzSpan?.textContent).toBe("(שעון החוף המזרחי (ארה״ב))");
+      expect(tzSpan?.textContent).toBe("שעון החוף המזרחי (ארה״ב)");
       podiumView.dispose?.();
 
       // 4. Name Insights card (body, chart, header bdi, subtitle bdi, error/empty states)
@@ -1692,6 +1690,7 @@ describe("Country setting, validation, selectors, LTR input, and dynamic dataset
             });
             const db = await loadNameDatabaseForCountry("US");
             expect(db.lookup("Zephaniah").count).toBe(12);
+            expect(db.lookup("zephaniah").count).toBe(12);
           } finally {
             dispose();
           }

@@ -2,25 +2,28 @@
  * Safe sessionStorage & localStorage persistence with TTL pruning and private-mode guards.
  */
 
-import { getDailyDateKey, getPreviousDateKey, isValidDailyDateKey } from "@/engine/dailyDate";
+import { getPreviousDateKey, isValidDailyDateKey } from "@/engine/dailyDate";
 import type { DailyRoundOutcome } from "@/engine/dailyRarity";
 import { classifyErrorKind, reportDiagnostic } from "@/telemetry/diagnostics";
 import {
   type AvatarColor,
   type AvatarEmoji,
+  type ConstraintId,
   type CountryCode,
   DEFAULT_COUNTRY_CODE,
+  DEFAULT_GAME_SETTINGS,
   type GameCountry,
+  type GameSettings,
   getOwnRecordValue,
   isValidAvatarColor,
   isValidAvatarEmoji,
   isValidGameCountry,
   isValidReconnectToken,
+  isValidResultsAutoAdvanceSec,
   isValidRoomCode,
   isValidRoomState,
   type PlayerAvatar,
   type RoomState,
-  type RoundResult,
   sanitizeRoomCode,
 } from "@/types";
 import {
@@ -30,6 +33,7 @@ import {
   getSoloCareerStatsStorageKey,
   HOME_COUNTRY_STORAGE_KEY,
   HOST_SESSION_STORAGE_KEY,
+  HOST_SETTINGS_STORAGE_KEY,
   PLAYER_AVATAR_STORAGE_KEY,
   PLAYER_PROFILE_STORAGE_KEY,
   PLAYER_SESSION_STORAGE_KEY,
@@ -63,7 +67,7 @@ export interface SavedHostSession {
   savedAt: number;
 }
 
-function getBrowserStorage(kind: "localStorage" | "sessionStorage"): Storage | null {
+export function getBrowserStorage(kind: "localStorage" | "sessionStorage"): Storage | null {
   try {
     if (typeof window !== "undefined" && window[kind]) {
       return window[kind];
@@ -90,7 +94,7 @@ function readStorageItem(storage: Storage | null, key: string): string | null {
   }
 }
 
-function writeStorageItem(storage: Storage | null, key: string, value: string): boolean {
+export function writeStorageItem(storage: Storage | null, key: string, value: string): boolean {
   if (!storage) {
     return false;
   }
@@ -284,14 +288,14 @@ function sanitizeBoundedRecord(
   return count > 0 ? result : undefined;
 }
 
-function sanitizeRelayPlayerSenders(input: unknown): Record<string, string> | undefined {
+export function sanitizeRelayPlayerSenders(input: unknown): Record<string, string> | undefined {
   return sanitizeBoundedRecord(input, (value) => {
     const cleanVal = typeof value === "string" ? value.trim() : "";
     return cleanVal.length >= 2 && cleanVal.length <= 128 ? cleanVal : null;
   });
 }
 
-function sanitizePlayerReconnectTokens(input: unknown): Record<string, string> | undefined {
+export function sanitizePlayerReconnectTokens(input: unknown): Record<string, string> | undefined {
   return sanitizeBoundedRecord(input, (value) => (isValidReconnectToken(value) ? value : null));
 }
 
@@ -360,104 +364,13 @@ function parseStoredHostSession(raw: string, maxAgeMs: number): SavedHostSession
   }
 }
 
-function pruneRoomForHostStorage(room: RoomState, keepPriorRoundResults = true): RoomState {
-  const currentRoundSubmissions = Object.hasOwn(room.submissions, room.round)
-    ? room.submissions[room.round]
-    : undefined;
-
-  const preservedRoundResults: Record<number, RoundResult[]> = {};
-  if (keepPriorRoundResults) {
-    for (const [key, value] of Object.entries(room.roundResults)) {
-      const roundNum = Number(key);
-      if (
-        Number.isInteger(roundNum) &&
-        roundNum >= 1 &&
-        roundNum <= room.round &&
-        String(roundNum) === key &&
-        Array.isArray(value)
-      ) {
-        preservedRoundResults[roundNum] = value;
-      }
-    }
-  } else if (
-    Number.isInteger(room.round) &&
-    room.round >= 1 &&
-    Object.hasOwn(room.roundResults, room.round)
-  ) {
-    const currentRoundResults = room.roundResults[room.round];
-    if (Array.isArray(currentRoundResults)) {
-      preservedRoundResults[room.round] = currentRoundResults;
-    }
-  }
-
-  return {
-    ...room,
-    submissions:
-      currentRoundSubmissions !== undefined ? { [room.round]: currentRoundSubmissions } : {},
-    roundResults: preservedRoundResults,
-  };
-}
-
 /**
  * Persists the active host session (credentials + authoritative RoomState with active-round
  * submissions and completed round results) in `localStorage` so an accidental host tab reload
  * can resume the live room without losing podium recap history. Falls back to storing only the
  * active round's results if the full write fails (e.g. `QuotaExceededError`).
  */
-export function saveHostSession(session: SavedHostSession): void {
-  if (session.isSolo === true) {
-    return;
-  }
-  const cleanCode = sanitizeRoomCode(session.roomCode);
-  if (
-    !isValidRoomCode(cleanCode) ||
-    !isValidRoomState(session.room) ||
-    session.room.code !== cleanCode
-  ) {
-    return;
-  }
-
-  const relayHostToken = String(session.relayHostToken || "")
-    .trim()
-    .slice(0, 128);
-  const hostNickname = String(session.hostNickname || "")
-    .trim()
-    .slice(0, 24);
-  const localPlayerId =
-    typeof session.localPlayerId === "string" && session.localPlayerId.trim().length > 0
-      ? session.localPlayerId.trim().slice(0, 64)
-      : null;
-
-  const relayPlayerSenders = sanitizeRelayPlayerSenders(session.relayPlayerSenders);
-  const playerReconnectTokens = sanitizePlayerReconnectTokens(session.playerReconnectTokens);
-
-  const record: SavedHostSession = {
-    roomCode: cleanCode,
-    relayHostToken,
-    ...(relayPlayerSenders ? { relayPlayerSenders } : {}),
-    ...(playerReconnectTokens ? { playerReconnectTokens } : {}),
-    hostNickname,
-    localPlayerId,
-    isSolo: false,
-    room: pruneRoomForHostStorage(session.room, true),
-    savedAt: Number.isFinite(session.savedAt) ? session.savedAt : Date.now(),
-  };
-
-  const storage = getBrowserStorage("localStorage");
-  const fullWritten = writeStorageItem(storage, HOST_SESSION_STORAGE_KEY, JSON.stringify(record));
-  if (!fullWritten && storage) {
-    const fallbackRoom = pruneRoomForHostStorage(session.room, false);
-    if (
-      Object.keys(fallbackRoom.roundResults).length < Object.keys(record.room.roundResults).length
-    ) {
-      writeStorageItem(
-        storage,
-        HOST_SESSION_STORAGE_KEY,
-        JSON.stringify({ ...record, room: fallbackRoom }),
-      );
-    }
-  }
-}
+export { saveHostSession } from "./matchRecorder";
 
 /**
  * Loads the persisted host session from `localStorage`, returning `null`
@@ -680,7 +593,7 @@ export interface SoloCareerStats {
   updatedAt: number;
 }
 
-interface SoloMatchRecordInput {
+export interface SoloMatchRecordInput {
   won: boolean;
   score: number;
   rarestName: SoloRarestNameRecord | null;
@@ -698,7 +611,7 @@ function isNonNegativeSafeInt(value: unknown): value is number {
   );
 }
 
-function sanitizeSoloRarestName(raw: unknown): SoloRarestNameRecord | null {
+export function sanitizeSoloRarestName(raw: unknown): SoloRarestNameRecord | null {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
     return null;
   }
@@ -712,7 +625,7 @@ function sanitizeSoloRarestName(raw: unknown): SoloRarestNameRecord | null {
   return { name: trimmedName, count };
 }
 
-function createEmptySoloCareerStats(now: number = Date.now()): SoloCareerStats {
+export function createEmptySoloCareerStats(now: number = Date.now()): SoloCareerStats {
   return {
     version: 1,
     gamesPlayed: 0,
@@ -846,51 +759,7 @@ export function clearSoloCareerStats(country: CountryCode = DEFAULT_COUNTRY_CODE
  * Records a completed solo match into persisted career stats for `country`, returning the updated
  * totals alongside whether the match achieved a new personal best score or rarest name.
  */
-export function recordSoloGameResult(
-  input: SoloMatchRecordInput,
-  now: number = Date.now(),
-  country: CountryCode = DEFAULT_COUNTRY_CODE,
-): SoloMatchRecordResult {
-  const prev = loadSoloCareerStats(country) ?? createEmptySoloCareerStats(now);
-  const won = Boolean(input.won);
-  const safeScore =
-    typeof input.score === "number" && Number.isFinite(input.score) && input.score > 0
-      ? Math.floor(input.score)
-      : 0;
-  const safeRarest = sanitizeSoloRarestName(input.rarestName);
-
-  const gamesPlayed = prev.gamesPlayed + 1;
-  const wins = prev.wins + (won ? 1 : 0);
-  const currentStreak = won ? prev.currentStreak + 1 : 0;
-  const bestStreak = Math.max(prev.bestStreak, currentStreak);
-
-  const isNewBestScore = safeScore > prev.bestScore;
-  const bestScore = isNewBestScore ? safeScore : prev.bestScore;
-
-  const isNewRarestName = Boolean(
-    safeRarest && (!prev.rarestName || safeRarest.count < prev.rarestName.count),
-  );
-  const rarestName = isNewRarestName ? safeRarest : prev.rarestName;
-
-  const nextStats: SoloCareerStats = {
-    version: 1,
-    gamesPlayed,
-    wins,
-    currentStreak,
-    bestStreak,
-    bestScore,
-    rarestName,
-    updatedAt: Number.isFinite(now) && now >= 0 ? Math.floor(now) : Date.now(),
-  };
-
-  saveSoloCareerStats(nextStats, country);
-
-  return {
-    stats: nextStats,
-    isNewBestScore,
-    isNewRarestName,
-  };
-}
+export { recordDailyChallengeResult, recordSoloGameResult } from "./matchRecorder";
 
 /* -------------------------------------------------------------------------- */
 /* Daily Challenge Persistence (isolated from SoloCareerStats v1)             */
@@ -925,7 +794,7 @@ export interface DailyChallengeStorage {
   updatedAt: number;
 }
 
-interface DailyChallengeRecordInput {
+export interface DailyChallengeRecordInput {
   dateKey: string;
   puzzleNumber: number;
   score: number;
@@ -933,7 +802,7 @@ interface DailyChallengeRecordInput {
   rounds: readonly DailyRoundOutcome[];
 }
 
-interface DailyChallengeRecordOutput {
+export interface DailyChallengeRecordOutput {
   state: DailyChallengeStorage;
   result: DailyChallengeResult;
   alreadyCompleted: boolean;
@@ -984,7 +853,7 @@ function sanitizeDailyChallengeResult(raw: unknown): DailyChallengeResult | null
   };
 }
 
-function pruneDailyHistory(
+export function pruneDailyHistory(
   history: Record<string, DailyChallengeResult>,
 ): Record<string, DailyChallengeResult> {
   const keys = Object.keys(history).sort();
@@ -1085,7 +954,7 @@ export function loadDailyChallengeState(
 /**
  * Persists the Daily Challenge state into `localStorage` for `country`.
  */
-function saveDailyChallengeState(
+export function saveDailyChallengeState(
   state: DailyChallengeStorage,
   country: CountryCode = DEFAULT_COUNTRY_CODE,
 ): void {
@@ -1137,84 +1006,6 @@ export function getEffectiveDailyStreak(
     return state.currentStreak;
   }
   return 0;
-}
-
-/**
- * Records a completed Daily Challenge for `input.dateKey` and `country`.
- * Enforces one-play-per-day locking: if `input.dateKey` is already recorded, returns the
- * existing result without modifying storage or double-counting the streak.
- * Archive completions (`input.dateKey !== todayDateKey`) persist into `history` without
- * mutating `currentStreak`, `bestStreak`, or `lastCompletedDateKey`.
- */
-export function recordDailyChallengeResult(
-  input: DailyChallengeRecordInput,
-  now: number = Date.now(),
-  country: CountryCode = DEFAULT_COUNTRY_CODE,
-): DailyChallengeRecordOutput {
-  const safeNow = Number.isFinite(now) && now >= 0 ? Math.floor(now) : Date.now();
-  const prev = loadDailyChallengeState(safeNow, country);
-
-  const existing = getDailyResultForDate(prev, input.dateKey);
-  if (existing) {
-    return {
-      state: prev,
-      result: existing,
-      alreadyCompleted: true,
-    };
-  }
-
-  const result: DailyChallengeResult = {
-    dateKey: input.dateKey,
-    puzzleNumber: Math.max(1, Math.floor(input.puzzleNumber)),
-    score:
-      typeof input.score === "number" && Number.isFinite(input.score) && input.score > 0
-        ? Math.floor(input.score)
-        : 0,
-    rank:
-      typeof input.rank === "number" && Number.isFinite(input.rank) && input.rank >= 1
-        ? Math.floor(input.rank)
-        : 1,
-    rounds: input.rounds.map(sanitizeDailyRoundOutcome),
-    completedAt: safeNow,
-  };
-
-  const todayDateKey = getDailyDateKey(safeNow, country);
-  const isTodayCompletion = input.dateKey === todayDateKey;
-
-  let currentStreak = prev.currentStreak;
-  let bestStreak = prev.bestStreak;
-  let lastCompletedDateKey = prev.lastCompletedDateKey;
-
-  if (isTodayCompletion) {
-    const isConsecutive =
-      prev.lastCompletedDateKey !== null &&
-      prev.lastCompletedDateKey === getPreviousDateKey(input.dateKey);
-    currentStreak = isConsecutive ? prev.currentStreak + 1 : 1;
-    bestStreak = Math.max(prev.bestStreak, currentStreak);
-    lastCompletedDateKey = input.dateKey;
-  }
-
-  const nextHistory = pruneDailyHistory({
-    ...prev.history,
-    [input.dateKey]: result,
-  });
-
-  const nextState: DailyChallengeStorage = {
-    version: 1,
-    currentStreak,
-    bestStreak,
-    lastCompletedDateKey,
-    history: nextHistory,
-    updatedAt: safeNow,
-  };
-
-  saveDailyChallengeState(nextState, country);
-
-  return {
-    state: nextState,
-    result,
-    alreadyCompleted: false,
-  };
 }
 
 export type StoredUiLanguage = "he" | "en";
@@ -1344,4 +1135,163 @@ export function isPwaInstallPromptInCooldown(
   const safeNow = typeof now === "number" && Number.isFinite(now) ? now : Date.now();
   const elapsed = safeNow - dismissedAt;
   return elapsed >= 0 && elapsed < cooldownMs;
+}
+
+const HOST_SETTINGS_STORAGE_VERSION = 1 as const;
+
+const ACTIVE_CONSTRAINTS_BY_COUNTRY: Readonly<Record<GameCountry, ReadonlySet<string>>> = {
+  IL: new Set(
+    "starts_alef starts_yod starts_shin starts_mem starts_ayin short_3 long_5 ends_he ends_vowel unisex ends_final_letter no_repeated_letters has_repeated_letter no_yod_vav contains_het_or_tet contains_el_or_yah starts_rare_letter".split(
+      " ",
+    ),
+  ),
+  US: new Set(
+    "starts_a starts_j starts_m starts_s starts_c short_4 long_7 ends_a ends_vowel unisex ends_consonant no_repeated_letters has_double_letter no_e_or_a contains_rare_letter ends_y starts_rare_letter".split(
+      " ",
+    ),
+  ),
+};
+
+interface StoredHostSettingsV1 {
+  version: typeof HOST_SETTINGS_STORAGE_VERSION;
+  settings: GameSettings;
+}
+
+function sanitizeHostSettings(
+  raw: Record<string, unknown>,
+  base: GameSettings = DEFAULT_GAME_SETTINGS,
+  countryOverride?: GameCountry,
+): GameSettings {
+  const country = countryOverride
+    ? countryOverride
+    : isValidGameCountry(raw["country"])
+      ? raw["country"]
+      : base.country;
+  const active = ACTIVE_CONSTRAINTS_BY_COUNTRY[country];
+  const own = (k: string): boolean => Object.hasOwn(raw, k);
+  const bool = (k: string, d: boolean): boolean => (typeof raw[k] === "boolean" ? raw[k] : d);
+  const rc = raw["roundsCount"];
+  const rd = raw["roundDurationSec"];
+  const cm = raw["constraintMode"];
+  const bd = raw["botDifficulty"];
+  const cd = raw["countdownSec"];
+
+  const rawPool = own("customConstraintPool")
+    ? raw["customConstraintPool"]
+    : base.customConstraintPool;
+  const pool: ConstraintId[] = [];
+  if (Array.isArray(rawPool)) {
+    for (const id of rawPool) {
+      if (typeof id === "string" && active.has(id) && !pool.includes(id)) pool.push(id);
+    }
+  }
+
+  const cid = own("customConstraintId") ? raw["customConstraintId"] : base.customConstraintId;
+  const customConstraintId: ConstraintId =
+    cid === "none"
+      ? "none"
+      : typeof cid === "string" && active.has(cid)
+        ? cid
+        : (pool[0] ?? DEFAULT_GAME_SETTINGS.customConstraintId);
+  const autoAdv = own("resultsAutoAdvanceSec")
+    ? isValidResultsAutoAdvanceSec(raw["resultsAutoAdvanceSec"])
+      ? raw["resultsAutoAdvanceSec"]
+      : undefined
+    : base.resultsAutoAdvanceSec;
+
+  const out: GameSettings = {
+    country,
+    roundsCount: rc === 3 || rc === 5 || rc === 7 ? rc : base.roundsCount,
+    roundDurationSec: rd === 20 || rd === 30 || rd === 45 ? rd : base.roundDurationSec,
+    constraintMode:
+      cm === "classic" || cm === "spicy" || cm === "none" || cm === "custom"
+        ? cm
+        : base.constraintMode,
+    customConstraintId,
+    botDifficulty: bd === "easy" || bd === "medium" || bd === "hard" ? bd : base.botDifficulty,
+    hostPlays: bool("hostPlays", base.hostPlays),
+    allowSpectators: bool(
+      "allowSpectators",
+      base.allowSpectators ?? DEFAULT_GAME_SETTINGS.allowSpectators ?? true,
+    ),
+    finalRoundMultiplier: bool(
+      "finalRoundMultiplier",
+      base.finalRoundMultiplier ?? DEFAULT_GAME_SETTINGS.finalRoundMultiplier ?? true,
+    ),
+    countdownSec:
+      typeof cd === "number" && Number.isInteger(cd) && cd >= 0 && cd <= 10
+        ? cd
+        : base.countdownSec,
+  };
+  if (pool.length > 0) out.customConstraintPool = pool;
+  if (autoAdv !== undefined) out.resultsAutoAdvanceSec = autoAdv;
+  return out;
+}
+
+/**
+ * Removes any persisted host room settings from `localStorage`.
+ */
+export function clearHostSettings(): void {
+  removeStorageItem(getBrowserStorage("localStorage"), HOST_SETTINGS_STORAGE_KEY);
+}
+
+/**
+ * Loads and validates persisted host room settings (`version: 1`) from `localStorage`.
+ * Returns `null` when absent or storage is blocked. Clears storage and returns `null`
+ * when the stored payload is corrupt or has an unsupported schema version.
+ */
+export function loadHostSettings(countryOverride?: GameCountry): GameSettings | null {
+  const raw = readStorageItem(getBrowserStorage("localStorage"), HOST_SETTINGS_STORAGE_KEY);
+  if (!raw) return null;
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+      clearHostSettings();
+      return null;
+    }
+    const obj = parsed as Record<string, unknown>;
+    const rawSettings = obj["settings"];
+    if (
+      obj["version"] !== HOST_SETTINGS_STORAGE_VERSION ||
+      typeof rawSettings !== "object" ||
+      rawSettings === null ||
+      Array.isArray(rawSettings)
+    ) {
+      clearHostSettings();
+      return null;
+    }
+    return sanitizeHostSettings(
+      rawSettings as Record<string, unknown>,
+      DEFAULT_GAME_SETTINGS,
+      countryOverride,
+    );
+  } catch (err) {
+    reportDiagnostic("network.storage", err, {
+      level: "debug",
+      failureStage: "parse_host_settings",
+      errorKind: classifyErrorKind(err),
+    });
+    clearHostSettings();
+    return null;
+  }
+}
+
+/**
+ * Merges `patch` with any previously persisted host settings (or `DEFAULT_GAME_SETTINGS`),
+ * validates every field, normalizes country-specific constraints, and persists to `localStorage`.
+ */
+export function saveHostSettings(patch: Partial<GameSettings>): boolean {
+  const sanitized = sanitizeHostSettings(
+    patch as Record<string, unknown>,
+    loadHostSettings() ?? DEFAULT_GAME_SETTINGS,
+  );
+  const payload: StoredHostSettingsV1 = {
+    version: HOST_SETTINGS_STORAGE_VERSION,
+    settings: sanitized,
+  };
+  return writeStorageItem(
+    getBrowserStorage("localStorage"),
+    HOST_SETTINGS_STORAGE_KEY,
+    JSON.stringify(payload),
+  );
 }

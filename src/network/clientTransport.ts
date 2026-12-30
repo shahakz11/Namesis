@@ -12,6 +12,8 @@
  * - Clean `dispose()` that clears every timer/interval, closes sockets/channels, and destroys Peer.
  */
 
+import { registerHeCatalog } from "@/i18n";
+import { deferredHeCatalog } from "@/i18n/deferredHe";
 import { classifyErrorKind, reportDiagnostic } from "@/telemetry/diagnostics";
 import type {
   AvatarColor,
@@ -50,6 +52,8 @@ import {
   DEFAULT_LOCAL_PROBE_TIMEOUT_MS,
   DEFAULT_PEER_UNAVAILABLE_RETRY_DELAY_MS,
   DEFAULT_RECONNECT_BASE_DELAY_MS,
+  DEFAULT_RELAY_HANDSHAKE_FAST_WINDOW_MS,
+  DEFAULT_RELAY_HANDSHAKE_POLL_INTERVAL_MS,
   isValidBroadcastEnvelope,
   MAX_CLIENT_RECONNECT_ATTEMPTS,
   MAX_PEER_UNAVAILABLE_RETRIES,
@@ -74,6 +78,8 @@ import {
   teardownBroadcastChannel,
   trackRelayMessageId,
 } from "./transportHelpers";
+
+registerHeCatalog(deferredHeCatalog);
 
 type ReconnectTerminalReason = "connection_lost" | "room_closed";
 
@@ -130,6 +136,7 @@ interface ClientTransportOptions extends BaseTransportOptions {
   peerUnavailableRetryDelayMs?: number;
   connectTimeoutMs?: number;
   localProbeTimeoutMs?: number;
+  relayHandshakePollIntervalMs?: number;
   heartbeatIntervalMs?: number;
   heartbeatTimeoutMs?: number;
 }
@@ -147,6 +154,11 @@ export function createClientTransport(
     options.peerUnavailableRetryDelayMs ?? DEFAULT_PEER_UNAVAILABLE_RETRY_DELAY_MS;
   const connectTimeoutMs = options.connectTimeoutMs ?? DEFAULT_CONNECT_TIMEOUT_MS;
   const localProbeTimeoutMs = options.localProbeTimeoutMs ?? DEFAULT_LOCAL_PROBE_TIMEOUT_MS;
+  const relayHandshakePollIntervalMs =
+    options.relayHandshakePollIntervalMs ??
+    (transportOptions.relayPollIntervalMs > 0
+      ? Math.min(DEFAULT_RELAY_HANDSHAKE_POLL_INTERVAL_MS, transportOptions.relayPollIntervalMs)
+      : 0);
   const heartbeatIntervalMs = options.heartbeatIntervalMs ?? DEFAULT_HEARTBEAT_INTERVAL_MS;
   const heartbeatTimeoutMs = options.heartbeatTimeoutMs ?? DEFAULT_HEARTBEAT_TIMEOUT_MS;
 
@@ -188,6 +200,8 @@ export function createClientTransport(
   let relayLastOutboxSeq = 0;
   let relayLastReactionSeq = 0;
   const relayPoll = createRelayPollController();
+  let relayHandshakePending = false;
+  let relayHandshakeStepDownTimer: ReturnType<typeof setTimeout> | null = null;
   let relayConsecutiveErrors = 0;
   let lastAutoRejoinAt = 0;
   let relayPendingAckIds: string[] = [];
@@ -322,6 +336,8 @@ export function createClientTransport(
   }
 
   function stopRelayPolling(): void {
+    relayHandshakeStepDownTimer = clearTimer(relayHandshakeStepDownTimer);
+    relayHandshakePending = false;
     relayPoll.stop();
     relayConsecutiveErrors = 0;
     relayPendingAckIds = [];
@@ -620,6 +636,16 @@ export function createClientTransport(
           maxAttempts: maxReconnectAttempts,
           reason: null,
         });
+        if (relayMode && relayHandshakePending) {
+          relayHandshakePending = false;
+          relayHandshakeStepDownTimer = clearTimer(relayHandshakeStepDownTimer);
+          relayPoll.start(
+            pollRelayOutbox,
+            transportOptions.relayPollIntervalMs,
+            false,
+            transportOptions.relayHiddenPollIntervalMs,
+          );
+        }
         setStatus("ready");
         callbacks.onJoinAck(raw);
         startHeartbeat();
@@ -935,7 +961,12 @@ export function createClientTransport(
           }
           attachPeerListeners(peer, useRejoin);
         })
-        .catch(() => {
+        .catch((err) => {
+          reportDiagnostic("network.client_transport", err, {
+            failureStage: "peer_init",
+            transportMode: "peer",
+            errorKind: classifyErrorKind(err),
+          });
           if (disposed || kicked || leftIntentionally || initSeq !== peerInitSeq) return;
           connectTimer = clearTimer(connectTimer);
           handleUnexpectedDisconnect();
@@ -1173,12 +1204,38 @@ export function createClientTransport(
               ok: true,
               httpStatus,
             });
+            relayHandshakePending = true;
+            relayHandshakeStepDownTimer = clearTimer(relayHandshakeStepDownTimer);
             relayPoll.start(
               pollRelayOutbox,
-              transportOptions.relayPollIntervalMs,
-              true,
+              relayHandshakePollIntervalMs,
+              false,
               transportOptions.relayHiddenPollIntervalMs,
             );
+            if (
+              relayHandshakePollIntervalMs > 0 &&
+              relayHandshakePollIntervalMs < transportOptions.relayPollIntervalMs
+            ) {
+              relayHandshakeStepDownTimer = setTimeout(() => {
+                relayHandshakeStepDownTimer = null;
+                if (
+                  disposed ||
+                  kicked ||
+                  leftIntentionally ||
+                  !relayMode ||
+                  !relayHandshakePending
+                ) {
+                  return;
+                }
+                relayHandshakePending = false;
+                relayPoll.start(
+                  pollRelayOutbox,
+                  transportOptions.relayPollIntervalMs,
+                  false,
+                  transportOptions.relayHiddenPollIntervalMs,
+                );
+              }, DEFAULT_RELAY_HANDSHAKE_FAST_WINDOW_MS);
+            }
             return;
           }
         } catch {
