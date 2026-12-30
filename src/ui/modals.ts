@@ -532,7 +532,7 @@ export function openHowToPlayModal(
     ),
   );
 
-  const loadedNamesDb = countryMeta.code === "IL" ? getLoadedNamesDb() : null;
+  const loadedNamesDb = getLoadedNamesDb(countryMeta.code);
   const examples = countryMeta.howToPlay.examples.map((ex) => ({
     name: ex.name,
     detail: t("modals.htp.examplePeople", {

@@ -40,7 +40,7 @@ import {
   type UiLocale,
 } from "@/types";
 import { announcePolite } from "../announcer";
-import { applyCountryTextAttributes, isolateCountryText, renderCanonicalizedName } from "../bidi";
+import { applyCountryNameAttributes, isolateUiLocaleText, renderCanonicalizedName } from "../bidi";
 import { createPlayerAvatarBadge } from "../components/avatarBadge";
 import {
   createKickConfirmationController,
@@ -82,6 +82,7 @@ export interface ResultsOptions {
   dailyChallenge?: boolean;
   getAutoAdvancePauseReason?: () => ResultsAutoAdvancePauseReason | null;
   locale?: UiLocale;
+  skipReveal?: boolean;
 }
 
 export interface ResultsView {
@@ -518,7 +519,7 @@ export function createResultsScreen(
                   className: "flex flex-wrap items-center justify-between gap-x-2 gap-y-1 text-xs",
                 },
                 el("span", {
-                  className: "font-semibold text-slate-200 whitespace-nowrap",
+                  className: "min-w-0 font-semibold text-slate-200 whitespace-nowrap",
                   text: countryMeta.formatPeopleInCountry(formatNumber(res.count)),
                 }),
                 tierMeta && res.rarityTier
@@ -599,7 +600,7 @@ export function createResultsScreen(
                 { className: "text-lg sm:text-xl font-black text-amber-200 break-words" },
                 nameDisplay,
               )
-            : applyCountryTextAttributes(
+            : applyCountryNameAttributes(
                 el(
                   "div",
                   { className: "text-lg sm:text-xl font-black text-amber-200 break-words" },
@@ -1249,7 +1250,7 @@ export function createResultsScreen(
   skipBtn.addEventListener("click", revealAllNow);
 
   // Schedule dramatic reveal sequence
-  if (isReducedMotion() || results.length === 0) {
+  if (options.skipReveal || isReducedMotion() || results.length === 0) {
     revealAllNow();
   } else {
     let delay = 120;
@@ -1324,7 +1325,7 @@ export function createResultsScreen(
           round: room.round,
           roundsCount: room.settings.roundsCount,
         }),
-        isolateCountryText(constraint.label, country),
+        isolateUiLocaleText(constraint.label, options.locale),
       ),
       el("h1", {
         className: "text-2xl sm:text-3xl font-black text-white flex items-center gap-2",

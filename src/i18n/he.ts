@@ -54,6 +54,7 @@ export const heCatalog = {
   "app.inviteLoadErr": "שגיאה בטעינת חלון ההזמנה — נסו שוב",
   "app.hostConnectionLost": "החיבור למארח אבד — נסו להתחבר מחדש",
   "app.namesDbLoadErr": "שגיאה בטעינת מאגר השמות — נסו שוב",
+  "app.namesDbOfflineErr": "אין אינטרנט — מאגר השמות דורש חיבור חד-פעמי להורדה לפני משחק אופליין",
   "app.botsLoadErr": "שגיאה בטעינת הבוטים — נסו שוב",
   "app.transportLoadErr": "שגיאה בטעינת רכיב התקשורת — בדקו את החיבור ונסו שוב",
   "app.invalidRoomCode": "קוד חדר חייב להכיל 4 עד 6 אותיות או ספרות באנגלית",
@@ -65,6 +66,14 @@ export const heCatalog = {
   "app.dailySummaryLoadErr": "שגיאה בטעינת סיכום האתגר היומי — נסו שוב",
   "app.dailyArchiveLoadErr": "שגיאה בטעינת הארכיון והסטטיסטיקה — נסו שוב",
   "app.screenLoadErr": "שגיאה בטעינת המסך — בדקו את החיבור ונסו שוב",
+
+  // Screen load recovery card (entry bundle)
+  "recovery.title": "שגיאה בטעינת המסך",
+  "recovery.desc": "לא הצלחנו לטעון את המסך כרגע. בדקו את החיבור ונסו שוב.",
+  "recovery.retryBtn": "נסו שוב",
+  "recovery.loadingBtn": "טוען מסך...",
+  "recovery.homeBtn": "חזרה למסך הבית",
+  "recovery.reloadBtn": "רענן עמוד",
 
   // Country dataset labels & Home metadata
   "country.selectorAria": "בחירת מדינת מאגר השמות",
