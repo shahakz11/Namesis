@@ -22431,6 +22431,105 @@ describe("Home screen #inp-room paste handling", () => {
     expect(retryJoinBtn.hidden).toBe(true);
     homeView.dispose?.();
   });
+
+  it("extracts room codes from invite links with trailing text, Hebrew share messages, and trailing punctuation", () => {
+    const dispose = mountNamesisApp(root);
+    try {
+      const roomInput = root.querySelector<HTMLInputElement>("#inp-room")!;
+      const banner = root.querySelector<HTMLElement>("#home-error-banner")!;
+
+      const validCases = [
+        "Join Namesis: https://namesis.app/?room=K7P2M come play!",
+        "בואו לשחק Namesis: https://namesis.app/?room=k7p2m מחכים לכם!",
+        "https://namesis.app/?room=K7P2M!",
+        "https://namesis.app/?room=K7P2M.",
+        "https://namesis.app/?room=K7P2M, see you there",
+        "(https://namesis.app/?room=K7P2M)",
+        "[https://namesis.app/?room=K7P2M]",
+        '"https://namesis.app/?room=K7P2M";',
+      ];
+
+      for (const sample of validCases) {
+        roomInput.value = "OLD";
+        const ev = dispatchPaste(roomInput, sample);
+        expect(ev.defaultPrevented).toBe(true);
+        expect(roomInput.value).toBe("K7P2M");
+        expect(roomInput.getAttribute("dir")).toBe("ltr");
+        expect(banner.hidden).toBe(true);
+        expect(roomInput.getAttribute("aria-invalid")).toBeNull();
+      }
+    } finally {
+      dispose();
+    }
+  });
+
+  it("rejects plain URLs, daily challenge links, and multi-word messages with localized error feedback and clears on edit or valid paste", async () => {
+    try {
+      for (const locale of ["he", "en"] as const) {
+        await setLocale(locale, { persist: false });
+        const dispose = mountNamesisApp(root);
+        try {
+          const roomInput = root.querySelector<HTMLInputElement>("#inp-room")!;
+          const banner = root.querySelector<HTMLElement>("#home-error-banner")!;
+          const expectedMsg = t("home.pasteNoRoomCode");
+
+          const invalidCases = [
+            "https://namesis.app/",
+            "https://namesis.app/?daily=2026-04-01&c=IL&target=120",
+            "http://localhost:5173/",
+            "www.namesis.app",
+            "javascript:alert(1)?room=K7P2M",
+            "ftp://namesis.app/?room=K7P2M",
+            "Join Namesis now!",
+            "בואו לשחק Namesis!",
+          ];
+
+          for (const sample of invalidCases) {
+            roomInput.value = "";
+            const ev = dispatchPaste(roomInput, sample);
+            expect(ev.defaultPrevented).toBe(true);
+            expect(roomInput.value).toBe("");
+            expect(banner.hidden).toBe(false);
+            expect(banner.textContent).toContain(expectedMsg);
+            expect(roomInput.getAttribute("aria-invalid")).toBe("true");
+            expect(roomInput.getAttribute("aria-describedby")).toBe("home-error-banner");
+          }
+
+          // Existing value is preserved unchanged when pasting a non-room URL
+          roomInput.value = "AB12";
+          dispatchPaste(roomInput, "https://namesis.app/");
+          expect(roomInput.value).toBe("AB12");
+          expect(banner.hidden).toBe(false);
+          expect(roomInput.getAttribute("aria-invalid")).toBe("true");
+
+          // Editing #inp-room clears the paste error banner and aria-invalid
+          roomInput.value = "AB12C";
+          roomInput.dispatchEvent(new Event("input", { bubbles: true }));
+          expect(banner.hidden).toBe(true);
+          expect(banner.textContent).toBe("");
+          expect(roomInput.getAttribute("aria-invalid")).toBeNull();
+          expect(roomInput.getAttribute("aria-describedby")).toBeNull();
+
+          // Pasting a valid invite link after an error clears the banner and fills the code
+          dispatchPaste(roomInput, "https://namesis.app/");
+          expect(banner.hidden).toBe(false);
+          expect(roomInput.getAttribute("aria-invalid")).toBe("true");
+
+          dispatchPaste(roomInput, "בואו לשחק! https://namesis.app/?room=K7P2M! מחכים");
+          expect(roomInput.value).toBe("K7P2M");
+          expect(roomInput.getAttribute("dir")).toBe("ltr");
+          expect(banner.hidden).toBe(true);
+          expect(banner.textContent).toBe("");
+          expect(roomInput.getAttribute("aria-invalid")).toBeNull();
+          expect(roomInput.getAttribute("aria-describedby")).toBeNull();
+        } finally {
+          dispose();
+        }
+      }
+    } finally {
+      resetI18nForTests();
+    }
+  });
 });
 
 describe("PWA manifest metadata, iOS capability tag, and ?mode= startup shortcut routing", () => {
