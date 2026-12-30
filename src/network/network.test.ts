@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { sanitizeRoomForPeer } from "@/engine";
+import { getAllActiveConstraintIds, sanitizeRoomForPeer } from "@/engine";
 import type { HostToClientMessage, PeerStatus, RoomState, SanitizedRoomState } from "@/types";
 import {
   DEFAULT_GAME_SETTINGS,
@@ -25,6 +25,7 @@ import {
   buildDailyChallengeUrl,
   buildInviteUrl,
   clearHostSession,
+  clearHostSettings,
   clearPlayerSession,
   clearSoloCareerStats,
   createClientTransport,
@@ -37,9 +38,11 @@ import {
   extractRoomCodeFromUrl,
   getSoloCareerStatsStorageKey,
   HOST_SESSION_STORAGE_KEY,
+  HOST_SETTINGS_STORAGE_KEY,
   type HostTransportCallbacks,
   isLocalhostUrl,
   loadHostSession,
+  loadHostSettings,
   loadPlayerAvatar,
   loadPlayerProfile,
   loadPlayerSession,
@@ -58,6 +61,7 @@ import {
   sanitizeBaseUrl,
   sanitizeChallengerName,
   saveHostSession,
+  saveHostSettings,
   savePlayerAvatar,
   savePlayerProfile,
   savePlayerSession,
@@ -6881,6 +6885,199 @@ describe("network module", () => {
 
       host.dispose();
       expect(host.getDiagnostics?.()).toEqual([]);
+    });
+  });
+
+  describe("Host settings localStorage persistence", () => {
+    beforeEach(() => {
+      clearHostSettings();
+      localStorage.removeItem(HOST_SETTINGS_STORAGE_KEY);
+    });
+
+    afterEach(() => {
+      vi.restoreAllMocks();
+      clearHostSettings();
+      localStorage.removeItem(HOST_SETTINGS_STORAGE_KEY);
+    });
+
+    it("returns null when unset and round-trips versioned host settings cleanly", () => {
+      expect(loadHostSettings()).toBeNull();
+
+      const saved = saveHostSettings({
+        country: "US",
+        roundsCount: 7,
+        roundDurationSec: 45,
+        constraintMode: "spicy",
+        customConstraintId: "starts_a",
+        customConstraintPool: ["starts_a", "ends_y"],
+        botDifficulty: "hard",
+        hostPlays: true,
+        resultsAutoAdvanceSec: 10,
+        allowSpectators: false,
+        finalRoundMultiplier: false,
+        countdownSec: 5,
+      });
+      expect(saved).toBe(true);
+
+      const raw = localStorage.getItem(HOST_SETTINGS_STORAGE_KEY);
+      expect(raw).not.toBeNull();
+      const parsed = JSON.parse(raw ?? "{}") as { version: unknown; settings: unknown };
+      expect(parsed.version).toBe(1);
+
+      expect(loadHostSettings()).toEqual({
+        country: "US",
+        roundsCount: 7,
+        roundDurationSec: 45,
+        constraintMode: "spicy",
+        customConstraintId: "starts_a",
+        customConstraintPool: ["starts_a", "ends_y"],
+        botDifficulty: "hard",
+        hostPlays: true,
+        resultsAutoAdvanceSec: 10,
+        allowSpectators: false,
+        finalRoundMultiplier: false,
+        countdownSec: 5,
+      });
+
+      clearHostSettings();
+      expect(localStorage.getItem(HOST_SETTINGS_STORAGE_KEY)).toBeNull();
+      expect(loadHostSettings()).toBeNull();
+    });
+
+    it("merges partial updates and falls back invalid fields to DEFAULT_GAME_SETTINGS", () => {
+      expect(saveHostSettings({ roundsCount: 3, botDifficulty: "easy" })).toBe(true);
+      expect(saveHostSettings({ roundDurationSec: 20, hostPlays: true })).toBe(true);
+
+      expect(loadHostSettings()).toEqual({
+        ...DEFAULT_GAME_SETTINGS,
+        roundsCount: 3,
+        roundDurationSec: 20,
+        botDifficulty: "easy",
+        hostPlays: true,
+      });
+
+      // Partial + invalid fields in stored v1 payload merge with DEFAULT_GAME_SETTINGS
+      localStorage.setItem(
+        HOST_SETTINGS_STORAGE_KEY,
+        JSON.stringify({
+          version: 1,
+          settings: {
+            country: "INVALID",
+            roundsCount: 99,
+            roundDurationSec: 45,
+            constraintMode: "bogus",
+            botDifficulty: "hard",
+            hostPlays: "yes",
+            resultsAutoAdvanceSec: 999,
+            countdownSec: -5,
+          },
+        }),
+      );
+
+      expect(loadHostSettings()).toEqual({
+        ...DEFAULT_GAME_SETTINGS,
+        roundDurationSec: 45,
+        botDifficulty: "hard",
+      });
+    });
+
+    it("normalizes customConstraintPool and customConstraintId across IL and US packs", () => {
+      // Every built-in IL and US active constraint ID must be accepted
+      const ilIds = [...getAllActiveConstraintIds("IL")];
+      expect(
+        saveHostSettings({
+          country: "IL",
+          constraintMode: "custom",
+          customConstraintPool: ilIds,
+          customConstraintId: ilIds[0],
+        }),
+      ).toBe(true);
+      expect(loadHostSettings()?.customConstraintPool).toEqual(ilIds);
+
+      const usIds = [...getAllActiveConstraintIds("US")];
+      expect(
+        saveHostSettings({
+          country: "US",
+          constraintMode: "custom",
+          customConstraintPool: usIds,
+          customConstraintId: usIds[0],
+        }),
+      ).toBe(true);
+      expect(loadHostSettings()?.customConstraintPool).toEqual(usIds);
+
+      // Switching from IL -> US strips IL-only constraints and remaps invalid customConstraintId
+      clearHostSettings();
+      saveHostSettings({
+        country: "IL",
+        constraintMode: "custom",
+        customConstraintPool: ["starts_alef", "unisex", "ends_he"],
+        customConstraintId: "starts_alef",
+      });
+      saveHostSettings({ country: "US" });
+      const switchedToUs = loadHostSettings();
+      expect(switchedToUs?.country).toBe("US");
+      expect(switchedToUs?.customConstraintPool).toEqual(["unisex"]);
+      expect(switchedToUs?.customConstraintId).toBe("unisex");
+
+      // Switching from US -> IL strips US-only constraints and resets customConstraintId to "none" when pool becomes empty
+      saveHostSettings({
+        country: "US",
+        customConstraintPool: ["starts_a", "ends_y"],
+        customConstraintId: "starts_a",
+      });
+      saveHostSettings({ country: "IL" });
+      const switchedToIl = loadHostSettings();
+      expect(switchedToIl?.country).toBe("IL");
+      expect(switchedToIl?.customConstraintPool).toBeUndefined();
+      expect(switchedToIl?.customConstraintId).toBe("none");
+
+      // Country override normalizes on read without mutating stored IL settings
+      saveHostSettings({
+        country: "IL",
+        customConstraintPool: ["starts_alef", "ends_vowel"],
+        customConstraintId: "starts_alef",
+      });
+      const overridden = loadHostSettings("US");
+      expect(overridden?.country).toBe("US");
+      expect(overridden?.customConstraintPool).toEqual(["ends_vowel"]);
+      expect(overridden?.customConstraintId).toBe("ends_vowel");
+      expect(loadHostSettings()?.country).toBe("IL");
+    });
+
+    it("clears storage and returns null on corrupt JSON or unsupported schema version", () => {
+      const corruptPayloads = [
+        "{not-valid-json",
+        "null",
+        "[]",
+        '"hello"',
+        JSON.stringify({ version: 2, settings: { country: "US" } }),
+        JSON.stringify({ version: 0, settings: { country: "US" } }),
+        JSON.stringify({ settings: { country: "US" } }),
+        JSON.stringify({ version: 1, settings: null }),
+        JSON.stringify({ version: 1, settings: [] }),
+      ];
+
+      for (const payload of corruptPayloads) {
+        localStorage.setItem(HOST_SETTINGS_STORAGE_KEY, payload);
+        expect(loadHostSettings()).toBeNull();
+        expect(localStorage.getItem(HOST_SETTINGS_STORAGE_KEY)).toBeNull();
+      }
+    });
+
+    it("handles blocked localStorage and QuotaExceededError gracefully without throwing", () => {
+      vi.spyOn(Storage.prototype, "getItem").mockImplementation(() => {
+        throw new DOMException("Blocked", "SecurityError");
+      });
+      vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
+        throw new DOMException("Quota exceeded", "QuotaExceededError");
+      });
+      vi.spyOn(Storage.prototype, "removeItem").mockImplementation(() => {
+        throw new DOMException("Blocked", "SecurityError");
+      });
+
+      expect(loadHostSettings()).toBeNull();
+      expect(saveHostSettings({ country: "US", roundsCount: 7 })).toBe(false);
+      expect(() => clearHostSettings()).not.toThrow();
     });
   });
 });

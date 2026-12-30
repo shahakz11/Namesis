@@ -8,6 +8,7 @@ import { type CountryCode, DEFAULT_COUNTRY_CODE } from "@/types";
 
 export const PLAYER_SESSION_STORAGE_KEY = "namesis_player_session_v1";
 export const HOST_SESSION_STORAGE_KEY = "namesis_host_session_v1";
+export const HOST_SETTINGS_STORAGE_KEY = "namesis_host_settings_v1";
 export const SOLO_NICKNAME_STORAGE_KEY = "namesis_solo_nickname_v1";
 export const PLAYER_AVATAR_STORAGE_KEY = "namesis_player_avatar_v1";
 export const PLAYER_PROFILE_STORAGE_KEY = "namesis_player_profile_v1";
