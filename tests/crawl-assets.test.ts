@@ -15,9 +15,15 @@ const ROBOTS_PATH = join(PUBLIC_DIR, "robots.txt");
 const SERVER_INDEX_PATH = join(REPO_ROOT, "server", "index.ts");
 const VERCEL_JSON_PATH = join(REPO_ROOT, "vercel.json");
 
+interface ParsedSitemapAlternate {
+  readonly hreflang: string;
+  readonly href: string;
+}
+
 interface ParsedSitemapUrl {
   readonly loc: string;
   readonly lastmod?: string;
+  readonly alternates: readonly ParsedSitemapAlternate[];
 }
 
 function extractCanonicalOriginFromIndexHtml(html: string): string {
@@ -72,7 +78,7 @@ function validateAndParseSitemapXml(xml: string): ParsedSitemapUrl[] {
   expect(tagStack).toEqual([]);
 
   const urlsetMatch = withoutDecl.match(
-    /^<urlset\s+xmlns="http:\/\/www\.sitemaps\.org\/schemas\/sitemap\/0\.9">([\s\S]*)<\/urlset>$/,
+    /^<urlset\s+xmlns="http:\/\/www\.sitemaps\.org\/schemas\/sitemap\/0\.9"\s+xmlns:xhtml="http:\/\/www\.w3\.org\/1999\/xhtml">([\s\S]*)<\/urlset>$/,
   );
   expect(urlsetMatch).not.toBeNull();
 
@@ -83,9 +89,19 @@ function validateAndParseSitemapXml(xml: string): ParsedSitemapUrl[] {
     const locMatch = body.match(/<loc>([^<]+)<\/loc>/);
     expect(locMatch?.[1]).toBeDefined();
     const lastmodMatch = body.match(/<lastmod>([^<]+)<\/lastmod>/);
+    const alternates: ParsedSitemapAlternate[] = [];
+    for (const altMatch of body.matchAll(
+      /<xhtml:link\s+rel="alternate"\s+hreflang="([^"]+)"\s+href="([^"]+)"\s*\/>/g,
+    )) {
+      alternates.push({
+        hreflang: altMatch[1]!,
+        href: altMatch[2]!,
+      });
+    }
     urls.push({
       loc: locMatch![1]!.trim(),
       lastmod: lastmodMatch?.[1]?.trim(),
+      alternates,
     });
   }
 
@@ -134,6 +150,12 @@ describe("crawl assets: sitemap.xml and robots.txt", () => {
     const indexHtml = readFileSync(INDEX_HTML_PATH, "utf8");
     const canonicalOrigin = extractCanonicalOriginFromIndexHtml(indexHtml);
     const expectedRootUrl = `${canonicalOrigin}/`;
+    const expectedEnglishUrl = `${canonicalOrigin}/?lang=en`;
+    const expectedAlternates = [
+      { hreflang: "he-IL", href: expectedRootUrl },
+      { hreflang: "en", href: expectedEnglishUrl },
+      { hreflang: "x-default", href: expectedRootUrl },
+    ];
 
     for (const entry of urls) {
       const parsed = new URL(entry.loc);
@@ -142,9 +164,10 @@ describe("crawl assets: sitemap.xml and robots.txt", () => {
       expect(entry.lastmod).toBeDefined();
       expect(entry.lastmod).toMatch(/^\d{4}-\d{2}-\d{2}$/);
       expect(Number.isNaN(Date.parse(entry.lastmod!))).toBe(false);
+      expect(entry.alternates).toEqual(expectedAlternates);
     }
 
-    expect(urls.map((u) => u.loc)).toContain(expectedRootUrl);
+    expect(urls.map((u) => u.loc)).toEqual([expectedRootUrl, expectedEnglishUrl]);
   });
 
   it("configures public/robots.txt with Allow: /, Disallow: /api/, and canonical Sitemap directive", () => {

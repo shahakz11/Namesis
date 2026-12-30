@@ -28,6 +28,7 @@ export interface ParsedSocialQuery {
 }
 
 export interface SocialPreviewMetadata {
+  readonly locale: SocialLocale;
   readonly title: string;
   readonly description: string;
   readonly canonicalUrl: string;
@@ -280,6 +281,7 @@ export function buildSocialPreviewMetadata(
         : `האם תצליחו לעקוף ${targetScore} נקודות באתגר היומי (${countryLabelHe}, ${dateKey})? בחרו את השמות הפרטיים הכי נדירים ב-5 סיבובים!`;
 
     return {
+      locale,
       title,
       description,
       canonicalUrl: rootUrl,
@@ -323,6 +325,7 @@ export function buildSocialPreviewMetadata(
       : `הוזמנתם לחדר ${roomCode} בזמן אמת ב-Namesis! בחרו את השם הפרטי הכי נדיר ב-5 סיבובים קצובים בזמן — כפילות מעניקה 0 נקודות.`;
 
     return {
+      locale,
       title,
       description,
       canonicalUrl: rootUrl,
@@ -342,6 +345,7 @@ export function buildSocialPreviewMetadata(
 
   if (parsed.lang === "en" || parsed.country === "US") {
     const isEnglish = parsed.lang !== "he";
+    const locale: SocialLocale = isEnglish ? "en" : "he";
     const imageUrl = `${origin}/${isEnglish ? "og-image-en.jpg" : "og-image.jpg"}`;
     const imageAlt = isEnglish ? IMAGE_ALT_EN : IMAGE_ALT_HE;
 
@@ -355,7 +359,7 @@ export function buildSocialPreviewMetadata(
       selfSearch.set("lang", "he");
     }
     const selfUrl = `${rootUrl}?${selfSearch.toString()}`;
-    const canonicalUrl = parsed.lang === "en" || parsed.country === "US" ? selfUrl : rootUrl;
+    const canonicalUrl = isEnglish ? `${rootUrl}?lang=en` : rootUrl;
 
     const title = isEnglish
       ? parsed.country === "US"
@@ -370,6 +374,7 @@ export function buildSocialPreviewMetadata(
       : "משחק מסיבות בזמן אמת עם מאגר השמות הרשמי של ארה״ב (SSA) — בחרו את השם הפרטי הכי נדיר ונצחו את החברים!";
 
     return {
+      locale,
       title,
       description,
       canonicalUrl,
@@ -397,9 +402,64 @@ function upsertHeadTag(html: string, pattern: RegExp, replacement: string): stri
   return html.replace(/<\/head>/i, (closeHead) => `  ${replacement}\n${closeHead}`);
 }
 
+function serializeJsonLd(value: unknown): string {
+  return JSON.stringify(value, null, 2)
+    .replace(/</g, "\\u003c")
+    .replace(/>/g, "\\u003e")
+    .replace(/&/g, "\\u0026")
+    .replace(/\u2028/g, "\\u2028")
+    .replace(/\u2029/g, "\\u2029");
+}
+
+function rewriteHtmlLangDir(html: string, locale: SocialLocale): string {
+  const dir = locale === "en" ? "ltr" : "rtl";
+  return html.replace(/<html(\s[^>]*)?>/i, (_match, rawAttrs?: string) => {
+    let attrs = rawAttrs ?? "";
+    if (/\blang=["'][^"']*["']/i.test(attrs)) {
+      attrs = attrs.replace(/\blang=["'][^"']*["']/i, `lang="${locale}"`);
+    } else {
+      attrs = `${attrs} lang="${locale}"`;
+    }
+    if (/\bdir=["'][^"']*["']/i.test(attrs)) {
+      attrs = attrs.replace(/\bdir=["'][^"']*["']/i, `dir="${dir}"`);
+    } else {
+      attrs = `${attrs} dir="${dir}"`;
+    }
+    return `<html${attrs}>`;
+  });
+}
+
+function rewriteJsonLd(html: string, metadata: SocialPreviewMetadata): string {
+  return html.replace(
+    /(<script\s+type=["']application\/ld\+json["'][^>]*>)([\s\S]*?)(<\/script>)/i,
+    (fullMatch, openTag: string, jsonBody: string, closeTag: string) => {
+      try {
+        const parsed = JSON.parse(jsonBody) as unknown;
+        if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+          return fullMatch;
+        }
+        const record = parsed as Record<string, unknown>;
+        record["url"] = metadata.canonicalUrl;
+        record["image"] = metadata.ogImageUrl;
+        record["description"] = metadata.description;
+        record["inLanguage"] = metadata.locale;
+        const formatted = serializeJsonLd(record)
+          .split("\n")
+          .map((line) => `    ${line}`)
+          .join("\n");
+        return `${openTag}\n${formatted}\n  ${closeTag}`;
+      } catch {
+        // benign-catch: preserve original JSON-LD block untouched if not valid JSON
+        return fullMatch;
+      }
+    },
+  );
+}
+
 /**
- * Rewrites `<head>` Open Graph, Twitter Card, `<title>`, description, and
- * `<link rel="canonical">` tags for the given request query string.
+ * Rewrites `<html lang dir>`, `<head>` Open Graph, Twitter Card, `<title>`,
+ * description, `<link rel="canonical">`, and `application/ld+json` tags for
+ * the given request query string.
  * Returns `html` unchanged when no recognized valid query parameters are present.
  */
 export function rewriteSocialPreviewHtml(
@@ -417,7 +477,7 @@ export function rewriteSocialPreviewHtml(
     return html;
   }
 
-  let next = html;
+  let next = rewriteHtmlLangDir(html, metadata.locale);
 
   next = upsertHeadTag(
     next,
@@ -494,6 +554,8 @@ export function rewriteSocialPreviewHtml(
     /<meta\s+[^>]*name=["']twitter:image:alt["'][^>]*>/i,
     `<meta name="twitter:image:alt" content="${escapeHtml(metadata.twitterImageAlt)}" />`,
   );
+
+  next = rewriteJsonLd(next, metadata);
 
   return next;
 }

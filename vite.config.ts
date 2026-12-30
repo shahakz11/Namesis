@@ -388,10 +388,15 @@ export function transformCanonicalOriginSitemapXml(
   rawOrigin?: string | null,
 ): string {
   const origin = resolveCanonicalOrigin(rawOrigin);
-  return sitemapXml.replace(
-    /(<loc(?:\s[^>]*)?>\s*)https?:\/\/[^/\s?#<]+([^<]*<\/loc>)/gi,
-    `$1${origin}$2`,
-  );
+  return sitemapXml
+    .replace(
+      /(<loc(?:\s[^>]*)?>\s*)https?:\/\/[^/\s?#<]+([^<]*<\/loc>)/gi,
+      (_match, prefix: string, suffix: string) => `${prefix}${origin}${suffix}`,
+    )
+    .replace(
+      /(<xhtml:link\b[^>]*\bhref=["'])https?:\/\/[^/\s?#"']+/gi,
+      (_match, prefix: string) => `${prefix}${origin}`,
+    );
 }
 
 const CRAWL_ASSETS = [
