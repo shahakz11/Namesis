@@ -11,6 +11,7 @@
 import {
   Check,
   CheckCircle2,
+  ChevronDown,
   Clock,
   Eye,
   LoaderCircle,
@@ -296,20 +297,36 @@ export function createInputScreen(
     timerSrAlert,
   );
 
+  const ruleDescriptionText =
+    initialRoom.constraint === "none"
+      ? getCountryMeta(initialRoom.settings.country).openConstraintDescription
+      : constraint.description;
+
   const ruleDescriptionEl = applyUiLocaleAttributes(
-    el("p", {
-      className: "input-rule-desc text-sm text-slate-200",
-      text:
-        initialRoom.constraint === "none"
-          ? getCountryMeta(initialRoom.settings.country).openConstraintDescription
-          : constraint.description,
-      on: {
-        click: () => {
-          const expanded = ruleDescriptionEl.dataset.ruleExpanded === "true";
-          ruleDescriptionEl.dataset.ruleExpanded = expanded ? "false" : "true";
+    el(
+      "button",
+      {
+        className: "input-rule-desc text-sm text-slate-200",
+        attrs: {
+          type: "button",
+          "aria-expanded": "false",
+        },
+        dataset: { ruleExpanded: "false" },
+        on: {
+          click: () => {
+            if (ruleDescriptionEl.disabled) return;
+            const nextExpanded = ruleDescriptionEl.dataset.ruleExpanded !== "true";
+            ruleDescriptionEl.dataset.ruleExpanded = nextExpanded ? "true" : "false";
+            ruleDescriptionEl.setAttribute("aria-expanded", nextExpanded ? "true" : "false");
+          },
         },
       },
-    }),
+      el("span", {
+        className: "input-rule-desc-text",
+        text: ruleDescriptionText,
+      }),
+      icon(ChevronDown, "input-rule-desc-chevron"),
+    ),
     uiLocale,
   );
 
@@ -1815,8 +1832,10 @@ export function createInputScreen(
   const syncCompactMobileState = (): void => {
     const compact = computeCompactMobile();
     main.dataset.compactMobile = compact ? "true" : "false";
-    if (!compact && ruleDescriptionEl.dataset.ruleExpanded === "true") {
+    ruleDescriptionEl.disabled = !compact;
+    if (!compact) {
       ruleDescriptionEl.dataset.ruleExpanded = "false";
+      ruleDescriptionEl.setAttribute("aria-expanded", "false");
     }
   };
 

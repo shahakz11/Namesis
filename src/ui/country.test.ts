@@ -472,7 +472,7 @@ describe("Country setting, validation, selectors, LTR input, and dynamic dataset
 
       // Round 1 US open constraint banner uses UI-locale dir/lang (he/rtl)
       const bannerH1 = root.querySelector<HTMLElement>("section h1");
-      const bannerP = root.querySelector<HTMLElement>("section p");
+      const bannerP = root.querySelector<HTMLElement>("section .input-rule-desc");
       expect(bannerH1?.textContent).toBe("No Restriction");
       expect(bannerH1?.getAttribute("dir")).toBe("rtl");
       expect(bannerH1?.getAttribute("lang")).toBe("he");
@@ -1231,7 +1231,7 @@ describe("Country setting, validation, selectors, LTR input, and dynamic dataset
           root.replaceChildren(inputView.element);
 
           const bannerH1 = root.querySelector<HTMLElement>("section h1");
-          const bannerP = root.querySelector<HTMLElement>("section p");
+          const bannerP = root.querySelector<HTMLElement>("section .input-rule-desc");
           const guessInput = root.querySelector<HTMLInputElement>("#inp-guess")!;
           const guessLabel = root.querySelector<HTMLLabelElement>('label[for="inp-guess"]')!;
           const liveFeedback = root.querySelector<HTMLElement>("#live-constraint-feedback")!;

@@ -569,6 +569,28 @@ dialog::backdrop {
   box-shadow: 0 0 8px rgba(245, 158, 11, 0.3);
 }
 
+/* Base reset for semantic rule disclosure button outside compact mobile mode */
+.input-rule-desc {
+  display: block;
+  width: 100%;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  font-family: inherit;
+  text-align: center;
+  appearance: none;
+}
+
+.input-rule-desc:disabled {
+  cursor: default;
+  opacity: 1;
+}
+
+.input-rule-desc-chevron {
+  display: none;
+}
+
 /* Compact sticky timer & rule bar on mobile viewports when virtual keyboard is open */
 .input-screen[data-compact-mobile="true"] {
   padding-top: 0.25rem;
@@ -668,21 +690,67 @@ dialog::backdrop {
 .input-screen[data-compact-mobile="true"] .input-rule-desc {
   grid-column: 1 / -1;
   grid-row: 3;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.375rem;
+  width: 100%;
+  min-height: 36px;
   margin: 0;
-  font-size: 0.6875rem;
-  line-height: 1.25;
-  color: rgba(203, 213, 225, 0.9);
-  text-align: center;
+  padding: 0.375rem 0.625rem;
+  border: 1px solid rgba(148, 163, 184, 0.22);
+  border-radius: 0.625rem;
+  background: rgba(255, 255, 255, 0.06);
+  font-size: 0.75rem;
+  line-height: 1.3;
+  color: rgba(226, 232, 240, 0.95);
+  text-align: start;
+  cursor: pointer;
+  transition:
+    background-color 150ms ease,
+    border-color 150ms ease;
+}
+
+.input-screen[data-compact-mobile="true"] .input-rule-desc:hover:not(:disabled),
+.input-screen[data-compact-mobile="true"] .input-rule-desc:active:not(:disabled) {
+  background: rgba(255, 255, 255, 0.1);
+  border-color: rgba(148, 163, 184, 0.38);
+}
+
+.input-screen[data-compact-mobile="true"] .input-rule-desc-text {
+  min-width: 0;
+  flex: 0 1 auto;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  cursor: pointer;
+}
+
+.input-screen[data-compact-mobile="true"] .input-rule-desc-chevron {
+  display: inline-block;
+  width: 0.875rem;
+  height: 0.875rem;
+  flex-shrink: 0;
+  color: rgba(203, 213, 225, 0.9);
+  transition: transform 180ms ease;
 }
 
 .input-screen[data-compact-mobile="true"] .input-rule-desc[data-rule-expanded="true"] {
+  background: rgba(255, 255, 255, 0.09);
+}
+
+.input-screen[data-compact-mobile="true"]
+  .input-rule-desc[data-rule-expanded="true"]
+  .input-rule-desc-text {
   white-space: normal;
   overflow: visible;
   text-overflow: clip;
+  text-align: center;
+}
+
+.input-screen[data-compact-mobile="true"]
+  .input-rule-desc[data-rule-expanded="true"]
+  .input-rule-desc-chevron {
+  transform: rotate(180deg);
 }
 
 .input-screen[data-compact-mobile="true"] .input-guess-form {
@@ -811,21 +879,63 @@ dialog::backdrop {
   .input-screen .input-rule-desc {
     grid-column: 1 / -1;
     grid-row: 3;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.375rem;
+    width: 100%;
+    min-height: 36px;
     margin: 0;
-    font-size: 0.6875rem;
-    line-height: 1.25;
-    color: rgba(203, 213, 225, 0.9);
-    text-align: center;
+    padding: 0.375rem 0.625rem;
+    border: 1px solid rgba(148, 163, 184, 0.22);
+    border-radius: 0.625rem;
+    background: rgba(255, 255, 255, 0.06);
+    font-size: 0.75rem;
+    line-height: 1.3;
+    color: rgba(226, 232, 240, 0.95);
+    text-align: start;
+    cursor: pointer;
+    transition:
+      background-color 150ms ease,
+      border-color 150ms ease;
+  }
+
+  .input-screen .input-rule-desc:hover:not(:disabled),
+  .input-screen .input-rule-desc:active:not(:disabled) {
+    background: rgba(255, 255, 255, 0.1);
+    border-color: rgba(148, 163, 184, 0.38);
+  }
+
+  .input-screen .input-rule-desc-text {
+    min-width: 0;
+    flex: 0 1 auto;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
-    cursor: pointer;
+  }
+
+  .input-screen .input-rule-desc-chevron {
+    display: inline-block;
+    width: 0.875rem;
+    height: 0.875rem;
+    flex-shrink: 0;
+    color: rgba(203, 213, 225, 0.9);
+    transition: transform 180ms ease;
   }
 
   .input-screen .input-rule-desc[data-rule-expanded="true"] {
+    background: rgba(255, 255, 255, 0.09);
+  }
+
+  .input-screen .input-rule-desc[data-rule-expanded="true"] .input-rule-desc-text {
     white-space: normal;
     overflow: visible;
     text-overflow: clip;
+    text-align: center;
+  }
+
+  .input-screen .input-rule-desc[data-rule-expanded="true"] .input-rule-desc-chevron {
+    transform: rotate(180deg);
   }
 
   .input-screen .input-guess-form {
