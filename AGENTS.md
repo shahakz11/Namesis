@@ -8,7 +8,7 @@ Instructions for coding agents and contributors working on **Namesis**.
 
 ## Local Verification (CI Parity)
 
-Before pushing changes or opening a pull request, run the exact same verification sequence from the repository root as executed by `.github/workflows/ci.yml`, `.github/workflows/lint.yml`, and `.github/workflows/dependency-audit.yml`:
+Before pushing changes or opening a pull request, run the exact same verification sequence from the repository root as executed by `.github/workflows/ci.yml`, `.github/workflows/lint.yml`, `.github/workflows/deploy.yml`, and `.github/workflows/dependency-audit.yml`:
 
 ```bash
 npm ci
@@ -18,6 +18,7 @@ npm run typecheck
 npm run check
 npm test
 npm run build
+npm run smoke:server
 npm run build:deploy
 ```
 
@@ -30,10 +31,11 @@ Command details:
 - `npm run check` — runs unified strict Biome linting, formatting, and import-order checks with warnings treated as errors (`biome check --error-on-warnings .`). Use `npm run lint` or `npm run format:check` for ad-hoc checks and `npm run format` to auto-format.
 - `npm test` — runs the Vitest unit test suite (`vitest run`).
 - `npm run build` — runs `tsc --noEmit && vite build && tsc -p tsconfig.server.json` (used for local bundling and Google Cloud Run deployments in `.github/workflows/deploy.yml`).
+- `npm run smoke:server` — runs `node scripts/smoke-check-server.mjs`, booting the compiled server (`dist-server/server/index.js`) on an ephemeral port and verifying HTTP 200 responses on `GET /api/health`, `GET /api/ready` (`ok: true`, `status: "ok"`, `store.ready: true`), and `HEAD /` (`text/html`), matching the runtime smoke check in `.github/workflows/deploy.yml`.
 - `npm run build:deploy` — runs `npm test && npm run build` (the test-gated deployment command configured in `.github/workflows/deploy.yml` and `vercel.json`).
 - `npx lint-staged` — runs the configured pre-commit checks against currently staged files (`lint-staged.config.mjs`).
 
-Both `npm run typecheck` and `npm run build` typecheck `src`, `server`, `tests`, and `vite.config.ts` with root `tsconfig.json`, and check `server/**/*.ts` (excluding `server/**/*.test.ts`) against `tsconfig.server.json`. All blocking commands (`npm run audit:prod`, `npm run audit`, `npm run typecheck`, `npm run check`, `npm test`, `npm run build`, and `npm run build:deploy`) must exit with status `0`.
+Both `npm run typecheck` and `npm run build` typecheck `src`, `server`, `tests`, and `vite.config.ts` with root `tsconfig.json`, and check `server/**/*.ts` (excluding `server/**/*.test.ts`) against `tsconfig.server.json`. All blocking commands (`npm run audit:prod`, `npm run audit`, `npm run typecheck`, `npm run check`, `npm test`, `npm run build`, `npm run smoke:server`, and `npm run build:deploy`) must exit with status `0`.
 
 ## Pre-Commit Hooks
 

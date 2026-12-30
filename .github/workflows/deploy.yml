@@ -109,21 +109,28 @@ jobs:
             sys.exit("Expected compiled assets in dist/assets/")
 
           dist_server = pathlib.Path("dist-server")
+          server_sources = sorted(
+            p
+            for p in pathlib.Path("server").rglob("*.ts")
+            if not p.name.endswith(".test.ts") and not p.name.endswith(".d.ts")
+          )
+          if not server_sources:
+            sys.exit("No server TypeScript files found in server/")
+
+          shared_sources = sorted(
+            p
+            for p in pathlib.Path("shared").rglob("*.ts")
+            if not p.name.endswith(".test.ts") and not p.name.endswith(".d.ts")
+          )
+          if not shared_sources:
+            sys.exit("No shared TypeScript files found in shared/")
+
           required_server_outputs = [
-            dist_server / "server" / "index.js",
-            dist_server / "server" / "room.js",
-            dist_server / "server" / "telemetry.js",
-            dist_server / "shared" / "clientMessage.js",
-            dist_server / "shared" / "rum.js",
-            dist_server / "shared" / "telemetry.js",
+            dist_server / src.with_suffix(".js") for src in [*server_sources, *shared_sources]
           ]
           for required in required_server_outputs:
             if not required.is_file():
               sys.exit(f"Missing required compiled server output: {required}")
-
-          server_files = [p for p in pathlib.Path("server").glob("*.ts") if not p.name.endswith(".test.ts")]
-          if not server_files:
-            sys.exit("No server TypeScript files found in server/")
 
           def glob_to_regex(pattern: str) -> str:
             parts: list[str] = []
@@ -229,8 +236,16 @@ jobs:
             if is_ignored(gcloudignore_rules, path_str):
               sys.exit(f"Expected .gcloudignore NOT to exclude runtime path: {path_str}")
 
-          print(f"Verified Cloud Run server build in {dist_server}/, static build output in {dist}/, and .gcloudignore rules")
+          print(
+            f"Verified {len(required_server_outputs)} compiled modules in {dist_server}/, static build output in {dist}/, and .gcloudignore rules"
+          )
           PY
+
+      - name: Prune devDependencies
+        run: npm prune --omit=dev
+
+      - name: Smoke check compiled server
+        run: npm run smoke:server
 
   deploy-production:
     name: Build & Deploy to Cloud Run
@@ -355,7 +370,25 @@ jobs:
             --allow-unauthenticated \
             --max=1 \
             --no-cpu-boost \
-            --startup-probe=httpGet.path=/api/health,initialDelaySeconds=0,timeoutSeconds=3,periodSeconds=10,failureThreshold=3 \
+            --startup-probe=httpGet.path=/api/ready,initialDelaySeconds=0,timeoutSeconds=3,periodSeconds=10,failureThreshold=3 \
             --liveness-probe=httpGet.path=/api/health,initialDelaySeconds=10,timeoutSeconds=3,periodSeconds=30,failureThreshold=3 \
             --labels=managed-by=antigravity \
             --quiet
+
+      - name: Smoke check deployed Cloud Run service
+        env:
+          CLOUDSDK_CORE_INTERACTIVE_UX_STYLE: OFF
+        run: |
+          SERVICE_URL="$(gcloud run services describe "${CLOUD_RUN_SERVICE}" \
+            --project="${GCP_PROJECT_ID}" \
+            --region="${GCP_REGION}" \
+            --format='value(status.url)')"
+          if [ -z "${SERVICE_URL}" ]; then
+            echo "::error::Failed to resolve Cloud Run service URL for ${CLOUD_RUN_SERVICE}."
+            exit 1
+          fi
+          node scripts/smoke-check-server.mjs \
+            --url "${SERVICE_URL}" \
+            --retries 10 \
+            --retry-delay-ms 3000 \
+            --timeout-ms 10000
