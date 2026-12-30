@@ -2,16 +2,19 @@
  * Shared bidi (`dir`), language (`lang`, WCAG 2.2 SC 3.1.2), `<bdi>` isolation,
  * and canonicalized-name rendering helpers.
  *
- * Helpers are split into two explicit families to prevent cross-locale regressions:
- * - **UI-locale helpers** (`applyUiLocaleAttributes`, `isolateUiLocaleText`):
- *   derive `dir` and `lang` from active `UiLocale` (`getLocaleDir`) for localized
- *   UI chrome such as constraint banners, custom rule cards, validation messages,
- *   and recap badges.
+ * Helpers are split into explicit families to prevent cross-locale regressions:
+ * - **UI-locale helpers** (`applyUiLocaleAttributes`, `createUiLocaleTextSpan`,
+ *   `isolateUiLocaleText`): derive `dir` and `lang` from active `UiLocale` (`getLocaleDir`)
+ *   for localized UI chrome such as constraint banners, custom rule cards, validation
+ *   messages, and recap badges.
  * - **Name-only helpers** (`applyCountryNameAttributes`, `createCountryNameSpan`,
  *   `isolateCountryNameText`, `renderCanonicalizedName`):
  *   derive `dir` and `lang` from `CountryMetadata` (`inputDir`, `inputLang`)
- *   exclusively for country-script player names, `#inp-guess`, canonicalized
+ *   exclusively for country-script player names, typed `#inp-guess` values, canonicalized
  *   name arrows, and raw country name chips.
+ * - **Country input sync** (`syncCountryInputAttributes`): keeps `#inp-guess` in the
+ *   active UI locale's `dir`/`lang` while empty (for its localized placeholder) and
+ *   switches to dataset-country `inputDir`/`inputLang` as soon as `value.length > 0`.
  */
 
 import { getCountryMeta } from "@/data/countryMeta";
@@ -44,6 +47,23 @@ export function applyUiLocaleAttributes<T extends Element>(
 }
 
 /**
+ * Creates a `<span>` (or `<bdi>` when `options.isolate` is true) populated via `textContent`
+ * with active UI-locale `dir` and `lang` attributes for localized UI copy.
+ */
+export function createUiLocaleTextSpan(
+  text: string,
+  locale?: UiLocale | null,
+  options?: CountryNameSpanOptions,
+): HTMLElement {
+  const node = document.createElement(options?.isolate ? "bdi" : "span");
+  if (options?.className) {
+    node.className = options.className;
+  }
+  node.textContent = text;
+  return applyUiLocaleAttributes(node, locale);
+}
+
+/**
  * Returns `<bdi dir="..." lang="...">text</bdi>` scoped to the active UI locale
  * for isolating localized inline strings (e.g., constraint labels or rule summaries).
  */
@@ -52,18 +72,31 @@ export function isolateUiLocaleText(
   locale?: UiLocale | null,
   className?: string,
 ): HTMLElement {
-  const node = document.createElement("bdi");
-  if (className) {
-    node.className = className;
+  return createUiLocaleTextSpan(text, locale, { className, isolate: true });
+}
+
+/**
+ * Syncs `dir` and `lang` on a dataset-name input (such as `#inp-guess`):
+ * - When `input.value.length === 0`, applies UI-locale `dir` and `lang` so the
+ *   UI-localized placeholder renders without flipped punctuation.
+ * - When `input.value.length > 0`, applies dataset-country `inputDir` and `inputLang`
+ *   so typed guesses render in the dataset script direction.
+ */
+export function syncCountryInputAttributes<T extends HTMLInputElement | HTMLTextAreaElement>(
+  input: T,
+  country?: GameCountry | null,
+  locale?: UiLocale | null,
+): T {
+  if (input.value.length > 0) {
+    return applyCountryNameAttributes(input, country);
   }
-  node.textContent = text;
-  return applyUiLocaleAttributes(node, locale);
+  return applyUiLocaleAttributes(input, locale);
 }
 
 /**
  * Applies country-derived `dir` and `lang` attributes (`inputDir` / `inputLang`)
  * to `element` and returns it. Use strictly for country-script player names,
- * `#inp-guess`, and raw country name chips — never for localized UI chrome.
+ * typed `#inp-guess` values, and raw country name chips — never for localized UI chrome.
  */
 export function applyCountryNameAttributes<T extends Element>(
   element: T,
