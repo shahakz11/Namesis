@@ -4,7 +4,7 @@
 
 import { getPreviousDateKey, isValidDailyDateKey } from "@/engine/dailyDate";
 import type { DailyRoundOutcome } from "@/engine/dailyRarity";
-import { classifyErrorKind, reportDiagnostic } from "@/telemetry/diagnostics";
+import { classifyErrorKind, reportDiagnostic } from "@/telemetry/bootBridge";
 import {
   type AvatarColor,
   type AvatarEmoji,

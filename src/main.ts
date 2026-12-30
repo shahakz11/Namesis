@@ -9,14 +9,18 @@ import {
 } from "@/i18n";
 import {
   classifyErrorKind,
-  type DiagnosticTelemetryOptions,
-  initDiagnosticTelemetry,
+  initDiagnosticTelemetryDeferred,
+  loadDiagnosticsModule,
+  loadErrorReporterModule,
+  reportClientError,
   reportDiagnostic,
-} from "@/telemetry/diagnostics";
-import { reportClientError, type TelemetryErrorKind } from "@/telemetry/errorReporter";
+} from "@/telemetry/bootBridge";
+import type { DiagnosticTelemetryOptions } from "@/telemetry/diagnostics";
+import type { TelemetryErrorKind } from "@/telemetry/errorReporter";
 import { mountNamesisApp } from "@/ui/app";
-import { createPwaInstallController } from "@/ui/pwaInstall";
-import { createSwUpdateCoordinator, type SwUpdateCoordinator } from "@/ui/swUpdate";
+import { createDeferredPwaInstallController } from "@/ui/deferredPwaInstall";
+import { createDeferredSwUpdateCoordinator } from "@/ui/deferredSwUpdate";
+import type { SwUpdateCoordinator } from "@/ui/swUpdate";
 
 export interface NamesisBootController {
   mounted: boolean;
@@ -478,14 +482,17 @@ export function showRuntimeRecoveryBanner(reload: () => void = defaultReload): H
 
 export function initAppBootstrap(options: BootstrapOptions = {}): () => void {
   const reload = options.reload ?? defaultReload;
-  const pwaInstall = createPwaInstallController();
+  const pwaInstall = createDeferredPwaInstallController();
 
   const ownsSwUpdate = !options.swUpdate;
-  const swUpdate =
-    options.swUpdate ??
-    createSwUpdateCoordinator({
-      reload,
-    });
+  let deferredSwUpdate: ReturnType<typeof createDeferredSwUpdateCoordinator> | null = null;
+  let swUpdate: SwUpdateCoordinator;
+  if (options.swUpdate) {
+    swUpdate = options.swUpdate;
+  } else {
+    deferredSwUpdate = createDeferredSwUpdateCoordinator({ reload });
+    swUpdate = deferredSwUpdate;
+  }
   const mount =
     options.mount ??
     ((rootEl: HTMLElement) =>
@@ -496,11 +503,43 @@ export function initAppBootstrap(options: BootstrapOptions = {}): () => void {
   let isDisposed = false;
   let unmountApp: BootstrapMountCleanup | null = null;
   let disposeRum: (() => void) | null = null;
-  let disposeDiagnosticSink: (() => void) | null = initDiagnosticTelemetry(
+  let disposeDiagnosticSink: (() => void) | null = initDiagnosticTelemetryDeferred(
     options.diagnosticTelemetry,
   );
+  let cancelPostPaintHydration: (() => void) | null = null;
   let preloadGuardClearTimer: number | null = null;
   let swRegistration: ServiceWorkerRegistration | null = null;
+
+  const schedulePostPaint = (cb: () => void): (() => void) => {
+    if (isVitest) {
+      cb();
+      return () => {};
+    }
+    let fired = false;
+    let rafId: number | null = null;
+    let timerId: number | null = null;
+    const cancel = (): void => {
+      if (rafId !== null && typeof window.cancelAnimationFrame === "function") {
+        window.cancelAnimationFrame(rafId);
+        rafId = null;
+      }
+      if (timerId !== null) {
+        window.clearTimeout(timerId);
+        timerId = null;
+      }
+    };
+    const run = (): void => {
+      if (fired || isDisposed) return;
+      fired = true;
+      cancel();
+      cb();
+    };
+    if (typeof window.requestAnimationFrame === "function") {
+      rafId = window.requestAnimationFrame(run);
+    }
+    timerId = window.setTimeout(run, 50);
+    return cancel;
+  };
 
   const clearGuardTimer = (): void => {
     if (preloadGuardClearTimer !== null) {
@@ -651,17 +690,25 @@ export function initAppBootstrap(options: BootstrapOptions = {}): () => void {
       isMounted = true;
       markBootWatchdogDone();
       schedulePreloadGuardCleanup();
-      void import("@/telemetry/rum")
-        .then((mod) => {
-          if (isDisposed || !mod) return;
-          disposeRum = mod.initRumTelemetry();
-        })
-        .catch((err) => {
-          reportDiagnostic("app.rum_init", err, {
-            failureStage: "rum_init",
-            errorKind: classifyErrorKind(err),
+      cancelPostPaintHydration = schedulePostPaint(() => {
+        cancelPostPaintHydration = null;
+        if (isDisposed) return;
+        void pwaInstall.hydrate();
+        void deferredSwUpdate?.hydrate();
+        void loadDiagnosticsModule();
+        void loadErrorReporterModule();
+        void import("@/telemetry/rum")
+          .then((mod) => {
+            if (isDisposed || !mod) return;
+            disposeRum = mod.initRumTelemetry();
+          })
+          .catch((err) => {
+            reportDiagnostic("app.rum_init", err, {
+              failureStage: "rum_init",
+              errorKind: classifyErrorKind(err),
+            });
           });
-        });
+      });
       void registerSw()
         .then((registration) => {
           if (!isDisposed) {
@@ -722,6 +769,8 @@ export function initAppBootstrap(options: BootstrapOptions = {}): () => void {
     window.removeEventListener("vite:preloadError", onVitePreloadError);
     document.removeEventListener("DOMContentLoaded", bootstrap);
     clearGuardTimer();
+    cancelPostPaintHydration?.();
+    cancelPostPaintHydration = null;
     swRegistration = null;
     if (ownsSwUpdate) {
       swUpdate.dispose();

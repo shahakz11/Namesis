@@ -40,6 +40,7 @@ import {
   VALID_VITAL_NAMES,
   VALID_VITAL_RATINGS,
 } from "../../shared/rum.js";
+import { __resetRumBootQueueForTests, flushRumBootQueue } from "./bootBridge";
 import {
   __resetRumScreenPhaseForTests,
   formatRumScreenPhase,
@@ -572,6 +573,7 @@ export function initRumTelemetry(options: RumInitOptions = {}): () => void {
   }
 
   if (!options.allowInTest && isVitestRuntime()) {
+    flushRumBootQueue();
     return () => {};
   }
 
@@ -585,6 +587,7 @@ export function initRumTelemetry(options: RumInitOptions = {}): () => void {
           : undefined;
   const endpoint = resolveRumEndpoint(rawEndpoint);
   if (!endpoint) {
+    flushRumBootQueue();
     return () => {};
   }
 
@@ -593,6 +596,7 @@ export function initRumTelemetry(options: RumInitOptions = {}): () => void {
   const sampleRate = parseRumSampleRate(rawSampleRate, DEFAULT_RUM_SAMPLE_RATE);
   const rng = options.rng ?? Math.random;
   if (sampleRate <= 0 || (sampleRate < 1 && rng() >= sampleRate)) {
+    flushRumBootQueue();
     return () => {};
   }
 
@@ -615,6 +619,7 @@ export function initRumTelemetry(options: RumInitOptions = {}): () => void {
     recordShardFetch: recordShardFetchImpl,
     recordTransportRtt: recordTransportRttImpl,
   });
+  flushRumBootQueue();
 
   const onVisibilityChange = (): void => {
     if (typeof document !== "undefined" && document.visibilityState === "hidden") {
@@ -701,4 +706,5 @@ export function __resetRumForTests(): void {
   activeCleanup = null;
   activeState = null;
   __resetRumScreenPhaseForTests();
+  __resetRumBootQueueForTests();
 }

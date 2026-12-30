@@ -90,8 +90,7 @@ import {
   extractRoomCodeFromUrl,
   sanitizeBaseUrl,
 } from "@/network/url";
-import { classifyErrorKind, reportDiagnostic } from "@/telemetry/diagnostics";
-import { setRumScreenPhase } from "@/telemetry/rumState";
+import { classifyErrorKind, reportDiagnostic, setRumScreenPhase } from "@/telemetry/bootBridge";
 import {
   type AppRole,
   type AppScreen,
@@ -138,6 +137,8 @@ import {
 } from "./components/screenRecoveryCard";
 import { stopActiveConfetti } from "./confettiStop";
 import { createConnectivityController } from "./connectivity";
+import { createDeferredPwaInstallController } from "./deferredPwaInstall";
+import { createDeferredSwUpdateCoordinator } from "./deferredSwUpdate";
 import { el, icon, syncActionButton, syncToggleButton } from "./dom";
 import {
   audioLoader,
@@ -170,7 +171,7 @@ import type {
   ModalHandle,
   RoomInviteModalHandle,
 } from "./modals";
-import { createPwaInstallController, type PwaInstallController } from "./pwaInstall";
+import type { PwaInstallController } from "./pwaInstall";
 import type { CountdownView } from "./screens/countdown";
 import { createHomeScreen, type HomeJoinErrorField, type HomeScreenView } from "./screens/home";
 import type { InputView } from "./screens/input";
@@ -178,7 +179,7 @@ import type { BlockedPlayerInfo, LobbyView } from "./screens/lobby";
 import type { PodiumDailyChallengeInfo, PodiumView } from "./screens/podium";
 import type { ResultsAutoAdvancePauseReason, ResultsView } from "./screens/results";
 import { clearShadowGuess } from "./shadowGuessStore";
-import { createSwUpdateCoordinator, type SwUpdateCoordinator } from "./swUpdate";
+import type { SwUpdateCoordinator } from "./swUpdate";
 
 export interface ToastAction {
   label: string;
@@ -1397,9 +1398,23 @@ export function mountNamesisApp(
   const syncToastBottomOffset = toastController.syncBottomOffset;
   const connectivity = createConnectivityController();
   const ownsPwaInstall = !options.pwaInstall;
-  const pwaInstall = options.pwaInstall ?? createPwaInstallController();
+  let deferredPwaInstall: ReturnType<typeof createDeferredPwaInstallController> | null = null;
+  let pwaInstall: PwaInstallController;
+  if (options.pwaInstall) {
+    pwaInstall = options.pwaInstall;
+  } else {
+    deferredPwaInstall = createDeferredPwaInstallController();
+    pwaInstall = deferredPwaInstall;
+  }
   const ownsSwUpdate = !options.swUpdate;
-  const swUpdate = options.swUpdate ?? createSwUpdateCoordinator({ reload: reloadPage });
+  let deferredSwUpdate: ReturnType<typeof createDeferredSwUpdateCoordinator> | null = null;
+  let swUpdate: SwUpdateCoordinator;
+  if (options.swUpdate) {
+    swUpdate = options.swUpdate;
+  } else {
+    deferredSwUpdate = createDeferredSwUpdateCoordinator({ reload: reloadPage });
+    swUpdate = deferredSwUpdate;
+  }
 
   const syncUpdateToastVisibility = (forceRefreshCopy = false): void => {
     if (disposed) return;
@@ -6698,6 +6713,8 @@ export function mountNamesisApp(
   // Initial mount
   syncScreenView();
   syncUpdateToastVisibility();
+  void deferredPwaInstall?.hydrate();
+  void deferredSwUpdate?.hydrate();
   scheduleDeferredEnglishIdlePrefetch();
 
   // Lazily parse ?preset= deep links in production so preset storage & bitmask logic stay out of the initial entry bundle

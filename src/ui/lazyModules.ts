@@ -14,7 +14,7 @@ import {
   isDeferredEnglishCatalogLoaded,
   isDeferredHebrewCatalogLoaded,
 } from "@/i18n";
-import { recordChunkLoad } from "@/telemetry/rumState";
+import { recordChunkLoad } from "@/telemetry/bootBridge";
 
 type LobbyScreenModule = typeof import("./screens/lobby");
 type CountdownScreenModule = typeof import("./screens/countdown");
@@ -40,6 +40,8 @@ type HostStatusBannerModule = typeof import("./components/hostStatusBanner");
 type DailyChallengeBannerModule = typeof import("./components/dailyChallengeBanner");
 type ImportedPresetBannerModule = typeof import("./components/importedPresetBanner");
 type SoloCareerStripModule = typeof import("./components/soloCareerStrip");
+type PwaInstallModule = typeof import("./pwaInstall");
+type SwUpdateModule = typeof import("./swUpdate");
 
 export interface DeferredModulesRegistry {
   lobby?: LobbyScreenModule;
@@ -66,6 +68,8 @@ export interface DeferredModulesRegistry {
   dailyChallengeBanner?: DailyChallengeBannerModule;
   importedPresetBanner?: ImportedPresetBannerModule;
   soloCareerStrip?: SoloCareerStripModule;
+  pwaInstall?: PwaInstallModule;
+  swUpdate?: SwUpdateModule;
 }
 
 export interface LazyModuleLoader<T> {
@@ -289,6 +293,14 @@ export const soloCareerStripLoader = createLazyModuleLoader<SoloCareerStripModul
   () => import("./components/soloCareerStrip"),
   { requiresDeferredEn: true, requiresDeferredHe: true },
 );
+export const pwaInstallLoader = createLazyModuleLoader<PwaInstallModule>(
+  "pwaInstall",
+  () => import("./pwaInstall"),
+);
+export const swUpdateLoader = createLazyModuleLoader<SwUpdateModule>(
+  "swUpdate",
+  () => import("./swUpdate"),
+);
 
 export function registerLoadedDeferredModules(registry: DeferredModulesRegistry): void {
   if (registry.lobby) lobbyScreenLoader.register(registry.lobby);
@@ -323,6 +335,12 @@ export function registerLoadedDeferredModules(registry: DeferredModulesRegistry)
   if (registry.soloCareerStrip) {
     soloCareerStripLoader.register(registry.soloCareerStrip);
   }
+  if (registry.pwaInstall) {
+    pwaInstallLoader.register(registry.pwaInstall);
+  }
+  if (registry.swUpdate) {
+    swUpdateLoader.register(registry.swUpdate);
+  }
 }
 
 export function resetLoadedDeferredModules(): void {
@@ -350,4 +368,6 @@ export function resetLoadedDeferredModules(): void {
   dailyChallengeBannerLoader.reset();
   importedPresetBannerLoader.reset();
   soloCareerStripLoader.reset();
+  pwaInstallLoader.reset();
+  swUpdateLoader.reset();
 }

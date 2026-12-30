@@ -35,6 +35,11 @@ const FORBIDDEN_INITIAL_PRELOAD_SUBSTRINGS = [
   "protocol",
   "deferredEn",
   "deferredHe",
+  "diagnostics",
+  "errorReporter",
+  "rum-",
+  "pwaInstall",
+  "swUpdate",
 ] as const;
 
 const FORBIDDEN_INITIAL_MODULE_SUBSTRINGS = [
@@ -67,6 +72,11 @@ const FORBIDDEN_INITIAL_MODULE_SUBSTRINGS = [
   "virtual:name-insights-shards",
   "src/i18n/deferredEn",
   "src/i18n/deferredHe",
+  "src/telemetry/diagnostics",
+  "src/telemetry/errorReporter",
+  "src/telemetry/rum.ts",
+  "src/ui/pwaInstall",
+  "src/ui/swUpdate",
 ] as const;
 
 const MAX_INITIAL_JS_GZIP_BYTES = 70 * 1024;
@@ -158,6 +168,28 @@ describe("production bundle split regression guard", () => {
     // Combined initial JS across all <script type="module"> and <link rel="modulepreload"> tags <= 70 KB gzip (zlib level 9)
     expect(totalInitialRawBytes).toBeLessThan(200 * 1024);
     expect(totalInitialGzipBytes).toBeLessThanOrEqual(MAX_INITIAL_JS_GZIP_BYTES);
+
+    // Deferred telemetry, PWA install, and SW update modules must be emitted outside the initial graph
+    const initialFileNames = new Set(initialAssetPaths.map((href) => href.replace(/^\//, "")));
+    const deferredBootModules = [
+      "src/telemetry/diagnostics.ts",
+      "src/telemetry/errorReporter.ts",
+      "src/telemetry/rum.ts",
+      "src/ui/pwaInstall.ts",
+      "src/ui/swUpdate.ts",
+    ] as const;
+    for (const moduleSuffix of deferredBootModules) {
+      const asyncChunk = jsChunks.find(
+        (c) =>
+          !c.isEntry &&
+          !initialFileNames.has(c.fileName) &&
+          Object.keys(c.modules).some((id) => id.replace(/\\/g, "/").endsWith(moduleSuffix)),
+      );
+      expect(
+        asyncChunk,
+        `Expected deferred module "${moduleSuffix}" to be emitted in a non-initial async chunk`,
+      ).toBeDefined();
+    }
 
     // Each deferred leaf library must be emitted as its own separate async chunk
     for (const chunkName of DEFERRED_LEAF_CHUNKS) {
