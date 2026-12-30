@@ -51,6 +51,7 @@ import {
 } from "@/i18n";
 import type { ClientReconnectState, ClientTransport } from "@/network/clientTransport";
 import type { HostTransport } from "@/network/hostTransport";
+import type { RulePresetDeepLink } from "@/network/rulePresets";
 import {
   clearHostSession,
   clearPlayerSession,
@@ -144,6 +145,7 @@ import {
   databaseLoader,
   hostStatusBannerLoader,
   hostTransportLoader,
+  importedPresetBannerLoader,
   inputScreenLoader,
   type LazyModuleLoader,
   lobbyScreenLoader,
@@ -713,18 +715,31 @@ function updateUrlCountryParam(country: GameCountry | null): void {
   }
 }
 
-function clearUrlDailyParams(): void {
+function clearUrlParams(keys: readonly string[]): void {
   try {
     const url = new URL(window.location.href);
-    url.searchParams.delete("daily");
-    url.searchParams.delete("c");
-    url.searchParams.delete("target");
-    url.searchParams.delete("by");
-    const nextUrl = `${url.pathname}${url.search}${url.hash}`;
-    window.history.replaceState(window.history.state, "", nextUrl);
+    if (!keys.some((key) => url.searchParams.has(key))) {
+      return;
+    }
+    for (const key of keys) {
+      url.searchParams.delete(key);
+    }
+    window.history.replaceState(
+      window.history.state,
+      "",
+      `${url.pathname}${url.search}${url.hash}`,
+    );
   } catch {
     // benign-catch: ignore history API restrictions
   }
+}
+
+function clearUrlDailyParams(): void {
+  clearUrlParams(["daily", "c", "target", "by"]);
+}
+
+function clearUrlPresetParams(): void {
+  clearUrlParams(["preset", "c", "n"]);
 }
 
 function runDeferredModule<T>(
@@ -1033,17 +1048,31 @@ export function mountNamesisApp(
     }
   };
 
-  // Deep-link & saved session hints (?room= takes priority over ?daily= and ?mode=)
-  const urlRoomCode = extractRoomCodeFromUrl(window.location.search) ?? "";
+  // Deep-link & saved session hints (?room= takes priority over ?daily=, ?preset=, and ?mode=)
+  const rawInitialSearch = window.location.search;
+  const urlRoomCode = extractRoomCodeFromUrl(rawInitialSearch) ?? "";
   let pendingDailyChallenge: DailyChallengeDeepLink | null = urlRoomCode
     ? null
-    : extractDailyChallengeFromUrl(window.location.search);
+    : extractDailyChallengeFromUrl(rawInitialSearch);
+  const hasPresetQuery =
+    !urlRoomCode && !pendingDailyChallenge && /[?&]preset=/.test(rawInitialSearch);
+  const cachedPresetBannerMod = hasPresetQuery ? importedPresetBannerLoader.get() : null;
+  let pendingRulePreset: RulePresetDeepLink | null = cachedPresetBannerMod
+    ? cachedPresetBannerMod.extractRulePresetFromUrl(rawInitialSearch)
+    : null;
+  let pendingRulePresetSaved = false;
+  let activeLobbyPresetName = "";
   const urlLaunchMode =
-    urlRoomCode || pendingDailyChallenge ? null : extractLaunchModeFromUrl(window.location.search);
+    urlRoomCode || pendingDailyChallenge || pendingRulePreset
+      ? null
+      : extractLaunchModeFromUrl(window.location.search);
   const urlCountry = extractCountryFromUrl(window.location.search);
   const savedHomeCountry = loadHomeCountry();
   if (pendingDailyChallenge) {
     selectedHomeCountry = pendingDailyChallenge.country;
+  } else if (pendingRulePreset) {
+    selectedHomeCountry = pendingRulePreset.country;
+    clearUrlPresetParams();
   } else if (urlCountry) {
     selectedHomeCountry = urlCountry;
   } else if (savedHomeCountry) {
@@ -4145,6 +4174,7 @@ export function mountNamesisApp(
       settings: GameSettings;
       nickname: string;
     };
+    initialCustomPreset?: RulePresetDeepLink | null;
   }): void => {
     if (!options.soloMode && blockOfflinePartyAction()) return;
     sound.unlock();
@@ -4158,9 +4188,20 @@ export function mountNamesisApp(
     ): void => {
       const code = roomEngineMod.generateRoomCode();
       const preserved = !options.soloMode ? options.preserveFromSolo : undefined;
+      const presetToApply =
+        options.initialCustomPreset ??
+        (!options.soloMode &&
+        !options.dailyChallenge &&
+        !preserved &&
+        pendingRulePreset &&
+        pendingRulePreset.country === selectedHomeCountry
+          ? pendingRulePreset
+          : null);
       const sessionCountry: GameCountry = preserved
         ? resolveGameCountry(preserved.settings.country)
-        : resolveGameCountry(options.dailyChallenge?.country ?? selectedHomeCountry);
+        : resolveGameCountry(
+            options.dailyChallenge?.country ?? presetToApply?.country ?? selectedHomeCountry,
+          );
 
       // Begin loading the active country's names dataset in parallel
       void ensureHostDb(sessionCountry).catch((err) => {
@@ -4173,6 +4214,15 @@ export function mountNamesisApp(
           showToast(getNamesDbLoadErrToast());
         }
       });
+
+      if (presetToApply) {
+        activeLobbyPresetName = presetToApply.name ?? "";
+        pendingRulePreset = null;
+        pendingRulePresetSaved = false;
+        clearUrlPresetParams();
+      } else {
+        activeLobbyPresetName = "";
+      }
 
       const initialSettings: Partial<GameSettings> = options.dailyChallenge
         ? {
@@ -4197,6 +4247,13 @@ export function mountNamesisApp(
               country: sessionCountry,
               hostPlays: options.soloMode,
               botDifficulty: "medium",
+              ...(presetToApply
+                ? {
+                    constraintMode: "custom" as const,
+                    customConstraintPool: [...presetToApply.ruleIds],
+                    customConstraintId: presetToApply.ruleIds[0] ?? "none",
+                  }
+                : {}),
             };
       const newRoom = roomEngineMod.createRoomState(code, initialSettings);
 
@@ -5633,6 +5690,8 @@ export function mountNamesisApp(
           dailyChallenge: homeDailyState,
           pendingDailyChallenge: activePendingDailyChallenge,
           pendingDailyChallengeCompleted,
+          pendingRulePreset: !isDeepLinked ? pendingRulePreset : null,
+          pendingRulePresetSaved,
           dbCount: dbByCountry.get(DEFAULT_COUNTRY_CODE)?.getCount() ?? NAMES_DB_COUNT,
           selectedCountry: selectedHomeCountry,
           isOffline: connectivity.isOffline(),
@@ -5646,6 +5705,26 @@ export function mountNamesisApp(
           onDismissDailyChallenge: () => {
             pendingDailyChallenge = null;
             clearUrlDailyParams();
+            if (screen === "home" && !room) {
+              unmountCurrentView();
+              syncScreenView();
+            }
+          },
+          onHostImportedPreset: (preset) => {
+            selectedHomeCountry = preset.country;
+            createHostSession({ soloMode: false, initialCustomPreset: preset });
+          },
+          onImportedPresetSaveResult: (saved, toastMessage) => {
+            if (saved) {
+              pendingRulePresetSaved = true;
+              clearUrlPresetParams();
+            }
+            if (toastMessage) showToast(toastMessage);
+          },
+          onDismissImportedPreset: () => {
+            pendingRulePreset = null;
+            pendingRulePresetSaved = false;
+            clearUrlPresetParams();
             if (screen === "home" && !room) {
               unmountCurrentView();
               syncScreenView();
@@ -6070,6 +6149,7 @@ export function mountNamesisApp(
             blockedPlayers: role === "host" && !isSoloSession ? getActiveBlockedPlayers() : [],
             spectatorAvatar: role === "spectator" ? { ...preferredAvatar } : undefined,
             locale: getActiveUiLocale(),
+            initialPresetName: activeLobbyPresetName || undefined,
           },
         );
         finishRoomMount(
@@ -6549,6 +6629,28 @@ export function mountNamesisApp(
   syncScreenView();
   syncUpdateToastVisibility();
   scheduleDeferredEnglishIdlePrefetch();
+
+  // Lazily parse ?preset= deep links in production so preset storage & bitmask logic stay out of the initial entry bundle
+  if (hasPresetQuery && !cachedPresetBannerMod) {
+    void importedPresetBannerLoader
+      .load()
+      .then((presetBannerMod) => {
+        if (disposed || screen !== "home" || room) return;
+        const parsedPreset = presetBannerMod.extractRulePresetFromUrl(rawInitialSearch);
+        if (!parsedPreset) return;
+        pendingRulePreset = parsedPreset;
+        selectedHomeCountry = parsedPreset.country;
+        clearUrlPresetParams();
+        unmountCurrentView();
+        syncScreenView();
+      })
+      .catch((err) => {
+        reportDiagnostic("ui.preset_import", err, {
+          failureStage: "chunk_load",
+          errorKind: classifyErrorKind(err),
+        });
+      });
+  }
 
   // If opened via a ?daily= deep link that the player already completed, open the comparison modal directly
   if (!urlRoomCode && pendingDailyChallenge) {
