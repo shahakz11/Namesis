@@ -618,4 +618,66 @@ describe("src/telemetry/rum client collector", () => {
 
     dispose();
   });
+
+  it("sanitizes transport_rtt summary events and strips disallowed fields", () => {
+    const valid = sanitizeRumEvent({
+      kind: "transport_rtt",
+      role: "client",
+      mode: "peer",
+      metric: "heartbeat",
+      count: 5,
+      minMs: 10.123,
+      maxMs: 99.987,
+      avgMs: 42.555,
+      p95Ms: 95.111,
+      phase: "room:input",
+      ts: 1234,
+      roomCode: "ABCDE",
+      nickname: "Dana",
+    });
+
+    expect(valid).toEqual({
+      kind: "transport_rtt",
+      role: "client",
+      mode: "peer",
+      metric: "heartbeat",
+      count: 5,
+      minMs: 10.12,
+      maxMs: 99.99,
+      avgMs: 42.56,
+      p95Ms: 95.11,
+      phase: "room:input",
+      ts: 1234,
+    });
+
+    expect(
+      sanitizeRumEvent({
+        kind: "transport_rtt",
+        role: "client",
+        mode: "peer",
+        metric: "heartbeat",
+        count: 0,
+        minMs: 10,
+        maxMs: 20,
+        avgMs: 15,
+        p95Ms: 20,
+        phase: "home",
+      }),
+    ).toBeNull();
+
+    expect(
+      sanitizeRumEvent({
+        kind: "transport_rtt",
+        role: "client",
+        mode: "peer",
+        metric: "heartbeat",
+        count: 2,
+        minMs: 50,
+        maxMs: 10,
+        avgMs: 30,
+        p95Ms: 50,
+        phase: "home",
+      }),
+    ).toBeNull();
+  });
 });

@@ -22,6 +22,10 @@ import {
   type RumDeviceClass,
   type RumNavigationType,
   type RumShardEventPayload,
+  type RumTransportMode,
+  type RumTransportRole,
+  type RumTransportRttEventPayload,
+  type RumTransportRttMetric,
   type RumVitalEventPayload,
   type RumVitalName,
   type RumVitalRating,
@@ -30,6 +34,9 @@ import {
   VALID_CONNECTION_TYPES,
   VALID_DEVICE_CLASSES,
   VALID_NAVIGATION_TYPES,
+  VALID_TRANSPORT_MODES,
+  VALID_TRANSPORT_ROLES,
+  VALID_TRANSPORT_RTT_METRICS,
   VALID_VITAL_NAMES,
   VALID_VITAL_RATINGS,
 } from "../../shared/rum.js";
@@ -38,20 +45,33 @@ import {
   formatRumScreenPhase,
   getRumScreenPhase,
   type RumScreenPhase,
+  type RumTransportRttSummary,
   recordChunkLoad,
   recordShardFetch,
+  recordTransportRtt,
   setRumRecorders,
   setRumScreenPhase,
   VALID_SCREEN_PHASES,
 } from "./rumState";
 
-export type { RumConnectionType, RumDeviceClass, RumNavigationType, RumVitalName, RumVitalRating };
+export type {
+  RumConnectionType,
+  RumDeviceClass,
+  RumNavigationType,
+  RumTransportMode,
+  RumTransportRole,
+  RumTransportRttMetric,
+  RumTransportRttSummary,
+  RumVitalName,
+  RumVitalRating,
+};
 export {
   formatRumScreenPhase,
   getRumScreenPhase,
   type RumScreenPhase,
   recordChunkLoad,
   recordShardFetch,
+  recordTransportRtt,
   setRumScreenPhase,
 };
 
@@ -68,7 +88,11 @@ export interface RumShardEvent extends RumShardEventPayload {
   readonly ts: number;
 }
 
-export type RumEvent = RumVitalEvent | RumChunkEvent | RumShardEvent;
+export interface RumTransportRttEvent extends RumTransportRttEventPayload {
+  readonly ts: number;
+}
+
+export type RumEvent = RumVitalEvent | RumChunkEvent | RumShardEvent | RumTransportRttEvent;
 
 export type RumBatchPayload = RumBatchPayloadBase<RumEvent>;
 
@@ -332,6 +356,56 @@ export function sanitizeRumEvent(raw: unknown): RumEvent | null {
     };
   }
 
+  if (kind === "transport_rtt") {
+    const role = record["role"];
+    const mode = record["mode"];
+    const metric = record["metric"];
+    const count = record["count"];
+    const minMs = record["minMs"];
+    const maxMs = record["maxMs"];
+    const avgMs = record["avgMs"];
+    const p95Ms = record["p95Ms"];
+    if (
+      typeof role !== "string" ||
+      !VALID_TRANSPORT_ROLES.has(role) ||
+      typeof mode !== "string" ||
+      !VALID_TRANSPORT_MODES.has(mode) ||
+      typeof metric !== "string" ||
+      !VALID_TRANSPORT_RTT_METRICS.has(metric) ||
+      typeof count !== "number" ||
+      !Number.isInteger(count) ||
+      count < 1 ||
+      count > 10_000 ||
+      typeof minMs !== "number" ||
+      !Number.isFinite(minMs) ||
+      minMs < 0 ||
+      typeof maxMs !== "number" ||
+      !Number.isFinite(maxMs) ||
+      maxMs < minMs ||
+      typeof avgMs !== "number" ||
+      !Number.isFinite(avgMs) ||
+      avgMs < 0 ||
+      typeof p95Ms !== "number" ||
+      !Number.isFinite(p95Ms) ||
+      p95Ms < 0
+    ) {
+      return null;
+    }
+    return {
+      kind: "transport_rtt",
+      role: role as RumTransportRole,
+      mode: mode as RumTransportMode,
+      metric: metric as RumTransportRttMetric,
+      count,
+      minMs: roundMetricValue(minMs, false),
+      maxMs: roundMetricValue(maxMs, false),
+      avgMs: roundMetricValue(avgMs, false),
+      p95Ms: roundMetricValue(p95Ms, false),
+      phase,
+      ts,
+    };
+  }
+
   return null;
 }
 
@@ -448,6 +522,29 @@ function recordShardFetchImpl(
   }
 }
 
+function recordTransportRttImpl(summary: RumTransportRttSummary): void {
+  try {
+    if (!activeState || activeState.disposed) return;
+    enqueueEvent(
+      sanitizeRumEvent({
+        kind: "transport_rtt",
+        role: summary.role,
+        mode: summary.mode,
+        metric: summary.metric,
+        count: summary.count,
+        minMs: summary.minMs,
+        maxMs: summary.maxMs,
+        avgMs: summary.avgMs,
+        p95Ms: summary.p95Ms,
+        phase: getRumScreenPhase(),
+        ts: nowRelativeMs(),
+      }),
+    );
+  } catch {
+    // benign-catch: RUM telemetry must never throw
+  }
+}
+
 function defaultScheduleIdle(cb: () => void): () => void {
   if (typeof window === "undefined") {
     return () => {};
@@ -516,6 +613,7 @@ export function initRumTelemetry(options: RumInitOptions = {}): () => void {
   setRumRecorders({
     recordChunkLoad: recordChunkLoadImpl,
     recordShardFetch: recordShardFetchImpl,
+    recordTransportRtt: recordTransportRttImpl,
   });
 
   const onVisibilityChange = (): void => {
