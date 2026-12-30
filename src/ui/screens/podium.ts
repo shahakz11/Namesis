@@ -86,6 +86,9 @@ import { createScorecardShareButton } from "../components/scorecardShareButton";
 import { createSoloCareerStrip } from "../components/soloCareerStrip";
 import { triggerConfetti } from "../confetti";
 import {
+  type DomChild,
+  decorativeIcon,
+  decorativeSeparator,
   el,
   focusFirstAvailable,
   formatCount,
@@ -379,10 +382,14 @@ function buildRoundRecapAccordion(
     const rarestName =
       !isSkippedRound && rarestValid ? rarestValid.canonicalName || rarestValid.submittedName : "";
     const rarestChip = rarestName
-      ? el("span", {
-          className: "text-xs sm:text-sm font-bold text-violet-300",
-          text: `💎 ${rarestName}`,
-        })
+      ? el(
+          "span",
+          {
+            className: "text-xs sm:text-sm font-bold text-violet-300",
+          },
+          decorativeIcon("💎"),
+          ` ${rarestName}`,
+        )
       : null;
 
     const collisionBadge =
@@ -532,7 +539,11 @@ function buildRoundRecapAccordion(
   );
 }
 
-function buildNameHighlightBody(record: NameHighlightRecord, subtitle: string): HTMLElement {
+function buildNameHighlightBody(
+  record: NameHighlightRecord,
+  subtitle: DomChild | readonly DomChild[],
+): HTMLElement {
+  const subtitleChildren = Array.isArray(subtitle) ? subtitle : [subtitle];
   return el(
     "div",
     { className: "space-y-0.5" },
@@ -540,10 +551,13 @@ function buildNameHighlightBody(record: NameHighlightRecord, subtitle: string): 
       className: "text-xl font-black text-white",
       text: record.name,
     }),
-    el("div", {
-      className: "text-xs text-slate-300",
-      text: subtitle,
-    }),
+    el(
+      "div",
+      {
+        className: "text-xs text-slate-300",
+      },
+      ...subtitleChildren,
+    ),
   );
 }
 
@@ -1014,13 +1028,28 @@ export function createPodiumScreen(
   const seenHighlightNames = new Set<string>();
   const rarestName =
     room.rarestOverall && room.rarestOverall.count > 0 ? room.rarestOverall.name.trim() : "";
+  const renderInlineBullets = (text: string): DomChild[] => {
+    const parts = text.split(" • ");
+    if (parts.length <= 1) return [text];
+    const children: DomChild[] = [];
+    parts.forEach((part, idx) => {
+      if (idx > 0) {
+        children.push(" ", decorativeSeparator(""), " ");
+      }
+      children.push(part);
+    });
+    return children;
+  };
+
   if (rarestName && room.rarestOverall) {
     seenHighlightNames.add(rarestName);
     podiumInsightCandidates.push({
       name: rarestName,
       playerNames: [room.rarestOverall.nickname],
-      chipLabel: `💎 ${rarestName}`,
-      subtitleDetail: t("podium.rarestOverallDetail", { nickname: room.rarestOverall.nickname }),
+      chipLabel: [decorativeIcon("💎"), " ", rarestName],
+      subtitleDetail: renderInlineBullets(
+        t("podium.rarestOverallDetail", { nickname: room.rarestOverall.nickname }),
+      ),
     });
   }
   const mostCommonName =
@@ -1032,10 +1061,12 @@ export function createPodiumScreen(
     podiumInsightCandidates.push({
       name: mostCommonName,
       playerNames: [room.mostCommonOverall.nickname],
-      chipLabel: `😅 ${mostCommonName}`,
-      subtitleDetail: t("podium.mostCommonOverallDetail", {
-        nickname: room.mostCommonOverall.nickname,
-      }),
+      chipLabel: [decorativeIcon("😅"), " ", mostCommonName],
+      subtitleDetail: renderInlineBullets(
+        t("podium.mostCommonOverallDetail", {
+          nickname: room.mostCommonOverall.nickname,
+        }),
+      ),
     });
   }
 
@@ -1366,10 +1397,13 @@ export function createPodiumScreen(
           el("span", { text: t("podium.rarestTitle") }),
         ),
         room.rarestOverall
-          ? buildNameHighlightBody(
-              room.rarestOverall,
-              `${countryMeta.formatOnlyInCountry(formatNumber(room.rarestOverall.count))} • ${room.rarestOverall.nickname}`,
-            )
+          ? buildNameHighlightBody(room.rarestOverall, [
+              countryMeta.formatOnlyInCountry(formatNumber(room.rarestOverall.count)),
+              " ",
+              decorativeSeparator(""),
+              " ",
+              room.rarestOverall.nickname,
+            ])
           : el("div", {
               className: "text-sm text-slate-400",
               text: t("podium.noValidName"),
@@ -1418,10 +1452,13 @@ export function createPodiumScreen(
               }),
             )
           : room.mostCommonOverall
-            ? buildNameHighlightBody(
-                room.mostCommonOverall,
-                `${countryMeta.formatCountInCountry(formatNumber(room.mostCommonOverall.count))} • ${room.mostCommonOverall.nickname}`,
-              )
+            ? buildNameHighlightBody(room.mostCommonOverall, [
+                countryMeta.formatCountInCountry(formatNumber(room.mostCommonOverall.count)),
+                " ",
+                decorativeSeparator(""),
+                " ",
+                room.mostCommonOverall.nickname,
+              ])
             : el("div", {
                 className: "text-sm text-slate-400",
                 text: t("podium.cleanGame"),
@@ -1456,18 +1493,25 @@ export function createPodiumScreen(
               className: "text-xl font-black text-white",
               text: room.mostConsistentPlayer.nickname,
             }),
-            el("div", {
-              className: "text-xs text-slate-300",
-              text: `${formatCount(
+            el(
+              "div",
+              {
+                className: "text-xs text-slate-300",
+              },
+              formatCount(
                 room.mostConsistentPlayer.validRounds,
                 t("podium.validRoundOne"),
                 t("podium.validRoundOther"),
-              )} • ${formatCount(
+              ),
+              " ",
+              decorativeSeparator(""),
+              " ",
+              formatCount(
                 room.mostConsistentPlayer.firstPlaceCount,
                 t("podium.winOne"),
                 t("podium.winOther"),
-              )}`,
-            }),
+              ),
+            ),
           )
         : el("div", {
             className: "text-sm text-slate-400",
