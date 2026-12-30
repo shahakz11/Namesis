@@ -23,6 +23,7 @@ import {
   isValidDailyDateKey,
   RARITY_TIER_EMOJI,
   RARITY_TIER_LABEL,
+  RARITY_TIER_LABELS,
 } from "@/engine";
 import {
   clearDailyChallengeState,
@@ -318,6 +319,45 @@ describe("daily challenge spoiler-free share summary", () => {
 
     expect(formatDailyRarityGridLabel([])).toBe("טבלת נדירות: ללא סיבובים");
     expect(formatDailyRarityGridLabel([], { prefix: "   " })).toBe("טבלת נדירות: ללא סיבובים");
+  });
+
+  it("formats emoji-free English and Hebrew rarity grid labels via RARITY_TIER_LABELS and options.locale", () => {
+    expect(RARITY_TIER_LABELS.he).toEqual(RARITY_TIER_LABEL);
+    expect(RARITY_TIER_LABELS.en).toEqual({
+      legendary: "Legendary",
+      very_rare: "Very Rare",
+      rare: "Rare",
+      familiar: "Familiar",
+      mainstream: "Common",
+      miss: "Miss",
+    });
+
+    const allOutcomesEn = formatDailyRarityGridLabel(
+      ["legendary", "very_rare", "rare", "familiar", "mainstream", "miss"],
+      { locale: "en" },
+    );
+    expect(allOutcomesEn).toBe(
+      "Rarity grid: Round 1 Legendary, Round 2 Very Rare, Round 3 Rare, Round 4 Familiar, Round 5 Common, Round 6 Miss",
+    );
+    expect(allOutcomesEn).not.toMatch(/[\u0590-\u05FF]/);
+    for (const emoji of Object.values(RARITY_TIER_EMOJI)) {
+      expect(allOutcomesEn).not.toContain(emoji);
+    }
+
+    expect(
+      formatDailyRarityGridLabel(["legendary", "miss"], {
+        prefix: "Spoiler-free rarity grid",
+        locale: "en",
+      }),
+    ).toBe("Spoiler-free rarity grid: Round 1 Legendary, Round 2 Miss");
+
+    expect(formatDailyRarityGridLabel([], { locale: "en" })).toBe("Rarity grid: No rounds");
+    expect(formatDailyRarityGridLabel([], { prefix: "   ", locale: "en" })).toBe(
+      "Rarity grid: No rounds",
+    );
+    expect(formatDailyRarityGridLabel(["rare"], { locale: "he" })).toBe(
+      "טבלת נדירות: סיבוב 1 נדיר",
+    );
   });
 });
 
