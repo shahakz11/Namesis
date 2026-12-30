@@ -15,6 +15,8 @@ import {
   Eye,
   Lock,
   LockOpen,
+  Maximize2,
+  Minimize2,
   QrCode,
   TriangleAlert,
   Volume2,
@@ -1978,6 +1980,73 @@ export function mountNamesisApp(
   });
   syncMuteButton();
 
+  const isFullscreenSupported = (): boolean =>
+    typeof document !== "undefined" &&
+    Boolean(document.fullscreenEnabled) &&
+    typeof document.documentElement?.requestFullscreen === "function";
+
+  const fullscreenBtn = el("button", {
+    id: "btn-fullscreen",
+    className:
+      "min-h-[44px] min-w-[44px] rounded-xl glass-pill hover:bg-slate-800/90 text-slate-100 inline-flex items-center justify-center shrink-0 transition",
+    attrs: { type: "button", "aria-keyshortcuts": "F" },
+  });
+
+  const syncFullscreenButton = (): void => {
+    fullscreenBtn.hidden = !isFullscreenSupported();
+    const isFullscreen = Boolean(document.fullscreenElement);
+    syncToggleButton(fullscreenBtn, {
+      pressed: isFullscreen,
+      ariaLabel: isFullscreen ? t("nav.fullscreenExit") : t("nav.fullscreenEnter"),
+      title: isFullscreen ? t("nav.fullscreenExitTitle") : t("nav.fullscreenEnterTitle"),
+    });
+    fullscreenBtn.replaceChildren(
+      icon(
+        isFullscreen ? Minimize2 : Maximize2,
+        isFullscreen ? "w-5 h-5 text-amber-300" : "w-5 h-5 text-slate-200",
+      ),
+    );
+  };
+
+  const toggleFullscreen = (): void => {
+    if (!isFullscreenSupported()) return;
+    const exiting = Boolean(document.fullscreenElement);
+    if (exiting && typeof document.exitFullscreen !== "function") return;
+    try {
+      const result = exiting
+        ? document.exitFullscreen()
+        : document.documentElement.requestFullscreen();
+      void Promise.resolve(result)
+        .then(() => {
+          if (disposed) return;
+          syncFullscreenButton();
+          showToast(exiting ? t("nav.fullscreenExitedToast") : t("nav.fullscreenEnteredToast"));
+        })
+        .catch(() => {
+          // benign-catch: Fullscreen API may reject without user gesture or inside restricted iframes
+          if (disposed) return;
+          syncFullscreenButton();
+        });
+    } catch {
+      // benign-catch: Fullscreen API may throw synchronously in restricted browser contexts
+      if (!disposed) {
+        syncFullscreenButton();
+      }
+    }
+  };
+
+  const onFullscreenChange = (): void => {
+    if (disposed) return;
+    syncFullscreenButton();
+  };
+
+  fullscreenBtn.addEventListener("click", () => {
+    sound.unlock();
+    toggleFullscreen();
+  });
+  document.addEventListener("fullscreenchange", onFullscreenChange);
+  syncFullscreenButton();
+
   const skipLink = el("a", {
     id: "skip-to-main",
     className:
@@ -2010,6 +2079,7 @@ export function mountNamesisApp(
     langSwitcherBtn,
     helpBtn,
     muteBtn,
+    fullscreenBtn,
   );
 
   const topNav = el(
@@ -2329,7 +2399,10 @@ export function mountNamesisApp(
     if (ev.repeat) return;
     const isAltOnly = ev.altKey && !ev.ctrlKey && !ev.metaKey && !ev.shiftKey;
     const isMuteKey = ev.code === "KeyM" || ev.key === "m" || ev.key === "M" || ev.key === "\u05E6";
-    if (isAltOnly && isMuteKey) {
+    const isNoModifiers = !ev.altKey && !ev.ctrlKey && !ev.metaKey && !ev.shiftKey;
+    const isFullscreenKey = isNoModifiers && ev.code === "KeyF";
+
+    if ((isAltOnly && isMuteKey) || (isFullscreenKey && isFullscreenSupported())) {
       if (activeModal || reconnectOverlay || modalRoot.querySelector("dialog[open]")) {
         return;
       }
@@ -2339,7 +2412,11 @@ export function mountNamesisApp(
         return;
       }
       ev.preventDefault();
-      toggleSoundMuted();
+      if (isFullscreenKey) {
+        toggleFullscreen();
+      } else {
+        toggleSoundMuted();
+      }
     }
   };
   document.addEventListener("keydown", onGlobalKeyDown);
@@ -6526,6 +6603,7 @@ export function mountNamesisApp(
     lastHeaderLockState = null;
     syncLangSwitcherButton();
     syncMuteButton();
+    syncFullscreenButton();
     syncOfflineIndicator();
     unmountCurrentView();
 
@@ -6750,6 +6828,7 @@ export function mountNamesisApp(
     disarmAudioUnlockListeners();
     document.removeEventListener("visibilitychange", onVisibilityChange);
     unsubscribeAudioState();
+    document.removeEventListener("fullscreenchange", onFullscreenChange);
     document.removeEventListener("keydown", onGlobalKeyDown);
     window.removeEventListener("beforeunload", onBeforeUnload);
     window.removeEventListener("pagehide", onPageHide);

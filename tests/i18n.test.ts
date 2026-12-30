@@ -1418,4 +1418,22 @@ describe("URL ?lang= parity, manifest neutrality, and bilingual landmarks", () =
     expect(noscriptEnH3).not.toBeNull();
     expect(noscriptEnH3?.textContent?.trim().length).toBeGreaterThan(0);
   });
+
+  it("localizes nav.fullscreen* labels, tooltips, and toasts in Hebrew and English", async () => {
+    resetI18nForTests();
+    expect(t("nav.fullscreenEnter")).toBe("מסך מלא");
+    expect(t("nav.fullscreenExit")).toBe("יציאה ממסך מלא");
+    expect(t("nav.fullscreenEnterTitle")).toBe("מעבר למסך מלא (F)");
+    expect(t("nav.fullscreenExitTitle")).toBe("יציאה ממסך מלא (F)");
+    expect(t("nav.fullscreenEnteredToast")).toBe("מצב מסך מלא הופעל");
+    expect(t("nav.fullscreenExitedToast")).toBe("יציאה ממצב מסך מלא");
+
+    await setLocale("en", { persist: false });
+    expect(t("nav.fullscreenEnter")).toBe("Enter fullscreen");
+    expect(t("nav.fullscreenExit")).toBe("Exit fullscreen");
+    expect(t("nav.fullscreenEnterTitle")).toBe("Enter fullscreen (F)");
+    expect(t("nav.fullscreenExitTitle")).toBe("Exit fullscreen (F)");
+    expect(t("nav.fullscreenEnteredToast")).toBe("Fullscreen enabled");
+    expect(t("nav.fullscreenExitedToast")).toBe("Exited fullscreen");
+  });
 });

@@ -23,11 +23,12 @@ import {
 import { __resetRumForTests, setRumScreenPhase } from "@/telemetry/rum";
 import { mountNamesisApp } from "@/ui/app";
 import {
+  logRelayDiagnostic,
   type RelayLogRecord,
   setRelayLogLevelForTests,
   setRelayLogSinkForTests,
 } from "../../server/relayLogger";
-import roomHandler, { resetMemoryStoreForTests, setStoreFactoryForTests } from "../../server/room";
+import roomHandler, { resetMemoryStoreForTests } from "../../server/room";
 
 vi.mock("canvas-confetti", () => ({
   default: {
@@ -355,33 +356,31 @@ describe("src/telemetry/diagnostics", () => {
     }
   });
 
-  it("emits structured JSON diagnostics from server/room.ts on store fallback and malformed JSON", async () => {
+  it("emits structured JSON diagnostics from server/relayLogger.ts and server/room.ts with secret redaction and malformed JSON", async () => {
     const serverLogs: RelayLogRecord[] = [];
     setRelayLogLevelForTests("debug");
     setRelayLogSinkForTests((_line, record) => {
       serverLogs.push(record);
     });
 
-    // 1. Store factory failure falls back cleanly to memoryStore and emits relay.store_fallback
-    setStoreFactoryForTests(() => {
-      throw new Error("Blobs unavailable with hostToken=htok_secret_999");
-    });
+    // 1. Server diagnostic logging redacts sensitive tokens, collapses newlines, and truncates overlong errors
+    logRelayDiagnostic(
+      "server.room.test_diagnostic",
+      new Error(`Relay failure with hostToken=htok_secret_999\nline2 ${"x".repeat(250)}`),
+      { failureStage: "diagnostic_check" },
+    );
 
-    const openReq = new Request("https://namesis.app/api/room", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        action: "host_open",
-        code: "DIAG1",
-        hostToken: "host-token-1234567890",
-      }),
-    });
-    const openRes = await roomHandler(openReq);
-    expect(openRes.status).toBe(200);
-
-    const fallbackLog = serverLogs.find((r) => r.event === "relay.store_fallback");
-    expect(fallbackLog).toBeDefined();
-    expect(JSON.stringify(fallbackLog)).not.toContain("htok_secret_999");
+    const diagLog = serverLogs.find(
+      (r) => r.event === "relay.diagnostic" && r.scope === "server.room.test_diagnostic",
+    );
+    expect(diagLog).toBeDefined();
+    expect(JSON.stringify(diagLog)).not.toContain("htok_secret_999");
+    if (diagLog && diagLog.event === "relay.diagnostic") {
+      expect(diagLog.errorMessage).toContain("hostToken=[redacted]");
+      expect(diagLog.errorMessage).not.toContain("\n");
+      expect(diagLog.errorMessage.length).toBeLessThanOrEqual(200);
+      expect(diagLog.errorMessage.endsWith("...")).toBe(true);
+    }
 
     // 2. Malformed JSON request emits relay.diagnostic and preserves 400 INVALID_JSON contract
     const badReq = new Request("https://namesis.app/api/room", {

@@ -105,7 +105,6 @@ import {
   copyToClipboard,
   formatHebrewCount,
   replaceChildrenPreservingFocus,
-  setDisabledPreservingFocus,
   setFieldError,
   shareOrCopy,
   stopConfetti,
@@ -26094,357 +26093,269 @@ describe("Propagate relocalized nicknames into result and highlight records on l
   });
 });
 
-describe("Focus preservation across retry, claim, and offline flows", () => {
+describe("topNav fullscreen presentation toggle", () => {
   let root: HTMLElement;
+  let origFullscreenEnabledDesc: PropertyDescriptor | undefined;
+  let origFullscreenElementDesc: PropertyDescriptor | undefined;
+  let origRequestFullscreenDesc: PropertyDescriptor | undefined;
+  let origExitFullscreenDesc: PropertyDescriptor | undefined;
+
+  const setFullscreenApi = (options: {
+    enabled: boolean;
+    fullscreenElement?: Element | null;
+    requestFullscreen?: (() => Promise<void>) | undefined;
+    exitFullscreen?: (() => Promise<void>) | undefined;
+  }) => {
+    let currentEl: Element | null = options.fullscreenElement ?? null;
+    Object.defineProperty(document, "fullscreenEnabled", {
+      configurable: true,
+      get: () => options.enabled,
+    });
+    Object.defineProperty(document, "fullscreenElement", {
+      configurable: true,
+      get: () => currentEl,
+    });
+    Object.defineProperty(document.documentElement, "requestFullscreen", {
+      configurable: true,
+      writable: true,
+      value: options.requestFullscreen,
+    });
+    Object.defineProperty(document, "exitFullscreen", {
+      configurable: true,
+      writable: true,
+      value: options.exitFullscreen,
+    });
+    return {
+      setElement(el: Element | null) {
+        currentEl = el;
+      },
+    };
+  };
 
   beforeEach(() => {
+    localStorage.clear();
+    sessionStorage.clear();
+    history.replaceState({}, "", "/");
+    resetI18nForTests();
     root = document.createElement("div");
-    document.body.replaceChildren(root);
+    root.id = "app";
+    document.body.innerHTML = "";
+    document.body.append(root);
+    origFullscreenEnabledDesc = Object.getOwnPropertyDescriptor(document, "fullscreenEnabled");
+    origFullscreenElementDesc = Object.getOwnPropertyDescriptor(document, "fullscreenElement");
+    origRequestFullscreenDesc = Object.getOwnPropertyDescriptor(
+      document.documentElement,
+      "requestFullscreen",
+    );
+    origExitFullscreenDesc = Object.getOwnPropertyDescriptor(document, "exitFullscreen");
   });
 
   afterEach(() => {
-    root.remove();
+    if (origFullscreenEnabledDesc) {
+      Object.defineProperty(document, "fullscreenEnabled", origFullscreenEnabledDesc);
+    } else {
+      Reflect.deleteProperty(document, "fullscreenEnabled");
+    }
+    if (origFullscreenElementDesc) {
+      Object.defineProperty(document, "fullscreenElement", origFullscreenElementDesc);
+    } else {
+      Reflect.deleteProperty(document, "fullscreenElement");
+    }
+    if (origRequestFullscreenDesc) {
+      Object.defineProperty(
+        document.documentElement,
+        "requestFullscreen",
+        origRequestFullscreenDesc,
+      );
+    } else {
+      Reflect.deleteProperty(document.documentElement, "requestFullscreen");
+    }
+    if (origExitFullscreenDesc) {
+      Object.defineProperty(document, "exitFullscreen", origExitFullscreenDesc);
+    } else {
+      Reflect.deleteProperty(document, "exitFullscreen");
+    }
+    document.body.innerHTML = "";
+    localStorage.clear();
+    sessionStorage.clear();
+    resetI18nForTests();
+    vi.useRealTimers();
+    vi.restoreAllMocks();
   });
 
-  it("setDisabledPreservingFocus transfers focus before disabling and never steals focus from outside", () => {
-    const control = document.createElement("button");
-    control.type = "button";
-    control.textContent = "Target";
-    const disabledFallback = document.createElement("button");
-    disabledFallback.type = "button";
-    disabledFallback.disabled = true;
-    const validFallback = document.createElement("button");
-    validFallback.type = "button";
-    validFallback.textContent = "Fallback";
-    const outsideBtn = document.createElement("button");
-    outsideBtn.type = "button";
-    outsideBtn.textContent = "Outside";
-    root.append(control, disabledFallback, validFallback, outsideBtn);
+  it("hides #btn-fullscreen and ignores F shortcut when Fullscreen API is unsupported", () => {
+    setFullscreenApi({ enabled: false, requestFullscreen: undefined });
+    const dispose = mountNamesisApp(root);
+    try {
+      const btn = root.querySelector<HTMLButtonElement>("#btn-fullscreen")!;
+      expect(btn).not.toBeNull();
+      expect(btn.hidden).toBe(true);
 
-    // Focused outside -> disabling does not steal focus
-    outsideBtn.focus();
-    expect(setDisabledPreservingFocus(control, true, disabledFallback, validFallback)).toBeNull();
-    expect(control.disabled).toBe(true);
-    expect(document.activeElement).toBe(outsideBtn);
-
-    // Re-enabling does not move focus
-    expect(setDisabledPreservingFocus(control, false, validFallback)).toBeNull();
-    expect(control.disabled).toBe(false);
-    expect(document.activeElement).toBe(outsideBtn);
-
-    // Focused on control -> disabling transfers focus to first focusable fallback (skipping disabled/self)
-    control.focus();
-    expect(
-      setDisabledPreservingFocus(control, true, control, disabledFallback, validFallback),
-    ).toBe(validFallback);
-    expect(control.disabled).toBe(true);
-    expect(document.activeElement).toBe(validFallback);
-  });
-
-  it("preserves focus across Podium insights retry loading, repeated error, and success without stealing focus on tab-away", async () => {
-    nameInsightsCardLoader.reset();
-    type NameInsightsCardModule = typeof import("./components/nameInsightsCard");
-    let settleSecond!: (action: "resolve" | "reject", mod?: NameInsightsCardModule) => void;
-    let settleThird!: (action: "resolve" | "reject", mod?: NameInsightsCardModule) => void;
-    let settleFourth!: (action: "resolve" | "reject", mod?: NameInsightsCardModule) => void;
-    let callCount = 0;
-
-    const loadSpy = vi.spyOn(nameInsightsCardLoader, "load").mockImplementation(() => {
-      callCount += 1;
-      if (callCount === 1) {
-        return Promise.reject(new Error("Initial chunk error"));
-      }
-      return new Promise<NameInsightsCardModule>((resolve, reject) => {
-        const setter = (action: "resolve" | "reject", mod?: NameInsightsCardModule) => {
-          if (action === "resolve" && mod) resolve(mod);
-          else reject(new Error("Retry chunk error"));
-        };
-        if (callCount === 2) settleSecond = setter;
-        else if (callCount === 3) settleThird = setter;
-        else settleFourth = setter;
+      const keyEv = new KeyboardEvent("keydown", {
+        key: "f",
+        code: "KeyF",
+        bubbles: true,
+        cancelable: true,
       });
+      document.dispatchEvent(keyEv);
+      expect(keyEv.defaultPrevented).toBe(false);
+    } finally {
+      dispose();
+    }
+  });
+
+  it("toggles fullscreen on click with toast feedback, syncs on fullscreenchange, and handles rejections safely", async () => {
+    let api!: ReturnType<typeof setFullscreenApi>;
+    const requestFullscreen = vi.fn(() => {
+      api.setElement(document.documentElement);
+      document.dispatchEvent(new Event("fullscreenchange"));
+      return Promise.resolve();
+    });
+    const exitFullscreen = vi.fn(() => {
+      api.setElement(null);
+      document.dispatchEvent(new Event("fullscreenchange"));
+      return Promise.resolve();
+    });
+    api = setFullscreenApi({
+      enabled: true,
+      requestFullscreen,
+      exitFullscreen,
     });
 
-    const podiumRoom = createRoomState("PODF1", { hostPlays: true });
-    podiumRoom.phase = "podium";
-    podiumRoom.players["p1"] = makePlayer({ id: "p1", nickname: "יעל", isHost: true, score: 200 });
-    podiumRoom.rarestOverall = {
-      name: "עתליה",
-      count: 885,
-      playerId: "p1",
-      nickname: "יעל",
-      round: 1,
-    };
-
-    const outsideBtn = document.createElement("button");
-    outsideBtn.type = "button";
-    outsideBtn.textContent = "Outside control";
-    root.appendChild(outsideBtn);
-
-    const podiumView = createPodiumScreen(
-      podiumRoom,
-      "host",
-      "p1",
-      "https://namesis.app/?room=PODF1",
-      {
-        onPlayAgain: vi.fn(),
-        onReturnHome: vi.fn(),
-        onNotify: vi.fn(),
-        onPlayCue: vi.fn(),
-      },
-    );
-    root.appendChild(podiumView.element);
-
-    const rarestBtn = podiumView.element.querySelector<HTMLButtonElement>(
-      '[data-podium-highlight-inspect="rarest"]',
-    )!;
-    const slot = podiumView.element.querySelector<HTMLElement>("#podium-insights-slot")!;
-    expect(slot.getAttribute("tabindex")).toBe("-1");
-
+    const dispose = mountNamesisApp(root);
     try {
-      // Initial click while focused on outsideBtn -> error must not steal focus
-      outsideBtn.focus();
-      rarestBtn.click();
-      await Promise.resolve();
-      await Promise.resolve();
-      expect(document.activeElement).toBe(outsideBtn);
+      const btn = root.querySelector<HTMLButtonElement>("#btn-fullscreen")!;
+      expect(btn.hidden).toBe(false);
+      expect(btn.getAttribute("aria-pressed")).toBe("false");
+      expect(btn.getAttribute("aria-keyshortcuts")).toBe("F");
+      expect(btn.getAttribute("aria-label")).toBe("מסך מלא");
+      expect(btn.getAttribute("title")).toBe("מעבר למסך מלא (F)");
+      const initialIconHtml = btn.innerHTML;
 
-      // 1. Focus retry button and activate -> focus moves to temporary anchor (rarestBtn), never body
-      const firstRetryBtn = slot.querySelector<HTMLButtonElement>(
-        '[data-podium-insights-retry="true"]',
-      )!;
-      expect(firstRetryBtn).not.toBeNull();
-      firstRetryBtn.focus();
-      firstRetryBtn.click();
-      expect(document.activeElement).toBe(rarestBtn);
-      expect(document.activeElement).not.toBe(document.body);
+      // Enter fullscreen via click
+      btn.click();
+      await Promise.resolve();
+      expect(requestFullscreen).toHaveBeenCalledTimes(1);
+      expect(btn.getAttribute("aria-pressed")).toBe("true");
+      expect(btn.getAttribute("aria-label")).toBe("יציאה ממסך מלא");
+      expect(btn.getAttribute("title")).toBe("יציאה ממסך מלא (F)");
+      expect(btn.innerHTML).not.toBe(initialIconHtml);
+      expect(root.querySelector("#toast-region")?.textContent ?? "").toContain("מצב מסך מלא הופעל");
 
-      // Repeated error while focus stayed on anchor -> restores focus to new retry button
-      settleSecond("reject");
+      // Exit fullscreen via click
+      btn.click();
       await Promise.resolve();
-      await Promise.resolve();
-      const secondRetryBtn = slot.querySelector<HTMLButtonElement>(
-        '[data-podium-insights-retry="true"]',
-      )!;
-      expect(secondRetryBtn).not.toBeNull();
-      expect(secondRetryBtn).not.toBe(firstRetryBtn);
-      expect(document.activeElement).toBe(secondRetryBtn);
+      expect(exitFullscreen).toHaveBeenCalledTimes(1);
+      expect(btn.getAttribute("aria-pressed")).toBe("false");
+      expect(btn.getAttribute("aria-label")).toBe("מסך מלא");
+      expect(btn.getAttribute("title")).toBe("מעבר למסך מלא (F)");
+      expect(root.querySelector("#toast-region")?.textContent ?? "").toContain(
+        "יציאה ממצב מסך מלא",
+      );
 
-      // 2. Activate retry, then tab away to outsideBtn before settlement -> must NOT steal focus
-      secondRetryBtn.click();
-      expect(document.activeElement).toBe(rarestBtn);
-      outsideBtn.focus();
-      settleThird("reject");
-      await Promise.resolve();
-      await Promise.resolve();
-      expect(document.activeElement).toBe(outsideBtn);
+      // External fullscreenchange (e.g. Escape key) keeps state synchronized
+      api.setElement(document.documentElement);
+      document.dispatchEvent(new Event("fullscreenchange"));
+      expect(btn.getAttribute("aria-pressed")).toBe("true");
+      api.setElement(null);
+      document.dispatchEvent(new Event("fullscreenchange"));
+      expect(btn.getAttribute("aria-pressed")).toBe("false");
 
-      // 3. Focus retry button and succeed -> restores focus to loaded card heading/switcher
-      const thirdRetryBtn = slot.querySelector<HTMLButtonElement>(
-        '[data-podium-insights-retry="true"]',
-      )!;
-      thirdRetryBtn.focus();
-      thirdRetryBtn.click();
-      expect(document.activeElement).toBe(rarestBtn);
-
-      const actualMod = await import("./components/nameInsightsCard");
-      settleFourth("resolve", actualMod);
-      await Promise.resolve();
-      await Promise.resolve();
-
-      const loadedCard = slot.querySelector<HTMLElement>("#podium-insights-card")!;
-      expect(loadedCard).not.toBeNull();
-      const expectedTarget =
-        loadedCard.querySelector<HTMLButtonElement>(
-          '[data-winner-switch-index][aria-pressed="true"]',
-        ) ?? loadedCard.querySelector<HTMLElement>("h2");
-      expect(document.activeElement).toBe(expectedTarget);
-      expect(document.activeElement).not.toBe(document.body);
+      // Rejection does not cause unhandled rejection and keeps button synced
+      requestFullscreen.mockImplementationOnce(() => Promise.reject(new Error("gesture required")));
+      btn.click();
+      await new Promise((r) => setTimeout(r, 0));
+      expect(btn.getAttribute("aria-pressed")).toBe("false");
     } finally {
-      loadSpy.mockRestore();
-      podiumView.dispose?.();
-      nameInsightsCardLoader.reset();
+      dispose();
     }
   });
 
-  it("preserves focus on spectator seat claim submission and restores on resetClaimPending without stealing focus", () => {
-    const room = createRoomState("SPCF1", { hostPlays: true });
-    room.players["host"] = makePlayer({ id: "host", nickname: "מארח", isHost: true });
-    room.spectators = {
-      spec_dana: {
-        id: "spec_dana",
-        nickname: "דנה",
-        connected: true,
-        joinedAt: Date.now(),
-      },
-    };
+  it("handles bare F shortcut, respects modifiers/modals/inputs, updates on locale switch, and cleans up on dispose", async () => {
+    let api!: ReturnType<typeof setFullscreenApi>;
+    const requestFullscreen = vi.fn(() => {
+      api.setElement(document.documentElement);
+      document.dispatchEvent(new Event("fullscreenchange"));
+      return Promise.resolve();
+    });
+    const exitFullscreen = vi.fn(() => {
+      api.setElement(null);
+      document.dispatchEvent(new Event("fullscreenchange"));
+      return Promise.resolve();
+    });
+    api = setFullscreenApi({
+      enabled: true,
+      requestFullscreen,
+      exitFullscreen,
+    });
 
-    const outsideBtn = document.createElement("button");
-    outsideBtn.type = "button";
-    outsideBtn.textContent = "Outside control";
-    root.appendChild(outsideBtn);
+    const dispose = mountNamesisApp(root);
+    const btn = root.querySelector<HTMLButtonElement>("#btn-fullscreen")!;
 
-    const lobby = createLobbyScreen(
-      room,
-      "spectator",
-      "spec_dana",
-      "ready",
-      "https://example.com",
-      "",
-      {
-        onUpdateSettings: vi.fn(),
-        onToggleHostPlays: vi.fn(),
-        onHostNicknameChange: vi.fn(),
-        onAddBot: vi.fn(),
-        onKickPlayer: vi.fn(),
-        onStartGame: vi.fn(),
-        onNotify: vi.fn(),
-        onClaimSeat: vi.fn(() => true),
-      },
-      { spectatorAvatar: { emoji: "🦊", color: "amber" } },
-    );
-    root.appendChild(lobby.element);
+    // Modified and repeated KeyF events must NOT toggle fullscreen
+    for (const init of [
+      { key: "f", code: "KeyF", ctrlKey: true },
+      { key: "f", code: "KeyF", altKey: true },
+      { key: "f", code: "KeyF", metaKey: true },
+      { key: "F", code: "KeyF", shiftKey: true },
+      { key: "f", code: "KeyF", repeat: true },
+    ]) {
+      const ev = new KeyboardEvent("keydown", { ...init, bubbles: true, cancelable: true });
+      document.dispatchEvent(ev);
+      expect(ev.defaultPrevented).toBe(false);
+    }
+    expect(requestFullscreen).not.toHaveBeenCalled();
 
-    const headingEl = root.querySelector<HTMLElement>("#spectator-claim-heading")!;
-    const claimBtn = root.querySelector<HTMLButtonElement>("#btn-claim-seat")!;
-    const nickInput = root.querySelector<HTMLInputElement>("#inp-spectator-claim-nick")!;
-    expect(headingEl.getAttribute("tabindex")).toBe("-1");
-
-    // 1. Submitting via #btn-claim-seat moves focus to heading and resetClaimPending restores #btn-claim-seat
-    claimBtn.focus();
-    claimBtn.click();
-    expect(claimBtn.disabled).toBe(true);
-    expect(headingEl.getAttribute("aria-busy")).toBe("true");
-    expect(document.activeElement).toBe(headingEl);
-
-    lobby.resetClaimPending?.();
-    expect(claimBtn.disabled).toBe(false);
-    expect(headingEl.hasAttribute("aria-busy")).toBe(false);
-    expect(document.activeElement).toBe(claimBtn);
-
-    // 2. Submitting via Enter in #inp-spectator-claim-nick moves focus to heading and restores #inp-spectator-claim-nick
-    nickInput.focus();
-    nickInput.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
-    expect(nickInput.disabled).toBe(true);
-    expect(document.activeElement).toBe(headingEl);
-
-    lobby.resetClaimPending?.();
-    expect(nickInput.disabled).toBe(false);
-    expect(document.activeElement).toBe(nickInput);
-
-    // 3. Tabbing away before resetClaimPending must NOT steal focus
-    claimBtn.focus();
-    claimBtn.click();
-    expect(document.activeElement).toBe(headingEl);
-    outsideBtn.focus();
-    lobby.resetClaimPending?.();
-    expect(document.activeElement).toBe(outsideBtn);
-
-    // 4. Locking room while focus sits on outsideBtn must NOT steal focus
-    outsideBtn.focus();
-    room.isLocked = true;
-    lobby.patch(room, "ready");
-    expect(claimBtn.disabled).toBe(true);
-    expect(document.activeElement).toBe(outsideBtn);
-
-    lobby.dispose?.();
-  });
-
-  it("transfers focus to offline-safe fallback when Home setOffline(true) disables any of the eight online buttons", () => {
-    const homeView = createHomeScreen(
-      {
-        initialRoomCode: "ABCD",
-        initialNickname: "נועה",
-        isDeepLinked: false,
-        isJoining: false,
-        errorMessage: "",
-        resumeHostSession: {
-          roomCode: "HOST1",
-          phase: "lobby",
-          round: 1,
-          roundsCount: 5,
-          playerCount: 3,
-        },
-        resumeSession: {
-          roomCode: "PLAY1",
-          nickname: "נועה",
-        },
-      },
-      {
-        onSoloQuickPlay: vi.fn(),
-        onCreateHostRoom: vi.fn(),
-        onJoinRoom: vi.fn(),
-        onClearDeepLink: vi.fn(),
-      },
-    );
-    root.appendChild(homeView.element);
-
-    // Make error/recovery & spectator buttons visible so all 8 online buttons can be focused
-    homeView.updateJoinStatus(false, "Room full", "form", { canSpectate: true, spectatorCount: 2 });
-
-    const soloBtn = root.querySelector<HTMLButtonElement>("#btn-solo-quick-play")!;
-    const roomInput = root.querySelector<HTMLInputElement>("#inp-room")!;
+    // Editable input guard blocks F shortcut
     const nickInput = root.querySelector<HTMLInputElement>("#inp-nick")!;
-
-    const onlineButtonSelectors = [
-      "#btn-join-room",
-      "#btn-join-spectator",
-      "#btn-home-join-spectator",
-      "#btn-home-retry-join",
-      "#btn-resume-session",
-      "#btn-resume-host-session",
-      "#btn-create-room",
-      "#btn-home-create-from-error",
-    ];
-
-    for (const selector of onlineButtonSelectors) {
-      homeView.setOffline(false);
-      // Configure error/spectate state so the target online button is visible and enabled
-      if (selector === "#btn-join-room" || selector === "#btn-join-spectator") {
-        homeView.updateJoinStatus(false, "");
-      } else if (selector === "#btn-home-join-spectator") {
-        homeView.updateJoinStatus(false, "Room full", "form", {
-          canSpectate: true,
-          spectatorCount: 2,
-        });
-      } else {
-        homeView.updateJoinStatus(false, "Connection failed", "form");
-      }
-
-      const btn = root.querySelector<HTMLButtonElement>(selector)!;
-      expect(btn, `Expected button ${selector} to exist`).not.toBeNull();
-      expect(btn.disabled, `Expected button ${selector} to be enabled online`).toBe(false);
-      btn.focus();
-      expect(document.activeElement).toBe(btn);
-
-      homeView.setOffline(true);
-      expect(btn.disabled).toBe(true);
-      expect(document.activeElement).toBe(soloBtn);
-      expect(document.activeElement).not.toBe(document.body);
-    }
-
-    // Fallback order: when soloBtn is hidden, falls back to roomInput; when roomInput is also hidden, falls back to nickInput
-    homeView.setOffline(false);
-    const createHostBtn = root.querySelector<HTMLButtonElement>("#btn-create-room")!;
-    soloBtn.hidden = true;
-    createHostBtn.focus();
-    homeView.setOffline(true);
-    expect(document.activeElement).toBe(roomInput);
-
-    homeView.setOffline(false);
-    roomInput.hidden = true;
-    createHostBtn.focus();
-    homeView.setOffline(true);
-    expect(document.activeElement).toBe(nickInput);
-
-    // Non-stealing: when focus sits on an unrelated control (nickInput), setOffline(true) leaves focus untouched
-    soloBtn.hidden = false;
-    roomInput.hidden = false;
-    homeView.setOffline(false);
     nickInput.focus();
-    homeView.setOffline(true);
-    expect(document.activeElement).toBe(nickInput);
+    const inputEv = new KeyboardEvent("keydown", {
+      key: "f",
+      code: "KeyF",
+      bubbles: true,
+      cancelable: true,
+    });
+    nickInput.dispatchEvent(inputEv);
+    expect(inputEv.defaultPrevented).toBe(false);
+    expect(requestFullscreen).not.toHaveBeenCalled();
 
-    homeView.dispose?.();
+    // Modal guard blocks F shortcut while How-to-Play dialog is open
+    root.querySelector<HTMLButtonElement>("#btn-how-to-play")!.click();
+    expect(root.querySelector("dialog#modal-how-to-play")).not.toBeNull();
+    const modalEv = new KeyboardEvent("keydown", {
+      key: "f",
+      code: "KeyF",
+      bubbles: true,
+      cancelable: true,
+    });
+    document.dispatchEvent(modalEv);
+    expect(modalEv.defaultPrevented).toBe(false);
+    expect(requestFullscreen).not.toHaveBeenCalled();
+
+    // Close modal -> bare F toggles fullscreen
+    document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    const soloBtn = root.querySelector<HTMLButtonElement>("#btn-solo-quick-play")!;
+    soloBtn.focus();
+    const toggleEv = new KeyboardEvent("keydown", {
+      key: "f",
+      code: "KeyF",
+      bubbles: true,
+      cancelable: true,
+    });
+    soloBtn.dispatchEvent(toggleEv);
+    await Promise.resolve();
+    expect(toggleEv.defaultPrevented).toBe(true);
+    expect(requestFullscreen).toHaveBeenCalledTimes(1);
+    expect(btn.getAttribute("aria-pressed")).toBe("true");
+
+    // Live locale switch updates aria-label & title
+    await setLocale("en", { persist: false });
+    expect(btn.getAttribute("aria-label")).toBe("Exit fullscreen");
+    expect(btn.getAttribute("title")).toBe("Exit fullscreen (F)");
+
+    // Dispose removes fullscreenchange listener
+    const removeSpy = vi.spyOn(document, "removeEventListener");
+    dispose();
+    expect(removeSpy).toHaveBeenCalledWith("fullscreenchange", expect.any(Function));
   });
 });

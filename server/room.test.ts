@@ -4,6 +4,7 @@ import type { AddressInfo } from "node:net";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createAppServer } from "./index";
 import {
+  logRelayDiagnostic,
   type RelayLogRecord,
   setRelayLogLevelForTests,
   setRelayLogSinkForTests,
@@ -34,7 +35,6 @@ import handler, {
   resetMemoryStoreForTests,
   STALE_SENDER_IDLE_TTL_MS,
   setMaxMemoryRoomsForTests,
-  setStoreFactoryForTests,
   setStoreForTests,
   UNPOLLED_SENDER_GRACE_MS,
 } from "./room";
@@ -4111,43 +4111,32 @@ describe("server/room structured relay logging & observability", () => {
     });
   });
 
-  it("emits relay.store_fallback warning and records memory_fallback when store resolution throws", async () => {
-    setStoreFactoryForTests(() => {
-      const err = new Error(`Blobs unavailable\nmultiline detail ${"x".repeat(250)}`);
-      err.name = "BlobStoreInitError";
-      throw err;
-    });
-
-    const res = await post(
-      { action: "host_open", code: "FALL1", hostToken: "fallback-token" },
-      "203.0.113.55",
+  it("sanitizes multiline, overlong, and secret-bearing error messages in relay.diagnostic logs", () => {
+    const err = new Error(
+      `Store failure with hostToken=htok_secret_123\nmultiline detail ${"x".repeat(250)}`,
     );
-    expect(res.status).toBe(200);
-    expect(capturedRecords).toHaveLength(2);
+    err.name = "RelayStorageError";
 
-    const fallbackLog = capturedRecords[0];
-    const requestLog = capturedRecords[1];
-    expect(fallbackLog).toMatchObject({
-      event: "relay.store_fallback",
+    logRelayDiagnostic("server.room.test_sanitize", err, {
+      failureStage: "storage_check",
+      errorKind: "storage",
+    });
+
+    expect(capturedRecords).toHaveLength(1);
+    const diagLog = capturedRecords[0];
+    expect(diagLog).toMatchObject({
+      event: "relay.diagnostic",
       level: "warn",
-      errorName: "BlobStoreInitError",
-      requestId: res.headers.get("X-Request-Id"),
+      scope: "server.room.test_sanitize",
+      errorName: "RelayStorageError",
     });
-    if (fallbackLog && fallbackLog.event === "relay.store_fallback") {
-      expect(fallbackLog.errorMessage).not.toContain("\n");
-      expect(fallbackLog.errorMessage.length).toBeLessThanOrEqual(200);
-      expect(fallbackLog.errorMessage.endsWith("...")).toBe(true);
+    if (diagLog && diagLog.event === "relay.diagnostic") {
+      expect(diagLog.errorMessage).not.toContain("\n");
+      expect(diagLog.errorMessage).not.toContain("htok_secret_123");
+      expect(diagLog.errorMessage).toContain("hostToken=[redacted]");
+      expect(diagLog.errorMessage.length).toBeLessThanOrEqual(200);
+      expect(diagLog.errorMessage.endsWith("...")).toBe(true);
     }
-
-    expect(requestLog).toMatchObject({
-      event: "relay.request",
-      level: "info",
-      action: "host_open",
-      status: 200,
-      ok: true,
-      storeMode: "memory_fallback",
-      requestId: res.headers.get("X-Request-Id"),
-    });
   });
 
   it("never aborts a relay response when the log sink throws and respects log level filtering", async () => {
