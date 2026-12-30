@@ -1,4 +1,8 @@
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
+import { brotliDecompressSync } from "node:zlib";
 import { afterEach, describe, expect, it } from "vitest";
+import { getCountryMeta, US_NAMES_DB_COUNT } from "@/data/countryMeta";
 import { NAMES_DB } from "@/data/namesDb";
 import {
   __resetLoadedNamesDbForTests,
@@ -15,6 +19,8 @@ import {
   USA_UNISEX_NAMES,
   USA_UNISEX_NAMES_COUNT,
 } from "@/data/usa/namesMeta";
+import { getRarityTier } from "@/engine";
+import { US_CALIBRATION } from "@/engine/calibration";
 import {
   aggregateSsaRecords,
   encodeFrontCoded,
@@ -56,20 +62,22 @@ describe("USA SSA front-coded dataset & codec", () => {
     );
   });
 
-  it("decodes the full bundled 105,957-name SSA 1880-2025 dataset cleanly with placeholders excluded and rare names preserved", () => {
+  it("decodes the full bundled 105,940-name SSA 1880-2025 dataset cleanly with placeholders excluded and rare names preserved", () => {
     const decoded = decodeFrontCodedNames(rawUsaNamesPayload);
     expect(Object.isFrozen(decoded)).toBe(true);
 
     const keys = Object.keys(decoded);
     expect(keys.length).toBe(USA_NAMES_DB_COUNT);
-    expect(keys.length).toBe(105957);
+    expect(keys.length).toBe(105940);
+    expect(US_NAMES_DB_COUNT).toBe(USA_NAMES_DB_COUNT);
     expect(USA_NAMES_DB_META.count).toBe(USA_NAMES_DB_COUNT);
     expect(USA_NAMES_DB_META.yearRange).toBe("1880-2025");
     expect(USA_NAMES_DB_META.source).toContain("Social Security Administration");
     expect(USA_NAMES_DB_META.license).toContain("17 U.S.C. 105");
 
-    // All 9 SSA placeholder tokens must be excluded
-    expect(SSA_PLACEHOLDER_NAMES.size).toBe(9);
+    // All 26 SSA placeholder tokens must be excluded
+    expect(SSA_PLACEHOLDER_NAMES.size).toBe(26);
+    expect(Array.from(SSA_PLACEHOLDER_NAMES)).toEqual([...SSA_PLACEHOLDER_LIST]);
     for (const placeholder of SSA_PLACEHOLDER_NAMES) {
       expect(decoded[placeholder]).toBeUndefined();
     }
@@ -116,7 +124,38 @@ describe("USA SSA front-coded dataset & codec", () => {
     expect(USA_UNISEX_NAMES.has("Taylor")).toBe(true);
   });
 
-  it("aggregates male/female SSA rows, excludes all 9 placeholders, and produces deterministic front-coded output", () => {
+  it("excludes all 26 SSA placeholder tokens from bundled US insights and syncs US How-to-Play examples with exact SSA counts and rarity tiers", () => {
+    const decoded = decodeFrontCodedNames(rawUsaNamesPayload);
+    const insightsBrPath = resolve(import.meta.dirname, "nameInsightsData.json.br");
+    const insights = JSON.parse(
+      brotliDecompressSync(readFileSync(insightsBrPath)).toString("utf8"),
+    ) as Record<string, readonly number[]>;
+
+    expect(Object.keys(insights).length).toBe(USA_NAMES_DB_COUNT);
+    for (const placeholder of SSA_PLACEHOLDER_NAMES) {
+      expect(decoded[placeholder]).toBeUndefined();
+      expect(insights[placeholder]).toBeUndefined();
+    }
+
+    const usMeta = getCountryMeta("US", "en");
+    expect(usMeta.defaultNameCount).toBe(USA_NAMES_DB_COUNT);
+    expect(usMeta.howToPlay.examples).toHaveLength(3);
+
+    const [commonEx, rareEx, ultraRareEx] = usMeta.howToPlay.examples;
+    for (const ex of usMeta.howToPlay.examples) {
+      expect(decoded[ex.name]).toBe(ex.fallbackCount);
+    }
+
+    expect(getRarityTier(commonEx!.fallbackCount, "US")).toBe("mainstream");
+    expect(getRarityTier(rareEx!.fallbackCount, "US")).toBe("rare");
+    expect(ultraRareEx!.fallbackCount).toBeLessThanOrEqual(US_CALIBRATION.ultraRareThreshold);
+    expect(getRarityTier(ultraRareEx!.fallbackCount, "US")).toBe("legendary");
+  });
+
+  it("aggregates male/female SSA rows, excludes all 26 placeholders, and produces deterministic front-coded output", () => {
+    const placeholderRows = SSA_PLACEHOLDER_LIST.map(
+      (placeholder, idx) => `${placeholder},${idx % 2 === 0 ? "M" : "F"},${10 + idx}`,
+    );
     const yobEntries = [
       {
         year: 1880,
@@ -126,15 +165,7 @@ describe("USA SSA front-coded dataset & codec", () => {
           "Mary,M,27",
           "Jordan,M,25",
           "Jordan,F,5",
-          "Unknown,M,100",
-          "Baby,F,50",
-          "Infant,M,10",
-          "Unnamed,F,7",
-          "Notnamed,M,5",
-          "Babyboy,M,12",
-          "Babygirl,F,13",
-          "Male,M,20",
-          "Female,F,21",
+          ...placeholderRows,
           "Aaban,M,5",
         ].join("\n"),
       },
@@ -147,7 +178,7 @@ describe("USA SSA front-coded dataset & codec", () => {
 
     const result = aggregateSsaRecords(yobEntries);
     expect(result.excludedPlaceholders).toEqual([...SSA_PLACEHOLDER_LIST]);
-    expect(result.stats.rawNameCount).toBe(13);
+    expect(result.stats.rawNameCount).toBe(SSA_PLACEHOLDER_LIST.length + 4);
     expect(result.stats.count).toBe(4);
     expect(result.filteredCounts.get("Mary")).toBe(9092);
     expect(result.filteredCounts.get("Jordan")).toBe(12030);
