@@ -7,6 +7,7 @@ import { brotliCompress, gzip, constants as zlibConstants } from "node:zlib";
 import handleHealthRequest from "./health.js";
 import handleRoomRequest, { MAX_REQUEST_BODY_BYTES } from "./room.js";
 import handleRumRequest, { MAX_RUM_BODY_BYTES } from "./rum.js";
+import { parseSocialQuery, rewriteSocialPreviewHtml } from "./socialPreview.js";
 import handleTelemetryRequest, { MAX_TELEMETRY_BODY_BYTES } from "./telemetry.js";
 
 const brotliCompressAsync = promisify(brotliCompress);
@@ -70,6 +71,8 @@ const ROOT_IMAGE_ASSETS: ReadonlySet<string> = new Set([
   "/og-image.jpg",
   "/og-image.png",
   "/og-image.svg",
+  "/og-image-en.jpg",
+  "/og-image-en.svg",
 ]);
 
 const SCREENSHOT_IMAGE_PATTERN = /^\/screenshots\/[^/]+\.(?:png|jpe?g|webp)$/i;
@@ -786,6 +789,19 @@ export interface AppServerOptions {
   readonly readFile?: ReadFileFn;
 }
 
+function hasDynamicSocialPreview(searchParams: URLSearchParams): boolean {
+  if (searchParams.entries().next().done) {
+    return false;
+  }
+  const parsed = parseSocialQuery(searchParams);
+  return (
+    parsed.daily !== null ||
+    parsed.roomCode !== null ||
+    parsed.lang === "en" ||
+    parsed.country === "US"
+  );
+}
+
 export function createAppServer(options?: AppServerOptions): Server {
   const staticRoot = resolve(options?.distDir ?? DIST_DIR);
   const staticCache = new StaticAssetCache(
@@ -795,13 +811,64 @@ export function createAppServer(options?: AppServerOptions): Server {
     options?.apiCompressionThresholdBytes ?? DEFAULT_API_COMPRESSION_THRESHOLD_BYTES;
   const statFn = options?.fsOps?.stat ?? stat;
   const readFileFn: ReadFileFn = options?.fsOps?.readFile ?? options?.readFile ?? readFile;
+  const indexHtmlPath = join(staticRoot, "index.html");
+  let cachedIndexHtml: string | null = null;
+
+  async function loadIndexHtmlTemplate(): Promise<string> {
+    if (cachedIndexHtml !== null) {
+      return cachedIndexHtml;
+    }
+    const cachedEntry = staticCache.get(indexHtmlPath);
+    const content = cachedEntry
+      ? cachedEntry.raw.toString("utf8")
+      : (await readFileFn(indexHtmlPath)).toString("utf8");
+    cachedIndexHtml = content;
+    return content;
+  }
+
+  async function serveIndexHtml(
+    req: IncomingMessage,
+    res: ServerResponse,
+    searchParams: URLSearchParams,
+    isHead: boolean,
+  ): Promise<void> {
+    if (!hasDynamicSocialPreview(searchParams)) {
+      await serveFile(
+        req,
+        res,
+        indexHtmlPath,
+        "/index.html",
+        staticCache,
+        statFn,
+        readFileFn,
+        isHead,
+      );
+      return;
+    }
+
+    const baseHtml = await loadIndexHtmlTemplate();
+    const html = rewriteSocialPreviewHtml(baseHtml, searchParams);
+
+    applySecurityHeaders(res);
+    res.setHeader("Content-Type", "text/html; charset=utf-8");
+    res.setHeader("Cache-Control", "no-cache");
+    res.setHeader("Content-Length", String(Buffer.byteLength(html, "utf8")));
+    res.statusCode = 200;
+    if (isHead) {
+      res.end();
+      return;
+    }
+    res.end(html);
+  }
 
   return createServer(async (req, res) => {
     try {
       let pathname: string;
+      let searchParams: URLSearchParams;
       try {
         const url = new URL(req.url ?? "/", `http://localhost:${PORT}`);
         pathname = decodeURIComponent(url.pathname);
+        searchParams = url.searchParams;
       } catch {
         // benign-catch: malformed request URL or percent-encoding returns HTTP 400
         sendBadRequest(req, res);
@@ -877,6 +944,12 @@ export function createAppServer(options?: AppServerOptions): Server {
       }
 
       const isHead = req.method === "HEAD";
+
+      if (pathname === "/index.html") {
+        await serveIndexHtml(req, res, searchParams, isHead);
+        return;
+      }
+
       const safeRelPath = normalize(pathname)
         .replace(/^(\.\.[/\\])+/, "")
         .replace(/^[/\\]+/, "");
@@ -922,16 +995,7 @@ export function createAppServer(options?: AppServerOptions): Server {
         return;
       }
 
-      await serveFile(
-        req,
-        res,
-        join(staticRoot, "index.html"),
-        "/index.html",
-        staticCache,
-        statFn,
-        readFileFn,
-        isHead,
-      );
+      await serveIndexHtml(req, res, searchParams, isHead);
     } catch (err) {
       console.error("Server error:", err);
       if (!res.headersSent && !res.writableEnded) {
