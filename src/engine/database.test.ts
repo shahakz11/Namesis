@@ -701,7 +701,7 @@ describe("database", () => {
       vi.stubGlobal("fetch", fetchMock);
 
       const usDb = await loadDefaultNameDatabase("US");
-      expect(usDb.getCount()).toBe(105957);
+      expect(usDb.getCount()).toBe(105940);
       expect(Object.isFrozen(usDb.getAllKeys())).toBe(true);
 
       const hit = usDb.lookup("Mary");

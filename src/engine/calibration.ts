@@ -137,7 +137,7 @@ export const IL_CALIBRATION: Readonly<CountryCalibration> = Object.freeze({
 });
 
 /**
- * USA SSA calibration profile (1880–2025 cumulative totals, 105,957+ names, counts 5–5,274,520).
+ * USA SSA calibration profile (1880–2025 cumulative totals, 105,940+ names, counts 5–5,274,520).
  */
 export const US_CALIBRATION: Readonly<CountryCalibration> = Object.freeze({
   country: "US",
