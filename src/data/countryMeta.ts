@@ -34,10 +34,6 @@ export interface CountryMetadata {
   code: GameCountry;
   flag: string;
   shortLabel: string;
-  /** @deprecated Use `renderCountryLabel(meta)` from `@/ui/dom` so the flag emoji is `aria-hidden="true"`. */
-  selectorLabel: string;
-  /** @deprecated Use `renderCountryLabel(meta)` from `@/ui/dom` so the flag emoji is `aria-hidden="true"`. */
-  guestBadge: string;
   datasetSourceShort: string;
   datasetName: string;
   defaultNameCount: number;
@@ -74,13 +70,10 @@ function buildCountryMeta(code: GameCountry, lang: UiLocale): CountryMetadata {
   const tr = (key: TranslationKey, params?: TranslationParams) => tLocale(lang, key, params);
 
   if (code === "US") {
-    const selector = tr("country.us.selector");
     return Object.freeze({
       code: "US",
       flag: "🇺🇸",
       shortLabel: tr("country.us.short"),
-      selectorLabel: selector,
-      guestBadge: selector,
       datasetSourceShort: tr("country.us.sourceShort"),
       datasetName: tr("country.us.datasetName"),
       defaultNameCount: US_NAMES_DB_COUNT,
@@ -147,13 +140,10 @@ function buildCountryMeta(code: GameCountry, lang: UiLocale): CountryMetadata {
     });
   }
 
-  const selector = tr("country.il.selector");
   return Object.freeze({
     code: "IL",
     flag: "🇮🇱",
     shortLabel: tr("country.il.short"),
-    selectorLabel: selector,
-    guestBadge: selector,
     datasetSourceShort: tr("country.il.sourceShort"),
     datasetName: tr("country.il.datasetName"),
     defaultNameCount: NAMES_DB_COUNT,
