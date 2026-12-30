@@ -14,6 +14,7 @@
  */
 
 import type { CountryCode } from "@/engine/normalize";
+import { nowRelativeMs, sendTelemetryPayload } from "@/telemetry/transport";
 import {
   __resetRumScreenPhaseForTests,
   formatRumScreenPhase,
@@ -178,17 +179,6 @@ function roundMetricValue(value: number, isCls: boolean): number {
   if (!Number.isFinite(value) || value < 0) return 0;
   const factor = isCls ? 10_000 : 100;
   return Math.round(value * factor) / factor;
-}
-
-function nowRelativeMs(): number {
-  try {
-    if (typeof performance !== "undefined" && typeof performance.now === "function") {
-      return Math.max(0, Math.round(performance.now()));
-    }
-  } catch {
-    // benign-catch: ignore restricted performance environments
-  }
-  return 0;
 }
 
 export function parseRumSampleRate(
@@ -447,49 +437,6 @@ function enqueueEvent(event: RumEvent | null): void {
   }
 }
 
-function sendPayload(endpoint: string, payload: RumBatchPayload): void {
-  let body: string;
-  try {
-    body = JSON.stringify(payload);
-  } catch {
-    // benign-catch: unserializable RUM payload is dropped safely
-    return;
-  }
-
-  let sentViaBeacon = false;
-  try {
-    if (typeof navigator !== "undefined" && typeof navigator.sendBeacon === "function") {
-      const blob = new Blob([body], { type: "application/json" });
-      sentViaBeacon = navigator.sendBeacon(endpoint, blob);
-    }
-  } catch {
-    // benign-catch: sendBeacon failure falls back to keepalive fetch
-    sentViaBeacon = false;
-  }
-
-  if (sentViaBeacon) {
-    return;
-  }
-
-  try {
-    if (typeof fetch === "function") {
-      void fetch(endpoint, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-        },
-        body,
-        keepalive: true,
-        credentials: "omit",
-      }).catch(() => {
-        // Silently drop telemetry transport errors
-      });
-    }
-  } catch {
-    // benign-catch: silently drop telemetry transport errors
-  }
-}
-
 export function flushRumQueue(): void {
   if (!activeState || activeState.queue.length === 0) {
     return;
@@ -506,7 +453,7 @@ export function flushRumQueue(): void {
   if (!payload) {
     return;
   }
-  sendPayload(activeState.endpoint, payload);
+  sendTelemetryPayload(activeState.endpoint, payload);
 }
 
 function recordChunkLoadImpl(chunk: string, durationMs: number, outcome: "ok" | "error"): void {
