@@ -63,13 +63,10 @@ import {
   loadPlayerProfile,
   loadPlayerSession,
   loadSoloCareerStats,
-  recordDailyChallengeResult,
-  recordSoloGameResult,
   type SavedHostSession,
   type SoloMatchRecordResult,
   type SoloRarestNameRecord,
   saveHomeCountry,
-  saveHostSession,
   savePlayerAvatar,
   savePlayerProfile,
   savePlayerSession,
@@ -109,7 +106,6 @@ import {
   type KickReasonCode,
   MAX_PLAYERS_PER_ROOM,
   MAX_SPECTATORS_PER_ROOM,
-  type NameHighlightRecord,
   type PeerStatus,
   type Player,
   type PlayerAvatar,
@@ -727,50 +723,6 @@ function clearUrlDailyParams(): void {
   } catch {
     // benign-catch: ignore history API restrictions
   }
-}
-
-function createNameHighlightRecord(res: RoundResult, round: number): NameHighlightRecord {
-  return {
-    name: res.canonicalName || res.submittedName,
-    count: res.count,
-    playerId: res.playerId,
-    nickname: res.nickname,
-    round,
-  };
-}
-
-function updateMostCommonHighlight(
-  targetRoom: RoomState,
-  res: RoundResult,
-  targetRound: number,
-): void {
-  if (
-    res.count > 0 &&
-    (!targetRoom.mostCommonOverall || res.count > targetRoom.mostCommonOverall.count)
-  ) {
-    targetRoom.mostCommonOverall = createNameHighlightRecord(res, targetRound);
-  }
-}
-
-function findPlayerRarestValidName(
-  targetRoom: RoomState,
-  playerId: string | null,
-): SoloRarestNameRecord | null {
-  if (!playerId) return null;
-  let best: SoloRarestNameRecord | null = null;
-  for (const roundEntries of Object.values(targetRoom.roundResults)) {
-    for (const res of roundEntries) {
-      if (res.playerId !== playerId || res.status !== "valid" || res.count <= 0) {
-        continue;
-      }
-      const name = (res.canonicalName || res.submittedName).trim();
-      if (!name) continue;
-      if (!best || res.count < best.count) {
-        best = { name, count: res.count };
-      }
-    }
-  }
-  return best;
 }
 
 function runDeferredModule<T>(
@@ -2260,7 +2212,7 @@ export function mountNamesisApp(
   const persistHostSessionNow = (): void => {
     cancelPendingHostStorageSave();
     if (disposed || !room || role !== "host" || isSoloSession) return;
-    saveHostSession({
+    roomEngineLoader.get()?.saveHostSession({
       roomCode: room.code,
       relayHostToken: hostTransport?.relayHostToken ?? "",
       relayPlayerSenders: hostTransport?.relayPlayerSenders,
@@ -3149,55 +3101,6 @@ export function mountNamesisApp(
     maybeAdvanceInputRound();
   };
 
-  const applyRoundResultsToRoom = (
-    targetRoom: RoomState,
-    targetRound: number,
-    results: readonly RoundResult[],
-  ): void => {
-    targetRoom.roundResults[targetRound] = [...results];
-
-    const duplicateGroups = new Set<string>();
-    for (const res of results) {
-      const player = getOwnRecordValue(targetRoom.players, res.playerId);
-      if (!player) continue;
-
-      player.score += res.points;
-
-      if (res.status === "valid") {
-        player.validRounds += 1;
-        if (res.rank === 1) {
-          player.streak += 1;
-          player.firstPlaceCount += 1;
-        } else {
-          player.streak = 0;
-        }
-        if (res.count > 0) {
-          player.bestRarityCount =
-            player.bestRarityCount === null
-              ? res.count
-              : Math.min(player.bestRarityCount, res.count);
-
-          if (!targetRoom.rarestOverall || res.count < targetRoom.rarestOverall.count) {
-            targetRoom.rarestOverall = createNameHighlightRecord(res, targetRound);
-          }
-          updateMostCommonHighlight(targetRoom, res, targetRound);
-        }
-      } else {
-        player.streak = 0;
-        if (res.status === "duplicate") {
-          duplicateGroups.add(res.canonicalName || res.submittedName);
-          updateMostCommonHighlight(targetRoom, res, targetRound);
-        }
-      }
-    }
-
-    targetRoom.totalDuplicateCollisions += duplicateGroups.size;
-    const scoringForAwards = scoringLoader.get();
-    if (scoringForAwards) {
-      targetRoom.mostConsistentPlayer = scoringForAwards.computeMostConsistent(targetRoom);
-    }
-  };
-
   const finalizeRound = async (options?: {
     flushPendingBots?: boolean;
     allowRetry?: boolean;
@@ -3302,7 +3205,7 @@ export function mountNamesisApp(
 
     pendingFlushBotsOnRetry = false;
     room.scoringError = null;
-    applyRoundResultsToRoom(room, targetRound, results);
+    scoringLoader.get()?.applyRoundResultsToRoom(room, targetRound, results);
     room.isFinalizingRound = false;
     room.isPaused = false;
     room.roundRemainingMs = 0;
@@ -3331,7 +3234,12 @@ export function mountNamesisApp(
     if (!existingSkipped.includes(targetRound)) {
       room.skippedRounds = [...existingSkipped, targetRound];
     }
-    applyRoundResultsToRoom(room, targetRound, []);
+    const scoringForSkip = scoringLoader.get();
+    if (scoringForSkip) {
+      scoringForSkip.applyRoundResultsToRoom(room, targetRound, []);
+    } else {
+      room.roundResults[targetRound] = [];
+    }
     room.isFinalizingRound = false;
     room.isPaused = false;
     room.roundRemainingMs = 0;
@@ -3357,53 +3265,53 @@ export function mountNamesisApp(
       if (activeDailyChallenge && localPlayerId) {
         const soloPlayer = getOwnRecordValue(room.players, localPlayerId);
         if (soloPlayer) {
-          const standings = scoringMod
-            ? scoringMod.rankLeaderboard(
-                Object.values(room.players),
-                undefined,
-                room.settings.country,
-              )
-            : [];
-          const soloEntry = standings.find((entry) => entry.player.id === localPlayerId);
-          const rounds = scoringMod
-            ? scoringMod.extractDailyRoundOutcomes(room, localPlayerId, DAILY_ROUNDS_COUNT)
-            : [];
-          const recorded = recordDailyChallengeResult(
-            {
+          if (scoringMod) {
+            const standings = scoringMod.rankLeaderboard(
+              Object.values(room.players),
+              undefined,
+              room.settings.country,
+            );
+            const soloEntry = standings.find((entry) => entry.player.id === localPlayerId);
+            const rounds = scoringMod.extractDailyRoundOutcomes(
+              room,
+              localPlayerId,
+              DAILY_ROUNDS_COUNT,
+            );
+            const recorded = scoringMod.recordDailyChallengeResult(
+              {
+                dateKey: activeDailyChallenge.dateKey,
+                puzzleNumber: activeDailyChallenge.puzzleNumber,
+                score: soloPlayer.score,
+                rank: soloEntry?.rank ?? 1,
+                rounds,
+              },
+              undefined,
+              activeCountry,
+            );
+            const todayDateKey = getDailyDateKey(undefined, activeCountry);
+            lastDailyPodiumInfo = {
               dateKey: activeDailyChallenge.dateKey,
               puzzleNumber: activeDailyChallenge.puzzleNumber,
-              score: soloPlayer.score,
-              rank: soloEntry?.rank ?? 1,
-              rounds,
-            },
-            undefined,
-            activeCountry,
-          );
-          const todayDateKey = getDailyDateKey(undefined, activeCountry);
-          lastDailyPodiumInfo = {
-            dateKey: activeDailyChallenge.dateKey,
-            puzzleNumber: activeDailyChallenge.puzzleNumber,
-            score: recorded.result.score,
-            streak: getEffectiveDailyStreak(recorded.state, todayDateKey),
-            bestStreak: recorded.state.bestStreak,
-            rounds: recorded.result.rounds,
-            challenger: activeDailyChallenge.challenger ?? null,
-          };
+              score: recorded.result.score,
+              streak: getEffectiveDailyStreak(recorded.state, todayDateKey),
+              bestStreak: recorded.state.bestStreak,
+              rounds: recorded.result.rounds,
+              challenger: activeDailyChallenge.challenger ?? null,
+            };
+          }
         }
       } else if (isSoloSession && localPlayerId) {
         const soloPlayer = getOwnRecordValue(room.players, localPlayerId);
-        if (soloPlayer) {
-          const standings = scoringMod
-            ? scoringMod.rankLeaderboard(
-                Object.values(room.players),
-                undefined,
-                room.settings.country,
-              )
-            : [];
+        if (soloPlayer && scoringMod) {
+          const standings = scoringMod.rankLeaderboard(
+            Object.values(room.players),
+            undefined,
+            room.settings.country,
+          );
           const soloEntry = standings.find((entry) => entry.player.id === localPlayerId);
-          const matchRarest = findPlayerRarestValidName(room, localPlayerId);
+          const matchRarest = scoringMod.findPlayerRarestValidName(room, localPlayerId);
           lastSoloMatchRarest = matchRarest;
-          lastSoloPodiumRecord = recordSoloGameResult(
+          lastSoloPodiumRecord = scoringMod.recordSoloGameResult(
             {
               won: soloEntry?.rank === 1,
               score: soloPlayer.score,
