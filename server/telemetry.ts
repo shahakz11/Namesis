@@ -1,3 +1,25 @@
+import {
+  ALLOWED_DIAGNOSTIC_METADATA_KEY_SET,
+  ALLOWED_DIAGNOSTIC_METADATA_KEYS,
+  MAX_TELEMETRY_MESSAGE_LENGTH,
+  MAX_TELEMETRY_METADATA_VALUE_LENGTH,
+  MAX_TELEMETRY_NAME_LENGTH,
+  MAX_TELEMETRY_STACK_LENGTH,
+  SAFE_RELEASE_REGEX,
+  SAFE_SCOPE_REGEX,
+  scrubTelemetryPath,
+  scrubTelemetryString,
+  type TelemetryAppPhase,
+  type TelemetryDiagnosticLevel,
+  type TelemetryDiagnosticMetadata,
+  type TelemetryDiagnosticMetadataKey,
+  type TelemetryDiagnosticMetadataValue,
+  type TelemetryErrorKind,
+  VALID_TELEMETRY_APP_PHASES,
+  VALID_TELEMETRY_DIAGNOSTIC_LEVELS,
+  VALID_TELEMETRY_ERROR_KINDS,
+  type ValidatedTelemetryPayload,
+} from "../shared/telemetry.js";
 import { extractClientIp } from "./clientIp.js";
 import {
   buildIngestHeaders,
@@ -21,60 +43,17 @@ export const TELEMETRY_RATE_LIMIT_WINDOW_MS = 60_000; // 1 minute
 export const TELEMETRY_RATE_LIMIT_MAX_REQUESTS = 30;
 const MAX_TELEMETRY_RATE_LIMIT_BUCKETS = 2_000;
 
-export type TelemetryErrorKind =
-  "error" | "unhandledrejection" | "preload_error" | "mount_error" | "boot_timeout" | "diagnostic";
-
-export type TelemetryDiagnosticLevel = "error" | "warn";
-
-export const ALLOWED_DIAGNOSTIC_METADATA_KEYS = [
-  "failureStage",
-  "country",
-  "httpStatus",
-  "transportMode",
-  "errorKind",
-  "errorCode",
-  "rttMs",
-  "attempt",
-  "phase",
-  "storageKind",
-  "action",
-  "reason",
-  "source",
-  "component",
-  "recoverable",
-] as const;
-
-export type TelemetryDiagnosticMetadataKey = (typeof ALLOWED_DIAGNOSTIC_METADATA_KEYS)[number];
-export type TelemetryDiagnosticMetadataValue = string | number | boolean;
-export type TelemetryDiagnosticMetadata = Readonly<
-  Partial<Record<TelemetryDiagnosticMetadataKey, TelemetryDiagnosticMetadataValue>>
->;
-
-export type TelemetryAppPhase =
-  | "boot"
-  | "home"
-  | "room:lobby"
-  | "room:countdown"
-  | "room:input"
-  | "room:finalizing"
-  | "room:results"
-  | "room:podium"
-  | "unknown";
-
-export interface ValidatedTelemetryPayload {
-  readonly v: 1;
-  readonly kind: TelemetryErrorKind;
-  readonly name: string;
-  readonly message: string;
-  readonly stack?: string;
-  readonly phase: TelemetryAppPhase;
-  readonly release: string;
-  readonly path?: string;
-  readonly ts?: number;
-  readonly scope?: string;
-  readonly level?: TelemetryDiagnosticLevel;
-  readonly metadata?: TelemetryDiagnosticMetadata;
-}
+export {
+  ALLOWED_DIAGNOSTIC_METADATA_KEYS,
+  scrubTelemetryString,
+  type TelemetryAppPhase,
+  type TelemetryDiagnosticLevel,
+  type TelemetryDiagnosticMetadata,
+  type TelemetryDiagnosticMetadataKey,
+  type TelemetryDiagnosticMetadataValue,
+  type TelemetryErrorKind,
+  type ValidatedTelemetryPayload,
+};
 
 export interface TelemetryRequestContext {
   readonly ip?: string;
@@ -122,55 +101,7 @@ const ALLOWED_KEYS: ReadonlySet<string> = new Set([
   "metadata",
 ]);
 
-const VALID_KINDS: ReadonlySet<string> = new Set<TelemetryErrorKind>([
-  "error",
-  "unhandledrejection",
-  "preload_error",
-  "mount_error",
-  "boot_timeout",
-  "diagnostic",
-]);
-
-const VALID_DIAGNOSTIC_LEVELS: ReadonlySet<string> = new Set<TelemetryDiagnosticLevel>([
-  "error",
-  "warn",
-]);
-
-const ALLOWED_DIAGNOSTIC_METADATA_KEY_SET: ReadonlySet<string> = new Set(
-  ALLOWED_DIAGNOSTIC_METADATA_KEYS,
-);
-
-const VALID_PHASES: ReadonlySet<string> = new Set<TelemetryAppPhase>([
-  "boot",
-  "home",
-  "room:lobby",
-  "room:countdown",
-  "room:input",
-  "room:finalizing",
-  "room:results",
-  "room:podium",
-  "unknown",
-]);
-
-const SAFE_RELEASE_REGEX = /^[A-Za-z0-9._-]{1,64}$/;
-const SAFE_SCOPE_REGEX = /^[A-Za-z0-9._:-]{1,80}$/;
-const MAX_NAME_LENGTH = 120;
-const MAX_MESSAGE_LENGTH = 1000;
-const MAX_STACK_LENGTH = 4000;
-const MAX_PATH_LENGTH = 200;
-const MAX_METADATA_VALUE_LENGTH = 120;
 const MAX_TS_MS = 86_400_000 * 7;
-
-const REDACTED = "[redacted]";
-const URL_QUERY_OR_HASH_REGEX = /(https?:\/\/[^\s"'`<>?#]+)(?:\?[^\s"'`<>#]*)?(?:#[^\s"'`<>]*)?/gi;
-const RELATIVE_SENSITIVE_QUERY_REGEX =
-  /([?&](?:room|roomCode|token|hostToken|clientToken|reconnectToken)=)[^\s&#"'`<>]*/gi;
-const STANDALONE_QUERY_REGEX = /(\/[A-Za-z0-9._~/-]*)\?[^\s"'`<>#]+(?:#[^\s"'`<>]*)?/g;
-const JSON_RECONNECT_TOKENS_MAP_REGEX = /("playerReconnectTokens"\s*:\s*)\{[^}]*\}/gi;
-const JSON_SECRET_FIELD_REGEX =
-  /("(?:hostToken|clientToken|reconnectToken|relayHostToken|nickname|hostNickname|assignedNickname|playerName|roomCode)"\s*:\s*)"(?:[^"\\]|\\.)*"/gi;
-const KV_SECRET_FIELD_REGEX =
-  /\b(hostToken|clientToken|reconnectToken|relayHostToken|nickname|hostNickname|assignedNickname|playerName|roomCode)\s*([=:])\s*(?:"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|[^\s,;&)\]}>"']+)/gi;
 
 const telemetryRateLimiter = createSlidingWindowRateLimiter({
   windowMs: TELEMETRY_RATE_LIMIT_WINDOW_MS,
@@ -182,47 +113,8 @@ const telemetryLogger = createStructuredLogger<TelemetryLogRecord>([
   "RELAY_LOG_LEVEL",
 ]);
 
-export function scrubTelemetryString(
-  raw: string,
-  maxLength: number,
-  preserveNewlines = false,
-): string {
-  let text = raw;
-  text = text.replace(URL_QUERY_OR_HASH_REGEX, "$1");
-  text = text.replace(RELATIVE_SENSITIVE_QUERY_REGEX, `$1${REDACTED}`);
-  text = text.replace(STANDALONE_QUERY_REGEX, "$1");
-  text = text.replace(JSON_RECONNECT_TOKENS_MAP_REGEX, `$1"${REDACTED}"`);
-  text = text.replace(JSON_SECRET_FIELD_REGEX, `$1"${REDACTED}"`);
-  text = text.replace(KV_SECRET_FIELD_REGEX, `$1$2${REDACTED}`);
-
-  if (preserveNewlines) {
-    text = text
-      .replace(/\r\n?/g, "\n")
-      // biome-ignore lint/suspicious/noControlCharactersInRegex: strip non-printable control characters except newline
-      .replace(/[\x00-\x09\x0b-\x1f\x7f]/g, "");
-  } else {
-    text = text
-      .replace(/[\r\n\t]+/g, " ")
-      // biome-ignore lint/suspicious/noControlCharactersInRegex: strip non-printable control characters
-      .replace(/[\x00-\x1f\x7f]/g, "");
-  }
-
-  const trimmed = text.trim();
-  if (trimmed.length <= maxLength) {
-    return trimmed;
-  }
-  return `${trimmed.slice(0, Math.max(0, maxLength - 3))}...`;
-}
-
 export function scrubTelemetryPathServer(rawPath: string): string {
-  const withoutHash = rawPath.split("#")[0] ?? "/";
-  const withoutQuery = withoutHash.split("?")[0] ?? "/";
-  const cleaned = withoutQuery
-    // biome-ignore lint/suspicious/noControlCharactersInRegex: strip non-printable control characters
-    .replace(/[\x00-\x1f\x7f]/g, "")
-    .trim();
-  if (!cleaned) return "/";
-  return cleaned.slice(0, MAX_PATH_LENGTH);
+  return scrubTelemetryPath(rawPath);
 }
 
 export function validateTelemetryPayload(
@@ -239,7 +131,7 @@ export function validateTelemetryPayload(
     return { ok: false, error: "UNSUPPORTED_VERSION" };
   }
   const kind = raw["kind"];
-  if (typeof kind !== "string" || !VALID_KINDS.has(kind)) {
+  if (typeof kind !== "string" || !VALID_TELEMETRY_ERROR_KINDS.has(kind)) {
     return { ok: false, error: "INVALID_KIND" };
   }
   const rawName = raw["name"];
@@ -255,7 +147,7 @@ export function validateTelemetryPayload(
     return { ok: false, error: "INVALID_STACK" };
   }
   const phase = raw["phase"];
-  if (typeof phase !== "string" || !VALID_PHASES.has(phase)) {
+  if (typeof phase !== "string" || !VALID_TELEMETRY_APP_PHASES.has(phase)) {
     return { ok: false, error: "INVALID_PHASE" };
   }
   const release = raw["release"];
@@ -294,7 +186,7 @@ export function validateTelemetryPayload(
   const rawLevel = raw["level"];
   let level: TelemetryDiagnosticLevel | undefined;
   if (rawLevel !== undefined) {
-    if (typeof rawLevel !== "string" || !VALID_DIAGNOSTIC_LEVELS.has(rawLevel)) {
+    if (typeof rawLevel !== "string" || !VALID_TELEMETRY_DIAGNOSTIC_LEVELS.has(rawLevel)) {
       return { ok: false, error: "INVALID_LEVEL" };
     }
     level = rawLevel as TelemetryDiagnosticLevel;
@@ -324,7 +216,7 @@ export function validateTelemetryPayload(
         }
         sanitizedMetadata[typedKey] = val;
       } else if (typeof val === "string") {
-        const scrubbed = scrubTelemetryString(val, MAX_METADATA_VALUE_LENGTH, false);
+        const scrubbed = scrubTelemetryString(val, MAX_TELEMETRY_METADATA_VALUE_LENGTH, false);
         if (scrubbed.length > 0) {
           sanitizedMetadata[typedKey] = scrubbed;
         }
@@ -337,15 +229,15 @@ export function validateTelemetryPayload(
     }
   }
 
-  const name = scrubTelemetryString(rawName, MAX_NAME_LENGTH, false);
-  const message = scrubTelemetryString(rawMessage, MAX_MESSAGE_LENGTH, false);
+  const name = scrubTelemetryString(rawName, MAX_TELEMETRY_NAME_LENGTH, false);
+  const message = scrubTelemetryString(rawMessage, MAX_TELEMETRY_MESSAGE_LENGTH, false);
   if (!name || !message) {
     return { ok: false, error: "INVALID_MESSAGE" };
   }
 
   const stack =
     typeof rawStack === "string" && rawStack.trim().length > 0
-      ? scrubTelemetryString(rawStack, MAX_STACK_LENGTH, true)
+      ? scrubTelemetryString(rawStack, MAX_TELEMETRY_STACK_LENGTH, true)
       : undefined;
 
   const path = typeof rawPath === "string" ? scrubTelemetryPathServer(rawPath) : undefined;

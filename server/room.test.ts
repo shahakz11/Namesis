@@ -5800,4 +5800,131 @@ describe("saturated rate limiter batch eviction and throttled sweeps", () => {
     expect(recentLimited.status).toBe(429);
     expect(Number(recentLimited.headers.get("Retry-After"))).toBeGreaterThanOrEqual(1);
   });
+
+  it("accepts valid SET_READY and CLAIM_SEAT payloads via shared clientMessage validator and rejects malformed ones", async () => {
+    const openRes = await post({
+      action: "host_open",
+      code: "SEAT1",
+      hostToken: "host-token-seat1",
+    });
+    expect(openRes.status).toBe(200);
+
+    // Register sender with an initial JOIN
+    const joinRes = await post({
+      action: "client_send",
+      code: "SEAT1",
+      senderId: "sender-seat1",
+      payload: {
+        type: "JOIN",
+        playerId: "player-seat1",
+        nickname: "Dana",
+        asSpectator: true,
+      },
+    });
+    expect(joinRes.status).toBe(200);
+    const clientToken = joinRes.data["clientToken"] as string;
+    expect(typeof clientToken).toBe("string");
+
+    // Valid CLAIM_SEAT with optional fields
+    const claimSeatRes = await post({
+      action: "client_send",
+      code: "SEAT1",
+      senderId: "sender-seat1",
+      clientToken,
+      payload: {
+        type: "CLAIM_SEAT",
+        playerId: "player-seat1",
+        nickname: "Dana",
+        avatarEmoji: "🦊",
+        avatarColor: "emerald",
+      },
+    });
+    expect(claimSeatRes.status).toBe(200);
+    expect(claimSeatRes.data["ok"]).toBe(true);
+
+    // Valid SET_READY
+    const setReadyRes = await post({
+      action: "client_send",
+      code: "SEAT1",
+      senderId: "sender-seat1",
+      clientToken,
+      payload: {
+        type: "SET_READY",
+        playerId: "player-seat1",
+        ready: true,
+      },
+    });
+    expect(setReadyRes.status).toBe(200);
+    expect(setReadyRes.data["ok"]).toBe(true);
+
+    // Verify both messages arrived in the host inbox
+    const hostPoll = await post({
+      action: "host_poll",
+      code: "SEAT1",
+      hostToken: "host-token-seat1",
+      afterSeq: 0,
+    });
+    expect(hostPoll.status).toBe(200);
+    const messages = hostPoll.data["messages"] as Array<{ payload: Record<string, unknown> }>;
+    expect(messages.map((m) => m.payload["type"])).toEqual(["JOIN", "CLAIM_SEAT", "SET_READY"]);
+
+    // Malformed SET_READY (non-boolean ready, unknown extra field) -> 400 INVALID_PAYLOAD
+    const badReadyType = await post({
+      action: "client_send",
+      code: "SEAT1",
+      senderId: "sender-seat1",
+      clientToken,
+      payload: {
+        type: "SET_READY",
+        playerId: "player-seat1",
+        ready: "yes",
+      },
+    });
+    expect(badReadyType.status).toBe(400);
+    expect(badReadyType.data).toEqual({ ok: false, error: "INVALID_PAYLOAD" });
+
+    const badReadyExtra = await post({
+      action: "client_send",
+      code: "SEAT1",
+      senderId: "sender-seat1",
+      clientToken,
+      payload: {
+        type: "SET_READY",
+        playerId: "player-seat1",
+        ready: true,
+        unexpected: 1,
+      },
+    });
+    expect(badReadyExtra.status).toBe(400);
+    expect(badReadyExtra.data).toEqual({ ok: false, error: "INVALID_PAYLOAD" });
+
+    // Malformed CLAIM_SEAT (invalid avatarEmoji, unknown extra field) -> 400 INVALID_PAYLOAD
+    const badClaimEmoji = await post({
+      action: "client_send",
+      code: "SEAT1",
+      senderId: "sender-seat1",
+      clientToken,
+      payload: {
+        type: "CLAIM_SEAT",
+        playerId: "player-seat1",
+        avatarEmoji: "👾",
+      },
+    });
+    expect(badClaimEmoji.status).toBe(400);
+    expect(badClaimEmoji.data).toEqual({ ok: false, error: "INVALID_PAYLOAD" });
+
+    const badClaimExtra = await post({
+      action: "client_send",
+      code: "SEAT1",
+      senderId: "sender-seat1",
+      clientToken,
+      payload: {
+        type: "CLAIM_SEAT",
+        playerId: "player-seat1",
+        asSpectator: false,
+      },
+    });
+    expect(badClaimExtra.status).toBe(400);
+    expect(badClaimExtra.data).toEqual({ ok: false, error: "INVALID_PAYLOAD" });
+  });
 });

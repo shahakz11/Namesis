@@ -16,6 +16,24 @@
 import type { CountryCode } from "@/engine/normalize";
 import { nowRelativeMs, sendTelemetryPayload } from "@/telemetry/transport";
 import {
+  type RumBatchPayloadBase,
+  type RumChunkEventPayload,
+  type RumConnectionType,
+  type RumDeviceClass,
+  type RumNavigationType,
+  type RumShardEventPayload,
+  type RumVitalEventPayload,
+  type RumVitalName,
+  type RumVitalRating,
+  SAFE_CHUNK_NAME_REGEX,
+  SAFE_SESSION_ID_REGEX,
+  VALID_CONNECTION_TYPES,
+  VALID_DEVICE_CLASSES,
+  VALID_NAVIGATION_TYPES,
+  VALID_VITAL_NAMES,
+  VALID_VITAL_RATINGS,
+} from "../../shared/rum.js";
+import {
   __resetRumScreenPhaseForTests,
   formatRumScreenPhase,
   getRumScreenPhase,
@@ -27,6 +45,7 @@ import {
   VALID_SCREEN_PHASES,
 } from "./rumState";
 
+export type { RumConnectionType, RumDeviceClass, RumNavigationType, RumVitalName, RumVitalRating };
 export {
   formatRumScreenPhase,
   getRumScreenPhase,
@@ -36,56 +55,22 @@ export {
   setRumScreenPhase,
 };
 
-export type RumDeviceClass = "mobile" | "tablet" | "desktop";
-
-export type RumConnectionType = "slow-2g" | "2g" | "3g" | "4g" | "unknown";
-
-export type RumVitalName = "LCP" | "INP" | "CLS" | "FCP" | "TTFB";
-
-export type RumVitalRating = "good" | "needs-improvement" | "poor";
-
-export type RumNavigationType =
-  "navigate" | "reload" | "back-forward" | "back-forward-cache" | "prerender" | "restore";
-
-export interface RumVitalEvent {
-  readonly kind: "vital";
-  readonly name: RumVitalName;
-  readonly value: number;
-  readonly rating: RumVitalRating;
-  readonly delta?: number;
-  readonly navigationType?: RumNavigationType;
-  readonly phase: RumScreenPhase;
+export interface RumVitalEvent extends RumVitalEventPayload {
   readonly ts: number;
 }
 
-export interface RumChunkEvent {
-  readonly kind: "chunk";
-  readonly chunk: string;
-  readonly durationMs: number;
-  readonly outcome: "ok" | "error";
-  readonly phase: RumScreenPhase;
+export interface RumChunkEvent extends RumChunkEventPayload {
   readonly ts: number;
 }
 
-export interface RumShardEvent {
-  readonly kind: "shard";
+export interface RumShardEvent extends RumShardEventPayload {
   readonly country: CountryCode;
-  readonly durationMs: number;
-  readonly outcome: "ok" | "http_error" | "network_error";
-  readonly httpStatus?: number;
-  readonly phase: RumScreenPhase;
   readonly ts: number;
 }
 
 export type RumEvent = RumVitalEvent | RumChunkEvent | RumShardEvent;
 
-export interface RumBatchPayload {
-  readonly v: 1;
-  readonly sessionId: string;
-  readonly deviceClass: RumDeviceClass;
-  readonly connectionType: RumConnectionType;
-  readonly events: readonly RumEvent[];
-}
+export type RumBatchPayload = RumBatchPayloadBase<RumEvent>;
 
 export interface WebVitalsMetricLike {
   readonly name: string;
@@ -117,41 +102,6 @@ export const DEFAULT_RUM_ENDPOINT = "/api/rum";
 export const DEFAULT_RUM_SAMPLE_RATE = 0.1;
 export const MAX_RUM_QUEUE_SIZE = 50;
 export const AUTO_FLUSH_BATCH_SIZE = 25;
-
-const VALID_VITAL_NAMES: ReadonlySet<string> = new Set<RumVitalName>([
-  "LCP",
-  "INP",
-  "CLS",
-  "FCP",
-  "TTFB",
-]);
-const VALID_VITAL_RATINGS: ReadonlySet<string> = new Set<RumVitalRating>([
-  "good",
-  "needs-improvement",
-  "poor",
-]);
-const VALID_NAVIGATION_TYPES: ReadonlySet<string> = new Set<RumNavigationType>([
-  "navigate",
-  "reload",
-  "back-forward",
-  "back-forward-cache",
-  "prerender",
-  "restore",
-]);
-const VALID_DEVICE_CLASSES: ReadonlySet<string> = new Set<RumDeviceClass>([
-  "mobile",
-  "tablet",
-  "desktop",
-]);
-const VALID_CONNECTION_TYPES: ReadonlySet<string> = new Set<RumConnectionType>([
-  "slow-2g",
-  "2g",
-  "3g",
-  "4g",
-  "unknown",
-]);
-const SAFE_CHUNK_NAME_REGEX = /^[A-Za-z0-9_-]{1,48}$/;
-const SAFE_SESSION_ID_REGEX = /^[A-Za-z0-9_-]{8,64}$/;
 
 interface NavigatorWithConnection extends Navigator {
   readonly connection?: {

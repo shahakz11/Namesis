@@ -21,37 +21,35 @@ import {
 } from "@/telemetry/errorReporter";
 import { getRumScreenPhase } from "@/telemetry/rum";
 import { nowRelativeMs, sendTelemetryPayload } from "@/telemetry/transport";
+import {
+  ALLOWED_DIAGNOSTIC_METADATA_KEY_SET,
+  ALLOWED_DIAGNOSTIC_METADATA_KEYS,
+  MAX_TELEMETRY_METADATA_VALUE_LENGTH,
+  MAX_TELEMETRY_NAME_LENGTH,
+  type TelemetryDiagnosticLevel,
+  type TelemetryDiagnosticMetadata,
+  type TelemetryDiagnosticMetadataKey,
+  type TelemetryDiagnosticMetadataValue,
+  VALID_TELEMETRY_APP_PHASES,
+} from "../../shared/telemetry.js";
 
-export type DiagnosticLevel = "error" | "warn" | "debug";
-export type DiagnosticTelemetryLevel = "error" | "warn";
+export type DiagnosticLevel = TelemetryDiagnosticLevel | "debug";
+export type DiagnosticTelemetryLevel = TelemetryDiagnosticLevel;
 
 export const MAX_DIAGNOSTIC_TELEMETRY_EVENTS_PER_SESSION = 10;
 export const DEFAULT_DIAGNOSTIC_WARN_SAMPLE_RATE = 0.25;
 export const DEFAULT_DIAGNOSTIC_ERROR_SAMPLE_RATE = 1;
 
-export const ALLOWED_DIAGNOSTIC_METADATA_KEYS = [
-  "failureStage",
-  "country",
-  "httpStatus",
-  "transportMode",
-  "errorKind",
-  "errorCode",
-  "rttMs",
-  "attempt",
-  "phase",
-  "storageKind",
-  "action",
-  "reason",
-  "source",
-  "component",
-  "recoverable",
-] as const;
+export {
+  ALLOWED_DIAGNOSTIC_METADATA_KEYS,
+  type TelemetryDiagnosticMetadata as DiagnosticMetadata,
+  type TelemetryDiagnosticMetadataKey as DiagnosticMetadataKey,
+  type TelemetryDiagnosticMetadataValue as DiagnosticMetadataValue,
+};
 
-export type DiagnosticMetadataKey = (typeof ALLOWED_DIAGNOSTIC_METADATA_KEYS)[number];
-export type DiagnosticMetadataValue = string | number | boolean;
-export type DiagnosticMetadata = Readonly<
-  Partial<Record<DiagnosticMetadataKey, DiagnosticMetadataValue>>
->;
+type DiagnosticMetadataKey = TelemetryDiagnosticMetadataKey;
+type DiagnosticMetadataValue = TelemetryDiagnosticMetadataValue;
+type DiagnosticMetadata = TelemetryDiagnosticMetadata;
 
 export interface DiagnosticContext
   extends Partial<Record<DiagnosticMetadataKey, DiagnosticMetadataValue | null | undefined>> {
@@ -94,23 +92,8 @@ export interface DiagnosticTelemetryOptions {
   readonly rng?: () => number;
 }
 
-const VALID_APP_PHASES: ReadonlySet<string> = new Set<TelemetryAppPhase>([
-  "boot",
-  "home",
-  "room:lobby",
-  "room:countdown",
-  "room:input",
-  "room:finalizing",
-  "room:results",
-  "room:podium",
-  "unknown",
-]);
-
-const ALLOWED_METADATA_KEY_SET: ReadonlySet<string> = new Set(ALLOWED_DIAGNOSTIC_METADATA_KEYS);
 const MAX_SCOPE_LENGTH = 80;
-const MAX_ERROR_NAME_LENGTH = 120;
 const MAX_MESSAGE_LENGTH = 300;
-const MAX_METADATA_VALUE_LENGTH = 120;
 const SAFE_SCOPE_REGEX = /^[A-Za-z0-9._:-]+$/;
 
 const registeredSinks = new Set<DiagnosticSink>();
@@ -218,7 +201,7 @@ export function normalizeDiagnosticError(
 
   const knownSecrets = sensitiveValues ?? collectKnownSensitiveStrings();
   const errorName =
-    scrubTelemetryText(rawName || "Error", MAX_ERROR_NAME_LENGTH, {
+    scrubTelemetryText(rawName || "Error", MAX_TELEMETRY_NAME_LENGTH, {
       sensitiveValues: knownSecrets,
     }) || "Error";
   const message =
@@ -250,7 +233,7 @@ function sanitizeMetadata(
 
   const result: Partial<Record<DiagnosticMetadataKey, DiagnosticMetadataValue>> = {};
   for (const key of Object.keys(context)) {
-    if (!ALLOWED_METADATA_KEY_SET.has(key)) {
+    if (!ALLOWED_DIAGNOSTIC_METADATA_KEY_SET.has(key)) {
       continue;
     }
     const typedKey = key as DiagnosticMetadataKey;
@@ -265,7 +248,7 @@ function sanitizeMetadata(
         result[typedKey] = rawValue;
       }
     } else if (typeof rawValue === "string") {
-      const scrubbed = scrubTelemetryText(rawValue, MAX_METADATA_VALUE_LENGTH, {
+      const scrubbed = scrubTelemetryText(rawValue, MAX_TELEMETRY_METADATA_VALUE_LENGTH, {
         sensitiveValues,
       });
       if (scrubbed.length > 0) {
@@ -342,7 +325,7 @@ function isVitestRuntime(): boolean {
 
 function resolveDiagnosticPhase(metadata: DiagnosticMetadata): TelemetryAppPhase {
   const metaPhase = metadata.phase;
-  if (typeof metaPhase === "string" && VALID_APP_PHASES.has(metaPhase)) {
+  if (typeof metaPhase === "string" && VALID_TELEMETRY_APP_PHASES.has(metaPhase)) {
     return metaPhase as TelemetryAppPhase;
   }
   try {

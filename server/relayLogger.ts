@@ -1,6 +1,12 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import {
+  JSON_SECRET_FIELD_REGEX,
+  KV_SECRET_FIELD_REGEX,
+  REDACTED,
+  URL_QUERY_OR_HASH_REGEX,
+} from "../shared/telemetry.js";
+import {
   type CloudLogSeverity,
   createStructuredLogger,
   type LogLevel,
@@ -85,12 +91,6 @@ const ALLOWED_SERVER_DIAGNOSTIC_KEY_SET: ReadonlySet<string> = new Set(
 );
 const MAX_SAFE_ERROR_MESSAGE_LENGTH = 200;
 const MAX_SAFE_METADATA_VALUE_LENGTH = 120;
-const REDACTED = "[redacted]";
-const URL_QUERY_OR_HASH_REGEX = /(https?:\/\/[^\s"'`<>?#]+)(?:\?[^\s"'`<>#]*)?(?:#[^\s"'`<>]*)?/gi;
-const JSON_SECRET_FIELD_REGEX =
-  /("(?:hostToken|clientToken|reconnectToken|relayHostToken|nickname|hostNickname|assignedNickname|playerName|roomCode)"\s*:\s*)"(?:[^"\\]|\\.)*"/gi;
-const KV_SECRET_FIELD_REGEX =
-  /\b(hostToken|clientToken|reconnectToken|relayHostToken|nickname|hostNickname|assignedNickname|playerName|roomCode)\s*([=:])\s*(?:"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|[^\s,;&)\]}>"']+)/gi;
 
 const processHashSalt = randomBytes(32).toString("hex");
 const requestContextStorage = new AsyncLocalStorage<ActiveRelayRequestContext>();

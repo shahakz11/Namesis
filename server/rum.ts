@@ -1,3 +1,24 @@
+import {
+  type RumBatchPayloadBase,
+  type RumChunkEventPayload,
+  type RumConnectionType,
+  type RumDeviceClass,
+  type RumEventPayload,
+  type RumNavigationType,
+  type RumScreenPhase,
+  type RumShardEventPayload,
+  type RumVitalEventPayload,
+  type RumVitalName,
+  type RumVitalRating,
+  SAFE_CHUNK_NAME_REGEX,
+  SAFE_SESSION_ID_REGEX,
+  VALID_CONNECTION_TYPES,
+  VALID_DEVICE_CLASSES,
+  VALID_NAVIGATION_TYPES,
+  VALID_SCREEN_PHASES,
+  VALID_VITAL_NAMES,
+  VALID_VITAL_RATINGS,
+} from "../shared/rum.js";
 import { extractClientIp } from "./clientIp.js";
 import {
   buildIngestHeaders,
@@ -22,62 +43,22 @@ export const RUM_RATE_LIMIT_WINDOW_MS = 60_000; // 1 minute
 export const RUM_RATE_LIMIT_MAX_REQUESTS = 30;
 const MAX_RUM_RATE_LIMIT_BUCKETS = 2_000;
 
-export type RumScreenPhase =
-  | "home"
-  | "room:lobby"
-  | "room:countdown"
-  | "room:input"
-  | "room:finalizing"
-  | "room:results"
-  | "room:podium";
+export type {
+  RumBatchPayloadBase as ValidatedRumPayload,
+  RumChunkEventPayload as ValidatedRumChunkEvent,
+  RumConnectionType,
+  RumDeviceClass,
+  RumEventPayload as ValidatedRumEvent,
+  RumNavigationType,
+  RumScreenPhase,
+  RumShardEventPayload as ValidatedRumShardEvent,
+  RumVitalEventPayload as ValidatedRumVitalEvent,
+  RumVitalName,
+  RumVitalRating,
+};
 
-export type RumDeviceClass = "mobile" | "tablet" | "desktop";
-export type RumConnectionType = "slow-2g" | "2g" | "3g" | "4g" | "unknown";
-export type RumVitalName = "LCP" | "INP" | "CLS" | "FCP" | "TTFB";
-export type RumVitalRating = "good" | "needs-improvement" | "poor";
-export type RumNavigationType =
-  "navigate" | "reload" | "back-forward" | "back-forward-cache" | "prerender" | "restore";
-
-export interface ValidatedRumVitalEvent {
-  readonly kind: "vital";
-  readonly name: RumVitalName;
-  readonly value: number;
-  readonly rating: RumVitalRating;
-  readonly delta?: number;
-  readonly navigationType?: RumNavigationType;
-  readonly phase: RumScreenPhase;
-  readonly ts?: number;
-}
-
-export interface ValidatedRumChunkEvent {
-  readonly kind: "chunk";
-  readonly chunk: string;
-  readonly durationMs: number;
-  readonly outcome: "ok" | "error";
-  readonly phase: RumScreenPhase;
-  readonly ts?: number;
-}
-
-export interface ValidatedRumShardEvent {
-  readonly kind: "shard";
-  readonly country: "IL" | "US";
-  readonly durationMs: number;
-  readonly outcome: "ok" | "http_error" | "network_error";
-  readonly httpStatus?: number;
-  readonly phase: RumScreenPhase;
-  readonly ts?: number;
-}
-
-export type ValidatedRumEvent =
-  ValidatedRumVitalEvent | ValidatedRumChunkEvent | ValidatedRumShardEvent;
-
-export interface ValidatedRumPayload {
-  readonly v: 1;
-  readonly sessionId: string;
-  readonly deviceClass: RumDeviceClass;
-  readonly connectionType: RumConnectionType;
-  readonly events: readonly ValidatedRumEvent[];
-}
+type ValidatedRumEvent = RumEventPayload;
+type ValidatedRumPayload = RumBatchPayloadBase<ValidatedRumEvent>;
 
 export interface RumRequestContext {
   readonly ip?: string;
@@ -144,55 +125,6 @@ const ALLOWED_SHARD_KEYS: ReadonlySet<string> = new Set([
   "ts",
 ]);
 
-const VALID_SCREEN_PHASES: ReadonlySet<string> = new Set<RumScreenPhase>([
-  "home",
-  "room:lobby",
-  "room:countdown",
-  "room:input",
-  "room:finalizing",
-  "room:results",
-  "room:podium",
-]);
-
-const VALID_DEVICE_CLASSES: ReadonlySet<string> = new Set<RumDeviceClass>([
-  "mobile",
-  "tablet",
-  "desktop",
-]);
-
-const VALID_CONNECTION_TYPES: ReadonlySet<string> = new Set<RumConnectionType>([
-  "slow-2g",
-  "2g",
-  "3g",
-  "4g",
-  "unknown",
-]);
-
-const VALID_VITAL_NAMES: ReadonlySet<string> = new Set<RumVitalName>([
-  "LCP",
-  "INP",
-  "CLS",
-  "FCP",
-  "TTFB",
-]);
-
-const VALID_VITAL_RATINGS: ReadonlySet<string> = new Set<RumVitalRating>([
-  "good",
-  "needs-improvement",
-  "poor",
-]);
-
-const VALID_NAVIGATION_TYPES: ReadonlySet<string> = new Set<RumNavigationType>([
-  "navigate",
-  "reload",
-  "back-forward",
-  "back-forward-cache",
-  "prerender",
-  "restore",
-]);
-
-const SAFE_SESSION_ID_REGEX = /^[A-Za-z0-9_-]{8,64}$/;
-const SAFE_CHUNK_NAME_REGEX = /^[A-Za-z0-9_-]{1,48}$/;
 const MAX_DURATION_MS = 300_000;
 const MAX_VITAL_MS = 600_000;
 const MAX_CLS_VALUE = 100;
