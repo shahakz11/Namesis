@@ -75,21 +75,23 @@ export {
   loadPwaInstallDismissedAt,
   loadSoloCareerStats,
   loadUiLanguage,
-  recordDailyChallengeResult,
-  recordSoloGameResult,
   type SavedHostSession,
   type SoloCareerStats,
   type SoloMatchRecordResult,
   type SoloRarestNameRecord,
   type StoredUiLanguage,
-  saveHostSession,
   savePlayerAvatar,
   savePlayerProfile,
-  savePlayerSession,
   savePwaInstallDismissedAt,
-  saveSoloCareerStats,
   saveUiLanguage,
 } from "./storage";
+export {
+  recordDailyChallengeResult,
+  recordSoloGameResult,
+  saveHostSession,
+  savePlayerSession,
+  saveSoloCareerStats,
+} from "./storageRecorders";
 export {
   buildDailyChallengeUrl,
   buildInviteUrl,

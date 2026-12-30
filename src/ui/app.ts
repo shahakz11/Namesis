@@ -58,15 +58,12 @@ import {
   loadPlayerProfile,
   loadPlayerSession,
   loadSoloCareerStats,
-  recordDailyChallengeResult,
-  recordSoloGameResult,
   type SavedHostSession,
+  type SavedPlayerSession,
   type SoloMatchRecordResult,
   type SoloRarestNameRecord,
-  saveHostSession,
   savePlayerAvatar,
   savePlayerProfile,
-  savePlayerSession,
 } from "@/network/storage";
 import { INVALID_REJOIN_REASON } from "@/network/storageKeys";
 import {
@@ -148,6 +145,7 @@ import {
   resultsScreenLoader,
   roomEngineLoader,
   scoringLoader,
+  storageRecordersLoader,
 } from "./lazyModules";
 import type {
   HostReconnectOverlayHandle,
@@ -2148,10 +2146,26 @@ export function mountNamesisApp(
     pendingHostStorageSave = false;
   };
 
+  const persistPlayerSession = (sessionPayload: SavedPlayerSession): void => {
+    const recorders = storageRecordersLoader.get();
+    if (recorders) {
+      recorders.savePlayerSession(sessionPayload);
+    } else {
+      void storageRecordersLoader
+        .load()
+        .then((mod) => {
+          mod.savePlayerSession(sessionPayload);
+        })
+        .catch(() => {
+          // Best-effort deferred player session persistence
+        });
+    }
+  };
+
   const persistHostSessionNow = (): void => {
     cancelPendingHostStorageSave();
     if (disposed || !room || role !== "host" || isSoloSession) return;
-    saveHostSession({
+    const sessionPayload: SavedHostSession = {
       roomCode: room.code,
       relayHostToken: hostTransport?.relayHostToken ?? "",
       relayPlayerSenders: hostTransport?.relayPlayerSenders,
@@ -2161,11 +2175,25 @@ export function mountNamesisApp(
       isSolo: false,
       room,
       savedAt: room.updatedAt,
-    });
+    };
+    const recorders = storageRecordersLoader.get();
+    if (recorders) {
+      recorders.saveHostSession(sessionPayload);
+    } else {
+      void storageRecordersLoader
+        .load()
+        .then((mod) => {
+          mod.saveHostSession(sessionPayload);
+        })
+        .catch(() => {
+          // Best-effort deferred host session persistence
+        });
+    }
   };
 
   const scheduleHostStorageSave = (): void => {
     if (disposed || !room || role !== "host" || isSoloSession) return;
+    storageRecordersLoader.prefetch();
     pendingHostStorageSave = true;
     if (hostStorageDebounceTimer !== null) {
       window.clearTimeout(hostStorageDebounceTimer);
@@ -3228,6 +3256,7 @@ export function mountNamesisApp(
     if (room.round >= room.settings.roundsCount) {
       const activeCountry = room.settings.country ?? DEFAULT_COUNTRY_CODE;
       const scoringMod = scoringLoader.get();
+      const recorders = storageRecordersLoader.get();
       if (activeDailyChallenge && localPlayerId) {
         const soloPlayer = getOwnRecordValue(room.players, localPlayerId);
         if (soloPlayer) {
@@ -3242,27 +3271,46 @@ export function mountNamesisApp(
           const rounds = scoringMod
             ? scoringMod.extractDailyRoundOutcomes(room, localPlayerId, DAILY_ROUNDS_COUNT)
             : [];
-          const recorded = recordDailyChallengeResult(
-            {
-              dateKey: activeDailyChallenge.dateKey,
-              puzzleNumber: activeDailyChallenge.puzzleNumber,
-              score: soloPlayer.score,
-              rank: soloEntry?.rank ?? 1,
-              rounds,
-            },
-            undefined,
-            activeCountry,
-          );
-          const todayDateKey = getDailyDateKey(undefined, activeCountry);
-          lastDailyPodiumInfo = {
+          const dailyRecordInput = {
             dateKey: activeDailyChallenge.dateKey,
             puzzleNumber: activeDailyChallenge.puzzleNumber,
-            score: recorded.result.score,
-            streak: getEffectiveDailyStreak(recorded.state, todayDateKey),
-            bestStreak: recorded.state.bestStreak,
-            rounds: recorded.result.rounds,
-            challenger: activeDailyChallenge.challenger ?? null,
+            score: soloPlayer.score,
+            rank: soloEntry?.rank ?? 1,
+            rounds,
           };
+          const challenger = activeDailyChallenge.challenger ?? null;
+          const applyDailyRecord = (mod: typeof import("@/network/storageRecorders")): void => {
+            const recorded = mod.recordDailyChallengeResult(
+              dailyRecordInput,
+              undefined,
+              activeCountry,
+            );
+            const todayDateKey = getDailyDateKey(undefined, activeCountry);
+            lastDailyPodiumInfo = {
+              dateKey: dailyRecordInput.dateKey,
+              puzzleNumber: dailyRecordInput.puzzleNumber,
+              score: recorded.result.score,
+              streak: getEffectiveDailyStreak(recorded.state, todayDateKey),
+              bestStreak: recorded.state.bestStreak,
+              rounds: recorded.result.rounds,
+              challenger,
+            };
+          };
+          if (recorders) {
+            applyDailyRecord(recorders);
+          } else {
+            void storageRecordersLoader
+              .load()
+              .then((mod) => {
+                applyDailyRecord(mod);
+                if (!disposed && room?.phase === "podium") {
+                  syncScreenView();
+                }
+              })
+              .catch(() => {
+                // Best-effort deferred daily challenge persistence
+              });
+          }
         }
       } else if (isSoloSession && localPlayerId) {
         const soloPlayer = getOwnRecordValue(room.players, localPlayerId);
@@ -3277,15 +3325,34 @@ export function mountNamesisApp(
           const soloEntry = standings.find((entry) => entry.player.id === localPlayerId);
           const matchRarest = findPlayerRarestValidName(room, localPlayerId);
           lastSoloMatchRarest = matchRarest;
-          lastSoloPodiumRecord = recordSoloGameResult(
-            {
-              won: soloEntry?.rank === 1,
-              score: soloPlayer.score,
-              rarestName: matchRarest,
-            },
-            undefined,
-            activeCountry,
-          );
+          const soloRecordInput = {
+            won: soloEntry?.rank === 1,
+            score: soloPlayer.score,
+            rarestName: matchRarest,
+          };
+          if (recorders) {
+            lastSoloPodiumRecord = recorders.recordSoloGameResult(
+              soloRecordInput,
+              undefined,
+              activeCountry,
+            );
+          } else {
+            void storageRecordersLoader
+              .load()
+              .then((mod) => {
+                lastSoloPodiumRecord = mod.recordSoloGameResult(
+                  soloRecordInput,
+                  undefined,
+                  activeCountry,
+                );
+                if (!disposed && room?.phase === "podium") {
+                  syncScreenView();
+                }
+              })
+              .catch(() => {
+                // Best-effort deferred solo stats persistence
+              });
+          }
         }
       }
       room.phase = "podium";
@@ -4790,7 +4857,7 @@ export function mountNamesisApp(
           const resolvedAvatarColor =
             syncedPromotedPlayer?.avatarColor ??
             (promotedFromSpectator ? preferredAvatar.color : activeAvatar.color);
-          savePlayerSession({
+          persistPlayerSession({
             playerId: ack.playerId,
             roomCode: code,
             nickname: finalNick,
@@ -5039,7 +5106,7 @@ export function mountNamesisApp(
         role = "player";
         promotedInSync = true;
         const currentSession = loadPlayerSession();
-        savePlayerSession({
+        persistPlayerSession({
           playerId: localPlayerId,
           roomCode: incoming.code,
           nickname: promotedSelf.nickname,
@@ -5071,7 +5138,7 @@ export function mountNamesisApp(
           currentSession.playerId === localPlayerId &&
           (currentSession.nickname !== syncedSelf.nickname || currentSession.role !== "player")
         ) {
-          savePlayerSession({
+          persistPlayerSession({
             ...currentSession,
             nickname: syncedSelf.nickname,
             role: "player",
@@ -5908,7 +5975,7 @@ export function mountNamesisApp(
                 }
                 const currentSession = loadPlayerSession();
                 if (currentSession && sanitizeRoomCode(currentSession.roomCode) === room.code) {
-                  savePlayerSession({
+                  persistPlayerSession({
                     ...currentSession,
                     avatarEmoji: nextAvatar.emoji,
                     avatarColor: nextAvatar.color,
@@ -5931,7 +5998,7 @@ export function mountNamesisApp(
               }
               const currentSession = loadPlayerSession();
               if (currentSession && sanitizeRoomCode(currentSession.roomCode) === room.code) {
-                savePlayerSession({
+                persistPlayerSession({
                   ...currentSession,
                   nickname: trimmed,
                   savedAt: Date.now(),
