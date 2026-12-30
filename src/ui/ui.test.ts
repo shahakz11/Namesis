@@ -21105,115 +21105,119 @@ describe("Guard round increment and disable Next Round button", () => {
       guestLobby.dispose();
     });
 
-    it("styles #lobby-ready-counter neutrally until all human guests are ready and uses a persistent role='status' announcer", () => {
-      const baseRoom: RoomState = {
-        ...createRoomState("RDY13"),
-        phase: "lobby",
-        players: {
-          host_RDY13: makePlayer({ id: "host_RDY13", nickname: "מארח", isHost: true }),
-          bot_1: makePlayer({ id: "bot_1", nickname: "בוט", isBot: true }),
-        },
+    it("styles #lobby-ready-counter neutrally until all human guests are ready and routes updates through the shared polite announcer", () => {
+      const unmountAnnouncer = mountAnnouncerScope(root, "root");
+      const getPoliteText = (): string => {
+        const announcer = getActiveAnnouncerElement()!;
+        const slots = announcer.querySelectorAll<HTMLElement>(
+          '[data-namesis-live-region="polite"]',
+        );
+        return `${slots[0]?.textContent ?? ""}${slots[1]?.textContent ?? ""}`;
       };
-      const hostLobby = createLobbyScreen(
-        baseRoom,
-        "host",
-        "host_RDY13",
-        "ready",
-        "https://namesis.app/",
-        "מארח",
-        {
-          onUpdateSettings: vi.fn(),
-          onToggleHostPlays: vi.fn(),
-          onHostNicknameChange: vi.fn(),
-          onAddBot: vi.fn(),
-          onKickPlayer: vi.fn(),
-          onStartGame: vi.fn(),
-          onNotify: vi.fn(),
-        },
-      );
 
-      const counter = hostLobby.element.querySelector<HTMLElement>("#lobby-ready-counter")!;
-      const announcer = hostLobby.element.querySelector<HTMLElement>(
-        "#lobby-ready-counter-announcer",
-      )!;
-      const startBtn = hostLobby.element.querySelector<HTMLButtonElement>("#btn-start-game")!;
-
-      // Visual pill must not carry role="status" or aria-live; persistent announcer remains mounted while pill is hidden
-      expect(counter.getAttribute("role")).toBeNull();
-      expect(counter.getAttribute("aria-live")).toBeNull();
-      expect(counter.hidden).toBe(true);
-      expect(announcer).not.toBeNull();
-      expect(announcer.hidden).toBe(false);
-      expect(announcer.getAttribute("role")).toBe("status");
-      expect(announcer.getAttribute("aria-live")).toBe("polite");
-      expect(announcer.textContent).toBe("");
-
-      // 0/2 ready -> neutral slate surface + waiting icon, announcer updates
-      const twoGuestsZeroReady: RoomState = {
-        ...baseRoom,
-        players: {
-          ...baseRoom.players,
-          p_noa: makePlayer({ id: "p_noa", nickname: "נועה", connected: true, ready: false }),
-          p_dan: makePlayer({ id: "p_dan", nickname: "דניאל", connected: true, ready: false }),
-        },
-      };
-      hostLobby.patch(twoGuestsZeroReady, "ready");
-      expect(counter.hidden).toBe(false);
-      expect(counter.dataset["readyState"]).toBe("waiting");
-      expect(counter.className).toContain("bg-slate-900/90");
-      expect(counter.className).not.toContain("bg-emerald-950/90");
-      expect(
-        counter.querySelector<HTMLElement>("[data-ready-counter-icon]")?.dataset[
-          "readyCounterIcon"
-        ],
-      ).toBe("waiting");
-      expect(announcer.textContent).toBe("0/2 מוכנים");
-      expect(startBtn.disabled).toBe(false);
-
-      // 1/2 ready -> still neutral slate + waiting icon
-      hostLobby.patch(
-        {
-          ...twoGuestsZeroReady,
+      try {
+        const baseRoom: RoomState = {
+          ...createRoomState("RDY13"),
+          phase: "lobby",
           players: {
-            ...twoGuestsZeroReady.players,
-            p_noa: { ...twoGuestsZeroReady.players["p_noa"]!, ready: true },
+            host_RDY13: makePlayer({ id: "host_RDY13", nickname: "מארח", isHost: true }),
+            bot_1: makePlayer({ id: "bot_1", nickname: "בוט", isBot: true }),
           },
-        },
-        "ready",
-      );
-      expect(counter.dataset["readyState"]).toBe("waiting");
-      expect(counter.className).toContain("bg-slate-900/90");
-      expect(counter.className).not.toContain("bg-emerald-950/90");
-      expect(announcer.textContent).toBe("1/2 מוכנים");
+        };
+        const hostLobby = createLobbyScreen(
+          baseRoom,
+          "host",
+          "host_RDY13",
+          "ready",
+          "https://namesis.app/",
+          "מארח",
+          {
+            onUpdateSettings: vi.fn(),
+            onToggleHostPlays: vi.fn(),
+            onHostNicknameChange: vi.fn(),
+            onAddBot: vi.fn(),
+            onKickPlayer: vi.fn(),
+            onStartGame: vi.fn(),
+            onNotify: vi.fn(),
+          },
+        );
+        root.appendChild(hostLobby.element);
 
-      // 2/2 ready -> emerald surface + checkmark icon
-      hostLobby.patch(
-        {
-          ...twoGuestsZeroReady,
+        const counter = hostLobby.element.querySelector<HTMLElement>("#lobby-ready-counter")!;
+        const startBtn = hostLobby.element.querySelector<HTMLButtonElement>("#btn-start-game")!;
+
+        // Visual pill must not carry role="status" or aria-live
+        expect(counter.getAttribute("role")).toBeNull();
+        expect(counter.getAttribute("aria-live")).toBeNull();
+        expect(counter.hidden).toBe(true);
+
+        // 0/2 ready -> neutral slate surface + waiting icon
+        const twoGuestsZeroReady: RoomState = {
+          ...baseRoom,
           players: {
-            ...twoGuestsZeroReady.players,
-            p_noa: { ...twoGuestsZeroReady.players["p_noa"]!, ready: true },
-            p_dan: { ...twoGuestsZeroReady.players["p_dan"]!, ready: true },
+            ...baseRoom.players,
+            p_noa: makePlayer({ id: "p_noa", nickname: "נועה", connected: true, ready: false }),
+            p_dan: makePlayer({ id: "p_dan", nickname: "דניאל", connected: true, ready: false }),
           },
-        },
-        "ready",
-      );
-      expect(counter.dataset["readyState"]).toBe("all-ready");
-      expect(counter.className).toContain("bg-emerald-950/90");
-      expect(counter.className).not.toContain("bg-slate-900/90");
-      expect(
-        counter.querySelector<HTMLElement>("[data-ready-counter-icon]")?.dataset[
-          "readyCounterIcon"
-        ],
-      ).toBe("all-ready");
-      expect(announcer.textContent).toBe("2/2 מוכנים");
+        };
+        hostLobby.patch(twoGuestsZeroReady, "ready");
+        expect(counter.hidden).toBe(false);
+        expect(counter.dataset["readyState"]).toBe("waiting");
+        expect(counter.className).toContain("bg-slate-900/90");
+        expect(counter.className).not.toContain("bg-emerald-950/90");
+        expect(
+          counter.querySelector<HTMLElement>("[data-ready-counter-icon]")?.dataset[
+            "readyCounterIcon"
+          ],
+        ).toBe("waiting");
+        expect(startBtn.disabled).toBe(false);
 
-      // All human guests leave -> pill hides, announcer stays mounted and clears text
-      hostLobby.patch(baseRoom, "ready");
-      expect(counter.hidden).toBe(true);
-      expect(announcer.hidden).toBe(false);
-      expect(announcer.textContent).toBe("");
-      hostLobby.dispose();
+        // 1/2 ready -> still neutral slate + waiting icon, shared polite announcer updates
+        hostLobby.patch(
+          {
+            ...twoGuestsZeroReady,
+            players: {
+              ...twoGuestsZeroReady.players,
+              p_noa: { ...twoGuestsZeroReady.players["p_noa"]!, ready: true },
+            },
+          },
+          "ready",
+        );
+        expect(counter.dataset["readyState"]).toBe("waiting");
+        expect(counter.className).toContain("bg-slate-900/90");
+        expect(counter.className).not.toContain("bg-emerald-950/90");
+        expect(getPoliteText()).toBe("1/2 מוכנים");
+
+        // 2/2 ready -> emerald surface + checkmark icon, shared polite announcer updates
+        hostLobby.patch(
+          {
+            ...twoGuestsZeroReady,
+            players: {
+              ...twoGuestsZeroReady.players,
+              p_noa: { ...twoGuestsZeroReady.players["p_noa"]!, ready: true },
+              p_dan: { ...twoGuestsZeroReady.players["p_dan"]!, ready: true },
+            },
+          },
+          "ready",
+        );
+        expect(counter.dataset["readyState"]).toBe("all-ready");
+        expect(counter.className).toContain("bg-emerald-950/90");
+        expect(counter.className).not.toContain("bg-slate-900/90");
+        expect(
+          counter.querySelector<HTMLElement>("[data-ready-counter-icon]")?.dataset[
+            "readyCounterIcon"
+          ],
+        ).toBe("all-ready");
+        expect(getPoliteText()).toBe("2/2 מוכנים");
+
+        // All human guests leave -> pill hides
+        hostLobby.patch(baseRoom, "ready");
+        expect(counter.hidden).toBe(true);
+        hostLobby.dispose();
+        hostLobby.element.remove();
+      } finally {
+        unmountAnnouncer();
+      }
     });
 
     it("resets guest ready flags with notices on core match rule changes while preserving them for non-gameplay toggles", async () => {
@@ -22947,6 +22951,221 @@ describe("PWA manifest metadata, iOS capability tag, and ?mode= startup shortcut
       }
     } finally {
       vi.useRealTimers();
+    }
+  });
+
+  it("routes #lobby-ready-counter updates through shared polite announcer in Hebrew and English without hidden-toggled live-region attributes or unchanged-patch noise", async () => {
+    const unmountAnnouncer = mountAnnouncerScope(root, "root");
+    const getPoliteSlots = (): [string, string] => {
+      const announcer = getActiveAnnouncerElement()!;
+      const slots = announcer.querySelectorAll<HTMLElement>('[data-namesis-live-region="polite"]');
+      return [slots[0]?.textContent ?? "", slots[1]?.textContent ?? ""];
+    };
+
+    try {
+      for (const locale of ["he", "en"] as const) {
+        await setLocale(locale, { persist: false });
+
+        const room = createRoomState(`RDY${locale === "he" ? "11" : "22"}`, { hostPlays: true });
+        room.players = {
+          host_1: makePlayer({ id: "host_1", nickname: "מארח", isHost: true }),
+          p_noa: makePlayer({ id: "p_noa", nickname: "נועה", ready: false }),
+          p_dan: makePlayer({ id: "p_dan", nickname: "דניאל", ready: false }),
+        };
+
+        const lobby = createLobbyScreen(
+          room,
+          "host",
+          "host_1",
+          "ready",
+          "https://namesis.app/",
+          "מארח",
+          {
+            onUpdateSettings: vi.fn(),
+            onToggleHostPlays: vi.fn(),
+            onHostNicknameChange: vi.fn(),
+            onAddBot: vi.fn(),
+            onKickPlayer: vi.fn(),
+            onStartGame: vi.fn(),
+            onNotify: vi.fn(),
+          },
+          { locale },
+        );
+        root.appendChild(lobby.element);
+
+        const counter = lobby.element.querySelector<HTMLElement>("#lobby-ready-counter")!;
+        expect(counter.getAttribute("role")).toBeNull();
+        expect(counter.getAttribute("aria-live")).toBeNull();
+        expect(counter.hidden).toBe(false);
+
+        const startBtn = lobby.element.querySelector<HTMLButtonElement>("#btn-start-game")!;
+        startBtn.focus();
+        const slotsBefore = getPoliteSlots();
+
+        // Unrelated patch (same ready count 0/2) must not announce
+        lobby.patch(
+          {
+            ...room,
+            settings: { ...room.settings, roundsCount: 3 },
+          },
+          "ready",
+        );
+        expect(getPoliteSlots()).toEqual(slotsBefore);
+
+        // Guest marks ready -> polite slot announces localized count without moving focus
+        const updatedRoom: RoomState = {
+          ...room,
+          players: {
+            ...room.players,
+            p_noa: { ...room.players["p_noa"]!, ready: true },
+          },
+        };
+        lobby.patch(updatedRoom, "ready");
+        const slotsAfterChange = getPoliteSlots();
+        const expectedText = locale === "he" ? "1/2 מוכנים" : "1/2 ready";
+        expect(slotsAfterChange.join("")).toBe(expectedText);
+        expect(document.activeElement).toBe(startBtn);
+
+        // Re-patching unchanged ready state must not alternate slots or re-announce
+        lobby.patch(updatedRoom, "ready");
+        expect(getPoliteSlots()).toEqual(slotsAfterChange);
+
+        lobby.dispose();
+        lobby.element.remove();
+      }
+    } finally {
+      unmountAnnouncer();
+      resetI18nForTests();
+    }
+  });
+
+  it("routes #spectator-claim-nick-error and #guest-nick-error through shared assertive announcer on repeated invalid submissions while preserving ARIA associations and focus", async () => {
+    const unmountAnnouncer = mountAnnouncerScope(root, "root");
+    const getAssertiveSlots = (): [string, string] => {
+      const announcer = getActiveAnnouncerElement()!;
+      const slots = announcer.querySelectorAll<HTMLElement>(
+        '[data-namesis-live-region="assertive"]',
+      );
+      return [slots[0]?.textContent ?? "", slots[1]?.textContent ?? ""];
+    };
+
+    try {
+      for (const locale of ["he", "en"] as const) {
+        await setLocale(locale, { persist: false });
+        const expectedError = t("lobby.guestNickMinError");
+
+        // 1. Spectator claim seat invalid nickname
+        const specRoom = createRoomState("SPC42");
+        specRoom.players = {
+          p1: makePlayer({ id: "p1", nickname: "עומר", isHost: true }),
+        };
+        specRoom.spectators = {
+          spec_dana: {
+            id: "spec_dana",
+            nickname: "דנה",
+            connected: true,
+            joinedAt: Date.now(),
+          },
+        };
+        const specLobby = createLobbyScreen(
+          specRoom,
+          "spectator",
+          "spec_dana",
+          "ready",
+          "https://namesis.app/",
+          "",
+          {
+            onUpdateSettings: vi.fn(),
+            onToggleHostPlays: vi.fn(),
+            onHostNicknameChange: vi.fn(),
+            onAddBot: vi.fn(),
+            onKickPlayer: vi.fn(),
+            onStartGame: vi.fn(),
+            onNotify: vi.fn(),
+            onClaimSeat: vi.fn(() => true),
+          },
+          { locale },
+        );
+        root.appendChild(specLobby.element);
+
+        const specErrorEl = specLobby.element.querySelector<HTMLElement>(
+          "#spectator-claim-nick-error",
+        )!;
+        const specInput = specLobby.element.querySelector<HTMLInputElement>(
+          "#inp-spectator-claim-nick",
+        )!;
+        const claimBtn = specLobby.element.querySelector<HTMLButtonElement>("#btn-claim-seat")!;
+
+        expect(specErrorEl.getAttribute("role")).toBeNull();
+        expect(specErrorEl.getAttribute("aria-live")).toBeNull();
+
+        specInput.value = "a";
+        claimBtn.click();
+        const firstSlots = getAssertiveSlots();
+        expect(specErrorEl.hidden).toBe(false);
+        expect(specInput.getAttribute("aria-invalid")).toBe("true");
+        expect(specInput.getAttribute("aria-describedby")).toBe("spectator-claim-nick-error");
+        expect(document.activeElement).toBe(specInput);
+        expect(firstSlots.join("")).toBe(expectedError);
+
+        // Repeated identical invalid submission alternates assertive slot
+        claimBtn.click();
+        const secondSlots = getAssertiveSlots();
+        expect(secondSlots.join("")).toBe(expectedError);
+        expect(secondSlots).not.toEqual(firstSlots);
+        expect(document.activeElement).toBe(specInput);
+
+        specLobby.dispose();
+        specLobby.element.remove();
+
+        // 2. Guest inline nickname edit error
+        const guestRoom = createRoomState("GST42");
+        guestRoom.players = {
+          p1: makePlayer({ id: "p1", nickname: "עומר", isHost: true }),
+          p2: makePlayer({ id: "p2", nickname: "נועה" }),
+        };
+        const guestLobby = createLobbyScreen(
+          guestRoom,
+          "player",
+          "p2",
+          "ready",
+          "https://namesis.app/",
+          "",
+          {
+            onUpdateSettings: vi.fn(),
+            onToggleHostPlays: vi.fn(),
+            onHostNicknameChange: vi.fn(),
+            onUpdateNickname: vi.fn(),
+            onAddBot: vi.fn(),
+            onKickPlayer: vi.fn(),
+            onStartGame: vi.fn(),
+            onNotify: vi.fn(),
+          },
+          { locale },
+        );
+        root.appendChild(guestLobby.element);
+
+        guestLobby.element.querySelector<HTMLButtonElement>("#btn-edit-guest-nickname")!.click();
+        const guestErrorEl = guestLobby.element.querySelector<HTMLElement>("#guest-nick-error")!;
+        expect(guestErrorEl.getAttribute("role")).toBeNull();
+        expect(guestErrorEl.getAttribute("aria-live")).toBeNull();
+
+        const guestInput = guestLobby.element.querySelector<HTMLInputElement>("#inp-guest-nick")!;
+        guestInput.value = "a";
+        guestInput.dispatchEvent(new Event("input", { bubbles: true }));
+        const beforeGuestSubmit = getAssertiveSlots();
+        guestLobby.element.querySelector<HTMLButtonElement>("#btn-save-guest-nickname")!.click();
+        const afterGuestSubmit = getAssertiveSlots();
+        expect(afterGuestSubmit.join("")).toBe(expectedError);
+        expect(afterGuestSubmit).not.toEqual(beforeGuestSubmit);
+        expect(document.activeElement?.id).toBe("inp-guest-nick");
+
+        guestLobby.dispose();
+        guestLobby.element.remove();
+      }
+    } finally {
+      unmountAnnouncer();
+      resetI18nForTests();
     }
   });
 });

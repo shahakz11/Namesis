@@ -73,7 +73,7 @@ import {
   resolveGameCountry,
   resolveResultsAutoAdvanceSec,
 } from "@/types";
-import { announcePolite } from "../announcer";
+import { announceAssertive, announcePolite } from "../announcer";
 import { applyUiLocaleAttributes, isolateUiLocaleText } from "../bidi";
 import {
   createPlayerAvatarBadge,
@@ -878,6 +878,7 @@ export function createLobbyScreen(
           const trimmed = guestNickDraft.trim().slice(0, 18);
           if (trimmed.length < 2) {
             guestNickError = t("lobby.guestNickMinError");
+            announceAssertive(guestNickError);
             renderPlayerList(currentRoom);
             playerList.querySelector<HTMLInputElement>("#inp-guest-nick")?.focus();
             return;
@@ -937,7 +938,6 @@ export function createLobbyScreen(
             className: "text-xs font-semibold text-rose-300",
             text: guestNickError ?? "",
             attrs: {
-              role: "alert",
               hidden: !guestNickError,
             },
           });
@@ -2140,7 +2140,7 @@ export function createLobbyScreen(
       spectatorClaimNickError = el("p", {
         id: "spectator-claim-nick-error",
         className: "text-xs font-semibold text-rose-300 text-center",
-        attrs: { role: "alert", hidden: true },
+        attrs: { hidden: true },
       });
 
       const avatarBadgeSlot = el(
@@ -2205,9 +2205,11 @@ export function createLobbyScreen(
         if (isClaimingSeat || !spectatorClaimNickInput || !spectatorClaimNickError) return;
         const trimmed = spectatorClaimNickInput.value.trim().slice(0, 18);
         if (trimmed.length < 2) {
-          spectatorClaimNickError.textContent = t("lobby.guestNickMinError");
+          const errorMessage = t("lobby.guestNickMinError");
+          spectatorClaimNickError.textContent = errorMessage;
           spectatorClaimNickError.hidden = false;
           setFieldError(spectatorClaimNickInput, "spectator-claim-nick-error", true);
+          announceAssertive(errorMessage);
           spectatorClaimNickInput.focus();
           return;
         }
@@ -2390,12 +2392,6 @@ export function createLobbyScreen(
   );
   readyCounterPill.hidden = true;
 
-  const readyCounterAnnouncer = el("div", {
-    id: "lobby-ready-counter-announcer",
-    className: "sr-only",
-    attrs: { role: "status", "aria-live": "polite", "aria-atomic": "true" },
-  });
-
   const stickyStartBar = isHost
     ? el(
         "footer",
@@ -2404,7 +2400,6 @@ export function createLobbyScreen(
           className:
             "fixed bottom-0 inset-x-0 z-30 bg-slate-950/85 backdrop-blur-xl border-t border-white/10 px-4 pt-3 pb-[max(1rem,env(safe-area-inset-bottom))]",
         },
-        readyCounterAnnouncer,
         el(
           "div",
           {
@@ -2635,15 +2630,15 @@ export function createLobbyScreen(
   let lastPlayerListSignature: string | null = null;
   let lastCanStart: boolean | null = null;
   let lastStartHelperVisible: boolean | null = null;
-  let lastReadyCounterAnnouncement = "";
   let lastReadyCounterAllReady: boolean | null = null;
   let rulesResetNoticeVisible = false;
+  let lastReadyCounterKey: string | null = null;
   let lastSettingsSummarySignature: string | null = null;
   let prevMembership = new Map<string, { nickname: string; isBot: boolean }>(
     Object.values(initialRoom.players).map((p) => [p.id, { nickname: p.nickname, isBot: p.isBot }]),
   );
 
-  const announceMembershipDelta = (room: RoomState): void => {
+  const announceMembershipDelta = (room: RoomState): boolean => {
     const nextPlayers = Object.values(room.players);
     const nextMembership = new Map<string, { nickname: string; isBot: boolean }>(
       nextPlayers.map((p) => [p.id, { nickname: p.nickname, isBot: p.isBot }]),
@@ -2665,7 +2660,7 @@ export function createLobbyScreen(
 
     prevMembership = nextMembership;
 
-    if (joined.length === 0 && left.length === 0) return;
+    if (joined.length === 0 && left.length === 0) return false;
 
     if (soloMode) {
       const botCount = nextPlayers.filter((p) => p.isBot).length;
@@ -2685,7 +2680,7 @@ export function createLobbyScreen(
       } else {
         announcePolite(t("lobby.sr.botsUpdated", { countText: botCountText }));
       }
-      return;
+      return true;
     }
 
     const totalCount = nextPlayers.length;
@@ -2713,6 +2708,7 @@ export function createLobbyScreen(
     } else {
       announcePolite(t("lobby.sr.playersUpdated", { countText: totalCountText }));
     }
+    return true;
   };
 
   const patch = (
@@ -2746,7 +2742,7 @@ export function createLobbyScreen(
       lastPlayerListSignature = nextPlayerListSignature;
       renderPlayerList(room);
     }
-    announceMembershipDelta(room);
+    const membershipAnnounced = announceMembershipDelta(room);
 
     if (soloMode && soloAvatarControls) {
       const soloPlayer = Object.values(room.players).find((p) => p.isHost);
@@ -2852,7 +2848,7 @@ export function createLobbyScreen(
       if (readyGuestsCount > 0 || !showReadyCounter) {
         rulesResetNoticeVisible = false;
       }
-
+      const readyCounterKey = showReadyCounter ? `${readyGuestsCount}/${humanGuests.length}` : "";
       readyCounterPill.hidden = !showReadyCounter;
       readyCounterPill.className = `${showReadyCounter ? "" : "hidden "}${READY_COUNTER_BASE_CLASS} ${allGuestsReady ? READY_COUNTER_ALL_READY_CLASS : READY_COUNTER_WAITING_CLASS}`;
       readyCounterPill.dataset["readyState"] = allGuestsReady ? "all-ready" : "waiting";
@@ -2867,19 +2863,20 @@ export function createLobbyScreen(
       }
 
       if (showReadyCounter) {
-        const nextCounterText = t("lobby.readyCounter", {
+        const readyLabel = t("lobby.readyCounter", {
           ready: readyGuestsCount,
           total: humanGuests.length,
         });
-        readyCounterText.textContent = nextCounterText;
-        if (nextCounterText !== lastReadyCounterAnnouncement) {
-          lastReadyCounterAnnouncement = nextCounterText;
-          readyCounterAnnouncer.textContent = nextCounterText;
+        readyCounterText.textContent = readyLabel;
+        if (
+          lastReadyCounterKey !== null &&
+          lastReadyCounterKey !== readyCounterKey &&
+          !membershipAnnounced
+        ) {
+          announcePolite(readyLabel);
         }
-      } else if (lastReadyCounterAnnouncement !== "") {
-        lastReadyCounterAnnouncement = "";
-        readyCounterAnnouncer.textContent = "";
       }
+      lastReadyCounterKey = readyCounterKey;
 
       const canStart = connectedCount >= 2 && hasValidCustomPool;
       startBtn.disabled = !canStart;
