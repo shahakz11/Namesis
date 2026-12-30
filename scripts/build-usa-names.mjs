@@ -4,7 +4,7 @@
  *
  * Ingests official U.S. Social Security Administration `names.zip`
  * (or a directory containing `yob1880.txt`–`yob2025.txt`), aggregates
- * male + female counts per canonical ASCII name, excludes the 9 unedited
+ * male + female counts per canonical ASCII name, excludes the 26 unedited
  * SSA placeholder tokens, and emits:
  *   - `src/data/usa/namesDbData.json`: front-coded `{ n, c }` lookup payload
  *   - `src/data/usa/namesMeta.ts`: counts, attribution, and derived unisex set
@@ -28,14 +28,31 @@ import {
 } from "node:zlib";
 
 export const SSA_PLACEHOLDER_LIST = Object.freeze([
+  "Anon",
   "Baby",
   "Babyboy",
   "Babygirl",
+  "Boy",
+  "Child",
+  "Childnotnamed",
   "Female",
+  "Fnu",
+  "Girl",
   "Infant",
+  "Infantboy",
+  "Infantfemale",
+  "Infantgirl",
+  "Infantmale",
+  "Infantof",
   "Male",
+  "Newborn",
+  "Noname",
+  "Nonamegiven",
   "Notnamed",
+  "Unborn",
+  "Unk",
   "Unknown",
+  "Unkown",
   "Unnamed",
 ]);
 
@@ -154,7 +171,7 @@ export function readYobEntriesFromPath(inputPath) {
 
 /**
  * Aggregates SSA `yobYYYY.txt` records across all years and sexes, excluding the
- * 9 placeholder tokens while preserving all rare names (down to count 5).
+ * 26 placeholder tokens while preserving all rare names (down to count 5).
  */
 export function aggregateSsaRecords(yobEntries) {
   if (!Array.isArray(yobEntries) || yobEntries.length === 0) {
@@ -299,7 +316,7 @@ export function renderUsaUnisexNamesTs(stats, unisexNames) {
  *
  * Official U.S. Social Security Administration (SSA) unisex first-names set
  * (${yearRange}, >= ${UNISEX_MIN_TOTAL.toLocaleString("en-US")} births and >= ${Math.round(UNISEX_MIN_MINORITY_RATIO * 100)}% share in each sex,
- * excluding the 9 SSA placeholder tokens).
+ * excluding the 26 SSA placeholder tokens).
  *
  * Source: U.S. Social Security Administration — National Data
  * (\`https://www.ssa.gov/oact/babynames/limits.html\`).

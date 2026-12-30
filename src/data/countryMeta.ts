@@ -13,7 +13,7 @@
 import {
   getLocale,
   getNumberLocale,
-  isEnglishCatalogLoaded,
+  isDeferredEnglishCatalogLoaded,
   type TranslationKey,
   type TranslationParams,
   tLocale,
@@ -67,7 +67,7 @@ export interface CountryMetadata {
   };
 }
 
-export const US_NAMES_DB_COUNT = 105957 as const;
+export const US_NAMES_DB_COUNT = 105940 as const;
 
 function buildCountryMeta(code: GameCountry, lang: UiLocale): CountryMetadata {
   const numLocale = getNumberLocale(lang);
@@ -94,7 +94,7 @@ function buildCountryMeta(code: GameCountry, lang: UiLocale): CountryMetadata {
         tr("country.us.peopleInCountry", { count: formattedCount }),
       formatOnlyInCountry: (formattedCount: string, locale?: UiLocale) => {
         const effectiveLocale = locale ? resolveUiLocale(locale) : lang;
-        if (effectiveLocale === "en" && !isEnglishCatalogLoaded()) {
+        if (effectiveLocale === "en" && !isDeferredEnglishCatalogLoaded()) {
           return `only ${formattedCount} in the US`;
         }
         return tLocale(effectiveLocale, "country.us.onlyInCountry", {
@@ -123,21 +123,21 @@ function buildCountryMeta(code: GameCountry, lang: UiLocale): CountryMetadata {
         examples: Object.freeze<CountryHowToPlayExample[]>([
           {
             name: "James",
-            fallbackCount: 5250000,
+            fallbackCount: 5274520,
             badge: tr("country.example.tooCommon"),
             tone: "border-rose-400/30 bg-rose-500/10 text-rose-200",
             dir: "ltr",
           },
           {
             name: "Calliope",
-            fallbackCount: 2450,
+            fallbackCount: 6098,
             badge: tr("country.example.greatPick"),
             tone: "border-amber-400/35 bg-amber-500/10 text-amber-200",
             dir: "ltr",
           },
           {
-            name: "Zephaniah",
-            fallbackCount: 12,
+            name: "Methuselah",
+            fallbackCount: 5,
             badge: tr("country.example.ultraRare"),
             tone: "border-violet-400/45 bg-violet-500/15 text-violet-200",
             dir: "ltr",
@@ -167,7 +167,7 @@ function buildCountryMeta(code: GameCountry, lang: UiLocale): CountryMetadata {
       tr("country.il.peopleInCountry", { count: formattedCount }),
     formatOnlyInCountry: (formattedCount: string, locale?: UiLocale) => {
       const effectiveLocale = locale ? resolveUiLocale(locale) : lang;
-      if (effectiveLocale === "en" && !isEnglishCatalogLoaded()) {
+      if (effectiveLocale === "en" && !isDeferredEnglishCatalogLoaded()) {
         return `only ${formattedCount} in Israel`;
       }
       return tLocale(effectiveLocale, "country.il.onlyInCountry", {
