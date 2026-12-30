@@ -554,6 +554,10 @@ export default defineConfig({
             test: /src[\\/]types\.ts$/,
             sideEffects: false,
           },
+          {
+            test: /src[\\/]ui[\\/](?:dom|confetti)\.ts$/,
+            sideEffects: false,
+          },
         ],
       },
       output: {
