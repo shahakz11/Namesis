@@ -82,6 +82,7 @@ export interface ResultsOptions {
   dailyChallenge?: boolean;
   getAutoAdvancePauseReason?: () => ResultsAutoAdvancePauseReason | null;
   locale?: UiLocale;
+  skipReveal?: boolean;
 }
 
 export interface ResultsView {
@@ -1247,7 +1248,7 @@ export function createResultsScreen(
   skipBtn.addEventListener("click", revealAllNow);
 
   // Schedule dramatic reveal sequence
-  if (isReducedMotion() || results.length === 0) {
+  if (options.skipReveal || isReducedMotion() || results.length === 0) {
     revealAllNow();
   } else {
     let delay = 120;
