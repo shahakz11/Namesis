@@ -44,6 +44,7 @@ import { formatShareSummary } from "@/engine/shareSummary";
 import { formatRankOrdinal, getLocale, getLocaleDir, t, tLocale } from "@/i18n";
 import type { SoloCareerStats, SoloRarestNameRecord } from "@/network/storage";
 import {
+  buildCountryShareUrl,
   buildDailyChallengeUrl,
   type DailyChallengeDeepLink,
   sanitizeBaseUrl,
@@ -705,7 +706,7 @@ export function createPodiumScreen(
           targetScore: dailyChallenge.score,
           challengerName,
         }) ?? cleanShareUrl)
-      : cleanShareUrl;
+      : (buildCountryShareUrl(cleanShareUrl, country) ?? cleanShareUrl);
     const activeLocale = options.locale ?? getLocale();
     const isArchiveDaily = Boolean(dailyChallenge?.isArchive);
     const summary = dailyChallenge

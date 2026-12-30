@@ -26,6 +26,21 @@ export interface ShareIntentPayload {
 }
 
 /**
+ * Normalizes a URL string for trailing-link deduplication, handling trailing-slash
+ * differences while preserving query-parameter and hash distinctions.
+ */
+function normalizeComparableUrl(rawUrl: string): string | null {
+  try {
+    const parsed = new URL(rawUrl);
+    parsed.pathname = parsed.pathname.replace(/\/+$/, "") || "/";
+    return parsed.toString();
+  } catch {
+    // benign-catch: non-URL trailing line falls back to exact string comparison
+    return null;
+  }
+}
+
+/**
  * Strips a trailing duplicate URL from `text` when a channel (Telegram / X)
  * already receives `url` as its own query parameter.
  */
@@ -36,6 +51,15 @@ function stripTrailingUrl(text: string, url: string): string {
   if (trimmedText === trimmedUrl) return "";
   if (trimmedText.endsWith(trimmedUrl)) {
     return trimmedText.slice(0, trimmedText.length - trimmedUrl.length).trimEnd();
+  }
+  const lastNewlineIdx = trimmedText.lastIndexOf("\n");
+  const lastLine = (
+    lastNewlineIdx >= 0 ? trimmedText.slice(lastNewlineIdx + 1) : trimmedText
+  ).trim();
+  const normalizedUrl = normalizeComparableUrl(trimmedUrl);
+  const normalizedLastLine = lastLine ? normalizeComparableUrl(lastLine) : null;
+  if (normalizedUrl && normalizedLastLine && normalizedLastLine === normalizedUrl) {
+    return lastNewlineIdx >= 0 ? trimmedText.slice(0, lastNewlineIdx).trimEnd() : "";
   }
   return trimmedText;
 }

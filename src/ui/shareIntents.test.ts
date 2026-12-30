@@ -90,6 +90,36 @@ describe("shareIntents helpers", () => {
     );
   });
 
+  it("strips trailing URLs matching after trailing-slash normalization while keeping query-parameter differences distinct", () => {
+    const tgRootNormalized = new URL(
+      buildTelegramShareUrl("https://namesis.app/", "Play now:\nhttps://namesis.app"),
+    );
+    expect(tgRootNormalized.searchParams.get("url")).toBe("https://namesis.app/");
+    expect(tgRootNormalized.searchParams.get("text")).toBe("Play now:");
+
+    const xSubpathNormalized = new URL(
+      buildXShareUrl("Play now:\nhttps://namesis.app/play/", "https://namesis.app/play"),
+    );
+    expect(xSubpathNormalized.searchParams.get("url")).toBe("https://namesis.app/play");
+    expect(xSubpathNormalized.searchParams.get("text")).toBe("Play now:");
+
+    const tgQueryMismatch = new URL(
+      buildTelegramShareUrl("https://namesis.app/", "Play now:\nhttps://namesis.app/?country=US"),
+    );
+    expect(tgQueryMismatch.searchParams.get("url")).toBe("https://namesis.app/");
+    expect(tgQueryMismatch.searchParams.get("text")).toBe(
+      "Play now:\nhttps://namesis.app/?country=US",
+    );
+
+    const xQueryMismatch = new URL(
+      buildXShareUrl("Play now:\nhttps://namesis.app/?country=US", "https://namesis.app/"),
+    );
+    expect(xQueryMismatch.searchParams.get("url")).toBe("https://namesis.app/");
+    expect(xQueryMismatch.searchParams.get("text")).toBe(
+      "Play now:\nhttps://namesis.app/?country=US",
+    );
+  });
+
   it("openShareIntent enforces noopener,noreferrer and rejects non-HTTPS URLs", () => {
     const openSpy = vi.spyOn(window, "open").mockReturnValue(null);
 
@@ -246,6 +276,113 @@ describe("createShareActionRow and multi-channel surface integration", () => {
     expect(writeText).toHaveBeenCalledTimes(1);
     expect(onNotify).toHaveBeenCalledWith(t("podium.copiedGame"));
     expect(t("podium.copiedGame")).not.toContain("WhatsApp");
+
+    podium.dispose?.();
+  });
+
+  it("passes ?country=US without link duplication for U.S. Solo and U.S. Party podium shares to Telegram, X, and WhatsApp", async () => {
+    await setLocale("en");
+    Object.defineProperty(navigator, "share", { value: undefined, configurable: true });
+    const openSpy = vi.spyOn(window, "open").mockReturnValue(null);
+
+    const modes = [
+      { label: "solo", soloMode: true, roomCode: "USSO1" },
+      { label: "party", soloMode: false, roomCode: "USPA1" },
+    ] as const;
+
+    for (const mode of modes) {
+      openSpy.mockClear();
+      const room = createRoomState(mode.roomCode, { hostPlays: true, country: "US" });
+      room.phase = "podium";
+      room.players["p1"] = makePlayer({ id: "p1", nickname: "Alex", score: 480, isHost: true });
+      room.players["p2"] = makePlayer({
+        id: "p2",
+        nickname: "Jordan",
+        score: 390,
+        isBot: mode.soloMode,
+      });
+
+      const podium = createPodiumScreen(
+        room,
+        "host",
+        "p1",
+        `https://namesis.app/?room=${mode.roomCode}&country=US`,
+        {
+          onPlayAgain: vi.fn(),
+          onReturnHome: vi.fn(),
+          onNotify: vi.fn(),
+          onPlayCue: vi.fn(),
+        },
+        { soloMode: mode.soloMode, locale: "en" },
+      );
+      root.replaceChildren(podium.element);
+
+      root.querySelector<HTMLButtonElement>("#btn-share-summary-telegram")!.click();
+      const tgParsed = new URL(String(openSpy.mock.calls.at(-1)?.[0] ?? ""));
+      expect(tgParsed.origin + tgParsed.pathname).toBe("https://t.me/share/url");
+      expect(tgParsed.searchParams.get("url")).toBe("https://namesis.app/?country=US");
+      expect(tgParsed.searchParams.get("text")).not.toContain("https://namesis.app");
+
+      root.querySelector<HTMLButtonElement>("#btn-share-summary-x")!.click();
+      const xParsed = new URL(String(openSpy.mock.calls.at(-1)?.[0] ?? ""));
+      expect(xParsed.origin + xParsed.pathname).toBe("https://x.com/intent/tweet");
+      expect(xParsed.searchParams.get("url")).toBe("https://namesis.app/?country=US");
+      expect(xParsed.searchParams.get("text")).not.toContain("https://namesis.app");
+
+      root.querySelector<HTMLButtonElement>("#btn-share-summary-whatsapp")!.click();
+      const waParsed = new URL(String(openSpy.mock.calls.at(-1)?.[0] ?? ""));
+      const waText = waParsed.searchParams.get("text") ?? "";
+      expect(waParsed.origin + waParsed.pathname).toBe("https://wa.me/");
+      expect(waText.match(/https:\/\/namesis\.app\/\?country=US/g)).toHaveLength(1);
+      expect(waText.endsWith("https://namesis.app/?country=US")).toBe(true);
+
+      podium.dispose?.();
+    }
+  });
+
+  it("keeps bare root URL without ?country= or link duplication for Israel non-daily podium shares", async () => {
+    await setLocale("en");
+    Object.defineProperty(navigator, "share", { value: undefined, configurable: true });
+    const openSpy = vi.spyOn(window, "open").mockReturnValue(null);
+
+    const room = createRoomState("ILPA1", { hostPlays: true, country: "IL" });
+    room.phase = "podium";
+    room.players["p1"] = makePlayer({ id: "p1", nickname: "Noam", score: 420, isHost: true });
+    room.players["p2"] = makePlayer({ id: "p2", nickname: "Maya", score: 350 });
+
+    const podium = createPodiumScreen(
+      room,
+      "host",
+      "p1",
+      "https://namesis.app/?room=ILPA1",
+      {
+        onPlayAgain: vi.fn(),
+        onReturnHome: vi.fn(),
+        onNotify: vi.fn(),
+        onPlayCue: vi.fn(),
+      },
+      { locale: "en" },
+    );
+    root.replaceChildren(podium.element);
+
+    root.querySelector<HTMLButtonElement>("#btn-share-summary-telegram")!.click();
+    const tgParsed = new URL(String(openSpy.mock.calls.at(-1)?.[0] ?? ""));
+    expect(tgParsed.searchParams.get("url")).toBe("https://namesis.app/");
+    expect(tgParsed.searchParams.get("url")).not.toContain("?country=");
+    expect(tgParsed.searchParams.get("text")).not.toContain("https://namesis.app");
+
+    root.querySelector<HTMLButtonElement>("#btn-share-summary-x")!.click();
+    const xParsed = new URL(String(openSpy.mock.calls.at(-1)?.[0] ?? ""));
+    expect(xParsed.searchParams.get("url")).toBe("https://namesis.app/");
+    expect(xParsed.searchParams.get("url")).not.toContain("?country=");
+    expect(xParsed.searchParams.get("text")).not.toContain("https://namesis.app");
+
+    root.querySelector<HTMLButtonElement>("#btn-share-summary-whatsapp")!.click();
+    const waParsed = new URL(String(openSpy.mock.calls.at(-1)?.[0] ?? ""));
+    const waText = waParsed.searchParams.get("text") ?? "";
+    expect(waText).not.toContain("?country=");
+    expect(waText.match(/https:\/\/namesis\.app\//g)).toHaveLength(1);
+    expect(waText.endsWith("https://namesis.app/")).toBe(true);
 
     podium.dispose?.();
   });
