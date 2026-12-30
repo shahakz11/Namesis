@@ -10,9 +10,11 @@ import {
   type AvatarEmoji,
   type CountryCode,
   DEFAULT_COUNTRY_CODE,
+  type GameCountry,
   getOwnRecordValue,
   isValidAvatarColor,
   isValidAvatarEmoji,
+  isValidGameCountry,
   isValidReconnectToken,
   isValidRoomCode,
   isValidRoomState,
@@ -25,6 +27,7 @@ import {
   DEFAULT_SESSION_TTL_MS,
   getDailyChallengeStorageKey,
   getSoloCareerStatsStorageKey,
+  HOME_COUNTRY_STORAGE_KEY,
   HOST_SESSION_STORAGE_KEY,
   PLAYER_AVATAR_STORAGE_KEY,
   PLAYER_PROFILE_STORAGE_KEY,
@@ -948,6 +951,40 @@ export function saveUiLanguage(locale: StoredUiLanguage): boolean {
 export function clearUiLanguage(): void {
   const storage = getBrowserStorage("localStorage");
   removeStorageItem(storage, UI_LANG_STORAGE_KEY);
+}
+
+/**
+ * Safely reads the persisted home country preference (`"IL"` | `"US"`) from
+ * `localStorage`, returning `null` when unset, invalid, or storage is blocked.
+ * Stored independently from `namesis_ui_lang_v1`.
+ */
+export function loadHomeCountry(): GameCountry | null {
+  const storage = getBrowserStorage("localStorage");
+  const raw = readStorageItem(storage, HOME_COUNTRY_STORAGE_KEY);
+  if (isValidGameCountry(raw)) {
+    return raw;
+  }
+  return null;
+}
+
+/**
+ * Safely persists the user's explicit home country preference (`"IL"` | `"US"`)
+ * to `localStorage`, guarding against private-browsing and quota errors.
+ */
+export function saveHomeCountry(country: GameCountry): boolean {
+  if (!isValidGameCountry(country)) {
+    return false;
+  }
+  const storage = getBrowserStorage("localStorage");
+  return writeStorageItem(storage, HOME_COUNTRY_STORAGE_KEY, country);
+}
+
+/**
+ * Removes any persisted home country preference from `localStorage`.
+ */
+export function clearHomeCountry(): void {
+  const storage = getBrowserStorage("localStorage");
+  removeStorageItem(storage, HOME_COUNTRY_STORAGE_KEY);
 }
 
 /**
