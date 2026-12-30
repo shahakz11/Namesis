@@ -1,9 +1,14 @@
 // @vitest-environment node
 import type { Server } from "node:http";
 import type { AddressInfo } from "node:net";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import handleHealthRequest, { type HealthResponseBody } from "./health.js";
-import { createAppServer } from "./index.js";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import handleHealthRequest, {
+  type HealthLogRecord,
+  type HealthResponseBody,
+  setHealthLogLevelForTests,
+  setHealthLogSinkForTests,
+} from "./health.js";
+import { createAppServer, setServerLogLevelForTests, setServerLogSinkForTests } from "./index.js";
 import handleRoomRequest, { resetMemoryStoreForTests } from "./room.js";
 
 async function startTestServer(): Promise<{ server: Server; baseUrl: string }> {
@@ -35,9 +40,14 @@ async function stopTestServer(server: Server | null): Promise<void> {
 describe("server/health readiness handler", () => {
   beforeEach(() => {
     resetMemoryStoreForTests();
+    setHealthLogSinkForTests(null);
+    setHealthLogLevelForTests(null);
   });
 
   afterEach(() => {
+    vi.restoreAllMocks();
+    setHealthLogSinkForTests(null);
+    setHealthLogLevelForTests(null);
     resetMemoryStoreForTests();
   });
 
@@ -144,6 +154,89 @@ describe("server/health readiness handler", () => {
     expect(body.status).toBe("degraded");
     expect(body.store.ready).toBe(false);
   });
+
+  it("sets X-Request-Id and emits structured JSON logs to stdout for 200 (INFO), 405 (WARNING), and 503 (ERROR) without console.warn/console.error", () => {
+    const logSpy = vi.spyOn(console, "log").mockImplementation(() => {});
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+
+    setHealthLogLevelForTests("debug");
+
+    const okRes = handleHealthRequest(
+      new Request("http://localhost:8080/api/health", {
+        method: "GET",
+        headers: { "x-request-id": "req-health-200" },
+      }),
+    );
+    expect(okRes.status).toBe(200);
+    expect(okRes.headers.get("X-Request-Id")).toBe("req-health-200");
+
+    const methodRes = handleHealthRequest(
+      new Request("http://localhost:8080/api/health", {
+        method: "POST",
+        headers: { "x-request-id": "req-health-405" },
+      }),
+    );
+    expect(methodRes.status).toBe(405);
+    expect(methodRes.headers.get("X-Request-Id")).toBe("req-health-405");
+
+    const degradedRes = handleHealthRequest(
+      new Request("http://localhost:8080/api/health", {
+        method: "GET",
+        headers: { "x-request-id": "req-health-503" },
+      }),
+      {
+        getStoreMetadata: () => ({
+          type: "memory",
+          ready: false,
+          activeRooms: 0,
+          maxRooms: 250,
+        }),
+      },
+    );
+    expect(degradedRes.status).toBe(503);
+    expect(degradedRes.headers.get("X-Request-Id")).toBe("req-health-503");
+
+    expect(logSpy).toHaveBeenCalledTimes(3);
+    expect(warnSpy).not.toHaveBeenCalled();
+    expect(errorSpy).not.toHaveBeenCalled();
+
+    const okLog = JSON.parse(String(logSpy.mock.calls[0]?.[0])) as HealthLogRecord;
+    expect(okLog).toMatchObject({
+      event: "health.check",
+      level: "info",
+      severity: "INFO",
+      status: 200,
+      ok: true,
+      errorCode: null,
+      requestId: "req-health-200",
+    });
+    expect(okLog.message).toBe("health.check GET 200 ok");
+
+    const warnLog = JSON.parse(String(logSpy.mock.calls[1]?.[0])) as HealthLogRecord;
+    expect(warnLog).toMatchObject({
+      event: "health.check",
+      level: "warn",
+      severity: "WARNING",
+      status: 405,
+      ok: false,
+      errorCode: "METHOD_NOT_ALLOWED",
+      requestId: "req-health-405",
+    });
+    expect(warnLog.message).toBe("health.check POST 405 METHOD_NOT_ALLOWED");
+
+    const errorLog = JSON.parse(String(logSpy.mock.calls[2]?.[0])) as HealthLogRecord;
+    expect(errorLog).toMatchObject({
+      event: "health.check",
+      level: "error",
+      severity: "ERROR",
+      status: 503,
+      ok: false,
+      errorCode: "SERVICE_UNAVAILABLE",
+      requestId: "req-health-503",
+    });
+    expect(errorLog.message).toBe("health.check GET 503 degraded");
+  });
 });
 
 describe("server/index HTTP routing for /api/health and unknown /api/* routes", () => {
@@ -152,24 +245,38 @@ describe("server/index HTTP routing for /api/health and unknown /api/* routes", 
 
   beforeEach(async () => {
     resetMemoryStoreForTests();
+    setHealthLogSinkForTests(null);
+    setHealthLogLevelForTests(null);
+    setServerLogSinkForTests(null);
+    setServerLogLevelForTests(null);
     const started = await startTestServer();
     server = started.server;
     baseUrl = started.baseUrl;
   });
 
   afterEach(async () => {
+    setHealthLogSinkForTests(null);
+    setHealthLogLevelForTests(null);
+    setServerLogSinkForTests(null);
+    setServerLogLevelForTests(null);
     await stopTestServer(server);
     server = null;
     resetMemoryStoreForTests();
   });
 
-  it("serves GET and HEAD /api/health with security headers and Cache-Control: no-store", async () => {
+  it("serves GET and HEAD /api/health with security headers, X-Request-Id, and Cache-Control: no-store", async () => {
+    const healthLogs: HealthLogRecord[] = [];
+    setHealthLogSinkForTests((_line, record) => {
+      healthLogs.push(record);
+    });
+
     const getRes = await fetch(`${baseUrl}/api/health`);
     expect(getRes.status).toBe(200);
     expect(getRes.headers.get("cache-control")).toBe("no-store");
     expect(getRes.headers.get("content-type")).toBe("application/json; charset=utf-8");
     expect(getRes.headers.get("x-content-type-options")).toBe("nosniff");
     expect(getRes.headers.get("x-frame-options")).toBe("DENY");
+    expect(getRes.headers.get("x-request-id")).toBeTruthy();
 
     const body = (await getRes.json()) as HealthResponseBody;
     expect(body.ok).toBe(true);
@@ -181,7 +288,13 @@ describe("server/index HTTP routing for /api/health and unknown /api/* routes", 
     const headRes = await fetch(`${baseUrl}/api/health`, { method: "HEAD" });
     expect(headRes.status).toBe(200);
     expect(headRes.headers.get("cache-control")).toBe("no-store");
+    expect(headRes.headers.get("x-request-id")).toBeTruthy();
     expect(await headRes.text()).toBe("");
+
+    expect(healthLogs).toHaveLength(2);
+    expect(healthLogs[0]?.requestId).toBe(getRes.headers.get("x-request-id"));
+    expect(healthLogs[0]?.severity).toBe("INFO");
+    expect(healthLogs[1]?.requestId).toBe(headRes.headers.get("x-request-id"));
   });
 
   it("returns 405 JSON for POST /api/health", async () => {

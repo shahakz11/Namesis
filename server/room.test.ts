@@ -4184,8 +4184,92 @@ describe("server/room structured relay logging & observability", () => {
     expect(capturedRecords[0]).toMatchObject({
       event: "relay.request",
       level: "warn",
+      severity: "WARNING",
       errorCode: "FORBIDDEN",
     });
+  });
+
+  it("emits a sanitized relay.diagnostic ERROR record before rethrowing unexpected exceptions and routes all relay logs to stdout", async () => {
+    const logSpy = vi.spyOn(console, "log").mockImplementation(() => {});
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+
+    setRelayLogSinkForTests(null);
+    setRelayLogLevelForTests("info");
+
+    const boom = new Error(
+      'Backend crash at https://namesis.app/join?room=SEC99&hostToken=htok_secret nickname="DanaSecret" clientToken=ctok_secret',
+    );
+    setStoreForTests({
+      get: async () => {
+        throw boom;
+      },
+      getWithMetadata: async () => {
+        throw boom;
+      },
+      set: async () => ({ etag: "mock", modified: true }),
+      delete: async () => {},
+      list: async () => ({ blobs: [] }),
+    });
+
+    await expect(
+      handler(
+        new Request("https://namesis.test/api/room", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "x-request-id": "req-room-boom-500",
+          },
+          body: JSON.stringify({
+            action: "host_poll",
+            code: "SEC99",
+            hostToken: "htok_secret",
+          }),
+        }),
+        { ip: "203.0.113.77" },
+      ),
+    ).rejects.toThrow("Backend crash");
+
+    expect(warnSpy).not.toHaveBeenCalled();
+    expect(errorSpy).not.toHaveBeenCalled();
+    expect(logSpy).toHaveBeenCalledTimes(2);
+
+    const diagnosticLine = String(logSpy.mock.calls[0]?.[0]);
+    const requestLine = String(logSpy.mock.calls[1]?.[0]);
+
+    const diagnosticRecord = JSON.parse(diagnosticLine) as RelayLogRecord;
+    expect(diagnosticRecord).toMatchObject({
+      event: "relay.diagnostic",
+      level: "error",
+      severity: "ERROR",
+      requestId: "req-room-boom-500",
+      scope: "server.room.unhandled",
+      errorName: "Error",
+      metadata: {
+        action: "host_poll",
+        errorCode: "INTERNAL_ERROR",
+        httpStatus: 500,
+      },
+    });
+    expect(diagnosticRecord.message).toContain("relay.diagnostic server.room.unhandled Error");
+    expect(diagnosticLine).not.toContain("SEC99");
+    expect(diagnosticLine).not.toContain("htok_secret");
+    expect(diagnosticLine).not.toContain("ctok_secret");
+    expect(diagnosticLine).not.toContain("DanaSecret");
+    expect(diagnosticLine).not.toContain("?room=");
+
+    const requestRecord = JSON.parse(requestLine) as RelayLogRecord;
+    expect(requestRecord).toMatchObject({
+      event: "relay.request",
+      level: "error",
+      severity: "ERROR",
+      requestId: "req-room-boom-500",
+      action: "host_poll",
+      status: 500,
+      ok: false,
+      errorCode: "INTERNAL_ERROR",
+    });
+    expect(requestRecord.message).toBe("relay.request host_poll 500 INTERNAL_ERROR");
   });
 });
 

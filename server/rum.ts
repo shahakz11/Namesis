@@ -8,7 +8,7 @@ import {
   RESERVED_KEYS,
   readAndParseJsonBody,
 } from "./ingestHelpers.js";
-import { createStructuredLogger } from "./logger.js";
+import { type CloudLogSeverity, createStructuredLogger, mapLogLevelToSeverity } from "./logger.js";
 import {
   hashRelayIdentifier,
   mapResponseLogLevel,
@@ -89,6 +89,8 @@ export interface RumRequestContext {
 export interface RumIngestLogRecord {
   readonly timestamp: string;
   readonly level: Exclude<RelayLogLevel, "silent">;
+  readonly severity: CloudLogSeverity;
+  readonly message: string;
   readonly event: "rum.ingest";
   readonly requestId: string;
   readonly status: number;
@@ -464,9 +466,16 @@ export default async function handleRumRequest(
     payload?: ValidatedRumPayload;
     extraHeaders?: Record<string, string>;
   }): Response => {
+    const level = mapResponseLogLevel(params.status);
+    const acceptedCount = params.payload?.events.length ?? 0;
+    const message = params.payload
+      ? `rum.ingest ${params.status} accepted=${acceptedCount}`
+      : `rum.ingest ${params.status}${params.errorCode ? ` ${params.errorCode}` : ""}`;
     rumLogger.emit({
       timestamp: new Date(now).toISOString(),
-      level: mapResponseLogLevel(params.status),
+      level,
+      severity: mapLogLevelToSeverity(level),
+      message,
       event: "rum.ingest",
       requestId,
       status: params.status,
@@ -476,7 +485,7 @@ export default async function handleRumRequest(
       sessionId: params.payload?.sessionId ?? null,
       deviceClass: params.payload?.deviceClass ?? null,
       connectionType: params.payload?.connectionType ?? null,
-      acceptedCount: params.payload?.events.length ?? 0,
+      acceptedCount,
       ...(params.payload ? { events: params.payload.events } : {}),
     });
 

@@ -4,6 +4,14 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import { extname, join, normalize, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import handleHealthRequest from "./health.js";
+import {
+  type ActiveLogLevel,
+  type CloudLogSeverity,
+  createStructuredLogger,
+  type LogLevel,
+  mapLogLevelToSeverity,
+} from "./logger.js";
+import { mapResponseLogLevel, resolveRequestId, sanitizeErrorMessage } from "./relayLogger.js";
 import handleRoomRequest, { MAX_REQUEST_BODY_BYTES } from "./room.js";
 import handleRumRequest, { MAX_RUM_BODY_BYTES } from "./rum.js";
 import handleTelemetryRequest, { MAX_TELEMETRY_BODY_BYTES } from "./telemetry.js";
@@ -69,6 +77,50 @@ function applySecurityHeaders(res: ServerResponse): void {
 
 export const DEFAULT_MAX_BODY_BYTES = 16 * 1024; // 16 KiB
 
+export interface ServerLogRecord {
+  readonly timestamp: string;
+  readonly level: ActiveLogLevel;
+  readonly severity: CloudLogSeverity;
+  readonly message: string;
+  readonly event: "server.request" | "server.error";
+  readonly requestId: string;
+  readonly method: string;
+  readonly path: string;
+  readonly status: number;
+  readonly ok: boolean;
+  readonly errorCode: string | null;
+  readonly errorName?: string;
+  readonly errorMessage?: string;
+}
+
+export type ServerLogSink = (line: string, record: ServerLogRecord) => void;
+
+const serverLogger = createStructuredLogger<ServerLogRecord>([
+  "SERVER_LOG_LEVEL",
+  "RELAY_LOG_LEVEL",
+]);
+
+export function setServerLogSinkForTests(sink: ServerLogSink | null): void {
+  serverLogger.setSinkForTests(sink);
+}
+
+export function setServerLogLevelForTests(level: LogLevel | null): void {
+  serverLogger.setLevelForTests(level);
+}
+
+function extractIncomingRequestId(header: string | string[] | undefined): string | null {
+  if (typeof header === "string") return header;
+  if (Array.isArray(header) && typeof header[0] === "string") return header[0];
+  return null;
+}
+
+function sanitizeLoggedPath(rawPath: string | undefined): string {
+  const withoutHash = (rawPath ?? "/").split("#")[0] ?? "/";
+  const withoutQuery = withoutHash.split("?")[0] ?? "/";
+  const cleaned = sanitizeErrorMessage(withoutQuery).errorMessage;
+  return cleaned.length > 0 ? cleaned : "/";
+}
+
 class BodyTooLargeError extends Error {
   constructor() {
     super("PAYLOAD_TOO_LARGE");
@@ -97,13 +149,38 @@ function sendEarlyApiRejection(
   res: ServerResponse,
   statusCode: number,
   errorCode: string,
+  requestId: string,
+  pathname: string,
   extraHeaders?: Record<string, string>,
 ): void {
+  const method = (req.method ?? "GET").toUpperCase();
+  const safePath = sanitizeLoggedPath(pathname);
+  const level: ActiveLogLevel =
+    statusCode >= 500
+      ? "error"
+      : statusCode === 405 || statusCode === 413
+        ? "warn"
+        : mapResponseLogLevel(statusCode);
+  serverLogger.emit({
+    timestamp: new Date().toISOString(),
+    level,
+    severity: mapLogLevelToSeverity(level),
+    message: `server.request ${method} ${safePath} ${statusCode} ${errorCode}`,
+    event: "server.request",
+    requestId,
+    method,
+    path: safePath,
+    status: statusCode,
+    ok: false,
+    errorCode,
+  });
+
   req.pause();
   applySecurityHeaders(res);
   res.statusCode = statusCode;
   res.setHeader("Content-Type", "application/json; charset=utf-8");
   res.setHeader("Cache-Control", "no-store");
+  res.setHeader("X-Request-Id", requestId);
   res.setHeader("Connection", "close");
   if (extraHeaders) {
     for (const [key, value] of Object.entries(extraHeaders)) {
@@ -117,7 +194,7 @@ function sendEarlyApiRejection(
     }
   };
 
-  if ((req.method ?? "GET").toUpperCase() === "HEAD") {
+  if (method === "HEAD") {
     res.end(cleanupRequestStream);
     return;
   }
@@ -198,12 +275,13 @@ async function handleWebApiHandler(
   req: IncomingMessage,
   res: ServerResponse,
   defaultPath: string,
+  requestId: string,
   handler: (webReq: Request) => Response | Promise<Response>,
   options?: { readonly maxBodyBytes?: number; readonly allowedMethods?: readonly string[] },
 ): Promise<void> {
   const method = (req.method ?? "GET").toUpperCase();
   if (options?.allowedMethods && !options.allowedMethods.includes(method)) {
-    sendEarlyApiRejection(req, res, 405, "METHOD_NOT_ALLOWED", {
+    sendEarlyApiRejection(req, res, 405, "METHOD_NOT_ALLOWED", requestId, defaultPath, {
       Allow: options.allowedMethods.join(", "),
     });
     return;
@@ -216,7 +294,7 @@ async function handleWebApiHandler(
       bodyBuffer = await readRequestBody(req, maxBodyBytes);
     } catch (err) {
       if (err instanceof BodyTooLargeError) {
-        sendEarlyApiRejection(req, res, 413, "PAYLOAD_TOO_LARGE");
+        sendEarlyApiRejection(req, res, 413, "PAYLOAD_TOO_LARGE", requestId, defaultPath);
         return;
       }
       throw err;
@@ -230,6 +308,7 @@ async function handleWebApiHandler(
       headers.set(key, value.join(", "));
     }
   }
+  headers.set("x-request-id", requestId);
 
   const webReq = new Request(`http://localhost:${PORT}${req.url ?? defaultPath}`, {
     method,
@@ -243,6 +322,9 @@ async function handleWebApiHandler(
   webRes.headers.forEach((value, key) => {
     res.setHeader(key, value);
   });
+  if (!res.hasHeader("X-Request-Id")) {
+    res.setHeader("X-Request-Id", requestId);
+  }
 
   if (method.toUpperCase() === "HEAD") {
     res.end();
@@ -253,12 +335,35 @@ async function handleWebApiHandler(
   res.end(responseBuffer);
 }
 
-function sendApiNotFound(req: IncomingMessage, res: ServerResponse): void {
+function sendApiNotFound(
+  req: IncomingMessage,
+  res: ServerResponse,
+  requestId: string,
+  pathname: string,
+): void {
+  const method = (req.method ?? "GET").toUpperCase();
+  const safePath = sanitizeLoggedPath(pathname);
+  const level: ActiveLogLevel = "info";
+  serverLogger.emit({
+    timestamp: new Date().toISOString(),
+    level,
+    severity: mapLogLevelToSeverity(level),
+    message: `server.request ${method} ${safePath} 404 NOT_FOUND`,
+    event: "server.request",
+    requestId,
+    method,
+    path: safePath,
+    status: 404,
+    ok: false,
+    errorCode: "NOT_FOUND",
+  });
+
   applySecurityHeaders(res);
   res.statusCode = 404;
   res.setHeader("Content-Type", "application/json; charset=utf-8");
   res.setHeader("Cache-Control", "no-store");
-  if ((req.method ?? "GET").toUpperCase() === "HEAD") {
+  res.setHeader("X-Request-Id", requestId);
+  if (method === "HEAD") {
     res.end();
     return;
   }
@@ -413,11 +518,18 @@ export function createAppServer(options?: AppServerOptions): Server {
   const readFileFn: ReadFileFn = options?.readFile ?? readFile;
 
   return createServer(async (req, res) => {
+    const requestId = resolveRequestId(
+      undefined,
+      extractIncomingRequestId(req.headers["x-request-id"]),
+    );
+    let loggedPath = sanitizeLoggedPath(req.url);
+
     try {
       let pathname: string;
       try {
         const url = new URL(req.url ?? "/", `http://localhost:${PORT}`);
         pathname = decodeURIComponent(url.pathname);
+        loggedPath = sanitizeLoggedPath(pathname);
       } catch {
         // benign-catch: malformed request URL or percent-encoding returns HTTP 400
         sendBadRequest(req, res);
@@ -430,7 +542,7 @@ export function createAppServer(options?: AppServerOptions): Server {
       }
 
       if (pathname === "/api/health") {
-        await handleWebApiHandler(req, res, "/api/health", handleHealthRequest, {
+        await handleWebApiHandler(req, res, "/api/health", requestId, handleHealthRequest, {
           allowedMethods: ["GET", "HEAD"],
           maxBodyBytes: 0,
         });
@@ -442,7 +554,9 @@ export function createAppServer(options?: AppServerOptions): Server {
           req,
           res,
           "/api/room",
-          (webReq) => handleRoomRequest(webReq, { ip: req.socket.remoteAddress ?? undefined }),
+          requestId,
+          (webReq) =>
+            handleRoomRequest(webReq, { ip: req.socket.remoteAddress ?? undefined, requestId }),
           { allowedMethods: ["POST"], maxBodyBytes: MAX_REQUEST_BODY_BYTES },
         );
         return;
@@ -453,7 +567,9 @@ export function createAppServer(options?: AppServerOptions): Server {
           req,
           res,
           "/api/rum",
-          (webReq) => handleRumRequest(webReq, { ip: req.socket.remoteAddress ?? undefined }),
+          requestId,
+          (webReq) =>
+            handleRumRequest(webReq, { ip: req.socket.remoteAddress ?? undefined, requestId }),
           { allowedMethods: ["POST"], maxBodyBytes: MAX_RUM_BODY_BYTES },
         );
         return;
@@ -464,14 +580,19 @@ export function createAppServer(options?: AppServerOptions): Server {
           req,
           res,
           "/api/telemetry",
-          (webReq) => handleTelemetryRequest(webReq, { ip: req.socket.remoteAddress ?? undefined }),
+          requestId,
+          (webReq) =>
+            handleTelemetryRequest(webReq, {
+              ip: req.socket.remoteAddress ?? undefined,
+              requestId,
+            }),
           { allowedMethods: ["POST"], maxBodyBytes: MAX_TELEMETRY_BODY_BYTES },
         );
         return;
       }
 
       if (pathname === "/api" || pathname.startsWith("/api/")) {
-        sendApiNotFound(req, res);
+        sendApiNotFound(req, res, requestId, pathname);
         return;
       }
 
@@ -520,11 +641,30 @@ export function createAppServer(options?: AppServerOptions): Server {
         readFileFn,
       );
     } catch (err) {
-      console.error("Server error:", err);
+      const method = (req.method ?? "GET").toUpperCase();
+      const { errorName, errorMessage } = sanitizeErrorMessage(err);
+      const level: ActiveLogLevel = "error";
+      serverLogger.emit({
+        timestamp: new Date().toISOString(),
+        level,
+        severity: mapLogLevelToSeverity(level),
+        message: `server.error ${method} ${loggedPath} 500 INTERNAL_SERVER_ERROR (${errorName}${errorMessage ? `: ${errorMessage}` : ""})`,
+        event: "server.error",
+        requestId,
+        method,
+        path: loggedPath,
+        status: 500,
+        ok: false,
+        errorCode: "INTERNAL_SERVER_ERROR",
+        errorName,
+        errorMessage,
+      });
       if (!res.headersSent && !res.writableEnded) {
         applySecurityHeaders(res);
         res.statusCode = 500;
         res.setHeader("Content-Type", "application/json; charset=utf-8");
+        res.setHeader("Cache-Control", "no-store");
+        res.setHeader("X-Request-Id", requestId);
         res.end(JSON.stringify({ ok: false, error: "INTERNAL_SERVER_ERROR" }));
       } else if (!res.writableEnded) {
         res.end();

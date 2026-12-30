@@ -11,8 +11,16 @@ import {
   createAppServer,
   DEFAULT_MAX_BODY_BYTES,
   isPathWithinRoot,
+  type ServerLogRecord,
+  setServerLogLevelForTests,
+  setServerLogSinkForTests,
 } from "./index.js";
-import { MAX_REQUEST_BODY_BYTES, resetMemoryStoreForTests } from "./room.js";
+import {
+  type RelayLogRecord,
+  setRelayLogLevelForTests,
+  setRelayLogSinkForTests,
+} from "./relayLogger.js";
+import { MAX_REQUEST_BODY_BYTES, resetMemoryStoreForTests, setStoreForTests } from "./room.js";
 
 const EXPECTED_PERMISSIONS_POLICY = "camera=(), microphone=(), geolocation=()";
 const EXPECTED_ROOT_IMAGE_CACHE = "public, max-age=86400, stale-while-revalidate=604800";
@@ -66,6 +74,11 @@ describe("server/index.ts HTTP contracts", () => {
 
   afterEach(async () => {
     vi.restoreAllMocks();
+    setServerLogSinkForTests(null);
+    setServerLogLevelForTests(null);
+    setRelayLogSinkForTests(null);
+    setRelayLogLevelForTests(null);
+    resetMemoryStoreForTests();
     await stopTestServer(activeServer);
     activeServer = null;
     while (tempDirs.length > 0) {
@@ -493,5 +506,204 @@ describe("server/index HTTP request body limits and method enforcement", () => {
     });
     expect(broadcastRes.status).toBe(200);
     expect(await broadcastRes.json()).toMatchObject({ ok: true });
+  });
+});
+
+describe("server/index structured Cloud Logging on edge paths (404, 405, 413, 500)", () => {
+  let server: Server | null = null;
+  let port = 0;
+  let baseUrl = "";
+  const tempDirs: string[] = [];
+
+  afterEach(async () => {
+    vi.restoreAllMocks();
+    setServerLogSinkForTests(null);
+    setServerLogLevelForTests(null);
+    setRelayLogSinkForTests(null);
+    setRelayLogLevelForTests(null);
+    resetMemoryStoreForTests();
+    await stopTestServer(server);
+    server = null;
+    while (tempDirs.length > 0) {
+      const dir = tempDirs.pop();
+      if (dir) {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    }
+  });
+
+  it("sets X-Request-Id and emits scrubbed structured JSON logs to stdout for 404, 405, and 413 edge rejections", async () => {
+    const logSpy = vi.spyOn(console, "log").mockImplementation(() => {});
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+
+    setServerLogLevelForTests("info");
+
+    const started = await startTestServer();
+    server = started.server;
+    port = started.port;
+    baseUrl = started.baseUrl;
+
+    // 404 unknown /api/* route with sensitive query parameters
+    const notFoundRes = await fetch(
+      `${baseUrl}/api/unknown-endpoint?room=SECRET404&hostToken=htok_404`,
+      { headers: { "x-request-id": "req-edge-404" } },
+    );
+    expect(notFoundRes.status).toBe(404);
+    expect(notFoundRes.headers.get("x-request-id")).toBe("req-edge-404");
+    expect(await notFoundRes.json()).toEqual({ ok: false, error: "NOT_FOUND" });
+
+    // 405 early API rejection
+    const methodRes = await fetch(`${baseUrl}/api/room`, {
+      method: "GET",
+      headers: { "x-request-id": "req-edge-405" },
+    });
+    expect(methodRes.status).toBe(405);
+    expect(methodRes.headers.get("allow")).toBe("POST");
+    expect(methodRes.headers.get("x-request-id")).toBe("req-edge-405");
+    expect(await methodRes.json()).toEqual({ ok: false, error: "METHOD_NOT_ALLOWED" });
+
+    // 413 mid-stream early API rejection
+    const tooLargeRes = await testStreamingRejection(port, "/api/room", 512 * 1024, 500, {
+      headers: { "x-request-id": "req-edge-413" },
+    });
+    expect(tooLargeRes.status).toBe(413);
+    expect(tooLargeRes.rejectedBeforeEnd).toBe(true);
+    expect(tooLargeRes.headers["x-request-id"]).toBe("req-edge-413");
+    expect(JSON.parse(tooLargeRes.bodyText)).toEqual({ ok: false, error: "PAYLOAD_TOO_LARGE" });
+
+    expect(warnSpy).not.toHaveBeenCalled();
+    expect(errorSpy).not.toHaveBeenCalled();
+    expect(logSpy).toHaveBeenCalledTimes(3);
+
+    const line404 = String(logSpy.mock.calls[0]?.[0]);
+    const rec404 = JSON.parse(line404) as ServerLogRecord;
+    expect(rec404).toMatchObject({
+      event: "server.request",
+      level: "info",
+      severity: "INFO",
+      requestId: "req-edge-404",
+      method: "GET",
+      path: "/api/unknown-endpoint",
+      status: 404,
+      ok: false,
+      errorCode: "NOT_FOUND",
+    });
+    expect(line404).not.toContain("SECRET404");
+    expect(line404).not.toContain("htok_404");
+    expect(line404).not.toContain("?room=");
+
+    const rec405 = JSON.parse(String(logSpy.mock.calls[1]?.[0])) as ServerLogRecord;
+    expect(rec405).toMatchObject({
+      event: "server.request",
+      level: "warn",
+      severity: "WARNING",
+      requestId: "req-edge-405",
+      method: "GET",
+      path: "/api/room",
+      status: 405,
+      ok: false,
+      errorCode: "METHOD_NOT_ALLOWED",
+    });
+
+    const rec413 = JSON.parse(String(logSpy.mock.calls[2]?.[0])) as ServerLogRecord;
+    expect(rec413).toMatchObject({
+      event: "server.request",
+      level: "warn",
+      severity: "WARNING",
+      requestId: "req-edge-413",
+      method: "POST",
+      path: "/api/room",
+      status: 413,
+      ok: false,
+      errorCode: "PAYLOAD_TOO_LARGE",
+    });
+  });
+
+  it("scrubs top-level 500 errors, emits ERROR JSON to stdout without console.error, and correlates X-Request-Id with room.ts", async () => {
+    const logSpy = vi.spyOn(console, "log").mockImplementation(() => {});
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+
+    setServerLogLevelForTests("info");
+    setRelayLogLevelForTests("info");
+
+    const boom = new Error(
+      'Unexpected store fault at https://namesis.app/?room=ROOM500&hostToken=htok_500 nickname="Noam500"',
+    );
+    setStoreForTests({
+      get: async () => {
+        throw boom;
+      },
+      getWithMetadata: async () => {
+        throw boom;
+      },
+      set: async () => ({ etag: "mock", modified: true }),
+      delete: async () => {},
+      list: async () => ({ blobs: [] }),
+    });
+
+    const started = await startTestServer();
+    server = started.server;
+    baseUrl = started.baseUrl;
+
+    const res = await fetch(`${baseUrl}/api/room`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        action: "host_poll",
+        code: "ROOM500",
+        hostToken: "htok_500",
+      }),
+    });
+
+    expect(res.status).toBe(500);
+    expect(res.headers.get("cache-control")).toBe("no-store");
+    expect(res.headers.get("content-type")).toBe("application/json; charset=utf-8");
+    const responseRequestId = res.headers.get("x-request-id");
+    expect(responseRequestId).toBeTruthy();
+    expect(await res.json()).toEqual({ ok: false, error: "INTERNAL_SERVER_ERROR" });
+
+    expect(warnSpy).not.toHaveBeenCalled();
+    expect(errorSpy).not.toHaveBeenCalled();
+
+    const lines = logSpy.mock.calls.map((call) => String(call[0]));
+    const parsed = lines.map((line) => JSON.parse(line) as RelayLogRecord | ServerLogRecord);
+
+    const diagnosticLog = parsed.find((rec) => rec.event === "relay.diagnostic");
+    const relayReqLog = parsed.find((rec) => rec.event === "relay.request");
+    const serverErrLog = parsed.find((rec) => rec.event === "server.error");
+
+    expect(diagnosticLog).toMatchObject({
+      event: "relay.diagnostic",
+      level: "error",
+      severity: "ERROR",
+      requestId: responseRequestId,
+    });
+    expect(relayReqLog).toMatchObject({
+      event: "relay.request",
+      level: "error",
+      severity: "ERROR",
+      status: 500,
+      errorCode: "INTERNAL_ERROR",
+      requestId: responseRequestId,
+    });
+    expect(serverErrLog).toMatchObject({
+      event: "server.error",
+      level: "error",
+      severity: "ERROR",
+      status: 500,
+      errorCode: "INTERNAL_SERVER_ERROR",
+      requestId: responseRequestId,
+      errorName: "Error",
+    });
+
+    for (const line of lines) {
+      expect(line).not.toContain("ROOM500");
+      expect(line).not.toContain("htok_500");
+      expect(line).not.toContain("Noam500");
+      expect(line).not.toContain("?room=");
+      expect(line).not.toContain("at Object.");
+    }
   });
 });

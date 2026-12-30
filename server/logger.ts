@@ -2,9 +2,29 @@ export type LogLevel = "debug" | "info" | "warn" | "error" | "silent";
 
 export type ActiveLogLevel = Exclude<LogLevel, "silent">;
 
+export type CloudLogSeverity = "DEBUG" | "INFO" | "WARNING" | "ERROR";
+
+export const LOG_LEVEL_TO_SEVERITY: Readonly<Record<ActiveLogLevel, CloudLogSeverity>> = {
+  debug: "DEBUG",
+  info: "INFO",
+  warn: "WARNING",
+  error: "ERROR",
+};
+
+export function mapLogLevelToSeverity(level: ActiveLogLevel): CloudLogSeverity {
+  return LOG_LEVEL_TO_SEVERITY[level];
+}
+
+export interface BaseStructuredLogRecord {
+  readonly level: ActiveLogLevel;
+  readonly event?: string;
+  readonly severity?: CloudLogSeverity;
+  readonly message?: string | null;
+}
+
 export type StructuredLogSink<TRecord> = (line: string, record: TRecord) => void;
 
-export interface StructuredLogger<TRecord extends { readonly level: ActiveLogLevel }> {
+export interface StructuredLogger<TRecord extends BaseStructuredLogRecord> {
   emit(record: TRecord): void;
   setSinkForTests(sink: StructuredLogSink<TRecord> | null): void;
   setLevelForTests(level: LogLevel | null): void;
@@ -33,7 +53,7 @@ export function parseLogLevel(raw: string | undefined): LogLevel | null {
   return null;
 }
 
-export function createStructuredLogger<TRecord extends { readonly level: ActiveLogLevel }>(
+export function createStructuredLogger<TRecord extends BaseStructuredLogRecord>(
   envVarNames: readonly string[],
 ): StructuredLogger<TRecord> {
   const orderedEnvVars = [...envVarNames];
@@ -65,18 +85,28 @@ export function createStructuredLogger<TRecord extends { readonly level: ActiveL
       if (threshold === "silent" || LOG_LEVEL_WEIGHT[record.level] < LOG_LEVEL_WEIGHT[threshold]) {
         return;
       }
-      const line = JSON.stringify(record);
+      const severity = record.severity ?? mapLogLevelToSeverity(record.level);
+      const fallbackMessage =
+        typeof record.event === "string" && record.event.trim().length > 0
+          ? record.event.trim()
+          : `${record.level} log`;
+      const message =
+        typeof record.message === "string" && record.message.trim().length > 0
+          ? record.message
+          : fallbackMessage;
+      const enrichedRecord = {
+        ...record,
+        severity,
+        message,
+      } as TRecord;
+      const line = JSON.stringify(enrichedRecord);
       if (sinkOverrideForTests !== null) {
-        sinkOverrideForTests(line, record);
+        sinkOverrideForTests(line, enrichedRecord);
         return;
       }
-      if (record.level === "error") {
-        console.error(line);
-      } else if (record.level === "warn") {
-        console.warn(line);
-      } else {
-        console.log(line);
-      }
+      // Always write structured JSON logs to stdout so Cloud Logging reads the JSON `severity`
+      // field instead of reclassifying stderr lines as ERROR.
+      console.log(line);
     } catch {
       // benign-catch: logging must never abort or fail a server response
     }
