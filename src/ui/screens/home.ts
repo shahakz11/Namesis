@@ -373,6 +373,22 @@ export function createHomeScreen(
     syncRoomInputUi();
   });
 
+  const isUnparseableRoomPaste = (raw: string): boolean => {
+    const trimmed = raw.trim();
+    if (!trimmed) return false;
+    if (
+      /(?:https?:\/\/|\bwww\.|^[a-zA-Z][a-zA-Z\d+\-.]*:|[a-zA-Z][a-zA-Z\d+\-.]*:\/\/)/i.test(
+        trimmed,
+      )
+    ) {
+      return true;
+    }
+    if (/[/?]/.test(trimmed)) {
+      return true;
+    }
+    return /\s/.test(trimmed);
+  };
+
   roomInput.addEventListener("paste", (event) => {
     const pasted = event.clipboardData?.getData("text/plain");
     if (!pasted) return;
@@ -382,6 +398,9 @@ export function createHomeScreen(
     let nextValue: string;
     if (extracted !== null) {
       nextValue = extracted;
+    } else if (isUnparseableRoomPaste(pasted)) {
+      updateJoinStatus(false, t("home.pasteNoRoomCode"), "room");
+      return;
     } else {
       const start = roomInput.selectionStart ?? roomInput.value.length;
       const end = roomInput.selectionEnd ?? roomInput.value.length;
