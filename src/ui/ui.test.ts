@@ -13590,15 +13590,24 @@ describe("WCAG 2.2 SC 2.5.3 Label in Name Guard", () => {
       expect(root.querySelector("#btn-dismiss-resume")).not.toBeNull();
       assertButtonAriaLabelsMatchVisibleText(root, `home (${locale})`);
 
-      // 2. Host Lobby screen
+      // 2. Host Lobby screen (including #btn-exit-room)
       root.querySelector<HTMLButtonElement>("#btn-create-room")!.click();
+      const exitRoomBtn = root.querySelector<HTMLButtonElement>("#btn-exit-room")!;
+      expect(exitRoomBtn).not.toBeNull();
+      expect(
+        exitRoomBtn.getAttribute("aria-label")?.startsWith(getVisibleButtonText(exitRoomBtn)),
+      ).toBe(true);
       assertButtonAriaLabelsMatchVisibleText(root, `lobby (${locale})`);
 
       // 3. Active Round Input screen (host controls including #btn-extend-timer)
       root.querySelector<HTMLButtonElement>("#btn-add-3-bots")!.click();
       root.querySelector<HTMLButtonElement>("#btn-start-game")!.click();
       vi.advanceTimersByTime(3100);
-      expect(root.querySelector("#btn-extend-timer")).not.toBeNull();
+      const extendTimerBtn = root.querySelector<HTMLButtonElement>("#btn-extend-timer")!;
+      expect(extendTimerBtn).not.toBeNull();
+      expect(
+        extendTimerBtn.getAttribute("aria-label")?.startsWith(getVisibleButtonText(extendTimerBtn)),
+      ).toBe(true);
       assertButtonAriaLabelsMatchVisibleText(root, `input (${locale})`);
 
       // 4. Results screen
@@ -13635,17 +13644,19 @@ describe("WCAG 2.2 SC 2.5.3 Label in Name Guard", () => {
     }
   });
 
-  it("ensures conditional PWA install and service-worker update buttons start their aria-label with exact visible text in both Hebrew and English", async () => {
+  it("ensures conditional PWA install, service-worker update, and insights retry buttons start their aria-label with exact visible text in both Hebrew and English", async () => {
     const expectedLabels = {
       he: {
         homeInstall: "התקינו את Namesis",
         podiumDismiss: "לא עכשיו",
         updateAction: "עדכון עכשיו",
+        insightsRetry: "נסה שוב",
       },
       en: {
         homeInstall: "Install Namesis",
         podiumDismiss: "Not now",
         updateAction: "Update now",
+        insightsRetry: "Try again",
       },
     } as const;
 
@@ -13757,6 +13768,26 @@ describe("WCAG 2.2 SC 2.5.3 Label in Name Guard", () => {
 
       disposeApp();
       swUpdate.dispose();
+
+      // 4. Name insights card error state retry button
+      root.replaceChildren();
+      const insightsCard = createNameInsightsCard({
+        candidates: [{ name: "עתליה", playerNames: ["יעל"], isWinner: true }],
+        loader: async () => {
+          throw new Error("Simulated insights fetch error");
+        },
+      });
+      root.appendChild(insightsCard.element);
+      await Promise.resolve();
+      await Promise.resolve();
+
+      const retryBtn = root.querySelector<HTMLButtonElement>('[data-insights-retry-btn="true"]')!;
+      expect(retryBtn).not.toBeNull();
+      expect(retryBtn.closest("[hidden]")).toBeNull();
+      expect(getVisibleButtonText(retryBtn)).toBe(expected.insightsRetry);
+      expect(retryBtn.getAttribute("aria-label")?.startsWith(expected.insightsRetry)).toBe(true);
+      assertButtonAriaLabelsMatchVisibleText(root, `insights-error (${locale})`);
+      insightsCard.dispose?.();
     }
   });
 
