@@ -853,23 +853,8 @@ function storeSetObject<T>(
   return store.set(key, preSerialized ?? JSON.stringify(value), options);
 }
 
-export function resetMemoryStoreForTests(): void {
-  memoryStoreMap.clear();
-  roomKeyIndexes.clear();
-  roomMetaCodes.clear();
-  rateLimitKeys.clear();
-  memoryEtagCounter = 0;
-  maxMemoryRooms = DEFAULT_MAX_MEMORY_ROOMS;
-  memoryStoreSetCount = 0;
-  lastRoomMetaSweepAt = -Infinity;
-  lastRateLimitKeySweepAt = -Infinity;
-  storeOverrideForTests = null;
-  sortableCounter = 0;
-  lastGeneratedSeq = 0;
-  clientPollRateBuckets.clear();
+function resetInProcessRuntimeCaches(): void {
   hostSendRateBuckets.clear();
-  ipLookupFailureRateBuckets.clear();
-  rateLimitMapLastSweepAt.clear();
   senderPresenceCache.clear();
   roomInboxPendingCounts.clear();
   senderInboxPendingCounts.clear();
@@ -885,22 +870,28 @@ export function resetMemoryStoreForTests(): void {
   clientSendPruneCounter = 0;
 }
 
+export function resetMemoryStoreForTests(): void {
+  memoryStoreMap.clear();
+  roomKeyIndexes.clear();
+  roomMetaCodes.clear();
+  rateLimitKeys.clear();
+  memoryEtagCounter = 0;
+  maxMemoryRooms = DEFAULT_MAX_MEMORY_ROOMS;
+  memoryStoreSetCount = 0;
+  lastRoomMetaSweepAt = -Infinity;
+  lastRateLimitKeySweepAt = -Infinity;
+  storeOverrideForTests = null;
+  sortableCounter = 0;
+  lastGeneratedSeq = 0;
+  clientPollRateBuckets.clear();
+  ipLookupFailureRateBuckets.clear();
+  rateLimitMapLastSweepAt.clear();
+  resetInProcessRuntimeCaches();
+}
+
 export function setStoreForTests(store: BlobStoreLike | null): void {
   storeOverrideForTests = store;
-  hostSendRateBuckets.clear();
-  senderPresenceCache.clear();
-  roomInboxPendingCounts.clear();
-  senderInboxPendingCounts.clear();
-  roomSenderInboxCountKeys.clear();
-  roomOutboxPendingCounts.clear();
-  senderOutboxPendingCounts.clear();
-  inProcessRoomLocks.clear();
-  inProcessIpRateLimitLocks.clear();
-  inProcessRoomQuotaEpoch.clear();
-  inProcessSenderRateEpoch.clear();
-  inProcessSenderIndexEpoch.clear();
-  inProcessEpochSeq = 0;
-  clientSendPruneCounter = 0;
+  resetInProcessRuntimeCaches();
 }
 
 export function setMaxMemoryRoomsForTests(limit: number): void {
@@ -2926,6 +2917,182 @@ async function loadAuthorizedHostRoom(
   return { ok: true, meta: loaded.meta, etag: loaded.etag };
 }
 
+interface AuthorizedHostRoomMetaCasOptions {
+  store: BlobStoreLike;
+  code: string;
+  hostToken: unknown;
+  clientIp: string;
+  prefetched?: { meta: RoomMeta; etag?: string };
+  checkSuperseded: boolean;
+  recordFailureOnReload: boolean;
+  onMissingMeta?: () => Response;
+}
+
+function runAuthorizedHostMetaCas(
+  options: AuthorizedHostRoomMetaCasOptions,
+  operation: (
+    currentMeta: RoomMeta,
+    currentEtag: string | undefined,
+  ) => Promise<{ committed: true; response: Response } | { committed: false }>,
+): Promise<Response> {
+  const {
+    store,
+    code,
+    hostToken,
+    clientIp,
+    checkSuperseded,
+    recordFailureOnReload,
+    onMissingMeta,
+  } = options;
+  let prefetchedMeta = options.prefetched;
+
+  return runWithCasRetry(async () => {
+    let currentMeta: RoomMeta;
+    let currentEtag: string | undefined;
+    if (prefetchedMeta !== undefined) {
+      currentMeta = prefetchedMeta.meta;
+      currentEtag = prefetchedMeta.etag;
+      prefetchedMeta = undefined;
+    } else {
+      const reloaded = await loadRoomMetaWithEtag(store, code);
+      if (!reloaded) {
+        if (onMissingMeta) {
+          return {
+            committed: true,
+            response: onMissingMeta(),
+          };
+        }
+        if (recordFailureOnReload) {
+          recordIpLookupFailure(clientIp, Date.now());
+        }
+        return {
+          committed: true,
+          response: jsonResponse({ ok: false, error: "ROOM_NOT_FOUND" }, 404),
+        };
+      }
+      if (!tokensMatch(hostToken, reloaded.meta.hostToken)) {
+        if (checkSuperseded && isSupersededHostToken(hostToken, reloaded.meta)) {
+          return {
+            committed: true,
+            response: buildSupersededHostResponse(reloaded.meta),
+          };
+        }
+        if (recordFailureOnReload) {
+          recordIpLookupFailure(clientIp, Date.now());
+        }
+        return {
+          committed: true,
+          response: jsonResponse({ ok: false, error: "FORBIDDEN" }, 403),
+        };
+      }
+      currentMeta = reloaded.meta;
+      currentEtag = reloaded.etag;
+    }
+
+    return operation(currentMeta, currentEtag);
+  });
+}
+
+interface RotateRoomHostMetaOptions {
+  store: BlobStoreLike;
+  code: string;
+  currentMeta: RoomMeta;
+  currentEtag: string | undefined;
+  target: { senderId: string; playerId: string };
+  now: number;
+  setHostLeaveRequestedAt?: boolean;
+  omitPendingPromotion?: boolean;
+}
+
+interface RotateRoomHostMetaResult {
+  modified: boolean;
+  nextEpoch: number;
+  promotion: PendingHostPromotion;
+}
+
+async function rotateRoomHostMeta(
+  options: RotateRoomHostMetaOptions,
+): Promise<RotateRoomHostMetaResult> {
+  const {
+    store,
+    code,
+    currentMeta,
+    currentEtag,
+    target,
+    now,
+    setHostLeaveRequestedAt = false,
+    omitPendingPromotion = false,
+  } = options;
+  const newHostToken = generateRotatedHostToken();
+  const nextEpoch =
+    (typeof currentMeta.hostEpoch === "number" && Number.isFinite(currentMeta.hostEpoch)
+      ? currentMeta.hostEpoch
+      : 1) + 1;
+  const promotion: PendingHostPromotion = {
+    targetSenderId: target.senderId,
+    targetPlayerId: target.playerId,
+    hostToken: newHostToken,
+    hostEpoch: nextEpoch,
+    createdAt: now,
+  };
+  const nextMeta: RoomMeta = {
+    ...currentMeta,
+    hostToken: newHostToken,
+    hostEpoch: nextEpoch,
+    hostLastSeen: now,
+    updatedAt: now,
+    hostSenderId: target.senderId,
+    hostPlayerId: target.playerId,
+    previousHostTokens: appendPreviousHostToken(
+      currentMeta.previousHostTokens,
+      currentMeta.hostToken,
+    ),
+    ...(setHostLeaveRequestedAt ? { hostLeaveRequestedAt: now } : {}),
+    ...(omitPendingPromotion ? {} : { pendingPromotion: promotion }),
+  };
+  if (!setHostLeaveRequestedAt) {
+    delete nextMeta.hostLeaveRequestedAt;
+  }
+  if (omitPendingPromotion) {
+    delete nextMeta.pendingPromotion;
+  }
+
+  const writeResult = await storeSetObject(
+    store,
+    metaKey(code),
+    nextMeta,
+    currentEtag !== undefined ? { onlyIfMatch: currentEtag } : undefined,
+  );
+  return {
+    modified: writeResult.modified,
+    nextEpoch,
+    promotion,
+  };
+}
+
+async function claimPendingHostPromotionWrite(
+  store: BlobStoreLike,
+  code: string,
+  currentMeta: RoomMeta,
+  currentEtag: string | undefined,
+  now: number,
+): Promise<boolean> {
+  const nextMeta: RoomMeta = {
+    ...currentMeta,
+    hostLastSeen: now,
+    updatedAt: now,
+  };
+  delete nextMeta.pendingPromotion;
+  delete nextMeta.hostLeaveRequestedAt;
+  const writeResult = await storeSetObject(
+    store,
+    metaKey(code),
+    nextMeta,
+    currentEtag !== undefined ? { onlyIfMatch: currentEtag } : undefined,
+  );
+  return writeResult.modified;
+}
+
 function normalizeLoggedAction(raw: unknown): string | null {
   if (typeof raw !== "string") return null;
   return KNOWN_RELAY_ACTIONS.has(raw) ? raw : "unknown";
@@ -3541,12 +3708,7 @@ async function executeHandler(
                 return { committed: true, response: jsonResponse({ ok: true, ignored: true }) };
               }
 
-              const writeOptions: BlobSetOptions | undefined =
-                existingEntry !== null
-                  ? existingEntry.etag !== undefined
-                    ? { onlyIfMatch: existingEntry.etag }
-                    : undefined
-                  : { onlyIfNew: true };
+              const writeOptions = buildCasWriteOptions(existingEntry);
 
               const writeResult = await storeSetObject(
                 store,
@@ -3559,102 +3721,78 @@ async function executeHandler(
                 return { committed: false };
               }
 
-              let prefetchedMeta: { meta: RoomMeta; etag?: string } | undefined = {
-                meta: auth.meta,
-                etag: auth.etag,
-              };
-
-              const metaResponse = await runWithCasRetry(async () => {
-                let currentMeta: RoomMeta;
-                let currentEtag: string | undefined;
-                if (prefetchedMeta !== undefined) {
-                  currentMeta = prefetchedMeta.meta;
-                  currentEtag = prefetchedMeta.etag;
-                  prefetchedMeta = undefined;
-                } else {
-                  const reloaded = await loadRoomMetaWithEtag(store, code);
-                  if (!reloaded) {
-                    recordIpLookupFailure(clientIp, Date.now());
-                    return {
-                      committed: true,
-                      response: jsonResponse({ ok: false, error: "ROOM_NOT_FOUND" }, 404),
-                    };
-                  }
-                  if (!tokensMatch(hostToken, reloaded.meta.hostToken)) {
-                    if (isSupersededHostToken(hostToken, reloaded.meta)) {
-                      return {
-                        committed: true,
-                        response: buildSupersededHostResponse(reloaded.meta),
-                      };
-                    }
-                    recordIpLookupFailure(clientIp, Date.now());
-                    return {
-                      committed: true,
-                      response: jsonResponse({ ok: false, error: "FORBIDDEN" }, 403),
-                    };
-                  }
-                  currentMeta = reloaded.meta;
-                  currentEtag = reloaded.etag;
-                }
-
-                const now = Date.now();
-                const currentVersion =
-                  typeof currentMeta.broadcastVersion === "number" &&
-                  Number.isFinite(currentMeta.broadcastVersion)
-                    ? currentMeta.broadcastVersion
-                    : undefined;
-                const shouldAdvanceVersion =
-                  typeof incomingVersion === "number" &&
-                  (currentVersion === undefined || incomingVersion > currentVersion);
-                const shouldClearLegacy = currentMeta.hasLegacySnapshots === true;
-                const shouldUpdateLastSeen = shouldTouchHostLastSeen(currentMeta, now);
-
-                if (!shouldAdvanceVersion && !shouldClearLegacy && !shouldUpdateLastSeen) {
-                  return { committed: true, response: jsonResponse({ ok: true }) };
-                }
-
-                const nextMeta: RoomMeta = {
-                  ...currentMeta,
-                  updatedAt:
-                    now - currentMeta.updatedAt > META_TTL_REFRESH_MS ? now : currentMeta.updatedAt,
-                  hostLastSeen: now,
-                };
-                if (shouldClearLegacy) {
-                  delete nextMeta.hasLegacySnapshots;
-                }
-                if (shouldAdvanceVersion) {
-                  nextMeta.broadcastVersion = incomingVersion;
-                } else if (currentVersion !== undefined) {
-                  nextMeta.broadcastVersion = currentVersion;
-                }
-                if (
-                  typeof currentMeta.reactionSeq === "number" &&
-                  Number.isFinite(currentMeta.reactionSeq)
-                ) {
-                  nextMeta.reactionSeq = currentMeta.reactionSeq;
-                }
-
-                const metaWriteResult = await storeSetObject(
+              const metaResponse = await runAuthorizedHostMetaCas(
+                {
                   store,
-                  metaKey(code),
-                  nextMeta,
-                  currentEtag !== undefined ? { onlyIfMatch: currentEtag } : undefined,
-                );
-                if (!metaWriteResult.modified) {
-                  return { committed: false };
-                }
+                  code,
+                  hostToken,
+                  clientIp,
+                  prefetched: { meta: auth.meta, etag: auth.etag },
+                  checkSuperseded: true,
+                  recordFailureOnReload: true,
+                },
+                async (currentMeta, currentEtag) => {
+                  const now = Date.now();
+                  const currentVersion =
+                    typeof currentMeta.broadcastVersion === "number" &&
+                    Number.isFinite(currentMeta.broadcastVersion)
+                      ? currentMeta.broadcastVersion
+                      : undefined;
+                  const shouldAdvanceVersion =
+                    typeof incomingVersion === "number" &&
+                    (currentVersion === undefined || incomingVersion > currentVersion);
+                  const shouldClearLegacy = currentMeta.hasLegacySnapshots === true;
+                  const shouldUpdateLastSeen = shouldTouchHostLastSeen(currentMeta, now);
 
-                if (shouldClearLegacy) {
-                  const existingSnapshots = await store.list({ prefix: snapshotPrefix(code) });
-                  if (existingSnapshots.blobs.length > 0) {
-                    await Promise.all(
-                      existingSnapshots.blobs.map((blob) => store.delete(blob.key)),
-                    );
+                  if (!shouldAdvanceVersion && !shouldClearLegacy && !shouldUpdateLastSeen) {
+                    return { committed: true, response: jsonResponse({ ok: true }) };
                   }
-                }
 
-                return { committed: true, response: jsonResponse({ ok: true }) };
-              });
+                  const nextMeta: RoomMeta = {
+                    ...currentMeta,
+                    updatedAt:
+                      now - currentMeta.updatedAt > META_TTL_REFRESH_MS
+                        ? now
+                        : currentMeta.updatedAt,
+                    hostLastSeen: now,
+                  };
+                  if (shouldClearLegacy) {
+                    delete nextMeta.hasLegacySnapshots;
+                  }
+                  if (shouldAdvanceVersion) {
+                    nextMeta.broadcastVersion = incomingVersion;
+                  } else if (currentVersion !== undefined) {
+                    nextMeta.broadcastVersion = currentVersion;
+                  }
+                  if (
+                    typeof currentMeta.reactionSeq === "number" &&
+                    Number.isFinite(currentMeta.reactionSeq)
+                  ) {
+                    nextMeta.reactionSeq = currentMeta.reactionSeq;
+                  }
+
+                  const metaWriteResult = await storeSetObject(
+                    store,
+                    metaKey(code),
+                    nextMeta,
+                    currentEtag !== undefined ? { onlyIfMatch: currentEtag } : undefined,
+                  );
+                  if (!metaWriteResult.modified) {
+                    return { committed: false };
+                  }
+
+                  if (shouldClearLegacy) {
+                    const existingSnapshots = await store.list({ prefix: snapshotPrefix(code) });
+                    if (existingSnapshots.blobs.length > 0) {
+                      await Promise.all(
+                        existingSnapshots.blobs.map((blob) => store.delete(blob.key)),
+                      );
+                    }
+                  }
+
+                  return { committed: true, response: jsonResponse({ ok: true }) };
+                },
+              );
 
               return { committed: true, response: metaResponse };
             });
@@ -3831,12 +3969,7 @@ async function executeHandler(
               entries: boundedEntries,
             };
 
-            const writeOptions: BlobSetOptions | undefined =
-              existingEntry !== null
-                ? existingEntry.etag !== undefined
-                  ? { onlyIfMatch: existingEntry.etag }
-                  : undefined
-                : { onlyIfNew: true };
+            const writeOptions = buildCasWriteOptions(existingEntry);
 
             const writeResult = await storeSetObject(
               store,
@@ -3848,69 +3981,49 @@ async function executeHandler(
               return { committed: false };
             }
 
-            let prefetchedMeta: { meta: RoomMeta; etag?: string } | undefined = {
-              meta: auth.meta,
-              etag: auth.etag,
-            };
-
-            const metaResponse = await runWithCasRetry(async () => {
-              let currentMeta: RoomMeta;
-              let currentEtag: string | undefined;
-              if (prefetchedMeta !== undefined) {
-                currentMeta = prefetchedMeta.meta;
-                currentEtag = prefetchedMeta.etag;
-                prefetchedMeta = undefined;
-              } else {
-                const reloaded = await loadRoomMetaWithEtag(store, code);
-                if (!reloaded) {
-                  recordIpLookupFailure(clientIp, Date.now());
+            const metaResponse = await runAuthorizedHostMetaCas(
+              {
+                store,
+                code,
+                hostToken,
+                clientIp,
+                prefetched: { meta: auth.meta, etag: auth.etag },
+                checkSuperseded: false,
+                recordFailureOnReload: true,
+              },
+              async (currentMeta, currentEtag) => {
+                const currentReactionSeq =
+                  typeof currentMeta.reactionSeq === "number" &&
+                  Number.isFinite(currentMeta.reactionSeq)
+                    ? currentMeta.reactionSeq
+                    : 0;
+                if (nextSeq <= currentReactionSeq) {
                   return {
                     committed: true,
-                    response: jsonResponse({ ok: false, error: "ROOM_NOT_FOUND" }, 404),
+                    response: jsonResponse({ ok: true, reactionSeq: currentReactionSeq }),
                   };
                 }
-                if (!tokensMatch(hostToken, reloaded.meta.hostToken)) {
-                  recordIpLookupFailure(clientIp, Date.now());
-                  return {
-                    committed: true,
-                    response: jsonResponse({ ok: false, error: "FORBIDDEN" }, 403),
-                  };
-                }
-                currentMeta = reloaded.meta;
-                currentEtag = reloaded.etag;
-              }
 
-              const currentReactionSeq =
-                typeof currentMeta.reactionSeq === "number" &&
-                Number.isFinite(currentMeta.reactionSeq)
-                  ? currentMeta.reactionSeq
-                  : 0;
-              if (nextSeq <= currentReactionSeq) {
+                const nextMeta: RoomMeta = {
+                  ...currentMeta,
+                  reactionSeq: nextSeq,
+                };
+                const metaWriteResult = await storeSetObject(
+                  store,
+                  metaKey(code),
+                  nextMeta,
+                  currentEtag !== undefined ? { onlyIfMatch: currentEtag } : undefined,
+                );
+                if (!metaWriteResult.modified) {
+                  return { committed: false };
+                }
+
                 return {
                   committed: true,
-                  response: jsonResponse({ ok: true, reactionSeq: currentReactionSeq }),
+                  response: jsonResponse({ ok: true, reactionSeq: nextSeq }),
                 };
-              }
-
-              const nextMeta: RoomMeta = {
-                ...currentMeta,
-                reactionSeq: nextSeq,
-              };
-              const metaWriteResult = await storeSetObject(
-                store,
-                metaKey(code),
-                nextMeta,
-                currentEtag !== undefined ? { onlyIfMatch: currentEtag } : undefined,
-              );
-              if (!metaWriteResult.modified) {
-                return { committed: false };
-              }
-
-              return {
-                committed: true,
-                response: jsonResponse({ ok: true, reactionSeq: nextSeq }),
-              };
-            });
+              },
+            );
 
             return { committed: true, response: metaResponse };
           });
@@ -3945,76 +4058,39 @@ async function executeHandler(
             return jsonResponse({ ok: false, error: "INVALID_TRANSFER_TARGET" }, 409);
           }
 
-          return runWithCasRetry(async () => {
-            const reloaded = await loadRoomMetaWithEtag(store, code);
-            if (!reloaded) {
-              return {
-                committed: true,
-                response: jsonResponse({ ok: false, error: "ROOM_NOT_FOUND" }, 404),
-              };
-            }
-            if (!tokensMatch(hostToken, reloaded.meta.hostToken)) {
-              if (isSupersededHostToken(hostToken, reloaded.meta)) {
-                return {
-                  committed: true,
-                  response: buildSupersededHostResponse(reloaded.meta),
-                };
-              }
-              return {
-                committed: true,
-                response: jsonResponse({ ok: false, error: "FORBIDDEN" }, 403),
-              };
-            }
-
-            const transferNow = Date.now();
-            const newHostToken = generateRotatedHostToken();
-            const nextEpoch =
-              (typeof reloaded.meta.hostEpoch === "number" &&
-              Number.isFinite(reloaded.meta.hostEpoch)
-                ? reloaded.meta.hostEpoch
-                : 1) + 1;
-            const nextMeta: RoomMeta = {
-              ...reloaded.meta,
-              hostToken: newHostToken,
-              hostEpoch: nextEpoch,
-              hostLastSeen: transferNow,
-              updatedAt: transferNow,
-              hostSenderId: target.senderId,
-              hostPlayerId: target.playerId,
-              previousHostTokens: appendPreviousHostToken(
-                reloaded.meta.previousHostTokens,
-                reloaded.meta.hostToken,
-              ),
-              pendingPromotion: {
-                targetSenderId: target.senderId,
-                targetPlayerId: target.playerId,
-                hostToken: newHostToken,
-                hostEpoch: nextEpoch,
-                createdAt: transferNow,
-              },
-            };
-            delete nextMeta.hostLeaveRequestedAt;
-
-            const writeResult = await storeSetObject(
+          return runAuthorizedHostMetaCas(
+            {
               store,
-              metaKey(code),
-              nextMeta,
-              reloaded.etag !== undefined ? { onlyIfMatch: reloaded.etag } : undefined,
-            );
-            if (!writeResult.modified) {
-              return { committed: false };
-            }
+              code,
+              hostToken,
+              clientIp,
+              checkSuperseded: true,
+              recordFailureOnReload: false,
+            },
+            async (currentMeta, currentEtag) => {
+              const rotation = await rotateRoomHostMeta({
+                store,
+                code,
+                currentMeta,
+                currentEtag,
+                target,
+                now: Date.now(),
+              });
+              if (!rotation.modified) {
+                return { committed: false };
+              }
 
-            return {
-              committed: true,
-              response: jsonResponse({
-                ok: true,
-                hostEpoch: nextEpoch,
-                targetPlayerId: target.playerId,
-                targetSenderId: target.senderId,
-              }),
-            };
-          });
+              return {
+                committed: true,
+                response: jsonResponse({
+                  ok: true,
+                  hostEpoch: rotation.nextEpoch,
+                  targetPlayerId: target.playerId,
+                  targetSenderId: target.senderId,
+                }),
+              };
+            },
+          );
         }
 
         case "host_leave":
@@ -4050,77 +4126,42 @@ async function executeHandler(
             return jsonResponse({ ok: true, closed: true });
           }
 
-          return runWithCasRetry(async () => {
-            const reloaded = await loadRoomMetaWithEtag(store, code);
-            if (!reloaded) {
-              return {
-                committed: true,
-                response: jsonResponse({ ok: true, closed: true }),
-              };
-            }
-            if (!tokensMatch(hostToken, reloaded.meta.hostToken)) {
-              if (isSupersededHostToken(hostToken, reloaded.meta)) {
-                return {
-                  committed: true,
-                  response: buildSupersededHostResponse(reloaded.meta),
-                };
-              }
-              return {
-                committed: true,
-                response: jsonResponse({ ok: false, error: "FORBIDDEN" }, 403),
-              };
-            }
-
-            const leaveNow = Date.now();
-            const newHostToken = generateRotatedHostToken();
-            const nextEpoch =
-              (typeof reloaded.meta.hostEpoch === "number" &&
-              Number.isFinite(reloaded.meta.hostEpoch)
-                ? reloaded.meta.hostEpoch
-                : 1) + 1;
-            const nextMeta: RoomMeta = {
-              ...reloaded.meta,
-              hostToken: newHostToken,
-              hostEpoch: nextEpoch,
-              hostLastSeen: leaveNow,
-              updatedAt: leaveNow,
-              hostSenderId: elected.senderId,
-              hostPlayerId: elected.playerId,
-              hostLeaveRequestedAt: leaveNow,
-              previousHostTokens: appendPreviousHostToken(
-                reloaded.meta.previousHostTokens,
-                reloaded.meta.hostToken,
-              ),
-              pendingPromotion: {
-                targetSenderId: elected.senderId,
-                targetPlayerId: elected.playerId,
-                hostToken: newHostToken,
-                hostEpoch: nextEpoch,
-                createdAt: leaveNow,
-              },
-            };
-
-            const writeResult = await storeSetObject(
+          return runAuthorizedHostMetaCas(
+            {
               store,
-              metaKey(code),
-              nextMeta,
-              reloaded.etag !== undefined ? { onlyIfMatch: reloaded.etag } : undefined,
-            );
-            if (!writeResult.modified) {
-              return { committed: false };
-            }
+              code,
+              hostToken,
+              clientIp,
+              checkSuperseded: true,
+              recordFailureOnReload: false,
+              onMissingMeta: () => jsonResponse({ ok: true, closed: true }),
+            },
+            async (currentMeta, currentEtag) => {
+              const rotation = await rotateRoomHostMeta({
+                store,
+                code,
+                currentMeta,
+                currentEtag,
+                target: elected,
+                now: Date.now(),
+                setHostLeaveRequestedAt: true,
+              });
+              if (!rotation.modified) {
+                return { committed: false };
+              }
 
-            return {
-              committed: true,
-              response: jsonResponse({
-                ok: true,
-                closed: false,
-                hostEpoch: nextEpoch,
-                targetPlayerId: elected.playerId,
-                targetSenderId: elected.senderId,
-              }),
-            };
-          });
+              return {
+                committed: true,
+                response: jsonResponse({
+                  ok: true,
+                  closed: false,
+                  hostEpoch: rotation.nextEpoch,
+                  targetPlayerId: elected.playerId,
+                  targetSenderId: elected.senderId,
+                }),
+              };
+            },
+          );
         }
 
         case "client_send": {
@@ -4909,20 +4950,14 @@ async function executeHandler(
                     return { done: true, value: null };
                   }
                   const promotionToClaim = reloaded.meta.pendingPromotion;
-                  const nextMeta: RoomMeta = {
-                    ...reloaded.meta,
-                    hostLastSeen: Date.now(),
-                    updatedAt: Date.now(),
-                  };
-                  delete nextMeta.pendingPromotion;
-                  delete nextMeta.hostLeaveRequestedAt;
-                  const writeResult = await storeSetObject(
+                  const modified = await claimPendingHostPromotionWrite(
                     store,
-                    metaKey(code),
-                    nextMeta,
-                    reloaded.etag !== undefined ? { onlyIfMatch: reloaded.etag } : undefined,
+                    code,
+                    reloaded.meta,
+                    reloaded.etag,
+                    Date.now(),
                   );
-                  if (!writeResult.modified) {
+                  if (!modified) {
                     return { done: false };
                   }
                   return { done: true, value: promotionToClaim };
@@ -4957,20 +4992,14 @@ async function executeHandler(
                     const checkNow = Date.now();
                     if (reloaded.meta.pendingPromotion?.targetSenderId === senderId) {
                       const promotionToClaim = reloaded.meta.pendingPromotion;
-                      const nextMeta: RoomMeta = {
-                        ...reloaded.meta,
-                        hostLastSeen: checkNow,
-                        updatedAt: checkNow,
-                      };
-                      delete nextMeta.pendingPromotion;
-                      delete nextMeta.hostLeaveRequestedAt;
-                      const writeResult = await storeSetObject(
+                      const modified = await claimPendingHostPromotionWrite(
                         store,
-                        metaKey(code),
-                        nextMeta,
-                        reloaded.etag !== undefined ? { onlyIfMatch: reloaded.etag } : undefined,
+                        code,
+                        reloaded.meta,
+                        reloaded.etag,
+                        checkNow,
                       );
-                      if (!writeResult.modified) return { done: false };
+                      if (!modified) return { done: false };
                       return {
                         done: true,
                         value: { kind: "promoted", promotion: promotionToClaim },
@@ -4991,52 +5020,23 @@ async function executeHandler(
                       return { done: true, value: { kind: "none" } };
                     }
 
-                    const newHostToken = generateRotatedHostToken();
-                    const nextEpoch =
-                      (typeof reloaded.meta.hostEpoch === "number" &&
-                      Number.isFinite(reloaded.meta.hostEpoch)
-                        ? reloaded.meta.hostEpoch
-                        : 1) + 1;
-                    const promotionRecord: PendingHostPromotion = {
-                      targetSenderId: elected.senderId,
-                      targetPlayerId: elected.playerId,
-                      hostToken: newHostToken,
-                      hostEpoch: nextEpoch,
-                      createdAt: checkNow,
-                    };
                     const isSelfElected = elected.senderId === senderId;
-                    const nextMeta: RoomMeta = {
-                      ...reloaded.meta,
-                      hostToken: newHostToken,
-                      hostEpoch: nextEpoch,
-                      hostLastSeen: checkNow,
-                      updatedAt: checkNow,
-                      hostSenderId: elected.senderId,
-                      hostPlayerId: elected.playerId,
-                      previousHostTokens: appendPreviousHostToken(
-                        reloaded.meta.previousHostTokens,
-                        reloaded.meta.hostToken,
-                      ),
-                      ...(isSelfElected ? {} : { pendingPromotion: promotionRecord }),
-                    };
-                    delete nextMeta.hostLeaveRequestedAt;
-                    if (isSelfElected) {
-                      delete nextMeta.pendingPromotion;
-                    }
-
-                    const writeResult = await storeSetObject(
+                    const rotation = await rotateRoomHostMeta({
                       store,
-                      metaKey(code),
-                      nextMeta,
-                      reloaded.etag !== undefined ? { onlyIfMatch: reloaded.etag } : undefined,
-                    );
-                    if (!writeResult.modified) {
+                      code,
+                      currentMeta: reloaded.meta,
+                      currentEtag: reloaded.etag,
+                      target: elected,
+                      now: checkNow,
+                      omitPendingPromotion: isSelfElected,
+                    });
+                    if (!rotation.modified) {
                       return { done: false };
                     }
                     return {
                       done: true,
                       value: isSelfElected
-                        ? { kind: "promoted", promotion: promotionRecord }
+                        ? { kind: "promoted", promotion: rotation.promotion }
                         : { kind: "migrating" },
                     };
                   },
