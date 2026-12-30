@@ -491,6 +491,10 @@ export const deferredHeCatalog = {
   "lobby.custom.presetSpicy": "חריף 🌶️ ({count})",
   "lobby.custom.drawerTitle": "בחירת חוקים פעילים",
   "lobby.custom.guestPreviewPrefix": "אורחים יראו בסיכום הלובי: ",
+  "lobby.custom.countrySwitchNotice":
+    "הוחלף ל{country} — נשמרו {selected} מתוך {total} חוקים משותפים.",
+  "lobby.custom.countrySwitchSelectAll": "בחר את כל החוקים",
+  "lobby.custom.countrySwitchDismiss": "סגור הודעה",
   "lobby.custom.shareFooterHint": "כל מי שיפתח את הקישור יטען את החוקים בלחיצה אחת",
   "lobby.custom.presetsHeading": "הפריסטים השמורים שלי ושיתוף",
   "lobby.custom.presetsCount": "{count}/{max}",
@@ -835,6 +839,51 @@ export const deferredHeCatalog = {
   "dailyComp.challengerTargetPrefix": "היעד של ",
   "dailyComp.challengerTargetSuffix": ": {score} נק׳",
   "dailyComp.challengeTarget": "יעד האתגר: {score} נק׳",
+
+  // Wire join rejection reason codes (deferred with client/host transports)
+  "wj.ROOM_INACTIVE": "החדר אינו פעיל",
+  "wj.INVALID_PLAYER_ID": "מזהה שחקן לא תקין",
+  "wj.RESERVED_PLAYER_ID": "מזהה השחקן שמור למארח או לבוט",
+  "wj.INVALID_REJOIN": "לא הצלחנו לשחזר את החיבור הקודם לחדר. נסו להצטרף מחדש.",
+  "wj.DUPLICATE_PLAYER_ID": "שחקן עם מזהה זה כבר מחובר לחדר",
+  "wj.DUPLICATE_SPECTATOR_ID": "צופה עם מזהה זה כבר מחובר לחדר",
+  "wj.PLAYER_BLOCKED": "הוסרת מהחדר על ידי המארח ולא ניתן להצטרף מחדש כרגע",
+  "wj.SPECTATORS_DISABLED": "המארח כיבה כרגע את מצב הצפייה בחדר",
+  "wj.SPECTATORS_FULL": "מכסת הצופים בחדר מלאה (מקסימום {max} צופים)",
+  "wj.ROOM_LOCKED": "החדר נעול על ידי המארח ולא ניתן להצטרף כרגע",
+  "wj.ROOM_LOCKED_SPEC": "החדר נעול להצטרפות שחקנים — אפשר לצפות במשחק בזמן אמת.",
+  "wj.ROOM_FULL": "החדר מלא (מקסימום {max} שחקנים)",
+  "wj.ROOM_FULL_SPEC": "החדר מלא ({max}/{max} שחקנים) — אפשר לצפות במשחק בזמן אמת.",
+  "wj.CLAIM_SEAT_LOBBY_ONLY": "ניתן לתפוס מושב רק בלובי",
+  "wj.CLAIM_SEAT_SPECTATORS_ONLY": "רק צופים מחוברים יכולים לתפוס מושב",
+
+  // Wire kick reason codes
+  "wk.host": "המארח הסיר אותך מהחדר",
+  "wk.default": "הוסרת מהחדר על ידי המארח",
+
+  // Client transport & host wire error codes
+  "we.CONNECTION_FAILED": "לא ניתן להתחבר למארח",
+  "we.JOIN_REJECTED": "ההצטרפות לחדר נדחתה",
+  "we.CONNECT_TIMEOUT": "פג זמן ההתחברות למארח. בדקו שהחדר עדיין פתוח או נסו מרשת Wi-Fi אחרת.",
+  "we.INVALID_JOIN_PAYLOAD": "פרטי ההצטרפות אינם תקינים",
+  "we.PEER_UNAVAILABLE": "החדר לא נמצא או שהמארח לא מחובר. ודאו שהחדר פתוח ושקוד החדר מדויק.",
+  "we.ROOM_FULL": "החדר מלא, לא ניתן להצטרף כרגע",
+  "we.ROOM_NOT_FOUND": "החדר לא נמצא או שהמארח סגר את החדר",
+  "we.INVALID_ROOM_CODE": "קוד חדר לא תקין",
+  "we.UNAUTHORIZED": "חיבור לא מאומת — נסו להצטרף מחדש לחדר",
+  "we.FORBIDDEN": "פעולה לא מורשית עבור מזהה שחקן זה",
+  "we.ALREADY_BOUND": "החיבור כבר משויך לשחקן אחר",
+  "we.INVALID_PHASE": "לא ניתן לבצע פעולה זו בשלב הנוכחי של המשחק",
+  "we.AVATAR_LOBBY_ONLY": "ניתן לשנות אווטאר רק בלובי",
+  "we.NICKNAME_LOBBY_ONLY": "ניתן לשנות כינוי רק בלובי",
+  "we.READY_LOBBY_ONLY": "ניתן לסמן מוכנות רק בלובי",
+  "we.INVALID_ROLE": "רק צופים יכולים לתפוס מושב פנוי",
+  "we.CLAIM_SEAT_REJECTED": "לא ניתן לתפוס מושב כרגע",
+  "we.INVALID_MESSAGE": "הודעה לא תקינה",
+  "we.RATE_LIMITED": "יותר מדי הודעות, החיבור נסגר",
+  "we.TOO_MANY_INVALID_MESSAGES": "יותר מדי הודעות לא תקינות, החיבור נסגר",
+  "we.homeDef": "שגיאת חיבור לחדר",
+  "we.roomDef": "שגיאת תקשורת עם המארח",
 } as const;
 
 export type DeferredTranslationKey = keyof typeof deferredHeCatalog;
