@@ -17,7 +17,12 @@ import {
   rankLeaderboard,
   scoreRound,
 } from "./scoring";
-import { formatDailyShareSummary, formatShareSummary, formatStreakLabel } from "./shareSummary";
+import {
+  formatDailyShareSummary,
+  formatShareSummary,
+  formatStreakLabel,
+  normalizeShareUrl,
+} from "./shareSummary";
 
 function makePlayer(overrides: Partial<Player> & { id: string; nickname: string }): Player {
   return {
@@ -1404,5 +1409,115 @@ describe("scoring", () => {
         expect(dailyViaOptions).toContain("3-day streak");
       },
     );
+
+    it("emits lang in normalizeShareUrl, formatDailyShareSummary, and formatShareSummary only on country-locale mismatch", () => {
+      // Incoming Daily Challenge lang is preserved when no explicit locale overrides it
+      expect(
+        normalizeShareUrl("https://namesis.app/?daily=2026-03-15&c=IL&target=420&lang=en&extra=1", {
+          preserveDailyParams: true,
+        }),
+      ).toBe("https://namesis.app/?daily=2026-03-15&c=IL&target=420&lang=en");
+      expect(
+        normalizeShareUrl("https://namesis.app/?daily=2026-03-15&c=IL&target=420&lang=he", {
+          preserveDailyParams: true,
+        }),
+      ).toBe("https://namesis.app/?daily=2026-03-15&c=IL&target=420");
+      expect(
+        normalizeShareUrl("https://namesis.app/?daily=2026-03-15&c=IL&target=420&lang=fr", {
+          preserveDailyParams: true,
+        }),
+      ).toBe("https://namesis.app/?daily=2026-03-15&c=IL&target=420");
+
+      // Explicit locale overrides incoming Daily Challenge lang
+      expect(
+        normalizeShareUrl("https://namesis.app/?daily=2026-03-15&c=IL&target=420&lang=en", {
+          preserveDailyParams: true,
+          locale: "he",
+        }),
+      ).toBe("https://namesis.app/?daily=2026-03-15&c=IL&target=420");
+      expect(
+        normalizeShareUrl("https://namesis.app/?daily=2026-03-15&c=US&target=420&lang=en", {
+          preserveDailyParams: true,
+          locale: "he",
+        }),
+      ).toBe("https://namesis.app/?daily=2026-03-15&c=US&target=420&lang=he");
+
+      // Country & fallback URLs emit lang only on mismatch
+      expect(normalizeShareUrl("https://namesis.app/", { country: "IL", locale: "en" })).toBe(
+        "https://namesis.app/?lang=en",
+      );
+      expect(normalizeShareUrl("https://namesis.app/", { country: "IL", locale: "he" })).toBe(
+        "https://namesis.app/",
+      );
+      expect(normalizeShareUrl("https://namesis.app/", { country: "US", locale: "he" })).toBe(
+        "https://namesis.app/?country=US&lang=he",
+      );
+      expect(normalizeShareUrl("https://namesis.app/", { country: "US", locale: "en" })).toBe(
+        "https://namesis.app/?country=US",
+      );
+      expect(normalizeShareUrl("javascript:alert(1)", { country: "IL", locale: "en" })).toBe(
+        `${CANONICAL_ORIGIN}/?lang=en`,
+      );
+      expect(normalizeShareUrl("", { country: "US", locale: "he" })).toBe(
+        `${CANONICAL_ORIGIN}/?country=US&lang=he`,
+      );
+      expect(normalizeShareUrl("", { country: "IL", locale: "he" })).toBe(CANONICAL_ORIGIN);
+
+      // formatShareSummary emits lang on mismatch for Solo, Party, and Daily
+      const ilRoom = createRoomState("ILEN1", { country: "IL" });
+      ilRoom.players = { p1: makePlayer({ id: "p1", nickname: "Noa", score: 500 }) };
+      expect(
+        formatShareSummary(ilRoom, "https://namesis.app/", undefined, "IL", "en")
+          .trim()
+          .split("\n")
+          .pop(),
+      ).toBe("https://namesis.app/?lang=en");
+      expect(
+        formatShareSummary(
+          ilRoom,
+          "https://namesis.app/",
+          { soloMode: true, soloPlayerId: "p1", locale: "he" },
+          "IL",
+        )
+          .trim()
+          .split("\n")
+          .pop(),
+      ).toBe("https://namesis.app/");
+
+      const usRoom = createRoomState("USHE1", { country: "US" });
+      usRoom.players = { p1: makePlayer({ id: "p1", nickname: "אלכס", score: 500 }) };
+      expect(
+        formatShareSummary(usRoom, "https://namesis.app/", undefined, "US", "he")
+          .trim()
+          .split("\n")
+          .pop(),
+      ).toBe("https://namesis.app/?country=US&lang=he");
+      expect(
+        formatShareSummary(
+          usRoom,
+          "https://namesis.app/",
+          { soloMode: true, soloPlayerId: "p1", locale: "en" },
+          "US",
+        )
+          .trim()
+          .split("\n")
+          .pop(),
+      ).toBe("https://namesis.app/?country=US");
+
+      const usDailyHe = formatDailyShareSummary(
+        {
+          puzzleNumber: 90,
+          score: 500,
+          streak: 2,
+          rounds: ["legendary", "rare", "rare", "familiar", "mainstream"],
+          shareUrl: "https://namesis.app/?daily=2026-03-15&c=US&target=500",
+        },
+        "US",
+        "he",
+      );
+      expect(usDailyHe.trim().split("\n").pop()).toBe(
+        "https://namesis.app/?daily=2026-03-15&c=US&target=500&lang=he",
+      );
+    });
   });
 });

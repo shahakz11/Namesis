@@ -336,6 +336,24 @@ describe("daily challenge spoiler-free share summary", () => {
     expect(archiveHe).not.toContain("🔥");
     expect(archiveHe).not.toContain("האתגר היומי:");
     expect(archiveHe).toContain("נסו לנצח את אתגר הארכיון הזה:");
+    // US daily URL shared in Hebrew appends &lang=he
+    expect(todayHe.trim().split("\n").pop()).toBe(
+      "https://namesis.app/?daily=2026-12-28&c=US&target=215&lang=he",
+    );
+
+    // IL daily URL shared in English appends &lang=en, while Hebrew omits lang
+    const ilBaseInput = {
+      ...baseInput,
+      shareUrl: "https://namesis.app/?daily=2026-12-28&c=IL&target=215",
+    };
+    const ilEn = formatDailyShareSummary(ilBaseInput, "IL", "en");
+    expect(ilEn.trim().split("\n").pop()).toBe(
+      "https://namesis.app/?daily=2026-12-28&c=IL&target=215&lang=en",
+    );
+    const ilHe = formatDailyShareSummary(ilBaseInput, "IL", "he");
+    expect(ilHe.trim().split("\n").pop()).toBe(
+      "https://namesis.app/?daily=2026-12-28&c=IL&target=215",
+    );
   });
 
   it("formats emoji-free Hebrew rarity grid labels for all outcomes, custom prefixes, and empty rounds", () => {

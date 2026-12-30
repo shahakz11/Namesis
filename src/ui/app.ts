@@ -5993,12 +5993,14 @@ export function mountNamesisApp(
       profileNick !== "Player"
         ? profileNick
         : undefined;
+    const activeLocale = getActiveUiLocale();
     const shareUrl =
       buildDailyChallengeUrl(baseShareUrl, {
         dateKey: targetResult.dateKey,
         country,
         targetScore: targetResult.score,
         challengerName,
+        locale: activeLocale,
       }) ?? baseShareUrl;
     openDeferredModal({
       open: (mod) =>
@@ -6009,7 +6011,7 @@ export function mountNamesisApp(
           shareUrl,
           country,
           challenger,
-          locale: getActiveUiLocale(),
+          locale: activeLocale,
           isArchive: dateKey !== todayDateKey,
           onNotify: showToast,
           onOpenDailyHub: (initialTab) => openDailyHubModalForCountry(country, initialTab),

@@ -53,7 +53,7 @@ import {
 } from "@/engine/dailyDate";
 import type { DailyRoundOutcome } from "@/engine/dailyRarity";
 import { buildDailyScorecardModel, shareOrDownloadScorecard } from "@/engine/scorecardImage";
-import { formatDailyShareSummary } from "@/engine/shareSummary";
+import { formatDailyShareSummary, normalizeShareUrl } from "@/engine/shareSummary";
 import { formatRankOrdinal, getLocale, getLocaleDir, type TranslationKey, t } from "@/i18n";
 
 import { computeDailyCareerStats } from "@/network/dailyStats";
@@ -1372,22 +1372,28 @@ export function openDailySummaryModal(
 
   const shareRow = createShareActionRow({
     getPayload: () => {
+      const currentLocale = locale ?? getLocale();
+      const normalizedUrl = normalizeShareUrl(shareUrl, {
+        preserveDailyParams: true,
+        country,
+        locale: currentLocale,
+      });
       const summary = formatDailyShareSummary(
         {
           puzzleNumber: result.puzzleNumber,
           score: result.score,
           streak: isArchive ? 0 : currentStreak,
           rounds: result.rounds,
-          shareUrl,
+          shareUrl: normalizedUrl,
           isArchive,
         },
         country,
-        locale,
+        currentLocale,
       );
       return {
         title: `Namesis #${result.puzzleNumber}`,
         text: summary,
-        url: shareUrl,
+        url: normalizedUrl,
         fallbackText: summary,
       };
     },

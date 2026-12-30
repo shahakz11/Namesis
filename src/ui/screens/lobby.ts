@@ -2229,6 +2229,7 @@ export function createLobbyScreen(
         country,
         ruleIds: [...ruleIds],
         name: trimmedName,
+        locale: getLocale(),
       });
       if (!url) return null;
 
