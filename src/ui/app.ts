@@ -21,7 +21,12 @@ import {
   WifiOff,
   X,
 } from "lucide";
-import type { PlayCueOptions, SoundController } from "@/audio";
+import type {
+  PlayCueOptions,
+  SoundContextState,
+  SoundController,
+  SoundStateChangeListener,
+} from "@/audio";
 import { CANONICAL_ORIGIN } from "@/config/site";
 import { getLoadedNamesDb, NAMES_DB_COUNT } from "@/data/namesMeta";
 import {
@@ -52,6 +57,7 @@ import {
   getDailyResultForDate,
   getEffectiveDailyStreak,
   loadDailyChallengeState,
+  loadHomeCountry,
   loadHostSession,
   loadPlayerAvatar,
   loadPlayerProfile,
@@ -60,6 +66,7 @@ import {
   type SavedHostSession,
   type SoloMatchRecordResult,
   type SoloRarestNameRecord,
+  saveHomeCountry,
   savePlayerAvatar,
   savePlayerProfile,
   savePlayerSession,
@@ -76,7 +83,7 @@ import {
   sanitizeBaseUrl,
 } from "@/network/url";
 import { classifyErrorKind, reportDiagnostic } from "@/telemetry/diagnostics";
-import { setRumScreenPhase } from "@/telemetry/rum";
+import { setRumScreenPhase } from "@/telemetry/rumState";
 import {
   type AppRole,
   type AppScreen,
@@ -93,6 +100,7 @@ import {
   isSafeIdentifier,
   isValidAvatarColor,
   isValidAvatarEmoji,
+  isValidGameCountry,
   isValidReactionEmoji,
   isValidReconnectToken,
   isValidRoomCode,
@@ -123,8 +131,9 @@ import {
   createScreenRecoveryCard,
   type ScreenRecoveryCardView,
 } from "./components/screenRecoveryCard";
+import { stopActiveConfetti } from "./confettiStop";
 import { createConnectivityController } from "./connectivity";
-import { el, icon, stopConfetti } from "./dom";
+import { el, icon } from "./dom";
 import {
   audioLoader,
   botsLoader,
@@ -158,6 +167,7 @@ import type { InputView } from "./screens/input";
 import type { BlockedPlayerInfo, LobbyView } from "./screens/lobby";
 import type { PodiumDailyChallengeInfo, PodiumView } from "./screens/podium";
 import type { ResultsAutoAdvancePauseReason, ResultsView } from "./screens/results";
+import { clearShadowGuess } from "./shadowGuessStore";
 import { createSwUpdateCoordinator, type SwUpdateCoordinator } from "./swUpdate";
 
 export interface ToastAction {
@@ -688,6 +698,21 @@ function updateUrlRoomParam(roomCode: string | null): void {
   }
 }
 
+function updateUrlCountryParam(country: GameCountry | null): void {
+  try {
+    const url = new URL(window.location.href);
+    if (country && isValidGameCountry(country)) {
+      url.searchParams.set("country", country);
+    } else {
+      url.searchParams.delete("country");
+    }
+    const nextUrl = `${url.pathname}${url.search}${url.hash}`;
+    window.history.replaceState(window.history.state, "", nextUrl);
+  } catch {
+    // benign-catch: ignore history API restrictions
+  }
+}
+
 function clearUrlDailyParams(): void {
   try {
     const url = new URL(window.location.href);
@@ -806,6 +831,8 @@ export function mountNamesisApp(
     }
     let controller: SoundController | null = null;
     let soundDisposed = false;
+    let unsubscribeInnerState: (() => void) | null = null;
+    const stateListeners = new Set<SoundStateChangeListener>();
     let muted = false;
     try {
       muted =
@@ -823,6 +850,20 @@ export function mountNamesisApp(
         // benign-catch: ignore storage quota or private-browsing errors
       }
     };
+    const bindInnerController = (created: SoundController): SoundController => {
+      controller = created;
+      controller.setMuted(muted);
+      unsubscribeInnerState = controller.onStateChange((state) => {
+        for (const listener of [...stateListeners]) {
+          try {
+            listener(state);
+          } catch {
+            // benign-catch: never let audio state subscriber errors disrupt UI lifecycle
+          }
+        }
+      });
+      return controller;
+    };
     const ensureController = (onReady?: (ctrl: SoundController) => void): void => {
       if (soundDisposed) return;
       if (controller) {
@@ -831,9 +872,8 @@ export function mountNamesisApp(
       }
       const loaded = audioLoader.get();
       if (loaded) {
-        controller = loaded.createSoundController();
-        controller.setMuted(muted);
-        onReady?.(controller);
+        const created = bindInnerController(loaded.createSoundController());
+        onReady?.(created);
         return;
       }
       void audioLoader
@@ -841,10 +881,11 @@ export function mountNamesisApp(
         .then((mod) => {
           if (soundDisposed) return;
           if (!controller) {
-            controller = mod.createSoundController();
-            controller.setMuted(muted);
+            bindInnerController(mod.createSoundController());
           }
-          onReady?.(controller);
+          if (controller) {
+            onReady?.(controller);
+          }
         })
         .catch(() => {
           // Best-effort audio; ignore load failure.
@@ -869,6 +910,14 @@ export function mountNamesisApp(
         persistMute(muted);
         return muted;
       },
+      getState: () => (controller ? controller.getState() : "uninitialized"),
+      onStateChange: (listener: SoundStateChangeListener) => {
+        if (soundDisposed) return () => {};
+        stateListeners.add(listener);
+        return () => {
+          stateListeners.delete(listener);
+        };
+      },
       unlock: () => {
         ensureController((ctrl) => ctrl.unlock());
       },
@@ -878,6 +927,9 @@ export function mountNamesisApp(
       },
       dispose: () => {
         soundDisposed = true;
+        unsubscribeInnerState?.();
+        unsubscribeInnerState = null;
+        stateListeners.clear();
         controller?.dispose();
         controller = null;
       },
@@ -906,7 +958,7 @@ export function mountNamesisApp(
   let screen: AppScreen = "home";
   let role: AppRole = "host";
   let room: RoomState | null = null;
-  let selectedHomeCountry: GameCountry = "IL";
+  let selectedHomeCountry: GameCountry = DEFAULT_COUNTRY_CODE;
   let localPlayerId: string | null = null;
   const getDefaultHostNickname = (): string => t("role.host");
   const getDefaultSpectatorNickname = (): string => t("role.spectator");
@@ -989,10 +1041,15 @@ export function mountNamesisApp(
   const urlLaunchMode =
     urlRoomCode || pendingDailyChallenge ? null : extractLaunchModeFromUrl(window.location.search);
   const urlCountry = extractCountryFromUrl(window.location.search);
+  const savedHomeCountry = loadHomeCountry();
   if (pendingDailyChallenge) {
     selectedHomeCountry = pendingDailyChallenge.country;
   } else if (urlCountry) {
     selectedHomeCountry = urlCountry;
+  } else if (savedHomeCountry) {
+    selectedHomeCountry = savedHomeCountry;
+  } else {
+    selectedHomeCountry = DEFAULT_COUNTRY_CODE;
   }
   const savedSession = loadPlayerSession();
   const savedProfile = loadPlayerProfile();
@@ -1821,14 +1878,58 @@ export function mountNamesisApp(
     }
   };
 
-  // Global first-gesture Web Audio unlock & `Alt+M` mute shortcut
-  const onFirstGesture = (): void => {
-    sound.unlock();
+  // Reusable gesture-unlock lifecycle (handles iOS Safari interruptions & lazy audio load)
+  let audioUnlockListenersArmed = false;
+
+  const disarmAudioUnlockListeners = (): void => {
+    if (!audioUnlockListenersArmed) return;
+    audioUnlockListenersArmed = false;
+    document.removeEventListener("pointerdown", onAudioUnlockGesture);
+    document.removeEventListener("touchstart", onAudioUnlockGesture);
+    document.removeEventListener("click", onAudioUnlockGesture);
+    document.removeEventListener("keydown", onAudioUnlockGesture);
   };
-  document.addEventListener("pointerdown", onFirstGesture, { once: true });
+
+  const armAudioUnlockListeners = (): void => {
+    if (disposed || audioUnlockListenersArmed) return;
+    audioUnlockListenersArmed = true;
+    document.addEventListener("pointerdown", onAudioUnlockGesture, { passive: true });
+    document.addEventListener("touchstart", onAudioUnlockGesture, { passive: true });
+    document.addEventListener("click", onAudioUnlockGesture);
+    document.addEventListener("keydown", onAudioUnlockGesture);
+  };
+
+  const syncAudioUnlockListeners = (state: SoundContextState = sound.getState()): void => {
+    if (disposed) return;
+    if (state === "running") {
+      disarmAudioUnlockListeners();
+    } else if (state === "suspended" || state === "interrupted" || state === "uninitialized") {
+      armAudioUnlockListeners();
+    }
+  };
+
+  const onAudioUnlockGesture = (): void => {
+    if (disposed) return;
+    sound.unlock();
+    if (sound.getState() === "running") {
+      disarmAudioUnlockListeners();
+    }
+  };
+
+  const unsubscribeAudioState = sound.onStateChange((state) => {
+    syncAudioUnlockListeners(state);
+  });
+
+  const onVisibilityChange = (): void => {
+    if (disposed || document.visibilityState !== "visible") return;
+    sound.unlock();
+    syncAudioUnlockListeners();
+  };
+
+  armAudioUnlockListeners();
+  document.addEventListener("visibilitychange", onVisibilityChange);
 
   const onGlobalKeyDown = (ev: KeyboardEvent): void => {
-    sound.unlock();
     if (ev.repeat) return;
     const isAltOnly = ev.altKey && !ev.ctrlKey && !ev.metaKey && !ev.shiftKey;
     const isMuteKey = ev.code === "KeyM" || ev.key === "m" || ev.key === "M" || ev.key === "\u05E6";
@@ -2001,7 +2102,7 @@ export function mountNamesisApp(
     mountedView?.podium?.dispose?.();
     mountedView = null;
     reactionOverlay?.clear();
-    stopConfetti();
+    stopActiveConfetti();
     toastController.handleScreenUnmount();
   };
 
@@ -2836,6 +2937,14 @@ export function mountNamesisApp(
     broadcastHostRoom();
     mountedView?.results?.patch(room);
     mountedView?.results?.updateAutoAdvanceTimer(remainingMs, room.roundTotalDurationMs);
+    const remainingSec = Math.max(0, Math.ceil(remainingMs / 1000));
+    announcePolite(
+      reason === "insights"
+        ? t("results.srPausedInsights")
+        : reason === "kick"
+          ? t("results.srPausedKick")
+          : t("results.srPausedManual", { sec: remainingSec }),
+    );
   };
 
   const clearResultsAutoAdvanceKickPauseReason = (): void => {
@@ -2870,6 +2979,8 @@ export function mountNamesisApp(
     broadcastHostRoom();
     mountedView?.results?.patch(room);
     mountedView?.results?.updateAutoAdvanceTimer(remainingMs, totalMs);
+    const remainingSec = Math.max(0, Math.ceil(remainingMs / 1000));
+    announcePolite(t("results.srResumed", { sec: remainingSec }));
   };
 
   const togglePauseResultsAutoAdvance = (): void => {
@@ -2917,6 +3028,8 @@ export function mountNamesisApp(
     broadcastHostRoom();
     mountedView?.results?.patch(room);
     mountedView?.results?.updateAutoAdvanceTimer(nextRemainingMs, nextTotalMs);
+    const remainingSec = Math.max(0, Math.ceil(nextRemainingMs / 1000));
+    announcePolite(t("results.srExtended10s", { sec: remainingSec }));
   };
 
   const maybeAdvanceInputRound = (): void => {
@@ -5432,6 +5545,7 @@ export function mountNamesisApp(
       dailyChallenge: {
         dateKey,
         puzzleNumber: getDailyPuzzleNumber(dateKey),
+        country,
       },
     });
   };
@@ -5550,6 +5664,8 @@ export function mountNamesisApp(
             const nextCountry = resolveGameCountry(country);
             if (nextCountry === selectedHomeCountry) return;
             selectedHomeCountry = nextCountry;
+            saveHomeCountry(nextCountry);
+            updateUrlCountryParam(nextCountry);
             if (screen === "home" && !room) {
               unmountCurrentView();
               syncScreenView();
@@ -5680,6 +5796,7 @@ export function mountNamesisApp(
     };
 
     if (effectivePhase === "lobby") {
+      clearShadowGuess();
       const mountLobby = (mod: typeof import("./screens/lobby")): void => {
         if (!isMountCurrent() || !room) return;
         const lobbyView = mod.createLobbyScreen(
@@ -5747,6 +5864,8 @@ export function mountNamesisApp(
                     });
                 }
                 selectedHomeCountry = nextCountry;
+                saveHomeCountry(nextCountry);
+                updateUrlCountryParam(nextCountry);
                 void ensureHostDb(nextCountry).catch(() => {
                   if (!disposed && screen === "room" && role === "host") {
                     showToast(getNamesDbLoadErrToast());
@@ -5972,6 +6091,7 @@ export function mountNamesisApp(
     }
 
     if (effectivePhase === "countdown") {
+      clearShadowGuess();
       const mountCountdown = (mod: typeof import("./screens/countdown")): void => {
         if (!isMountCurrent() || !room) return;
         const countdownView = mod.createCountdownScreen(
@@ -6147,6 +6267,7 @@ export function mountNamesisApp(
     }
 
     if (effectivePhase === "podium") {
+      clearShadowGuess();
       const mountPodium = (mod: typeof import("./screens/podium")): void => {
         if (!isMountCurrent() || !room) return;
         const shareUrl = sanitizeBaseUrl(publicBaseUrl) || CANONICAL_ORIGIN;
@@ -6537,14 +6658,16 @@ export function mountNamesisApp(
     transportGeneration += 1;
     reconnectOverlayWanted = false;
     latestReconnectOverlayState = null;
-    document.removeEventListener("pointerdown", onFirstGesture);
+    disarmAudioUnlockListeners();
+    document.removeEventListener("visibilitychange", onVisibilityChange);
+    unsubscribeAudioState();
     document.removeEventListener("keydown", onGlobalKeyDown);
     window.removeEventListener("beforeunload", onBeforeUnload);
     window.removeEventListener("pagehide", onPageHide);
     window.removeEventListener("popstate", onPopState);
     cancelPendingHostStorageSave();
     toastController.dispose();
-    stopConfetti();
+    stopActiveConfetti();
     activeModal?.close();
     activeModal = null;
     reopenActiveModalForLocale = null;

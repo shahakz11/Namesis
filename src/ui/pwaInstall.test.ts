@@ -42,24 +42,23 @@ function createMockMatchMedia(initialMatches: boolean) {
   let matches = initialMatches;
   const listeners = new Set<(ev: MediaQueryListEvent) => void>();
 
+  const addEventListener = vi.fn((_type: string, listener: (ev: MediaQueryListEvent) => void) => {
+    listeners.add(listener);
+  });
+  const removeEventListener = vi.fn(
+    (_type: string, listener: (ev: MediaQueryListEvent) => void) => {
+      listeners.delete(listener);
+    },
+  );
+
   const mql = {
     get matches() {
       return matches;
     },
     media: "(display-mode: standalone)",
     onchange: null,
-    addEventListener: (_type: string, listener: (ev: MediaQueryListEvent) => void) => {
-      listeners.add(listener);
-    },
-    removeEventListener: (_type: string, listener: (ev: MediaQueryListEvent) => void) => {
-      listeners.delete(listener);
-    },
-    addListener: (listener: (ev: MediaQueryListEvent) => void) => {
-      listeners.add(listener);
-    },
-    removeListener: (listener: (ev: MediaQueryListEvent) => void) => {
-      listeners.delete(listener);
-    },
+    addEventListener,
+    removeEventListener,
     dispatchEvent: () => true,
   } as unknown as MediaQueryList;
 
@@ -73,6 +72,8 @@ function createMockMatchMedia(initialMatches: boolean) {
 
   return {
     matchMedia: vi.fn(() => mql),
+    addEventListener,
+    removeEventListener,
     setMatches,
   };
 }
@@ -372,8 +373,37 @@ describe("createPwaInstallController", () => {
     expect(controller.getState().canInstallOnHome).toBe(false);
     expect(controller.getState().canShowPodiumPrompt).toBe(false);
     expect(states).toContain("true:none");
+    expect(mm.addEventListener).toHaveBeenCalledTimes(1);
+    expect(mm.addEventListener).toHaveBeenCalledWith("change", expect.any(Function));
 
     controller.dispose();
+
+    expect(mm.removeEventListener).toHaveBeenCalledTimes(1);
+    expect(mm.removeEventListener).toHaveBeenCalledWith(
+      "change",
+      mm.addEventListener.mock.calls[0]?.[1],
+    );
+  });
+
+  it("handles throwing or unavailable matchMedia safely during init and dispose", () => {
+    const target = new EventTarget();
+    const controller = createPwaInstallController({
+      win: {
+        addEventListener: target.addEventListener.bind(target) as Window["addEventListener"],
+        removeEventListener: target.removeEventListener.bind(
+          target,
+        ) as Window["removeEventListener"],
+        matchMedia: () => {
+          throw new Error("matchMedia blocked");
+        },
+      },
+      nav: {
+        userAgent: "Mozilla/5.0 Chrome/125.0.0.0 Safari/537.36",
+      },
+    });
+
+    expect(controller.getState().isStandalone).toBe(false);
+    expect(() => controller.dispose()).not.toThrow();
   });
 
   it("suppresses Podium prompt for 14 days on dismiss while keeping Home install available", () => {
