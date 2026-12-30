@@ -83,7 +83,7 @@ import {
   resolveResultsAutoAdvanceSec,
 } from "@/types";
 import { announcePolite } from "../announcer";
-import { applyCountryTextAttributes, createCountryTextSpan } from "../bidi";
+import { applyUiLocaleAttributes, isolateUiLocaleText } from "../bidi";
 import {
   createPlayerAvatarBadge,
   describeAvatar,
@@ -143,6 +143,7 @@ function createHostNickInput(options: HostNickInputOptions): HTMLInputElement {
     attrs: {
       type: "text",
       lang: getLocale(),
+      autocomplete: "nickname",
       enterkeyhint: "done",
       maxlength: "18",
       ...options.extraAttrs,
@@ -152,6 +153,13 @@ function createHostNickInput(options: HostNickInputOptions): HTMLInputElement {
     on: {
       input: () => {
         options.onInput(input.value);
+      },
+      keydown: (ev) => {
+        if (ev.key === "Enter") {
+          ev.preventDefault();
+          options.onBlur();
+          input.blur();
+        }
       },
       blur: () => {
         options.onBlur();
@@ -947,11 +955,12 @@ export function createLobbyScreen(
           const guestNickInput = el("input", {
             id: "inp-guest-nick",
             className:
-              "namesis-input min-h-[44px] w-36 sm:w-44 max-w-full rounded-xl bg-slate-950/85 border border-amber-400/90 focus:border-amber-400 focus:ring-2 focus:ring-amber-400/30 px-3 text-sm font-bold text-white text-start placeholder:text-slate-400",
+              "namesis-input min-h-[44px] w-36 sm:w-44 max-w-full rounded-xl bg-slate-950/85 border border-amber-400/90 focus:border-amber-400 focus:ring-2 focus:ring-amber-400/30 px-3 text-base sm:text-sm font-bold text-white text-start placeholder:text-slate-400",
             attrs: {
               type: "text",
               lang: getLocale(),
               dir: getLocaleDir(),
+              autocomplete: "nickname",
               enterkeyhint: "done",
               maxlength: "18",
               "aria-label": t("lobby.guestNickAria"),
@@ -1199,7 +1208,7 @@ export function createLobbyScreen(
   if (isHost && !soloMode) {
     hostNickInput = createHostNickInput({
       className:
-        "namesis-input w-full min-h-[44px] rounded-xl bg-slate-950/75 focus:border-amber-400 px-3.5 text-sm font-bold text-white placeholder:text-slate-400",
+        "namesis-input w-full min-h-[44px] rounded-xl bg-slate-950/75 focus:border-amber-400 px-3.5 text-base sm:text-sm font-bold text-white placeholder:text-slate-400",
       placeholder: t("lobby.hostNickPlaceholder"),
       initialValue: initialHostNickname,
       onInput: scheduleHostNickChange,
@@ -1299,12 +1308,11 @@ export function createLobbyScreen(
   } else if (soloMode) {
     hostNickInput = createHostNickInput({
       className:
-        "w-full min-h-[44px] bg-transparent border-0 p-0 text-sm font-bold text-white focus:outline-none text-end",
+        "w-full min-h-[44px] bg-transparent border-0 p-0 text-base sm:text-sm font-bold text-white focus:outline-none text-end",
       placeholder: t("lobby.defaultPlayerNick"),
       initialValue: initialHostNickname,
       extraAttrs: {
         name: "soloNickname",
-        autocomplete: "nickname",
       },
       onInput: scheduleHostNickChange,
       onBlur: flushHostNickChange,
@@ -1711,7 +1719,6 @@ export function createLobbyScreen(
       title: string,
       tier: "classic" | "spicy",
       rules: readonly ConstraintDefinition[],
-      country: CountryCode,
     ): HTMLElement => {
       const dotClass = tier === "classic" ? "bg-indigo-400" : "bg-rose-400";
       const headingClass = tier === "classic" ? "text-indigo-300" : "text-rose-300";
@@ -1766,7 +1773,7 @@ export function createLobbyScreen(
           },
         });
 
-        const labelEl = applyCountryTextAttributes(
+        const labelEl = applyUiLocaleAttributes(
           el(
             "label",
             {
@@ -1776,7 +1783,7 @@ export function createLobbyScreen(
             el("span", { className: "min-w-0 flex-1" }, titleEl, descEl),
             checkbox,
           ),
-          country,
+          uiLocale,
         );
 
         customRuleItems.set(rule.id, {
@@ -2176,13 +2183,8 @@ export function createLobbyScreen(
       if (customRuleListContainer) {
         customRuleListContainer.setAttribute("dir", getLocaleDir(uiLocale));
         customRuleListContainer.replaceChildren(
-          buildRuleSection(
-            t("lobby.mode.classic.label"),
-            "classic",
-            countryClassicConstraints,
-            country,
-          ),
-          buildRuleSection(t("lobby.mode.spicy.label"), "spicy", countrySpicyConstraints, country),
+          buildRuleSection(t("lobby.mode.classic.label"), "classic", countryClassicConstraints),
+          buildRuleSection(t("lobby.mode.spicy.label"), "spicy", countrySpicyConstraints),
         );
       }
 
@@ -2530,6 +2532,7 @@ export function createLobbyScreen(
           type: "text",
           lang: getLocale(),
           dir: getLocaleDir(),
+          autocomplete: "nickname",
           enterkeyhint: "done",
           maxlength: "18",
           "aria-label": t("lobby.spectator.nickAria"),
@@ -3180,9 +3183,7 @@ export function createLobbyScreen(
                   attrs: { title: customRuleLabels.join(" • ") },
                 },
                 t("lobby.summary.activeRulesPrefix"),
-                createCountryTextSpan(shownRuleLabels.join(" • "), activeCountry, {
-                  isolate: true,
-                }),
+                isolateUiLocaleText(shownRuleLabels.join(" • "), uiLocale),
                 customRuleLabels.length > 4
                   ? t("lobby.summary.andMore", { count: customRuleLabels.length - 4 })
                   : null,

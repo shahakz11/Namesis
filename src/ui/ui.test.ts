@@ -105,7 +105,7 @@ import {
   transferFocusIfContained,
   triggerConfetti,
 } from "./dom";
-import { botsLoader } from "./lazyModules";
+import { botsLoader, nameInsightsCardLoader } from "./lazyModules";
 import {
   createHostReconnectingOverlay,
   openDailySummaryModal,
@@ -1778,6 +1778,112 @@ describe("XSS-Safe Rendering, Focus Stability & Accessibility", () => {
     const p2TierBadge = p2Card.querySelector<HTMLElement>('[data-rarity-tier="legendary"]');
     expect(p2TierBadge).not.toBeNull();
     expect(p2TierBadge?.textContent).toBe("אגדי 💎");
+
+    resultsView.dispose();
+  });
+
+  it("keeps Round Results rarity badges single-line (whitespace-nowrap shrink-0) while allowing sibling population counts to wrap (min-w-0)", () => {
+    const room = createRoomState("WRAP1", { hostPlays: false });
+    room.players["p1"] = makePlayer({ id: "p1", nickname: "Player 1", score: 100 });
+    room.players["p2"] = makePlayer({ id: "p2", nickname: "Player 2", score: 70 });
+    room.players["p3"] = makePlayer({ id: "p3", nickname: "Player 3", score: 50 });
+    room.players["p4"] = makePlayer({ id: "p4", nickname: "Player 4", score: 0 });
+    room.roundResults[1] = [
+      {
+        playerId: "p1",
+        nickname: "Player 1",
+        submittedName: "אחיתופל",
+        canonicalName: "אחיתופל",
+        count: 12,
+        status: "valid",
+        rank: 1,
+        basePoints: 100,
+        rarityBonus: 20,
+        points: 120,
+        rarityTier: "legendary",
+        rarityPct: 95,
+        source: "local_db",
+      },
+      {
+        playerId: "p2",
+        nickname: "Player 2",
+        submittedName: "דוד",
+        canonicalName: "דוד",
+        count: 1234567,
+        status: "valid",
+        rank: 2,
+        basePoints: 70,
+        rarityBonus: 0,
+        points: 70,
+        rarityTier: "very_rare",
+        rarityPct: 80,
+        source: "local_db",
+      },
+      {
+        playerId: "p3",
+        nickname: "Player 3",
+        submittedName: "נועה",
+        canonicalName: "נועה",
+        count: 50000,
+        status: "valid",
+        rank: 3,
+        basePoints: 50,
+        rarityBonus: 0,
+        points: 50,
+        rarityTier: null,
+        rarityPct: 10,
+        source: "local_db",
+      },
+      {
+        playerId: "p4",
+        nickname: "Player 4",
+        submittedName: "",
+        canonicalName: "",
+        count: 0,
+        status: "no_submission",
+        rank: null,
+        basePoints: 0,
+        rarityBonus: 0,
+        points: 0,
+        rarityTier: null,
+        rarityPct: 0,
+        source: "none",
+      },
+    ];
+
+    const resultsView = createResultsScreen(room, "host", null, new Map(), {
+      onNextRound: vi.fn(),
+      onPlayCue: vi.fn(),
+    });
+    root.replaceChildren(resultsView.element);
+
+    for (const [playerId, tier] of [
+      ["p1", "legendary"],
+      ["p2", "very_rare"],
+    ] as const) {
+      const card = root.querySelector<HTMLElement>(`[data-result-player-id="${playerId}"]`)!;
+      const tierBadge = card.querySelector<HTMLElement>(`[data-rarity-tier="${tier}"]`);
+      expect(tierBadge).not.toBeNull();
+      expect(tierBadge?.classList.contains("whitespace-nowrap")).toBe(true);
+      expect(tierBadge?.classList.contains("shrink-0")).toBe(true);
+
+      const countSpan =
+        tierBadge?.parentElement?.querySelector<HTMLSpanElement>("span:first-child");
+      expect(countSpan).not.toBeNull();
+      expect(countSpan).not.toBe(tierBadge);
+      expect(countSpan?.classList.contains("min-w-0")).toBe(true);
+    }
+
+    // Cards with count > 0 and rarityTier === null omit the badge while keeping min-w-0 on the count span
+    const p3Card = root.querySelector<HTMLElement>('[data-result-player-id="p3"]')!;
+    const p3RarityRow = p3Card.querySelector<HTMLElement>('[data-cbs-rarity-row="true"]');
+    expect(p3RarityRow).not.toBeNull();
+    expect(p3RarityRow?.querySelector("[data-rarity-tier]")).toBeNull();
+    expect(p3RarityRow?.querySelector("span")?.classList.contains("min-w-0")).toBe(true);
+
+    // Cards with count === 0 still omit the rarity row entirely
+    const p4Card = root.querySelector<HTMLElement>('[data-result-player-id="p4"]')!;
+    expect(p4Card.querySelector('[data-cbs-rarity-row="true"]')).toBeNull();
 
     resultsView.dispose();
   });
@@ -13590,6 +13696,272 @@ describe("WCAG 2.2 SC 2.5.3 Label in Name Guard", () => {
     ).toBeNull();
     telepathyView.dispose?.();
   });
+
+  it("renders a loading skeleton while the insights chunk is pending and selects the latest clicked highlight on resolve", async () => {
+    nameInsightsCardLoader.reset();
+    type NameInsightsCardModule = typeof import("./components/nameInsightsCard");
+    let resolveChunk!: (mod: NameInsightsCardModule) => void;
+    const pendingChunk = new Promise<NameInsightsCardModule>((resolve) => {
+      resolveChunk = resolve;
+    });
+    const loadSpy = vi.spyOn(nameInsightsCardLoader, "load").mockImplementation(() => pendingChunk);
+
+    const podiumRoom = createRoomState("PODSK1", { hostPlays: true });
+    podiumRoom.phase = "podium";
+    podiumRoom.players["p1"] = makePlayer({ id: "p1", nickname: "יעל", isHost: true, score: 200 });
+    podiumRoom.rarestOverall = {
+      name: "עתליה",
+      count: 885,
+      playerId: "p1",
+      nickname: "יעל",
+      round: 1,
+    };
+    podiumRoom.mostCommonOverall = {
+      name: "דוד",
+      count: 97354,
+      playerId: "p2",
+      nickname: "דני",
+      round: 2,
+    };
+
+    const podiumView = createPodiumScreen(
+      podiumRoom,
+      "host",
+      "p1",
+      "https://namesis.app/?room=PODSK1",
+      {
+        onPlayAgain: vi.fn(),
+        onReturnHome: vi.fn(),
+        onNotify: vi.fn(),
+        onPlayCue: vi.fn(),
+      },
+    );
+    root.replaceChildren(podiumView.element);
+
+    const rarestBtn = root.querySelector<HTMLButtonElement>(
+      '[data-podium-highlight-inspect="rarest"]',
+    )!;
+    const commonBtn = root.querySelector<HTMLButtonElement>(
+      '[data-podium-highlight-inspect="most_common"]',
+    )!;
+    const slot = root.querySelector<HTMLElement>("#podium-insights-slot")!;
+
+    try {
+      // Click first highlight while uncached -> skeleton renders immediately
+      rarestBtn.click();
+      expect(loadSpy).toHaveBeenCalledTimes(1);
+      expect(slot.hidden).toBe(false);
+      expect(rarestBtn.getAttribute("aria-expanded")).toBe("true");
+      expect(commonBtn.getAttribute("aria-expanded")).toBe("false");
+
+      const skeleton = slot.querySelector<HTMLElement>('[data-podium-insights-loading="true"]');
+      expect(skeleton).not.toBeNull();
+      expect(skeleton?.getAttribute("role")).toBe("status");
+      expect(skeleton?.getAttribute("aria-busy")).toBe("true");
+      expect(skeleton?.textContent).toContain(t("podium.insightsLoading"));
+
+      // Click second highlight while first chunk load is still pending -> updates active highlight
+      commonBtn.click();
+      expect(rarestBtn.getAttribute("aria-expanded")).toBe("false");
+      expect(commonBtn.getAttribute("aria-expanded")).toBe("true");
+      expect(slot.querySelector('[data-podium-insights-loading="true"]')).not.toBeNull();
+
+      // Resolving the chunk replaces the skeleton with the card selected to the latest highlight ("דוד")
+      const actualMod = await import("./components/nameInsightsCard");
+      resolveChunk(actualMod);
+      await Promise.resolve();
+      await Promise.resolve();
+
+      expect(slot.querySelector('[data-podium-insights-loading="true"]')).toBeNull();
+      expect(slot.querySelector("#podium-insights-card")).not.toBeNull();
+      expect(rarestBtn.getAttribute("aria-expanded")).toBe("false");
+      expect(commonBtn.getAttribute("aria-expanded")).toBe("true");
+    } finally {
+      loadSpy.mockRestore();
+      podiumView.dispose?.();
+    }
+  });
+
+  it("shows a localized inline error card with a retry button on chunk load failure and recovers on retry", async () => {
+    nameInsightsCardLoader.reset();
+    type NameInsightsCardModule = typeof import("./components/nameInsightsCard");
+    let resolveRetry!: (mod: NameInsightsCardModule) => void;
+    const loadSpy = vi
+      .spyOn(nameInsightsCardLoader, "load")
+      .mockRejectedValueOnce(new Error("Chunk load failed"))
+      .mockImplementationOnce(
+        () =>
+          new Promise<NameInsightsCardModule>((resolve) => {
+            resolveRetry = resolve;
+          }),
+      );
+
+    const podiumRoom = createRoomState("PODER1", { hostPlays: true });
+    podiumRoom.phase = "podium";
+    podiumRoom.players["p1"] = makePlayer({ id: "p1", nickname: "יעל", isHost: true, score: 200 });
+    podiumRoom.rarestOverall = {
+      name: "עתליה",
+      count: 885,
+      playerId: "p1",
+      nickname: "יעל",
+      round: 1,
+    };
+
+    const podiumView = createPodiumScreen(
+      podiumRoom,
+      "host",
+      "p1",
+      "https://namesis.app/?room=PODER1",
+      {
+        onPlayAgain: vi.fn(),
+        onReturnHome: vi.fn(),
+        onNotify: vi.fn(),
+        onPlayCue: vi.fn(),
+      },
+    );
+    root.replaceChildren(podiumView.element);
+
+    const rarestBtn = root.querySelector<HTMLButtonElement>(
+      '[data-podium-highlight-inspect="rarest"]',
+    )!;
+    const slot = root.querySelector<HTMLElement>("#podium-insights-slot")!;
+
+    try {
+      rarestBtn.click();
+      await Promise.resolve();
+      await Promise.resolve();
+
+      // Slot stays visible with error card and retry button
+      expect(slot.hidden).toBe(false);
+      expect(rarestBtn.getAttribute("aria-expanded")).toBe("true");
+      const errorCard = slot.querySelector<HTMLElement>('[data-podium-insights-error="true"]');
+      expect(errorCard).not.toBeNull();
+      expect(errorCard?.getAttribute("role")).toBe("alert");
+      expect(errorCard?.textContent).toContain(t("podium.insightsLoadError"));
+
+      const retryBtn = slot.querySelector<HTMLButtonElement>('[data-podium-insights-retry="true"]');
+      expect(retryBtn).not.toBeNull();
+      expect(retryBtn?.textContent).toContain(t("podium.insightsRetry"));
+      assertButtonAriaLabelsMatchVisibleText(slot, "podium-insights-error");
+
+      // Clicking retry shows skeleton again and re-invokes loader
+      retryBtn!.click();
+      expect(loadSpy).toHaveBeenCalledTimes(2);
+      expect(slot.hidden).toBe(false);
+      expect(slot.querySelector('[data-podium-insights-loading="true"]')).not.toBeNull();
+      expect(slot.querySelector('[data-podium-insights-error="true"]')).toBeNull();
+
+      // Resolving retry mounts the insights card
+      const actualMod = await import("./components/nameInsightsCard");
+      resolveRetry(actualMod);
+      await Promise.resolve();
+      await Promise.resolve();
+
+      expect(slot.hidden).toBe(false);
+      expect(slot.querySelector('[data-podium-insights-loading="true"]')).toBeNull();
+      expect(slot.querySelector("#podium-insights-card")).not.toBeNull();
+      expect(rarestBtn.getAttribute("aria-expanded")).toBe("true");
+    } finally {
+      loadSpy.mockRestore();
+      podiumView.dispose?.();
+    }
+  });
+
+  it("collapses #podium-insights-slot when toggling the active highlight during loading or error and ignores late settlements or disposed views", async () => {
+    nameInsightsCardLoader.reset();
+    type NameInsightsCardModule = typeof import("./components/nameInsightsCard");
+    let resolvePending!: (mod: NameInsightsCardModule) => void;
+    let rejectDisposed!: (err: Error) => void;
+    const loadSpy = vi
+      .spyOn(nameInsightsCardLoader, "load")
+      .mockImplementationOnce(
+        () =>
+          new Promise<NameInsightsCardModule>((resolve) => {
+            resolvePending = resolve;
+          }),
+      )
+      .mockRejectedValueOnce(new Error("Offline"))
+      .mockImplementationOnce(
+        () =>
+          new Promise<NameInsightsCardModule>((_resolve, reject) => {
+            rejectDisposed = reject;
+          }),
+      );
+
+    const podiumRoom = createRoomState("PODCL1", { hostPlays: true });
+    podiumRoom.phase = "podium";
+    podiumRoom.players["p1"] = makePlayer({ id: "p1", nickname: "יעל", isHost: true, score: 200 });
+    podiumRoom.rarestOverall = {
+      name: "עתליה",
+      count: 885,
+      playerId: "p1",
+      nickname: "יעל",
+      round: 1,
+    };
+
+    const podiumView = createPodiumScreen(
+      podiumRoom,
+      "host",
+      "p1",
+      "https://namesis.app/?room=PODCL1",
+      {
+        onPlayAgain: vi.fn(),
+        onReturnHome: vi.fn(),
+        onNotify: vi.fn(),
+        onPlayCue: vi.fn(),
+      },
+    );
+    root.replaceChildren(podiumView.element);
+
+    const rarestBtn = root.querySelector<HTMLButtonElement>(
+      '[data-podium-highlight-inspect="rarest"]',
+    )!;
+    const slot = root.querySelector<HTMLElement>("#podium-insights-slot")!;
+
+    try {
+      // 1. Toggle collapse while loading
+      rarestBtn.click();
+      expect(slot.hidden).toBe(false);
+      expect(slot.querySelector('[data-podium-insights-loading="true"]')).not.toBeNull();
+      rarestBtn.click();
+      expect(slot.hidden).toBe(true);
+      expect(rarestBtn.getAttribute("aria-expanded")).toBe("false");
+
+      // Late resolution after collapse is ignored
+      const actualMod = await import("./components/nameInsightsCard");
+      resolvePending(actualMod);
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(slot.hidden).toBe(true);
+      expect(slot.querySelector("#podium-insights-card")).toBeNull();
+
+      // 2. Toggle collapse while in error state
+      rarestBtn.click();
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(slot.hidden).toBe(false);
+      expect(slot.querySelector('[data-podium-insights-error="true"]')).not.toBeNull();
+      expect(rarestBtn.getAttribute("aria-expanded")).toBe("true");
+
+      rarestBtn.click();
+      expect(slot.hidden).toBe(true);
+      expect(rarestBtn.getAttribute("aria-expanded")).toBe("false");
+
+      // 3. Disposing while a load is pending makes late rejection a no-op
+      rarestBtn.click();
+      expect(slot.hidden).toBe(false);
+      expect(slot.querySelector('[data-podium-insights-loading="true"]')).not.toBeNull();
+
+      podiumView.dispose?.();
+      rejectDisposed(new Error("Disposed failure"));
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(slot.querySelector('[data-podium-insights-error="true"]')).toBeNull();
+    } finally {
+      loadSpy.mockRestore();
+      podiumView.dispose?.();
+    }
+  });
 });
 
 describe("Solo Input Screen: Simplified Progress Card & Personal Time Controls", () => {
@@ -19778,6 +20150,102 @@ describe("Phase-aware lobby header chrome (hide duplicate invite & lock controls
       dispose();
     }
   });
+
+  it("compacts mobile header controls below sm, preserves aria-label/title on all six buttons, and toggles #header-status-strip for spectators", async () => {
+    type HostCbs = Parameters<typeof createHostTransport>[0];
+    let capturedHostCallbacks: HostCbs | null = null;
+    vi.mocked(createHostTransport).mockImplementationOnce((callbacks) => {
+      capturedHostCallbacks = callbacks;
+      return {
+        roomCode: "HDR99",
+        status: "ready" as const,
+        relayHostToken: "mock_relay_token",
+        relayPlayerSenders: {},
+        playerReconnectTokens: {},
+        start: vi.fn(() => {
+          callbacks.onPeerStatusChange("ready", "HDR99");
+        }),
+        broadcast: vi.fn(),
+        kickPeer: vi.fn(),
+        reconnect: vi.fn(),
+        dispose: vi.fn(),
+      };
+    });
+
+    const dispose = mountNamesisApp(root);
+    try {
+      const topNav = root.querySelector<HTMLElement>("nav")!;
+      const langBtn = root.querySelector<HTMLButtonElement>("#btn-lang-switcher")!;
+      const statusStrip = root.querySelector<HTMLElement>("#header-status-strip")!;
+      const spectatorPill = root.querySelector<HTMLElement>("#header-spectator-pill")!;
+
+      // Home screen: full two-code language switcher visible at all widths, status strip hidden
+      expect(topNav.className).toContain("px-3 sm:px-4");
+      expect(topNav.className).toContain("flex-wrap sm:flex-nowrap");
+      expect(statusStrip.hidden).toBe(true);
+      const homeLangSpans = Array.from(langBtn.querySelectorAll("span"));
+      expect(homeLangSpans).toHaveLength(3);
+      for (const span of homeLangSpans) {
+        expect(span.className).not.toContain("hidden sm:inline");
+      }
+
+      // Enter multiplayer host room and start active round
+      root.querySelector<HTMLButtonElement>("#btn-create-room")!.click();
+      root.querySelector<HTMLButtonElement>("#btn-add-3-bots")!.click();
+      root.querySelector<HTMLButtonElement>("#btn-start-game")!.click();
+
+      const exitBtn = root.querySelector<HTMLButtonElement>("#btn-exit-room")!;
+      const inviteBtn = root.querySelector<HTMLButtonElement>("#btn-room-invite")!;
+      const lockBtn = root.querySelector<HTMLButtonElement>("#btn-header-room-lock")!;
+      const helpBtn = root.querySelector<HTMLButtonElement>("#btn-how-to-play")!;
+      const muteBtn = root.querySelector<HTMLButtonElement>("#btn-mute")!;
+
+      // All six buttons keep >= 44x44px classes and full aria-label + title attributes
+      for (const btn of [exitBtn, inviteBtn, lockBtn, langBtn, helpBtn, muteBtn]) {
+        expect(btn.hidden).toBe(false);
+        expect(btn.className).toContain("min-h-[44px]");
+        expect(btn.className).toContain("min-w-[44px]");
+        expect(btn.getAttribute("aria-label")).toBeTruthy();
+        expect(btn.getAttribute("title")).toBeTruthy();
+      }
+
+      // Exit button collapses text label below sm while keeping directional icon mirroring
+      expect(exitBtn.querySelector("span")?.className).toContain("hidden sm:inline");
+      expect(exitBtn.querySelector("svg")?.getAttribute("class")).toContain("ltr:scale-x-[-1]");
+      expect(inviteBtn.querySelector("span")?.getAttribute("dir")).toBe("ltr");
+
+      // Inside room (Hebrew default): only active HE code stays visible below sm; divider & EN hide below sm
+      const [heSpan, dividerSpan, enSpan] = Array.from(langBtn.querySelectorAll("span"));
+      expect(heSpan?.className).not.toContain("hidden sm:inline");
+      expect(dividerSpan?.className).toContain("hidden sm:inline");
+      expect(enSpan?.className).toContain("hidden sm:inline");
+
+      // Switching to English flips visible compact segment to EN while keeping aria-label + title
+      langBtn.click();
+      await vi.waitFor(() => {
+        expect(document.documentElement.lang).toBe("en");
+      });
+      expect(enSpan?.className).not.toContain("hidden sm:inline");
+      expect(dividerSpan?.className).toContain("hidden sm:inline");
+      expect(heSpan?.className).toContain("hidden sm:inline");
+
+      // Connecting a spectator reveals #header-spectator-pill inside the responsive secondary status strip
+      expect(statusStrip.hidden).toBe(true);
+      expect(statusStrip.className).toContain("order-3 basis-full");
+      expect(statusStrip.className).toContain("sm:order-2 sm:basis-auto");
+      capturedHostCallbacks!.onClientJoin("spec_hdr", "Watcher", false, undefined, true);
+      expect(spectatorPill.hidden).toBe(false);
+      expect(statusStrip.hidden).toBe(false);
+
+      // Restore Hebrew locale for subsequent tests
+      langBtn.click();
+      await vi.waitFor(() => {
+        expect(document.documentElement.lang).toBe("he");
+      });
+    } finally {
+      dispose();
+    }
+  });
 });
 
 describe("Card backdrop-filter removal & gameplay aurora pausing", () => {
@@ -21929,6 +22397,168 @@ describe("PWA manifest metadata, iOS capability tag, and ?mode= startup shortcut
       expect(root.querySelector("#btn-solo-quick-play")).not.toBeNull();
     } finally {
       dispose();
+    }
+  });
+
+  it('sets mobile 16px sizing and autocomplete="nickname" on all four lobby nickname inputs', () => {
+    const baseCallbacks = {
+      onUpdateSettings: vi.fn(),
+      onToggleHostPlays: vi.fn(),
+      onHostNicknameChange: vi.fn(),
+      onUpdateAvatar: vi.fn(),
+      onUpdateNickname: vi.fn(),
+      onAddBot: vi.fn(),
+      onKickPlayer: vi.fn(),
+      onStartGame: vi.fn(),
+      onNotify: vi.fn(),
+      onClaimSeat: vi.fn(),
+    };
+
+    // 1. Multiplayer host #inp-host-nick
+    const hostRoom = createRoomState("NCK01", { hostPlays: true });
+    const hostLobby = createLobbyScreen(
+      hostRoom,
+      "host",
+      null,
+      "ready",
+      "https://namesis.app/",
+      "מארח",
+      baseCallbacks,
+    );
+    const hostNick = hostLobby.element.querySelector<HTMLInputElement>("#inp-host-nick")!;
+    expect(hostNick.classList.contains("namesis-input")).toBe(true);
+    expect(hostNick.classList.contains("text-base")).toBe(true);
+    expect(hostNick.classList.contains("sm:text-sm")).toBe(true);
+    expect(hostNick.classList.contains("text-sm")).toBe(false);
+    expect(hostNick.getAttribute("autocomplete")).toBe("nickname");
+    hostLobby.dispose();
+
+    // 2. Solo host #inp-host-nick
+    const soloRoom = createRoomState("NCK02", { hostPlays: true });
+    const soloLobby = createLobbyScreen(
+      soloRoom,
+      "host",
+      null,
+      "ready",
+      "https://namesis.app/",
+      "שחקן",
+      baseCallbacks,
+      { soloMode: true },
+    );
+    const soloNick = soloLobby.element.querySelector<HTMLInputElement>("#inp-host-nick")!;
+    expect(soloNick.parentElement?.classList.contains("namesis-input")).toBe(true);
+    expect(soloNick.classList.contains("text-base")).toBe(true);
+    expect(soloNick.classList.contains("sm:text-sm")).toBe(true);
+    expect(soloNick.classList.contains("text-sm")).toBe(false);
+    expect(soloNick.getAttribute("autocomplete")).toBe("nickname");
+    soloLobby.dispose();
+
+    // 3. Guest inline #inp-guest-nick
+    const guestRoom = createRoomState("NCK03", { hostPlays: true });
+    guestRoom.players = {
+      host_NCK03: makePlayer({ id: "host_NCK03", nickname: "מארח", isHost: true }),
+      p_guest: makePlayer({ id: "p_guest", nickname: "נועה" }),
+    };
+    const guestLobby = createLobbyScreen(
+      guestRoom,
+      "player",
+      "p_guest",
+      "ready",
+      "https://namesis.app/",
+      "",
+      baseCallbacks,
+    );
+    root.appendChild(guestLobby.element);
+    guestLobby.element.querySelector<HTMLButtonElement>("#btn-edit-guest-nickname")!.click();
+    const guestNick = guestLobby.element.querySelector<HTMLInputElement>("#inp-guest-nick")!;
+    expect(guestNick.classList.contains("namesis-input")).toBe(true);
+    expect(guestNick.classList.contains("text-base")).toBe(true);
+    expect(guestNick.classList.contains("sm:text-sm")).toBe(true);
+    expect(guestNick.classList.contains("text-sm")).toBe(false);
+    expect(guestNick.getAttribute("autocomplete")).toBe("nickname");
+    guestLobby.dispose();
+    guestLobby.element.remove();
+
+    // 4. Spectator claim #inp-spectator-claim-nick
+    const specRoom = createRoomState("NCK04", { hostPlays: true });
+    specRoom.players = {
+      host_NCK04: makePlayer({ id: "host_NCK04", nickname: "מארח", isHost: true }),
+      p_other: makePlayer({ id: "p_other", nickname: "איתי" }),
+    };
+    const specLobby = createLobbyScreen(
+      specRoom,
+      "spectator",
+      null,
+      "ready",
+      "https://namesis.app/",
+      "דנה",
+      baseCallbacks,
+    );
+    const specNick = specLobby.element.querySelector<HTMLInputElement>(
+      "#inp-spectator-claim-nick",
+    )!;
+    expect(specNick.classList.contains("namesis-input")).toBe(true);
+    expect(specNick.classList.contains("text-base")).toBe(true);
+    expect(specNick.getAttribute("autocomplete")).toBe("nickname");
+    specLobby.dispose();
+  });
+
+  it("flushes pending nickname once and blurs #inp-host-nick on Enter in multiplayer and solo lobbies", () => {
+    vi.useFakeTimers();
+    try {
+      for (const soloMode of [false, true]) {
+        const room = createRoomState(soloMode ? "ENT02" : "ENT01", { hostPlays: true });
+        const onHostNicknameChange = vi.fn();
+        const lobby = createLobbyScreen(
+          room,
+          "host",
+          null,
+          "ready",
+          "https://namesis.app/",
+          "מארח",
+          {
+            onUpdateSettings: vi.fn(),
+            onToggleHostPlays: vi.fn(),
+            onHostNicknameChange,
+            onAddBot: vi.fn(),
+            onKickPlayer: vi.fn(),
+            onStartGame: vi.fn(),
+            onNotify: vi.fn(),
+          },
+          soloMode ? { soloMode: true } : undefined,
+        );
+        root.appendChild(lobby.element);
+
+        const input = lobby.element.querySelector<HTMLInputElement>("#inp-host-nick")!;
+        input.focus();
+        expect(document.activeElement).toBe(input);
+
+        input.value = soloMode ? "שחקן חדש" : "מארח חדש";
+        input.dispatchEvent(new Event("input", { bubbles: true }));
+        expect(onHostNicknameChange).not.toHaveBeenCalled();
+
+        const enterEv = new KeyboardEvent("keydown", {
+          key: "Enter",
+          bubbles: true,
+          cancelable: true,
+        });
+        input.dispatchEvent(enterEv);
+
+        expect(enterEv.defaultPrevented).toBe(true);
+        expect(onHostNicknameChange).toHaveBeenCalledTimes(1);
+        expect(onHostNicknameChange).toHaveBeenCalledWith(soloMode ? "שחקן חדש" : "מארח חדש");
+        expect(document.activeElement).not.toBe(input);
+
+        // Subsequent blur event or debounce timer expiration must not fire a duplicate callback
+        input.dispatchEvent(new FocusEvent("blur"));
+        vi.advanceTimersByTime(500);
+        expect(onHostNicknameChange).toHaveBeenCalledTimes(1);
+
+        lobby.dispose();
+        lobby.element.remove();
+      }
+    } finally {
+      vi.useRealTimers();
     }
   });
 });

@@ -4796,6 +4796,206 @@ describe("network module", () => {
       localClient.dispose();
       host.dispose();
     });
+
+    it("broadcasts 5 reactions across 40 relay peers in <= 5 host_broadcast_reaction POSTs with zero host_send reaction fan-out and no KICKED delay", async () => {
+      vi.useFakeTimers();
+      try {
+        resetMemoryStoreForTests();
+        const code = "FAN40";
+        const room: RoomState = makeTestRoom({ code, phase: "results" });
+        const initialVersion = room.version;
+
+        let hostBroadcastReactionPosts = 0;
+        let hostSendReactionPosts = 0;
+        let hostBroadcastPosts = 0;
+        let kickDispatchedAt = 0;
+        let kickCompletedAt = 0;
+        let measuring = false;
+        const RTT_MS = 50;
+
+        const makeRelayFetch = (ip: string) =>
+          vi.fn(async (_url: string, init?: RequestInit) => {
+            const rawBody = String(init?.body ?? "{}");
+            const body = JSON.parse(rawBody) as {
+              action?: string;
+              payload?: { type?: string };
+            };
+            const isMeasuredHostWrite =
+              measuring &&
+              (body.action === "host_broadcast_reaction" ||
+                body.action === "host_send" ||
+                body.action === "host_broadcast");
+
+            if (isMeasuredHostWrite) {
+              if (body.action === "host_broadcast_reaction") {
+                hostBroadcastReactionPosts += 1;
+              } else if (body.action === "host_send" && body.payload?.type === "REACTION_BURST") {
+                hostSendReactionPosts += 1;
+              } else if (body.action === "host_broadcast") {
+                hostBroadcastPosts += 1;
+              }
+              await new Promise((resolve) => setTimeout(resolve, RTT_MS));
+            }
+
+            const req = new Request("https://namesis.test/api/room", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: rawBody,
+            });
+            const res = await relayHandler(req, { ip } as never);
+
+            if (
+              isMeasuredHostWrite &&
+              body.action === "host_send" &&
+              body.payload?.type === "KICKED"
+            ) {
+              kickCompletedAt = Date.now();
+            }
+            return res;
+          });
+
+        const hostRelayFetch = makeRelayFetch("192.0.2.1");
+
+        const host = createHostTransport(
+          {
+            onPeerStatusChange: vi.fn(),
+            onClientJoin: (_pid, nickname, _isRejoin, _avatar, asSpectator) => ({
+              accepted: true,
+              assignedNickname: nickname,
+              role: (asSpectator ? "spectator" : "player") as "player" | "spectator",
+              room: sanitizeRoomForPeer(room, null),
+            }),
+            onClientSubmit: vi.fn(),
+            onClientReaction: vi.fn(),
+            onClientLeave: vi.fn(),
+            onPeerDisconnected: vi.fn(),
+          },
+          {
+            peerFactory: () => {
+              throw new Error("no peer in relay-only fanout test");
+            },
+            relayFetch: hostRelayFetch,
+            relayPollIntervalMs: 25,
+          },
+        );
+
+        host.start(code);
+        await vi.advanceTimersByTimeAsync(40);
+
+        // Attach 2 real relay clients (1 player + 1 spectator) to verify end-to-end delivery
+        const playerBursts: ReactionBurst[] = [];
+        const spectatorBursts: ReactionBurst[] = [];
+
+        const playerClient = createClientTransport(
+          {
+            onStatusChange: vi.fn(),
+            onRoomSync: vi.fn(),
+            onJoinAck: vi.fn(),
+            onKicked: vi.fn(),
+            onReactionBurst: (burst) => playerBursts.push(burst),
+            onError: vi.fn(),
+            onHostDisconnected: vi.fn(),
+          },
+          {
+            peerFactory: () => {
+              throw new Error("no peer");
+            },
+            relayFetch: makeRelayFetch("198.51.100.1"),
+            relayPollIntervalMs: 25,
+            localProbeTimeoutMs: 5,
+          },
+        );
+        playerClient.connect(code, "p_fan_1", "Player1");
+
+        const spectatorClient = createClientTransport(
+          {
+            onStatusChange: vi.fn(),
+            onRoomSync: vi.fn(),
+            onJoinAck: vi.fn(),
+            onKicked: vi.fn(),
+            onReactionBurst: (burst) => spectatorBursts.push(burst),
+            onError: vi.fn(),
+            onHostDisconnected: vi.fn(),
+          },
+          {
+            peerFactory: () => {
+              throw new Error("no peer");
+            },
+            relayFetch: makeRelayFetch("198.51.100.2"),
+            relayPollIntervalMs: 25,
+            localProbeTimeoutMs: 5,
+          },
+        );
+        spectatorClient.connect(code, "p_fan_2", "Spec2", false, undefined, undefined, true);
+
+        // Register 38 additional relay peers directly (total = 40 peers: 24 players + 16 spectators)
+        for (let i = 3; i <= 40; i += 1) {
+          const req = new Request("https://namesis.test/api/room", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              action: "client_send",
+              code,
+              senderId: `sender_fan_${i}`,
+              payload: {
+                type: "JOIN",
+                playerId: `p_fan_${i}`,
+                nickname: `Peer${i}`,
+                asSpectator: i > 25,
+              },
+            }),
+          });
+          const res = await relayHandler(req, { ip: `198.51.100.${i}` } as never);
+          expect(res.status).toBe(200);
+        }
+
+        // Let all 40 joins settle through host_poll + client_poll
+        await vi.advanceTimersByTimeAsync(200);
+        expect(playerClient.status).toBe("ready");
+        expect(spectatorClient.status).toBe("ready");
+
+        // Measure 5 reactions + 1 queued KICKED control message at 50 ms RTT
+        measuring = true;
+        const emojis = ["🔥", "😂", "🤯", "👏", "💎"] as const;
+        for (let i = 0; i < emojis.length; i += 1) {
+          host.broadcastReaction?.({
+            playerId: "p_fan_1",
+            nickname: "Player1",
+            avatarEmoji: "🦊",
+            avatarColor: "orange",
+            emoji: emojis[i]!,
+            sentAt: Date.now() + i,
+          });
+        }
+
+        kickDispatchedAt = Date.now();
+        host.kickPeer("p_fan_40", "bench-kick");
+
+        // Advance past 2 RTTs + client poll intervals
+        await vi.advanceTimersByTimeAsync(250);
+        measuring = false;
+
+        expect(hostBroadcastReactionPosts).toBeGreaterThanOrEqual(1);
+        expect(hostBroadcastReactionPosts).toBeLessThanOrEqual(5);
+        expect(hostSendReactionPosts).toBe(0);
+        expect(hostBroadcastPosts).toBe(0);
+        expect(room.version).toBe(initialVersion);
+
+        // KICKED completed in exactly 1 RTT (not queued behind 200 reaction host_send calls)
+        expect(kickCompletedAt).toBeGreaterThan(0);
+        expect(kickCompletedAt - kickDispatchedAt).toBeLessThanOrEqual(RTT_MS + 10);
+
+        // Both player and spectator received all 5 REACTION_BURSTs in order
+        expect(playerBursts.map((b) => b.emoji)).toEqual(["🔥", "😂", "🤯", "👏", "💎"]);
+        expect(spectatorBursts.map((b) => b.emoji)).toEqual(["🔥", "😂", "🤯", "👏", "💎"]);
+
+        playerClient.dispose();
+        spectatorClient.dispose();
+        host.dispose();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
   });
 
   describe("UPDATE_NICKNAME validation, auth, lobby-only, throttling & reconnect sync", () => {

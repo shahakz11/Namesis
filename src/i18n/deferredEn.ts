@@ -22,6 +22,8 @@ export const deferredEnCatalog: Record<DeferredTranslationKey, string> = {
   // Scoring error recovery banner
   "se.head": "Couldn't score this round",
   "se.db": "Failed to load the names database",
+  "se.dbOffline":
+    "You're offline — this names dataset requires a one-time internet connection to download",
   "se.calc": "Failed to calculate round results",
   "se.many": "{reason}. All {count} submissions are safely preserved.",
   "se.one": "{reason}. The submitted guess is safely preserved.",
@@ -154,6 +156,9 @@ export const deferredEnCatalog: Record<DeferredTranslationKey, string> = {
     "Waiting for host to start a new game — stay in the room for a rematch",
   "podium.returnHome": "Back to Home",
   "podium.exitHome": "Exit to Home",
+  "podium.insightsLoading": "Loading name insights...",
+  "podium.insightsLoadError": "Could not load name insights. Please try again.",
+  "podium.insightsRetry": "Try again",
 
   // Modals
   "modals.close": "Close",
@@ -750,4 +755,37 @@ export const deferredEnCatalog: Record<DeferredTranslationKey, string> = {
   "pwa.iosStep3DescSuffix": " will appear on your Home Screen.",
   "pwa.iosModalDone": "Got it",
   "pwa.iosModalCloseAria": "Close iOS install guide",
+
+  // Daily Challenge invite banner (deferred component)
+  "dailyBanner.fromConnector": " from ",
+  "dailyBanner.invitedPrefix": "You're invited to Daily Challenge ",
+  "dailyBanner.viewComparisonBtn": "View Score Comparison",
+  "dailyBanner.acceptBtn": "Accept Daily Challenge",
+  "dailyBanner.dismissAria": "Dismiss invitation",
+  "dailyBanner.ariaFrom": "Daily Challenge #{number} from {name}",
+  "dailyBanner.ariaInvited": "Invitation to Daily Challenge #{number}",
+  "dailyBanner.targetScore": "Target to beat: {score} pts",
+  "dailyBanner.completedSubtitle":
+    "You already completed this challenge • Click to compare results",
+
+  // Daily Challenge head-to-head comparison card (deferred component)
+  "dailyComp.winChallengerPrefix": "You beat ",
+  "dailyComp.winChallengerSuffix": "!",
+  "dailyComp.winHeadline": "You beat the challenge!",
+  "dailyComp.tieChallengerPrefix": "Exact tie with ",
+  "dailyComp.tieChallengerSuffix": "!",
+  "dailyComp.tieHeadline": "Exact tie with the target!",
+  "dailyComp.lossChallengerPrefix": "Close! ",
+  "dailyComp.lossChallengerSuffix": " took the lead this time",
+  "dailyComp.lossHeadline": "The target is still waiting",
+  "dailyComp.winDelta": "+{delta} pts above target",
+  "dailyComp.tieDelta": "Exact tie at {target} pts",
+  "dailyComp.lossDelta": "{delta} pts behind target",
+  "dailyComp.winAria": "Challenge comparison: win by {delta} points",
+  "dailyComp.tieAria": "Challenge comparison: tie at {target} points",
+  "dailyComp.lossAria": "Challenge comparison: {delta} points behind target",
+  "dailyComp.yourScore": "Your score: {score} pts",
+  "dailyComp.challengerTargetPrefix": "Target from ",
+  "dailyComp.challengerTargetSuffix": ": {score} pts",
+  "dailyComp.challengeTarget": "Challenge target: {score} pts",
 };

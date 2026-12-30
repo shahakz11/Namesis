@@ -35,8 +35,10 @@ import type { NameDatabase } from "@/engine/database";
 import { getCountryNormalizer } from "@/engine/normalize";
 import {
   applyDocumentLocale,
+  ensureDeferredEnglishCatalog,
   getLocale,
   hasTranslationKey,
+  isDeferredEnglishCatalogLoaded,
   setLocale,
   subscribeLocale,
   type TranslationKey,
@@ -768,8 +770,10 @@ function runDeferredModule<T>(
   onLoaded: (mod: T, isAsync: boolean) => void,
   onError: (err?: unknown) => void,
 ): void {
+  const needsDeferredEn =
+    Boolean(loader.requiresDeferredEn) && getLocale() === "en" && !isDeferredEnglishCatalogLoaded();
   const loaded = loader.get();
-  if (loaded) {
+  if (loaded && !needsDeferredEn) {
     onLoaded(loaded, false);
     return;
   }
@@ -855,6 +859,8 @@ export function mountNamesisApp(
     dbLoadPromises.set(country, pending);
     return pending;
   };
+  const getNamesDbLoadErrToast = (): string =>
+    t(connectivity.isOffline() ? "app.namesDbOfflineErr" : "app.namesDbLoadErr");
 
   const createLazySoundController = (): SoundController => {
     const preloaded = audioLoader.get();
@@ -958,6 +964,25 @@ export function mountNamesisApp(
   const getDefaultHostNickname = (): string => t("role.host");
   const getDefaultSpectatorNickname = (): string => t("role.spectator");
 
+  const relocalizeDefaultNickname = (value: string): string | null => {
+    const trimmed = value.trim();
+    if (
+      trimmed === tLocale("he", "role.host") ||
+      trimmed === tLocale("en", "role.host") ||
+      trimmed === "Host"
+    ) {
+      return getDefaultHostNickname();
+    }
+    if (
+      trimmed === tLocale("he", "app.defaultPlayerNick") ||
+      trimmed === tLocale("en", "app.defaultPlayerNick") ||
+      trimmed === "Player"
+    ) {
+      return t("app.defaultPlayerNick");
+    }
+    return null;
+  };
+
   let hostNickname = getDefaultHostNickname();
   let isLocaleRerender = false;
   let reopenActiveModalForLocale: (() => void) | null = null;
@@ -975,7 +1000,15 @@ export function mountNamesisApp(
   let peerStatus: PeerStatus = "idle";
   const publicBaseUrl = detectSafeBaseUrl() ?? "";
   let isJoining = false;
-  let homeError = "";
+  type HomeJoinRejectDescriptor = Pick<
+    Extract<HostToClientMessage, { type: "JOIN_ACK" }>,
+    "reasonCode" | "reason" | "canSpectate"
+  >;
+  type HomeErrorDescriptor =
+    | { kind: "i18n"; key: TranslationKey }
+    | { kind: "joinReject"; ack: HomeJoinRejectDescriptor }
+    | { kind: "wireError"; code: string; message: string };
+  let homeError: HomeErrorDescriptor | null = null;
   let homeErrorField: HomeJoinErrorField = null;
   let homeCanSpectate = false;
   let homeSpectatorCount = 0;
@@ -1054,6 +1087,7 @@ export function mountNamesisApp(
   let roundExtensionsUsed = 0;
   const RESULTS_AUTO_ADVANCE_EXTENSION_MS = 10_000;
   let resultsAutoAdvanceStartedToken = -1;
+  let resultsRevealCompletedToken = -1;
   let resultsAutoAdvancePauseReason: ResultsAutoAdvancePauseReason | null = null;
   let pendingFlushBotsOnRetry = false;
   const pendingBotGuesses = new Map<string, string>();
@@ -1200,14 +1234,22 @@ export function mountNamesisApp(
   };
 
   // Persistent Header Chrome (Mute toggle NEVER re-renders `#screen-mount`!)
-  const backBtnLabel = el("span", { text: t("nav.exit") });
+  const backBtnLabel = el("span", {
+    className: "hidden sm:inline",
+    text: t("nav.exit"),
+  });
   const backBtn = el(
     "button",
     {
       id: "btn-exit-room",
       className:
-        "min-h-[44px] min-w-[44px] px-2.5 sm:px-3 rounded-xl glass-pill hover:bg-slate-800/90 text-slate-100 text-xs sm:text-sm font-bold inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 transition",
-      attrs: { type: "button", "aria-label": t("nav.exitRoomAria"), hidden: true },
+        "min-h-[44px] min-w-[44px] px-0 sm:px-3 rounded-xl glass-pill hover:bg-slate-800/90 text-slate-100 text-xs sm:text-sm font-bold inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 transition",
+      attrs: {
+        type: "button",
+        "aria-label": t("nav.exitRoomAria"),
+        title: t("nav.exitRoomAria"),
+        hidden: true,
+      },
     },
     icon(ArrowRight, "w-4 h-4 shrink-0 ltr:scale-x-[-1]"),
     backBtnLabel,
@@ -1235,7 +1277,7 @@ export function mountNamesisApp(
     {
       id: "btn-room-invite",
       className:
-        "min-h-[44px] min-w-[44px] px-2.5 sm:px-3 rounded-xl bg-amber-400/15 hover:bg-amber-400/25 border border-amber-400/35 text-amber-200 text-xs font-black tracking-widest inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 transition",
+        "min-h-[44px] min-w-[44px] px-2 sm:px-3 rounded-xl bg-amber-400/15 hover:bg-amber-400/25 border border-amber-400/35 text-amber-200 text-xs font-black tracking-wider sm:tracking-widest inline-flex items-center justify-center gap-1 sm:gap-1.5 whitespace-nowrap shrink-0 transition",
       attrs: {
         type: "button",
         "aria-label": t("nav.inviteAria"),
@@ -1349,23 +1391,41 @@ export function mountNamesisApp(
     headerOfflineLabel,
   );
 
+  const headerStatusStrip = el(
+    "div",
+    {
+      id: "header-status-strip",
+      className:
+        "order-3 basis-full flex flex-wrap items-center gap-1.5 sm:order-2 sm:basis-auto sm:flex-nowrap sm:gap-2",
+      attrs: { hidden: true },
+    },
+    headerSpectatorPill,
+    headerOfflinePill,
+  );
+
+  const syncHeaderStatusStrip = (): void => {
+    headerStatusStrip.hidden = headerSpectatorPill.hidden && headerOfflinePill.hidden;
+  };
+
   const syncOfflineIndicator = (): void => {
     const offline = connectivity.isOffline();
     headerOfflineLabel.textContent = t("offB");
     headerOfflinePill.setAttribute("title", t("offT"));
     headerOfflinePill.hidden = !offline;
     headerOfflinePill.dataset.offline = String(offline);
+    syncHeaderStatusStrip();
   };
   syncOfflineIndicator();
 
   const headerLockBtn = el("button", {
     id: "btn-header-room-lock",
     className:
-      "min-h-[44px] min-w-[44px] px-2.5 sm:px-3.5 rounded-xl glass-pill hover:bg-slate-800/90 text-slate-100 text-xs sm:text-sm font-bold inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 transition",
+      "min-h-[44px] min-w-[44px] px-0 sm:px-3.5 rounded-xl glass-pill hover:bg-slate-800/90 text-slate-100 text-xs sm:text-sm font-bold inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 transition",
     attrs: {
       type: "button",
       "aria-pressed": "false",
       "aria-label": t("nav.openAria"),
+      title: t("nav.open"),
       hidden: true,
     },
     on: {
@@ -1387,7 +1447,7 @@ export function mountNamesisApp(
       id: "btn-how-to-play",
       className:
         "min-h-[44px] min-w-[44px] px-3 sm:px-3.5 rounded-xl glass-pill hover:bg-slate-800/90 text-slate-100 text-xs sm:text-sm font-bold inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 transition",
-      attrs: { type: "button", "aria-label": t("nav.help") },
+      attrs: { type: "button", "aria-label": t("nav.help"), title: t("nav.help") },
       on: {
         click: () => {
           sound.unlock();
@@ -1468,11 +1528,19 @@ export function mountNamesisApp(
         click: () => {
           sound.unlock();
           const nextLocale: UiLocale = getLocale() === "en" ? "he" : "en";
-          void setLocale(nextLocale).then(() => {
-            if (!disposed) {
-              announcePolite(t("nav.langSwitched"));
-            }
-          });
+          const localeOptions =
+            nextLocale === "en" && (screen === "room" || Boolean(activeModal))
+              ? { includeDeferred: true }
+              : undefined;
+          void setLocale(nextLocale, localeOptions)
+            .then(() => {
+              if (!disposed) {
+                announcePolite(t("nav.langSwitched"));
+              }
+            })
+            .catch(() => {
+              // Locale chunk load failure; keep current locale active
+            });
         },
       },
     },
@@ -1484,12 +1552,25 @@ export function mountNamesisApp(
   const syncLangSwitcherButton = (): void => {
     const locale = getLocale();
     const isEn = locale === "en";
+    const inRoom = screen === "room" && room !== null;
     langSwitcherBtn.dataset.uiLocale = locale;
     langSwitcherBtn.setAttribute("aria-pressed", String(isEn));
     langSwitcherBtn.setAttribute("aria-label", isEn ? t("nav.langHeAria") : t("nav.langEnAria"));
     langSwitcherBtn.setAttribute("title", t("nav.langTitle"));
-    langHeSegment.className = isEn ? "text-slate-400 font-semibold" : "text-amber-300 font-black";
-    langEnSegment.className = isEn ? "text-amber-300 font-black" : "text-slate-400 font-semibold";
+    langSwitcherBtn.className = `min-h-[44px] min-w-[44px] ${inRoom ? "px-0 sm:px-3" : "px-2.5 sm:px-3"} rounded-xl glass-pill hover:bg-slate-800/90 text-xs font-bold inline-flex items-center justify-center gap-1 whitespace-nowrap shrink-0 transition`;
+    langHeSegment.className = isEn
+      ? inRoom
+        ? "hidden sm:inline text-slate-400 font-semibold"
+        : "text-slate-400 font-semibold"
+      : "text-amber-300 font-black";
+    langDivider.className = inRoom
+      ? "hidden sm:inline text-slate-500 font-normal"
+      : "text-slate-500 font-normal";
+    langEnSegment.className = isEn
+      ? "text-amber-300 font-black"
+      : inRoom
+        ? "hidden sm:inline text-slate-400 font-semibold"
+        : "text-slate-400 font-semibold";
   };
   syncLangSwitcherButton();
 
@@ -1532,30 +1613,36 @@ export function mountNamesisApp(
     },
   });
 
+  const headerStartGroup = el(
+    "div",
+    {
+      className: "flex items-center gap-1.5 sm:gap-2 min-w-0 order-1",
+      attrs: { hidden: true },
+    },
+    backBtn,
+    headerBrand,
+    headerRoomPill,
+  );
+
+  const headerEndGroup = el(
+    "div",
+    { className: "flex items-center gap-1.5 sm:gap-2 shrink-0 order-2 ms-auto sm:order-3" },
+    headerLockBtn,
+    langSwitcherBtn,
+    helpBtn,
+    muteBtn,
+  );
+
   const topNav = el(
     "nav",
     {
       className:
-        "relative z-20 w-full max-w-5xl mx-auto px-4 pt-3 pb-1 flex items-center justify-between gap-2",
+        "relative z-20 w-full max-w-5xl mx-auto px-3 sm:px-4 pt-3 pb-1 flex flex-wrap sm:flex-nowrap items-center justify-between gap-x-1.5 gap-y-1.5 sm:gap-2",
       attrs: { "aria-label": t("nav.topBarAria") },
     },
-    el(
-      "div",
-      { className: "flex items-center gap-2 min-w-0" },
-      backBtn,
-      headerBrand,
-      headerRoomPill,
-      headerSpectatorPill,
-      headerOfflinePill,
-    ),
-    el(
-      "div",
-      { className: "flex items-center gap-2" },
-      headerLockBtn,
-      langSwitcherBtn,
-      helpBtn,
-      muteBtn,
-    ),
+    headerStartGroup,
+    headerStatusStrip,
+    headerEndGroup,
   );
 
   const handleHostReconnect = (): void => {
@@ -1682,12 +1769,12 @@ export function mountNamesisApp(
   const syncHeaderChrome = (): void => {
     const inRoom = screen === "room" && room !== null;
     const isLobbyPhase = inRoom && room !== null && room.phase === "lobby";
+    headerStartGroup.hidden = !inRoom;
     backBtn.hidden = !inRoom;
     backBtnLabel.textContent = t("nav.exit");
-    backBtn.setAttribute(
-      "aria-label",
-      isSoloSession ? t("nav.exitGameAria") : t("nav.exitRoomAria"),
-    );
+    const exitAria = isSoloSession ? t("nav.exitGameAria") : t("nav.exitRoomAria");
+    backBtn.setAttribute("aria-label", exitAria);
+    backBtn.setAttribute("title", exitAria);
     headerBrand.hidden = !inRoom;
     const showHeaderRoomPill = inRoom && !isSoloSession && !isLobbyPhase;
     headerRoomPill.hidden = !showHeaderRoomPill;
@@ -1724,7 +1811,7 @@ export function mountNamesisApp(
         headerLockBtn.setAttribute("title", locked ? t("nav.locked") : t("nav.open"));
         headerLockBtn.dataset.roomLocked = String(locked);
         const lockBase =
-          "min-h-[44px] min-w-[44px] px-2.5 sm:px-3.5 rounded-xl text-xs sm:text-sm font-bold inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 transition";
+          "min-h-[44px] min-w-[44px] px-0 sm:px-3.5 rounded-xl text-xs sm:text-sm font-bold inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 transition";
         headerLockBtn.className = locked
           ? `${lockBase} bg-amber-400/20 hover:bg-amber-400/30 border border-amber-400/55 text-amber-200`
           : `${lockBase} glass-pill hover:bg-slate-800/90 text-slate-200`;
@@ -1740,11 +1827,13 @@ export function mountNamesisApp(
         );
       }
     }
-    // Keep "How to play?" label visible on Home (plenty of space) and icon-only on <sm inside a room so 390px mobile never clips #btn-mute
+    // Keep "How to play?" label visible on Home (plenty of space) and icon-only on <sm inside a room so 360px+ mobile never overlaps header controls
     helpBtnLabel.textContent = t("nav.help");
     helpBtn.setAttribute("aria-label", t("nav.help"));
+    helpBtn.setAttribute("title", t("nav.help"));
     helpBtnLabel.className = inRoom ? "hidden sm:inline whitespace-nowrap" : "whitespace-nowrap";
-    helpBtn.className = `min-h-[44px] min-w-[44px] ${inRoom ? "px-2.5 sm:px-3.5" : "px-3.5"} rounded-xl glass-pill hover:bg-slate-800/90 text-slate-100 text-xs sm:text-sm font-bold inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 transition`;
+    helpBtn.className = `min-h-[44px] min-w-[44px] ${inRoom ? "px-0 sm:px-3.5" : "px-3.5"} rounded-xl glass-pill hover:bg-slate-800/90 text-slate-100 text-xs sm:text-sm font-bold inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 transition`;
+    syncLangSwitcherButton();
     if (inRoom && room && !isSoloSession) {
       headerRoomCodeLabel.textContent = room.code;
       headerRoomPill.setAttribute("aria-label", t("nav.inviteCodeAria", { code: room.code }));
@@ -1781,6 +1870,7 @@ export function mountNamesisApp(
       headerSpectatorCountLabel.textContent = "";
       lastAnnouncedSpectatorCount = null;
     }
+    syncHeaderStatusStrip();
     syncHostStatusBanner();
   };
 
@@ -2518,7 +2608,7 @@ export function mountNamesisApp(
           errorKind: classifyErrorKind(err),
         });
         if (!disposed && room && role === "host" && room.code === roomCode) {
-          showToast(t("app.namesDbLoadErr"));
+          showToast(getNamesDbLoadErrToast());
         }
       });
   };
@@ -3095,7 +3185,12 @@ export function mountNamesisApp(
       room.isFinalizingRound = false;
       room.scoringError = {
         kind: failureStage,
-        message: failureStage === "db_load_failed" ? t("se.db") : t("se.calc"),
+        message:
+          failureStage === "db_load_failed"
+            ? connectivity.isOffline()
+              ? t("se.dbOffline")
+              : t("se.db")
+            : t("se.calc"),
         occurredAt: Date.now(),
       };
       broadcastHostRoom({ immediateStorage: true });
@@ -3237,6 +3332,7 @@ export function mountNamesisApp(
     clearPendingBotGuesses();
     stopPhaseTimer();
     resultsAutoAdvanceStartedToken = -1;
+    resultsRevealCompletedToken = -1;
     resultsAutoAdvancePauseReason = null;
     activeDailyChallenge = null;
     lastDailyPodiumInfo = null;
@@ -4048,6 +4144,7 @@ export function mountNamesisApp(
     sound.unlock();
     teardownTransports();
     clearKickBlocklist();
+    prefetchDeferredEnglishIfNeeded();
 
     const finishCreateHostSession = (
       roomEngineMod: typeof import("@/engine/room"),
@@ -4078,7 +4175,7 @@ export function mountNamesisApp(
           errorKind: classifyErrorKind(err),
         });
         if (!disposed && screen === "room" && role === "host") {
-          showToast(t("app.namesDbLoadErr"));
+          showToast(getNamesDbLoadErrToast());
         }
       });
 
@@ -4293,7 +4390,7 @@ export function mountNamesisApp(
           errorKind: classifyErrorKind(err),
         });
         if (!disposed && screen === "room" && role === "host") {
-          showToast(t("app.namesDbLoadErr"));
+          showToast(getNamesDbLoadErrToast());
         }
       });
       restoredRoom.isLocked = Boolean(restoredRoom.isLocked);
@@ -4529,6 +4626,18 @@ export function mountNamesisApp(
     return fallbackMessage || t(context === "home" ? "we.homeDef" : "we.roomDef");
   };
 
+  const resolveHomeErrorMessage = (error: HomeErrorDescriptor | null = homeError): string => {
+    if (!error) return "";
+    switch (error.kind) {
+      case "i18n":
+        return t(error.key);
+      case "joinReject":
+        return localizeJoinRejectReason(error.ack);
+      case "wireError":
+        return localizeWireError(error.code, error.message, "home");
+    }
+  };
+
   const joinExistingRoom = (
     rawCode: string,
     rawNickname: string,
@@ -4537,13 +4646,14 @@ export function mountNamesisApp(
   ): void => {
     if (connectivity.isOffline()) {
       sound.unlock();
-      homeError = t("offJ");
+      homeError = { kind: "i18n", key: "offJ" };
       homeErrorField = null;
       homeCanSpectate = false;
       homeSpectatorCount = 0;
+      const errorMessage = resolveHomeErrorMessage();
       mountedView?.home?.setOffline(true);
-      mountedView?.home?.updateJoinStatus(false, homeError, null);
-      showToast(homeError);
+      mountedView?.home?.updateJoinStatus(false, errorMessage, null);
+      showToast(errorMessage);
       return;
     }
     const allowFreshFallback = options.allowFreshFallback ?? true;
@@ -4567,19 +4677,19 @@ export function mountNamesisApp(
     }
 
     if (!isValidRoomCode(code)) {
-      homeError = t("app.invalidRoomCode");
+      homeError = { kind: "i18n", key: "app.invalidRoomCode" };
       homeErrorField = "room";
       homeCanSpectate = false;
       homeSpectatorCount = 0;
-      mountedView?.home?.updateJoinStatus(false, homeError, homeErrorField);
+      mountedView?.home?.updateJoinStatus(false, resolveHomeErrorMessage(), homeErrorField);
       return;
     }
     if (!asSpectator && (nickname.length < 2 || nickname.length > 18)) {
-      homeError = t("app.invalidNickname");
+      homeError = { kind: "i18n", key: "app.invalidNickname" };
       homeErrorField = "nick";
       homeCanSpectate = false;
       homeSpectatorCount = 0;
-      mountedView?.home?.updateJoinStatus(false, homeError, homeErrorField);
+      mountedView?.home?.updateJoinStatus(false, resolveHomeErrorMessage(), homeErrorField);
       return;
     }
 
@@ -4592,7 +4702,7 @@ export function mountNamesisApp(
 
     teardownTransports();
     isJoining = true;
-    homeError = "";
+    homeError = null;
     homeErrorField = null;
     homeCanSpectate = false;
     homeSpectatorCount = 0;
@@ -4620,13 +4730,14 @@ export function mountNamesisApp(
       if (isJoining && screen === "home") {
         isJoining = false;
         teardownTransports();
-        homeError = t("app.joinFailedHelp");
+        homeError = { kind: "i18n", key: "app.joinFailedHelp" };
         homeErrorField = "form";
-        mountedView?.home?.updateJoinStatus(false, homeError, homeErrorField);
+        mountedView?.home?.updateJoinStatus(false, resolveHomeErrorMessage(), homeErrorField);
       }
     }, JOIN_TIMEOUT_MS);
 
     const transportGen = ++transportGeneration;
+    prefetchDeferredEnglishIfNeeded();
     lobbyScreenLoader.prefetch();
     roomEngineLoader.prefetch();
 
@@ -4694,14 +4805,21 @@ export function mountNamesisApp(
               mountedView?.home?.clearDeepLink({ preserveRoomCode: true });
             }
             teardownTransports();
-            homeError = localizeJoinRejectReason(ack);
+            homeError = {
+              kind: "joinReject",
+              ack: {
+                reasonCode: ack.reasonCode,
+                reason: ack.reason,
+                canSpectate: ack.canSpectate,
+              },
+            };
             homeErrorField = "form";
             homeCanSpectate = Boolean(ack.canSpectate);
             homeSpectatorCount =
               typeof ack.spectatorCount === "number" && ack.spectatorCount > 0
                 ? ack.spectatorCount
                 : 0;
-            mountedView?.home?.updateJoinStatus(false, homeError, homeErrorField, {
+            mountedView?.home?.updateJoinStatus(false, resolveHomeErrorMessage(), homeErrorField, {
               canSpectate: homeCanSpectate,
               spectatorCount: homeSpectatorCount,
             });
@@ -4785,11 +4903,11 @@ export function mountNamesisApp(
               return;
             }
             isJoining = false;
-            homeError = localizeWireError(errCode, message, "home");
+            homeError = { kind: "wireError", code: errCode, message };
             homeErrorField = "form";
             homeCanSpectate = false;
             homeSpectatorCount = 0;
-            mountedView?.home?.updateJoinStatus(false, homeError, homeErrorField);
+            mountedView?.home?.updateJoinStatus(false, resolveHomeErrorMessage(), homeErrorField);
           } else {
             mountedView?.lobby?.resetClaimPending?.();
             showToast(localizeWireError(errCode, message, "room"));
@@ -4856,12 +4974,13 @@ export function mountNamesisApp(
           if (disposed || transportGen !== transportGeneration) return;
           clearJoinTimeout();
           isJoining = false;
-          homeError = t("app.clientLoadErr");
+          homeError = { kind: "i18n", key: "app.clientLoadErr" };
           homeErrorField = "form";
           homeCanSpectate = false;
           homeSpectatorCount = 0;
-          mountedView?.home?.updateJoinStatus(false, homeError, homeErrorField);
-          showToast(homeError);
+          const errorMessage = resolveHomeErrorMessage();
+          mountedView?.home?.updateJoinStatus(false, errorMessage, homeErrorField);
+          showToast(errorMessage);
         });
     }
   };
@@ -5177,6 +5296,7 @@ export function mountNamesisApp(
     teardownTransports();
     room = null;
     roundExtensionsUsed = 0;
+    resultsRevealCompletedToken = -1;
     screen = "home";
     hasRoomHistoryGuard = false;
     isSoloSession = false;
@@ -5187,7 +5307,7 @@ export function mountNamesisApp(
     peerStatus = "idle";
     hostHadConnectionDrop = false;
     isJoining = false;
-    homeError = "";
+    homeError = null;
     homeErrorField = null;
     homeCanSpectate = false;
     homeSpectatorCount = 0;
@@ -5464,7 +5584,7 @@ export function mountNamesisApp(
       const targetKey = "home";
       if (mountedView?.key === targetKey) {
         mountedView.home?.setOffline(connectivity.isOffline());
-        mountedView.home?.updateJoinStatus(isJoining, homeError, homeErrorField, {
+        mountedView.home?.updateJoinStatus(isJoining, resolveHomeErrorMessage(), homeErrorField, {
           canSpectate: homeCanSpectate,
           spectatorCount: homeSpectatorCount,
         });
@@ -5524,7 +5644,7 @@ export function mountNamesisApp(
           initialAvatar: preferredAvatar,
           isDeepLinked,
           isJoining,
-          errorMessage: homeError,
+          errorMessage: resolveHomeErrorMessage(),
           errorField: homeErrorField,
           canSpectate: homeCanSpectate,
           spectatorCount: homeSpectatorCount,
@@ -5803,7 +5923,7 @@ export function mountNamesisApp(
                 selectedHomeCountry = nextCountry;
                 void ensureHostDb(nextCountry).catch(() => {
                   if (!disposed && screen === "room" && role === "host") {
-                    showToast(t("app.namesDbLoadErr"));
+                    showToast(getNamesDbLoadErrToast());
                   }
                 });
               }
@@ -6103,7 +6223,11 @@ export function mountNamesisApp(
             },
             onKickPlayer: (pid) => kickPlayerFromRoom(pid),
           },
-          { soloMode: isSoloSession, locale: getActiveUiLocale() },
+          {
+            soloMode: isSoloSession,
+            locale: getActiveUiLocale(),
+            isOffline: () => connectivity.isOffline(),
+          },
         );
         finishRoomMount(
           {
@@ -6130,6 +6254,7 @@ export function mountNamesisApp(
     }
 
     if (effectivePhase === "results") {
+      const shouldSkipReveal = isLocaleRerender && resultsRevealCompletedToken === room.roundToken;
       const mountResults = (mod: typeof import("./screens/results")): void => {
         if (!isMountCurrent() || !room) return;
         const resultsView = mod.createResultsScreen(
@@ -6142,7 +6267,12 @@ export function mountNamesisApp(
             onPlayCue: playCue,
             onKickPlayer: (pid) => kickPlayerFromRoom(pid),
             onSendReaction: isSoloSession ? undefined : (emoji) => sendLocalReaction(emoji),
-            onRevealComplete: () => startResultsAutoAdvanceIfEligible(),
+            onRevealComplete: () => {
+              if (room) {
+                resultsRevealCompletedToken = room.roundToken;
+              }
+              startResultsAutoAdvanceIfEligible();
+            },
             onTogglePauseAutoAdvance: () => togglePauseResultsAutoAdvance(),
             onExtendAutoAdvance: () => extendResultsAutoAdvance(),
             onSmartPauseAutoAdvance: (reason) => pauseResultsAutoAdvance(reason),
@@ -6153,6 +6283,7 @@ export function mountNamesisApp(
             dailyChallenge: Boolean(activeDailyChallenge),
             getAutoAdvancePauseReason: () => resultsAutoAdvancePauseReason,
             locale: getActiveUiLocale(),
+            skipReveal: shouldSkipReveal,
           },
         );
         finishRoomMount(
@@ -6254,14 +6385,129 @@ export function mountNamesisApp(
     }
   };
 
+  let deferredEnIdleCancel: (() => void) | null = null;
+
+  const prefetchDeferredEnglishIfNeeded = (): void => {
+    if (getLocale() !== "en" || isDeferredEnglishCatalogLoaded()) {
+      return;
+    }
+    void ensureDeferredEnglishCatalog().catch(() => {
+      // Best-effort prefetch; deferred UI loaders and locale switches retry on demand
+    });
+  };
+
+  const cancelDeferredEnglishIdlePrefetch = (): void => {
+    deferredEnIdleCancel?.();
+    deferredEnIdleCancel = null;
+  };
+
+  const scheduleDeferredEnglishIdlePrefetch = (): void => {
+    if (
+      disposed ||
+      deferredEnIdleCancel ||
+      getLocale() !== "en" ||
+      isDeferredEnglishCatalogLoaded()
+    ) {
+      return;
+    }
+    const run = (): void => {
+      deferredEnIdleCancel = null;
+      if (disposed) return;
+      prefetchDeferredEnglishIfNeeded();
+    };
+    const ric = window.requestIdleCallback;
+    const cic = window.cancelIdleCallback;
+    if (typeof ric === "function" && typeof cic === "function") {
+      const idleId = ric(run, { timeout: 2500 });
+      deferredEnIdleCancel = () => {
+        cic(idleId);
+      };
+      return;
+    }
+    const timerId = window.setTimeout(run, 1500);
+    deferredEnIdleCancel = () => {
+      window.clearTimeout(timerId);
+    };
+  };
+
   // Apply active locale metadata at mount and subscribe to live switches
   applyDocumentLocale(getLocale());
   const unsubscribeLocale = subscribeLocale(() => {
     if (disposed) return;
+    scheduleDeferredEnglishIdlePrefetch();
     const switcherHadFocus = document.activeElement === langSwitcherBtn;
     const draftRoom = root.querySelector<HTMLInputElement>("#inp-room")?.value ?? "";
     const draftNick = root.querySelector<HTMLInputElement>("#inp-nick")?.value ?? "";
     const draftGuess = root.querySelector<HTMLInputElement>("#inp-guess")?.value ?? "";
+    const hadVisibleHomeError =
+      screen === "home" && Boolean(root.querySelector("#home-error-banner:not([hidden])"));
+
+    const nextDefaultHostNick = relocalizeDefaultNickname(hostNickname);
+    if (nextDefaultHostNick) {
+      hostNickname = nextDefaultHostNick;
+    }
+
+    if (role === "host" && room) {
+      let roomPlayersChanged = false;
+      const hId = hostPlayerIdFor(room.code);
+      const hostPlayer = getOwnRecordValue(room.players, hId);
+      if (hostPlayer) {
+        const nextPlayerDefaultNick = relocalizeDefaultNickname(hostPlayer.nickname);
+        if (nextPlayerDefaultNick && nextPlayerDefaultNick !== hostPlayer.nickname) {
+          const roomEngine = roomEngineLoader.get();
+          hostPlayer.nickname = roomEngine
+            ? roomEngine.disambiguateNickname(
+                nextPlayerDefaultNick,
+                room.players,
+                hId,
+                getActiveUiLocale(),
+              )
+            : nextPlayerDefaultNick;
+          roomPlayersChanged = true;
+        }
+      }
+
+      if (Object.values(room.players).some((p) => p.isBot)) {
+        const syncBots = botsLoader.get();
+        if (syncBots) {
+          room.players = syncBots.relocalizeBotsForCountry(
+            room.players,
+            room.settings.country,
+            getActiveUiLocale(),
+          );
+          roomPlayersChanged = true;
+        } else {
+          const targetRoomCode = room.code;
+          void botsLoader
+            .load()
+            .then((botsMod) => {
+              if (disposed || !room || role !== "host" || room.code !== targetRoomCode) {
+                return;
+              }
+              if (!Object.values(room.players).some((p) => p.isBot)) {
+                return;
+              }
+              room.players = botsMod.relocalizeBotsForCountry(
+                room.players,
+                room.settings.country,
+                getActiveUiLocale(),
+              );
+              broadcastHostRoom();
+              patchActiveRoomView();
+            })
+            .catch(() => {
+              if (disposed || !room || role !== "host" || room.code !== targetRoomCode) {
+                return;
+              }
+              showToast(t("app.botsLoadErr"));
+            });
+        }
+      }
+
+      if (roomPlayersChanged) {
+        broadcastHostRoom();
+      }
+    }
 
     toastRegion.setAttribute("aria-label", t("nav.toastsAria"));
     skipLink.textContent = t("nav.skipToMain");
@@ -6293,6 +6539,12 @@ export function mountNamesisApp(
         nextNickInput.value = draftNick;
         nextNickInput.dispatchEvent(new Event("input", { bubbles: true }));
       }
+    }
+    if (screen === "home" && hadVisibleHomeError && homeError) {
+      mountedView?.home?.updateJoinStatus(isJoining, resolveHomeErrorMessage(), homeErrorField, {
+        canSpectate: homeCanSpectate,
+        spectatorCount: homeSpectatorCount,
+      });
     }
     if (draftGuess) {
       const nextGuessInput = root.querySelector<HTMLInputElement>("#inp-guess");
@@ -6342,6 +6594,7 @@ export function mountNamesisApp(
   // Initial mount
   syncScreenView();
   syncUpdateToastVisibility();
+  scheduleDeferredEnglishIdlePrefetch();
 
   // Lazily parse ?preset= deep links in production so preset storage & bitmask logic stay out of the initial entry bundle
   if (hasPresetQuery && !cachedPresetBannerMod) {
@@ -6399,8 +6652,8 @@ export function mountNamesisApp(
     syncOfflineIndicator();
     announcePolite(t(online ? "onA" : "offA"));
     mountedView?.home?.setOffline(!online);
-    if (online && homeError === t("offJ")) {
-      homeError = "";
+    if (online && homeError?.kind === "i18n" && homeError.key === "offJ") {
+      homeError = null;
       homeErrorField = null;
       mountedView?.home?.updateJoinStatus(isJoining, "", null);
     }
@@ -6455,6 +6708,7 @@ export function mountNamesisApp(
 
   const dispose = (): void => {
     disposed = true;
+    cancelDeferredEnglishIdlePrefetch();
     unsubscribeLocale();
     unsubscribeSwUpdate();
     unsubscribeConnectivity();
