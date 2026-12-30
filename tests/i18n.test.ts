@@ -34,6 +34,7 @@ import { heCatalog } from "@/i18n/he";
 import { initAppBootstrap, renderStartupRecoveryCard, showRuntimeRecoveryBanner } from "@/main";
 import {
   clearUiLanguage,
+  extractLocaleFromUrl,
   loadUiLanguage,
   recordDailyChallengeResult,
   saveUiLanguage,
@@ -1122,5 +1123,186 @@ describe("Dynamic active UI locale resolution across app, screens, modals, and c
       vi.doUnmock("@/i18n/deferredEn");
       vi.resetModules();
     }
+  });
+});
+
+describe("URL ?lang= parity, manifest neutrality, and bilingual landmarks", () => {
+  const originalUrl = window.location.href;
+  let root: HTMLDivElement;
+  let cleanup: (() => void) | null = null;
+
+  beforeEach(() => {
+    window.localStorage.clear();
+    window.sessionStorage.clear();
+    window.history.replaceState({}, "", "/");
+    delete window.__NAMESIS_LOCALE__;
+    resetI18nForTests({ clearCatalogCache: true });
+    root = document.createElement("div");
+    root.id = "app";
+    document.body.replaceChildren(root);
+  });
+
+  afterEach(() => {
+    cleanup?.();
+    cleanup = null;
+    document.body.replaceChildren();
+    window.localStorage.clear();
+    window.sessionStorage.clear();
+    window.history.replaceState({}, "", originalUrl);
+    delete window.__NAMESIS_LOCALE__;
+    resetI18nForTests();
+  });
+
+  it("extractLocaleFromUrl parses ?lang=he|en safely and rejects unsupported values and non-http(s) URLs", () => {
+    expect(extractLocaleFromUrl("?lang=en")).toBe("en");
+    expect(extractLocaleFromUrl("?lang=he")).toBe("he");
+    expect(extractLocaleFromUrl("?lang=EN")).toBe("en");
+    expect(extractLocaleFromUrl("?lang=%20he%20")).toBe("he");
+    expect(extractLocaleFromUrl("https://namesis.netlify.app/?lang=en&country=US#top")).toBe("en");
+    expect(extractLocaleFromUrl("http://localhost:5173/?room=K7P2M&lang=he")).toBe("he");
+    expect(extractLocaleFromUrl("/?lang=en#hash")).toBe("en");
+
+    expect(extractLocaleFromUrl("?lang=fr")).toBeNull();
+    expect(extractLocaleFromUrl("?lang=en-US")).toBeNull();
+    expect(extractLocaleFromUrl("?lang=")).toBeNull();
+    expect(extractLocaleFromUrl("?country=US&room=K7P2M")).toBeNull();
+    expect(extractLocaleFromUrl("javascript:alert(1)?lang=en")).toBeNull();
+    expect(extractLocaleFromUrl("file:///index.html?lang=en")).toBeNull();
+    expect(extractLocaleFromUrl("data:text/html,?lang=en")).toBeNull();
+    expect(extractLocaleFromUrl("")).toBeNull();
+  });
+
+  it("resolveInitialLocale prioritizes ?lang= over saved preference and browser languages, falling back on invalid values", () => {
+    expect(
+      resolveInitialLocale({
+        urlSearch: "?lang=en",
+        saved: "he",
+        browserLanguages: ["he-IL"],
+      }),
+    ).toBe("en");
+    expect(
+      resolveInitialLocale({
+        urlSearch: "?lang=he",
+        saved: "en",
+        browserLanguages: ["en-US"],
+      }),
+    ).toBe("he");
+    expect(
+      resolveInitialLocale({
+        urlSearch: "?lang=fr",
+        saved: "en",
+        browserLanguages: ["he-IL"],
+      }),
+    ).toBe("en");
+    expect(
+      resolveInitialLocale({
+        urlSearch: "?lang=invalid",
+        saved: null,
+        browserLanguages: ["en-US"],
+      }),
+    ).toBe("en");
+    expect(
+      resolveInitialLocale({
+        urlSearch: "?country=US",
+        saved: null,
+        browserLanguages: ["fr-FR"],
+      }),
+    ).toBe("he");
+
+    window.history.replaceState({}, "", "/?lang=en");
+    saveUiLanguage("he");
+    expect(resolveInitialLocale()).toBe("en");
+  });
+
+  it("boots into English LTR on ?lang=en without overwriting saved namesis_ui_lang_v1 preference", async () => {
+    saveUiLanguage("he");
+    window.history.replaceState({}, "", "/?lang=en");
+
+    const locale = await initI18n();
+    expect(locale).toBe("en");
+    expect(document.documentElement.lang).toBe("en");
+    expect(document.documentElement.dir).toBe("ltr");
+    expect(window.localStorage.getItem(UI_LANG_STORAGE_KEY)).toBe("he");
+  });
+
+  it("pre-paint ES5 script in index.html respects ?lang=he|en ahead of localStorage", () => {
+    const indexHtml = readFileSync(resolve(process.cwd(), "index.html"), "utf8");
+    const bootStylesIndex = indexHtml.indexOf('id="namesis-boot-styles"');
+    const scriptMatch = indexHtml.slice(0, bootStylesIndex).match(/<script>([\s\S]*?)<\/script>/);
+    expect(scriptMatch).not.toBeNull();
+    const prePaintScript = scriptMatch![1] ?? "";
+
+    // ?lang=en overrides saved "he"
+    saveUiLanguage("he");
+    window.history.replaceState({}, "", "/?country=US&lang=en");
+    // biome-ignore lint/security/noGlobalEval: test executes repository's own inline pre-paint locale script
+    window.eval(prePaintScript);
+    expect(window.__NAMESIS_LOCALE__).toBe("en");
+    expect(document.documentElement.lang).toBe("en");
+    expect(document.documentElement.dir).toBe("ltr");
+
+    // ?lang=he overrides saved "en"
+    saveUiLanguage("en");
+    window.history.replaceState({}, "", "/?lang=he");
+    // biome-ignore lint/security/noGlobalEval: test executes repository's own inline pre-paint locale script
+    window.eval(prePaintScript);
+    expect(window.__NAMESIS_LOCALE__).toBe("he");
+    expect(document.documentElement.lang).toBe("he");
+    expect(document.documentElement.dir).toBe("rtl");
+
+    // Invalid ?lang= falls back to saved "en"
+    saveUiLanguage("en");
+    window.history.replaceState({}, "", "/?lang=fr");
+    // biome-ignore lint/security/noGlobalEval: test executes repository's own inline pre-paint locale script
+    window.eval(prePaintScript);
+    expect(window.__NAMESIS_LOCALE__).toBe("en");
+    expect(document.documentElement.lang).toBe("en");
+    expect(document.documentElement.dir).toBe("ltr");
+  });
+
+  it("keeps public/manifest.webmanifest direction-neutral while preserving bilingual metadata and start_url", () => {
+    const manifest = JSON.parse(
+      readFileSync(resolve(process.cwd(), "public/manifest.webmanifest"), "utf8"),
+    ) as Record<string, unknown>;
+
+    expect("lang" in manifest).toBe(false);
+    expect(manifest["dir"]).toBe("auto");
+    expect(manifest["start_url"]).toBe("/");
+    expect(String(manifest["name"])).toContain("משחק השמות הנדירים");
+    expect(String(manifest["name"])).toContain("Rare Names Party Game");
+    expect(String(manifest["description"])).toContain("משחק מסיבות");
+    expect(String(manifest["description"])).toContain("rare names party game");
+  });
+
+  it("labels both static and noscript overview landmarks bilingually with English h3 subheadings", () => {
+    const indexHtml = readFileSync(resolve(process.cwd(), "index.html"), "utf8");
+    const doc = new DOMParser().parseFromString(indexHtml, "text/html");
+
+    const staticOverview = doc.getElementById("namesis-static-overview");
+    expect(staticOverview).not.toBeNull();
+    expect(staticOverview?.getAttribute("aria-labelledby")).toBe(
+      "namesis-overview-heading namesis-overview-heading-en",
+    );
+    expect(doc.getElementById("namesis-overview-heading")?.tagName).toBe("H2");
+    expect(doc.getElementById("namesis-overview-heading-en")?.tagName).toBe("H2");
+    const staticEnSection = staticOverview?.querySelector('[dir="ltr"][lang="en"]');
+    const staticEnH3 = staticEnSection?.querySelector("h3.namesis-overview-subheading");
+    expect(staticEnH3).not.toBeNull();
+    expect(staticEnH3?.textContent?.trim().length).toBeGreaterThan(0);
+
+    const noscriptMatches = [...indexHtml.matchAll(/<noscript>([\s\S]*?)<\/noscript>/g)];
+    const bodyNoscriptHtml = noscriptMatches[noscriptMatches.length - 1]?.[1] ?? "";
+    const noscriptDoc = new DOMParser().parseFromString(bodyNoscriptHtml, "text/html");
+    const noscriptGuide = noscriptDoc.querySelector("section.namesis-overview-card");
+    expect(noscriptGuide).not.toBeNull();
+    expect(noscriptGuide?.getAttribute("aria-labelledby")).toBe(
+      "namesis-noscript-guide-heading namesis-noscript-guide-heading-en",
+    );
+    expect(noscriptDoc.getElementById("namesis-noscript-guide-heading")?.tagName).toBe("H2");
+    expect(noscriptDoc.getElementById("namesis-noscript-guide-heading-en")?.tagName).toBe("H2");
+    const noscriptEnSection = noscriptGuide?.querySelector('[dir="ltr"][lang="en"]');
+    const noscriptEnH3 = noscriptEnSection?.querySelector("h3.namesis-overview-subheading");
+    expect(noscriptEnH3).not.toBeNull();
+    expect(noscriptEnH3?.textContent?.trim().length).toBeGreaterThan(0);
   });
 });
