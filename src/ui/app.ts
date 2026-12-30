@@ -5666,14 +5666,11 @@ export function mountNamesisApp(
               if (nextCountry !== prevCountry) {
                 const constraintsMod = constraintsLoader.get();
                 if (constraintsMod) {
-                  const remappedPool = constraintsMod.normalizeCustomConstraintPool(
+                  const { nextPool } = constraintsMod.reconcileCustomConstraintPoolForCountrySwitch(
                     room.settings.customConstraintPool,
+                    prevCountry,
                     nextCountry,
                   );
-                  const nextPool =
-                    remappedPool.length > 0
-                      ? remappedPool
-                      : [...constraintsMod.getAllActiveConstraintIds(nextCountry)];
                   room.settings = {
                     ...room.settings,
                     customConstraintPool: nextPool,

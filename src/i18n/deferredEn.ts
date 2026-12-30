@@ -505,6 +505,10 @@ export const deferredEnCatalog: Record<DeferredTranslationKey, string> = {
   "lobby.custom.presetSpicy": "Spicy 🌶️ ({count})",
   "lobby.custom.drawerTitle": "Choose Active Rules",
   "lobby.custom.guestPreviewPrefix": "Guests will see in lobby summary: ",
+  "lobby.custom.countrySwitchNotice":
+    "Switched to {country} — kept {selected} of {total} shared rules.",
+  "lobby.custom.countrySwitchSelectAll": "Select all rules",
+  "lobby.custom.countrySwitchDismiss": "Dismiss notice",
   "lobby.custom.shareFooterHint": "Anyone with the link loads these rules in one click",
   "lobby.custom.presetsHeading": "My Saved Presets & Share",
   "lobby.custom.presetsCount": "{count}/{max}",

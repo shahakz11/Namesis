@@ -4,11 +4,13 @@ import { loadNamesDb } from "@/data/namesMeta";
 import { UNISEX_NAMES, USA_UNISEX_NAMES } from "@/data/unisexNames";
 import { SSA_PLACEHOLDER_NAMES } from "@/data/usa/namesMeta";
 import {
+  getAllActiveConstraintIds,
   getConstraintById,
   getConstraintsForCountry,
   getLocalizedConstraint,
   matchesConstraint,
   ROUND_CONSTRAINTS,
+  reconcileCustomConstraintPoolForCountrySwitch,
   selectNextConstraint,
   US_ROUND_CONSTRAINTS,
   validateLiveInput,
@@ -901,6 +903,74 @@ describe("constraints", () => {
       expect(u1.message).toBe(u2.message);
       expect(u1.message).toMatch(/[\u0590-\u05FF]/);
       expect(u1.message).not.toMatch(/[A-Za-z]/);
+    });
+  });
+
+  describe("reconcileCustomConstraintPoolForCountrySwitch", () => {
+    it("preserves full-pool selection when switching IL -> US and US -> IL", () => {
+      const allIl = getAllActiveConstraintIds("IL");
+      const allUs = getAllActiveConstraintIds("US");
+
+      const ilToUs = reconcileCustomConstraintPoolForCountrySwitch(allIl, "IL", "US");
+      expect(ilToUs.kind).toBe("all_preserved");
+      expect(ilToUs.nextPool).toEqual([...allUs]);
+      expect(ilToUs.keptCount).toBe(allUs.length);
+      expect(ilToUs.droppedCount).toBe(0);
+      expect(ilToUs.totalNextCount).toBe(allUs.length);
+
+      const usToIl = reconcileCustomConstraintPoolForCountrySwitch(allUs, "US", "IL");
+      expect(usToIl.kind).toBe("all_preserved");
+      expect(usToIl.nextPool).toEqual([...allIl]);
+      expect(usToIl.keptCount).toBe(allIl.length);
+      expect(usToIl.droppedCount).toBe(0);
+      expect(usToIl.totalNextCount).toBe(allIl.length);
+    });
+
+    it("selects all active rules for nextCountry when previous pool is empty or undefined", () => {
+      const allUs = getAllActiveConstraintIds("US");
+
+      const fromUndefined = reconcileCustomConstraintPoolForCountrySwitch(undefined, "IL", "US");
+      expect(fromUndefined.kind).toBe("all_preserved");
+      expect(fromUndefined.nextPool).toEqual([...allUs]);
+
+      const fromEmpty = reconcileCustomConstraintPoolForCountrySwitch([], "IL", "US");
+      expect(fromEmpty.kind).toBe("all_preserved");
+      expect(fromEmpty.nextPool).toEqual([...allUs]);
+    });
+
+    it("keeps shared rules and reports partial_adjusted when a partial subset drops country-only rules", () => {
+      const res = reconcileCustomConstraintPoolForCountrySwitch(
+        ["unisex", "ends_vowel", "no_yod_vav"],
+        "IL",
+        "US",
+      );
+      expect(res.kind).toBe("partial_adjusted");
+      expect(res.nextPool).toEqual(["unisex", "ends_vowel"]);
+      expect(res.keptCount).toBe(2);
+      expect(res.droppedCount).toBe(1);
+      expect(res.totalNextCount).toBe(getAllActiveConstraintIds("US").length);
+    });
+
+    it("keeps shared rules as unchanged when a partial subset contains only shared rules", () => {
+      const res = reconcileCustomConstraintPoolForCountrySwitch(
+        ["unisex", "ends_vowel"],
+        "IL",
+        "US",
+      );
+      expect(res.kind).toBe("unchanged");
+      expect(res.nextPool).toEqual(["unisex", "ends_vowel"]);
+      expect(res.keptCount).toBe(2);
+      expect(res.droppedCount).toBe(0);
+    });
+
+    it("falls back to all active rules when a partial subset has zero rules valid in nextCountry", () => {
+      const allUs = getAllActiveConstraintIds("US");
+      const res = reconcileCustomConstraintPoolForCountrySwitch(["no_yod_vav"], "IL", "US");
+      expect(res.kind).toBe("fallback_all");
+      expect(res.nextPool).toEqual([...allUs]);
+      expect(res.keptCount).toBe(0);
+      expect(res.droppedCount).toBe(1);
+      expect(res.totalNextCount).toBe(allUs.length);
     });
   });
 });

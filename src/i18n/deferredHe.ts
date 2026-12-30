@@ -491,6 +491,10 @@ export const deferredHeCatalog = {
   "lobby.custom.presetSpicy": "חריף 🌶️ ({count})",
   "lobby.custom.drawerTitle": "בחירת חוקים פעילים",
   "lobby.custom.guestPreviewPrefix": "אורחים יראו בסיכום הלובי: ",
+  "lobby.custom.countrySwitchNotice":
+    "הוחלף ל{country} — נשמרו {selected} מתוך {total} חוקים משותפים.",
+  "lobby.custom.countrySwitchSelectAll": "בחר את כל החוקים",
+  "lobby.custom.countrySwitchDismiss": "סגור הודעה",
   "lobby.custom.shareFooterHint": "כל מי שיפתח את הקישור יטען את החוקים בלחיצה אחת",
   "lobby.custom.presetsHeading": "הפריסטים השמורים שלי ושיתוף",
   "lobby.custom.presetsCount": "{count}/{max}",
