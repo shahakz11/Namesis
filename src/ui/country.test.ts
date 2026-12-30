@@ -6,20 +6,18 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { getCountryMeta } from "@/data/countryMeta";
 import { __resetLoadedNamesDbForTests, registerLoadedNamesDb } from "@/data/namesMeta";
-import * as engine from "@/engine";
-import {
-  createRoomState,
-  formatShareSummary,
-  getRarityTier,
-  loadNameDatabaseForCountry,
-  validateLiveInput,
-} from "@/engine";
+import { validateLiveInput } from "@/engine/constraints";
 import { getDailyDateKey } from "@/engine/dailyDate";
+import * as databaseEngine from "@/engine/database";
 import {
   __resetDefaultNameDatabaseForTests,
   __resetUsNameDatabaseForTests,
+  loadNameDatabaseForCountry,
 } from "@/engine/database";
 import * as roomEngine from "@/engine/room";
+import { createRoomState } from "@/engine/room";
+import { getRarityTier, scoreRound } from "@/engine/scoring";
+import { formatShareSummary } from "@/engine/shareSummary";
 import { resetI18nForTests, setLocale, t } from "@/i18n";
 import {
   recordDailyChallengeResult,
@@ -235,7 +233,7 @@ describe("Country setting, validation, selectors, LTR input, and dynamic dataset
       };
       const p2 = { ...p1, id: "p2", nickname: "Bob" };
       const p3 = { ...p1, id: "p3", nickname: "Cara" };
-      const results = await engine.scoreRound(
+      const results = await scoreRound(
         [p1, p2, p3],
         {
           p1: { playerId: "p1", rawName: "calliope", normalizedName: "calliope", submittedAt: 100 },
@@ -257,8 +255,8 @@ describe("Country setting, validation, selectors, LTR input, and dynamic dataset
     });
 
     it("does not load Israel data when starting a USA room from Home or switching to USA in Lobby", async () => {
-      const ilSpy = vi.spyOn(engine, "loadDefaultNameDatabase");
-      const usSpy = vi.spyOn(engine, "loadNameDatabaseForCountry");
+      const ilSpy = vi.spyOn(databaseEngine, "loadDefaultNameDatabase");
+      const usSpy = vi.spyOn(databaseEngine, "loadNameDatabaseForCountry");
 
       const dispose = mountNamesisApp(root);
       try {

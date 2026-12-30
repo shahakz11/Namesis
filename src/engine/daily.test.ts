@@ -1,21 +1,18 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { generateDailyConstraints, hashDailySeed } from "@/engine/daily";
 import {
   buildDailyArchiveMonthGrid,
   clampArchiveMonthKey,
-  createRoomState,
   DAILY_ARCHIVE_WINDOW_DAYS,
-  DAILY_LAUNCH_DATE_KEY,
-  DAILY_ROUNDS_COUNT,
-  extractDailyRoundOutcomes,
-  formatDailyCountdown,
-  formatDailyRarityGrid,
-  formatDailyRarityGridLabel,
-  formatDailyShareSummary,
-  formatShareSummary,
-  generateDailyConstraints,
   getDailyArchiveDateKeys,
   getDailyArchiveMonthBounds,
   getDailyArchiveMonthKeys,
+  shiftArchiveMonthKey,
+} from "@/engine/dailyArchive";
+import {
+  DAILY_LAUNCH_DATE_KEY,
+  DAILY_ROUNDS_COUNT,
+  formatDailyCountdown,
   getDailyDateKey,
   getDailyPuzzleNumber,
   getDailyTimezone,
@@ -23,28 +20,36 @@ import {
   getMsUntilNextDailyReset,
   getNextDateKey,
   getPreviousDateKey,
-  hashDailySeed,
   isValidDailyDateKey,
+} from "@/engine/dailyDate";
+import {
+  formatDailyRarityGrid,
+  formatDailyRarityGridLabel,
   RARITY_TIER_EMOJI,
   RARITY_TIER_LABEL,
   RARITY_TIER_LABELS,
-  shiftArchiveMonthKey,
-} from "@/engine";
+} from "@/engine/dailyRarity";
+import { createRoomState } from "@/engine/room";
+import { extractDailyRoundOutcomes } from "@/engine/scoring";
+import { formatDailyShareSummary, formatShareSummary } from "@/engine/shareSummary";
+import { computeDailyCareerStats } from "@/network/dailyStats";
+import {
+  DAILY_CHALLENGE_STORAGE_KEY,
+  getDailyChallengeStorageKey,
+  getSoloCareerStatsStorageKey,
+} from "@/network/protocol";
 import {
   clearDailyChallengeState,
   clearSoloCareerStats,
-  computeDailyCareerStats,
-  DAILY_CHALLENGE_STORAGE_KEY,
-  getDailyChallengeStorageKey,
   getDailyResultForDate,
   getEffectiveDailyStreak,
-  getSoloCareerStatsStorageKey,
   loadDailyChallengeState,
   loadSoloCareerStats,
+  MAX_DAILY_HISTORY_ENTRIES,
   recordDailyChallengeResult,
   recordSoloGameResult,
-} from "@/network";
-import { MAX_DAILY_HISTORY_ENTRIES, saveDailyChallengeState } from "@/network/storage";
+  saveDailyChallengeState,
+} from "@/network/storage";
 import { resolveRoundMultiplier } from "@/types";
 
 describe("daily challenge engine", () => {

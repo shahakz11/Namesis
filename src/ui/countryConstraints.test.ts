@@ -1,10 +1,10 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
-  createRoomState,
   getAllActiveConstraintIds,
   ROUND_CONSTRAINTS,
   US_ROUND_CONSTRAINTS,
-} from "@/engine";
+} from "@/engine/constraints";
+import { createRoomState } from "@/engine/room";
 import { ensureDeferredEnglishCatalog, setLocale } from "@/i18n";
 import { saveHostSession } from "@/network/storage";
 import { mountNamesisApp } from "./app";

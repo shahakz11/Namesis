@@ -7,7 +7,7 @@
 
 import { Gem, Trophy } from "lucide";
 import { t } from "@/i18n";
-import type { SoloCareerStats } from "@/network";
+import type { SoloCareerStats } from "@/network/storage";
 import { el, formatNumber, icon } from "../dom";
 
 export interface SoloCareerStripOptions {

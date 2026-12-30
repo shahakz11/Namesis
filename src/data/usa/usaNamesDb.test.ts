@@ -19,8 +19,8 @@ import {
   USA_UNISEX_NAMES,
   USA_UNISEX_NAMES_COUNT,
 } from "@/data/usa/namesMeta";
-import { getRarityTier } from "@/engine";
 import { US_CALIBRATION } from "@/engine/calibration";
+import { getRarityTier } from "@/engine/scoring";
 import {
   aggregateSsaRecords,
   encodeFrontCoded,

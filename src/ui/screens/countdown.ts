@@ -6,7 +6,7 @@
  */
 
 import { Sparkles, Zap } from "lucide";
-import { getConstraintById } from "@/engine";
+import { getConstraintById } from "@/engine/constraints";
 import { t } from "@/i18n";
 import {
   DEFAULT_COUNTRY_CODE,

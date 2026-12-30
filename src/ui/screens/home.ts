@@ -43,13 +43,9 @@ import {
   isDeferredHebrewCatalogLoaded,
   t,
 } from "@/i18n";
-import type {
-  DailyChallengeDeepLink,
-  DailyChallengeResult,
-  RulePresetDeepLink,
-  SoloCareerStats,
-} from "@/network";
-import { extractRoomCodeFromUrl } from "@/network/url";
+import type { RulePresetDeepLink } from "@/network/rulePresets";
+import type { DailyChallengeResult, SoloCareerStats } from "@/network/storage";
+import { type DailyChallengeDeepLink, extractRoomCodeFromUrl } from "@/network/url";
 import {
   type CountryCode,
   DEFAULT_COUNTRY_CODE,

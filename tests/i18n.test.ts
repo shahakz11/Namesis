@@ -2,13 +2,9 @@ import { readdirSync, readFileSync } from "node:fs";
 import { join, relative, resolve } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { getCountryMeta } from "@/data/countryMeta";
-import {
-  createRoomState,
-  getConstraintById,
-  getDailyDateKey,
-  getDailyPuzzleNumber,
-  validateLiveInput,
-} from "@/engine";
+import { getConstraintById, validateLiveInput } from "@/engine/constraints";
+import { getDailyDateKey, getDailyPuzzleNumber } from "@/engine/dailyDate";
+import { createRoomState } from "@/engine/room";
 import {
   applyDocumentLocale,
   formatLocalizedList,
@@ -34,15 +30,15 @@ import { deferredHeCatalog } from "@/i18n/deferredHe";
 import { enCatalog } from "@/i18n/en";
 import { heCatalog } from "@/i18n/he";
 import { initAppBootstrap, renderStartupRecoveryCard, showRuntimeRecoveryBanner } from "@/main";
+import { UI_LANG_STORAGE_KEY } from "@/network/protocol";
 import {
   clearUiLanguage,
-  extractLocaleFromUrl,
   loadUiLanguage,
   recordDailyChallengeResult,
   recordSoloGameResult,
   saveUiLanguage,
-  UI_LANG_STORAGE_KEY,
-} from "@/network";
+} from "@/network/storage";
+import { extractLocaleFromUrl } from "@/network/url";
 import { formatDocumentTitle, mountNamesisApp } from "@/ui/app";
 import { formatCount, formatHebrewCount, formatNumber } from "@/ui/dom";
 import { createHomeScreen } from "@/ui/screens/home";

@@ -31,17 +31,16 @@ import {
 } from "lucide";
 import { CANONICAL_ORIGIN } from "@/config/site";
 import { getCountryMeta } from "@/data/countryMeta";
+import { getCountryCalibration } from "@/engine/calibration";
+import { getConstraintById } from "@/engine/constraints";
 import {
-  computePodium,
-  type DailyRoundOutcome,
   formatDailyCountdown,
-  getConstraintById,
-  getCountryCalibration,
   getDailyTimezoneLabel,
   getMsUntilNextDailyReset,
-  rankLeaderboard,
-} from "@/engine";
+} from "@/engine/dailyDate";
+import type { DailyRoundOutcome } from "@/engine/dailyRarity";
 import { buildRoomScorecardModel, shareOrDownloadScorecard } from "@/engine/scorecardImage";
+import { computePodium, rankLeaderboard } from "@/engine/scoring";
 import { formatShareSummary } from "@/engine/shareSummary";
 import { formatRankOrdinal, getLocale, getLocaleDir, t, tLocale } from "@/i18n";
 import type { SoloCareerStats, SoloRarestNameRecord } from "@/network/storage";

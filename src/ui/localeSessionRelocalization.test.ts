@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { createRoomState, getCountryCalibration } from "@/engine";
 import * as botsModule from "@/engine/bots";
+import { getCountryCalibration } from "@/engine/calibration";
+import { createRoomState } from "@/engine/room";
 import { getLocale, resetI18nForTests, setLocale, tLocale } from "@/i18n";
 import type { ClientTransport } from "@/network/clientTransport";
 import type { HostTransport } from "@/network/hostTransport";

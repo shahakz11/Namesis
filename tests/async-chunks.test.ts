@@ -7,12 +7,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as audio from "@/audio";
 import * as nameInsights from "@/data/nameInsights";
-import { createRoomState } from "@/engine";
 import * as bots from "@/engine/bots";
 import * as constraints from "@/engine/constraints";
 import * as dailyEngine from "@/engine/daily";
 import * as database from "@/engine/database";
 import * as roomEngine from "@/engine/room";
+import { createRoomState } from "@/engine/room";
 import * as scoring from "@/engine/scoring";
 import * as clientTransport from "@/network/clientTransport";
 import * as hostTransport from "@/network/hostTransport";

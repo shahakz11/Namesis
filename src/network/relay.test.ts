@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { areAllActiveSubmitted, sanitizeRoomForPeer } from "@/engine";
+import { areAllActiveSubmitted, sanitizeRoomForPeer } from "@/engine/room";
 import {
   DEFAULT_GAME_SETTINGS,
   type HostToClientMessage,
@@ -25,13 +25,8 @@ import handler, {
   setStoreForTests,
   UNPOLLED_SENDER_GRACE_MS,
 } from "../../server/room";
-import {
-  createClientTransport,
-  createHostTransport,
-  type FetchLike,
-  type PeerLike,
-  type TransportDiagnosticEvent,
-} from "./index";
+import { createClientTransport } from "./clientTransport";
+import { createHostTransport } from "./hostTransport";
 import {
   BROADCAST_CHANNEL_NAME,
   type BroadcastChannelLike,
@@ -44,6 +39,9 @@ import {
   DEFAULT_RELAY_LOBBY_GRACE_MS,
   DEFAULT_RELAY_LOBBY_POLL_INTERVAL_MS,
   DEFAULT_RELAY_POLL_INTERVAL_MS,
+  type FetchLike,
+  type PeerLike,
+  type TransportDiagnosticEvent,
 } from "./protocol";
 import { createRelayPollController } from "./transportHelpers";
 
