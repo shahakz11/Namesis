@@ -22944,3 +22944,228 @@ describe("Shared toggle & action button helpers and WCAG 2.2 SC 4.1.2 invariant"
     },
   );
 });
+
+describe("iOS Safari audio recovery & gesture unlock lifecycle", () => {
+  type TestAudioState = AudioContextState | "interrupted";
+
+  class LifecycleMockAudioContext {
+    static instances: LifecycleMockAudioContext[] = [];
+    static defaultAutoResume = true;
+    state: TestAudioState = "suspended";
+    currentTime = 0;
+    destination = {};
+    autoResumeToRunning = LifecycleMockAudioContext.defaultAutoResume;
+    stateChangeListeners = new Set<EventListener>();
+
+    addEventListener = vi.fn((type: string, listener: EventListener) => {
+      if (type === "statechange") {
+        this.stateChangeListeners.add(listener);
+      }
+    });
+
+    removeEventListener = vi.fn((type: string, listener: EventListener) => {
+      if (type === "statechange") {
+        this.stateChangeListeners.delete(listener);
+      }
+    });
+
+    dispatchStateChange(nextState: TestAudioState): void {
+      this.state = nextState;
+      const ev = new Event("statechange");
+      for (const listener of [...this.stateChangeListeners]) {
+        listener(ev);
+      }
+    }
+
+    resume = vi.fn(() => {
+      if (this.autoResumeToRunning) {
+        this.state = "running";
+      }
+      return Promise.resolve();
+    });
+
+    close = vi.fn(() => {
+      this.state = "closed";
+      return Promise.resolve();
+    });
+
+    createOscillator = vi.fn(() => ({
+      type: "sine",
+      frequency: { setValueAtTime: vi.fn() },
+      connect: vi.fn(),
+      start: vi.fn(),
+      stop: vi.fn(),
+    }));
+
+    createGain = vi.fn(() => ({
+      gain: {
+        setValueAtTime: vi.fn(),
+        linearRampToValueAtTime: vi.fn(),
+        exponentialRampToValueAtTime: vi.fn(),
+      },
+      connect: vi.fn(),
+    }));
+
+    constructor() {
+      LifecycleMockAudioContext.instances.push(this);
+    }
+  }
+
+  let root: HTMLElement;
+  const originalAudioContext = (globalThis as Record<string, unknown>)["AudioContext"];
+  const originalVisibilityDescriptor = Object.getOwnPropertyDescriptor(document, "visibilityState");
+
+  const setDocumentVisibility = (state: DocumentVisibilityState): void => {
+    Object.defineProperty(document, "visibilityState", {
+      configurable: true,
+      get: () => state,
+    });
+  };
+
+  beforeEach(() => {
+    LifecycleMockAudioContext.instances = [];
+    LifecycleMockAudioContext.defaultAutoResume = true;
+    window.history.replaceState({}, "", "/");
+    localStorage.clear();
+    sessionStorage.clear();
+    (globalThis as Record<string, unknown>)["AudioContext"] = LifecycleMockAudioContext;
+    setDocumentVisibility("visible");
+    root = document.createElement("div");
+    document.body.appendChild(root);
+  });
+
+  afterEach(() => {
+    root.remove();
+    if (originalAudioContext === undefined) {
+      delete (globalThis as Record<string, unknown>)["AudioContext"];
+    } else {
+      (globalThis as Record<string, unknown>)["AudioContext"] = originalAudioContext;
+    }
+    if (originalVisibilityDescriptor) {
+      Object.defineProperty(document, "visibilityState", originalVisibilityDescriptor);
+    } else {
+      delete (document as unknown as Record<string, unknown>)["visibilityState"];
+    }
+    vi.restoreAllMocks();
+  });
+
+  it("keeps gesture listeners armed with passive pointerdown/touchstart until running, then disarms", () => {
+    const addSpy = vi.spyOn(document, "addEventListener");
+    const removeSpy = vi.spyOn(document, "removeEventListener");
+
+    const dispose = mountNamesisApp(root);
+    try {
+      expect(addSpy).toHaveBeenCalledWith("pointerdown", expect.any(Function), { passive: true });
+      expect(addSpy).toHaveBeenCalledWith("touchstart", expect.any(Function), { passive: true });
+      expect(addSpy).toHaveBeenCalledWith("click", expect.any(Function));
+      expect(addSpy).toHaveBeenCalledWith("keydown", expect.any(Function));
+      expect(addSpy).toHaveBeenCalledWith("visibilitychange", expect.any(Function));
+
+      // First gesture: simulate blocked resume (context stays suspended) -> listeners stay armed
+      LifecycleMockAudioContext.defaultAutoResume = false;
+      document.dispatchEvent(new Event("pointerdown"));
+      const ctx = LifecycleMockAudioContext.instances[0]!;
+      expect(ctx.resume).toHaveBeenCalledTimes(1);
+      expect(ctx.state).toBe("suspended");
+      expect(removeSpy).not.toHaveBeenCalledWith("pointerdown", expect.any(Function));
+
+      // Second gesture succeeds -> context reaches running and redundant gesture listeners are removed
+      ctx.autoResumeToRunning = true;
+      document.dispatchEvent(new Event("touchstart"));
+      expect(ctx.resume).toHaveBeenCalledTimes(2);
+      expect(ctx.state).toBe("running");
+
+      // Once running, redundant gesture unlock listeners are removed
+      expect(removeSpy).toHaveBeenCalledWith("pointerdown", expect.any(Function));
+      expect(removeSpy).toHaveBeenCalledWith("touchstart", expect.any(Function));
+      expect(removeSpy).toHaveBeenCalledWith("click", expect.any(Function));
+      expect(removeSpy).toHaveBeenCalledWith("keydown", expect.any(Function));
+    } finally {
+      dispose();
+    }
+  });
+
+  it("re-arms gesture listeners on statechange to interrupted/suspended and resumes on next tap or keydown", () => {
+    const dispose = mountNamesisApp(root);
+    try {
+      // Initial unlock via touchstart
+      document.dispatchEvent(new Event("touchstart"));
+      const ctx = LifecycleMockAudioContext.instances[0]!;
+      expect(ctx.resume).toHaveBeenCalledTimes(1);
+      expect(ctx.state).toBe("running");
+
+      // Simulate iOS interruption while audio was running
+      ctx.dispatchStateChange("interrupted");
+
+      // Next click re-unlocks the interrupted context
+      document.dispatchEvent(new MouseEvent("click"));
+      expect(ctx.resume).toHaveBeenCalledTimes(2);
+      expect(ctx.state).toBe("running");
+
+      // Simulate suspension -> next keydown re-unlocks
+      ctx.dispatchStateChange("suspended");
+      document.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter" }));
+      expect(ctx.resume).toHaveBeenCalledTimes(3);
+      expect(ctx.state).toBe("running");
+    } finally {
+      dispose();
+    }
+  });
+
+  it("attempts unlock on visibilitychange to visible and re-arms gesture listeners when still not running", () => {
+    const dispose = mountNamesisApp(root);
+    try {
+      document.dispatchEvent(new Event("pointerdown"));
+      const ctx = LifecycleMockAudioContext.instances[0]!;
+      expect(ctx.resume).toHaveBeenCalledTimes(1);
+
+      // Tab hidden -> visibilitychange does not unlock
+      ctx.autoResumeToRunning = false;
+      ctx.dispatchStateChange("interrupted");
+      setDocumentVisibility("hidden");
+      document.dispatchEvent(new Event("visibilitychange"));
+      expect(ctx.resume).toHaveBeenCalledTimes(1);
+
+      // Tab returns visible -> attempts unlock; since still interrupted, gesture listeners remain armed
+      setDocumentVisibility("visible");
+      document.dispatchEvent(new Event("visibilitychange"));
+      expect(ctx.resume).toHaveBeenCalledTimes(2);
+      expect(ctx.state).toBe("interrupted");
+
+      // Next user gesture succeeds and resumes audio
+      ctx.autoResumeToRunning = true;
+      document.dispatchEvent(new Event("touchstart"));
+      expect(ctx.resume).toHaveBeenCalledTimes(3);
+      expect(ctx.state).toBe("running");
+    } finally {
+      dispose();
+    }
+  });
+
+  it("detaches all gesture, visibilitychange, and statechange listeners cleanly on dispose()", () => {
+    const removeSpy = vi.spyOn(document, "removeEventListener");
+    const dispose = mountNamesisApp(root);
+
+    // Trigger context creation while keeping it interrupted so all listeners are armed at dispose time
+    document.dispatchEvent(new Event("pointerdown"));
+    const ctx = LifecycleMockAudioContext.instances[0]!;
+    ctx.dispatchStateChange("interrupted");
+
+    removeSpy.mockClear();
+    dispose();
+
+    expect(removeSpy).toHaveBeenCalledWith("pointerdown", expect.any(Function));
+    expect(removeSpy).toHaveBeenCalledWith("touchstart", expect.any(Function));
+    expect(removeSpy).toHaveBeenCalledWith("click", expect.any(Function));
+    expect(removeSpy).toHaveBeenCalledWith("keydown", expect.any(Function));
+    expect(removeSpy).toHaveBeenCalledWith("visibilitychange", expect.any(Function));
+    expect(ctx.removeEventListener).toHaveBeenCalledWith("statechange", expect.any(Function));
+    expect(ctx.stateChangeListeners.size).toBe(0);
+
+    // Post-dispose events do not attempt to resume
+    const resumeCallsAtDispose = ctx.resume.mock.calls.length;
+    document.dispatchEvent(new Event("pointerdown"));
+    document.dispatchEvent(new Event("visibilitychange"));
+    expect(ctx.resume).toHaveBeenCalledTimes(resumeCallsAtDispose);
+  });
+});
