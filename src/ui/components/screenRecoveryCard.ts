@@ -9,7 +9,7 @@
  */
 
 import { RefreshCw, TriangleAlert } from "lucide";
-import { t } from "@/i18n";
+import { subscribeLocale, t } from "@/i18n";
 import { el, icon } from "../dom";
 import {
   createRecoveryActionButton,
@@ -35,17 +35,16 @@ export interface ScreenRecoveryCardView {
   setBusy: (busy: boolean) => void;
   announceError: () => void;
   resetAnnouncement: () => void;
+  dispose: () => void;
 }
 
 export function createScreenRecoveryCard(
   options: ScreenRecoveryCardOptions,
 ): ScreenRecoveryCardView {
-  const titleText = t("recovery.title");
-  const descriptionText = t("recovery.desc");
+  let isBusy = false;
 
   const retryBaseOptions = {
     id: "btn-screen-recovery-retry",
-    label: t("recovery.retryBtn"),
     variant: "primary" as const,
     shape: "pill" as const,
     size: "md" as const,
@@ -54,32 +53,41 @@ export function createScreenRecoveryCard(
     className: "w-full min-h-[48px] text-base",
   };
 
+  const homeBaseOptions = {
+    id: "btn-screen-recovery-home",
+    variant: "neutral" as const,
+    shape: "pill" as const,
+    size: "md" as const,
+    className: "w-full",
+  };
+
+  const reloadBaseOptions = {
+    id: "btn-screen-recovery-reload",
+    variant: "neutral" as const,
+    shape: "pill" as const,
+    size: "md" as const,
+    className: "w-full",
+  };
+
   const retryBtn = createRecoveryActionButton({
     ...retryBaseOptions,
+    label: t("recovery.retryBtn"),
     onClick: () => {
       options.onRetry();
     },
   });
 
   const homeBtn = createRecoveryActionButton({
-    id: "btn-screen-recovery-home",
+    ...homeBaseOptions,
     label: t("recovery.homeBtn"),
-    variant: "neutral",
-    shape: "pill",
-    size: "md",
-    className: "w-full",
     onClick: () => {
       options.onReturnHome();
     },
   });
 
   const reloadBtn = createRecoveryActionButton({
-    id: "btn-screen-recovery-reload",
+    ...reloadBaseOptions,
     label: t("recovery.reloadBtn"),
-    variant: "neutral",
-    shape: "pill",
-    size: "md",
-    className: "w-full",
     onClick: () => {
       options.onReloadPage();
     },
@@ -98,12 +106,12 @@ export function createScreenRecoveryCard(
   const heading = el("h1", {
     id: "screen-load-recovery-heading",
     className: "text-2xl sm:text-3xl font-bold text-white mb-3",
-    text: titleText,
+    text: t("recovery.title"),
   });
 
   const description = el("p", {
     className: "text-slate-300/90 text-base leading-relaxed mb-8 max-w-sm",
-    text: descriptionText,
+    text: t("recovery.desc"),
   });
 
   const actions = el(
@@ -133,15 +141,36 @@ export function createScreenRecoveryCard(
     banner.element,
   );
 
-  const setBusy = (busy: boolean): void => {
+  const syncRetryButton = (): void => {
     updateRecoveryActionButton(retryBtn, {
       ...retryBaseOptions,
-      label: busy ? t("recovery.loadingBtn") : t("recovery.retryBtn"),
-      iconClassName: busy ? "w-5 h-5 shrink-0 animate-spin" : "w-5 h-5 shrink-0",
-      disabled: busy,
-      busy,
+      label: isBusy ? t("recovery.loadingBtn") : t("recovery.retryBtn"),
+      iconClassName: isBusy ? "w-5 h-5 shrink-0 animate-spin" : "w-5 h-5 shrink-0",
+      disabled: isBusy,
+      busy: isBusy,
     });
   };
+
+  const syncLocale = (): void => {
+    heading.textContent = t("recovery.title");
+    description.textContent = t("recovery.desc");
+    syncRetryButton();
+    updateRecoveryActionButton(homeBtn, {
+      ...homeBaseOptions,
+      label: t("recovery.homeBtn"),
+    });
+    updateRecoveryActionButton(reloadBtn, {
+      ...reloadBaseOptions,
+      label: t("recovery.reloadBtn"),
+    });
+  };
+
+  const setBusy = (busy: boolean): void => {
+    isBusy = busy;
+    syncRetryButton();
+  };
+
+  const unsubscribeLocale = subscribeLocale(syncLocale);
 
   return {
     element: wrapper,
@@ -154,6 +183,9 @@ export function createScreenRecoveryCard(
     },
     resetAnnouncement: () => {
       banner.resetAnnouncement();
+    },
+    dispose: () => {
+      unsubscribeLocale();
     },
   };
 }

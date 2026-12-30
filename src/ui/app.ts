@@ -2814,6 +2814,7 @@ export function mountNamesisApp(
     mountedView?.input?.dispose();
     mountedView?.results?.dispose();
     mountedView?.podium?.dispose?.();
+    mountedView?.recovery?.dispose();
     mountedView = null;
     reactionOverlay?.clear();
     stopActiveConfetti();
@@ -7080,13 +7081,18 @@ export function mountNamesisApp(
     syncMuteButton();
     syncFullscreenButton();
     syncOfflineIndicator();
-    unmountCurrentView();
+    if (mountedView?.recovery) {
+      syncHeaderChrome();
+      syncDocumentTitle();
+    } else {
+      unmountCurrentView();
 
-    isLocaleRerender = true;
-    try {
-      syncScreenView();
-    } finally {
-      isLocaleRerender = false;
+      isLocaleRerender = true;
+      try {
+        syncScreenView();
+      } finally {
+        isLocaleRerender = false;
+      }
     }
 
     if (draftRoom) {

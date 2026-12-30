@@ -688,6 +688,32 @@ describe("Shared UI components & nameInsights localization (he / en)", () => {
     const announcement = getActiveAnnouncerElement()?.textContent ?? "";
     assertNoHebrew(announcement, "screenRecoveryCard assertive announcement");
     expect(announcement).toContain("Failed to load screen");
+
+    // Live locale toggle while mounted: en -> he (idle) -> he (busy) -> en (busy)
+    await setLocale("he");
+    expect(enCard.element.textContent).toContain("שגיאה בטעינת המסך");
+    expect(enCard.retryBtn.textContent).toContain("נסו שוב");
+    expect(enCard.homeBtn.textContent).toContain("חזרה למסך הבית");
+    expect(enCard.reloadBtn.textContent).toContain("רענן עמוד");
+
+    enCard.setBusy(true);
+    expect(enCard.retryBtn.textContent).toContain("טוען מסך...");
+    expect(enCard.retryBtn.disabled).toBe(true);
+
+    await setLocale("en");
+    assertNoHebrew(enCard.element.textContent, "screenRecoveryCard live switch to en while busy");
+    expect(enCard.element.textContent).toContain("Failed to load screen");
+    expect(enCard.retryBtn.textContent).toContain("Loading screen...");
+    expect(enCard.retryBtn.disabled).toBe(true);
+    expect(enCard.retryBtn.getAttribute("aria-busy")).toBe("true");
+    expect(enCard.homeBtn.textContent).toContain("Return to Home");
+    expect(enCard.reloadBtn.textContent).toContain("Reload Page");
+
+    // After dispose(), locale changes no longer mutate the card
+    enCard.dispose();
+    heCard.dispose();
+    await setLocale("he");
+    expect(enCard.element.textContent).toContain("Failed to load screen");
   });
 
   it("localizes dailyRarityGrid aria-label from active locale and explicit locale override", async () => {
