@@ -498,7 +498,7 @@ function sendPayload(endpoint: string, payload: RumBatchPayload): void {
         keepalive: true,
         credentials: "omit",
       }).catch(() => {
-        // Silently drop telemetry transport errors
+        // benign-catch: silently drop telemetry transport errors
       });
     }
   } catch {
@@ -676,7 +676,7 @@ export function initRumTelemetry(options: RumInitOptions = {}): () => void {
         mod.onTTFB(recordVital);
       })
       .catch(() => {
-        // Silently ignore dynamic web-vitals import failures
+        // benign-catch: silently ignore dynamic web-vitals import failures
       });
   });
 

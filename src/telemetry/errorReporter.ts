@@ -373,7 +373,7 @@ function sendTelemetryPayload(endpoint: string, payload: ClientErrorTelemetryPay
         keepalive: true,
         credentials: "omit",
       }).catch(() => {
-        // Silently ignore telemetry transport errors
+        // benign-catch: silently ignore telemetry transport errors
       });
       return true;
     }

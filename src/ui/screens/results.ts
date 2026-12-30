@@ -274,7 +274,7 @@ export function createResultsScreen(
           }
         })
         .catch(() => {
-          // Best-effort shard preload
+          // benign-catch: best-effort shard preload
         });
     }
   }
@@ -340,7 +340,7 @@ export function createResultsScreen(
           syncInspectButtonStyles(winnerInsights.getSelectedName());
         })
         .catch(() => {
-          // Non-fatal: results remain fully playable without insights card
+          // benign-catch: non-fatal insights card load failure; results remain playable
         });
     }
   }

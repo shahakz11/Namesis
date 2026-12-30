@@ -367,7 +367,7 @@ export function preloadNameInsights(
 
   const shardIndex = getNameInsightsShardIndex(norm, country);
   void getShard(country, shardIndex).catch(() => {
-    // Swallow preload errors; explicit `loadNameInsights` calls will retry.
+    // benign-catch: swallow preload errors; explicit loadNameInsights calls will retry
   });
 }
 

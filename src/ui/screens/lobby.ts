@@ -800,6 +800,7 @@ export function createLobbyScreen(
                   lobbyAvatarPicker?.focusSelected();
                 })
                 .catch(() => {
+                  // benign-catch: avatar picker chunk failure handled via user notification
                   if (!disposed && isLobbyPickerOpen) {
                     isLobbyPickerOpen = false;
                     renderPlayerList(currentRoom);

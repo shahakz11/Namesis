@@ -91,7 +91,7 @@ export function createLazyModuleLoader<T>(
       return Promise.resolve();
     }
     return ensureDeferredEnglishCatalog().catch(() => {
-      // Best-effort: allow UI module to mount with Hebrew fallback if deferredEn fails;
+      // benign-catch: allow UI module to mount with Hebrew fallback if deferredEn fails;
       // ensureDeferredEnglishCatalog clears its pending promise so later transitions can retry.
     });
   };
@@ -138,7 +138,7 @@ export function createLazyModuleLoader<T>(
       }
       if (cached || pending) return;
       void load().catch(() => {
-        // Best-effort prefetch; errors will be surfaced if the user actually navigates.
+        // benign-catch: best-effort prefetch; errors will be surfaced if the user actually navigates
       });
     },
     register: (mod: T) => {
