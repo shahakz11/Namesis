@@ -12,6 +12,7 @@
 import {
   Calendar,
   ChartColumn,
+  Check,
   ChevronDown,
   Clock,
   Crown,
@@ -105,6 +106,7 @@ export interface PodiumCallbacks {
   onNotify: (message: string) => void;
   onPlayCue: (cue: AudioCue) => void;
   onKickPlayer?: (playerId: string) => void;
+  onToggleReady?: (ready: boolean) => void;
   onSendReaction?: (emoji: ReactionEmoji) => void;
   onInstallClick?: () => void;
   onDismissInstallPrompt?: () => void;
@@ -622,6 +624,7 @@ export function createPodiumScreen(
 ): PodiumView {
   const isHost = role === "host";
   const soloMode = Boolean(options.soloMode);
+  const isGuestPlayer = role === "player" && !soloMode;
   const calibration = getCountryCalibration(room.settings.country);
   const players = Object.values(room.players);
   const podiumEntries = computePodium(players, calibration);
@@ -1393,12 +1396,30 @@ export function createPodiumScreen(
     );
     const canHostKick = isHost && !soloMode && Boolean(callbacks.onKickPlayer);
     const hasKickable = canHostKick && standings.some((entry) => !entry.player.isHost);
-    const rows = hasKickable ? standings : standings.length > 3 ? standings.slice(3) : [];
+    const hasReadyGuest =
+      !soloMode &&
+      !dailyChallenge &&
+      standings.some(
+        (entry) =>
+          Boolean(entry.player.ready) &&
+          entry.player.connected &&
+          !entry.player.isHost &&
+          !entry.player.isBot,
+      );
+    const rows =
+      hasKickable || hasReadyGuest ? standings : standings.length > 3 ? standings.slice(3) : [];
 
     const fragment = document.createDocumentFragment();
     for (const entry of rows) {
       const showExtraNewBest =
         soloMode && entry.player.id === localPlayerId && Boolean(options.isNewBestScore);
+      const showReadyBadge =
+        !soloMode &&
+        !dailyChallenge &&
+        Boolean(entry.player.ready) &&
+        entry.player.connected &&
+        !entry.player.isHost &&
+        !entry.player.isBot;
       const { isArmed, controls: kickControls } = createStandingsKickControls({
         player: entry.player,
         canHostKick,
@@ -1426,6 +1447,14 @@ export function createPodiumScreen(
             el("bdi", { attrs: { dir: "ltr" }, text: `#${entry.rank}` }),
             createPlayerAvatarBadge(entry.player, { size: "xs" }),
             el("bdi", { className: "truncate", text: entry.player.nickname }),
+            showReadyBadge
+              ? el("span", {
+                  className:
+                    "inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-emerald-500/20 border border-emerald-500/35 text-emerald-300 text-[11px] font-bold shrink-0",
+                  text: t("podium.badge.ready"),
+                  dataset: { readyBadge: "true" },
+                })
+              : null,
             showExtraNewBest ? buildNewPersonalBestBadge() : null,
           ),
           el(
@@ -1521,7 +1550,78 @@ export function createPodiumScreen(
     el("span", { text: isHost ? t("podium.returnHome") : t("podium.exitHome") }),
   );
 
+  const readyCounterText = el("span", {
+    text: t("podium.readyCounter", { ready: 0, total: 0 }),
+    dataset: { readyCounterText: "true" },
+  });
+
+  const readyCounterPill = el(
+    "div",
+    {
+      id: "podium-ready-counter",
+      className:
+        "hidden inline-flex items-center justify-center gap-2 px-4 min-h-[52px] rounded-full bg-emerald-950/90 border border-emerald-500/40 text-emerald-300 text-sm font-bold whitespace-nowrap shadow-md shrink-0 tabular-nums",
+      attrs: { role: "status", "aria-live": "polite" },
+      dataset: { readyCounter: "true" },
+    },
+    icon(Check, "w-4 h-4 text-emerald-400 shrink-0"),
+    readyCounterText,
+  );
+  readyCounterPill.hidden = true;
+
+  const guestReadyBtn = isGuestPlayer
+    ? el("button", {
+        id: "btn-podium-ready",
+        className:
+          "flex-1 min-h-[52px] rounded-2xl border font-black text-base px-5 inline-flex items-center justify-center gap-2 transition active:scale-[0.99]",
+        text: t("podium.readyForRematch"),
+        attrs: {
+          type: "button",
+          "aria-pressed": "false",
+        },
+        on: {
+          click: () => {
+            const self = localPlayerId
+              ? getOwnRecordValue(latestRoom.players, localPlayerId)
+              : undefined;
+            const nextReady = !(self?.ready === true);
+            callbacks.onToggleReady?.(nextReady);
+          },
+        },
+      })
+    : null;
+
+  const syncReadyState = (targetRoom: RoomState): void => {
+    const playersList = Object.values(targetRoom.players);
+    const humanGuests = playersList.filter((p) => !p.isHost && !p.isBot && p.connected);
+    const readyGuestsCount = humanGuests.filter((p) => p.ready === true).length;
+    const showReadyCounter =
+      !soloMode && !dailyChallenge && humanGuests.length > 0 && (isHost || isGuestPlayer);
+    readyCounterPill.hidden = !showReadyCounter;
+    readyCounterPill.classList.toggle("hidden", !showReadyCounter);
+    if (showReadyCounter) {
+      readyCounterText.textContent = t("podium.readyCounter", {
+        ready: readyGuestsCount,
+        total: humanGuests.length,
+      });
+    }
+    if (guestReadyBtn) {
+      const selfPlayer = localPlayerId
+        ? getOwnRecordValue(targetRoom.players, localPlayerId)
+        : undefined;
+      const isReady = Boolean(selfPlayer?.ready);
+      guestReadyBtn.setAttribute("aria-pressed", String(isReady));
+      guestReadyBtn.textContent = isReady
+        ? t("podium.readyForRematchChecked")
+        : t("podium.readyForRematch");
+      guestReadyBtn.className = isReady
+        ? "flex-1 min-h-[52px] rounded-2xl border border-emerald-400/50 bg-emerald-500/20 hover:bg-emerald-500/25 text-emerald-200 font-black text-base px-5 inline-flex items-center justify-center gap-2 transition active:scale-[0.99] shadow-[0_0_20px_rgba(16,185,129,0.2)]"
+        : "flex-1 min-h-[52px] rounded-2xl border border-emerald-500/35 bg-emerald-950/50 hover:bg-emerald-900/60 text-emerald-100 font-black text-base px-5 inline-flex items-center justify-center gap-2 transition active:scale-[0.99]";
+    }
+  };
+
   renderStandings(room);
+  syncReadyState(room);
 
   const reactionTray = callbacks.onSendReaction
     ? createReactionTray(callbacks.onSendReaction, {
@@ -1535,13 +1635,27 @@ export function createPodiumScreen(
         { className: "space-y-3 pt-1" },
         reactionTray?.element ?? null,
         shareBtn,
-        el("div", { className: "flex flex-col sm:flex-row gap-3" }, playAgainOrWaiting, homeBtn),
+        el(
+          "div",
+          { className: "flex flex-col sm:flex-row sm:items-center gap-3" },
+          playAgainOrWaiting,
+          readyCounterPill,
+          homeBtn,
+        ),
       )
     : el(
         "section",
         { className: "space-y-3 pt-1" },
         shareBtn,
         reactionTray?.element ?? null,
+        guestReadyBtn
+          ? el(
+              "div",
+              { className: "flex flex-col sm:flex-row sm:items-center gap-3" },
+              guestReadyBtn,
+              readyCounterPill,
+            )
+          : null,
         playAgainOrWaiting,
         el("div", { className: "flex justify-center pt-1" }, homeBtn),
       );
@@ -1675,6 +1789,7 @@ export function createPodiumScreen(
     element: main,
     patch: (nextRoom: RoomState) => {
       renderStandings(nextRoom);
+      syncReadyState(nextRoom);
     },
     setInstallPromptState,
     dispose: () => {

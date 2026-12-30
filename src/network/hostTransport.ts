@@ -1897,11 +1897,11 @@ export function createHostTransport(
         const boundId = requireBoundPlayer(msg.playerId, "Join the room before setting ready");
         if (!boundId) return;
         if (boundRoles.get(boundId) === "spectator") return;
-        if (latestRoom && latestRoom.phase !== "lobby") {
+        if (latestRoom && latestRoom.phase !== "lobby" && latestRoom.phase !== "podium") {
           sendReply({
             type: "ERROR",
             code: "READY_LOBBY_ONLY" satisfies HostErrorCode,
-            message: "Ready status can only be changed in the lobby",
+            message: "Ready status can only be changed in the lobby or on the podium",
           });
           return;
         }

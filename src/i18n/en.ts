@@ -226,7 +226,7 @@ export const enCatalog: Record<TranslationKey, string> = {
   "we.INVALID_PHASE": "This action is not allowed in the current game phase",
   "we.AVATAR_LOBBY_ONLY": "You can only change your avatar in the lobby",
   "we.NICKNAME_LOBBY_ONLY": "You can only change your nickname in the lobby",
-  "we.READY_LOBBY_ONLY": "You can only toggle ready status in the lobby",
+  "we.READY_LOBBY_ONLY": "You can only toggle ready status in the lobby or on the podium",
   "we.INVALID_ROLE": "Only spectators can claim an open seat",
   "we.CLAIM_SEAT_REJECTED": "Cannot claim a seat right now",
   "we.INVALID_MESSAGE": "Invalid message",

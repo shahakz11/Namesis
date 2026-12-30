@@ -157,6 +157,10 @@ export const deferredEnCatalog: Record<DeferredTranslationKey, string> = {
   "podium.newGameSameRoom": "New Game in Same Room",
   "podium.waitingHostRematch":
     "Waiting for host to start a new game — stay in the room for a rematch",
+  "podium.readyForRematch": "Ready for Rematch!",
+  "podium.readyForRematchChecked": "Ready for Rematch ✓",
+  "podium.readyCounter": "{ready}/{total} ready",
+  "podium.badge.ready": "✓ Ready",
   "podium.returnHome": "Back to Home",
   "podium.exitHome": "Exit to Home",
   "podium.insightsLoading": "Loading name insights...",

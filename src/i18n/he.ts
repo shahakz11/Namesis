@@ -219,7 +219,7 @@ export const heCatalog = {
   "we.INVALID_PHASE": "לא ניתן לבצע פעולה זו בשלב הנוכחי של המשחק",
   "we.AVATAR_LOBBY_ONLY": "ניתן לשנות אווטאר רק בלובי",
   "we.NICKNAME_LOBBY_ONLY": "ניתן לשנות כינוי רק בלובי",
-  "we.READY_LOBBY_ONLY": "ניתן לסמן מוכנות רק בלובי",
+  "we.READY_LOBBY_ONLY": "ניתן לסמן מוכנות רק בלובי או בפודיום",
   "we.INVALID_ROLE": "רק צופים יכולים לתפוס מושב פנוי",
   "we.CLAIM_SEAT_REJECTED": "לא ניתן לתפוס מושב כרגע",
   "we.INVALID_MESSAGE": "הודעה לא תקינה",
