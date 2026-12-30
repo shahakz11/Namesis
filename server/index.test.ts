@@ -8,22 +8,69 @@ import {
   statSync,
   writeFileSync,
 } from "node:fs";
-import { readFile } from "node:fs/promises";
-import { request as httpRequest, type Server } from "node:http";
+import { readFile, stat } from "node:fs/promises";
+import { request as httpRequest, type IncomingHttpHeaders, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { brotliDecompressSync, gunzipSync } from "node:zlib";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   type AppServerOptions,
   createAppServer,
   DEFAULT_MAX_BODY_BYTES,
   isPathWithinRoot,
+  negotiateEncoding,
+  StaticAssetCache,
 } from "./index.js";
 import { MAX_REQUEST_BODY_BYTES, resetMemoryStoreForTests } from "./room.js";
 
 const EXPECTED_PERMISSIONS_POLICY = "camera=(), microphone=(), geolocation=()";
 const EXPECTED_ROOT_IMAGE_CACHE = "public, max-age=86400, stale-while-revalidate=604800";
+
+interface RawHttpResponse {
+  readonly status: number;
+  readonly headers: IncomingHttpHeaders;
+  readonly body: Buffer;
+}
+
+function requestRaw(
+  port: number,
+  path: string,
+  options?: {
+    readonly method?: string;
+    readonly headers?: Record<string, string>;
+    readonly body?: string;
+  },
+): Promise<RawHttpResponse> {
+  return new Promise((resolveResponse, rejectRequest) => {
+    const req = httpRequest(
+      {
+        hostname: "127.0.0.1",
+        port,
+        path,
+        method: options?.method ?? "GET",
+        headers: options?.headers ?? {},
+      },
+      (res) => {
+        const chunks: Buffer[] = [];
+        res.on("data", (chunk: Buffer) => chunks.push(chunk));
+        res.on("end", () => {
+          resolveResponse({
+            status: res.statusCode ?? 0,
+            headers: res.headers,
+            body: Buffer.concat(chunks),
+          });
+        });
+      },
+    );
+    req.on("error", rejectRequest);
+    if (options?.body !== undefined) {
+      req.write(options.body);
+    }
+    req.end();
+  });
+}
 
 async function startTestServer(
   options?: AppServerOptions,
@@ -92,7 +139,9 @@ describe("server/index.ts HTTP contracts", () => {
     const started = await startTestServer({ distDir });
     activeServer = started.server;
 
-    const res = await fetch(`${started.baseUrl}/`);
+    const res = await fetch(`${started.baseUrl}/`, {
+      headers: { "Accept-Encoding": "identity" },
+    });
     expect(res.status).toBe(200);
     expect(res.headers.get("permissions-policy")).toBe(EXPECTED_PERMISSIONS_POLICY);
     expect(res.headers.get("permissions-policy")).not.toContain("interest-cohort");
@@ -142,7 +191,7 @@ describe("server/index.ts HTTP contracts", () => {
     expect((await imsRes.arrayBuffer()).byteLength).toBe(0);
     expect(readFileSpy).toHaveBeenCalledTimes(1);
 
-    // Non-matching If-None-Match overrides If-Modified-Since and serves 200
+    // Non-matching If-None-Match overrides If-Modified-Since and serves 200 from static cache
     const mismatchRes = await fetch(`${started.baseUrl}/`, {
       headers: {
         "If-None-Match": 'W/"mismatch-etag"',
@@ -151,7 +200,21 @@ describe("server/index.ts HTTP contracts", () => {
     });
     expect(mismatchRes.status).toBe(200);
     expect(await mismatchRes.text()).toContain("Namesis SPA");
-    expect(readFileSpy).toHaveBeenCalledTimes(2);
+    expect(readFileSpy).toHaveBeenCalledTimes(1);
+
+    // Cold-cache conditional 304 on an unread asset never reads from disk
+    const headAsset = await fetch(`${started.baseUrl}/assets/app-abc123.js`, { method: "HEAD" });
+    expect(headAsset.status).toBe(200);
+    const assetEtag = headAsset.headers.get("etag");
+    expect(assetEtag).toBeTruthy();
+    expect(readFileSpy).toHaveBeenCalledTimes(1);
+
+    const coldNotModified = await fetch(`${started.baseUrl}/assets/app-abc123.js`, {
+      headers: { "If-None-Match": assetEtag! },
+    });
+    expect(coldNotModified.status).toBe(304);
+    expect((await coldNotModified.arrayBuffer()).byteLength).toBe(0);
+    expect(readFileSpy).toHaveBeenCalledTimes(1);
   });
 
   it("serves HEAD / with accurate Content-Length and zero body bytes without reading the file from disk", async () => {
@@ -379,6 +442,443 @@ function testStreamingRejection(
     }, delayBeforeEndMs);
   });
 }
+
+describe("negotiateEncoding", () => {
+  it("prefers br over gzip when both are accepted with equal weight", () => {
+    expect(negotiateEncoding("br, gzip")).toBe("br");
+    expect(negotiateEncoding("gzip, deflate, br")).toBe("br");
+    expect(negotiateEncoding("gzip;q=0.8, br;q=0.8")).toBe("br");
+  });
+
+  it("respects quality weights and selects gzip when gzip has higher q", () => {
+    expect(negotiateEncoding("br;q=0.5, gzip;q=0.9")).toBe("gzip");
+    expect(negotiateEncoding("gzip")).toBe("gzip");
+    expect(negotiateEncoding("x-gzip")).toBe("gzip");
+    expect(negotiateEncoding("br; q=0.2, gzip; q=0.7")).toBe("gzip");
+  });
+
+  it("respects q=0 exclusions and wildcard fallbacks", () => {
+    expect(negotiateEncoding("br;q=0, gzip;q=0")).toBeNull();
+    expect(negotiateEncoding("br;q=0, gzip")).toBe("gzip");
+    expect(negotiateEncoding("gzip;q=0, br")).toBe("br");
+    expect(negotiateEncoding("br;q=0, *")).toBe("gzip");
+    expect(negotiateEncoding("br;q=0, gzip;q=0, *")).toBeNull();
+    expect(negotiateEncoding("*")).toBe("br");
+    expect(negotiateEncoding("*;q=0")).toBeNull();
+  });
+
+  it("returns null for missing, empty, unsupported, or malformed headers", () => {
+    expect(negotiateEncoding(undefined)).toBeNull();
+    expect(negotiateEncoding("")).toBeNull();
+    expect(negotiateEncoding("identity")).toBeNull();
+    expect(negotiateEncoding("deflate")).toBeNull();
+    expect(negotiateEncoding("br;q=invalid, gzip;q=1.5")).toBeNull();
+    expect(negotiateEncoding(["gzip;q=0.4", "br;q=0.9"])).toBe("br");
+  });
+});
+
+describe("StaticAssetCache", () => {
+  it("evicts least-recently-used entries when byte cap is exceeded", async () => {
+    const cache = new StaticAssetCache(300);
+    const bufA = Buffer.from("a".repeat(120));
+    const bufB = Buffer.from("b".repeat(120));
+    const bufC = Buffer.from("c".repeat(120));
+
+    cache.set("a", bufA, true);
+    cache.set("b", bufB, true);
+    expect(cache.totalBytes).toBe(240);
+
+    // Touch "a" so "b" becomes least recently used
+    expect(cache.get("a")).toBeDefined();
+
+    cache.set("c", bufC, true);
+    expect(cache.totalBytes).toBeLessThanOrEqual(300);
+    expect(cache.get("b")).toBeUndefined();
+    expect(cache.get("a")).toBeDefined();
+    expect(cache.get("c")).toBeDefined();
+  });
+
+  it("accounts for compressed variant bytes within the configured cap", async () => {
+    const cache = new StaticAssetCache(2000);
+    const raw = Buffer.from("Namesis static payload ".repeat(60));
+    const entry = cache.set("/assets/app.js", raw, true);
+
+    const br = await cache.getCompressedVariant("/assets/app.js", entry, "br");
+    expect(br).not.toBeNull();
+    expect(br!.byteLength).toBeLessThan(raw.byteLength);
+    expect(cache.totalBytes).toBe(raw.byteLength + br!.byteLength);
+    expect(cache.totalBytes).toBeLessThanOrEqual(2000);
+  });
+
+  it("does not cache entries larger than maxBytes", () => {
+    const cache = new StaticAssetCache(50);
+    const oversized = Buffer.from("x".repeat(100));
+    const entry = cache.set("/assets/huge.js", oversized, true);
+    expect(entry.raw.byteLength).toBe(100);
+    expect(cache.size).toBe(0);
+    expect(cache.totalBytes).toBe(0);
+  });
+});
+
+describe("server/index static caching, compression, and /api/room compression", () => {
+  let activeServer: Server | null = null;
+  const tempDirs: string[] = [];
+
+  afterEach(async () => {
+    await stopTestServer(activeServer);
+    activeServer = null;
+    resetMemoryStoreForTests();
+    while (tempDirs.length > 0) {
+      const dir = tempDirs.pop();
+      if (dir) {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    }
+  });
+
+  function createFixtureDist(): string {
+    const dir = mkdtempSync(join(tmpdir(), "namesis-server-cache-test-"));
+    tempDirs.push(dir);
+    mkdirSync(join(dir, "assets"), { recursive: true });
+
+    writeFileSync(
+      join(dir, "index.html"),
+      `<!DOCTYPE html><html><head><title>Namesis</title></head><body>${"<div>Namesis Home</div>".repeat(40)}</body></html>`,
+    );
+    writeFileSync(
+      join(dir, "assets", "app.js"),
+      `export const names = [${Array.from({ length: 120 }, (_, i) => `"Name_${i}"`).join(",")}];\n`,
+    );
+    writeFileSync(
+      join(dir, "assets", "app.css"),
+      Array.from({ length: 80 }, (_, i) => `.card-${i} { display: flex; padding: 12px; }`).join(
+        "\n",
+      ),
+    );
+    writeFileSync(
+      join(dir, "icon-192.png"),
+      Buffer.from([0x89, 0x50, 0x4e, 0x47, ...new Array(256).fill(0xab)]),
+    );
+    writeFileSync(join(dir, "preview.webp"), Buffer.from(`RIFFxxxxWEBP${"0".repeat(256)}`));
+    writeFileSync(join(dir, "assets", "font.woff2"), Buffer.from(`wOF2${"1".repeat(256)}`));
+
+    return dir;
+  }
+
+  it("serves /, /assets/*.js, and /assets/*.css compressed with br or gzip and uncompressed on identity/q=0", async () => {
+    const distDir = createFixtureDist();
+    const started = await startTestServer({ distDir });
+    activeServer = started.server;
+
+    const expectedHtml = await readFile(join(distDir, "index.html"));
+    const expectedJs = await readFile(join(distDir, "assets", "app.js"));
+    const expectedCss = await readFile(join(distDir, "assets", "app.css"));
+
+    // Brotli preferred for br, gzip
+    for (const [path, expected, expectedCacheControl] of [
+      ["/", expectedHtml, "no-cache"],
+      ["/assets/app.js", expectedJs, "public, max-age=31536000, immutable"],
+      ["/assets/app.css", expectedCss, "public, max-age=31536000, immutable"],
+    ] as const) {
+      const brRes = await requestRaw(started.port, path, {
+        headers: { "Accept-Encoding": "br, gzip" },
+      });
+      expect(brRes.status).toBe(200);
+      expect(brRes.headers["content-encoding"]).toBe("br");
+      expect(brRes.headers["vary"]).toBe("Accept-Encoding");
+      expect(brRes.headers["content-length"]).toBe(String(brRes.body.byteLength));
+      expect(brRes.headers["cache-control"]).toBe(expectedCacheControl);
+      expect(brRes.headers["x-content-type-options"]).toBe("nosniff");
+      expect(brRes.headers["x-frame-options"]).toBe("DENY");
+      expect(brRes.body.byteLength).toBeLessThan(expected.byteLength);
+      expect(brotliDecompressSync(brRes.body).equals(expected)).toBe(true);
+    }
+
+    // Gzip when only gzip is accepted
+    const gzipRes = await requestRaw(started.port, "/assets/app.js", {
+      headers: { "Accept-Encoding": "gzip" },
+    });
+    expect(gzipRes.status).toBe(200);
+    expect(gzipRes.headers["content-encoding"]).toBe("gzip");
+    expect(gzipRes.headers["vary"]).toBe("Accept-Encoding");
+    expect(gzipRes.headers["content-length"]).toBe(String(gzipRes.body.byteLength));
+    expect(gzipRes.body.byteLength).toBeLessThan(expectedJs.byteLength);
+    expect(gunzipSync(gzipRes.body).equals(expectedJs)).toBe(true);
+
+    // Uncompressed when Accept-Encoding is omitted
+    const identityRes = await requestRaw(started.port, "/assets/app.js");
+    expect(identityRes.status).toBe(200);
+    expect(identityRes.headers["content-encoding"]).toBeUndefined();
+    expect(identityRes.headers["vary"]).toBe("Accept-Encoding");
+    expect(identityRes.headers["content-length"]).toBe(String(expectedJs.byteLength));
+    expect(identityRes.body.equals(expectedJs)).toBe(true);
+
+    // Uncompressed when br;q=0, gzip;q=0
+    const excludedRes = await requestRaw(started.port, "/assets/app.css", {
+      headers: { "Accept-Encoding": "br;q=0, gzip;q=0" },
+    });
+    expect(excludedRes.status).toBe(200);
+    expect(excludedRes.headers["content-encoding"]).toBeUndefined();
+    expect(excludedRes.headers["vary"]).toBe("Accept-Encoding");
+    expect(excludedRes.headers["content-length"]).toBe(String(expectedCss.byteLength));
+    expect(excludedRes.body.equals(expectedCss)).toBe(true);
+  });
+
+  it("skips compression for binary assets (.png, .webp, .woff2)", async () => {
+    const distDir = createFixtureDist();
+    const started = await startTestServer({ distDir });
+    activeServer = started.server;
+
+    for (const [path, fileRel] of [
+      ["/icon-192.png", "icon-192.png"],
+      ["/preview.webp", "preview.webp"],
+      ["/assets/font.woff2", join("assets", "font.woff2")],
+    ] as const) {
+      const expected = await readFile(join(distDir, fileRel));
+      const res = await requestRaw(started.port, path, {
+        headers: { "Accept-Encoding": "br, gzip" },
+      });
+      expect(res.status).toBe(200);
+      expect(res.headers["content-encoding"]).toBeUndefined();
+      expect(res.headers["vary"]).toBeUndefined();
+      expect(res.headers["content-length"]).toBe(String(expected.byteLength));
+      expect(res.body.equals(expected)).toBe(true);
+    }
+  });
+
+  it("reuses cached static assets from memory without repeated disk stat or readFile calls", async () => {
+    const distDir = createFixtureDist();
+    const statSpy = vi.fn((filePath: string) => stat(filePath));
+    const readFileSpy = vi.fn((filePath: string) => readFile(filePath));
+
+    const started = await startTestServer({
+      distDir,
+      fsOps: { stat: statSpy, readFile: readFileSpy },
+    });
+    activeServer = started.server;
+
+    // First request to /assets/app.js triggers 1 stat + 1 readFile
+    await requestRaw(started.port, "/assets/app.js", {
+      headers: { "Accept-Encoding": "br, gzip" },
+    });
+    expect(statSpy).toHaveBeenCalledTimes(1);
+    expect(readFileSpy).toHaveBeenCalledTimes(1);
+
+    // Subsequent requests across br, gzip, and identity hit memory only
+    await requestRaw(started.port, "/assets/app.js", {
+      headers: { "Accept-Encoding": "br, gzip" },
+    });
+    await requestRaw(started.port, "/assets/app.js", {
+      headers: { "Accept-Encoding": "gzip" },
+    });
+    await requestRaw(started.port, "/assets/app.js");
+    expect(statSpy).toHaveBeenCalledTimes(1);
+    expect(readFileSpy).toHaveBeenCalledTimes(1);
+
+    // Root index.html also caches after first request with zero repeated disk reads
+    await requestRaw(started.port, "/", { headers: { "Accept-Encoding": "br, gzip" } });
+    const readsAfterIndex = readFileSpy.mock.calls.length;
+    const statsAfterIndex = statSpy.mock.calls.length;
+    await requestRaw(started.port, "/", { headers: { "Accept-Encoding": "br, gzip" } });
+    await requestRaw(started.port, "/", { headers: { "Accept-Encoding": "gzip" } });
+    expect(readFileSpy).toHaveBeenCalledTimes(readsAfterIndex);
+    expect(statSpy).toHaveBeenCalledTimes(statsAfterIndex);
+  });
+
+  it("evicts least-recently-used static assets under the configured byte cap", async () => {
+    const distDir = mkdtempSync(join(tmpdir(), "namesis-server-lru-test-"));
+    tempDirs.push(distDir);
+    mkdirSync(join(distDir, "assets"), { recursive: true });
+
+    // Create three 1 KB assets; set cache cap to 2,200 bytes so at most 2 raw assets fit
+    writeFileSync(join(distDir, "assets", "a.js"), `const a = "${"A".repeat(1000)}";`);
+    writeFileSync(join(distDir, "assets", "b.js"), `const b = "${"B".repeat(1000)}";`);
+    writeFileSync(join(distDir, "assets", "c.js"), `const c = "${"C".repeat(1000)}";`);
+
+    const readCounts = new Map<string, number>();
+    const trackedReadFile = (async (...args: Parameters<typeof readFile>) => {
+      const key = String(args[0]);
+      readCounts.set(key, (readCounts.get(key) ?? 0) + 1);
+      return readFile(...args);
+    }) as typeof readFile;
+
+    const started = await startTestServer({
+      distDir,
+      staticCacheMaxBytes: 2200,
+      fsOps: { stat, readFile: trackedReadFile },
+    });
+    activeServer = started.server;
+
+    const pathA = join(distDir, "assets", "a.js");
+    const pathB = join(distDir, "assets", "b.js");
+    const pathC = join(distDir, "assets", "c.js");
+
+    // Load A then B (both fit in 2,200 B)
+    await requestRaw(started.port, "/assets/a.js");
+    await requestRaw(started.port, "/assets/b.js");
+    expect(readCounts.get(pathA)).toBe(1);
+    expect(readCounts.get(pathB)).toBe(1);
+
+    // Touch A so B is least-recently-used
+    await requestRaw(started.port, "/assets/a.js");
+    expect(readCounts.get(pathA)).toBe(1);
+
+    // Load C -> must evict B while keeping A
+    await requestRaw(started.port, "/assets/c.js");
+    expect(readCounts.get(pathC)).toBe(1);
+
+    // A is still cached (no new read)
+    await requestRaw(started.port, "/assets/a.js");
+    expect(readCounts.get(pathA)).toBe(1);
+
+    // B was evicted (requires a fresh disk read)
+    await requestRaw(started.port, "/assets/b.js");
+    expect(readCounts.get(pathB)).toBe(2);
+  });
+
+  it("compresses large /api/room JSON responses and skips small responses below threshold", async () => {
+    const distDir = createFixtureDist();
+    const started = await startTestServer({ distDir });
+    activeServer = started.server;
+
+    // Small /api/room response (host_open) -> below 1,024 B threshold, uncompressed
+    const openRes = await requestRaw(started.port, "/api/room", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "Accept-Encoding": "br, gzip",
+      },
+      body: JSON.stringify({
+        action: "host_open",
+        code: "CMP01",
+        hostToken: "host-token-compress",
+      }),
+    });
+    expect(openRes.status).toBe(200);
+    expect(openRes.headers["content-encoding"]).toBeUndefined();
+    expect(openRes.headers["vary"]).toBe("Accept-Encoding");
+    expect(openRes.headers["cache-control"]).toBe("no-store");
+    expect(openRes.headers["content-length"]).toBe(String(openRes.body.byteLength));
+    expect(JSON.parse(openRes.body.toString("utf8"))).toMatchObject({ ok: true });
+
+    // Register a client and broadcast a 12-player snapshot (> 1,024 B)
+    const joinRes = await requestRaw(started.port, "/api/room", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        action: "client_send",
+        code: "CMP01",
+        senderId: "sender-1",
+        payload: { type: "JOIN", playerId: "player-1", nickname: "Player 1" },
+      }),
+    });
+    expect(joinRes.status).toBe(200);
+    const { clientToken } = JSON.parse(joinRes.body.toString("utf8")) as {
+      clientToken: string;
+    };
+
+    const players = Array.from({ length: 12 }, (_, idx) => ({
+      id: `player-${idx + 1}`,
+      nickname: `Player ${idx + 1}`,
+      score: idx * 100,
+      connected: true,
+      history: Array.from({ length: 6 }, (_, r) => ({
+        round: r + 1,
+        name: `RareName_${idx}_${r}`,
+        points: 120 + r,
+      })),
+    }));
+
+    const bcRes = await requestRaw(started.port, "/api/room", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        action: "host_broadcast",
+        code: "CMP01",
+        hostToken: "host-token-compress",
+        serverNow: 2000,
+        perSenderRooms: {
+          "sender-1": {
+            code: "CMP01",
+            phase: "results",
+            round: 6,
+            players,
+          },
+        },
+        anonymousRoom: { code: "CMP01", phase: "results", round: 6, players },
+      }),
+    });
+    expect(bcRes.status).toBe(200);
+
+    const pollPayload = JSON.stringify({
+      action: "client_poll",
+      code: "CMP01",
+      senderId: "sender-1",
+      clientToken,
+    });
+
+    // Identity baseline
+    const rawPoll = await requestRaw(started.port, "/api/room", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: pollPayload,
+    });
+    expect(rawPoll.status).toBe(200);
+    expect(rawPoll.headers["content-encoding"]).toBeUndefined();
+    expect(rawPoll.headers["vary"]).toBe("Accept-Encoding");
+    expect(rawPoll.body.byteLength).toBeGreaterThan(1024);
+
+    // Brotli compressed
+    const brPoll = await requestRaw(started.port, "/api/room", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "Accept-Encoding": "br, gzip",
+      },
+      body: pollPayload,
+    });
+    expect(brPoll.status).toBe(200);
+    expect(brPoll.headers["content-encoding"]).toBe("br");
+    expect(brPoll.headers["vary"]).toBe("Accept-Encoding");
+    expect(brPoll.headers["content-length"]).toBe(String(brPoll.body.byteLength));
+    expect(brPoll.body.byteLength).toBeLessThan(rawPoll.body.byteLength / 4);
+    expect(JSON.parse(brotliDecompressSync(brPoll.body).toString("utf8"))).toEqual(
+      JSON.parse(rawPoll.body.toString("utf8")),
+    );
+
+    // Gzip compressed
+    const gzPoll = await requestRaw(started.port, "/api/room", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "Accept-Encoding": "gzip",
+      },
+      body: pollPayload,
+    });
+    expect(gzPoll.status).toBe(200);
+    expect(gzPoll.headers["content-encoding"]).toBe("gzip");
+    expect(gzPoll.headers["vary"]).toBe("Accept-Encoding");
+    expect(gzPoll.headers["content-length"]).toBe(String(gzPoll.body.byteLength));
+    expect(gzPoll.body.byteLength).toBeLessThan(rawPoll.body.byteLength / 4);
+    expect(JSON.parse(gunzipSync(gzPoll.body).toString("utf8"))).toEqual(
+      JSON.parse(rawPoll.body.toString("utf8")),
+    );
+
+    // q=0 exclusion returns uncompressed JSON
+    const excludedPoll = await requestRaw(started.port, "/api/room", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "Accept-Encoding": "br;q=0, gzip;q=0",
+      },
+      body: pollPayload,
+    });
+    expect(excludedPoll.status).toBe(200);
+    expect(excludedPoll.headers["content-encoding"]).toBeUndefined();
+    expect(excludedPoll.headers["vary"]).toBe("Accept-Encoding");
+    expect(excludedPoll.body.byteLength).toBe(rawPoll.body.byteLength);
+  });
+});
 
 describe("server/index HTTP request body limits and method enforcement", () => {
   let server: Server | null = null;
@@ -609,7 +1109,10 @@ describe("server/index dynamic social preview metadata and English OG image", ()
     const body = await getRes.text();
     expect(body).toBe(indexHtmlSource);
 
-    const headRes = await fetch(`${baseUrl}/`, { method: "HEAD" });
+    const headRes = await fetch(`${baseUrl}/`, {
+      method: "HEAD",
+      headers: { "Accept-Encoding": "identity" },
+    });
     expect(headRes.status).toBe(200);
     expect(headRes.headers.get("content-type")).toBe("text/html; charset=utf-8");
     expect(headRes.headers.get("cache-control")).toBe("no-cache");
