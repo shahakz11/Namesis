@@ -280,7 +280,7 @@ describe("bidi helpers split (UI-locale vs. country-name)", () => {
       root.replaceChildren(view.element);
 
       const bannerH1 = root.querySelector<HTMLElement>("section h1");
-      const bannerP = root.querySelector<HTMLElement>("section p");
+      const bannerP = root.querySelector<HTMLElement>("section .input-rule-desc");
       const guessLabel = root.querySelector<HTMLLabelElement>('label[for="inp-guess"]');
       const guessInput = root.querySelector<HTMLInputElement>("#inp-guess");
       const liveFeedback = root.querySelector<HTMLElement>("#live-constraint-feedback");

@@ -694,6 +694,10 @@ export default defineConfig({
               name: "web-vitals",
               test: /node_modules[\\/]web-vitals[\\/]/,
             },
+            {
+              name: "lucide-deferred",
+              test: /node_modules[\\/]lucide[\\/]dist[\\/]esm[\\/]icons[\\/](?:chevron-down|gem|pause|plus|send|trophy|wifi|zap)\.m?js$/,
+            },
           ],
         },
       },
