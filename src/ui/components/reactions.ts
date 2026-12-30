@@ -270,7 +270,7 @@ export function createReactionOverlay(): ReactionOverlayHandle {
 
   const reducedStrip = el("div", {
     className:
-      "reaction-reduced-strip pointer-events-none fixed inset-x-0 bottom-3 z-30 mx-auto flex max-w-md flex-wrap items-center justify-center gap-1.5 px-3",
+      "reaction-reduced-strip safe-area-bottom-offset pointer-events-none fixed inset-x-0 z-30 mx-auto flex max-w-md flex-wrap items-center justify-center gap-1.5",
     attrs: {
       hidden: true,
     },
