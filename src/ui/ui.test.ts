@@ -2385,6 +2385,276 @@ describe("Winner Name Insights Card", () => {
     handle.dispose();
   });
 
+  it("preserves keyboard focus across retry loading, repeated error, and successful reload", async () => {
+    let settleAttempt!: (action: "resolve" | "reject") => void;
+    let attempts = 0;
+    const loader = vi.fn(() => {
+      attempts += 1;
+      if (attempts === 1) {
+        return Promise.reject(new Error("Initial load failed"));
+      }
+      return new Promise<NameInsights | null>((resolve, reject) => {
+        settleAttempt = (action) => {
+          if (action === "reject") {
+            reject(new Error("Retry failed"));
+          } else {
+            resolve(MOCK_INSIGHTS_MAP["עתליה"]!);
+          }
+        };
+      });
+    });
+
+    const externalBtn = document.createElement("button");
+    externalBtn.type = "button";
+    externalBtn.textContent = "External";
+    root.appendChild(externalBtn);
+    externalBtn.focus();
+
+    const handle = createNameInsightsCard({
+      candidates: [{ name: "עתליה", playerNames: ["יעל"], isWinner: true }],
+      loader,
+    });
+    root.appendChild(handle.element);
+
+    await Promise.resolve();
+    await Promise.resolve();
+
+    // Initial load / error must not steal focus from outside the card
+    expect(document.activeElement).toBe(externalBtn);
+
+    const headingTitle = handle.element.querySelector<HTMLElement>("h2");
+    expect(headingTitle).not.toBeNull();
+    expect(headingTitle?.getAttribute("tabindex")).toBe("-1");
+
+    const firstRetryBtn = handle.element.querySelector<HTMLButtonElement>(
+      '[data-insights-retry-btn="true"]',
+    );
+    expect(firstRetryBtn).not.toBeNull();
+
+    const focusSpy = vi.spyOn(HTMLElement.prototype, "focus");
+    firstRetryBtn!.focus();
+    focusSpy.mockClear();
+
+    // 1. Activate retry -> focus moves to loading status container with preventScroll: true
+    firstRetryBtn!.click();
+    const loadingEl = handle.element.querySelector<HTMLElement>(
+      '[data-insights-skeleton="true"][role="status"]',
+    );
+    expect(loadingEl).not.toBeNull();
+    expect(loadingEl?.getAttribute("tabindex")).toBe("-1");
+    expect(document.activeElement).toBe(loadingEl);
+    expect(focusSpy).toHaveBeenCalledWith({ preventScroll: true });
+
+    // 2. Repeated error -> focus moves to the newly rendered retry button
+    focusSpy.mockClear();
+    settleAttempt("reject");
+    await Promise.resolve();
+    await Promise.resolve();
+
+    const secondRetryBtn = handle.element.querySelector<HTMLButtonElement>(
+      '[data-insights-retry-btn="true"]',
+    );
+    expect(secondRetryBtn).not.toBeNull();
+    expect(secondRetryBtn).not.toBe(firstRetryBtn);
+    expect(document.activeElement).toBe(secondRetryBtn);
+    expect(focusSpy).toHaveBeenCalledWith({ preventScroll: true });
+
+    // 3. Second retry succeeds -> loading gets focus while pending, then headingTitle gets focus
+    focusSpy.mockClear();
+    secondRetryBtn!.click();
+    const secondLoadingEl = handle.element.querySelector<HTMLElement>(
+      '[data-insights-skeleton="true"][role="status"]',
+    );
+    expect(document.activeElement).toBe(secondLoadingEl);
+
+    focusSpy.mockClear();
+    settleAttempt("resolve");
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(handle.element.querySelector('[data-insights-loaded="true"]')).not.toBeNull();
+    expect(document.activeElement).toBe(headingTitle);
+    expect(focusSpy).toHaveBeenCalledWith({ preventScroll: true });
+
+    focusSpy.mockRestore();
+    handle.dispose();
+  });
+
+  it("restores focus to headingTitle on visible multi-candidate empty state and skips when single-candidate empty hides the card", async () => {
+    let multiAttempts = 0;
+    const multiLoader = vi.fn(async () => {
+      multiAttempts += 1;
+      if (multiAttempts === 1) throw new Error("Network error");
+      return null;
+    });
+
+    const multiHandle = createNameInsightsCard({
+      candidates: [
+        { name: "עתליה", playerNames: ["יעל"], isWinner: true },
+        { name: "יואל", playerNames: ["דנה"], isWinner: true },
+      ],
+      loader: multiLoader,
+    });
+    root.appendChild(multiHandle.element);
+
+    await Promise.resolve();
+    await Promise.resolve();
+
+    const multiRetryBtn = multiHandle.element.querySelector<HTMLButtonElement>(
+      '[data-insights-retry-btn="true"]',
+    );
+    expect(multiRetryBtn).not.toBeNull();
+    multiRetryBtn!.focus();
+    multiRetryBtn!.click();
+
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(multiHandle.element.hidden).toBe(false);
+    expect(multiHandle.element.querySelector('[data-insights-empty="true"]')).not.toBeNull();
+    expect(document.activeElement).toBe(multiHandle.element.querySelector("h2"));
+    multiHandle.dispose();
+
+    // Single-candidate empty hides the card -> must NOT focus hidden headingTitle
+    let singleAttempts = 0;
+    const singleLoader = vi.fn(async () => {
+      singleAttempts += 1;
+      if (singleAttempts === 1) throw new Error("Network error");
+      return null;
+    });
+
+    const singleHandle = createNameInsightsCard({
+      candidates: [{ name: "עתליה", playerNames: ["יעל"], isWinner: true }],
+      loader: singleLoader,
+    });
+    root.appendChild(singleHandle.element);
+
+    await Promise.resolve();
+    await Promise.resolve();
+
+    const singleHeading = singleHandle.element.querySelector<HTMLElement>("h2")!;
+    const headingFocusSpy = vi.spyOn(singleHeading, "focus");
+    const singleRetryBtn = singleHandle.element.querySelector<HTMLButtonElement>(
+      '[data-insights-retry-btn="true"]',
+    );
+    singleRetryBtn!.focus();
+    singleRetryBtn!.click();
+
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(singleHandle.element.hidden).toBe(true);
+    expect(headingFocusSpy).not.toHaveBeenCalled();
+    expect(document.activeElement).not.toBe(singleHeading);
+    headingFocusSpy.mockRestore();
+    singleHandle.dispose();
+  });
+
+  it("does not steal focus if user tabs away or switches pills during a pending retry", async () => {
+    let resolvePending!: (val: NameInsights | null) => void;
+    let attempts = 0;
+    const loader = vi.fn((name: string) => {
+      attempts += 1;
+      if (attempts === 1) return Promise.reject(new Error("Initial error"));
+      if (name === "עתליה") {
+        return new Promise<NameInsights | null>((resolve) => {
+          resolvePending = resolve;
+        });
+      }
+      return Promise.resolve(MOCK_INSIGHTS_MAP["יואל"]!);
+    });
+
+    const outsideBtn = document.createElement("button");
+    outsideBtn.type = "button";
+    outsideBtn.textContent = "Outside control";
+    root.appendChild(outsideBtn);
+
+    const handle = createNameInsightsCard({
+      candidates: [
+        { name: "עתליה", playerNames: ["יעל"], isWinner: true },
+        { name: "יואל", playerNames: ["דנה"], isWinner: true },
+      ],
+      loader,
+    });
+    root.appendChild(handle.element);
+
+    await Promise.resolve();
+    await Promise.resolve();
+
+    // Case 1: user focuses retry, activates it, then tabs to outsideBtn before request settles
+    const retryBtn = handle.element.querySelector<HTMLButtonElement>(
+      '[data-insights-retry-btn="true"]',
+    );
+    retryBtn!.focus();
+    retryBtn!.click();
+    expect(document.activeElement).toBe(
+      handle.element.querySelector('[data-insights-skeleton="true"][role="status"]'),
+    );
+
+    outsideBtn.focus();
+    expect(document.activeElement).toBe(outsideBtn);
+
+    resolvePending(MOCK_INSIGHTS_MAP["עתליה"]!);
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(handle.element.querySelector('[data-insights-loaded="true"]')).not.toBeNull();
+    expect(document.activeElement).toBe(outsideBtn);
+
+    // Case 2: switching pills from switcherRow keeps focus on the clicked pill
+    const pills = handle.element.querySelectorAll<HTMLButtonElement>("[data-winner-switch-index]");
+    pills[1]!.focus();
+    pills[1]!.click();
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(document.activeElement).toBe(pills[1]);
+
+    handle.dispose();
+  });
+
+  it("preserves focus across handleWindowOnline auto-reload when offline retry button is focused", async () => {
+    let offline = true;
+    let attempts = 0;
+    const loader = vi.fn(async () => {
+      attempts += 1;
+      if (attempts === 1) throw new Error("Offline");
+      return MOCK_INSIGHTS_MAP["עתליה"]!;
+    });
+
+    const handle = createNameInsightsCard({
+      candidates: [{ name: "עתליה", playerNames: ["יעל"], isWinner: true }],
+      loader,
+      isOffline: () => offline,
+    });
+    root.appendChild(handle.element);
+
+    await Promise.resolve();
+    await Promise.resolve();
+
+    const retryBtn = handle.element.querySelector<HTMLButtonElement>(
+      '[data-insights-retry-btn="true"]',
+    );
+    expect(retryBtn).not.toBeNull();
+    retryBtn!.focus();
+    expect(document.activeElement).toBe(retryBtn);
+
+    offline = false;
+    window.dispatchEvent(new Event("online"));
+
+    expect(document.activeElement).toBe(
+      handle.element.querySelector('[data-insights-skeleton="true"][role="status"]'),
+    );
+
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(handle.element.querySelector('[data-insights-loaded="true"]')).not.toBeNull();
+    expect(document.activeElement).toBe(handle.element.querySelector("h2"));
+
+    handle.dispose();
+  });
+
   it("keeps tied-winner pills interactive on error, guards against stale rejections, and shows neutral no-data note for null", async () => {
     let rejectFirst!: (err: Error) => void;
     let firstAttemptCount = 0;
