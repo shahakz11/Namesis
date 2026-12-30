@@ -21451,6 +21451,401 @@ describe("Guard round increment and disable Next Round button", () => {
         vi.useRealTimers();
       }
     });
+
+    it("disables #btn-toggle-ready with connecting/reconnecting labels when peerStatus !== 'ready' and re-enables when ready", () => {
+      const room: RoomState = {
+        ...createRoomState("RDY12"),
+        phase: "lobby",
+        players: {
+          host_RDY12: makePlayer({ id: "host_RDY12", nickname: "מארח", isHost: true }),
+          p_noa: makePlayer({ id: "p_noa", nickname: "נועה", ready: false }),
+        },
+      };
+      const onToggleReady = vi.fn();
+      const guestLobby = createLobbyScreen(
+        room,
+        "player",
+        "p_noa",
+        "connecting",
+        "https://namesis.app/",
+        "מארח",
+        {
+          onUpdateSettings: vi.fn(),
+          onToggleHostPlays: vi.fn(),
+          onHostNicknameChange: vi.fn(),
+          onToggleReady,
+          onAddBot: vi.fn(),
+          onKickPlayer: vi.fn(),
+          onStartGame: vi.fn(),
+          onNotify: vi.fn(),
+        },
+      );
+
+      const readyBtn = guestLobby.element.querySelector<HTMLButtonElement>("#btn-toggle-ready")!;
+      expect(readyBtn.disabled).toBe(true);
+      expect(readyBtn.textContent).toBe("מתחבר לחדר...");
+      readyBtn.click();
+      expect(onToggleReady).not.toHaveBeenCalled();
+
+      // Reconnecting & offline states remain disabled with reconnecting label
+      guestLobby.patch(room, "reconnecting");
+      expect(readyBtn.disabled).toBe(true);
+      expect(readyBtn.textContent).toBe("מתחבר מחדש...");
+      readyBtn.click();
+      expect(onToggleReady).not.toHaveBeenCalled();
+
+      guestLobby.patch(room, "offline");
+      expect(readyBtn.disabled).toBe(true);
+      expect(readyBtn.textContent).toBe("מתחבר מחדש...");
+
+      // Re-enables automatically once peerStatus becomes "ready"
+      guestLobby.patch(room, "ready");
+      expect(readyBtn.disabled).toBe(false);
+      expect(readyBtn.textContent).toBe("מוכן!");
+      readyBtn.click();
+      expect(onToggleReady).toHaveBeenCalledTimes(1);
+      expect(onToggleReady).toHaveBeenLastCalledWith(true);
+      guestLobby.dispose();
+    });
+
+    it("styles #lobby-ready-counter neutrally until all human guests are ready and routes updates through the shared polite announcer", () => {
+      const unmountAnnouncer = mountAnnouncerScope(root, "root");
+      const getPoliteText = (): string => {
+        const announcer = getActiveAnnouncerElement()!;
+        const slots = announcer.querySelectorAll<HTMLElement>(
+          '[data-namesis-live-region="polite"]',
+        );
+        return `${slots[0]?.textContent ?? ""}${slots[1]?.textContent ?? ""}`;
+      };
+
+      try {
+        const baseRoom: RoomState = {
+          ...createRoomState("RDY13"),
+          phase: "lobby",
+          players: {
+            host_RDY13: makePlayer({ id: "host_RDY13", nickname: "מארח", isHost: true }),
+            bot_1: makePlayer({ id: "bot_1", nickname: "בוט", isBot: true }),
+          },
+        };
+        const hostLobby = createLobbyScreen(
+          baseRoom,
+          "host",
+          "host_RDY13",
+          "ready",
+          "https://namesis.app/",
+          "מארח",
+          {
+            onUpdateSettings: vi.fn(),
+            onToggleHostPlays: vi.fn(),
+            onHostNicknameChange: vi.fn(),
+            onAddBot: vi.fn(),
+            onKickPlayer: vi.fn(),
+            onStartGame: vi.fn(),
+            onNotify: vi.fn(),
+          },
+        );
+        root.appendChild(hostLobby.element);
+
+        const counter = hostLobby.element.querySelector<HTMLElement>("#lobby-ready-counter")!;
+        const startBtn = hostLobby.element.querySelector<HTMLButtonElement>("#btn-start-game")!;
+
+        // Visual pill must not carry role="status" or aria-live
+        expect(counter.getAttribute("role")).toBeNull();
+        expect(counter.getAttribute("aria-live")).toBeNull();
+        expect(counter.hidden).toBe(true);
+
+        // 0/2 ready -> neutral slate surface + waiting icon
+        const twoGuestsZeroReady: RoomState = {
+          ...baseRoom,
+          players: {
+            ...baseRoom.players,
+            p_noa: makePlayer({ id: "p_noa", nickname: "נועה", connected: true, ready: false }),
+            p_dan: makePlayer({ id: "p_dan", nickname: "דניאל", connected: true, ready: false }),
+          },
+        };
+        hostLobby.patch(twoGuestsZeroReady, "ready");
+        expect(counter.hidden).toBe(false);
+        expect(counter.dataset["readyState"]).toBe("waiting");
+        expect(counter.className).toContain("bg-slate-900/90");
+        expect(counter.className).not.toContain("bg-emerald-950/90");
+        expect(
+          counter.querySelector<HTMLElement>("[data-ready-counter-icon]")?.dataset[
+            "readyCounterIcon"
+          ],
+        ).toBe("waiting");
+        expect(startBtn.disabled).toBe(false);
+
+        // 1/2 ready -> still neutral slate + waiting icon, shared polite announcer updates
+        hostLobby.patch(
+          {
+            ...twoGuestsZeroReady,
+            players: {
+              ...twoGuestsZeroReady.players,
+              p_noa: { ...twoGuestsZeroReady.players["p_noa"]!, ready: true },
+            },
+          },
+          "ready",
+        );
+        expect(counter.dataset["readyState"]).toBe("waiting");
+        expect(counter.className).toContain("bg-slate-900/90");
+        expect(counter.className).not.toContain("bg-emerald-950/90");
+        expect(getPoliteText()).toBe("1/2 מוכנים");
+
+        // 2/2 ready -> emerald surface + checkmark icon, shared polite announcer updates
+        hostLobby.patch(
+          {
+            ...twoGuestsZeroReady,
+            players: {
+              ...twoGuestsZeroReady.players,
+              p_noa: { ...twoGuestsZeroReady.players["p_noa"]!, ready: true },
+              p_dan: { ...twoGuestsZeroReady.players["p_dan"]!, ready: true },
+            },
+          },
+          "ready",
+        );
+        expect(counter.dataset["readyState"]).toBe("all-ready");
+        expect(counter.className).toContain("bg-emerald-950/90");
+        expect(counter.className).not.toContain("bg-slate-900/90");
+        expect(
+          counter.querySelector<HTMLElement>("[data-ready-counter-icon]")?.dataset[
+            "readyCounterIcon"
+          ],
+        ).toBe("all-ready");
+        expect(getPoliteText()).toBe("2/2 מוכנים");
+
+        // All human guests leave -> pill hides
+        hostLobby.patch(baseRoom, "ready");
+        expect(counter.hidden).toBe(true);
+        hostLobby.dispose();
+        hostLobby.element.remove();
+      } finally {
+        unmountAnnouncer();
+      }
+    });
+
+    it("resets guest ready flags with notices on core match rule changes while preserving them for non-gameplay toggles", async () => {
+      const root = document.createElement("div");
+      document.body.appendChild(root);
+
+      type HostCallbacksArg = Parameters<typeof createHostTransport>[0];
+      let capturedCallbacks: HostCallbacksArg | null = null;
+      const broadcastedRooms: RoomState[] = [];
+
+      vi.mocked(createHostTransport).mockImplementationOnce((callbacks) => {
+        capturedCallbacks = callbacks;
+        let currentCode = "";
+        return {
+          get status() {
+            return "ready" as const;
+          },
+          get roomCode() {
+            return currentCode;
+          },
+          get relayHostToken() {
+            return "mock_relay_token";
+          },
+          get relayPlayerSenders() {
+            return {};
+          },
+          get playerReconnectTokens() {
+            return {};
+          },
+          start(code: string) {
+            currentCode = code;
+            callbacks.onPeerStatusChange("ready", code);
+          },
+          reconnect: vi.fn(),
+          broadcast: vi.fn((r: RoomState) => {
+            broadcastedRooms.push(structuredClone(r));
+          }),
+          kickPeer: vi.fn(),
+          dispose: vi.fn(),
+        };
+      });
+
+      const dispose = mountNamesisApp(root);
+      try {
+        root.querySelector<HTMLButtonElement>("#btn-create-room")!.click();
+        await vi.waitFor(() => {
+          expect(root.querySelector("#btn-start-game")).not.toBeNull();
+        });
+
+        capturedCallbacks!.onClientJoin("peer_noa", "נועה", false);
+        capturedCallbacks!.onClientJoin("peer_dan", "דניאל", false);
+        capturedCallbacks!.onClientSetReady?.("peer_noa", true);
+        capturedCallbacks!.onClientSetReady?.("peer_dan", true);
+
+        const counter = root.querySelector<HTMLElement>("#lobby-ready-counter")!;
+        expect(counter.textContent).toContain("2/2 מוכנים");
+        expect(counter.dataset["readyState"]).toBe("all-ready");
+
+        // Non-gameplay toggle (allowSpectators) preserves guest ready flags
+        root.querySelector<HTMLButtonElement>("#btn-toggle-allow-spectators")!.click();
+        expect(counter.textContent).toContain("2/2 מוכנים");
+        expect(counter.dataset["readyState"]).toBe("all-ready");
+
+        // Core rule change: rounds count -> resets ready flags, broadcasts, shows neutral 0/2 + notice
+        broadcastedRooms.length = 0;
+        root.querySelector<HTMLInputElement>('input[name="lobby-rounds"][value="3"]')!.click();
+        expect(counter.textContent).toContain("0/2 מוכנים");
+        expect(counter.dataset["readyState"]).toBe("waiting");
+        expect(broadcastedRooms.at(-1)?.players["peer_noa"]?.ready).toBe(false);
+        expect(broadcastedRooms.at(-1)?.players["peer_dan"]?.ready).toBe(false);
+        expect(root.querySelector("#toast-banner")?.textContent).toContain(
+          "חוקי המשחק עודכנו — האורחים צריכים לסמן מוכנות מחדש",
+        );
+
+        // Ready up again, then change timer duration -> resets again
+        capturedCallbacks!.onClientSetReady?.("peer_noa", true);
+        expect(counter.textContent).toContain("1/2 מוכנים");
+        root.querySelector<HTMLInputElement>('input[name="lobby-timer"][value="20"]')!.click();
+        expect(counter.textContent).toContain("0/2 מוכנים");
+
+        // Ready up again, then change constraint mode -> resets again
+        capturedCallbacks!.onClientSetReady?.("peer_noa", true);
+        expect(counter.textContent).toContain("1/2 מוכנים");
+        root.querySelector<HTMLButtonElement>("#btn-mode-spicy")!.click();
+        expect(counter.textContent).toContain("0/2 מוכנים");
+
+        // Ready up again, then switch to custom mode and toggle a custom rule -> resets again
+        capturedCallbacks!.onClientSetReady?.("peer_noa", true);
+        root.querySelector<HTMLButtonElement>("#btn-mode-custom")!.click();
+        expect(counter.textContent).toContain("0/2 מוכנים");
+
+        capturedCallbacks!.onClientSetReady?.("peer_noa", true);
+        const firstCustomCheckbox = root.querySelector<HTMLInputElement>(
+          "#custom-rule-pool-drawer input[type='checkbox']",
+        )!;
+        firstCustomCheckbox.click();
+        expect(counter.textContent).toContain("0/2 מוכנים");
+
+        // Ready up again, then change country -> resets again
+        capturedCallbacks!.onClientSetReady?.("peer_noa", true);
+        expect(counter.textContent).toContain("1/2 מוכנים");
+        root.querySelector<HTMLButtonElement>("#btn-lobby-country-US")!.click();
+        expect(counter.textContent).toContain("0/2 מוכנים");
+      } finally {
+        dispose();
+        root.remove();
+      }
+    });
+
+    it("shows a feedback toast when guest setReady returns false and notifies guest when host rule change resets ready", async () => {
+      const root = document.createElement("div");
+      document.body.appendChild(root);
+
+      type ClientCallbacksArg = Parameters<typeof createClientTransport>[0];
+      let capturedClientCallbacks: ClientCallbacksArg | null = null;
+      let setReadyReturnValue = false;
+
+      vi.mocked(createClientTransport).mockImplementationOnce((callbacks) => {
+        capturedClientCallbacks = callbacks;
+        return {
+          get status() {
+            return "ready" as const;
+          },
+          get isLocalTab() {
+            return false;
+          },
+          get reconnectState() {
+            return {
+              state: "idle" as const,
+              attempt: 0,
+              maxAttempts: 3,
+              reason: null,
+            };
+          },
+          connect: vi.fn(),
+          reconnect: vi.fn(),
+          leave: vi.fn(),
+          submitGuess: vi.fn().mockResolvedValue(true),
+          sendReaction: vi.fn(),
+          updateAvatar: vi.fn(),
+          updateNickname: vi.fn(),
+          setReady: vi.fn(() => setReadyReturnValue),
+          claimSeat: vi.fn(),
+          dispose: vi.fn(),
+        };
+      });
+
+      const dispose = mountNamesisApp(root);
+      try {
+        const roomInput = root.querySelector<HTMLInputElement>("#inp-room")!;
+        const nickInput = root.querySelector<HTMLInputElement>("#inp-nick")!;
+        roomInput.value = "RDY99";
+        roomInput.dispatchEvent(new Event("input", { bubbles: true }));
+        nickInput.value = "נועה";
+        nickInput.dispatchEvent(new Event("input", { bubbles: true }));
+        root.querySelector<HTMLButtonElement>("#btn-join-room")!.click();
+
+        await vi.waitFor(() => {
+          expect(capturedClientCallbacks).not.toBeNull();
+        });
+
+        const initialRoom: RoomState = {
+          ...createRoomState("RDY99"),
+          version: 1,
+          updatedAt: 1000,
+          phase: "lobby",
+          players: {
+            host_RDY99: makePlayer({ id: "host_RDY99", nickname: "מארח", isHost: true }),
+            p_noa: makePlayer({ id: "p_noa", nickname: "נועה", ready: false }),
+          },
+        };
+        capturedClientCallbacks!.onStatusChange("ready");
+        capturedClientCallbacks!.onJoinAck({
+          type: "JOIN_ACK",
+          accepted: true,
+          playerId: "p_noa",
+          assignedNickname: "נועה",
+          role: "player",
+          room: initialRoom,
+        });
+
+        await vi.waitFor(() => {
+          expect(root.querySelector("#btn-toggle-ready")).not.toBeNull();
+        });
+
+        const readyBtn = root.querySelector<HTMLButtonElement>("#btn-toggle-ready")!;
+        // When setReady returns false, show feedback toast instead of silent drop
+        setReadyReturnValue = false;
+        readyBtn.click();
+        expect(root.querySelector("#toast-banner")?.textContent).toContain(
+          "לא ניתן לעדכן מוכנות בזמן חיבור מחדש",
+        );
+        expect(readyBtn.getAttribute("aria-pressed")).toBe("false");
+
+        // When setReady succeeds, optimistic ready sets aria-pressed="true"
+        setReadyReturnValue = true;
+        readyBtn.click();
+        expect(readyBtn.getAttribute("aria-pressed")).toBe("true");
+
+        // Host broadcasts a core rule change (roundsCount: 3) that resets p_noa.ready to false
+        capturedClientCallbacks!.onRoomSync(
+          {
+            ...initialRoom,
+            version: 2,
+            updatedAt: 2000,
+            settings: {
+              ...initialRoom.settings,
+              roundsCount: 3,
+            },
+            players: {
+              ...initialRoom.players,
+              p_noa: { ...initialRoom.players["p_noa"]!, ready: false },
+            },
+          },
+          2000,
+        );
+        expect(readyBtn.getAttribute("aria-pressed")).toBe("false");
+        expect(root.querySelector("#toast-banner")?.textContent).toContain(
+          "המארח עדכן את חוקי המשחק — לחצו שוב על מוכן לאישור",
+        );
+      } finally {
+        dispose();
+        root.remove();
+      }
+    });
   });
 });
 
