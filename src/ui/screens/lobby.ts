@@ -3111,22 +3111,16 @@ export function createLobbyScreen(
       ? el("div", { className: "space-y-5" }, settingsCard, playersCard)
       : el("div", { className: "space-y-5" }, playersCard, settingsCard);
 
+    const inviteColumn = el("div", { className: "lg:col-span-5" }, inviteCard);
+    const rightColumnWrapper = el("div", { className: "lg:col-span-7" }, rightColumn);
+
     main = el(
       "div",
       {
         className: `relative z-10 flex-1 w-full max-w-5xl mx-auto px-4 pt-2 ${isHost ? "pb-[calc(var(--namesis-scroll-padding-bottom,7.5rem)_+_1rem)]" : "pb-10"} grid grid-cols-1 lg:grid-cols-12 gap-5 items-start`,
       },
       lobbyHeading,
-      el(
-        "div",
-        { className: isSpectator ? "order-2 lg:order-none lg:col-span-5" : "lg:col-span-5" },
-        inviteCard,
-      ),
-      el(
-        "div",
-        { className: isSpectator ? "order-1 lg:order-none lg:col-span-7" : "lg:col-span-7" },
-        rightColumn,
-      ),
+      ...(isSpectator ? [rightColumnWrapper, inviteColumn] : [inviteColumn, rightColumnWrapper]),
       stickyStartBar,
     );
   }
