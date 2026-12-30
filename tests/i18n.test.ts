@@ -547,6 +547,44 @@ describe("screens, modals, and country metadata i18n migration", () => {
     }
   });
 
+  it("ensures every deferred catalog key is referenced in src/ outside src/i18n/", () => {
+    const srcRoot = resolve(process.cwd(), "src");
+    const i18nRoot = resolve(srcRoot, "i18n");
+    const walkTsFiles = (dir: string): string[] => {
+      const files: string[] = [];
+      for (const entry of readdirSync(dir, { withFileTypes: true })) {
+        const fullPath = join(dir, entry.name);
+        if (entry.isDirectory()) {
+          if (fullPath === i18nRoot) continue;
+          files.push(...walkTsFiles(fullPath));
+        } else if (entry.name.endsWith(".ts") && !entry.name.endsWith(".test.ts")) {
+          files.push(fullPath);
+        }
+      }
+      return files;
+    };
+
+    // Dynamic t(...) template lookups that construct keys at runtime:
+    // - "wj." in src/ui/app.ts (`wj.${code}`)
+    // - "ae" in src/ui/components/avatarBadge.ts (`${EMOJI_KEY_PREFIX}${idx}`)
+    const dynamicKeyPrefixes = ["wj.", "ae"] as const;
+    const isDynamicallyLookedUp = (key: string): boolean =>
+      dynamicKeyPrefixes.some((prefix) => key.startsWith(prefix));
+
+    const sourceCorpus = walkTsFiles(srcRoot)
+      .map((filePath) => readFileSync(filePath, "utf8"))
+      .join("\n");
+
+    const unreferencedKeys = Object.keys(deferredHeCatalog).filter(
+      (key) =>
+        !isDynamicallyLookedUp(key) &&
+        !sourceCorpus.includes(`"${key}"`) &&
+        !sourceCorpus.includes(`'${key}'`),
+    );
+
+    expect(unreferencedKeys).toEqual([]);
+  });
+
   it("resolves getCountryMeta(country, lang) across all four (IL|US) x (he|en) combinations while keeping inputDir/inputLang bound to country", async () => {
     await setLocale("en");
 
