@@ -23,12 +23,14 @@ import { getDailyDateKey, getDailyPuzzleNumber } from "@/engine/dailyDate";
 import { resetI18nForTests, setLocale, t } from "@/i18n";
 import {
   buildInviteUrl,
+  buildRulePresetUrl,
   clearHostSession,
   clearPlayerSession,
   clearSoloCareerStats,
   createClientTransport,
   createHostTransport,
   extractRoomCodeFromUrl,
+  extractRulePresetFromUrl,
   HOST_SESSION_STORAGE_KEY,
   INVALID_REJOIN_REASON,
   isLocalhostUrl,
@@ -36,6 +38,7 @@ import {
   loadPlayerAvatar,
   loadPlayerProfile,
   loadPlayerSession,
+  loadRulePresets,
   loadSoloCareerStats,
   PLAYER_AVATAR_STORAGE_KEY,
   PLAYER_PROFILE_STORAGE_KEY,
@@ -996,6 +999,92 @@ describe("XSS-Safe Rendering, Focus Stability & Accessibility", () => {
     expect(homeContainer?.classList.contains("safe-bottom-clearance")).toBe(true);
     expect(homeContainer?.classList.contains("pb-10")).toBe(false);
 
+    dispose();
+  });
+
+  it("uses min-h-dvh on #app and applies safe-area shell classes and CSS rules to topNav, skipLink, and reducedStrip", () => {
+    const indexHtml = readFileSync(resolve(process.cwd(), "index.html"), "utf8");
+    expect(indexHtml).toContain('<div id="app" class="min-h-dvh flex flex-col">');
+    expect(indexHtml).not.toMatch(/<div[^>]*id="app"[^>]*min-h-screen/);
+    expect(indexHtml).toMatch(/min-height:\s*100vh;[\s\S]*?min-height:\s*100dvh;/);
+
+    const mainCss = readFileSync(resolve(process.cwd(), "src/styles/main.css"), "utf8");
+    expect(mainCss).toMatch(/min-height:\s*100vh;[\s\S]*?min-height:\s*100dvh;/);
+
+    const topNavRuleMatch = mainCss.match(/\.safe-area-top-nav\s*\{[\s\S]*?\}/);
+    expect(topNavRuleMatch).not.toBeNull();
+    expect(topNavRuleMatch![0]).toContain(
+      "padding-top: calc(0.75rem + env(safe-area-inset-top, 0px));",
+    );
+    expect(topNavRuleMatch![0]).toContain(
+      "padding-left: calc(0.75rem + env(safe-area-inset-left, 0px));",
+    );
+    expect(topNavRuleMatch![0]).toContain(
+      "padding-right: calc(0.75rem + env(safe-area-inset-right, 0px));",
+    );
+
+    const topNavSmRuleMatch = mainCss.match(
+      /@media\s*\(min-width:\s*640px\)\s*\{\s*\.safe-area-top-nav\s*\{[\s\S]*?\}\s*\}/,
+    );
+    expect(topNavSmRuleMatch).not.toBeNull();
+    expect(topNavSmRuleMatch![0]).toContain(
+      "padding-left: calc(1rem + env(safe-area-inset-left, 0px));",
+    );
+    expect(topNavSmRuleMatch![0]).toContain(
+      "padding-right: calc(1rem + env(safe-area-inset-right, 0px));",
+    );
+
+    const skipLinkRuleMatch = mainCss.match(/\.safe-area-skip-link:focus\s*\{[\s\S]*?\}/);
+    expect(skipLinkRuleMatch).not.toBeNull();
+    expect(skipLinkRuleMatch![0]).toContain("top: calc(0.75rem + env(safe-area-inset-top, 0px));");
+    expect(skipLinkRuleMatch![0]).toContain(
+      "inset-inline-start: calc(0.75rem + env(safe-area-inset-left, 0px));",
+    );
+
+    const skipLinkRtlRuleMatch = mainCss.match(
+      /\[dir="rtl"\]\s+\.safe-area-skip-link:focus\s*\{[\s\S]*?\}/,
+    );
+    expect(skipLinkRtlRuleMatch).not.toBeNull();
+    expect(skipLinkRtlRuleMatch![0]).toContain(
+      "inset-inline-start: calc(0.75rem + env(safe-area-inset-right, 0px));",
+    );
+
+    const bottomOffsetRuleMatch = mainCss.match(/\.safe-area-bottom-offset\s*\{[\s\S]*?\}/);
+    expect(bottomOffsetRuleMatch).not.toBeNull();
+    expect(bottomOffsetRuleMatch![0]).toContain(
+      "bottom: var(--namesis-toast-bottom-offset, calc(env(safe-area-inset-bottom, 0px) + 0.75rem));",
+    );
+    expect(bottomOffsetRuleMatch![0]).toContain(
+      "padding-left: calc(0.75rem + env(safe-area-inset-left, 0px));",
+    );
+    expect(bottomOffsetRuleMatch![0]).toContain(
+      "padding-right: calc(0.75rem + env(safe-area-inset-right, 0px));",
+    );
+
+    const dispose = mountNamesisApp(root);
+    const topNav = root.querySelector<HTMLElement>("nav");
+    const skipLink = root.querySelector<HTMLAnchorElement>("#skip-to-main");
+
+    expect(topNav).not.toBeNull();
+    expect(topNav?.classList.contains("safe-area-top-nav")).toBe(true);
+    expect(topNav?.classList.contains("px-3")).toBe(false);
+    expect(topNav?.classList.contains("sm:px-4")).toBe(false);
+    expect(topNav?.classList.contains("px-4")).toBe(false);
+    expect(topNav?.classList.contains("pt-3")).toBe(false);
+
+    expect(skipLink).not.toBeNull();
+    expect(skipLink?.classList.contains("safe-area-skip-link")).toBe(true);
+    expect(skipLink?.classList.contains("focus:top-3")).toBe(false);
+    expect(skipLink?.classList.contains("focus:start-3")).toBe(false);
+
+    const overlay = createReactionOverlay();
+    const reducedStrip = overlay.element.querySelector<HTMLElement>(".reaction-reduced-strip");
+    expect(reducedStrip).not.toBeNull();
+    expect(reducedStrip?.classList.contains("safe-area-bottom-offset")).toBe(true);
+    expect(reducedStrip?.classList.contains("bottom-3")).toBe(false);
+    expect(reducedStrip?.classList.contains("px-3")).toBe(false);
+
+    overlay.dispose();
     dispose();
   });
 
@@ -20355,7 +20444,7 @@ describe("Phase-aware lobby header chrome (hide duplicate invite & lock controls
       const spectatorPill = root.querySelector<HTMLElement>("#header-spectator-pill")!;
 
       // Home screen: full two-code language switcher visible at all widths, status strip hidden
-      expect(topNav.className).toContain("px-3 sm:px-4");
+      expect(topNav.className).toContain("safe-area-top-nav");
       expect(topNav.className).toContain("flex-wrap sm:flex-nowrap");
       expect(statusStrip.hidden).toBe(true);
       const homeLangSpans = Array.from(langBtn.querySelectorAll("span"));
@@ -23274,6 +23363,178 @@ describe("iOS Safari audio recovery & gesture unlock lifecycle", () => {
     document.dispatchEvent(new Event("pointerdown"));
     document.dispatchEvent(new Event("visibilitychange"));
     expect(ctx.resume).toHaveBeenCalledTimes(resumeCallsAtDispose);
+  });
+});
+
+describe("Local custom rule presets & stateless ?preset= deep links", () => {
+  let root: HTMLElement;
+
+  beforeEach(() => {
+    window.localStorage.clear();
+    window.sessionStorage.clear();
+    window.history.replaceState({}, "", "/");
+    resetI18nForTests();
+    root = document.createElement("div");
+    document.body.appendChild(root);
+  });
+
+  afterEach(() => {
+    root.remove();
+    window.localStorage.clear();
+    window.sessionStorage.clear();
+    window.history.replaceState({}, "", "/");
+    resetI18nForTests();
+    vi.restoreAllMocks();
+  });
+
+  it("saves, applies, copies a shareable ?preset= link, and deletes presets in #custom-rule-pool-drawer", async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText },
+      configurable: true,
+    });
+
+    const dispose = mountNamesisApp(root);
+    try {
+      root.querySelector<HTMLButtonElement>("#btn-create-room")!.click();
+      root.querySelector<HTMLButtonElement>("#btn-mode-custom")!.click();
+
+      const drawer = root.querySelector<HTMLElement>("#custom-rule-pool-drawer");
+      expect(drawer).not.toBeNull();
+      expect(drawer?.hidden).toBe(false);
+
+      // Select Spicy preset (7 rules) and save as "לילה חריף"
+      root.querySelector<HTMLButtonElement>("#btn-custom-preset-spicy")!.click();
+      const nameInput = root.querySelector<HTMLInputElement>("#inp-custom-preset-name")!;
+      nameInput.value = "לילה חריף";
+      root.querySelector<HTMLButtonElement>("#btn-save-custom-preset")!.click();
+
+      const savedList = loadRulePresets("IL");
+      expect(savedList).toHaveLength(1);
+      expect(savedList[0]?.name).toBe("לילה חריף");
+      expect(savedList[0]?.ruleIds).toHaveLength(7);
+
+      const chip = root.querySelector<HTMLElement>(`[data-preset-chip-id="${savedList[0]!.id}"]`);
+      expect(chip).not.toBeNull();
+      expect(chip?.dataset.presetActive).toBe("true");
+
+      // Switch to Classic (10 rules), then click the saved chip to re-apply the 7 Spicy rules
+      root.querySelector<HTMLButtonElement>("#btn-custom-preset-classic")!.click();
+      expect(
+        root.querySelector<HTMLElement>(`[data-preset-chip-id="${savedList[0]!.id}"]`)?.dataset
+          .presetActive,
+      ).toBe("false");
+
+      root
+        .querySelector<HTMLButtonElement>(`[data-preset-apply-id="${savedList[0]!.id}"]`)!
+        .click();
+      expect(root.querySelector("#custom-pool-count-badge")?.textContent).toContain("7");
+
+      // Copy preset link and verify clipboard payload + copied confirmation pill
+      root.querySelector<HTMLButtonElement>("#btn-copy-custom-preset-link")!.click();
+      await Promise.resolve();
+      await Promise.resolve();
+
+      expect(writeText).toHaveBeenCalledTimes(1);
+      const copiedUrl = String(writeText.mock.calls[0]?.[0] ?? "");
+      const parsed = extractRulePresetFromUrl(copiedUrl);
+      expect(parsed).not.toBeNull();
+      expect(parsed?.country).toBe("IL");
+      expect(parsed?.name).toBe("לילה חריף");
+      expect(parsed?.ruleIds).toHaveLength(7);
+      expect(root.querySelector<HTMLElement>("#custom-preset-copied-pill")?.hidden).toBe(false);
+
+      // Delete saved preset
+      root
+        .querySelector<HTMLButtonElement>(`[data-preset-delete-id="${savedList[0]!.id}"]`)!
+        .click();
+      expect(loadRulePresets("IL")).toEqual([]);
+      expect(root.querySelector("#custom-presets-empty-hint")).not.toBeNull();
+    } finally {
+      dispose();
+    }
+  });
+
+  it("imports a valid ?preset= URL on startup, cleans history via replaceState, and supports Save & Host", () => {
+    const presetRules = ["short_4", "long_7", "ends_a", "unisex"] as const;
+    const shareUrl = buildRulePresetUrl("https://namesis.app/", {
+      country: "US",
+      ruleIds: [...presetRules],
+      name: "Chaos Night",
+    })!;
+    const search = new URL(shareUrl).search;
+    window.history.replaceState({}, "", `/${search}`);
+
+    const dispose = mountNamesisApp(root);
+    try {
+      // ?preset= cleaned from browser history immediately after import
+      expect(window.location.search).toBe("");
+
+      const banner = root.querySelector<HTMLElement>("#home-imported-preset-banner");
+      expect(banner).not.toBeNull();
+      expect(banner?.dataset.importedPresetCountry).toBe("US");
+      expect(banner?.dataset.importedPresetRuleCount).toBe("4");
+      expect(banner?.querySelector("#home-imported-preset-heading")?.textContent).toBe(
+        "Chaos Night",
+      );
+
+      // Save to My Presets persists locally and updates button state
+      const saveBtn = root.querySelector<HTMLButtonElement>("#btn-save-imported-preset")!;
+      saveBtn.click();
+      expect(saveBtn.disabled).toBe(true);
+      expect(saveBtn.dataset.presetSaved).toBe("true");
+      const saved = loadRulePresets("US");
+      expect(saved).toHaveLength(1);
+      expect(saved[0]?.name).toBe("Chaos Night");
+      expect(saved[0]?.ruleIds).toEqual(["short_4", "long_7", "ends_a", "unisex"]);
+
+      // Host Room with These Rules launches lobby in Custom mode with US country & exact 4 rules checked
+      root.querySelector<HTMLButtonElement>("#btn-host-imported-preset")!.click();
+      const drawer = root.querySelector<HTMLElement>("#custom-rule-pool-drawer");
+      expect(drawer).not.toBeNull();
+      expect(drawer?.hidden).toBe(false);
+      expect(
+        root
+          .querySelector<HTMLButtonElement>("#btn-lobby-country-US")
+          ?.getAttribute("aria-pressed"),
+      ).toBe("true");
+      const checkedRules = Array.from(
+        drawer!.querySelectorAll<HTMLInputElement>('input[type="checkbox"]:checked'),
+      ).map((cb) => cb.dataset.customRuleId);
+      expect(checkedRules).toEqual(["short_4", "long_7", "ends_a", "unisex"]);
+    } finally {
+      dispose();
+    }
+  });
+
+  it("keeps ?room= precedence over ?preset= and falls back cleanly on invalid ?preset= payloads", () => {
+    // 1. ?room= wins over ?preset=
+    const shareUrl = buildRulePresetUrl("https://namesis.app/", {
+      country: "US",
+      ruleIds: ["starts_a", "ends_a"],
+      name: "Ignored Pack",
+    })!;
+    const presetSearch = new URL(shareUrl).search.slice(1);
+    window.history.replaceState({}, "", `/?room=K7P2M&${presetSearch}`);
+
+    const disposeRoom = mountNamesisApp(root);
+    try {
+      expect(root.querySelector("#home-imported-preset-banner")).toBeNull();
+      expect(root.querySelector<HTMLInputElement>("#inp-room")?.value).toBe("K7P2M");
+    } finally {
+      disposeRoom();
+    }
+
+    // 2. Malformed / XSS / zero-rule ?preset= falls back cleanly to normal Home screen
+    window.history.replaceState({}, "", "/?preset=0&c=US&n=%3Cscript%3Ealert(1)%3C%2Fscript%3E");
+    const disposeInvalid = mountNamesisApp(root);
+    try {
+      expect(root.querySelector("#home-imported-preset-banner")).toBeNull();
+      expect(root.querySelector("#btn-create-room")).not.toBeNull();
+      expect(loadRulePresets("US")).toEqual([]);
+    } finally {
+      disposeInvalid();
+    }
   });
 });
 
