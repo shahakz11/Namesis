@@ -23,6 +23,7 @@ import {
   BROADCAST_CHANNEL_NAME,
   type BroadcastChannelLike,
   type BroadcastChannelMessageEventLike,
+  buildCountryShareUrl,
   buildDailyChallengeUrl,
   buildInviteUrl,
   buildRulePresetUrl,
@@ -2036,6 +2037,38 @@ describe("network module", () => {
       );
       expect(buildInviteUrl("javascript:alert(1)", "K7P2M")).toBeNull();
       expect(buildInviteUrl("https://namesis.app/", "1")).toBeNull();
+
+      expect(buildCountryShareUrl("https://namesis.app", "US")).toBe(
+        "https://namesis.app/?country=US",
+      );
+      expect(buildCountryShareUrl("https://namesis.app/", "US")).toBe(
+        "https://namesis.app/?country=US",
+      );
+      expect(buildCountryShareUrl("https://example.com/namesis", "US")).toBe(
+        "https://example.com/namesis?country=US",
+      );
+      expect(buildCountryShareUrl("https://example.com/namesis/", "US")).toBe(
+        "https://example.com/namesis?country=US",
+      );
+      expect(buildCountryShareUrl("https://namesis.app/?room=K7P2M&foo=1#podium", "US")).toBe(
+        "https://namesis.app/?country=US",
+      );
+      expect(buildCountryShareUrl("https://example.com/namesis/?daily=2026-03-15#top", "us")).toBe(
+        "https://example.com/namesis?country=US",
+      );
+      expect(buildCountryShareUrl("https://namesis.app/?room=K7P2M#podium", "IL")).toBe(
+        "https://namesis.app/",
+      );
+      expect(buildCountryShareUrl("https://example.com/namesis/?foo=1#hash", "IL")).toBe(
+        "https://example.com/namesis",
+      );
+      expect(buildCountryShareUrl("https://namesis.app/", undefined)).toBe("https://namesis.app/");
+      expect(buildCountryShareUrl("https://namesis.app/", null)).toBe("https://namesis.app/");
+      expect(buildCountryShareUrl("https://namesis.app/", "UK")).toBe("https://namesis.app/");
+      expect(buildCountryShareUrl("", "US")).toBeNull();
+      expect(buildCountryShareUrl("not-a-url", "US")).toBeNull();
+      expect(buildCountryShareUrl("javascript:alert(1)", "US")).toBeNull();
+      expect(buildCountryShareUrl("file:///index.html", "US")).toBeNull();
 
       expect(extractRoomCodeFromUrl("https://namesis.app/?room=ab12c")).toBe("AB12C");
       expect(extractRoomCodeFromUrl("?room=ab12c#hash")).toBe("AB12C");

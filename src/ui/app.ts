@@ -41,6 +41,7 @@ import {
   applyDocumentLocale,
   ensureDeferredEnglishCatalog,
   getLocale,
+  hasExtraHeCatalog,
   hasTranslationKey,
   isDeferredEnglishCatalogLoaded,
   setLocale,
@@ -1544,8 +1545,20 @@ export function mountNamesisApp(
         click: () => {
           sound.unlock();
           const nextLocale: UiLocale = getLocale() === "en" ? "he" : "en";
+          const hasDeferredHomeWidgets =
+            screen === "home" &&
+            (Boolean(pendingDailyChallenge) ||
+              Boolean(
+                root.querySelector(
+                  "#home-solo-stats-strip, #home-solo-stats-strip-slot, #home-daily-challenge-banner, #home-daily-challenge-banner-slot, #home-avatar-picker:not([hidden])",
+                ),
+              ));
           const localeOptions =
-            nextLocale === "en" && (screen === "room" || Boolean(activeModal))
+            nextLocale === "en" &&
+            (screen === "room" ||
+              Boolean(activeModal) ||
+              hasDeferredHomeWidgets ||
+              hasExtraHeCatalog())
               ? { includeDeferred: true }
               : undefined;
           void setLocale(nextLocale, localeOptions)
@@ -1559,6 +1572,9 @@ export function mountNamesisApp(
                 failureStage: "locale_switch",
                 errorKind: classifyErrorKind(err),
               });
+              if (!disposed) {
+                showToast(t("nav.langLoadErr"));
+              }
             });
         },
       },
