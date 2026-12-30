@@ -24,6 +24,7 @@ export const enCatalog: Record<TranslationKey, string> = {
   "nav.inviteCodeAria": "Show QR code and invite link for room {code}",
   "nav.specs": "Spectators: {count}",
   "nav.specsAria": "{count} spectators connected in room",
+  "nav.lockRoom": "Lock room",
   "nav.locked": "Room locked",
   "nav.open": "Room open",
   "nav.lockedAria": "Room locked — click to unlock room",

@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createRoomState } from "@/engine";
+import { resetI18nForTests, setLocale } from "@/i18n";
 import {
   isValidResultsAutoAdvanceSec,
   isValidRoomState,
@@ -9,6 +10,7 @@ import {
   resolveResultsAutoAdvanceSec,
 } from "@/types";
 import type { NameInsights } from "../data/nameInsights";
+import { getActiveAnnouncerElement } from "./announcer";
 import { mountNamesisApp } from "./app";
 import { nameInsightsDataLoader } from "./lazyModules";
 import { createLobbyScreen } from "./screens/lobby";
@@ -601,7 +603,7 @@ describe("Results auto-advance settings, validation, UI controls, smart pause, a
       expect(pausedSvg).not.toBeNull();
       expect(pausedSvg).not.toBe(initialSvg);
       expect(bar.dataset["paused"]).toBe("true");
-      expect(pauseBtn.getAttribute("aria-pressed")).toBe("true");
+      expect(pauseBtn.getAttribute("aria-pressed")).toBeNull();
       expect(pauseBtn.textContent).toContain("המשך");
       expect(label.textContent).toContain("מושהה");
       const manualCaption = caption.textContent;
@@ -632,7 +634,7 @@ describe("Results auto-advance settings, validation, UI controls, smart pause, a
       expect(resumedSvg).not.toBeNull();
       expect(resumedSvg).not.toBe(pausedSvg);
       expect(bar.dataset["paused"]).toBe("false");
-      expect(pauseBtn.getAttribute("aria-pressed")).toBe("false");
+      expect(pauseBtn.getAttribute("aria-pressed")).toBeNull();
       expect(pauseBtn.textContent).toContain("השהה");
       expect(caption.textContent).not.toBe(manualCaption);
       expect(label.textContent).toBe("הסיבוב הבא בעוד 5 שנ׳");
@@ -840,7 +842,8 @@ describe("Results auto-advance settings, validation, UI controls, smart pause, a
         // Should now be in Round 2 Input (not paused!)
         expect(hostRoot.textContent).toContain("סיבוב 2");
         const inputPauseBtn = hostRoot.querySelector<HTMLButtonElement>("#btn-toggle-pause");
-        expect(inputPauseBtn?.getAttribute("aria-pressed")).toBe("false");
+        expect(inputPauseBtn?.getAttribute("aria-pressed")).toBeNull();
+        expect(inputPauseBtn?.textContent).toContain("השהה סיבוב");
       } finally {
         disposeHost();
       }
@@ -1187,5 +1190,100 @@ describe("Results auto-advance settings, validation, UI controls, smart pause, a
         disposeGuest();
       }
     });
+
+    it.each([
+      {
+        locale: "he" as const,
+        expectedPauseText: "השהה",
+        expectedResumeText: "המשך",
+        expectedPausedSr: "המעבר האוטומטי הושהה",
+        expectedResumedSr: "המעבר האוטומטי חודש",
+      },
+      {
+        locale: "en" as const,
+        expectedPauseText: "Pause",
+        expectedResumeText: "Resume",
+        expectedPausedSr: "Auto-advance paused",
+        expectedResumedSr: "Auto-advance resumed",
+      },
+    ])(
+      "omits aria-pressed on #btn-results-pause-auto-advance and announces pause/resume politely in $locale",
+      async ({
+        locale,
+        expectedPauseText,
+        expectedResumeText,
+        expectedPausedSr,
+        expectedResumedSr,
+      }) => {
+        await setLocale(locale, { includeDeferred: true });
+
+        const hostRoot = document.createElement("div");
+        document.body.replaceChildren(hostRoot);
+        const disposeHost = mountNamesisApp(hostRoot);
+
+        const getPoliteText = (): string => {
+          const announcer = getActiveAnnouncerElement();
+          if (!announcer) return "";
+          return Array.from(
+            announcer.querySelectorAll<HTMLElement>('[data-namesis-live-region="polite"]'),
+          )
+            .map((slot) => slot.textContent?.trim() ?? "")
+            .filter(Boolean)
+            .join(" ");
+        };
+
+        try {
+          hostRoot.querySelector<HTMLButtonElement>("#btn-create-room")!.click();
+          await vi.advanceTimersByTimeAsync(100);
+          hostRoot.querySelector<HTMLButtonElement>("#btn-toggle-host-plays")!.click();
+          hostRoot.querySelector<HTMLButtonElement>("#btn-add-bot")!.click();
+
+          // Ensure 15s results auto-advance is enabled
+          const radio15 = hostRoot.querySelector<HTMLInputElement>(
+            'input[name="lobby-results-auto-advance"][value="15"]',
+          );
+          if (radio15 && !radio15.checked) {
+            radio15.checked = true;
+            radio15.dispatchEvent(new Event("change", { bubbles: true }));
+          }
+
+          hostRoot.querySelector<HTMLButtonElement>("#btn-start-game")!.click();
+          await vi.advanceTimersByTimeAsync(3200);
+
+          // Finish round early to reach Results screen
+          hostRoot.querySelector<HTMLButtonElement>("#btn-finish-round-early")!.click();
+          hostRoot.querySelector<HTMLButtonElement>("#btn-confirm-finish-round-early")?.click();
+          await vi.advanceTimersByTimeAsync(500);
+
+          hostRoot.querySelector<HTMLButtonElement>("#btn-skip-reveal")?.click();
+          await vi.advanceTimersByTimeAsync(100);
+
+          const pauseBtn = hostRoot.querySelector<HTMLButtonElement>(
+            "#btn-results-pause-auto-advance",
+          )!;
+          expect(pauseBtn).not.toBeNull();
+          expect(pauseBtn.hidden).toBe(false);
+          expect(pauseBtn.getAttribute("aria-pressed")).toBeNull();
+          expect(pauseBtn.textContent?.trim()).toBe(expectedPauseText);
+
+          // Pause -> stays without aria-pressed, flips label to Resume, announces politely
+          pauseBtn.click();
+          await vi.advanceTimersByTimeAsync(50);
+          expect(pauseBtn.getAttribute("aria-pressed")).toBeNull();
+          expect(pauseBtn.textContent?.trim()).toBe(expectedResumeText);
+          expect(getPoliteText()).toBe(expectedPausedSr);
+
+          // Resume -> stays without aria-pressed, flips label back to Pause, announces politely
+          pauseBtn.click();
+          await vi.advanceTimersByTimeAsync(50);
+          expect(pauseBtn.getAttribute("aria-pressed")).toBeNull();
+          expect(pauseBtn.textContent?.trim()).toBe(expectedPauseText);
+          expect(getPoliteText()).toBe(expectedResumedSr);
+        } finally {
+          disposeHost();
+          resetI18nForTests();
+        }
+      },
+    );
   });
 });

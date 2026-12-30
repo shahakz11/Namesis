@@ -154,6 +154,67 @@ export function setFieldError(
   }
 }
 
+export interface SyncToggleButtonOptions {
+  /** Current binary pressed state exposed via `aria-pressed="true"|"false"`. */
+  pressed: boolean;
+  /** Fixed accessible name preserved across pressed/unpressed transitions (WCAG 4.1.2 / APG). */
+  ariaLabel?: string;
+  /** Optional tooltip text. */
+  title?: string;
+}
+
+/**
+ * Synchronizes a true binary toggle button (`aria-pressed="true"|"false"`) while keeping
+ * its accessible name stable across state transitions (WCAG 2.2 SC 4.1.2 & WAI-ARIA APG).
+ */
+export function syncToggleButton(
+  button: HTMLButtonElement | null | undefined,
+  options: SyncToggleButtonOptions,
+): void {
+  if (!button) return;
+  button.setAttribute("aria-pressed", String(options.pressed));
+  if (options.ariaLabel !== undefined) {
+    button.setAttribute("aria-label", options.ariaLabel);
+  }
+  if (options.title !== undefined) {
+    button.setAttribute("title", options.title);
+  }
+}
+
+export interface SyncActionButtonOptions {
+  /** Dynamic next-action accessible name, or `null` to remove `aria-label` when visible text names the button. */
+  ariaLabel?: string | null;
+  /** Optional tooltip text, or `null` to remove `title`. */
+  title?: string | null;
+}
+
+/**
+ * Synchronizes a dynamic next-action button (whose visible verb or accessible name changes
+ * on activation) and ensures `aria-pressed` is omitted so assistive technologies never
+ * announce contradictory state/action combinations.
+ */
+export function syncActionButton(
+  button: HTMLButtonElement | null | undefined,
+  options: SyncActionButtonOptions = {},
+): void {
+  if (!button) return;
+  button.removeAttribute("aria-pressed");
+  if (options.ariaLabel !== undefined) {
+    if (options.ariaLabel === null) {
+      button.removeAttribute("aria-label");
+    } else {
+      button.setAttribute("aria-label", options.ariaLabel);
+    }
+  }
+  if (options.title !== undefined) {
+    if (options.title === null) {
+      button.removeAttribute("title");
+    } else {
+      button.setAttribute("title", options.title);
+    }
+  }
+}
+
 function isElementFocusable(node: HTMLElement | null | undefined): node is HTMLElement {
   if (!node?.isConnected) return false;
   if ("disabled" in node && (node as HTMLButtonElement).disabled) return false;
