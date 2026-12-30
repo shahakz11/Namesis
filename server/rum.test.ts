@@ -439,6 +439,76 @@ describe("server/rum ingestion handler", () => {
       vi.restoreAllMocks();
     }
   });
+
+  it("evicts a 10% batch of oldest IP buckets at saturation while preserving 429 Retry-After on recent IPs", async () => {
+    let currentTime = Date.UTC(2026, 6, 1, 12, 0, 0);
+    const now = () => currentTime;
+
+    // Exhaust the oldest IP up to RUM_RATE_LIMIT_MAX_REQUESTS
+    for (let i = 0; i < RUM_RATE_LIMIT_MAX_REQUESTS; i += 1) {
+      const res = await handleRumRequest(makeRumRequest(makeValidPayload()), {
+        ip: "10.50.0.0",
+        now,
+      });
+      expect(res.status).toBe(202);
+    }
+    const oldestLimited = await handleRumRequest(makeRumRequest(makeValidPayload()), {
+      ip: "10.50.0.0",
+      now,
+    });
+    expect(oldestLimited.status).toBe(429);
+    expect(Number(oldestLimited.headers.get("Retry-After"))).toBeGreaterThanOrEqual(1);
+
+    // Fill the remaining 1,999 buckets (reaching MAX_RUM_RATE_LIMIT_BUCKETS = 2,000)
+    for (let i = 1; i < 2000; i += 1) {
+      const ip = `10.50.${Math.floor(i / 256)}.${i % 256}`;
+      const res = await handleRumRequest(makeRumRequest(makeValidPayload()), { ip, now });
+      expect(res.status).toBe(202);
+    }
+
+    // Exhaust a recent IP (index 1999) so we can verify it stays rate-limited after batch eviction
+    const recentIp = `10.50.${Math.floor(1999 / 256)}.${1999 % 256}`;
+    for (let i = 1; i < RUM_RATE_LIMIT_MAX_REQUESTS; i += 1) {
+      const res = await handleRumRequest(makeRumRequest(makeValidPayload()), {
+        ip: recentIp,
+        now,
+      });
+      expect(res.status).toBe(202);
+    }
+    expect(
+      (await handleRumRequest(makeRumRequest(makeValidPayload()), { ip: recentIp, now })).status,
+    ).toBe(429);
+
+    // 2,001st unique IP triggers a 10% batch eviction (200 oldest IPs, including 10.50.0.0)
+    currentTime += 50;
+    const overflowRes = await handleRumRequest(makeRumRequest(makeValidPayload()), {
+      ip: "10.60.0.1",
+      now,
+    });
+    expect(overflowRes.status).toBe(202);
+
+    // Evicted oldest IP is allowed again, while recentIp remains 429 with Retry-After
+    const oldestAfterEvict = await handleRumRequest(makeRumRequest(makeValidPayload()), {
+      ip: "10.50.0.0",
+      now,
+    });
+    expect(oldestAfterEvict.status).toBe(202);
+
+    const recentStillLimited = await handleRumRequest(makeRumRequest(makeValidPayload()), {
+      ip: recentIp,
+      now,
+    });
+    expect(recentStillLimited.status).toBe(429);
+    expect(Number(recentStillLimited.headers.get("Retry-After"))).toBeGreaterThanOrEqual(1);
+
+    // After the window elapses, expired buckets are swept and recentIp recovers
+    currentTime += RUM_RATE_LIMIT_WINDOW_MS + 1;
+    const recentRecovered = await handleRumRequest(makeRumRequest(makeValidPayload()), {
+      ip: recentIp,
+      now,
+    });
+    expect(recentRecovered.status).toBe(202);
+  });
 });
 
 describe("server/index HTTP routing for /api/rum", () => {

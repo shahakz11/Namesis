@@ -4540,14 +4540,17 @@ describe("memoryStore secondary indexes and per-room pending count indexing", ()
     ).toBe(200);
     expect(listMemoryStoreKeysForTests("ratelimit:")).toHaveLength(2000);
 
-    // Inserting a 2001st global rate-limit key evicts the oldest key (ratelimit:host_open:10.0.0.0)
+    // Inserting a 2001st global rate-limit key evicts a 10% batch (200 oldest keys) in FIFO order
     expect(
       (await post({ action: "host_open", code: "RLNEW1", hostToken: "tok-rl" }, "10.99.0.1"))
         .status,
     ).toBe(200);
     const globalKeysAfter = listMemoryStoreKeysForTests("ratelimit:");
-    expect(globalKeysAfter).toHaveLength(2000);
+    expect(globalKeysAfter).toHaveLength(1801);
     expect(globalKeysAfter).not.toContain("ratelimit:host_open:10.0.0.0");
+    expect(globalKeysAfter).not.toContain("ratelimit:client_register:10.1.0.1");
+    expect(globalKeysAfter).not.toContain("ratelimit:host_open:10.0.0.198");
+    expect(globalKeysAfter).toContain("ratelimit:host_open:10.0.0.199");
     expect(globalKeysAfter).toContain("ratelimit:host_open:10.99.0.1");
 
     // Room-scoped rate-limit keys remain untouched in roomKeyIndexes
@@ -5622,5 +5625,190 @@ describe("memoryStore typed object fast-path and string-store fallback", () => {
     const ackIds = (hp1.data["messages"] as Array<{ id: string }>).map((m) => m.id);
     const hp2 = await post({ action: "host_poll", code, hostToken, ackIds, afterSeq: 0 });
     expect(hp2.status).toBe(200);
+  });
+});
+
+describe("saturated rate limiter batch eviction and throttled sweeps", () => {
+  beforeEach(() => {
+    resetMemoryStoreForTests();
+    vi.useRealTimers();
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    resetMemoryStoreForTests();
+  });
+
+  it("evicts 200 oldest global rate-limit keys on saturation and preserves 503 CAPACITY_EXCEEDED without per-request sweep thrashing", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-06-01T14:00:00Z"));
+    setMaxMemoryRoomsForTests(2);
+
+    // Fill room capacity with 2 active rooms
+    expect(
+      (await post({ action: "host_open", code: "SAT01", hostToken: "tok-1" }, "10.10.0.0")).status,
+    ).toBe(200);
+    expect(
+      (await post({ action: "host_open", code: "SAT02", hostToken: "tok-2" }, "10.10.0.1")).status,
+    ).toBe(200);
+
+    // Saturate global rateLimitKeys to MAX_MEMORY_RATE_LIMIT_KEYS (2,000) via 503 host_open rejections
+    // (host_open consumes the IP rate-limit bucket before failing room capacity with 503)
+    for (let i = 2; i < 2000; i += 1) {
+      const ip = `10.10.${Math.floor(i / 256)}.${i % 256}`;
+      const res = await post({ action: "host_open", code: "SATXX", hostToken: "tok-x" }, ip);
+      expect(res.status).toBe(503);
+      expect(res.data).toEqual({ ok: false, error: "CAPACITY_EXCEEDED" });
+    }
+    expect(listMemoryStoreKeysForTests("ratelimit:")).toHaveLength(2000);
+
+    // 2001st unique IP triggers a 10% batch eviction (200 oldest keys -> 1801 keys remain)
+    const overflowRes = await post(
+      { action: "host_open", code: "SATXX", hostToken: "tok-x" },
+      "10.20.0.1",
+    );
+    expect(overflowRes.status).toBe(503);
+    expect(overflowRes.data).toEqual({ ok: false, error: "CAPACITY_EXCEEDED" });
+    expect(listMemoryStoreKeysForTests("ratelimit:")).toHaveLength(1801);
+
+    // Next 199 unique IPs grow monotonically back to 2,000 without triggering another eviction
+    for (let i = 2; i <= 200; i += 1) {
+      const res = await post(
+        { action: "host_open", code: "SATXX", hostToken: "tok-x" },
+        `10.20.0.${i}`,
+      );
+      expect(res.status).toBe(503);
+      expect(res.data).toEqual({ ok: false, error: "CAPACITY_EXCEEDED" });
+    }
+    expect(listMemoryStoreKeysForTests("ratelimit:")).toHaveLength(2000);
+
+    // Backward clock jump bypasses sweep throttle cleanly without errors
+    vi.setSystemTime(new Date("2026-06-01T13:59:00Z"));
+    const backwardRes = await post(
+      { action: "host_open", code: "SATXX", hostToken: "tok-x" },
+      "10.20.1.1",
+    );
+    expect(backwardRes.status).toBe(503);
+    expect(listMemoryStoreKeysForTests("ratelimit:")).toHaveLength(1801);
+  });
+
+  it("evicts 10% oldest clientPollRateBuckets on saturation while preserving 429 Retry-After on recent pollers", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-06-01T15:00:00Z"));
+    setMaxMemoryRoomsForTests(40);
+
+    // Create 26 rooms x 39 senders = 1,014 unique poll keys (> MAX_RATE_LIMIT_BUCKETS = 1,000)
+    const firstSender = { code: "PL0000", senderId: "s0", token: "" };
+    const recentSender = { code: "PL0025", senderId: "s38", token: "" };
+    const pollers: Array<{ code: string; senderId: string; token: string }> = [];
+
+    for (let r = 0; r < 26; r += 1) {
+      const code = `PL${String(r).padStart(4, "0")}`;
+      const hostIp = `10.30.0.${r + 1}`;
+      expect(
+        (await post({ action: "host_open", code, hostToken: `tok-${r}` }, hostIp)).status,
+      ).toBe(200);
+      for (let s = 0; s < 39; s += 1) {
+        const senderId = `s${s}`;
+        const clientIp = `10.31.${r}.${s + 1}`;
+        const joinRes = await post(
+          {
+            action: "client_send",
+            code,
+            senderId,
+            payload: { type: "JOIN", playerId: `p_${r}_${s}`, nickname: `שחקן${s}` },
+          },
+          clientIp,
+        );
+        expect(joinRes.status).toBe(200);
+        const token = String(joinRes.data["clientToken"]);
+        pollers.push({ code, senderId, token });
+        if (r === 0 && s === 0) firstSender.token = token;
+        if (r === 25 && s === 38) recentSender.token = token;
+      }
+    }
+
+    // Exhaust firstSender up to MAX_CLIENT_POLL_PER_WINDOW - 1 polls, then poll all 1,000 keys
+    for (let i = 0; i < MAX_CLIENT_POLL_PER_WINDOW; i += 1) {
+      const res = await post({
+        action: "client_poll",
+        code: firstSender.code,
+        senderId: firstSender.senderId,
+        clientToken: firstSender.token,
+        afterSeq: 0,
+      });
+      expect(res.status).toBe(200);
+    }
+    // Confirm firstSender is currently rate-limited with 429 Retry-After
+    const firstLimited = await post({
+      action: "client_poll",
+      code: firstSender.code,
+      senderId: firstSender.senderId,
+      clientToken: firstSender.token,
+      afterSeq: 0,
+    });
+    expect(firstLimited.status).toBe(429);
+    expect(Number(firstLimited.headers.get("Retry-After"))).toBeGreaterThanOrEqual(1);
+
+    // Poll the next 999 unique senders (reaching MAX_RATE_LIMIT_BUCKETS = 1,000)
+    for (let i = 1; i < 1000; i += 1) {
+      const p = pollers[i]!;
+      const res = await post({
+        action: "client_poll",
+        code: p.code,
+        senderId: p.senderId,
+        clientToken: p.token,
+        afterSeq: 0,
+      });
+      expect(res.status).toBe(200);
+    }
+
+    // 1,001st unique poller triggers 10% batch eviction (100 oldest buckets evicted, including firstSender)
+    const overflowPoller = pollers[1000]!;
+    expect(
+      (
+        await post({
+          action: "client_poll",
+          code: overflowPoller.code,
+          senderId: overflowPoller.senderId,
+          clientToken: overflowPoller.token,
+          afterSeq: 0,
+        })
+      ).status,
+    ).toBe(200);
+
+    // firstSender was in the oldest 100 buckets so its bucket was evicted and it can poll again
+    expect(
+      (
+        await post({
+          action: "client_poll",
+          code: firstSender.code,
+          senderId: firstSender.senderId,
+          clientToken: firstSender.token,
+          afterSeq: 0,
+        })
+      ).status,
+    ).toBe(200);
+
+    // A recent poller (not in the oldest 100) still enforces MAX_CLIENT_POLL_PER_WINDOW with 429 Retry-After
+    for (let i = 0; i < MAX_CLIENT_POLL_PER_WINDOW; i += 1) {
+      const res = await post({
+        action: "client_poll",
+        code: recentSender.code,
+        senderId: recentSender.senderId,
+        clientToken: recentSender.token,
+        afterSeq: 0,
+      });
+      expect(res.status).toBe(200);
+    }
+    const recentLimited = await post({
+      action: "client_poll",
+      code: recentSender.code,
+      senderId: recentSender.senderId,
+      clientToken: recentSender.token,
+      afterSeq: 0,
+    });
+    expect(recentLimited.status).toBe(429);
+    expect(Number(recentLimited.headers.get("Retry-After"))).toBeGreaterThanOrEqual(1);
   });
 });

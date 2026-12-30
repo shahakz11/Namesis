@@ -56,11 +56,15 @@ export interface SlidingWindowRateLimiter {
   reset(): void;
 }
 
+const RATE_LIMIT_SWEEP_MIN_INTERVAL_MS = 1_000;
+
 export function createSlidingWindowRateLimiter(
   options: SlidingWindowRateLimiterOptions,
 ): SlidingWindowRateLimiter {
   const { windowMs, maxRequests, maxBuckets } = options;
+  const evictBatchSize = Math.max(1, Math.floor(maxBuckets * 0.1));
   const ipRateBuckets = new Map<string, number[]>();
+  let lastSweepAt = -Infinity;
 
   function check(clientIp: string, now: number): RateLimitCheckResult {
     const cutoff = now - windowMs;
@@ -76,18 +80,24 @@ export function createSlidingWindowRateLimiter(
 
     recent.push(now);
     if (!ipRateBuckets.has(clientIp) && ipRateBuckets.size >= maxBuckets) {
-      for (const [key, timestamps] of ipRateBuckets) {
-        const active = timestamps.filter((ts) => ts > cutoff);
-        if (active.length === 0) {
-          ipRateBuckets.delete(key);
-        } else {
-          ipRateBuckets.set(key, active);
+      if (now < lastSweepAt || now - lastSweepAt >= RATE_LIMIT_SWEEP_MIN_INTERVAL_MS) {
+        lastSweepAt = now;
+        for (const [key, timestamps] of ipRateBuckets) {
+          const lastTs = timestamps[timestamps.length - 1];
+          if (lastTs === undefined || lastTs <= cutoff) {
+            ipRateBuckets.delete(key);
+          }
         }
       }
       if (ipRateBuckets.size >= maxBuckets) {
-        const oldestKey = ipRateBuckets.keys().next().value;
-        if (oldestKey !== undefined) {
+        const evictCount = Math.max(evictBatchSize, ipRateBuckets.size - maxBuckets + 1);
+        let evicted = 0;
+        for (const oldestKey of ipRateBuckets.keys()) {
           ipRateBuckets.delete(oldestKey);
+          evicted += 1;
+          if (evicted >= evictCount) {
+            break;
+          }
         }
       }
     }
@@ -97,6 +107,7 @@ export function createSlidingWindowRateLimiter(
 
   function reset(): void {
     ipRateBuckets.clear();
+    lastSweepAt = -Infinity;
   }
 
   return { check, reset };
