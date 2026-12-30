@@ -28,6 +28,7 @@ interface DailyShareSummaryInput {
   streak: number;
   rounds: readonly DailyRoundOutcome[];
   shareUrl: string;
+  isArchive?: boolean;
 }
 
 export function formatStreakLabel(
@@ -61,10 +62,11 @@ export function formatDailyShareSummary(
   const puzzleNum = Math.max(1, Math.floor(input.puzzleNumber));
   const formattedScore = Math.max(0, Math.floor(input.score)).toLocaleString(numberLocale);
   const grid = formatDailyRarityGrid(input.rounds);
+  const isArchive = Boolean(input.isArchive);
 
   if (resolvedLocale === "en") {
     const statsParts = [`🏆 ${formattedScore} pts`];
-    if (input.streak > 0) {
+    if (!isArchive && input.streak > 0) {
       statsParts.push(`🔥 ${formatStreakLabel(input.streak, "en", numberLocale)}`);
     }
 
@@ -73,13 +75,15 @@ export function formatDailyShareSummary(
       grid,
       statsParts.join(" • "),
       "",
-      "Try to beat today's Daily Challenge:",
+      isArchive
+        ? "Try to beat this archived Daily Challenge:"
+        : "Try to beat today's Daily Challenge:",
       cleanShareUrl,
     ].join("\n");
   }
 
   const statsParts = [`🏆 ${formattedScore} נק׳`];
-  if (input.streak > 0) {
+  if (!isArchive && input.streak > 0) {
     statsParts.push(`🔥 ${formatStreakLabel(input.streak, "he", numberLocale)}`);
   }
 
@@ -88,7 +92,7 @@ export function formatDailyShareSummary(
     grid,
     statsParts.join(" • "),
     "",
-    "נסו לנצח את האתגר היומי:",
+    isArchive ? "נסו לנצח את אתגר הארכיון הזה:" : "נסו לנצח את האתגר היומי:",
     cleanShareUrl,
   ].join("\n");
 }
@@ -104,6 +108,7 @@ interface FormatShareSummaryOptions {
     streak: number;
     rounds?: readonly DailyRoundOutcome[];
     score?: number;
+    isArchive?: boolean;
   } | null;
 }
 
@@ -185,6 +190,7 @@ export function formatShareSummary(
         streak: options.dailyChallenge.streak,
         rounds,
         shareUrl,
+        isArchive: options.dailyChallenge.isArchive,
       },
       cal,
       explicitLocale,

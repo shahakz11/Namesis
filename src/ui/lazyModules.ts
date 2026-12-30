@@ -17,7 +17,6 @@ type ResultsScreenModule = typeof import("./screens/results");
 type PodiumScreenModule = typeof import("./screens/podium");
 type ModalsModule = typeof import("./modals");
 type HostTransportModule = typeof import("@/network/hostTransport");
-type HostTransportBridgeModule = typeof import("./hostTransportBridge");
 type ClientTransportModule = typeof import("@/network/clientTransport");
 type AvatarPickerModule = typeof import("./components/avatarPicker");
 type NameInsightsCardModule = typeof import("./components/nameInsightsCard");
@@ -32,6 +31,7 @@ type ReactionsModule = typeof import("./components/reactions");
 type AudioModule = typeof import("@/audio");
 type HostStatusBannerModule = typeof import("./components/hostStatusBanner");
 type DailyChallengeBannerModule = typeof import("./components/dailyChallengeBanner");
+type ImportedPresetBannerModule = typeof import("./components/importedPresetBanner");
 type SoloCareerStripModule = typeof import("./components/soloCareerStrip");
 
 export interface DeferredModulesRegistry {
@@ -42,7 +42,6 @@ export interface DeferredModulesRegistry {
   podium?: PodiumScreenModule;
   modals?: ModalsModule;
   hostTransport?: HostTransportModule;
-  hostTransportBridge?: HostTransportBridgeModule;
   clientTransport?: ClientTransportModule;
   avatarPicker?: AvatarPickerModule;
   nameInsightsCard?: NameInsightsCardModule;
@@ -57,6 +56,7 @@ export interface DeferredModulesRegistry {
   audio?: AudioModule;
   hostStatusBanner?: HostStatusBannerModule;
   dailyChallengeBanner?: DailyChallengeBannerModule;
+  importedPresetBanner?: ImportedPresetBannerModule;
   soloCareerStrip?: SoloCareerStripModule;
 }
 
@@ -188,10 +188,6 @@ export const hostTransportLoader = createLazyModuleLoader<HostTransportModule>(
   "hostTransport",
   () => import("@/network/hostTransport"),
 );
-export const hostTransportBridgeLoader = createLazyModuleLoader<HostTransportBridgeModule>(
-  "hostTransportBridge",
-  () => import("./hostTransportBridge"),
-);
 export const clientTransportLoader = createLazyModuleLoader<ClientTransportModule>(
   "clientTransport",
   () => import("@/network/clientTransport"),
@@ -242,6 +238,10 @@ export const dailyChallengeBannerLoader = createLazyModuleLoader<DailyChallengeB
   "dailyChallengeBanner",
   () => import("./components/dailyChallengeBanner"),
 );
+export const importedPresetBannerLoader = createLazyModuleLoader<ImportedPresetBannerModule>(
+  "importedPresetBanner",
+  () => import("./components/importedPresetBanner"),
+);
 export const soloCareerStripLoader = createLazyModuleLoader<SoloCareerStripModule>(
   "soloCareerStrip",
   () => import("./components/soloCareerStrip"),
@@ -255,9 +255,6 @@ export function registerLoadedDeferredModules(registry: DeferredModulesRegistry)
   if (registry.podium) podiumScreenLoader.register(registry.podium);
   if (registry.modals) modalsLoader.register(registry.modals);
   if (registry.hostTransport) hostTransportLoader.register(registry.hostTransport);
-  if (registry.hostTransportBridge) {
-    hostTransportBridgeLoader.register(registry.hostTransportBridge);
-  }
   if (registry.clientTransport) clientTransportLoader.register(registry.clientTransport);
   if (registry.avatarPicker) avatarPickerLoader.register(registry.avatarPicker);
   if (registry.nameInsightsCard) nameInsightsCardLoader.register(registry.nameInsightsCard);
@@ -274,6 +271,9 @@ export function registerLoadedDeferredModules(registry: DeferredModulesRegistry)
   if (registry.dailyChallengeBanner) {
     dailyChallengeBannerLoader.register(registry.dailyChallengeBanner);
   }
+  if (registry.importedPresetBanner) {
+    importedPresetBannerLoader.register(registry.importedPresetBanner);
+  }
   if (registry.soloCareerStrip) {
     soloCareerStripLoader.register(registry.soloCareerStrip);
   }
@@ -287,7 +287,6 @@ export function resetLoadedDeferredModules(): void {
   podiumScreenLoader.reset();
   modalsLoader.reset();
   hostTransportLoader.reset();
-  hostTransportBridgeLoader.reset();
   clientTransportLoader.reset();
   avatarPickerLoader.reset();
   nameInsightsCardLoader.reset();
@@ -302,5 +301,6 @@ export function resetLoadedDeferredModules(): void {
   audioLoader.reset();
   hostStatusBannerLoader.reset();
   dailyChallengeBannerLoader.reset();
+  importedPresetBannerLoader.reset();
   soloCareerStripLoader.reset();
 }

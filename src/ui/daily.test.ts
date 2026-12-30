@@ -292,8 +292,10 @@ describe("Daily Challenge UI", () => {
     const podiumBullets = Array.from(podiumCard?.querySelectorAll("span") ?? []).filter(
       (span) => span.textContent === "•",
     );
-    expect(podiumBullets).toHaveLength(1);
-    expect(podiumBullets[0]?.getAttribute("aria-hidden")).toBe("true");
+    expect(podiumBullets).toHaveLength(0);
+    // Single Share CTA in Daily Challenge mode (no duplicate #btn-share-summary)
+    expect(podium.element.querySelector("#btn-daily-podium-share")).not.toBeNull();
+    expect(podium.element.querySelector("#btn-share-summary")).toBeNull();
     const podiumGrid = podium.element.querySelector("#podium-daily-rarity-grid");
     expect(podiumGrid?.textContent).toBe("🟪🟨🟩🟦⬜");
     expect(podiumGrid?.tagName).toBe("DIV");
@@ -855,5 +857,230 @@ describe("Daily Challenge UI", () => {
     });
     expect(heModal.element.textContent).toContain("מקום 2 מול הבוטים");
     heModal.close();
+  });
+
+  it("consolidates Daily Podium actions, routes Daily Hub button to stats for today and archive for archived runs, and omits countdown/streak on archived podium", async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText },
+      configurable: true,
+    });
+    Object.defineProperty(navigator, "share", {
+      value: undefined,
+      configurable: true,
+    });
+
+    const room = createRoomState("DAILY", { roundsCount: 5, country: "US" });
+    room.phase = "podium";
+    room.players["p1"] = {
+      id: "p1",
+      nickname: "Player",
+      score: 215,
+      isBot: false,
+      isHost: true,
+      connected: true,
+      joinedMidRound: false,
+      streak: 2,
+      validRounds: 5,
+      firstPlaceCount: 1,
+      bestRarityCount: 120,
+    };
+
+    const onOpenDailyHubToday = vi.fn();
+    const todayPodium = createPodiumScreen(
+      room,
+      "host",
+      "p1",
+      "https://namesis.app/",
+      {
+        onPlayAgain: vi.fn(),
+        onReturnHome: vi.fn(),
+        onOpenDailyHub: onOpenDailyHubToday,
+        onNotify: vi.fn(),
+        onPlayCue: vi.fn(),
+      },
+      {
+        soloMode: true,
+        locale: "en",
+        suppressCelebration: true,
+        dailyChallenge: {
+          dateKey: "2026-12-29",
+          puzzleNumber: 363,
+          score: 215,
+          streak: 2,
+          bestStreak: 4,
+          rounds: ["familiar", "familiar", "very_rare", "rare", "rare"],
+          isArchive: false,
+        },
+      },
+    );
+
+    expect(todayPodium.element.querySelector("#btn-daily-podium-share")).not.toBeNull();
+    expect(todayPodium.element.querySelector("#btn-share-summary")).toBeNull();
+    expect(todayPodium.element.querySelector("#podium-daily-countdown")).not.toBeNull();
+    expect(todayPodium.element.querySelector("#podium-daily-streak-pill")).not.toBeNull();
+    expect(todayPodium.element.querySelector("#podium-daily-archive-pill")).toBeNull();
+    expect(todayPodium.element.textContent).toContain("ET (US Eastern)");
+    expect(todayPodium.element.textContent).not.toContain("(ET (US Eastern))");
+
+    const todayHubBtn =
+      todayPodium.element.querySelector<HTMLButtonElement>("#btn-podium-daily-hub");
+    expect(todayHubBtn).not.toBeNull();
+    todayHubBtn?.click();
+    expect(onOpenDailyHubToday).toHaveBeenCalledWith("stats");
+    todayPodium.dispose?.();
+
+    const onOpenDailyHubArchive = vi.fn();
+    const archivePodium = createPodiumScreen(
+      room,
+      "host",
+      "p1",
+      "https://namesis.app/",
+      {
+        onPlayAgain: vi.fn(),
+        onReturnHome: vi.fn(),
+        onOpenDailyHub: onOpenDailyHubArchive,
+        onNotify: vi.fn(),
+        onPlayCue: vi.fn(),
+      },
+      {
+        soloMode: true,
+        locale: "en",
+        suppressCelebration: true,
+        dailyChallenge: {
+          dateKey: "2026-12-28",
+          puzzleNumber: 362,
+          score: 215,
+          streak: 2,
+          bestStreak: 4,
+          rounds: ["familiar", "familiar", "very_rare", "rare", "rare"],
+          isArchive: true,
+        },
+      },
+    );
+
+    expect(archivePodium.element.querySelector("#btn-daily-podium-share")).not.toBeNull();
+    expect(archivePodium.element.querySelector("#btn-share-summary")).toBeNull();
+    expect(archivePodium.element.querySelector("#podium-daily-countdown")).toBeNull();
+    expect(archivePodium.element.querySelector("#podium-daily-streak-pill")).toBeNull();
+    expect(archivePodium.element.querySelector("#podium-daily-archive-pill")).not.toBeNull();
+
+    const archiveHubBtn =
+      archivePodium.element.querySelector<HTMLButtonElement>("#btn-podium-daily-hub");
+    expect(archiveHubBtn).not.toBeNull();
+    archiveHubBtn?.click();
+    expect(onOpenDailyHubArchive).toHaveBeenCalledWith("archive");
+
+    archivePodium.element.querySelector<HTMLButtonElement>("#btn-daily-podium-share")?.click();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(writeText).toHaveBeenCalledTimes(1);
+    const copiedArchive = String(writeText.mock.calls[0]?.[0] ?? "");
+    expect(copiedArchive).toContain("Try to beat this archived Daily Challenge:");
+    expect(copiedArchive).not.toContain("today's Daily Challenge");
+    expect(copiedArchive).not.toContain("streak");
+    archivePodium.dispose?.();
+  });
+
+  it("hides countdown and streak pill, routes Hub button to archive, and formats archive-aware share text in openDailySummaryModal", async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText },
+      configurable: true,
+    });
+    Object.defineProperty(navigator, "share", {
+      value: undefined,
+      configurable: true,
+    });
+
+    const onOpenDailyHub = vi.fn();
+    const archiveHandle = openDailySummaryModal(root, {
+      country: "US",
+      locale: "en",
+      isArchive: true,
+      result: {
+        dateKey: "2026-12-28",
+        puzzleNumber: 362,
+        score: 215,
+        rank: 2,
+        rounds: ["familiar", "familiar", "very_rare", "rare", "rare"],
+        completedAt: Date.now(),
+      },
+      currentStreak: 4,
+      bestStreak: 6,
+      shareUrl: "https://namesis.app/?daily=2026-12-28&c=US&target=215",
+      onNotify: vi.fn(),
+      onOpenDailyHub,
+    });
+
+    expect(archiveHandle.element.querySelector("#daily-modal-countdown")).toBeNull();
+    expect(archiveHandle.element.textContent).not.toContain("4 day streak");
+    expect(archiveHandle.element.textContent).not.toContain("ET (US Eastern)");
+
+    archiveHandle.element.querySelector<HTMLButtonElement>("#btn-daily-modal-share")?.click();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(writeText).toHaveBeenCalledTimes(1);
+    const copied = String(writeText.mock.calls[0]?.[0] ?? "");
+    expect(copied).toContain("Try to beat this archived Daily Challenge:");
+    expect(copied).not.toContain("today's Daily Challenge");
+    expect(copied).not.toContain("streak");
+
+    archiveHandle.element.querySelector<HTMLButtonElement>("#btn-daily-summary-hub")?.click();
+    expect(onOpenDailyHub).toHaveBeenCalledWith("archive");
+
+    const todayHandle = openDailySummaryModal(root, {
+      country: "US",
+      locale: "en",
+      isArchive: false,
+      result: {
+        dateKey: "2026-12-29",
+        puzzleNumber: 363,
+        score: 280,
+        rank: 1,
+        rounds: ["legendary", "very_rare", "rare", "familiar", "familiar"],
+        completedAt: Date.now(),
+      },
+      currentStreak: 4,
+      bestStreak: 6,
+      shareUrl: "https://namesis.app/?daily=2026-12-29&c=US&target=280",
+      onNotify: vi.fn(),
+      onOpenDailyHub,
+    });
+    expect(todayHandle.element.querySelector("#daily-modal-countdown")).not.toBeNull();
+    expect(todayHandle.element.textContent).toContain("ET (US Eastern)");
+    expect(todayHandle.element.textContent).not.toContain("(ET (US Eastern))");
+    todayHandle.close();
+  });
+
+  it("hides the redundant footer archive switch button in openDailyHubModal when Career Stats are empty", () => {
+    const emptyStorage = loadDailyChallengeState(Date.parse("2026-05-12T12:00:00Z"), "US");
+    const handle = openDailyHubModal(root, {
+      country: "US",
+      todayDateKey: "2026-05-12",
+      storage: emptyStorage,
+      initialTab: "stats",
+      onPlayDate: vi.fn(),
+      onViewResult: vi.fn(),
+    });
+
+    const emptyArchiveBtn = handle.element.querySelector<HTMLButtonElement>(
+      "#btn-daily-hub-empty-archive",
+    );
+    const footerSwitchBtn = handle.element.querySelector<HTMLButtonElement>(
+      "#btn-daily-hub-footer-switch",
+    );
+    expect(emptyArchiveBtn).not.toBeNull();
+    expect(emptyArchiveBtn?.hidden).toBe(false);
+    expect(footerSwitchBtn).not.toBeNull();
+    expect(footerSwitchBtn?.hidden).toBe(true);
+
+    // Switching to Archive tab reveals the footer button to switch back to Stats
+    emptyArchiveBtn?.click();
+    expect(footerSwitchBtn?.hidden).toBe(false);
+
+    // Switching back to Stats tab hides the redundant footer button again
+    footerSwitchBtn?.click();
+    expect(footerSwitchBtn?.hidden).toBe(true);
+
+    handle.close();
   });
 });
