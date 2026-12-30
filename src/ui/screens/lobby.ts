@@ -72,7 +72,7 @@ import {
   resolveGameCountry,
   resolveResultsAutoAdvanceSec,
 } from "@/types";
-import { announcePolite } from "../announcer";
+import { announceAssertive, announcePolite } from "../announcer";
 import { applyUiLocaleAttributes, isolateUiLocaleText } from "../bidi";
 import {
   createPlayerAvatarBadge,
@@ -876,6 +876,7 @@ export function createLobbyScreen(
           const trimmed = guestNickDraft.trim().slice(0, 18);
           if (trimmed.length < 2) {
             guestNickError = t("lobby.guestNickMinError");
+            announceAssertive(guestNickError);
             renderPlayerList(currentRoom);
             playerList.querySelector<HTMLInputElement>("#inp-guest-nick")?.focus();
             return;
@@ -935,7 +936,6 @@ export function createLobbyScreen(
             className: "text-xs font-semibold text-rose-300",
             text: guestNickError ?? "",
             attrs: {
-              role: "alert",
               hidden: !guestNickError,
             },
           });
@@ -2138,7 +2138,7 @@ export function createLobbyScreen(
       spectatorClaimNickError = el("p", {
         id: "spectator-claim-nick-error",
         className: "text-xs font-semibold text-rose-300 text-center",
-        attrs: { role: "alert", hidden: true },
+        attrs: { hidden: true },
       });
 
       const avatarBadgeSlot = el(
@@ -2203,9 +2203,11 @@ export function createLobbyScreen(
         if (isClaimingSeat || !spectatorClaimNickInput || !spectatorClaimNickError) return;
         const trimmed = spectatorClaimNickInput.value.trim().slice(0, 18);
         if (trimmed.length < 2) {
-          spectatorClaimNickError.textContent = t("lobby.guestNickMinError");
+          const errorMessage = t("lobby.guestNickMinError");
+          spectatorClaimNickError.textContent = errorMessage;
           spectatorClaimNickError.hidden = false;
           setFieldError(spectatorClaimNickInput, "spectator-claim-nick-error", true);
+          announceAssertive(errorMessage);
           spectatorClaimNickInput.focus();
           return;
         }
@@ -2367,7 +2369,6 @@ export function createLobbyScreen(
       id: "lobby-ready-counter",
       className:
         "hidden inline-flex items-center justify-center gap-2 px-4 min-h-[54px] rounded-full bg-emerald-950/90 border border-emerald-500/40 text-emerald-300 text-sm font-bold whitespace-nowrap shadow-md shrink-0",
-      attrs: { role: "status", "aria-live": "polite" },
       dataset: { readyCounter: "true" },
     },
     icon(Check, "w-4 h-4 text-emerald-400 shrink-0"),
@@ -2606,12 +2607,13 @@ export function createLobbyScreen(
 
   let lastPlayerListSignature: string | null = null;
   let lastCanStart: boolean | null = null;
+  let lastReadyCounterKey: string | null = null;
   let lastSettingsSummarySignature: string | null = null;
   let prevMembership = new Map<string, { nickname: string; isBot: boolean }>(
     Object.values(initialRoom.players).map((p) => [p.id, { nickname: p.nickname, isBot: p.isBot }]),
   );
 
-  const announceMembershipDelta = (room: RoomState): void => {
+  const announceMembershipDelta = (room: RoomState): boolean => {
     const nextPlayers = Object.values(room.players);
     const nextMembership = new Map<string, { nickname: string; isBot: boolean }>(
       nextPlayers.map((p) => [p.id, { nickname: p.nickname, isBot: p.isBot }]),
@@ -2633,7 +2635,7 @@ export function createLobbyScreen(
 
     prevMembership = nextMembership;
 
-    if (joined.length === 0 && left.length === 0) return;
+    if (joined.length === 0 && left.length === 0) return false;
 
     if (soloMode) {
       const botCount = nextPlayers.filter((p) => p.isBot).length;
@@ -2653,7 +2655,7 @@ export function createLobbyScreen(
       } else {
         announcePolite(t("lobby.sr.botsUpdated", { countText: botCountText }));
       }
-      return;
+      return true;
     }
 
     const totalCount = nextPlayers.length;
@@ -2681,6 +2683,7 @@ export function createLobbyScreen(
     } else {
       announcePolite(t("lobby.sr.playersUpdated", { countText: totalCountText }));
     }
+    return true;
   };
 
   const patch = (
@@ -2714,7 +2717,7 @@ export function createLobbyScreen(
       lastPlayerListSignature = nextPlayerListSignature;
       renderPlayerList(room);
     }
-    announceMembershipDelta(room);
+    const membershipAnnounced = announceMembershipDelta(room);
 
     if (soloMode && soloAvatarControls) {
       const soloPlayer = Object.values(room.players).find((p) => p.isHost);
@@ -2816,14 +2819,24 @@ export function createLobbyScreen(
       const humanGuests = players.filter((p) => !p.isHost && !p.isBot && p.connected);
       const readyGuestsCount = humanGuests.filter((p) => p.ready === true).length;
       const showReadyCounter = !soloMode && humanGuests.length > 0;
+      const readyCounterKey = showReadyCounter ? `${readyGuestsCount}/${humanGuests.length}` : "";
       readyCounterPill.hidden = !showReadyCounter;
       readyCounterPill.classList.toggle("hidden", !showReadyCounter);
       if (showReadyCounter) {
-        readyCounterText.textContent = t("lobby.readyCounter", {
+        const readyLabel = t("lobby.readyCounter", {
           ready: readyGuestsCount,
           total: humanGuests.length,
         });
+        readyCounterText.textContent = readyLabel;
+        if (
+          lastReadyCounterKey !== null &&
+          lastReadyCounterKey !== readyCounterKey &&
+          !membershipAnnounced
+        ) {
+          announcePolite(readyLabel);
+        }
       }
+      lastReadyCounterKey = readyCounterKey;
 
       const canStart = connectedCount >= 2 && hasValidCustomPool;
       startBtn.disabled = !canStart;
