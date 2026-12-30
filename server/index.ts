@@ -673,12 +673,18 @@ export function createAppServer(options?: AppServerOptions): Server {
       }
 
       if (pathname === "/api/room") {
-        await handleWebApiHandler(req, res, "/api/room", handleRoomRequest, {
-          allowedMethods: ["POST"],
-          maxBodyBytes: MAX_REQUEST_BODY_BYTES,
-          compress: true,
-          compressThresholdBytes: apiCompressionThresholdBytes,
-        });
+        await handleWebApiHandler(
+          req,
+          res,
+          "/api/room",
+          (webReq) => handleRoomRequest(webReq, { ip: req.socket.remoteAddress ?? undefined }),
+          {
+            allowedMethods: ["POST"],
+            maxBodyBytes: MAX_REQUEST_BODY_BYTES,
+            compress: true,
+            compressThresholdBytes: apiCompressionThresholdBytes,
+          },
+        );
         return;
       }
 
