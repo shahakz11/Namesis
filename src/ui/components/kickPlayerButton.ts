@@ -381,7 +381,7 @@ export function getStandingsKickSignature(
     .sort((a, b) => a.id.localeCompare(b.id))
     .map(
       (p) =>
-        `${p.id}|${p.nickname}|${p.score}|${p.bestRarityCount ?? ""}|${p.firstPlaceCount}|${p.isHost ? 1 : 0}|${p.isBot ? 1 : 0}|${p.connected ? 1 : 0}|${p.avatarEmoji ?? ""}|${p.avatarColor ?? ""}|${p.botEmoji ?? ""}`,
+        `${p.id}|${p.nickname}|${p.score}|${p.bestRarityCount ?? ""}|${p.firstPlaceCount}|${p.isHost ? 1 : 0}|${p.isBot ? 1 : 0}|${p.connected ? 1 : 0}|${p.ready ? 1 : 0}|${p.avatarEmoji ?? ""}|${p.avatarColor ?? ""}|${p.botEmoji ?? ""}`,
     )
     .join("\n")}`;
 }

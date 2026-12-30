@@ -18916,6 +18916,7 @@ describe("Shared kickPlayerButton & roundBadges helpers", () => {
     expect(getStandingsKickSignature([p1, p2], "p2")).not.toBe(sigA);
     expect(getStandingsKickSignature([p1, { ...p2, score: 95 }], null)).not.toBe(sigA);
     expect(getStandingsKickSignature([p1, { ...p2, connected: false }], null)).not.toBe(sigA);
+    expect(getStandingsKickSignature([p1, { ...p2, ready: true }], null)).not.toBe(sigA);
   });
 
   it("reconcileStandingsKickRender skips unchanged signatures, bypasses skip for focus targets, and disarms disconnected players", () => {
@@ -24176,6 +24177,233 @@ describe("PWA manifest metadata, iOS capability tag, and ?mode= startup shortcut
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  describe("Podium rematch ready check", () => {
+    it("renders #btn-podium-ready for connected human guests, updates aria-pressed, counter, and standings ready badges via patch", () => {
+      const root = document.createElement("div");
+      document.body.appendChild(root);
+
+      const room = createRoomState("PRDY1", { hostPlays: true });
+      room.phase = "podium";
+      room.players["p_host"] = makePlayer({
+        id: "p_host",
+        nickname: "מאיה",
+        isHost: true,
+        score: 300,
+      });
+      room.players["p_g1"] = makePlayer({
+        id: "p_g1",
+        nickname: "נועה",
+        score: 240,
+        ready: false,
+      });
+      room.players["p_g2"] = makePlayer({
+        id: "p_g2",
+        nickname: "ליאם",
+        score: 200,
+        ready: true,
+      });
+
+      const onToggleReady = vi.fn((nextReady: boolean) => {
+        room.players["p_g1"]!.ready = nextReady;
+        podium.patch(room);
+      });
+
+      const podium = createPodiumScreen(room, "player", "p_g1", "https://namesis.app/?room=PRDY1", {
+        onPlayAgain: vi.fn(),
+        onReturnHome: vi.fn(),
+        onNotify: vi.fn(),
+        onPlayCue: vi.fn(),
+        onToggleReady,
+      });
+      root.replaceChildren(podium.element);
+
+      const readyBtn = root.querySelector<HTMLButtonElement>("#btn-podium-ready");
+      const counter = root.querySelector<HTMLElement>("#podium-ready-counter");
+      expect(readyBtn).not.toBeNull();
+      expect(readyBtn?.getAttribute("aria-pressed")).toBe("false");
+      expect(readyBtn?.textContent).toBe("מוכן למשחק חוזר!");
+      expect(counter?.hidden).toBe(false);
+      expect(counter?.textContent).toContain("1/2 מוכנים");
+
+      // Standings shows ready badge on p_g2 only initially
+      expect(
+        root.querySelector('[data-podium-standing-player-id="p_g2"] [data-ready-badge="true"]'),
+      ).not.toBeNull();
+      expect(
+        root.querySelector('[data-podium-standing-player-id="p_g1"] [data-ready-badge="true"]'),
+      ).toBeNull();
+
+      // Click to mark ready
+      readyBtn!.click();
+      expect(onToggleReady).toHaveBeenCalledWith(true);
+      expect(readyBtn?.getAttribute("aria-pressed")).toBe("true");
+      expect(readyBtn?.textContent).toBe("מוכן למשחק חוזר ✓");
+      expect(counter?.textContent).toContain("2/2 מוכנים");
+      expect(
+        root.querySelector('[data-podium-standing-player-id="p_g1"] [data-ready-badge="true"]'),
+      ).not.toBeNull();
+
+      // Click again to unready
+      readyBtn!.click();
+      expect(onToggleReady).toHaveBeenCalledWith(false);
+      expect(readyBtn?.getAttribute("aria-pressed")).toBe("false");
+      expect(counter?.textContent).toContain("1/2 מוכנים");
+      expect(
+        root.querySelector('[data-podium-standing-player-id="p_g1"] [data-ready-badge="true"]'),
+      ).toBeNull();
+
+      podium.dispose?.();
+      root.remove();
+    });
+
+    it("shows live X/Y ready pill beside #btn-play-again for multiplayer hosts, excludes disconnected/bots, and keeps #btn-play-again enabled", () => {
+      const root = document.createElement("div");
+      document.body.appendChild(root);
+
+      const room = createRoomState("PRDY2", { hostPlays: true });
+      room.phase = "podium";
+      room.players["p_host"] = makePlayer({
+        id: "p_host",
+        nickname: "מאיה",
+        isHost: true,
+        score: 300,
+      });
+      room.players["p_g1"] = makePlayer({
+        id: "p_g1",
+        nickname: "נועה",
+        score: 240,
+        ready: false,
+        connected: true,
+      });
+      room.players["p_g2"] = makePlayer({
+        id: "p_g2",
+        nickname: "ליאם",
+        score: 200,
+        ready: false,
+        connected: true,
+      });
+      room.players["p_offline"] = makePlayer({
+        id: "p_offline",
+        nickname: "עומר",
+        score: 180,
+        ready: true,
+        connected: false,
+      });
+      room.players["bot_1"] = makePlayer({
+        id: "bot_1",
+        nickname: "בוט",
+        score: 150,
+        isBot: true,
+        ready: true,
+        connected: true,
+      });
+
+      const podium = createPodiumScreen(room, "host", "p_host", "https://namesis.app/?room=PRDY2", {
+        onPlayAgain: vi.fn(),
+        onReturnHome: vi.fn(),
+        onNotify: vi.fn(),
+        onPlayCue: vi.fn(),
+        onKickPlayer: vi.fn(),
+      });
+      root.replaceChildren(podium.element);
+
+      const playAgainBtn = root.querySelector<HTMLButtonElement>("#btn-play-again")!;
+      const counter = root.querySelector<HTMLElement>("#podium-ready-counter")!;
+      expect(playAgainBtn.disabled).toBe(false);
+      expect(counter.hidden).toBe(false);
+      expect(counter.textContent).toContain("0/2 מוכנים");
+      expect(root.querySelector("#btn-podium-ready")).toBeNull();
+
+      // Offline and bot players never show ready badges in standings
+      expect(
+        root.querySelector(
+          '[data-podium-standing-player-id="p_offline"] [data-ready-badge="true"]',
+        ),
+      ).toBeNull();
+      expect(
+        root.querySelector('[data-podium-standing-player-id="bot_1"] [data-ready-badge="true"]'),
+      ).toBeNull();
+
+      // Patch ready state update
+      room.players["p_g1"]!.ready = true;
+      podium.patch(room);
+      expect(counter.textContent).toContain("1/2 מוכנים");
+      expect(playAgainBtn.disabled).toBe(false);
+      expect(
+        root.querySelector('[data-podium-standing-player-id="p_g1"] [data-ready-badge="true"]'),
+      ).not.toBeNull();
+
+      // If all connected human guests leave, ready counter hides
+      room.players["p_g1"]!.connected = false;
+      room.players["p_g2"]!.connected = false;
+      podium.patch(room);
+      expect(counter.hidden).toBe(true);
+
+      podium.dispose?.();
+      root.remove();
+    });
+
+    it("keeps spectators on passive #podium-guest-waiting without ready toggle and excludes solo mode", () => {
+      const root = document.createElement("div");
+      document.body.appendChild(root);
+
+      const room = createRoomState("PRDY3", { hostPlays: true });
+      room.phase = "podium";
+      room.players["p_host"] = makePlayer({
+        id: "p_host",
+        nickname: "מאיה",
+        isHost: true,
+        score: 300,
+      });
+      room.players["p_g1"] = makePlayer({
+        id: "p_g1",
+        nickname: "נועה",
+        score: 240,
+        ready: true,
+      });
+
+      const spectatorPodium = createPodiumScreen(
+        room,
+        "spectator",
+        "spec_1",
+        "https://namesis.app/?room=PRDY3",
+        {
+          onPlayAgain: vi.fn(),
+          onReturnHome: vi.fn(),
+          onNotify: vi.fn(),
+          onPlayCue: vi.fn(),
+          onToggleReady: vi.fn(),
+        },
+      );
+      root.replaceChildren(spectatorPodium.element);
+      expect(root.querySelector("#podium-guest-waiting")).not.toBeNull();
+      expect(root.querySelector("#btn-podium-ready")).toBeNull();
+      expect(root.querySelector("#podium-ready-counter")).toBeNull();
+      spectatorPodium.dispose?.();
+
+      const soloPodium = createPodiumScreen(
+        room,
+        "host",
+        "p_host",
+        "https://namesis.app/?room=PRDY3",
+        {
+          onPlayAgain: vi.fn(),
+          onReturnHome: vi.fn(),
+          onNotify: vi.fn(),
+          onPlayCue: vi.fn(),
+        },
+        { soloMode: true },
+      );
+      root.replaceChildren(soloPodium.element);
+      expect(root.querySelector("#btn-podium-ready")).toBeNull();
+      expect(root.querySelector<HTMLElement>("#podium-ready-counter")?.hidden).toBe(true);
+      expect(root.querySelector('[data-ready-badge="true"]')).toBeNull();
+      soloPodium.dispose?.();
+
+      root.remove();
+    });
   });
 
   it("persists selectedHomeCountry across reload while keeping ?daily= deep links in-memory only", () => {
