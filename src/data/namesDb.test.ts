@@ -6,8 +6,8 @@ import {
   UNISEX_NAMES,
   UNISEX_NAMES_COUNT,
 } from "@/data/namesDb";
-import { createRoomState, sanitizeRoomForPeer } from "@/engine";
 import { isValidHebrewName } from "@/engine/normalize";
+import { createRoomState, sanitizeRoomForPeer } from "@/engine/room";
 import {
   DEFAULT_GAME_SETTINGS,
   isValidClientMessage,

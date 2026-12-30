@@ -6,55 +6,62 @@ import { createSoundController } from "@/audio";
 import { CANONICAL_ORIGIN } from "@/config/site";
 import { NAMES_DB, NAMES_DB_COUNT } from "@/data/namesDb";
 import { getLoadedNamesDb } from "@/data/namesMeta";
+import * as botsModule from "@/engine/bots";
+import { getCountryCalibration } from "@/engine/calibration";
 import {
-  createNameDatabase,
-  createRoomState,
   getAllActiveConstraintIds,
   getClassicActiveConstraintIds,
-  getCountryCalibration,
   getSpicyActiveConstraintIds,
+  ROUND_CONSTRAINTS,
+} from "@/engine/constraints";
+import { getDailyDateKey, getDailyPuzzleNumber } from "@/engine/dailyDate";
+import {
+  createNameDatabase,
   loadDefaultNameDatabase,
   loadNameDatabaseForCountry,
-  ROUND_CONSTRAINTS,
-  sanitizeRoomForPeer,
-  scoreRound,
-} from "@/engine";
-import * as botsModule from "@/engine/bots";
-import { getDailyDateKey, getDailyPuzzleNumber } from "@/engine/dailyDate";
+} from "@/engine/database";
+import { createRoomState, sanitizeRoomForPeer } from "@/engine/room";
+import { scoreRound } from "@/engine/scoring";
 import { formatRankOrdinal, getLocale, resetI18nForTests, setLocale, t } from "@/i18n";
+import { createClientTransport } from "@/network/clientTransport";
+import { createHostTransport } from "@/network/hostTransport";
 import {
-  buildInviteUrl,
+  HOST_SESSION_STORAGE_KEY,
+  HOST_SETTINGS_STORAGE_KEY,
+  INVALID_REJOIN_REASON,
+  PLAYER_AVATAR_STORAGE_KEY,
+  PLAYER_PROFILE_STORAGE_KEY,
+  SOLO_NICKNAME_STORAGE_KEY,
+} from "@/network/protocol";
+import {
   buildRulePresetUrl,
+  extractRulePresetFromUrl,
+  loadRulePresets,
+} from "@/network/rulePresets";
+import {
   clearHostSession,
   clearHostSettings,
   clearPlayerSession,
   clearSoloCareerStats,
-  createClientTransport,
-  createHostTransport,
-  extractRoomCodeFromUrl,
-  extractRulePresetFromUrl,
-  HOST_SESSION_STORAGE_KEY,
-  HOST_SETTINGS_STORAGE_KEY,
-  INVALID_REJOIN_REASON,
-  isLocalhostUrl,
   loadHostSession,
   loadHostSettings,
   loadPlayerAvatar,
   loadPlayerProfile,
   loadPlayerSession,
-  loadRulePresets,
   loadSoloCareerStats,
-  PLAYER_AVATAR_STORAGE_KEY,
-  PLAYER_PROFILE_STORAGE_KEY,
   recordDailyChallengeResult,
-  SOLO_NICKNAME_STORAGE_KEY,
-  sanitizeBaseUrl,
   saveHostSession,
   saveHostSettings,
   savePlayerAvatar,
   savePlayerProfile,
   savePlayerSession,
-} from "@/network";
+} from "@/network/storage";
+import {
+  buildInviteUrl,
+  extractRoomCodeFromUrl,
+  isLocalhostUrl,
+  sanitizeBaseUrl,
+} from "@/network/url";
 import { type DiagnosticRecord, registerDiagnosticSink } from "@/telemetry/diagnostics";
 import {
   AVATAR_COLORS,
@@ -207,13 +214,20 @@ vi.mock("@/data/namesMeta", async (importOriginal) => {
   };
 });
 
-vi.mock("@/engine", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/engine")>();
+vi.mock("@/engine/database", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/engine/database")>();
   return {
     ...actual,
     createNameDatabase: vi.fn(actual.createNameDatabase),
     loadDefaultNameDatabase: vi.fn(actual.loadDefaultNameDatabase),
     loadNameDatabaseForCountry: vi.fn(actual.loadNameDatabaseForCountry),
+  };
+});
+
+vi.mock("@/engine/scoring", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/engine/scoring")>();
+  return {
+    ...actual,
     scoreRound: vi.fn(actual.scoreRound),
   };
 });
@@ -227,59 +241,58 @@ vi.mock("@/i18n", async (importOriginal) => {
 });
 
 // Mock network transport so UI tests remain 100% hermetic (no real PeerJS / sockets)
-vi.mock("@/network", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/network")>();
-  return {
-    ...actual,
-    createHostTransport: vi.fn((callbacks) => {
-      let currentCode = "";
-      let currentToken = "mock_relay_token";
-      return {
-        get status() {
-          return "ready" as const;
-        },
-        get roomCode() {
-          return currentCode;
-        },
-        get relayHostToken() {
-          return currentToken;
-        },
-        start(code: string, persistedRelayHostToken?: string) {
-          currentCode = code;
-          if (persistedRelayHostToken) {
-            currentToken = persistedRelayHostToken;
-          }
-          callbacks.onPeerStatusChange("ready", code);
-        },
-        reconnect: vi.fn(),
-        broadcast: vi.fn(),
-        kickPeer: vi.fn(),
-        dispose: vi.fn(),
-      };
-    }),
-    createClientTransport: vi.fn(() => ({
+vi.mock("@/network/hostTransport", () => ({
+  createHostTransport: vi.fn((callbacks) => {
+    let currentCode = "";
+    let currentToken = "mock_relay_token";
+    return {
       get status() {
-        return "connecting" as const;
+        return "ready" as const;
       },
-      get isLocalTab() {
-        return false;
+      get roomCode() {
+        return currentCode;
       },
-      get reconnectState() {
-        return {
-          state: "idle" as const,
-          attempt: 0,
-          maxAttempts: 3,
-          reason: null,
-        };
+      get relayHostToken() {
+        return currentToken;
       },
-      connect: vi.fn(),
-      reconnect: vi.fn(() => true),
-      submitGuess: vi.fn(() => Promise.resolve(true)),
-      leave: vi.fn(),
+      start(code: string, persistedRelayHostToken?: string) {
+        currentCode = code;
+        if (persistedRelayHostToken) {
+          currentToken = persistedRelayHostToken;
+        }
+        callbacks.onPeerStatusChange("ready", code);
+      },
+      reconnect: vi.fn(),
+      broadcast: vi.fn(),
+      kickPeer: vi.fn(),
       dispose: vi.fn(),
-    })),
-  };
-});
+    };
+  }),
+}));
+
+vi.mock("@/network/clientTransport", () => ({
+  createClientTransport: vi.fn(() => ({
+    get status() {
+      return "connecting" as const;
+    },
+    get isLocalTab() {
+      return false;
+    },
+    get reconnectState() {
+      return {
+        state: "idle" as const,
+        attempt: 0,
+        maxAttempts: 3,
+        reason: null,
+      };
+    },
+    connect: vi.fn(),
+    reconnect: vi.fn(() => true),
+    submitGuess: vi.fn(() => Promise.resolve(true)),
+    leave: vi.fn(),
+    dispose: vi.fn(),
+  })),
+}));
 
 function makePlayer(overrides: Partial<Player> & { id: string; nickname: string }): Player {
   return {
@@ -4820,7 +4833,7 @@ describe("Lobby Mode Selector (Classic, Spicy & Open)", () => {
 
   it("applies spicy and none presets from lobby through round 1 constraint selection", async () => {
     vi.useFakeTimers();
-    const { createHostTransport } = await import("@/network");
+    const { createHostTransport } = await import("@/network/hostTransport");
     const hostTransportMock = vi.mocked(createHostTransport);
     hostTransportMock.mockClear();
 
@@ -5149,7 +5162,7 @@ describe("Lobby Mode Selector (Classic, Spicy & Open)", () => {
 
   it("preserves custom mode and customConstraintPool across solo-to-multiplayer transition and starts round 1 from pool", async () => {
     vi.useFakeTimers();
-    const { createHostTransport } = await import("@/network");
+    const { createHostTransport } = await import("@/network/hostTransport");
     const hostTransportMock = vi.mocked(createHostTransport);
     hostTransportMock.mockClear();
 
@@ -6365,7 +6378,8 @@ describe("Editable Submitted Guesses Until Round Locks", () => {
     vi.useFakeTimers();
     resetMemoryStoreForTests();
 
-    const actualNetwork = await vi.importActual<typeof import("@/network")>("@/network");
+    const actualNetwork =
+      await vi.importActual<typeof import("@/network/hostTransport")>("@/network/hostTransport");
     const relayFetch = async (input: string, init?: RequestInit): Promise<Response> => {
       const req = new Request(`https://namesis.netlify.app${input}`, {
         method: init?.method ?? "POST",
@@ -6508,7 +6522,8 @@ describe("Editable Submitted Guesses Until Round Locks", () => {
     vi.useFakeTimers();
     resetMemoryStoreForTests();
 
-    const actualNetwork = await vi.importActual<typeof import("@/network")>("@/network");
+    const actualNetwork =
+      await vi.importActual<typeof import("@/network/hostTransport")>("@/network/hostTransport");
     let hostBroadcastCalls = 0;
     let joinAckCalls = 0;
     const relayFetch = async (input: string, init?: RequestInit): Promise<Response> => {

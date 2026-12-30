@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { createRoomState } from "@/engine";
+import { createRoomState } from "@/engine/room";
 import type { Player, RoomState } from "@/types";
 import { createInputScreen } from "./screens/input";
 

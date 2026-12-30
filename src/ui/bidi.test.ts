@@ -6,7 +6,8 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { createRoomState, getRarityTier } from "@/engine";
+import { createRoomState } from "@/engine/room";
+import { getRarityTier } from "@/engine/scoring";
 import { resetI18nForTests, setLocale } from "@/i18n";
 import type { GameCountry, RoundResult, UiLocale } from "@/types";
 import {

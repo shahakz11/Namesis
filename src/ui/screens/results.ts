@@ -27,14 +27,11 @@ import {
   Zap,
 } from "lucide";
 import { getCountryMeta } from "@/data/countryMeta";
-import {
-  evaluateShadowGuess,
-  getConstraintById,
-  getCountryCalibration,
-  loadNameDatabaseForCountry,
-  rankLeaderboard,
-  type ShadowGuessEvaluation,
-} from "@/engine";
+import { getCountryCalibration } from "@/engine/calibration";
+import { getConstraintById } from "@/engine/constraints";
+import { loadNameDatabaseForCountry } from "@/engine/database";
+import { rankLeaderboard } from "@/engine/scoring";
+import { evaluateShadowGuess, type ShadowGuessEvaluation } from "@/engine/shadowGuess";
 import { formatLocalizedList, formatRankOrdinal, t } from "@/i18n";
 import {
   type AppRole,

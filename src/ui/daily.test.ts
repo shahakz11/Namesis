@@ -1,20 +1,20 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { generateDailyConstraints } from "@/engine/daily";
 import {
-  createRoomState,
   DAILY_LAUNCH_DATE_KEY,
-  generateDailyConstraints,
   getDailyDateKey,
   getDailyPuzzleNumber,
   getPreviousDateKey,
-} from "@/engine";
+} from "@/engine/dailyDate";
+import { createRoomState } from "@/engine/room";
 import { resetI18nForTests, setLocale } from "@/i18n";
 import {
   clearDailyChallengeState,
-  extractDailyChallengeFromUrl,
   loadDailyChallengeState,
   recordDailyChallengeResult,
   savePlayerProfile,
-} from "@/network";
+} from "@/network/storage";
+import { extractDailyChallengeFromUrl } from "@/network/url";
 import { mountNamesisApp } from "./app";
 import { createDailyRarityGrid } from "./components/dailyRarityGrid";
 import { openDailyHubModal, openDailySummaryModal } from "./modals";

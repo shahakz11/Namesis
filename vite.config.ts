@@ -640,11 +640,11 @@ export default defineConfig({
       treeshake: {
         moduleSideEffects: [
           {
-            test: /src[\\/]engine[\\/](?:index|daily|dailyArchive|shareSummary)\.ts$/,
+            test: /src[\\/]engine[\\/](?:daily|dailyArchive|shareSummary)\.ts$/,
             sideEffects: false,
           },
           {
-            test: /src[\\/]network[\\/](?:index|dailyStats|storage|matchRecorder)\.ts$/,
+            test: /src[\\/]network[\\/](?:dailyStats|storage|matchRecorder)\.ts$/,
             sideEffects: false,
           },
           {

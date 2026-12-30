@@ -36,16 +36,7 @@ import {
 } from "lucide";
 import { getCountryMeta } from "@/data/countryMeta";
 import { getLoadedNamesDb } from "@/data/namesMeta";
-import {
-  type CountryCalibrationInput,
-  DAILY_LAUNCH_DATE_KEY,
-  type DailyRoundOutcome,
-  formatDailyCountdown,
-  getCountryCalibration,
-  getDailyPuzzleNumber,
-  getDailyTimezoneLabel,
-  getMsUntilNextDailyReset,
-} from "@/engine";
+import { type CountryCalibrationInput, getCountryCalibration } from "@/engine/calibration";
 import {
   buildDailyArchiveMonthGrid,
   getDailyArchiveMonthBounds,
@@ -53,6 +44,14 @@ import {
   getMonthKeyFromDateKey,
   parseArchiveMonthKey,
 } from "@/engine/dailyArchive";
+import {
+  DAILY_LAUNCH_DATE_KEY,
+  formatDailyCountdown,
+  getDailyPuzzleNumber,
+  getDailyTimezoneLabel,
+  getMsUntilNextDailyReset,
+} from "@/engine/dailyDate";
+import type { DailyRoundOutcome } from "@/engine/dailyRarity";
 import { buildDailyScorecardModel, shareOrDownloadScorecard } from "@/engine/scorecardImage";
 import { formatDailyShareSummary } from "@/engine/shareSummary";
 import { formatRankOrdinal, getLocale, getLocaleDir, type TranslationKey, t } from "@/i18n";

@@ -1,14 +1,16 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { createRoomState } from "@/engine";
+import { createRoomState } from "@/engine/room";
 import { resetI18nForTests, setLocale } from "@/i18n";
+import {
+  PWA_INSTALL_DISMISS_COOLDOWN_MS,
+  PWA_INSTALL_DISMISSED_AT_STORAGE_KEY,
+} from "@/network/protocol";
 import {
   clearPwaInstallDismissedAt,
   isPwaInstallPromptInCooldown,
   loadPwaInstallDismissedAt,
-  PWA_INSTALL_DISMISS_COOLDOWN_MS,
-  PWA_INSTALL_DISMISSED_AT_STORAGE_KEY,
   savePwaInstallDismissedAt,
-} from "@/network";
+} from "@/network/storage";
 import { mountNamesisApp } from "./app";
 import { openIosInstallGuideModal } from "./modals";
 import {

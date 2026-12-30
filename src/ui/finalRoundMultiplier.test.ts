@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { createRoomState } from "@/engine";
+import { createRoomState } from "@/engine/room";
 import { resetI18nForTests, setLocale } from "@/i18n";
 import type { Player, RoomState, RoundResult } from "@/types";
 import { createCountdownScreen } from "./screens/countdown";

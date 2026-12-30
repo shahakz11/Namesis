@@ -28,7 +28,7 @@ import {
   Zap,
 } from "lucide";
 import { getCountryMeta } from "@/data/countryMeta";
-import { getConstraintById, validateLiveInput } from "@/engine";
+import { getConstraintById, validateLiveInput } from "@/engine/constraints";
 import { t } from "@/i18n";
 import { classifyErrorKind, reportDiagnostic } from "@/telemetry/diagnostics";
 import {
