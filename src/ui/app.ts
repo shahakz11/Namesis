@@ -844,6 +844,8 @@ export function mountNamesisApp(
     dbLoadPromises.set(country, pending);
     return pending;
   };
+  const getNamesDbLoadErrToast = (): string =>
+    t(connectivity.isOffline() ? "app.namesDbOfflineErr" : "app.namesDbLoadErr");
 
   const createLazySoundController = (): SoundController => {
     const preloaded = audioLoader.get();
@@ -947,6 +949,25 @@ export function mountNamesisApp(
   const getDefaultHostNickname = (): string => t("role.host");
   const getDefaultSpectatorNickname = (): string => t("role.spectator");
 
+  const relocalizeDefaultNickname = (value: string): string | null => {
+    const trimmed = value.trim();
+    if (
+      trimmed === tLocale("he", "role.host") ||
+      trimmed === tLocale("en", "role.host") ||
+      trimmed === "Host"
+    ) {
+      return getDefaultHostNickname();
+    }
+    if (
+      trimmed === tLocale("he", "app.defaultPlayerNick") ||
+      trimmed === tLocale("en", "app.defaultPlayerNick") ||
+      trimmed === "Player"
+    ) {
+      return t("app.defaultPlayerNick");
+    }
+    return null;
+  };
+
   let hostNickname = getDefaultHostNickname();
   let isLocaleRerender = false;
   let reopenActiveModalForLocale: (() => void) | null = null;
@@ -964,7 +985,15 @@ export function mountNamesisApp(
   let peerStatus: PeerStatus = "idle";
   const publicBaseUrl = detectSafeBaseUrl() ?? "";
   let isJoining = false;
-  let homeError = "";
+  type HomeJoinRejectDescriptor = Pick<
+    Extract<HostToClientMessage, { type: "JOIN_ACK" }>,
+    "reasonCode" | "reason" | "canSpectate"
+  >;
+  type HomeErrorDescriptor =
+    | { kind: "i18n"; key: TranslationKey }
+    | { kind: "joinReject"; ack: HomeJoinRejectDescriptor }
+    | { kind: "wireError"; code: string; message: string };
+  let homeError: HomeErrorDescriptor | null = null;
   let homeErrorField: HomeJoinErrorField = null;
   let homeCanSpectate = false;
   let homeSpectatorCount = 0;
@@ -1029,6 +1058,7 @@ export function mountNamesisApp(
   let roundExtensionsUsed = 0;
   const RESULTS_AUTO_ADVANCE_EXTENSION_MS = 10_000;
   let resultsAutoAdvanceStartedToken = -1;
+  let resultsRevealCompletedToken = -1;
   let resultsAutoAdvancePauseReason: ResultsAutoAdvancePauseReason | null = null;
   let pendingFlushBotsOnRetry = false;
   const pendingBotGuesses = new Map<string, string>();
@@ -2549,7 +2579,7 @@ export function mountNamesisApp(
           errorKind: classifyErrorKind(err),
         });
         if (!disposed && room && role === "host" && room.code === roomCode) {
-          showToast(t("app.namesDbLoadErr"));
+          showToast(getNamesDbLoadErrToast());
         }
       });
   };
@@ -3126,7 +3156,12 @@ export function mountNamesisApp(
       room.isFinalizingRound = false;
       room.scoringError = {
         kind: failureStage,
-        message: failureStage === "db_load_failed" ? t("se.db") : t("se.calc"),
+        message:
+          failureStage === "db_load_failed"
+            ? connectivity.isOffline()
+              ? t("se.dbOffline")
+              : t("se.db")
+            : t("se.calc"),
         occurredAt: Date.now(),
       };
       broadcastHostRoom({ immediateStorage: true });
@@ -3268,6 +3303,7 @@ export function mountNamesisApp(
     clearPendingBotGuesses();
     stopPhaseTimer();
     resultsAutoAdvanceStartedToken = -1;
+    resultsRevealCompletedToken = -1;
     resultsAutoAdvancePauseReason = null;
     activeDailyChallenge = null;
     lastDailyPodiumInfo = null;
@@ -4098,7 +4134,7 @@ export function mountNamesisApp(
           errorKind: classifyErrorKind(err),
         });
         if (!disposed && screen === "room" && role === "host") {
-          showToast(t("app.namesDbLoadErr"));
+          showToast(getNamesDbLoadErrToast());
         }
       });
 
@@ -4295,7 +4331,7 @@ export function mountNamesisApp(
           errorKind: classifyErrorKind(err),
         });
         if (!disposed && screen === "room" && role === "host") {
-          showToast(t("app.namesDbLoadErr"));
+          showToast(getNamesDbLoadErrToast());
         }
       });
       restoredRoom.isLocked = Boolean(restoredRoom.isLocked);
@@ -4531,6 +4567,18 @@ export function mountNamesisApp(
     return fallbackMessage || t(context === "home" ? "we.homeDef" : "we.roomDef");
   };
 
+  const resolveHomeErrorMessage = (error: HomeErrorDescriptor | null = homeError): string => {
+    if (!error) return "";
+    switch (error.kind) {
+      case "i18n":
+        return t(error.key);
+      case "joinReject":
+        return localizeJoinRejectReason(error.ack);
+      case "wireError":
+        return localizeWireError(error.code, error.message, "home");
+    }
+  };
+
   const joinExistingRoom = (
     rawCode: string,
     rawNickname: string,
@@ -4539,13 +4587,14 @@ export function mountNamesisApp(
   ): void => {
     if (connectivity.isOffline()) {
       sound.unlock();
-      homeError = t("offJ");
+      homeError = { kind: "i18n", key: "offJ" };
       homeErrorField = null;
       homeCanSpectate = false;
       homeSpectatorCount = 0;
+      const errorMessage = resolveHomeErrorMessage();
       mountedView?.home?.setOffline(true);
-      mountedView?.home?.updateJoinStatus(false, homeError, null);
-      showToast(homeError);
+      mountedView?.home?.updateJoinStatus(false, errorMessage, null);
+      showToast(errorMessage);
       return;
     }
     const allowFreshFallback = options.allowFreshFallback ?? true;
@@ -4569,19 +4618,19 @@ export function mountNamesisApp(
     }
 
     if (!isValidRoomCode(code)) {
-      homeError = t("app.invalidRoomCode");
+      homeError = { kind: "i18n", key: "app.invalidRoomCode" };
       homeErrorField = "room";
       homeCanSpectate = false;
       homeSpectatorCount = 0;
-      mountedView?.home?.updateJoinStatus(false, homeError, homeErrorField);
+      mountedView?.home?.updateJoinStatus(false, resolveHomeErrorMessage(), homeErrorField);
       return;
     }
     if (!asSpectator && (nickname.length < 2 || nickname.length > 18)) {
-      homeError = t("app.invalidNickname");
+      homeError = { kind: "i18n", key: "app.invalidNickname" };
       homeErrorField = "nick";
       homeCanSpectate = false;
       homeSpectatorCount = 0;
-      mountedView?.home?.updateJoinStatus(false, homeError, homeErrorField);
+      mountedView?.home?.updateJoinStatus(false, resolveHomeErrorMessage(), homeErrorField);
       return;
     }
 
@@ -4594,7 +4643,7 @@ export function mountNamesisApp(
 
     teardownTransports();
     isJoining = true;
-    homeError = "";
+    homeError = null;
     homeErrorField = null;
     homeCanSpectate = false;
     homeSpectatorCount = 0;
@@ -4622,9 +4671,9 @@ export function mountNamesisApp(
       if (isJoining && screen === "home") {
         isJoining = false;
         teardownTransports();
-        homeError = t("app.joinFailedHelp");
+        homeError = { kind: "i18n", key: "app.joinFailedHelp" };
         homeErrorField = "form";
-        mountedView?.home?.updateJoinStatus(false, homeError, homeErrorField);
+        mountedView?.home?.updateJoinStatus(false, resolveHomeErrorMessage(), homeErrorField);
       }
     }, JOIN_TIMEOUT_MS);
 
@@ -4697,14 +4746,21 @@ export function mountNamesisApp(
               mountedView?.home?.clearDeepLink({ preserveRoomCode: true });
             }
             teardownTransports();
-            homeError = localizeJoinRejectReason(ack);
+            homeError = {
+              kind: "joinReject",
+              ack: {
+                reasonCode: ack.reasonCode,
+                reason: ack.reason,
+                canSpectate: ack.canSpectate,
+              },
+            };
             homeErrorField = "form";
             homeCanSpectate = Boolean(ack.canSpectate);
             homeSpectatorCount =
               typeof ack.spectatorCount === "number" && ack.spectatorCount > 0
                 ? ack.spectatorCount
                 : 0;
-            mountedView?.home?.updateJoinStatus(false, homeError, homeErrorField, {
+            mountedView?.home?.updateJoinStatus(false, resolveHomeErrorMessage(), homeErrorField, {
               canSpectate: homeCanSpectate,
               spectatorCount: homeSpectatorCount,
             });
@@ -4788,11 +4844,11 @@ export function mountNamesisApp(
               return;
             }
             isJoining = false;
-            homeError = localizeWireError(errCode, message, "home");
+            homeError = { kind: "wireError", code: errCode, message };
             homeErrorField = "form";
             homeCanSpectate = false;
             homeSpectatorCount = 0;
-            mountedView?.home?.updateJoinStatus(false, homeError, homeErrorField);
+            mountedView?.home?.updateJoinStatus(false, resolveHomeErrorMessage(), homeErrorField);
           } else {
             mountedView?.lobby?.resetClaimPending?.();
             showToast(localizeWireError(errCode, message, "room"));
@@ -4859,12 +4915,13 @@ export function mountNamesisApp(
           if (disposed || transportGen !== transportGeneration) return;
           clearJoinTimeout();
           isJoining = false;
-          homeError = t("app.clientLoadErr");
+          homeError = { kind: "i18n", key: "app.clientLoadErr" };
           homeErrorField = "form";
           homeCanSpectate = false;
           homeSpectatorCount = 0;
-          mountedView?.home?.updateJoinStatus(false, homeError, homeErrorField);
-          showToast(homeError);
+          const errorMessage = resolveHomeErrorMessage();
+          mountedView?.home?.updateJoinStatus(false, errorMessage, homeErrorField);
+          showToast(errorMessage);
         });
     }
   };
@@ -5180,6 +5237,7 @@ export function mountNamesisApp(
     teardownTransports();
     room = null;
     roundExtensionsUsed = 0;
+    resultsRevealCompletedToken = -1;
     screen = "home";
     hasRoomHistoryGuard = false;
     isSoloSession = false;
@@ -5190,7 +5248,7 @@ export function mountNamesisApp(
     peerStatus = "idle";
     hostHadConnectionDrop = false;
     isJoining = false;
-    homeError = "";
+    homeError = null;
     homeErrorField = null;
     homeCanSpectate = false;
     homeSpectatorCount = 0;
@@ -5467,7 +5525,7 @@ export function mountNamesisApp(
       const targetKey = "home";
       if (mountedView?.key === targetKey) {
         mountedView.home?.setOffline(connectivity.isOffline());
-        mountedView.home?.updateJoinStatus(isJoining, homeError, homeErrorField, {
+        mountedView.home?.updateJoinStatus(isJoining, resolveHomeErrorMessage(), homeErrorField, {
           canSpectate: homeCanSpectate,
           spectatorCount: homeSpectatorCount,
         });
@@ -5527,7 +5585,7 @@ export function mountNamesisApp(
           initialAvatar: preferredAvatar,
           isDeepLinked,
           isJoining,
-          errorMessage: homeError,
+          errorMessage: resolveHomeErrorMessage(),
           errorField: homeErrorField,
           canSpectate: homeCanSpectate,
           spectatorCount: homeSpectatorCount,
@@ -5767,7 +5825,7 @@ export function mountNamesisApp(
                 selectedHomeCountry = nextCountry;
                 void ensureHostDb(nextCountry).catch(() => {
                   if (!disposed && screen === "room" && role === "host") {
-                    showToast(t("app.namesDbLoadErr"));
+                    showToast(getNamesDbLoadErrToast());
                   }
                 });
               }
@@ -6066,7 +6124,11 @@ export function mountNamesisApp(
             },
             onKickPlayer: (pid) => kickPlayerFromRoom(pid),
           },
-          { soloMode: isSoloSession, locale: getActiveUiLocale() },
+          {
+            soloMode: isSoloSession,
+            locale: getActiveUiLocale(),
+            isOffline: () => connectivity.isOffline(),
+          },
         );
         finishRoomMount(
           {
@@ -6093,6 +6155,7 @@ export function mountNamesisApp(
     }
 
     if (effectivePhase === "results") {
+      const shouldSkipReveal = isLocaleRerender && resultsRevealCompletedToken === room.roundToken;
       const mountResults = (mod: typeof import("./screens/results")): void => {
         if (!isMountCurrent() || !room) return;
         const resultsView = mod.createResultsScreen(
@@ -6105,7 +6168,12 @@ export function mountNamesisApp(
             onPlayCue: playCue,
             onKickPlayer: (pid) => kickPlayerFromRoom(pid),
             onSendReaction: isSoloSession ? undefined : (emoji) => sendLocalReaction(emoji),
-            onRevealComplete: () => startResultsAutoAdvanceIfEligible(),
+            onRevealComplete: () => {
+              if (room) {
+                resultsRevealCompletedToken = room.roundToken;
+              }
+              startResultsAutoAdvanceIfEligible();
+            },
             onTogglePauseAutoAdvance: () => togglePauseResultsAutoAdvance(),
             onExtendAutoAdvance: () => extendResultsAutoAdvance(),
             onSmartPauseAutoAdvance: (reason) => pauseResultsAutoAdvance(reason),
@@ -6116,6 +6184,7 @@ export function mountNamesisApp(
             dailyChallenge: Boolean(activeDailyChallenge),
             getAutoAdvancePauseReason: () => resultsAutoAdvancePauseReason,
             locale: getActiveUiLocale(),
+            skipReveal: shouldSkipReveal,
           },
         );
         finishRoomMount(
@@ -6271,6 +6340,75 @@ export function mountNamesisApp(
     const draftRoom = root.querySelector<HTMLInputElement>("#inp-room")?.value ?? "";
     const draftNick = root.querySelector<HTMLInputElement>("#inp-nick")?.value ?? "";
     const draftGuess = root.querySelector<HTMLInputElement>("#inp-guess")?.value ?? "";
+    const hadVisibleHomeError =
+      screen === "home" && Boolean(root.querySelector("#home-error-banner:not([hidden])"));
+
+    const nextDefaultHostNick = relocalizeDefaultNickname(hostNickname);
+    if (nextDefaultHostNick) {
+      hostNickname = nextDefaultHostNick;
+    }
+
+    if (role === "host" && room) {
+      let roomPlayersChanged = false;
+      const hId = hostPlayerIdFor(room.code);
+      const hostPlayer = getOwnRecordValue(room.players, hId);
+      if (hostPlayer) {
+        const nextPlayerDefaultNick = relocalizeDefaultNickname(hostPlayer.nickname);
+        if (nextPlayerDefaultNick && nextPlayerDefaultNick !== hostPlayer.nickname) {
+          const roomEngine = roomEngineLoader.get();
+          hostPlayer.nickname = roomEngine
+            ? roomEngine.disambiguateNickname(
+                nextPlayerDefaultNick,
+                room.players,
+                hId,
+                getActiveUiLocale(),
+              )
+            : nextPlayerDefaultNick;
+          roomPlayersChanged = true;
+        }
+      }
+
+      if (Object.values(room.players).some((p) => p.isBot)) {
+        const syncBots = botsLoader.get();
+        if (syncBots) {
+          room.players = syncBots.relocalizeBotsForCountry(
+            room.players,
+            room.settings.country,
+            getActiveUiLocale(),
+          );
+          roomPlayersChanged = true;
+        } else {
+          const targetRoomCode = room.code;
+          void botsLoader
+            .load()
+            .then((botsMod) => {
+              if (disposed || !room || role !== "host" || room.code !== targetRoomCode) {
+                return;
+              }
+              if (!Object.values(room.players).some((p) => p.isBot)) {
+                return;
+              }
+              room.players = botsMod.relocalizeBotsForCountry(
+                room.players,
+                room.settings.country,
+                getActiveUiLocale(),
+              );
+              broadcastHostRoom();
+              patchActiveRoomView();
+            })
+            .catch(() => {
+              if (disposed || !room || role !== "host" || room.code !== targetRoomCode) {
+                return;
+              }
+              showToast(t("app.botsLoadErr"));
+            });
+        }
+      }
+
+      if (roomPlayersChanged) {
+        broadcastHostRoom();
+      }
+    }
 
     toastRegion.setAttribute("aria-label", t("nav.toastsAria"));
     skipLink.textContent = t("nav.skipToMain");
@@ -6302,6 +6440,12 @@ export function mountNamesisApp(
         nextNickInput.value = draftNick;
         nextNickInput.dispatchEvent(new Event("input", { bubbles: true }));
       }
+    }
+    if (screen === "home" && hadVisibleHomeError && homeError) {
+      mountedView?.home?.updateJoinStatus(isJoining, resolveHomeErrorMessage(), homeErrorField, {
+        canSpectate: homeCanSpectate,
+        spectatorCount: homeSpectatorCount,
+      });
     }
     if (draftGuess) {
       const nextGuessInput = root.querySelector<HTMLInputElement>("#inp-guess");
@@ -6387,8 +6531,8 @@ export function mountNamesisApp(
     syncOfflineIndicator();
     announcePolite(t(online ? "onA" : "offA"));
     mountedView?.home?.setOffline(!online);
-    if (online && homeError === t("offJ")) {
-      homeError = "";
+    if (online && homeError?.kind === "i18n" && homeError.key === "offJ") {
+      homeError = null;
       homeErrorField = null;
       mountedView?.home?.updateJoinStatus(isJoining, "", null);
     }
