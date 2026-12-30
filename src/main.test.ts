@@ -996,13 +996,13 @@ describe("index.html async fonts, pre-paint localization, noscript, and PWA meta
     document.body.innerHTML = "";
   });
 
-  it("includes bilingual social metadata with og:locale:alternate en_US and bilingual PWA manifest preserving Hebrew defaults", () => {
+  it("includes bilingual social metadata with og:locale:alternate en_US and direction-neutral bilingual PWA manifest", () => {
     expect(indexHtml).toContain('<meta property="og:locale" content="he_IL" />');
     expect(indexHtml).toContain('<meta property="og:locale:alternate" content="en_US" />');
     expect(indexHtml).toMatch(/<title>.*משחק השמות הנדירים.*Rare Names Party Game.*<\/title>/);
 
-    expect(manifestJson.lang).toBe("he");
-    expect(manifestJson.dir).toBe("rtl");
+    expect("lang" in manifestJson).toBe(false);
+    expect(manifestJson.dir).toBe("auto");
     expect(manifestJson.short_name).toBe("Namesis");
     expect(String(manifestJson.name)).toContain("משחק השמות הנדירים");
     expect(String(manifestJson.name)).toContain("Rare Names Party Game");
