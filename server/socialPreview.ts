@@ -1,6 +1,6 @@
 /**
  * Self-contained server-side Open Graph, Twitter Card, and canonical metadata
- * rewriter for shared Namesis links (`?daily=`, `?room=`, `?country=`, `?lang=`).
+ * rewriter for shared Namesis links (`?daily=`, `?preset=`, `?room=`, `?country=`, `?lang=`).
  *
  * Kept intentionally free of `src/` imports so `tsconfig.server.json`
  * (`rootDir: "server"`) compiles cleanly with zero extra runtime dependencies.
@@ -9,6 +9,9 @@
 export const DEFAULT_CANONICAL_ORIGIN = "https://namesis.netlify.app";
 export const MAX_DAILY_CHALLENGE_TARGET_SCORE = 100_000;
 export const MAX_CHALLENGER_NAME_LENGTH = 18;
+export const MAX_RULE_PRESET_NAME_LENGTH = 24;
+export const RULE_PRESET_BIT_COUNT = 17;
+export const MAX_RULE_PRESET_MASK = (1 << RULE_PRESET_BIT_COUNT) - 1;
 
 export type SocialGameCountry = "IL" | "US";
 export type SocialLocale = "he" | "en";
@@ -20,8 +23,16 @@ export interface ParsedDailyChallengeParams {
   readonly challengerName?: string;
 }
 
+export interface ParsedRulePresetParams {
+  readonly maskHex: string;
+  readonly country: SocialGameCountry;
+  readonly ruleCount: number;
+  readonly name?: string;
+}
+
 export interface ParsedSocialQuery {
   readonly daily: ParsedDailyChallengeParams | null;
+  readonly preset: ParsedRulePresetParams | null;
   readonly roomCode: string | null;
   readonly country: SocialGameCountry | null;
   readonly lang: SocialLocale | null;
@@ -48,6 +59,7 @@ export interface SocialPreviewMetadata {
 const DATE_KEY_PATTERN = /^(\d{4})-(\d{2})-(\d{2})$/;
 const ROOM_CODE_PATTERN = /^[A-Za-z0-9]{4,6}$/;
 const STRICT_NON_NEGATIVE_INT_PATTERN = /^\d{1,6}$/;
+const STRICT_PRESET_BITMASK_PATTERN = /^[0-9a-f]{1,5}$/i;
 // biome-ignore lint/suspicious/noControlCharactersInRegex: intentional check to block ASCII control characters in untrusted URL params
 const UNSAFE_CHALLENGER_NAME_PATTERN = /[<>"'`\\\u0000-\u001F\u007F]/;
 
@@ -179,6 +191,58 @@ function sanitizeChallengerName(raw: string | null): string | null | undefined {
   return collapsed.slice(0, MAX_CHALLENGER_NAME_LENGTH);
 }
 
+function sanitizeRulePresetName(raw: string | null): string | null | undefined {
+  if (raw === null) return undefined;
+  if (UNSAFE_CHALLENGER_NAME_PATTERN.test(raw)) {
+    return null;
+  }
+  const collapsed = raw.replace(/\s+/g, " ").trim();
+  if (!collapsed) return undefined;
+  return collapsed.slice(0, MAX_RULE_PRESET_NAME_LENGTH);
+}
+
+function countMaskBits(mask: number): number {
+  let n = mask;
+  let count = 0;
+  while (n > 0) {
+    count += n & 1;
+    n >>>= 1;
+  }
+  return count;
+}
+
+function parseRulePreset(searchParams: URLSearchParams): ParsedRulePresetParams | null {
+  const rawMask = (searchParams.get("preset") ?? "").trim();
+  if (!STRICT_PRESET_BITMASK_PATTERN.test(rawMask)) {
+    return null;
+  }
+
+  const country = parseGameCountry(searchParams.get("c"));
+  if (!country) {
+    return null;
+  }
+
+  const mask = Number.parseInt(rawMask, 16);
+  if (!Number.isSafeInteger(mask) || mask < 1 || mask > MAX_RULE_PRESET_MASK) {
+    return null;
+  }
+
+  const ruleCount = countMaskBits(mask);
+  if (ruleCount < 1) {
+    return null;
+  }
+
+  const safeName = sanitizeRulePresetName(searchParams.get("n"));
+  if (safeName === null) {
+    return null;
+  }
+
+  const maskHex = mask.toString(16);
+  return safeName
+    ? { maskHex, country, ruleCount, name: safeName }
+    : { maskHex, country, ruleCount };
+}
+
 function parseDailyChallenge(searchParams: URLSearchParams): ParsedDailyChallengeParams | null {
   const rawDate = (searchParams.get("daily") ?? "").trim();
   if (!isValidDailyDateKey(rawDate)) {
@@ -219,6 +283,7 @@ function parseDailyChallenge(searchParams: URLSearchParams): ParsedDailyChalleng
 export function parseSocialQuery(searchParams: URLSearchParams): ParsedSocialQuery {
   return {
     daily: parseDailyChallenge(searchParams),
+    preset: parseRulePreset(searchParams),
     roomCode: parseRoomCode(searchParams.get("room")),
     country: parseGameCountry(searchParams.get("country")),
     lang: parseLocale(searchParams.get("lang")),
@@ -279,6 +344,64 @@ export function buildSocialPreviewMetadata(
       : challengerName
         ? `${challengerName} צבר/ה ${targetScore} נקודות באתגר היומי (${countryLabelHe}, ${dateKey}). בחרו את השמות הפרטיים הכי נדירים ב-5 סיבובים ונסו לנצח!`
         : `האם תצליחו לעקוף ${targetScore} נקודות באתגר היומי (${countryLabelHe}, ${dateKey})? בחרו את השמות הפרטיים הכי נדירים ב-5 סיבובים!`;
+
+    return {
+      locale,
+      title,
+      description,
+      canonicalUrl: rootUrl,
+      ogUrl,
+      ogLocale: isEnglish ? "en_US" : "he_IL",
+      ogLocaleAlternate: isEnglish ? "he_IL" : "en_US",
+      ogTitle: title,
+      ogDescription: description,
+      ogImageUrl: imageUrl,
+      ogImageAlt: imageAlt,
+      twitterTitle: title,
+      twitterDescription: description,
+      twitterImageUrl: imageUrl,
+      twitterImageAlt: imageAlt,
+    };
+  }
+
+  if (parsed.preset) {
+    const { maskHex, country, ruleCount, name } = parsed.preset;
+    const locale: SocialLocale = parsed.lang ?? (country === "US" ? "en" : "he");
+    const isEnglish = locale === "en";
+    const imageUrl = `${origin}/${isEnglish ? "og-image-en.jpg" : "og-image.jpg"}`;
+    const imageAlt = isEnglish ? IMAGE_ALT_EN : IMAGE_ALT_HE;
+
+    const ogSearch = new URLSearchParams();
+    ogSearch.set("preset", maskHex);
+    ogSearch.set("c", country);
+    if (name) {
+      ogSearch.set("n", name);
+    }
+    if (parsed.lang) {
+      ogSearch.set("lang", parsed.lang);
+    }
+    const ogUrl = `${rootUrl}?${ogSearch.toString()}`;
+
+    const countryLabelEn = country === "US" ? "U.S." : "Israeli";
+    const countryLabelHe = country === "US" ? "ארה״ב" : "ישראל";
+    const ruleCountEn = ruleCount === 1 ? "1 rule" : `${ruleCount} rules`;
+    const ruleCountHe = ruleCount === 1 ? "חוק אחד" : `${ruleCount} חוקים`;
+
+    const title = isEnglish
+      ? name
+        ? `Namesis Rule Pack: ${name} (${ruleCountEn}) — ${countryLabelEn} Names`
+        : `Namesis Custom Rule Pack (${ruleCountEn}) — ${countryLabelEn} Names`
+      : name
+        ? `חבילת חוקים ב-Namesis: ${name} (${ruleCountHe}) — מאגר ${countryLabelHe}`
+        : `חבילת חוקים מותאמת ב-Namesis (${ruleCountHe}) — מאגר ${countryLabelHe}`;
+
+    const description = isEnglish
+      ? name
+        ? `Play "${name}" on Namesis with ${ruleCountEn} for ${countryLabelEn} first names. Open the link to load this custom rule pack in one click!`
+        : `Play this custom Namesis rule pack with ${ruleCountEn} for ${countryLabelEn} first names. Open the link to load these rules in one click!`
+      : name
+        ? `שחקו בחבילת החוקים "${name}" ב-Namesis עם ${ruleCountHe} למאגר ${countryLabelHe}. פתחו את הקישור כדי לטעון את החוקים בלחיצה אחת!`
+        : `שחקו בחבילת חוקים מותאמת ב-Namesis עם ${ruleCountHe} למאגר ${countryLabelHe}. פתחו את הקישור כדי לטעון את החוקים בלחיצה אחת!`;
 
     return {
       locale,

@@ -901,6 +901,7 @@ function hasDynamicSocialPreview(searchParams: URLSearchParams): boolean {
   const parsed = parseSocialQuery(searchParams);
   return (
     parsed.daily !== null ||
+    parsed.preset !== null ||
     parsed.roomCode !== null ||
     parsed.lang === "en" ||
     parsed.country === "US"

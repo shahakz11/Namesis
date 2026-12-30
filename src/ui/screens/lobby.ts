@@ -16,13 +16,13 @@ import {
   Clock,
   Crown,
   Eye,
-  Link2,
   Lock,
   Pencil,
   Play,
   Plus,
   RefreshCw,
   Settings,
+  Share2,
   TriangleAlert,
   UserPlus,
   Users,
@@ -106,7 +106,6 @@ import { createRadioPillGroup, type RadioPillGroupView } from "../components/rad
 import { createReactionTray } from "../components/reactions";
 import { createRecoveryActionButton } from "../components/recoveryBanner";
 import {
-  copyToClipboard,
   el,
   focusFirstAvailable,
   formatCount,
@@ -115,10 +114,16 @@ import {
   replaceChildrenPreservingFocus,
   setDisabledPreservingFocus,
   setFieldError,
+  shareOrCopy,
   shortcutKeycap,
   transferFocusIfContained,
 } from "../dom";
 import { avatarPickerLoader, constraintsLoader } from "../lazyModules";
+import {
+  createShareActionRow,
+  type ShareActionRowHandle,
+  type ShareIntentPayload,
+} from "../shareIntents";
 
 function formatPlayersHeading(count: number, maxPlayers?: number): string {
   return maxPlayers != null
@@ -1568,6 +1573,7 @@ export function createLobbyScreen(
   let customPresetFeedbackEl: HTMLElement | null = null;
   let customPresetChipsList: HTMLElement | null = null;
   let customPresetCopiedTimer: number | null = null;
+  let customPresetShareRow: ShareActionRowHandle | null = null;
   let renderSavedPresetChips:
     | ((country: CountryCode, activePool: readonly ConstraintId[]) => void)
     | null = null;
@@ -2212,32 +2218,77 @@ export function createLobbyScreen(
       }, 2500);
     };
 
-    const copyRulePresetLink = async (
+    const buildRulePresetSharePayload = (
       ruleIds: readonly ConstraintId[],
       presetName?: string,
-    ): Promise<void> => {
+    ): ShareIntentPayload | null => {
       const country = getRoomCountry();
       const shareBase = initialBaseUrl || detectSafeBaseUrl() || "";
+      const trimmedName = presetName?.trim() || undefined;
       const url = buildRulePresetUrl(shareBase, {
         country,
         ruleIds: [...ruleIds],
-        name: presetName?.trim() || undefined,
+        name: trimmedName,
       });
-      if (!url) {
-        showPresetFeedback(t("lobby.custom.linkCopyError"), true);
-        callbacks.onNotify(t("lobby.custom.linkCopyError"));
+      if (!url) return null;
+
+      const count = ruleIds.length;
+      const title = trimmedName
+        ? t("lobby.custom.shareTitleNamed", { name: trimmedName })
+        : t("lobby.custom.shareTitleUnnamed");
+      const text = trimmedName
+        ? count === 1
+          ? t("lobby.custom.shareTextNamedOne", { name: trimmedName })
+          : t("lobby.custom.shareTextNamed", { name: trimmedName, count })
+        : count === 1
+          ? t("lobby.custom.shareTextUnnamedOne")
+          : t("lobby.custom.shareTextUnnamed", { count });
+
+      return {
+        title,
+        text,
+        url,
+        fallbackText: `${text}\n${url}`,
+      };
+    };
+
+    const handlePresetCopiedFeedback = (): void => {
+      if (disposed) return;
+      showPresetFeedback("");
+      flashPresetLinkCopied();
+      announcePolite(t("lobby.custom.linkCopiedToast"));
+      callbacks.onNotify(t("lobby.custom.linkCopiedToast"));
+    };
+
+    const handlePresetShareError = (): void => {
+      if (disposed) return;
+      showPresetFeedback(t("lobby.custom.linkCopyError"), true);
+      callbacks.onNotify(t("lobby.custom.linkCopyError"));
+    };
+
+    const shareRulePreset = async (
+      ruleIds: readonly ConstraintId[],
+      presetName?: string,
+    ): Promise<void> => {
+      const payload = buildRulePresetSharePayload(ruleIds, presetName);
+      if (!payload) {
+        handlePresetShareError();
         return;
       }
-      const copied = await copyToClipboard(url);
+      const shareData: ShareData = {
+        ...(payload.title ? { title: payload.title } : {}),
+        text: payload.text,
+        ...(payload.url ? { url: payload.url } : {}),
+      };
+      const outcome = await shareOrCopy(shareData, payload.fallbackText ?? payload.text);
       if (disposed) return;
-      if (copied) {
-        showPresetFeedback("");
-        flashPresetLinkCopied();
-        announcePolite(t("lobby.custom.linkCopiedToast"));
-        callbacks.onNotify(t("lobby.custom.linkCopiedToast"));
+      if (outcome === "shared" || outcome === "aborted") {
+        return;
+      }
+      if (outcome === "copied") {
+        handlePresetCopiedFeedback();
       } else {
-        showPresetFeedback(t("lobby.custom.linkCopyError"), true);
-        callbacks.onNotify(t("lobby.custom.linkCopyError"));
+        handlePresetShareError();
       }
     };
 
@@ -2321,27 +2372,29 @@ export function createLobbyScreen(
       },
     });
 
-    const copyCustomPresetLinkBtn = el(
-      "button",
-      {
-        id: "btn-copy-custom-preset-link",
-        className:
-          "min-h-[44px] px-3.5 py-2 rounded-full bg-indigo-950/75 border border-indigo-400/40 hover:bg-indigo-900/75 text-indigo-200 text-xs font-bold inline-flex items-center justify-center gap-1.5 transition active:scale-95 shrink-0",
-        attrs: { type: "button" },
-        on: {
-          click: () => {
-            const country = getRoomCountry();
-            const currentPool = normalizeCustomConstraintPool(
-              currentRoom.settings.customConstraintPool,
-              country,
-            );
-            void copyRulePresetLink(currentPool, customPresetNameInput?.value);
-          },
-        },
+    customPresetShareRow = createShareActionRow({
+      getPayload: () => {
+        const country = getRoomCountry();
+        const currentPool = normalizeCustomConstraintPool(
+          currentRoom.settings.customConstraintPool,
+          country,
+        );
+        return buildRulePresetSharePayload(currentPool, customPresetNameInput?.value);
       },
-      icon(Link2, "w-4 h-4 shrink-0"),
-      el("span", { text: t("lobby.custom.copyLink") }),
-    );
+      onCopied: handlePresetCopiedFeedback,
+      onFailed: handlePresetShareError,
+      onUnavailable: handlePresetShareError,
+      compact: true,
+      includePrimaryAction: true,
+      ariaLabel: t("lobby.custom.shareRowAria"),
+      ids: {
+        container: "custom-preset-share-row",
+        whatsapp: "btn-share-preset-whatsapp",
+        telegram: "btn-share-preset-telegram",
+        x: "btn-share-preset-x",
+        primary: "btn-copy-custom-preset-link",
+      },
+    });
 
     customPresetCopiedPill = el(
       "span",
@@ -2434,11 +2487,11 @@ export function createLobbyScreen(
             dataset: { presetShareId: preset.id },
             on: {
               click: () => {
-                void copyRulePresetLink(preset.ruleIds, preset.name);
+                void shareRulePreset(preset.ruleIds, preset.name);
               },
             },
           },
-          icon(Link2, "w-3.5 h-3.5"),
+          icon(Share2, "w-3.5 h-3.5"),
         );
 
         const deleteBtn = el(
@@ -2505,9 +2558,9 @@ export function createLobbyScreen(
         { className: "flex flex-wrap items-center gap-2" },
         customPresetNameInput,
         saveCustomPresetBtn,
-        copyCustomPresetLinkBtn,
         customPresetCopiedPill,
       ),
+      customPresetShareRow.element,
       customPresetFeedbackEl,
       customPresetChipsList,
     );
@@ -3844,6 +3897,8 @@ export function createLobbyScreen(
         window.clearTimeout(customPresetCopiedTimer);
         customPresetCopiedTimer = null;
       }
+      customPresetShareRow?.dispose();
+      customPresetShareRow = null;
       kickConfirmController.dispose();
       transferArmedPlayerId = null;
       if (isHost && !soloMode && typeof document !== "undefined") {

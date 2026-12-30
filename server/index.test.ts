@@ -1400,6 +1400,41 @@ describe("server/index dynamic social preview metadata and English OG image", ()
     expect(extractCanonicalHref(countryHeHtml)).toBe("https://namesis.netlify.app/");
   });
 
+  it("rewrites ?preset= links with localized metadata while falling back to static HTML for invalid presets", async () => {
+    const usRes = await fetch(`${baseUrl}/?preset=1f&c=US&n=Classic+Mix`);
+    expect(usRes.status).toBe(200);
+    const usHtml = await usRes.text();
+    expect(usHtml).toContain('<html lang="en" dir="ltr">');
+    expect(extractTitle(usHtml)).toContain("Classic Mix");
+    expect(extractTitle(usHtml)).toContain("5 rules");
+    expect(extractMetaContent(usHtml, "property", "og:locale")).toBe("en_US");
+    expect(extractMetaContent(usHtml, "property", "og:image")).toMatch(/\/og-image-en\.jpg$/);
+    expect(extractMetaContent(usHtml, "property", "og:url")).toBe(
+      "https://namesis.netlify.app/?preset=1f&amp;c=US&amp;n=Classic+Mix",
+    );
+    expect(extractCanonicalHref(usHtml)).toBe("https://namesis.netlify.app/");
+
+    const ilRes = await fetch(`${baseUrl}/?preset=7&c=IL`);
+    expect(ilRes.status).toBe(200);
+    const ilHtml = await ilRes.text();
+    expect(ilHtml).toContain('<html lang="he" dir="rtl">');
+    expect(extractTitle(ilHtml)).toContain("3 חוקים");
+    expect(extractMetaContent(ilHtml, "property", "og:locale")).toBe("he_IL");
+    expect(extractMetaContent(ilHtml, "property", "og:image")).toMatch(/\/og-image\.jpg$/);
+    expect(extractCanonicalHref(ilHtml)).toBe("https://namesis.netlify.app/");
+
+    for (const invalidPath of [
+      "/?preset=0&c=US",
+      "/?preset=20000&c=US",
+      "/?preset=1f",
+      "/?preset=1f&c=US&n=%3Cscript%3E",
+    ]) {
+      const invalidRes = await fetch(`${baseUrl}${invalidPath}`);
+      expect(invalidRes.status).toBe(200);
+      expect(await invalidRes.text()).toBe(indexHtmlSource);
+    }
+  });
+
   it("ignores XSS payloads in query params and returns safe default metadata", async () => {
     const res = await fetch(`${baseUrl}/?room=%3Cscript%3E&by=%22%3E%3Csvg%3E`);
     expect(res.status).toBe(200);

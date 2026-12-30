@@ -181,6 +181,50 @@ describe("server/socialPreview", () => {
         lang: null,
       });
     });
+
+    it("parses valid ?preset= queries with 17-bit mask popcount, country, and 24-char safe name", () => {
+      expect(
+        parseSocialQuery(new URLSearchParams("preset=001F&c=us&n=  Classic   Mix  ")).preset,
+      ).toEqual({
+        maskHex: "1f",
+        country: "US",
+        ruleCount: 5,
+        name: "Classic Mix",
+      });
+
+      expect(parseSocialQuery(new URLSearchParams("preset=1ffff&c=IL")).preset).toEqual({
+        maskHex: "1ffff",
+        country: "IL",
+        ruleCount: 17,
+      });
+
+      const truncated = parseSocialQuery(
+        new URLSearchParams("preset=7&c=IL&n=ABCDEFGHIJKLMNOPQRSTUVWXYZ1234"),
+      );
+      expect(truncated.preset).toEqual({
+        maskHex: "7",
+        country: "IL",
+        ruleCount: 3,
+        name: "ABCDEFGHIJKLMNOPQRSTUVWX",
+      });
+    });
+
+    it("rejects invalid preset bitmasks, missing/invalid countries, and unsafe preset names", () => {
+      expect(parseSocialQuery(new URLSearchParams("preset=0&c=US")).preset).toBeNull();
+      expect(parseSocialQuery(new URLSearchParams("preset=20000&c=US")).preset).toBeNull();
+      expect(parseSocialQuery(new URLSearchParams("preset=zzzz&c=US")).preset).toBeNull();
+      expect(parseSocialQuery(new URLSearchParams("preset=1f")).preset).toBeNull();
+      expect(parseSocialQuery(new URLSearchParams("preset=1f&c=FR")).preset).toBeNull();
+
+      for (const unsafe of ["<script>", '"><svg>', "O'Neil", "a\\b", "a`b", "bad\u0007name"]) {
+        const params = new URLSearchParams({
+          preset: "1f",
+          c: "US",
+          n: unsafe,
+        });
+        expect(parseSocialQuery(params).preset).toBeNull();
+      }
+    });
   });
 
   describe("rewriteSocialPreviewHtml", () => {
@@ -392,6 +436,116 @@ describe("server/socialPreview", () => {
       expect(rawJsonLd).not.toContain("&");
       expect(rawJsonLd).not.toContain("<");
       expect(extractJsonLd(output)["description"]).toContain("A&B $& $1");
+    });
+
+    it("rewrites US named ?preset= metadata in English with pack name, rule count, og-image-en.jpg, and root canonical", () => {
+      const output = rewriteSocialPreviewHtml(
+        INDEX_HTML,
+        new URLSearchParams("preset=1f&c=US&n=Classic+Mix"),
+      );
+
+      const title = extractTitle(output);
+      expect(title).toContain("Classic Mix");
+      expect(title).toContain("5 rules");
+      expect(title).toContain("U.S.");
+
+      const desc = extractMetaContent(output, "name", "description");
+      expect(desc).toContain("Classic Mix");
+      expect(desc).toContain("5 rules");
+      expect(desc).toContain("U.S.");
+
+      expect(extractHtmlLangDir(output)).toEqual({ lang: "en", dir: "ltr" });
+      expect(extractCanonicalHref(output)).toBe(`${DEFAULT_CANONICAL_ORIGIN}/`);
+      expect(extractMetaContent(output, "property", "og:locale")).toBe("en_US");
+      expect(extractMetaContent(output, "property", "og:locale:alternate")).toBe("he_IL");
+      expect(extractMetaContent(output, "property", "og:title")).toBe(title);
+      expect(extractMetaContent(output, "property", "og:description")).toBe(desc);
+      expect(extractMetaContent(output, "property", "og:image")).toBe(
+        `${DEFAULT_CANONICAL_ORIGIN}/og-image-en.jpg`,
+      );
+      expect(extractMetaContent(output, "property", "og:image:secure_url")).toBe(
+        `${DEFAULT_CANONICAL_ORIGIN}/og-image-en.jpg`,
+      );
+      expect(extractMetaContent(output, "name", "twitter:title")).toBe(title);
+      expect(extractMetaContent(output, "name", "twitter:description")).toBe(desc);
+      expect(extractMetaContent(output, "name", "twitter:image")).toBe(
+        `${DEFAULT_CANONICAL_ORIGIN}/og-image-en.jpg`,
+      );
+      expect(extractMetaContent(output, "property", "og:url")).toBe(
+        `${DEFAULT_CANONICAL_ORIGIN}/?preset=1f&amp;c=US&amp;n=Classic+Mix`,
+      );
+
+      const jsonLd = extractJsonLd(output);
+      expect(jsonLd["url"]).toBe(`${DEFAULT_CANONICAL_ORIGIN}/`);
+      expect(jsonLd["image"]).toBe(`${DEFAULT_CANONICAL_ORIGIN}/og-image-en.jpg`);
+      expect(jsonLd["description"]).toContain("Classic Mix");
+      expect(jsonLd["description"]).toContain("5 rules");
+      expect(jsonLd["inLanguage"]).toBe("en");
+    });
+
+    it("rewrites IL ?preset= metadata in Hebrew by default and honors lang=en / lang=he overrides", () => {
+      const heOut = rewriteSocialPreviewHtml(INDEX_HTML, new URLSearchParams("preset=7&c=IL"));
+      expect(extractHtmlLangDir(heOut)).toEqual({ lang: "he", dir: "rtl" });
+      expect(extractMetaContent(heOut, "property", "og:locale")).toBe("he_IL");
+      expect(extractMetaContent(heOut, "property", "og:image")).toBe(
+        `${DEFAULT_CANONICAL_ORIGIN}/og-image.jpg`,
+      );
+      expect(extractTitle(heOut)).toContain("3 חוקים");
+      expect(extractTitle(heOut)).toContain("ישראל");
+      expect(extractCanonicalHref(heOut)).toBe(`${DEFAULT_CANONICAL_ORIGIN}/`);
+      expect(extractMetaContent(heOut, "property", "og:url")).toBe(
+        `${DEFAULT_CANONICAL_ORIGIN}/?preset=7&amp;c=IL`,
+      );
+      expect(extractJsonLd(heOut)["inLanguage"]).toBe("he");
+
+      const ilEnOut = rewriteSocialPreviewHtml(
+        INDEX_HTML,
+        new URLSearchParams("preset=1&c=IL&lang=en"),
+      );
+      expect(extractHtmlLangDir(ilEnOut)).toEqual({ lang: "en", dir: "ltr" });
+      expect(extractMetaContent(ilEnOut, "property", "og:locale")).toBe("en_US");
+      expect(extractMetaContent(ilEnOut, "property", "og:image")).toBe(
+        `${DEFAULT_CANONICAL_ORIGIN}/og-image-en.jpg`,
+      );
+      expect(extractTitle(ilEnOut)).toContain("1 rule");
+      expect(extractTitle(ilEnOut)).toContain("Israeli");
+
+      const usHeOut = rewriteSocialPreviewHtml(
+        INDEX_HTML,
+        new URLSearchParams("preset=1&c=US&lang=he"),
+      );
+      expect(extractHtmlLangDir(usHeOut)).toEqual({ lang: "he", dir: "rtl" });
+      expect(extractMetaContent(usHeOut, "property", "og:locale")).toBe("he_IL");
+      expect(extractMetaContent(usHeOut, "property", "og:image")).toBe(
+        `${DEFAULT_CANONICAL_ORIGIN}/og-image.jpg`,
+      );
+      expect(extractTitle(usHeOut)).toContain("חוק אחד");
+      expect(extractTitle(usHeOut)).toContain("ארה״ב");
+    });
+
+    it("falls back to untouched static HTML for invalid preset queries and escapes valid preset names", () => {
+      for (const query of [
+        "preset=0&c=US",
+        "preset=20000&c=US",
+        "preset=1f",
+        "preset=1f&c=FR",
+        "preset=1f&c=US&n=<script>alert(1)</script>",
+      ]) {
+        expect(rewriteSocialPreviewHtml(INDEX_HTML, new URLSearchParams(query))).toBe(INDEX_HTML);
+      }
+
+      const escapedOut = rewriteSocialPreviewHtml(
+        INDEX_HTML,
+        new URLSearchParams({
+          preset: "1f",
+          c: "US",
+          n: "R&D $& Mix",
+        }),
+      );
+      expect(extractTitle(escapedOut)).toContain("R&amp;D $&amp; Mix");
+      const rawJsonLd = extractJsonLdRaw(escapedOut);
+      expect(rawJsonLd).not.toContain("&");
+      expect(extractJsonLd(escapedOut)["description"]).toContain("R&D $& Mix");
     });
 
     it("returns null metadata for default root/he/IL-only params", () => {

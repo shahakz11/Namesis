@@ -1,9 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createRoomState } from "@/engine/room";
 import { ensureDeferredEnglishCatalog, setLocale, t } from "@/i18n";
+import { clearRulePresets, extractRulePresetFromUrl, saveRulePreset } from "@/network/rulePresets";
 import type { Player } from "@/types";
 import { createInvitePanel } from "./components/invitePanel";
 import { openDailySummaryModal, openRoomInviteModal } from "./modals";
+import { createLobbyScreen } from "./screens/lobby";
 import { createPodiumScreen } from "./screens/podium";
 import {
   buildChannelShareUrl,
@@ -515,5 +517,186 @@ describe("createShareActionRow and multi-channel surface integration", () => {
     );
 
     modal.close();
+  });
+
+  it("mounts createShareActionRow in lobby #custom-presets-panel with WhatsApp/Telegram/X/Copy and localized invite text", async () => {
+    await setLocale("en");
+    clearRulePresets("US");
+
+    Object.defineProperty(navigator, "share", { value: undefined, configurable: true });
+    const writeText = vi.fn(async (_text: string) => undefined);
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText },
+      configurable: true,
+    });
+    const openSpy = vi.spyOn(window, "open").mockReturnValue(null);
+    const onNotify = vi.fn();
+
+    const room = createRoomState("PRES1", {
+      country: "US",
+      constraintMode: "custom",
+      customConstraintPool: ["starts_a", "starts_j", "starts_m", "starts_s", "starts_c"],
+    });
+    const lobby = createLobbyScreen(
+      room,
+      "host",
+      "host-1",
+      "ready",
+      "https://namesis.app/",
+      "Host",
+      {
+        onUpdateSettings: vi.fn(),
+        onToggleHostPlays: vi.fn(),
+        onHostNicknameChange: vi.fn(),
+        onAddBot: vi.fn(),
+        onKickPlayer: vi.fn(),
+        onStartGame: vi.fn(),
+        onNotify,
+      },
+      { initialPresetName: "Classic Mix" },
+    );
+    root.appendChild(lobby.element);
+
+    const shareRow = root.querySelector<HTMLElement>("#custom-preset-share-row");
+    expect(shareRow).not.toBeNull();
+    expect(shareRow?.getAttribute("role")).toBe("group");
+    expect(shareRow?.getAttribute("aria-label")).toBe(t("lobby.custom.shareRowAria"));
+
+    const waBtn = root.querySelector<HTMLButtonElement>("#btn-share-preset-whatsapp")!;
+    const tgBtn = root.querySelector<HTMLButtonElement>("#btn-share-preset-telegram")!;
+    const xBtn = root.querySelector<HTMLButtonElement>("#btn-share-preset-x")!;
+    const primaryBtn = root.querySelector<HTMLButtonElement>("#btn-copy-custom-preset-link")!;
+    for (const btn of [waBtn, tgBtn, xBtn, primaryBtn]) {
+      expect(btn).not.toBeNull();
+      expect(btn.className).toContain("min-h-[44px]");
+      expect(btn.className).toContain("min-w-[44px]");
+      expect(btn.getAttribute("aria-label")?.length).toBeGreaterThan(0);
+    }
+
+    waBtn.click();
+    const waUrl = String(openSpy.mock.calls.at(-1)?.[0] ?? "");
+    expect(waUrl.startsWith("https://wa.me/?text=")).toBe(true);
+    const waDecoded = decodeURIComponent(waUrl.slice("https://wa.me/?text=".length));
+    expect(waDecoded).toContain('Play my "Classic Mix" custom rule pack (5 rules) on Namesis!');
+    expect(waDecoded).toContain("https://namesis.app/?preset=1f&c=US&n=Classic+Mix");
+
+    tgBtn.click();
+    const tgParsed = new URL(String(openSpy.mock.calls.at(-1)?.[0] ?? ""));
+    expect(tgParsed.origin + tgParsed.pathname).toBe("https://t.me/share/url");
+    expect(tgParsed.searchParams.get("url")).toBe(
+      "https://namesis.app/?preset=1f&c=US&n=Classic+Mix",
+    );
+    expect(tgParsed.searchParams.get("text")).toContain("Classic Mix");
+
+    xBtn.click();
+    const xParsed = new URL(String(openSpy.mock.calls.at(-1)?.[0] ?? ""));
+    expect(xParsed.origin + xParsed.pathname).toBe("https://x.com/intent/tweet");
+    expect(xParsed.searchParams.get("url")).toBe(
+      "https://namesis.app/?preset=1f&c=US&n=Classic+Mix",
+    );
+    expect(xParsed.searchParams.get("text")).toContain("5 rules");
+
+    // Primary copy button writes invite text + preset URL and shows copied pill
+    primaryBtn.click();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(writeText).toHaveBeenCalledTimes(1);
+    const copiedText = String(writeText.mock.calls[0]?.[0] ?? "");
+    expect(copiedText).toContain('Play my "Classic Mix" custom rule pack (5 rules) on Namesis!');
+    expect(extractRulePresetFromUrl(copiedText)).toEqual({
+      country: "US",
+      ruleIds: ["starts_a", "starts_j", "starts_m", "starts_s", "starts_c"],
+      name: "Classic Mix",
+    });
+    expect(root.querySelector<HTMLElement>("#custom-preset-copied-pill")?.hidden).toBe(false);
+    expect(onNotify).toHaveBeenCalledWith(t("lobby.custom.linkCopiedToast"));
+
+    lobby.dispose();
+    clearRulePresets("US");
+  });
+
+  it("invokes shareOrCopy on saved preset chip share icon and handles shared, aborted, copied, and failed outcomes", async () => {
+    await setLocale("he");
+    clearRulePresets("IL");
+    const saved = saveRulePreset({
+      name: "חריף אש",
+      country: "IL",
+      ruleIds: ["starts_alef"],
+    }).saved!;
+
+    const onNotify = vi.fn();
+    const room = createRoomState("PRES2", {
+      country: "IL",
+      constraintMode: "custom",
+      customConstraintPool: ["starts_alef"],
+    });
+    const lobby = createLobbyScreen(
+      room,
+      "host",
+      "host-1",
+      "ready",
+      "https://namesis.app/",
+      "מארח",
+      {
+        onUpdateSettings: vi.fn(),
+        onToggleHostPlays: vi.fn(),
+        onHostNicknameChange: vi.fn(),
+        onAddBot: vi.fn(),
+        onKickPlayer: vi.fn(),
+        onStartGame: vi.fn(),
+        onNotify,
+      },
+    );
+    root.appendChild(lobby.element);
+
+    const chipShareBtn = root.querySelector<HTMLButtonElement>(
+      `[data-preset-share-id="${saved.id}"]`,
+    )!;
+    expect(chipShareBtn).not.toBeNull();
+    expect(chipShareBtn.getAttribute("aria-label")).toBe(
+      t("lobby.custom.chipShareAria", { name: "חריף אש" }),
+    );
+
+    // 1. Native share succeeds ("shared") -> no error or duplicate copied toast
+    const shareMock = vi.fn(async () => undefined);
+    Object.defineProperty(navigator, "share", { value: shareMock, configurable: true });
+    chipShareBtn.click();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(shareMock).toHaveBeenCalledWith({
+      title: t("lobby.custom.shareTitleNamed", { name: "חריף אש" }),
+      text: t("lobby.custom.shareTextNamedOne", { name: "חריף אש" }),
+      url: expect.stringContaining("https://namesis.app/?preset=1&c=IL&n="),
+    });
+    expect(onNotify).not.toHaveBeenCalled();
+
+    // 2. Native share aborted ("aborted") -> silent exit, no clipboard fallback or error
+    const abortErr = Object.assign(new Error("cancelled"), { name: "AbortError" });
+    shareMock.mockRejectedValueOnce(abortErr);
+    const writeText = vi.fn(async (_text: string) => undefined);
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText },
+      configurable: true,
+    });
+    chipShareBtn.click();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(writeText).not.toHaveBeenCalled();
+    expect(onNotify).not.toHaveBeenCalled();
+
+    // 3. Fallback to clipboard ("copied") -> copies invite text + URL and notifies
+    Object.defineProperty(navigator, "share", { value: undefined, configurable: true });
+    chipShareBtn.click();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(writeText).toHaveBeenCalledTimes(1);
+    expect(String(writeText.mock.calls[0]?.[0] ?? "")).toContain("חוק אחד");
+    expect(onNotify).toHaveBeenLastCalledWith(t("lobby.custom.linkCopiedToast"));
+
+    // 4. Clipboard failure ("failed") -> shows error feedback and notifies
+    writeText.mockRejectedValueOnce(new Error("denied"));
+    chipShareBtn.click();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(onNotify).toHaveBeenLastCalledWith(t("lobby.custom.linkCopyError"));
+    expect(root.querySelector<HTMLElement>("#custom-preset-feedback")?.hidden).toBe(false);
+
+    lobby.dispose();
+    clearRulePresets("IL");
   });
 });
