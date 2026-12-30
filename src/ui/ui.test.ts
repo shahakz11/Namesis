@@ -22558,4 +22558,237 @@ describe("PWA manifest metadata, iOS capability tag, and ?mode= startup shortcut
       vi.useRealTimers();
     }
   });
+
+  it("createToastController isolates actionable toasts from routine informational toasts and preserves persistAcrossNav across multiple unmounts", () => {
+    vi.useFakeTimers();
+    const root = document.createElement("div");
+    const main = document.createElement("main");
+    const triggerBtn = document.createElement("button");
+    triggerBtn.type = "button";
+    triggerBtn.textContent = "פעולה";
+    main.appendChild(triggerBtn);
+    const modalRoot = document.createElement("div");
+    const controller = createToastController(root, modalRoot);
+    root.append(main, controller.element, modalRoot);
+    document.body.appendChild(root);
+
+    try {
+      const toastEl = root.querySelector<HTMLDivElement>("#toast-banner")!;
+      toastEl.style.display = "flex";
+      const onAction = vi.fn();
+      const onDismiss = vi.fn();
+
+      triggerBtn.focus();
+      controller.showToast("תומר הוסר/ה מהחדר", {
+        persistAcrossNav: true,
+        tag: "kick-unblock:p_tomer",
+        onDismiss,
+        action: {
+          label: "בטל חסימה",
+          ariaLabel: "בטל חסימה ל-תומר",
+          onClick: onAction,
+        },
+      });
+
+      const actionBtn = toastEl.querySelector<HTMLButtonElement>('[data-toast-action="true"]')!;
+      expect(actionBtn).not.toBeNull();
+      actionBtn.focus();
+      expect(document.activeElement).toBe(actionBtn);
+
+      // Routine informational toast must NOT overwrite or dismiss the actionable toast
+      controller.showToast("קוד החדר הועתק!");
+      expect(toastEl.querySelector('[data-toast-slot="info"]')?.textContent).toBe(
+        "קוד החדר הועתק!",
+      );
+      expect(toastEl.querySelector<HTMLButtonElement>('[data-toast-action="true"]')).toBe(
+        actionBtn,
+      );
+      expect(document.activeElement).toBe(actionBtn);
+      expect(controller.getActiveTag()).toBe("kick-unblock:p_tomer");
+
+      // Multiple screen unmounts dismiss the non-persistent info toast but keep the actionable toast alive
+      controller.handleScreenUnmount();
+      expect(toastEl.querySelector<HTMLElement>('[data-toast-slot="info"]')?.hidden).toBe(true);
+      expect(toastEl.querySelector<HTMLElement>('[data-toast-slot="action"]')?.hidden).toBe(false);
+      expect(controller.element.hidden).toBe(false);
+      expect(toastEl.classList.contains("opacity-100")).toBe(true);
+
+      controller.handleScreenUnmount();
+      expect(toastEl.querySelector<HTMLElement>('[data-toast-slot="action"]')?.hidden).toBe(false);
+
+      // Routine toast auto-dismisses after 3,200ms + 200ms without hiding the actionable toast
+      controller.showToast("החדר נעול");
+      expect(toastEl.querySelector<HTMLElement>('[data-toast-slot="info"]')?.hidden).toBe(false);
+      vi.advanceTimersByTime(3_400);
+      expect(toastEl.querySelector<HTMLElement>('[data-toast-slot="info"]')?.hidden).toBe(true);
+      expect(toastEl.querySelector<HTMLElement>('[data-toast-slot="action"]')?.hidden).toBe(false);
+      expect(controller.element.hidden).toBe(false);
+
+      // Escape dismisses ONLY the actionable toast and restores focus back to triggerBtn
+      actionBtn.focus();
+      document.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }),
+      );
+      expect(onDismiss).toHaveBeenCalledTimes(1);
+      expect(controller.element.hidden).toBe(true);
+      expect(document.activeElement).toBe(triggerBtn);
+    } finally {
+      controller.dispose();
+      root.remove();
+      vi.useRealTimers();
+    }
+  });
+
+  it("persists kick Unblock toast across input -> results transitions and routine toasts, and exposes host-only mid-match blocked-players sheet", async () => {
+    vi.useFakeTimers();
+    const root = document.createElement("div");
+    document.body.appendChild(root);
+    try {
+      window.history.replaceState({}, "", "/");
+      localStorage.clear();
+      sessionStorage.clear();
+      const hostTransportMock = vi.mocked(createHostTransport);
+      hostTransportMock.mockClear();
+
+      const dispose = mountNamesisApp(root);
+      root.querySelector<HTMLButtonElement>("#btn-create-room")!.click();
+      const hostCallbacks = hostTransportMock.mock.calls[0]![0];
+
+      // Join 3 human players
+      expect(hostCallbacks.onClientJoin("p_maya", "מאיה", false).accepted).toBe(true);
+      expect(hostCallbacks.onClientJoin("p_tomer", "תומר", false).accepted).toBe(true);
+      expect(hostCallbacks.onClientJoin("p_amit", "עמית", false).accepted).toBe(true);
+
+      // Header blocked-players trigger is hidden in Lobby and when 0 players are blocked
+      const headerBlockedBtn = root.querySelector<HTMLButtonElement>(
+        "#btn-header-blocked-players",
+      )!;
+      expect(headerBlockedBtn).not.toBeNull();
+      expect(headerBlockedBtn.hidden).toBe(true);
+
+      // Start match (1 round so results can transition directly to podium later)
+      const oneRoundRadio = root.querySelector<HTMLInputElement>(
+        'input[name="lobby-rounds"][value="1"]',
+      );
+      if (oneRoundRadio) {
+        oneRoundRadio.checked = true;
+        oneRoundRadio.dispatchEvent(new Event("change", { bubbles: true }));
+      }
+      root.querySelector<HTMLButtonElement>("#btn-start-game")!.click();
+      await vi.advanceTimersByTimeAsync(3_500); // finish countdown -> enter input
+
+      // Maya and Amit submit valid names; Tomer is the ONLY remaining unsubmitted player
+      hostCallbacks.onClientSubmit("p_maya", 1, "דניאל");
+      hostCallbacks.onClientSubmit("p_amit", 1, "נועה");
+
+      // Host kicks Tomer during input -> advances to results while keeping Unblock toast visible
+      root.querySelector<HTMLButtonElement>('[data-kick-player-id="p_tomer"]')!.click();
+      root.querySelector<HTMLButtonElement>('[data-confirm-kick-player-id="p_tomer"]')!.click();
+      await vi.advanceTimersByTimeAsync(200); // let async finalizeRound() mount Results screen
+
+      // We are now on Results screen
+      expect(root.querySelector("#btn-next-round")).not.toBeNull();
+      const unblockToastBtn = root.querySelector<HTMLButtonElement>(
+        '#toast-banner button[data-toast-action="true"]',
+      )!;
+      expect(unblockToastBtn).not.toBeNull();
+      expect(unblockToastBtn.textContent).toBe("בטל חסימה");
+
+      // Header mid-match blocked-players trigger is now visible to host with count (1)
+      expect(headerBlockedBtn.hidden).toBe(false);
+      expect(headerBlockedBtn.textContent).toContain("חסומים (1)");
+      expect(headerBlockedBtn.getAttribute("aria-label")).toContain("חסומים (1)");
+
+      // Triggering routine toasts (mute + room lock) does NOT remove the Unblock toast button
+      root.querySelector<HTMLButtonElement>("#btn-mute")!.click();
+      expect(root.querySelector('#toast-banner [data-toast-slot="info"]')?.textContent).toContain(
+        "הצלילים הושתקו",
+      );
+      expect(
+        root.querySelector<HTMLButtonElement>('#toast-banner button[data-toast-action="true"]'),
+      ).toBe(unblockToastBtn);
+
+      root.querySelector<HTMLButtonElement>("#btn-header-room-lock")!.click();
+      expect(root.querySelector('#toast-banner [data-toast-slot="info"]')?.textContent).toContain(
+        "החדר ננעל",
+      );
+      expect(
+        root.querySelector<HTMLButtonElement>('#toast-banner button[data-toast-action="true"]'),
+      ).toBe(unblockToastBtn);
+
+      // Dismiss the Unblock toast via close button -> host can still recover via mid-match sheet
+      root
+        .querySelector<HTMLButtonElement>('#toast-banner button[data-toast-dismiss="true"]')!
+        .click();
+      expect(
+        root.querySelector<HTMLButtonElement>('#toast-banner button[data-toast-action="true"]'),
+      ).toBeNull();
+      expect(headerBlockedBtn.hidden).toBe(false);
+
+      // Open mid-match blocked-players sheet from header button
+      headerBlockedBtn.focus();
+      headerBlockedBtn.click();
+      const sheet = root.querySelector<HTMLDialogElement>("#modal-blocked-players")!;
+      expect(sheet).not.toBeNull();
+      expect(sheet.textContent).toContain("תומר");
+
+      // Escape dismisses the sheet and restores focus to headerBlockedBtn
+      const cancelEv = new Event("cancel", { cancelable: true });
+      sheet.dispatchEvent(cancelEv);
+      expect(root.querySelector("#modal-blocked-players")).toBeNull();
+      expect(document.activeElement).toBe(headerBlockedBtn);
+
+      // Re-open sheet and unblock Tomer -> removes from blockedPlayers, closes sheet, hides trigger
+      headerBlockedBtn.click();
+      const reopenedSheet = root.querySelector<HTMLDialogElement>("#modal-blocked-players")!;
+      const unblockBtnInSheet = reopenedSheet.querySelector<HTMLButtonElement>(
+        'button[data-unblock-player-id="p_tomer"]',
+      )!;
+      expect(unblockBtnInSheet).not.toBeNull();
+      expect(unblockBtnInSheet.className).toContain("min-h-[44px]");
+      unblockBtnInSheet.click();
+
+      expect(root.querySelector("#modal-blocked-players")).toBeNull();
+      expect(headerBlockedBtn.hidden).toBe(true);
+      expect(root.querySelector("#toast-banner")?.textContent).toContain("שוחרר/ה מחסימה");
+
+      // Unlock room so Tomer can rejoin
+      root.querySelector<HTMLButtonElement>("#btn-header-room-lock")!.click();
+      expect(hostCallbacks.onClientJoin("p_tomer_rejoin", "תומר", false).accepted).toBe(true);
+
+      // Kick Tomer during Results -> advance to Podium -> trigger stays visible on Podium & expires on TTL
+      root.querySelector<HTMLButtonElement>('[data-kick-player-id="p_tomer_rejoin"]')!.click();
+      root
+        .querySelector<HTMLButtonElement>('[data-confirm-kick-player-id="p_tomer_rejoin"]')!
+        .click();
+      expect(headerBlockedBtn.hidden).toBe(false);
+
+      const podiumBtn = root.querySelector<HTMLButtonElement>(
+        "#btn-next-round, #results-podium-btn",
+      );
+      if (podiumBtn) {
+        podiumBtn.click();
+      }
+      // Unblock toast and header trigger both survive transition to Podium
+      expect(
+        root.querySelector<HTMLButtonElement>('#toast-banner button[data-toast-action="true"]'),
+      ).not.toBeNull();
+      expect(headerBlockedBtn.hidden).toBe(false);
+
+      // Advancing past 5-minute block TTL auto-hides the header trigger and clears the stale Unblock toast
+      vi.advanceTimersByTime(5 * 60 * 1000 + 200);
+      expect(headerBlockedBtn.hidden).toBe(true);
+      expect(
+        root.querySelector<HTMLButtonElement>('#toast-banner button[data-toast-action="true"]'),
+      ).toBeNull();
+
+      dispose();
+    } finally {
+      root.remove();
+      window.history.replaceState({}, "", "/");
+      localStorage.clear();
+      sessionStorage.clear();
+      vi.useRealTimers();
+    }
+  });
 });

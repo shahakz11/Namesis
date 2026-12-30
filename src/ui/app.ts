@@ -16,6 +16,7 @@ import {
   Lock,
   LockOpen,
   QrCode,
+  TriangleAlert,
   Volume2,
   VolumeX,
   WifiOff,
@@ -150,6 +151,7 @@ import {
   scoringLoader,
 } from "./lazyModules";
 import type {
+  BlockedPlayersModalHandle,
   HostReconnectOverlayHandle,
   HostReconnectOverlayState,
   ModalHandle,
@@ -194,15 +196,23 @@ export interface ToastController {
 const TOAST_STICKY_FOOTER_GAP_PX = 12;
 
 export function createToastController(root: HTMLElement, modalRoot: HTMLElement): ToastController {
-  let toastTimeoutHandle: number | null = null;
-  let toastHideTimeoutHandle: number | null = null;
+  let infoTimeoutHandle: number | null = null;
+  let infoHideTimeoutHandle: number | null = null;
+  let infoVisible = false;
+  let infoPersistAcrossNav = false;
+  let infoPersistent = false;
+  let infoToastTag: string | null = null;
+
+  let actionTimeoutHandle: number | null = null;
+  let actionHideTimeoutHandle: number | null = null;
+  let actionVisible = false;
+  let actionPersistAcrossNav = false;
+  let actionPersistent = false;
+  let actionToastTag: string | null = null;
+  let actionOnDismiss: (() => void) | null = null;
+  let actionPreviouslyFocusedEl: HTMLElement | null = null;
+
   let isToastPopoverOpen = false;
-  let isActionableToastOpen = false;
-  let activeToastPersistAcrossNav = false;
-  let activeToastPersistent = false;
-  let activeToastTag: string | null = null;
-  let activeOnDismiss: (() => void) | null = null;
-  let previouslyFocusedEl: HTMLElement | null = null;
   let disposed = false;
 
   // Visual toast overlay (`popover="manual"` in Top Layer anchored at bottom; screen-reader announcements go through the shared persistent announcer)
@@ -214,11 +224,19 @@ export function createToastController(root: HTMLElement, modalRoot: HTMLElement)
       popover: "manual",
     },
   });
-  const toastInner = el("div", {
+  const infoToastInner = el("div", {
     className:
-      "pointer-events-none namesis-toast-pill rounded-full px-5 py-2 text-sm font-bold text-white max-w-md text-center",
+      "pointer-events-none namesis-toast-pill rounded-full px-5 py-2 text-sm font-bold text-white max-w-md text-center transition-[opacity,transform] duration-200 opacity-0 translate-y-2",
+    attrs: { hidden: true },
+    dataset: { toastSlot: "info" },
   });
-  toastEl.appendChild(toastInner);
+  const actionToastInner = el("div", {
+    className:
+      "pointer-events-none namesis-toast-pill w-full max-w-[min(28rem,calc(100vw-2rem))] rounded-2xl sm:rounded-full py-1.5 ps-3.5 pe-1.5 text-xs sm:text-sm font-bold text-white flex flex-wrap items-center justify-between gap-x-2.5 gap-y-2 transition-[opacity,transform] duration-200 opacity-0 translate-y-2",
+    attrs: { hidden: true },
+    dataset: { toastSlot: "action" },
+  });
+  toastEl.append(infoToastInner, actionToastInner);
 
   const toastRegion = el(
     "div",
@@ -283,33 +301,46 @@ export function createToastController(root: HTMLElement, modalRoot: HTMLElement)
     toastEl.style.setProperty("--namesis-toast-bottom-offset", `${bottomOffsetPx}px`);
   };
 
-  const syncToastMountTarget = (): boolean => {
+  const syncToastMountTarget = (): { mountedInModal: boolean; reparented: boolean } => {
     const openDialog = modalRoot.querySelector<HTMLDialogElement>("dialog[open]");
     const mountedInModal = openDialog !== null;
     const targetParent: HTMLElement = openDialog ?? toastRegion;
+    let reparented = false;
     if (toastEl.parentElement !== targetParent) {
       safeHideToastPopover();
       targetParent.appendChild(toastEl);
+      reparented = true;
     }
     syncBottomOffset(mountedInModal);
-    return mountedInModal;
+    return { mountedInModal, reparented };
   };
 
-  const clearToastTimeouts = (): void => {
-    if (toastTimeoutHandle !== null) {
-      window.clearTimeout(toastTimeoutHandle);
-      toastTimeoutHandle = null;
+  const clearInfoTimeouts = (): void => {
+    if (infoTimeoutHandle !== null) {
+      window.clearTimeout(infoTimeoutHandle);
+      infoTimeoutHandle = null;
     }
-    if (toastHideTimeoutHandle !== null) {
-      window.clearTimeout(toastHideTimeoutHandle);
-      toastHideTimeoutHandle = null;
+    if (infoHideTimeoutHandle !== null) {
+      window.clearTimeout(infoHideTimeoutHandle);
+      infoHideTimeoutHandle = null;
     }
   };
 
-  const isFocusInsideToast = (): boolean =>
+  const clearActionTimeouts = (): void => {
+    if (actionTimeoutHandle !== null) {
+      window.clearTimeout(actionTimeoutHandle);
+      actionTimeoutHandle = null;
+    }
+    if (actionHideTimeoutHandle !== null) {
+      window.clearTimeout(actionHideTimeoutHandle);
+      actionHideTimeoutHandle = null;
+    }
+  };
+
+  const isFocusInsideActionToast = (): boolean =>
     typeof document !== "undefined" &&
     document.activeElement instanceof Node &&
-    toastEl.contains(document.activeElement);
+    actionToastInner.contains(document.activeElement);
 
   const restoreFocusAfterDismiss = (candidate: HTMLElement | null): void => {
     if (typeof document === "undefined") return;
@@ -317,7 +348,9 @@ export function createToastController(root: HTMLElement, modalRoot: HTMLElement)
       candidate?.isConnected &&
       !toastEl.contains(candidate) &&
       !candidate.hasAttribute("disabled") &&
-      candidate.getAttribute("aria-disabled") !== "true"
+      candidate.getAttribute("aria-disabled") !== "true" &&
+      !candidate.hidden &&
+      candidate.closest("[hidden], [inert]") === null
     ) {
       candidate.focus();
       return;
@@ -327,89 +360,181 @@ export function createToastController(root: HTMLElement, modalRoot: HTMLElement)
     );
     for (const elCandidate of fallbackCandidates) {
       if (toastRegion.contains(elCandidate) || toastEl.contains(elCandidate)) continue;
-      if (elCandidate.closest("[hidden]")) continue;
+      if (elCandidate.closest("[hidden], [inert]")) continue;
       elCandidate.focus();
       return;
     }
   };
 
-  const dismissToastInternal = (userInitiated: boolean): void => {
-    const shouldRestoreFocus = isFocusInsideToast();
-    const focusTarget = previouslyFocusedEl;
-    const onDismiss = userInitiated ? activeOnDismiss : null;
-    clearToastTimeouts();
-    isActionableToastOpen = false;
-    activeToastPersistAcrossNav = false;
-    activeToastPersistent = false;
-    activeToastTag = null;
-    activeOnDismiss = null;
-    previouslyFocusedEl = null;
-    delete toastEl.dataset.toastTag;
+  const syncToastTagAttr = (): void => {
+    const activeTag = actionToastTag ?? infoToastTag;
+    if (activeTag) {
+      toastEl.dataset.toastTag = activeTag;
+    } else {
+      delete toastEl.dataset.toastTag;
+    }
+  };
+
+  const syncContainerHide = (hideImmediately: boolean): void => {
+    if (infoVisible || actionVisible) return;
     toastEl.classList.remove("opacity-100", "translate-y-0");
     toastEl.classList.add("opacity-0", "translate-y-2");
-    toastInner.classList.remove("pointer-events-auto");
-    toastInner.classList.add("pointer-events-none");
-    safeHideToastPopover();
-    toastRegion.hidden = true;
-    toastInner.replaceChildren();
-    if (shouldRestoreFocus) {
-      restoreFocusAfterDismiss(focusTarget);
+    if (hideImmediately) {
+      safeHideToastPopover();
+      toastRegion.hidden = true;
     }
-    onDismiss?.();
+  };
+
+  const dismissInfoSlot = (immediate: boolean): void => {
+    clearInfoTimeouts();
+    infoVisible = false;
+    infoPersistAcrossNav = false;
+    infoPersistent = false;
+    infoToastTag = null;
+    infoToastInner.classList.remove("pointer-events-auto", "opacity-100", "translate-y-0");
+    infoToastInner.classList.add("pointer-events-none", "opacity-0", "translate-y-2");
+    syncToastTagAttr();
+    if (immediate) {
+      infoToastInner.hidden = true;
+      infoToastInner.replaceChildren();
+      syncContainerHide(true);
+      return;
+    }
+    syncContainerHide(false);
+    infoHideTimeoutHandle = window.setTimeout(() => {
+      infoToastInner.hidden = true;
+      infoToastInner.replaceChildren();
+      infoHideTimeoutHandle = null;
+      if (!infoVisible && !actionVisible) {
+        safeHideToastPopover();
+        toastRegion.hidden = true;
+      }
+    }, 200);
+  };
+
+  const dismissActionSlot = (userInitiated: boolean, immediate: boolean): void => {
+    const shouldRestoreFocus = isFocusInsideActionToast();
+    const focusTarget = actionPreviouslyFocusedEl;
+    const onDismiss = userInitiated ? actionOnDismiss : null;
+    clearActionTimeouts();
+    actionVisible = false;
+    actionPersistAcrossNav = false;
+    actionPersistent = false;
+    actionToastTag = null;
+    actionOnDismiss = null;
+    actionPreviouslyFocusedEl = null;
+    actionToastInner.classList.remove("pointer-events-auto", "opacity-100", "translate-y-0");
+    actionToastInner.classList.add("pointer-events-none", "opacity-0", "translate-y-2");
+    syncToastTagAttr();
+    if (immediate) {
+      actionToastInner.hidden = true;
+      actionToastInner.replaceChildren();
+      syncContainerHide(true);
+      if (shouldRestoreFocus) {
+        restoreFocusAfterDismiss(focusTarget);
+      }
+      onDismiss?.();
+      return;
+    }
+    syncContainerHide(false);
+    actionHideTimeoutHandle = window.setTimeout(() => {
+      actionToastInner.hidden = true;
+      actionToastInner.replaceChildren();
+      actionHideTimeoutHandle = null;
+      if (!infoVisible && !actionVisible) {
+        safeHideToastPopover();
+        toastRegion.hidden = true;
+      }
+      if (shouldRestoreFocus) {
+        restoreFocusAfterDismiss(focusTarget);
+      }
+    }, 200);
   };
 
   const dismissToast = (): void => {
-    dismissToastInternal(false);
+    dismissInfoSlot(true);
+    dismissActionSlot(false, true);
   };
 
   const dismissToastByTag = (tag: string): void => {
-    if (activeToastTag !== tag) return;
-    dismissToastInternal(false);
+    if (actionToastTag === tag) {
+      dismissActionSlot(false, true);
+    }
+    if (infoToastTag === tag) {
+      dismissInfoSlot(true);
+    }
   };
 
-  const getActiveTag = (): string | null => activeToastTag;
+  const getActiveTag = (): string | null => actionToastTag ?? infoToastTag;
 
   const handleScreenUnmount = (): void => {
-    if (activeToastPersistent) {
-      return;
+    if (infoVisible && !infoPersistent) {
+      if (infoPersistAcrossNav) {
+        infoPersistAcrossNav = false;
+      } else {
+        dismissInfoSlot(true);
+      }
     }
-    if (activeToastPersistAcrossNav) {
-      activeToastPersistAcrossNav = false;
-      return;
+    if (actionVisible && !actionPersistent && !actionPersistAcrossNav) {
+      dismissActionSlot(false, true);
     }
-    dismissToast();
+  };
+
+  const promoteToastContainer = (preserveActionFocus: boolean): void => {
+    const { mountedInModal, reparented } = syncToastMountTarget();
+    toastRegion.hidden = mountedInModal;
+    const hasPopoverApi =
+      typeof toastEl.showPopover === "function" && typeof toastEl.hidePopover === "function";
+    if (hasPopoverApi) {
+      const alreadyOpenInPlace = isToastOpenInTopLayer() && !reparented;
+      if (!(preserveActionFocus && alreadyOpenInPlace)) {
+        if (isToastOpenInTopLayer()) {
+          try {
+            toastEl.hidePopover();
+          } catch {
+            // benign-catch: ignore if toast popover is already closed
+          }
+          isToastPopoverOpen = false;
+        }
+        try {
+          toastEl.showPopover();
+          isToastPopoverOpen = true;
+        } catch {
+          // benign-catch: showPopover may fail when unsupported or toast is detached
+          isToastPopoverOpen = false;
+        }
+      }
+    }
+    toastEl.classList.remove("opacity-0", "translate-y-2");
+    toastEl.classList.add("opacity-100", "translate-y-0");
   };
 
   const showToast = (message: string, options?: ToastOptions): void => {
     if (disposed || !message) return;
 
-    if (
-      typeof document !== "undefined" &&
-      document.activeElement instanceof HTMLElement &&
-      !toastEl.contains(document.activeElement)
-    ) {
-      previouslyFocusedEl = document.activeElement;
-    }
-
-    clearToastTimeouts();
     const action = options?.action;
     const durationMs = options?.durationMs ?? (action ? 0 : 3200);
-    activeToastPersistAcrossNav = Boolean(options?.persistAcrossNav);
-    activeToastPersistent = Boolean(options?.persistAcrossNav && durationMs === 0);
-    activeToastTag = options?.tag ?? null;
-    activeOnDismiss = options?.onDismiss ?? null;
-    if (activeToastTag) {
-      toastEl.dataset.toastTag = activeToastTag;
-    } else {
-      delete toastEl.dataset.toastTag;
-    }
 
-    const mountedInModal = syncToastMountTarget();
-    toastRegion.hidden = mountedInModal;
-    isActionableToastOpen = Boolean(action);
     if (action) {
-      toastInner.className =
-        "pointer-events-auto namesis-toast-pill w-full max-w-[min(28rem,calc(100vw-2rem))] rounded-2xl sm:rounded-full py-1.5 ps-3.5 pe-1.5 text-xs sm:text-sm font-bold text-white flex flex-wrap items-center justify-between gap-x-2.5 gap-y-2";
+      if (
+        typeof document !== "undefined" &&
+        document.activeElement instanceof HTMLElement &&
+        !toastEl.contains(document.activeElement)
+      ) {
+        actionPreviouslyFocusedEl = document.activeElement;
+      }
+
+      clearActionTimeouts();
+      actionVisible = true;
+      actionPersistAcrossNav = Boolean(options?.persistAcrossNav);
+      actionPersistent = Boolean(options?.persistAcrossNav && durationMs === 0);
+      actionToastTag = options?.tag ?? null;
+      actionOnDismiss = options?.onDismiss ?? null;
+      syncToastTagAttr();
+
+      actionToastInner.hidden = false;
+      actionToastInner.className =
+        "pointer-events-auto namesis-toast-pill w-full max-w-[min(28rem,calc(100vw-2rem))] rounded-2xl sm:rounded-full py-1.5 ps-3.5 pe-1.5 text-xs sm:text-sm font-bold text-white flex flex-wrap items-center justify-between gap-x-2.5 gap-y-2 transition-[opacity,transform] duration-200 opacity-100 translate-y-0";
       const actionBtn = el(
         "button",
         {
@@ -440,14 +565,14 @@ export function createToastController(root: HTMLElement, modalRoot: HTMLElement)
           dataset: { toastDismiss: "true" },
           on: {
             click: () => {
-              dismissToastInternal(true);
+              dismissActionSlot(true, true);
             },
           },
         },
         icon(X, "w-4 h-4"),
       );
       const indicatorToneClass = options?.tone === "update" ? "bg-emerald-400" : "bg-rose-400";
-      toastInner.replaceChildren(
+      actionToastInner.replaceChildren(
         el(
           "span",
           { className: "flex items-center gap-2 min-w-[10rem] flex-1 text-start leading-snug" },
@@ -464,76 +589,46 @@ export function createToastController(root: HTMLElement, modalRoot: HTMLElement)
           closeBtn,
         ),
       );
-    } else {
-      toastInner.className =
-        "pointer-events-auto namesis-toast-pill rounded-full px-5 py-2 text-sm font-bold text-white max-w-[min(28rem,calc(100vw-2rem))] text-center";
-      toastInner.textContent = message;
+      announcePolite(message);
+      promoteToastContainer(false);
+
+      if (durationMs > 0) {
+        actionTimeoutHandle = window.setTimeout(() => {
+          actionTimeoutHandle = null;
+          dismissActionSlot(false, false);
+        }, durationMs);
+      }
+      return;
     }
+
+    clearInfoTimeouts();
+    infoVisible = true;
+    infoPersistAcrossNav = Boolean(options?.persistAcrossNav);
+    infoPersistent = Boolean(options?.persistAcrossNav && durationMs === 0);
+    infoToastTag = options?.tag ?? null;
+    syncToastTagAttr();
+
+    infoToastInner.hidden = false;
+    infoToastInner.className =
+      "pointer-events-auto namesis-toast-pill rounded-full px-5 py-2 text-sm font-bold text-white max-w-[min(28rem,calc(100vw-2rem))] text-center transition-[opacity,transform] duration-200 opacity-100 translate-y-0";
+    infoToastInner.textContent = message;
     announcePolite(message);
-
-    const hasPopoverApi =
-      typeof toastEl.showPopover === "function" && typeof toastEl.hidePopover === "function";
-    if (hasPopoverApi) {
-      if (isToastOpenInTopLayer()) {
-        try {
-          toastEl.hidePopover();
-        } catch {
-          // benign-catch: ignore if toast popover is already closed
-        }
-        isToastPopoverOpen = false;
-      }
-      try {
-        toastEl.showPopover();
-        isToastPopoverOpen = true;
-      } catch {
-        // benign-catch: showPopover may fail when unsupported or toast is detached
-        isToastPopoverOpen = false;
-      }
-    }
-
-    toastEl.classList.remove("opacity-0", "translate-y-2");
-    toastEl.classList.add("opacity-100", "translate-y-0");
-    toastInner.classList.remove("pointer-events-none");
-    toastInner.classList.add("pointer-events-auto");
+    promoteToastContainer(isFocusInsideActionToast());
 
     if (durationMs > 0) {
-      toastTimeoutHandle = window.setTimeout(() => {
-        const shouldRestoreFocus = isFocusInsideToast();
-        const focusTarget = previouslyFocusedEl;
-        isActionableToastOpen = false;
-        activeToastPersistAcrossNav = false;
-        activeToastPersistent = false;
-        activeToastTag = null;
-        activeOnDismiss = null;
-        previouslyFocusedEl = null;
-        delete toastEl.dataset.toastTag;
-        toastEl.classList.remove("opacity-100", "translate-y-0");
-        toastEl.classList.add("opacity-0", "translate-y-2");
-        toastInner.classList.remove("pointer-events-auto");
-        toastInner.classList.add("pointer-events-none");
-        toastTimeoutHandle = null;
-
-        toastHideTimeoutHandle = window.setTimeout(() => {
-          if (hasPopoverApi) {
-            safeHideToastPopover();
-          }
-          toastRegion.hidden = true;
-          toastInner.replaceChildren();
-          toastHideTimeoutHandle = null;
-          if (shouldRestoreFocus) {
-            restoreFocusAfterDismiss(focusTarget);
-          }
-        }, 200);
+      infoTimeoutHandle = window.setTimeout(() => {
+        infoTimeoutHandle = null;
+        dismissInfoSlot(false);
       }, durationMs);
     }
   };
 
   const handleDocumentKeyDown = (ev: KeyboardEvent): void => {
-    if (ev.key !== "Escape" || ev.defaultPrevented || !isActionableToastOpen) return;
+    if (ev.key !== "Escape" || ev.defaultPrevented || !actionVisible) return;
     if (typeof document !== "undefined" && document.querySelector("dialog[open]")) {
       return;
     }
-    const focusInsideToast = isFocusInsideToast();
+    const focusInsideToast = isFocusInsideActionToast();
     if (
       !focusInsideToast &&
       typeof document !== "undefined" &&
@@ -543,7 +638,7 @@ export function createToastController(root: HTMLElement, modalRoot: HTMLElement)
     }
     ev.preventDefault();
     ev.stopImmediatePropagation();
-    dismissToastInternal(true);
+    dismissActionSlot(true, true);
   };
 
   if (typeof document !== "undefined") {
@@ -1071,6 +1166,8 @@ export function mountNamesisApp(
   let pendingHostStorageSave = false;
   let activeModal: ModalHandle | null = null;
   let activeInviteModal: RoomInviteModalHandle | null = null;
+  let activeBlockedPlayersModal: BlockedPlayersModalHandle | null = null;
+  let blockedPlayersExpiryTimer: number | null = null;
   let reconnectOverlay: HostReconnectOverlayHandle | null = null;
   let screenMountGeneration = 0;
   let transportGeneration = 0;
@@ -1085,10 +1182,35 @@ export function mountNamesisApp(
     { playerId: string; nickname: string; normalizedNickname: string; expiresAt: number }
   >();
 
+  const KICK_UNBLOCK_TOAST_PREFIX = "kick-unblock:";
+  const getKickUnblockToastTag = (playerId: string): string =>
+    `${KICK_UNBLOCK_TOAST_PREFIX}${playerId}`;
+
+  const clearBlockedPlayersExpiryTimer = (): void => {
+    if (blockedPlayersExpiryTimer !== null && typeof window !== "undefined") {
+      window.clearTimeout(blockedPlayersExpiryTimer);
+      blockedPlayersExpiryTimer = null;
+    }
+  };
+
+  const dismissActiveKickUnblockToast = (playerId?: string): void => {
+    const activeTag = toastController.getActiveTag();
+    if (!activeTag) return;
+    if (playerId !== undefined) {
+      toastController.dismissToastByTag(getKickUnblockToastTag(playerId));
+      return;
+    }
+    if (activeTag.startsWith(KICK_UNBLOCK_TOAST_PREFIX)) {
+      toastController.dismissToastByTag(activeTag);
+    }
+  };
+
   const clearKickBlocklist = (): void => {
+    clearBlockedPlayersExpiryTimer();
     blockedPlayerIds.clear();
     blockedNicknames.clear();
     blockedPlayers.clear();
+    dismissActiveKickUnblockToast();
   };
 
   const pruneKickBlocklist = (now = Date.now()): void => {
@@ -1362,6 +1484,97 @@ export function mountNamesisApp(
     headerOfflineLabel,
   );
 
+  const headerBlockedPlayersLabel = el("span", { text: "" });
+  const headerBlockedPlayersBtn = el(
+    "button",
+    {
+      id: "btn-header-blocked-players",
+      className:
+        "min-h-[44px] px-2.5 sm:px-3 rounded-xl bg-amber-500/15 hover:bg-amber-500/25 border border-amber-400/45 text-amber-200 text-xs font-bold inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 transition",
+      attrs: {
+        type: "button",
+        hidden: true,
+      },
+      on: {
+        click: () => {
+          sound.unlock();
+          openBlockedPlayersModalForCurrentRoom();
+        },
+      },
+    },
+    icon(TriangleAlert, "w-3.5 h-3.5 text-amber-300 shrink-0"),
+    headerBlockedPlayersLabel,
+  );
+
+  const isActiveMatchPhaseForBlockedSheet = (phase: RoundPhase | null | undefined): boolean =>
+    phase === "input" || phase === "finalizing" || phase === "results" || phase === "podium";
+
+  const focusScreenFallbackAfterHeaderHide = (): void => {
+    const heading = screenMount.querySelector<HTMLElement>("h1");
+    if (heading) {
+      heading.tabIndex = -1;
+      heading.focus({ preventScroll: true });
+    } else {
+      screenMount.focus({ preventScroll: true });
+    }
+  };
+
+  const openBlockedPlayersModalForCurrentRoom = (): void => {
+    if (
+      !room ||
+      role !== "host" ||
+      isSoloSession ||
+      !isActiveMatchPhaseForBlockedSheet(room.phase)
+    ) {
+      return;
+    }
+    const activeBlocked = getActiveBlockedPlayers();
+    if (activeBlocked.length === 0) {
+      syncBlockedPlayersChrome();
+      return;
+    }
+    openDeferredModal({
+      guard: () =>
+        Boolean(
+          room &&
+            role === "host" &&
+            !isSoloSession &&
+            isActiveMatchPhaseForBlockedSheet(room.phase) &&
+            getActiveBlockedPlayers().length > 0,
+        ),
+      open: (mod) => {
+        const latestBlocked = getActiveBlockedPlayers();
+        if (latestBlocked.length === 0) return null;
+        const blockedModal = mod.openBlockedPlayersModal(modalRoot, {
+          blockedPlayers: latestBlocked,
+          onUnblockPlayer: (playerId) => {
+            unblockPlayerFromRoom(playerId);
+          },
+          onUnblockAllPlayers: () => {
+            unblockAllPlayersFromRoom();
+          },
+          onClose: () => {
+            if (activeBlockedPlayersModal === blockedModal) {
+              activeBlockedPlayersModal = null;
+            }
+            if (activeModal === blockedModal) {
+              activeModal = null;
+            }
+            reopenActiveModalForLocale = null;
+            syncToastBottomOffset(false);
+            if (headerBlockedPlayersBtn.hidden && document.activeElement === document.body) {
+              focusScreenFallbackAfterHeaderHide();
+            }
+          },
+        });
+        activeBlockedPlayersModal = blockedModal;
+        return blockedModal;
+      },
+      reopenForLocale: openBlockedPlayersModalForCurrentRoom,
+      getErrorMessage: () => t("app.blockedLoadErr"),
+    });
+  };
+
   const headerStatusStrip = el(
     "div",
     {
@@ -1370,12 +1583,92 @@ export function mountNamesisApp(
         "order-3 basis-full flex flex-wrap items-center gap-1.5 sm:order-2 sm:basis-auto sm:flex-nowrap sm:gap-2",
       attrs: { hidden: true },
     },
+    headerBlockedPlayersBtn,
     headerSpectatorPill,
     headerOfflinePill,
   );
 
   const syncHeaderStatusStrip = (): void => {
-    headerStatusStrip.hidden = headerSpectatorPill.hidden && headerOfflinePill.hidden;
+    headerStatusStrip.hidden =
+      headerBlockedPlayersBtn.hidden && headerSpectatorPill.hidden && headerOfflinePill.hidden;
+  };
+
+  const syncBlockedPlayersChrome = (): void => {
+    clearBlockedPlayersExpiryTimer();
+    const now = Date.now();
+    const expiredIds: string[] = [];
+    for (const [id, entry] of blockedPlayers.entries()) {
+      if (entry.expiresAt <= now) {
+        expiredIds.push(id);
+      }
+    }
+    const activeBlocked = getActiveBlockedPlayers(now);
+    for (const expiredId of expiredIds) {
+      dismissActiveKickUnblockToast(expiredId);
+    }
+
+    const canShowMidMatchTrigger =
+      screen === "room" &&
+      room !== null &&
+      role === "host" &&
+      !isSoloSession &&
+      isActiveMatchPhaseForBlockedSheet(room.phase) &&
+      activeBlocked.length > 0;
+
+    headerBlockedPlayersBtn.hidden = !canShowMidMatchTrigger;
+    if (canShowMidMatchTrigger) {
+      const label = t("nav.blockedBtn", { count: activeBlocked.length });
+      const aria = t("nav.blockedBtnAria", { count: activeBlocked.length });
+      headerBlockedPlayersLabel.textContent = label;
+      headerBlockedPlayersBtn.setAttribute("aria-label", aria);
+      headerBlockedPlayersBtn.setAttribute("title", aria);
+      headerBlockedPlayersBtn.dataset.blockedCount = String(activeBlocked.length);
+    } else {
+      headerBlockedPlayersLabel.textContent = "";
+      delete headerBlockedPlayersBtn.dataset.blockedCount;
+    }
+
+    if (activeBlockedPlayersModal) {
+      if (!canShowMidMatchTrigger) {
+        const modalToClose = activeBlockedPlayersModal;
+        activeBlockedPlayersModal = null;
+        if (activeModal === modalToClose) {
+          activeModal = null;
+        }
+        modalToClose.close();
+      } else {
+        activeBlockedPlayersModal.updateBlockedPlayers(activeBlocked);
+      }
+    }
+
+    const activeEl = document.activeElement;
+    if (
+      activeEl instanceof HTMLElement &&
+      headerBlockedPlayersBtn.hidden &&
+      headerBlockedPlayersBtn.contains(activeEl)
+    ) {
+      focusScreenFallbackAfterHeaderHide();
+    }
+
+    if (room && role === "host" && !isSoloSession && room.phase === "lobby") {
+      mountedView?.lobby?.patch(room, peerStatus, activeBlocked);
+    }
+
+    syncHeaderStatusStrip();
+
+    if (activeBlocked.length > 0 && typeof window !== "undefined") {
+      const soonestExpiry = activeBlocked.reduce(
+        (min, entry) => Math.min(min, entry.expiresAt),
+        Number.POSITIVE_INFINITY,
+      );
+      const delayMs = Math.max(100, soonestExpiry - now + 50);
+      blockedPlayersExpiryTimer = window.setTimeout(() => {
+        blockedPlayersExpiryTimer = null;
+        if (!disposed) {
+          syncBlockedPlayersChrome();
+        }
+      }, delayMs);
+    }
   };
 
   const syncOfflineIndicator = (): void => {
@@ -1841,7 +2134,7 @@ export function mountNamesisApp(
       headerSpectatorCountLabel.textContent = "";
       lastAnnouncedSpectatorCount = null;
     }
-    syncHeaderStatusStrip();
+    syncBlockedPlayersChrome();
     syncHostStatusBanner();
   };
 
@@ -3482,14 +3775,12 @@ export function mountNamesisApp(
       }
     }
     if (!entry && !hadId) {
-      if (room.phase === "lobby") {
-        mountedView?.lobby?.patch(room, peerStatus, getActiveBlockedPlayers());
-      }
+      dismissActiveKickUnblockToast(playerId);
+      syncBlockedPlayersChrome();
       return false;
     }
-    if (room.phase === "lobby") {
-      mountedView?.lobby?.patch(room, peerStatus, getActiveBlockedPlayers());
-    }
+    dismissActiveKickUnblockToast(playerId);
+    syncBlockedPlayersChrome();
     const label = entry?.nickname ?? t("app.defaultKickedLabel");
     showToast(t("app.playerUnblocked", { name: label }));
     return true;
@@ -3500,9 +3791,7 @@ export function mountNamesisApp(
     pruneKickBlocklist();
     const count = blockedPlayers.size;
     clearKickBlocklist();
-    if (room.phase === "lobby") {
-      mountedView?.lobby?.patch(room, peerStatus, getActiveBlockedPlayers());
-    }
+    syncBlockedPlayersChrome();
     if (count > 0) {
       showToast(count === 1 ? t("app.singleBlockCleared") : t("app.allBlocksCleared", { count }));
     }
@@ -3593,7 +3882,10 @@ export function mountNamesisApp(
     } else if (target.isBot) {
       showToast(t("app.playerRemovedRoom", { name: target.nickname }));
     } else {
+      syncBlockedPlayersChrome();
       showToast(t("app.playerRemovedBlocked", { name: target.nickname }), {
+        persistAcrossNav: true,
+        tag: getKickUnblockToastTag(target.id),
         action: {
           label: t("app.unblock"),
           ariaLabel: t("app.unblockAria", { name: target.nickname }),
@@ -5229,6 +5521,7 @@ export function mountNamesisApp(
       activeModal = null;
     }
     activeInviteModal = null;
+    activeBlockedPlayersModal = null;
     reopenActiveModalForLocale = null;
     clearKickBlocklist();
     if ((role === "player" || role === "spectator") && clientTransport) {
@@ -6462,6 +6755,7 @@ export function mountNamesisApp(
       activeModal.close();
       activeModal = null;
       activeInviteModal = null;
+      activeBlockedPlayersModal = null;
       reopen();
       reopenedModal = true;
     }
@@ -6611,6 +6905,7 @@ export function mountNamesisApp(
     window.removeEventListener("pagehide", onPageHide);
     window.removeEventListener("popstate", onPopState);
     cancelPendingHostStorageSave();
+    clearBlockedPlayersExpiryTimer();
     toastController.dispose();
     stopConfetti();
     activeModal?.close();
