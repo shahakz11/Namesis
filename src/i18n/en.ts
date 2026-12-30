@@ -82,7 +82,6 @@ export const enCatalog: Record<TranslationKey, string> = {
   // Country dataset labels & Home metadata
   "country.selectorAria": "Choose name dataset country",
   "country.il.short": "Israel",
-  "country.il.selector": "🇮🇱 Israel",
   "country.il.sourceShort": "CBS",
   "country.il.datasetName": "Israeli CBS Names Dataset",
   "country.il.homeBadge": "Full Israeli CBS Dataset • {count} Israeli names",
@@ -90,7 +89,6 @@ export const enCatalog: Record<TranslationKey, string> = {
     "Pick a real Israeli first name held by as few people as possible — but at least one!",
   "country.il.inCountry": "in Israel",
   "country.us.short": "USA",
-  "country.us.selector": "🇺🇸 USA",
   "country.us.sourceShort": "SSA",
   "country.us.datasetName": "US SSA Names Dataset",
   "country.us.homeBadge": "US SSA Names Dataset • {count} US names",
