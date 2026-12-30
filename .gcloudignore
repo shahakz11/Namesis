@@ -15,6 +15,7 @@ coverage/
 *.d.ts
 *.tsbuildinfo
 src/
+shared/
 docs/
 tests/
 *.md

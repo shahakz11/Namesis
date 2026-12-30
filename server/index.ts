@@ -22,7 +22,7 @@ const brotliCompressAsync = promisify(brotliCompress);
 const gzipAsync = promisify(gzip);
 
 const __dirname = fileURLToPath(new URL(".", import.meta.url));
-const DIST_DIR = resolve(__dirname, "..", "dist");
+const DIST_DIR = resolve(__dirname, "..", "..", "dist");
 const PORT = Number(process.env["PORT"]) || 8080;
 
 export const DEFAULT_STATIC_CACHE_MAX_BYTES = 24 * 1024 * 1024;

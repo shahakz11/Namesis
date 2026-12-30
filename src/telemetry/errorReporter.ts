@@ -12,27 +12,26 @@
  */
 
 import { nowRelativeMs, sendTelemetryPayload } from "@/telemetry/transport";
-import { getRumScreenPhase, type RumScreenPhase } from "./rumState";
+import {
+  MAX_TELEMETRY_MESSAGE_LENGTH,
+  MAX_TELEMETRY_NAME_LENGTH,
+  MAX_TELEMETRY_STACK_LENGTH,
+  SAFE_RELEASE_REGEX,
+  type ScrubTelemetryStringOptions,
+  scrubTelemetryPath as scrubTelemetryPathShared,
+  scrubTelemetryString,
+  type TelemetryAppPhase,
+  type TelemetryClientErrorKind,
+  type TelemetryPayloadBase,
+} from "../../shared/telemetry.js";
+import { getRumScreenPhase } from "./rumState";
 
-export type TelemetryErrorKind =
-  "error" | "unhandledrejection" | "preload_error" | "mount_error" | "boot_timeout";
+export type { TelemetryAppPhase, TelemetryClientErrorKind as TelemetryErrorKind };
 
-export type TelemetryAppPhase = "boot" | RumScreenPhase | "unknown";
-
-export interface ClientErrorTelemetryPayload {
-  readonly v: 1;
-  readonly kind: TelemetryErrorKind;
-  readonly name: string;
-  readonly message: string;
-  readonly stack?: string;
-  readonly phase: TelemetryAppPhase;
-  readonly release: string;
-  readonly path?: string;
-  readonly ts?: number;
-}
+export type ClientErrorTelemetryPayload = TelemetryPayloadBase<TelemetryClientErrorKind>;
 
 export interface ReportClientErrorInput {
-  readonly kind: TelemetryErrorKind;
+  readonly kind: TelemetryClientErrorKind;
   readonly error?: unknown;
   readonly message?: string;
   readonly filename?: string;
@@ -45,12 +44,6 @@ export interface ReportClientErrorInput {
 export const TELEMETRY_ENDPOINT = "/api/telemetry";
 export const MAX_TELEMETRY_EVENTS_PER_SESSION = 15;
 
-const MAX_NAME_LENGTH = 120;
-const MAX_MESSAGE_LENGTH = 1000;
-const MAX_STACK_LENGTH = 4000;
-const MAX_PATH_LENGTH = 200;
-const SAFE_RELEASE_REGEX = /^[A-Za-z0-9._-]{1,64}$/;
-
 const STORAGE_KEYS_TO_SCRUB = {
   playerProfile: "namesis_player_profile_v1",
   soloNickname: "namesis_solo_nickname_v1",
@@ -58,24 +51,8 @@ const STORAGE_KEYS_TO_SCRUB = {
   hostSession: "namesis_host_session_v1",
 } as const;
 
-const REDACTED = "[redacted]";
-
-const URL_QUERY_OR_HASH_REGEX = /(https?:\/\/[^\s"'`<>?#]+)(?:\?[^\s"'`<>#]*)?(?:#[^\s"'`<>]*)?/gi;
-const RELATIVE_ROOM_QUERY_REGEX =
-  /([?&](?:room|roomCode|token|hostToken|clientToken|reconnectToken)=)[^\s&#"'`<>]*/gi;
-const STANDALONE_QUERY_REGEX = /(\/[A-Za-z0-9._~/-]*)\?[^\s"'`<>#]+(?:#[^\s"'`<>]*)?/g;
-const JSON_SECRET_FIELD_REGEX =
-  /("(?:hostToken|clientToken|reconnectToken|relayHostToken|nickname|hostNickname|assignedNickname|playerName|roomCode)"\s*:\s*)"(?:[^"\\]|\\.)*"/gi;
-const KV_SECRET_FIELD_REGEX =
-  /\b(hostToken|clientToken|reconnectToken|relayHostToken|nickname|hostNickname|assignedNickname|playerName|roomCode)\s*([=:])\s*(?:"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|[^\s,;&)\]}>"']+)/gi;
-const JSON_RECONNECT_TOKENS_MAP_REGEX = /("playerReconnectTokens"\s*:\s*)\{[^}]*\}/gi;
-
 const sentFingerprints = new Set<string>();
 let sessionEventCount = 0;
-
-function escapeRegex(value: string): string {
-  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-}
 
 function addSensitiveValue(target: Set<string>, raw: unknown): void {
   if (typeof raw !== "string") return;
@@ -164,61 +141,15 @@ export function scrubTelemetryPath(rawPath?: string | null): string {
       : typeof window !== "undefined" && window.location
         ? window.location.pathname
         : "/";
-  const withoutHash = source.split("#")[0] ?? "/";
-  const withoutQuery = withoutHash.split("?")[0] ?? "/";
-  const cleaned = withoutQuery
-    // biome-ignore lint/suspicious/noControlCharactersInRegex: strip non-printable control characters
-    .replace(/[\x00-\x1f\x7f]/g, "")
-    .trim();
-  if (!cleaned) return "/";
-  return cleaned.slice(0, MAX_PATH_LENGTH);
+  return scrubTelemetryPathShared(source);
 }
 
 export function scrubTelemetryText(
   raw: string,
   maxLength: number,
-  options?: { readonly preserveNewlines?: boolean; readonly sensitiveValues?: readonly string[] },
+  options?: ScrubTelemetryStringOptions,
 ): string {
-  let text = raw;
-
-  // Strip query strings and hash fragments from full URLs
-  text = text.replace(URL_QUERY_OR_HASH_REGEX, "$1");
-  // Strip sensitive query params if they appear without full origin
-  text = text.replace(RELATIVE_ROOM_QUERY_REGEX, `$1${REDACTED}`);
-  // Strip query strings and fragments from relative paths (e.g. /?room=ABCDE#join)
-  text = text.replace(STANDALONE_QUERY_REGEX, "$1");
-  // Redact JSON reconnect token maps
-  text = text.replace(JSON_RECONNECT_TOKENS_MAP_REGEX, `$1"${REDACTED}"`);
-  // Redact JSON-encoded secret/PII fields
-  text = text.replace(JSON_SECRET_FIELD_REGEX, `$1"${REDACTED}"`);
-  // Redact key=value / key: value secret/PII fields
-  text = text.replace(KV_SECRET_FIELD_REGEX, `$1$2${REDACTED}`);
-
-  // Redact any known local sensitive values (nicknames, tokens, room codes)
-  const sensitiveValues = options?.sensitiveValues ?? [];
-  for (const secret of sensitiveValues) {
-    if (secret.length < 2) continue;
-    text = text.replace(new RegExp(escapeRegex(secret), "gi"), REDACTED);
-  }
-
-  // Strip control characters
-  if (options?.preserveNewlines) {
-    text = text
-      .replace(/\r\n?/g, "\n")
-      // biome-ignore lint/suspicious/noControlCharactersInRegex: strip non-printable control characters except newline
-      .replace(/[\x00-\x09\x0b-\x1f\x7f]/g, "");
-  } else {
-    text = text
-      .replace(/[\r\n\t]+/g, " ")
-      // biome-ignore lint/suspicious/noControlCharactersInRegex: strip non-printable control characters
-      .replace(/[\x00-\x1f\x7f]/g, "");
-  }
-
-  const trimmed = text.trim();
-  if (trimmed.length <= maxLength) {
-    return trimmed;
-  }
-  return `${trimmed.slice(0, Math.max(0, maxLength - 3))}...`;
+  return scrubTelemetryString(raw, maxLength, options);
 }
 
 export function resolveReleaseSha(override?: string): string {
@@ -295,11 +226,13 @@ export function buildClientErrorPayload(
   const sensitiveValues = collectKnownSensitiveStrings(input.extraSensitiveValues);
   const extracted = extractErrorDetails(input);
 
-  const name = scrubTelemetryText(extracted.name, MAX_NAME_LENGTH, { sensitiveValues }) || "Error";
+  const name =
+    scrubTelemetryText(extracted.name, MAX_TELEMETRY_NAME_LENGTH, { sensitiveValues }) || "Error";
   const message =
-    scrubTelemetryText(extracted.message, MAX_MESSAGE_LENGTH, { sensitiveValues }) || name;
+    scrubTelemetryText(extracted.message, MAX_TELEMETRY_MESSAGE_LENGTH, { sensitiveValues }) ||
+    name;
   const stack = extracted.stack
-    ? scrubTelemetryText(extracted.stack, MAX_STACK_LENGTH, {
+    ? scrubTelemetryText(extracted.stack, MAX_TELEMETRY_STACK_LENGTH, {
         preserveNewlines: true,
         sensitiveValues,
       })
