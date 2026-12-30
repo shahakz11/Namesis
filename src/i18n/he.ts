@@ -78,7 +78,6 @@ export const heCatalog = {
   // Country dataset labels & Home metadata
   "country.selectorAria": "בחירת מדינת מאגר השמות",
   "country.il.short": "ישראל",
-  "country.il.selector": "🇮🇱 ישראל",
   "country.il.sourceShort": "למ״ס",
   "country.il.datasetName": "מאגר הלמ״ס המלא",
   "country.il.homeBadge": "מאגר הלמ״ס המלא • {count} שמות ישראליים",
@@ -86,7 +85,6 @@ export const heCatalog = {
     "בחרו שם פרטי ישראלי שקיים אצל כמה שפחות אנשים במדינה — אבל אצל לפחות אדם אחד!",
   "country.il.inCountry": "בישראל",
   "country.us.short": "ארה״ב",
-  "country.us.selector": "🇺🇸 ארה״ב",
   "country.us.sourceShort": "SSA",
   "country.us.datasetName": "מאגר השמות האמריקאי (SSA)",
   "country.us.homeBadge": "מאגר השמות האמריקאי (SSA) • {count} שמות בארה״ב",
@@ -107,6 +105,8 @@ export const heCatalog = {
   "home.changeRoom": "החלף חדר",
   "home.roomCodeLabel": "קוד חדר",
   "home.roomCodePlaceholder": "למשל: K7P2M",
+  "home.pasteNoRoomCode":
+    "לא נמצא קוד חדר בטקסט שהודבק — הדביקו קישור הזמנה לחדר או הזינו קוד בן 4 עד 6 תווים",
   "home.nicknameLabel": "כינוי במשחק ",
   "home.nicknameHint": "(2–18 תווים)",
   "home.nicknamePlaceholder": "הכינוי שלך",
@@ -230,13 +230,13 @@ export const heCatalog = {
 
   // PWA install & update (Home & app-level)
   "pwa.homeBtnPrefix": "התקינו את ",
-  "pwa.homeBtnAria": "התקנת אפליקציית Namesis למסך הבית",
-  "pwa.homeBtnIosAria": "מדריך הוספת Namesis למסך הבית ב-Safari",
+  "pwa.homeBtnAria": "התקינו את Namesis למסך הבית",
+  "pwa.homeBtnIosAria": "התקינו את Namesis — מדריך הוספה למסך הבית ב-Safari",
   "pwa.installedToast": "Namesis הותקנה בהצלחה במסך הבית!",
   "pwa.guideLoadErr": "שגיאה בטעינת מדריך ההתקנה — נסו שוב",
   "pwa.updateAvailableToast": "גרסה חדשה של Namesis זמינה",
   "pwa.updateAction": "עדכון עכשיו",
-  "pwa.updateActionAria": "עדכון ורענון לגרסה החדשה של Namesis",
+  "pwa.updateActionAria": "עדכון עכשיו — רענון לגרסה החדשה של Namesis",
   "pwa.updateDismissAria": "סגירת הודעת עדכון גרסה",
   "pwa.offlineChunkErr": "אין חיבור לאינטרנט — בדקו את החיבור ונסו שוב",
 } as const;

@@ -23,12 +23,14 @@ import { getDailyDateKey, getDailyPuzzleNumber } from "@/engine/dailyDate";
 import { resetI18nForTests, setLocale, t } from "@/i18n";
 import {
   buildInviteUrl,
+  buildRulePresetUrl,
   clearHostSession,
   clearPlayerSession,
   clearSoloCareerStats,
   createClientTransport,
   createHostTransport,
   extractRoomCodeFromUrl,
+  extractRulePresetFromUrl,
   HOST_SESSION_STORAGE_KEY,
   INVALID_REJOIN_REASON,
   isLocalhostUrl,
@@ -36,6 +38,7 @@ import {
   loadPlayerAvatar,
   loadPlayerProfile,
   loadPlayerSession,
+  loadRulePresets,
   loadSoloCareerStats,
   PLAYER_AVATAR_STORAGE_KEY,
   PLAYER_PROFILE_STORAGE_KEY,
@@ -120,6 +123,7 @@ import {
 } from "./screens/lobby";
 import { createPodiumScreen } from "./screens/podium";
 import { createResultsScreen } from "./screens/results";
+import { createSwUpdateCoordinator } from "./swUpdate";
 
 // Mock qrcode & canvas-confetti for fast hermetic jsdom tests
 vi.mock("qrcode", () => ({
@@ -996,6 +1000,92 @@ describe("XSS-Safe Rendering, Focus Stability & Accessibility", () => {
     expect(homeContainer?.classList.contains("safe-bottom-clearance")).toBe(true);
     expect(homeContainer?.classList.contains("pb-10")).toBe(false);
 
+    dispose();
+  });
+
+  it("uses min-h-dvh on #app and applies safe-area shell classes and CSS rules to topNav, skipLink, and reducedStrip", () => {
+    const indexHtml = readFileSync(resolve(process.cwd(), "index.html"), "utf8");
+    expect(indexHtml).toContain('<div id="app" class="min-h-dvh flex flex-col">');
+    expect(indexHtml).not.toMatch(/<div[^>]*id="app"[^>]*min-h-screen/);
+    expect(indexHtml).toMatch(/min-height:\s*100vh;[\s\S]*?min-height:\s*100dvh;/);
+
+    const mainCss = readFileSync(resolve(process.cwd(), "src/styles/main.css"), "utf8");
+    expect(mainCss).toMatch(/min-height:\s*100vh;[\s\S]*?min-height:\s*100dvh;/);
+
+    const topNavRuleMatch = mainCss.match(/\.safe-area-top-nav\s*\{[\s\S]*?\}/);
+    expect(topNavRuleMatch).not.toBeNull();
+    expect(topNavRuleMatch![0]).toContain(
+      "padding-top: calc(0.75rem + env(safe-area-inset-top, 0px));",
+    );
+    expect(topNavRuleMatch![0]).toContain(
+      "padding-left: calc(0.75rem + env(safe-area-inset-left, 0px));",
+    );
+    expect(topNavRuleMatch![0]).toContain(
+      "padding-right: calc(0.75rem + env(safe-area-inset-right, 0px));",
+    );
+
+    const topNavSmRuleMatch = mainCss.match(
+      /@media\s*\(min-width:\s*640px\)\s*\{\s*\.safe-area-top-nav\s*\{[\s\S]*?\}\s*\}/,
+    );
+    expect(topNavSmRuleMatch).not.toBeNull();
+    expect(topNavSmRuleMatch![0]).toContain(
+      "padding-left: calc(1rem + env(safe-area-inset-left, 0px));",
+    );
+    expect(topNavSmRuleMatch![0]).toContain(
+      "padding-right: calc(1rem + env(safe-area-inset-right, 0px));",
+    );
+
+    const skipLinkRuleMatch = mainCss.match(/\.safe-area-skip-link:focus\s*\{[\s\S]*?\}/);
+    expect(skipLinkRuleMatch).not.toBeNull();
+    expect(skipLinkRuleMatch![0]).toContain("top: calc(0.75rem + env(safe-area-inset-top, 0px));");
+    expect(skipLinkRuleMatch![0]).toContain(
+      "inset-inline-start: calc(0.75rem + env(safe-area-inset-left, 0px));",
+    );
+
+    const skipLinkRtlRuleMatch = mainCss.match(
+      /\[dir="rtl"\]\s+\.safe-area-skip-link:focus\s*\{[\s\S]*?\}/,
+    );
+    expect(skipLinkRtlRuleMatch).not.toBeNull();
+    expect(skipLinkRtlRuleMatch![0]).toContain(
+      "inset-inline-start: calc(0.75rem + env(safe-area-inset-right, 0px));",
+    );
+
+    const bottomOffsetRuleMatch = mainCss.match(/\.safe-area-bottom-offset\s*\{[\s\S]*?\}/);
+    expect(bottomOffsetRuleMatch).not.toBeNull();
+    expect(bottomOffsetRuleMatch![0]).toContain(
+      "bottom: var(--namesis-toast-bottom-offset, calc(env(safe-area-inset-bottom, 0px) + 0.75rem));",
+    );
+    expect(bottomOffsetRuleMatch![0]).toContain(
+      "padding-left: calc(0.75rem + env(safe-area-inset-left, 0px));",
+    );
+    expect(bottomOffsetRuleMatch![0]).toContain(
+      "padding-right: calc(0.75rem + env(safe-area-inset-right, 0px));",
+    );
+
+    const dispose = mountNamesisApp(root);
+    const topNav = root.querySelector<HTMLElement>("nav");
+    const skipLink = root.querySelector<HTMLAnchorElement>("#skip-to-main");
+
+    expect(topNav).not.toBeNull();
+    expect(topNav?.classList.contains("safe-area-top-nav")).toBe(true);
+    expect(topNav?.classList.contains("px-3")).toBe(false);
+    expect(topNav?.classList.contains("sm:px-4")).toBe(false);
+    expect(topNav?.classList.contains("px-4")).toBe(false);
+    expect(topNav?.classList.contains("pt-3")).toBe(false);
+
+    expect(skipLink).not.toBeNull();
+    expect(skipLink?.classList.contains("safe-area-skip-link")).toBe(true);
+    expect(skipLink?.classList.contains("focus:top-3")).toBe(false);
+    expect(skipLink?.classList.contains("focus:start-3")).toBe(false);
+
+    const overlay = createReactionOverlay();
+    const reducedStrip = overlay.element.querySelector<HTMLElement>(".reaction-reduced-strip");
+    expect(reducedStrip).not.toBeNull();
+    expect(reducedStrip?.classList.contains("safe-area-bottom-offset")).toBe(true);
+    expect(reducedStrip?.classList.contains("bottom-3")).toBe(false);
+    expect(reducedStrip?.classList.contains("px-3")).toBe(false);
+
+    overlay.dispose();
     dispose();
   });
 
@@ -13137,6 +13227,7 @@ describe("WCAG 2.2 SC 2.5.3 Label in Name Guard", () => {
   let root: HTMLDivElement;
 
   beforeEach(() => {
+    resetI18nForTests();
     root = document.createElement("div");
     document.body.appendChild(root);
     window.history.replaceState({}, "", "/");
@@ -13147,86 +13238,220 @@ describe("WCAG 2.2 SC 2.5.3 Label in Name Guard", () => {
   afterEach(() => {
     root.remove();
     vi.useRealTimers();
+    resetI18nForTests();
     window.history.replaceState({}, "", "/");
     localStorage.clear();
     sessionStorage.clear();
   });
 
-  it("ensures every visible button[aria-label] with text across mounted screens satisfies WCAG 2.2 SC 2.5.3 Label in Name", async () => {
-    vi.useFakeTimers();
-    const now = Date.now();
-    const savedRoom = createRoomState("LBL99", { hostPlays: true });
-    savedRoom.phase = "input";
-    savedRoom.round = 1;
-    savedRoom.players["host_LBL99"] = makePlayer({
-      id: "host_LBL99",
-      nickname: "דני",
-      isHost: true,
-      score: 100,
-    });
-    saveHostSession({
-      roomCode: "LBL99",
-      relayHostToken: "tok_lbl_guard",
-      hostNickname: "דני",
-      localPlayerId: "host_LBL99",
-      room: savedRoom,
-      savedAt: now,
-    });
-    savePlayerSession({
-      roomCode: "LBL88",
-      playerId: "p_lbl_1",
-      nickname: "נועה",
-      savedAt: now,
-    });
+  it("ensures every visible button[aria-label] with text across mounted screens satisfies WCAG 2.2 SC 2.5.3 Label in Name in both Hebrew and English", async () => {
+    for (const locale of ["he", "en"] as const) {
+      vi.useRealTimers();
+      await setLocale(locale, { persist: false });
+      localStorage.clear();
+      sessionStorage.clear();
+      root.replaceChildren();
 
-    // 1. Home screen (including both host-resume and player-resume banners)
-    const dispose = mountNamesisApp(root);
-    expect(root.querySelector("#btn-dismiss-resume-host")).not.toBeNull();
-    expect(root.querySelector("#btn-dismiss-resume")).not.toBeNull();
-    assertButtonAriaLabelsMatchVisibleText(root, "home");
+      vi.useFakeTimers();
+      const now = Date.now();
+      const savedRoom = createRoomState("LBL99", { hostPlays: true });
+      savedRoom.phase = "input";
+      savedRoom.round = 1;
+      savedRoom.players["host_LBL99"] = makePlayer({
+        id: "host_LBL99",
+        nickname: "דני",
+        isHost: true,
+        score: 100,
+      });
+      saveHostSession({
+        roomCode: "LBL99",
+        relayHostToken: "tok_lbl_guard",
+        hostNickname: "דני",
+        localPlayerId: "host_LBL99",
+        room: savedRoom,
+        savedAt: now,
+      });
+      savePlayerSession({
+        roomCode: "LBL88",
+        playerId: "p_lbl_1",
+        nickname: "נועה",
+        savedAt: now,
+      });
 
-    // 2. Host Lobby screen
-    root.querySelector<HTMLButtonElement>("#btn-create-room")!.click();
-    assertButtonAriaLabelsMatchVisibleText(root, "lobby");
+      // 1. Home screen (including both host-resume and player-resume banners)
+      const dispose = mountNamesisApp(root);
+      expect(root.querySelector("#btn-dismiss-resume-host")).not.toBeNull();
+      expect(root.querySelector("#btn-dismiss-resume")).not.toBeNull();
+      assertButtonAriaLabelsMatchVisibleText(root, `home (${locale})`);
 
-    // 3. Active Round Input screen (host controls including #btn-extend-timer)
-    root.querySelector<HTMLButtonElement>("#btn-add-3-bots")!.click();
-    root.querySelector<HTMLButtonElement>("#btn-start-game")!.click();
-    vi.advanceTimersByTime(3100);
-    expect(root.querySelector("#btn-extend-timer")).not.toBeNull();
-    assertButtonAriaLabelsMatchVisibleText(root, "input");
+      // 2. Host Lobby screen
+      root.querySelector<HTMLButtonElement>("#btn-create-room")!.click();
+      assertButtonAriaLabelsMatchVisibleText(root, `lobby (${locale})`);
 
-    // 4. Results screen
-    root.querySelector<HTMLButtonElement>("#btn-finish-round-early")!.click();
-    await vi.advanceTimersByTimeAsync(100);
-    assertButtonAriaLabelsMatchVisibleText(root, "results");
+      // 3. Active Round Input screen (host controls including #btn-extend-timer)
+      root.querySelector<HTMLButtonElement>("#btn-add-3-bots")!.click();
+      root.querySelector<HTMLButtonElement>("#btn-start-game")!.click();
+      vi.advanceTimersByTime(3100);
+      expect(root.querySelector("#btn-extend-timer")).not.toBeNull();
+      assertButtonAriaLabelsMatchVisibleText(root, `input (${locale})`);
 
-    dispose();
+      // 4. Results screen
+      root.querySelector<HTMLButtonElement>("#btn-finish-round-early")!.click();
+      await vi.advanceTimersByTimeAsync(100);
+      assertButtonAriaLabelsMatchVisibleText(root, `results (${locale})`);
 
-    // 5. Podium screen
-    const podiumRoom = createRoomState("POD99", { hostPlays: true });
-    podiumRoom.phase = "podium";
-    podiumRoom.players["p1"] = makePlayer({
-      id: "p1",
-      nickname: "יעל",
-      isHost: true,
-      score: 150,
-    });
-    const podiumView = createPodiumScreen(
-      podiumRoom,
-      "host",
-      "p1",
-      "https://namesis.app/?room=POD99",
-      {
-        onPlayAgain: vi.fn(),
-        onReturnHome: vi.fn(),
-        onNotify: vi.fn(),
-        onPlayCue: vi.fn(),
+      dispose();
+
+      // 5. Podium screen
+      const podiumRoom = createRoomState("POD99", { hostPlays: true });
+      podiumRoom.phase = "podium";
+      podiumRoom.players["p1"] = makePlayer({
+        id: "p1",
+        nickname: "יעל",
+        isHost: true,
+        score: 150,
+      });
+      const podiumView = createPodiumScreen(
+        podiumRoom,
+        "host",
+        "p1",
+        "https://namesis.app/?room=POD99",
+        {
+          onPlayAgain: vi.fn(),
+          onReturnHome: vi.fn(),
+          onNotify: vi.fn(),
+          onPlayCue: vi.fn(),
+        },
+      );
+      root.replaceChildren(podiumView.element);
+      assertButtonAriaLabelsMatchVisibleText(root, `podium (${locale})`);
+      podiumView.dispose?.();
+    }
+  });
+
+  it("ensures conditional PWA install and service-worker update buttons start their aria-label with exact visible text in both Hebrew and English", async () => {
+    const expectedLabels = {
+      he: {
+        homeInstall: "התקינו את Namesis",
+        podiumDismiss: "לא עכשיו",
+        updateAction: "עדכון עכשיו",
       },
-    );
-    root.replaceChildren(podiumView.element);
-    assertButtonAriaLabelsMatchVisibleText(root, "podium");
-    podiumView.dispose?.();
+      en: {
+        homeInstall: "Install Namesis",
+        podiumDismiss: "Not now",
+        updateAction: "Update now",
+      },
+    } as const;
+
+    for (const locale of ["he", "en"] as const) {
+      await setLocale(locale, { persist: false });
+      localStorage.clear();
+      sessionStorage.clear();
+      root.replaceChildren();
+
+      const expected = expectedLabels[locale];
+
+      // 1. Home screen install button: native and iOS Safari modes
+      const homeView = createHomeScreen(
+        {
+          initialRoomCode: "",
+          initialNickname: "",
+          isDeepLinked: false,
+          isJoining: false,
+          errorMessage: "",
+          installMode: "native",
+        },
+        {
+          onSoloQuickPlay: vi.fn(),
+          onCreateHostRoom: vi.fn(),
+          onJoinRoom: vi.fn(),
+          onClearDeepLink: vi.fn(),
+          onInstallClick: vi.fn(),
+        },
+      );
+      root.replaceChildren(homeView.element);
+
+      const homeInstallBtn = root.querySelector<HTMLButtonElement>("#btn-home-install")!;
+      expect(homeInstallBtn).not.toBeNull();
+      expect(homeInstallBtn.closest("[hidden]")).toBeNull();
+      expect(getVisibleButtonText(homeInstallBtn)).toBe(expected.homeInstall);
+      expect(homeInstallBtn.getAttribute("aria-label")?.startsWith(expected.homeInstall)).toBe(
+        true,
+      );
+      assertButtonAriaLabelsMatchVisibleText(root, `home-install-native (${locale})`);
+
+      homeView.setInstallMode("ios-safari");
+      expect(homeInstallBtn.closest("[hidden]")).toBeNull();
+      expect(getVisibleButtonText(homeInstallBtn)).toBe(expected.homeInstall);
+      expect(homeInstallBtn.getAttribute("aria-label")?.startsWith(expected.homeInstall)).toBe(
+        true,
+      );
+      assertButtonAriaLabelsMatchVisibleText(root, `home-install-ios-safari (${locale})`);
+      homeView.dispose?.();
+
+      // 2. Podium screen install prompt dismiss button
+      const podiumRoom = createRoomState("PWA99", { hostPlays: true });
+      podiumRoom.phase = "podium";
+      podiumRoom.players["p1"] = makePlayer({
+        id: "p1",
+        nickname: "יעל",
+        isHost: true,
+        score: 150,
+      });
+      const podiumView = createPodiumScreen(
+        podiumRoom,
+        "host",
+        "p1",
+        "https://namesis.app/?room=PWA99",
+        {
+          onPlayAgain: vi.fn(),
+          onReturnHome: vi.fn(),
+          onNotify: vi.fn(),
+          onPlayCue: vi.fn(),
+          onInstallClick: vi.fn(),
+          onDismissInstallPrompt: vi.fn(),
+        },
+        {
+          installMode: "native",
+          showInstallPrompt: true,
+          suppressCelebration: true,
+        },
+      );
+      root.replaceChildren(podiumView.element);
+
+      const podiumDismissBtn = root.querySelector<HTMLButtonElement>(
+        "#btn-podium-install-dismiss",
+      )!;
+      expect(podiumDismissBtn).not.toBeNull();
+      expect(podiumDismissBtn.closest("[hidden]")).toBeNull();
+      expect(getVisibleButtonText(podiumDismissBtn)).toBe(expected.podiumDismiss);
+      expect(podiumDismissBtn.getAttribute("aria-label")?.startsWith(expected.podiumDismiss)).toBe(
+        true,
+      );
+      assertButtonAriaLabelsMatchVisibleText(root, `podium-install-prompt (${locale})`);
+      podiumView.dispose?.();
+
+      // 3. Pending service-worker update toast action button
+      root.replaceChildren();
+      const swUpdate = createSwUpdateCoordinator({
+        serviceWorker: null,
+        reload: vi.fn(),
+      });
+      swUpdate.notifyUpdateAvailable();
+      const disposeApp = mountNamesisApp(root, { swUpdate });
+
+      const updateActionBtn = root.querySelector<HTMLButtonElement>('[data-toast-action="true"]')!;
+      expect(updateActionBtn).not.toBeNull();
+      expect(updateActionBtn.closest("[hidden]")).toBeNull();
+      expect(getVisibleButtonText(updateActionBtn)).toBe(expected.updateAction);
+      expect(updateActionBtn.getAttribute("aria-label")?.startsWith(expected.updateAction)).toBe(
+        true,
+      );
+      assertButtonAriaLabelsMatchVisibleText(root, `sw-update-toast (${locale})`);
+
+      disposeApp();
+      swUpdate.dispose();
+    }
   });
 
   it("supports multi-name chip switching, dynamic winner/non-winner headings, and selectName/onSelectName sync in createNameInsightsCard", async () => {
@@ -20355,7 +20580,7 @@ describe("Phase-aware lobby header chrome (hide duplicate invite & lock controls
       const spectatorPill = root.querySelector<HTMLElement>("#header-spectator-pill")!;
 
       // Home screen: full two-code language switcher visible at all widths, status strip hidden
-      expect(topNav.className).toContain("px-3 sm:px-4");
+      expect(topNav.className).toContain("safe-area-top-nav");
       expect(topNav.className).toContain("flex-wrap sm:flex-nowrap");
       expect(statusStrip.hidden).toBe(true);
       const homeLangSpans = Array.from(langBtn.querySelectorAll("span"));
@@ -22428,6 +22653,105 @@ describe("Home screen #inp-room paste handling", () => {
     expect(retryJoinBtn.hidden).toBe(true);
     homeView.dispose?.();
   });
+
+  it("extracts room codes from invite links with trailing text, Hebrew share messages, and trailing punctuation", () => {
+    const dispose = mountNamesisApp(root);
+    try {
+      const roomInput = root.querySelector<HTMLInputElement>("#inp-room")!;
+      const banner = root.querySelector<HTMLElement>("#home-error-banner")!;
+
+      const validCases = [
+        "Join Namesis: https://namesis.app/?room=K7P2M come play!",
+        "בואו לשחק Namesis: https://namesis.app/?room=k7p2m מחכים לכם!",
+        "https://namesis.app/?room=K7P2M!",
+        "https://namesis.app/?room=K7P2M.",
+        "https://namesis.app/?room=K7P2M, see you there",
+        "(https://namesis.app/?room=K7P2M)",
+        "[https://namesis.app/?room=K7P2M]",
+        '"https://namesis.app/?room=K7P2M";',
+      ];
+
+      for (const sample of validCases) {
+        roomInput.value = "OLD";
+        const ev = dispatchPaste(roomInput, sample);
+        expect(ev.defaultPrevented).toBe(true);
+        expect(roomInput.value).toBe("K7P2M");
+        expect(roomInput.getAttribute("dir")).toBe("ltr");
+        expect(banner.hidden).toBe(true);
+        expect(roomInput.getAttribute("aria-invalid")).toBeNull();
+      }
+    } finally {
+      dispose();
+    }
+  });
+
+  it("rejects plain URLs, daily challenge links, and multi-word messages with localized error feedback and clears on edit or valid paste", async () => {
+    try {
+      for (const locale of ["he", "en"] as const) {
+        await setLocale(locale, { persist: false });
+        const dispose = mountNamesisApp(root);
+        try {
+          const roomInput = root.querySelector<HTMLInputElement>("#inp-room")!;
+          const banner = root.querySelector<HTMLElement>("#home-error-banner")!;
+          const expectedMsg = t("home.pasteNoRoomCode");
+
+          const invalidCases = [
+            "https://namesis.app/",
+            "https://namesis.app/?daily=2026-04-01&c=IL&target=120",
+            "http://localhost:5173/",
+            "www.namesis.app",
+            "javascript:alert(1)?room=K7P2M",
+            "ftp://namesis.app/?room=K7P2M",
+            "Join Namesis now!",
+            "בואו לשחק Namesis!",
+          ];
+
+          for (const sample of invalidCases) {
+            roomInput.value = "";
+            const ev = dispatchPaste(roomInput, sample);
+            expect(ev.defaultPrevented).toBe(true);
+            expect(roomInput.value).toBe("");
+            expect(banner.hidden).toBe(false);
+            expect(banner.textContent).toContain(expectedMsg);
+            expect(roomInput.getAttribute("aria-invalid")).toBe("true");
+            expect(roomInput.getAttribute("aria-describedby")).toBe("home-error-banner");
+          }
+
+          // Existing value is preserved unchanged when pasting a non-room URL
+          roomInput.value = "AB12";
+          dispatchPaste(roomInput, "https://namesis.app/");
+          expect(roomInput.value).toBe("AB12");
+          expect(banner.hidden).toBe(false);
+          expect(roomInput.getAttribute("aria-invalid")).toBe("true");
+
+          // Editing #inp-room clears the paste error banner and aria-invalid
+          roomInput.value = "AB12C";
+          roomInput.dispatchEvent(new Event("input", { bubbles: true }));
+          expect(banner.hidden).toBe(true);
+          expect(banner.textContent).toBe("");
+          expect(roomInput.getAttribute("aria-invalid")).toBeNull();
+          expect(roomInput.getAttribute("aria-describedby")).toBeNull();
+
+          // Pasting a valid invite link after an error clears the banner and fills the code
+          dispatchPaste(roomInput, "https://namesis.app/");
+          expect(banner.hidden).toBe(false);
+          expect(roomInput.getAttribute("aria-invalid")).toBe("true");
+
+          dispatchPaste(roomInput, "בואו לשחק! https://namesis.app/?room=K7P2M! מחכים");
+          expect(roomInput.value).toBe("K7P2M");
+          expect(roomInput.getAttribute("dir")).toBe("ltr");
+          expect(banner.hidden).toBe(true);
+          expect(banner.textContent).toBe("");
+          expect(roomInput.getAttribute("aria-invalid")).toBeNull();
+          expect(roomInput.getAttribute("aria-describedby")).toBeNull();
+        } finally {
+          dispose();
+        }
+      }
+    } finally {
+      resetI18nForTests();
+    }
+  });
 });
 
 describe("PWA manifest metadata, iOS capability tag, and ?mode= startup shortcut routing", () => {
@@ -23175,5 +23499,177 @@ describe("iOS Safari audio recovery & gesture unlock lifecycle", () => {
     document.dispatchEvent(new Event("pointerdown"));
     document.dispatchEvent(new Event("visibilitychange"));
     expect(ctx.resume).toHaveBeenCalledTimes(resumeCallsAtDispose);
+  });
+});
+
+describe("Local custom rule presets & stateless ?preset= deep links", () => {
+  let root: HTMLElement;
+
+  beforeEach(() => {
+    window.localStorage.clear();
+    window.sessionStorage.clear();
+    window.history.replaceState({}, "", "/");
+    resetI18nForTests();
+    root = document.createElement("div");
+    document.body.appendChild(root);
+  });
+
+  afterEach(() => {
+    root.remove();
+    window.localStorage.clear();
+    window.sessionStorage.clear();
+    window.history.replaceState({}, "", "/");
+    resetI18nForTests();
+    vi.restoreAllMocks();
+  });
+
+  it("saves, applies, copies a shareable ?preset= link, and deletes presets in #custom-rule-pool-drawer", async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText },
+      configurable: true,
+    });
+
+    const dispose = mountNamesisApp(root);
+    try {
+      root.querySelector<HTMLButtonElement>("#btn-create-room")!.click();
+      root.querySelector<HTMLButtonElement>("#btn-mode-custom")!.click();
+
+      const drawer = root.querySelector<HTMLElement>("#custom-rule-pool-drawer");
+      expect(drawer).not.toBeNull();
+      expect(drawer?.hidden).toBe(false);
+
+      // Select Spicy preset (7 rules) and save as "לילה חריף"
+      root.querySelector<HTMLButtonElement>("#btn-custom-preset-spicy")!.click();
+      const nameInput = root.querySelector<HTMLInputElement>("#inp-custom-preset-name")!;
+      nameInput.value = "לילה חריף";
+      root.querySelector<HTMLButtonElement>("#btn-save-custom-preset")!.click();
+
+      const savedList = loadRulePresets("IL");
+      expect(savedList).toHaveLength(1);
+      expect(savedList[0]?.name).toBe("לילה חריף");
+      expect(savedList[0]?.ruleIds).toHaveLength(7);
+
+      const chip = root.querySelector<HTMLElement>(`[data-preset-chip-id="${savedList[0]!.id}"]`);
+      expect(chip).not.toBeNull();
+      expect(chip?.dataset.presetActive).toBe("true");
+
+      // Switch to Classic (10 rules), then click the saved chip to re-apply the 7 Spicy rules
+      root.querySelector<HTMLButtonElement>("#btn-custom-preset-classic")!.click();
+      expect(
+        root.querySelector<HTMLElement>(`[data-preset-chip-id="${savedList[0]!.id}"]`)?.dataset
+          .presetActive,
+      ).toBe("false");
+
+      root
+        .querySelector<HTMLButtonElement>(`[data-preset-apply-id="${savedList[0]!.id}"]`)!
+        .click();
+      expect(root.querySelector("#custom-pool-count-badge")?.textContent).toContain("7");
+
+      // Copy preset link and verify clipboard payload + copied confirmation pill
+      root.querySelector<HTMLButtonElement>("#btn-copy-custom-preset-link")!.click();
+      await Promise.resolve();
+      await Promise.resolve();
+
+      expect(writeText).toHaveBeenCalledTimes(1);
+      const copiedUrl = String(writeText.mock.calls[0]?.[0] ?? "");
+      const parsed = extractRulePresetFromUrl(copiedUrl);
+      expect(parsed).not.toBeNull();
+      expect(parsed?.country).toBe("IL");
+      expect(parsed?.name).toBe("לילה חריף");
+      expect(parsed?.ruleIds).toHaveLength(7);
+      expect(root.querySelector<HTMLElement>("#custom-preset-copied-pill")?.hidden).toBe(false);
+
+      // Delete saved preset
+      root
+        .querySelector<HTMLButtonElement>(`[data-preset-delete-id="${savedList[0]!.id}"]`)!
+        .click();
+      expect(loadRulePresets("IL")).toEqual([]);
+      expect(root.querySelector("#custom-presets-empty-hint")).not.toBeNull();
+    } finally {
+      dispose();
+    }
+  });
+
+  it("imports a valid ?preset= URL on startup, cleans history via replaceState, and supports Save & Host", () => {
+    const presetRules = ["short_4", "long_7", "ends_a", "unisex"] as const;
+    const shareUrl = buildRulePresetUrl("https://namesis.app/", {
+      country: "US",
+      ruleIds: [...presetRules],
+      name: "Chaos Night",
+    })!;
+    const search = new URL(shareUrl).search;
+    window.history.replaceState({}, "", `/${search}`);
+
+    const dispose = mountNamesisApp(root);
+    try {
+      // ?preset= cleaned from browser history immediately after import
+      expect(window.location.search).toBe("");
+
+      const banner = root.querySelector<HTMLElement>("#home-imported-preset-banner");
+      expect(banner).not.toBeNull();
+      expect(banner?.dataset.importedPresetCountry).toBe("US");
+      expect(banner?.dataset.importedPresetRuleCount).toBe("4");
+      expect(banner?.querySelector("#home-imported-preset-heading")?.textContent).toBe(
+        "Chaos Night",
+      );
+
+      // Save to My Presets persists locally and updates button state
+      const saveBtn = root.querySelector<HTMLButtonElement>("#btn-save-imported-preset")!;
+      saveBtn.click();
+      expect(saveBtn.disabled).toBe(true);
+      expect(saveBtn.dataset.presetSaved).toBe("true");
+      const saved = loadRulePresets("US");
+      expect(saved).toHaveLength(1);
+      expect(saved[0]?.name).toBe("Chaos Night");
+      expect(saved[0]?.ruleIds).toEqual(["short_4", "long_7", "ends_a", "unisex"]);
+
+      // Host Room with These Rules launches lobby in Custom mode with US country & exact 4 rules checked
+      root.querySelector<HTMLButtonElement>("#btn-host-imported-preset")!.click();
+      const drawer = root.querySelector<HTMLElement>("#custom-rule-pool-drawer");
+      expect(drawer).not.toBeNull();
+      expect(drawer?.hidden).toBe(false);
+      expect(
+        root
+          .querySelector<HTMLButtonElement>("#btn-lobby-country-US")
+          ?.getAttribute("aria-pressed"),
+      ).toBe("true");
+      const checkedRules = Array.from(
+        drawer!.querySelectorAll<HTMLInputElement>('input[type="checkbox"]:checked'),
+      ).map((cb) => cb.dataset.customRuleId);
+      expect(checkedRules).toEqual(["short_4", "long_7", "ends_a", "unisex"]);
+    } finally {
+      dispose();
+    }
+  });
+
+  it("keeps ?room= precedence over ?preset= and falls back cleanly on invalid ?preset= payloads", () => {
+    // 1. ?room= wins over ?preset=
+    const shareUrl = buildRulePresetUrl("https://namesis.app/", {
+      country: "US",
+      ruleIds: ["starts_a", "ends_a"],
+      name: "Ignored Pack",
+    })!;
+    const presetSearch = new URL(shareUrl).search.slice(1);
+    window.history.replaceState({}, "", `/?room=K7P2M&${presetSearch}`);
+
+    const disposeRoom = mountNamesisApp(root);
+    try {
+      expect(root.querySelector("#home-imported-preset-banner")).toBeNull();
+      expect(root.querySelector<HTMLInputElement>("#inp-room")?.value).toBe("K7P2M");
+    } finally {
+      disposeRoom();
+    }
+
+    // 2. Malformed / XSS / zero-rule ?preset= falls back cleanly to normal Home screen
+    window.history.replaceState({}, "", "/?preset=0&c=US&n=%3Cscript%3Ealert(1)%3C%2Fscript%3E");
+    const disposeInvalid = mountNamesisApp(root);
+    try {
+      expect(root.querySelector("#home-imported-preset-banner")).toBeNull();
+      expect(root.querySelector("#btn-create-room")).not.toBeNull();
+      expect(loadRulePresets("US")).toEqual([]);
+    } finally {
+      disposeInvalid();
+    }
   });
 });

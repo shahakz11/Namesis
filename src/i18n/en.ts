@@ -82,7 +82,6 @@ export const enCatalog: Record<TranslationKey, string> = {
   // Country dataset labels & Home metadata
   "country.selectorAria": "Choose name dataset country",
   "country.il.short": "Israel",
-  "country.il.selector": "🇮🇱 Israel",
   "country.il.sourceShort": "CBS",
   "country.il.datasetName": "Israeli CBS Names Dataset",
   "country.il.homeBadge": "Full Israeli CBS Dataset • {count} Israeli names",
@@ -90,7 +89,6 @@ export const enCatalog: Record<TranslationKey, string> = {
     "Pick a real Israeli first name held by as few people as possible — but at least one!",
   "country.il.inCountry": "in Israel",
   "country.us.short": "USA",
-  "country.us.selector": "🇺🇸 USA",
   "country.us.sourceShort": "SSA",
   "country.us.datasetName": "US SSA Names Dataset",
   "country.us.homeBadge": "US SSA Names Dataset • {count} US names",
@@ -111,6 +109,8 @@ export const enCatalog: Record<TranslationKey, string> = {
   "home.changeRoom": "Change room",
   "home.roomCodeLabel": "Room Code",
   "home.roomCodePlaceholder": "e.g. K7P2M",
+  "home.pasteNoRoomCode":
+    "No room code found in pasted text — paste a room invite link or enter a 4 to 6 character code",
   "home.nicknameLabel": "Nickname ",
   "home.nicknameHint": "(2–18 chars)",
   "home.nicknamePlaceholder": "Your nickname",
@@ -238,12 +238,12 @@ export const enCatalog: Record<TranslationKey, string> = {
   // PWA install & update (Home & app-level)
   "pwa.homeBtnPrefix": "Install ",
   "pwa.homeBtnAria": "Install Namesis app to home screen",
-  "pwa.homeBtnIosAria": "Guide to add Namesis to Home Screen in Safari",
+  "pwa.homeBtnIosAria": "Install Namesis — guide to add to Home Screen in Safari",
   "pwa.installedToast": "Namesis was added to your home screen!",
   "pwa.guideLoadErr": "Failed to load the install guide — please try again",
   "pwa.updateAvailableToast": "A new version of Namesis is available",
   "pwa.updateAction": "Update now",
-  "pwa.updateActionAria": "Update and reload to the latest version of Namesis",
+  "pwa.updateActionAria": "Update now — reload to the latest version of Namesis",
   "pwa.updateDismissAria": "Dismiss app update notification",
   "pwa.offlineChunkErr": "No internet connection — check your connection and try again",
 };

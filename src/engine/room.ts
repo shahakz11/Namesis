@@ -22,6 +22,11 @@ import {
 } from "@/types";
 
 export { generateRoomCode } from "@/types";
+export {
+  createHostRoomEventHandlers,
+  type HostRoomEventContext,
+  type HostRoomEventHandlers,
+} from "./roomHostHandlers";
 
 const MAX_NICKNAME_LENGTH = 24;
 
@@ -220,3 +225,5 @@ export function areAllActiveSubmitted(room: RoomState): boolean {
   const subs = room.submissions[room.round] ?? {};
   return active.every((p) => getOwnRecordValue(subs, p.id) !== undefined);
 }
+
+export { saveHostSession } from "@/network/matchRecorder";
