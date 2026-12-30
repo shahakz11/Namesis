@@ -4365,6 +4365,7 @@ export function mountNamesisApp(
       // benign-catch: best-effort dataset preload during automatic host failover
     });
 
+    constraintsLoader.prefetch();
     scoringLoader.prefetch();
     hostStatusBannerLoader.prefetch();
     reactionsLoader.prefetch();
@@ -6380,19 +6381,57 @@ export function mountNamesisApp(
                 ...patch,
                 country: nextCountry,
               };
+              const persistRoomSettings = (settings: GameSettings): void => {
+                if (activeDailyChallenge) return;
+                if (isSoloSession) {
+                  const { hostPlays: _ignoredHostPlays, ...soloPersistableSettings } = settings;
+                  saveHostSettings(soloPersistableSettings);
+                } else {
+                  saveHostSettings(settings);
+                }
+              };
               if (nextCountry !== prevCountry) {
-                const constraintsMod = constraintsLoader.get();
-                if (constraintsMod) {
-                  const { nextPool } = constraintsMod.reconcileCustomConstraintPoolForCountrySwitch(
-                    room.settings.customConstraintPool,
+                const applyPoolReconciliation = (
+                  mod: typeof import("@/engine/constraints"),
+                  target: RoomState,
+                ): void => {
+                  const { nextPool } = mod.reconcileCustomConstraintPoolForCountrySwitch(
+                    target.settings.customConstraintPool,
                     prevCountry,
                     nextCountry,
                   );
-                  room.settings = {
-                    ...room.settings,
+                  target.settings = {
+                    ...target.settings,
                     customConstraintPool: nextPool,
                     customConstraintId: nextPool[0] ?? "none",
                   };
+                };
+                const constraintsMod = constraintsLoader.get();
+                if (constraintsMod) {
+                  applyPoolReconciliation(constraintsMod, room);
+                } else {
+                  const targetRoom = room;
+                  const expectedPool = room.settings.customConstraintPool;
+                  void constraintsLoader
+                    .load()
+                    .then((loadedMod) => {
+                      if (
+                        disposed ||
+                        room !== targetRoom ||
+                        role !== "host" ||
+                        resolveGameCountry(room.settings.country) !== nextCountry ||
+                        room.settings.customConstraintPool !== expectedPool
+                      ) {
+                        return;
+                      }
+                      applyPoolReconciliation(loadedMod, room);
+                      persistRoomSettings(room.settings);
+                      broadcastHostRoom();
+                      mountedView?.lobby?.patch(room, getEffectiveRoomPeerStatus());
+                    })
+                    .catch(() => {
+                      // benign-catch: best-effort async pool reconciliation; startRound retries constraintsLoader.load()
+                    });
                 }
                 relocalizeHostBots(
                   nextCountry,
@@ -6450,15 +6489,7 @@ export function mountNamesisApp(
                     : t("app.finalRoundMultiplierDisabled"),
                 );
               }
-              if (!activeDailyChallenge) {
-                if (isSoloSession) {
-                  const { hostPlays: _ignoredHostPlays, ...soloPersistableSettings } =
-                    room.settings;
-                  saveHostSettings(soloPersistableSettings);
-                } else {
-                  saveHostSettings(room.settings);
-                }
-              }
+              persistRoomSettings(room.settings);
               broadcastHostRoom();
               lobbyView.patch(room, getEffectiveRoomPeerStatus());
             },

@@ -14,8 +14,11 @@ import * as database from "@/engine/database";
 import * as roomEngine from "@/engine/room";
 import { createRoomState } from "@/engine/room";
 import * as scoring from "@/engine/scoring";
+import { t } from "@/i18n";
 import * as clientTransport from "@/network/clientTransport";
 import * as hostTransport from "@/network/hostTransport";
+import type { HostPromotionPayload } from "@/network/protocol";
+import type { ConstraintId, CountryCode, RoomState } from "@/types";
 import { getActiveAnnouncerElement } from "@/ui/announcer";
 import { mountNamesisApp } from "@/ui/app";
 import { AVATAR_PICKER_LOAD_ERROR_MESSAGE } from "@/ui/components/avatarControlGroup";
@@ -626,6 +629,379 @@ describe("async chunk loaders and race-free guards", () => {
       expect(constraintsLoader.get()).not.toBeNull();
       expect(roomEngineLoader.get()).not.toBeNull();
     });
+
+    dispose();
+  });
+
+  async function mountAndPromoteGuestToLobbyHost(options: {
+    country: CountryCode;
+    customConstraintPool: readonly ConstraintId[];
+    phase?: RoomState["phase"];
+  }): Promise<{
+    dispose: () => void;
+    broadcastSpy: ReturnType<typeof vi.fn>;
+    getLastBroadcastRoom: () => RoomState | null;
+  }> {
+    const clientHolder: {
+      callbacks: Parameters<typeof clientTransport.createClientTransport>[0] | null;
+    } = { callbacks: null };
+    let lastBroadcastRoom: RoomState | null = null;
+    const broadcastSpy = vi.fn((nextRoom: RoomState) => {
+      lastBroadcastRoom = structuredClone(nextRoom);
+    });
+
+    vi.spyOn(clientTransportLoader, "load").mockResolvedValue({
+      ...clientTransport,
+      createClientTransport: ((callbacks) => {
+        clientHolder.callbacks = callbacks;
+        return {
+          status: "ready",
+          isLocalTab: false,
+          reconnectState: { state: "idle", attempt: 0, maxAttempts: 3, reason: null },
+          connect: vi.fn(),
+          reconnect: vi.fn(() => true),
+          submitGuess: vi.fn(async () => true),
+          leave: vi.fn(),
+          dispose: vi.fn(),
+        };
+      }) as typeof clientTransport.createClientTransport,
+    });
+
+    vi.spyOn(hostTransportLoader, "load").mockResolvedValue({
+      ...hostTransport,
+      createHostTransport: (() => ({
+        status: "ready",
+        isRelayActive: true,
+        roomCode: "PROM2",
+        relayHostToken: "rotated-host-token",
+        relayPlayerSenders: {},
+        playerReconnectTokens: {},
+        start: vi.fn(),
+        reconnect: vi.fn(),
+        broadcast: broadcastSpy,
+        kickPeer: vi.fn(),
+        dispose: vi.fn(),
+      })) as typeof hostTransport.createHostTransport,
+    });
+
+    const dispose = mountNamesisApp(root);
+
+    const roomInput = root.querySelector<HTMLInputElement>("#inp-room");
+    const nickInput = root.querySelector<HTMLInputElement>("#inp-nick");
+    const joinBtn = root.querySelector<HTMLButtonElement>("#btn-join-room");
+    expect(roomInput).not.toBeNull();
+    expect(nickInput).not.toBeNull();
+    expect(joinBtn).not.toBeNull();
+
+    if (roomInput) {
+      roomInput.value = "PROM2";
+      roomInput.dispatchEvent(new Event("input", { bubbles: true }));
+    }
+    if (nickInput) {
+      nickInput.value = "מאיה";
+      nickInput.dispatchEvent(new Event("input", { bubbles: true }));
+    }
+    joinBtn?.click();
+
+    await vi.waitFor(() => {
+      expect(clientHolder.callbacks).not.toBeNull();
+    });
+
+    const baseRoom = createRoomState("PROM2", {
+      country: options.country,
+      constraintMode: "custom",
+      customConstraintPool: [...options.customConstraintPool],
+      customConstraintId: options.customConstraintPool[0] ?? "none",
+      roundsCount: 3,
+      roundDurationSec: 45,
+      countdownSec: 3,
+    });
+    baseRoom.phase = options.phase ?? "lobby";
+    baseRoom.players = {
+      host_PROM2: {
+        id: "host_PROM2",
+        nickname: "נועם",
+        score: 0,
+        streak: 0,
+        isHost: true,
+        isBot: false,
+        connected: false,
+        ready: true,
+        joinedMidRound: false,
+        validRounds: 0,
+        firstPlaceCount: 0,
+        bestRarityCount: null,
+      },
+      "p-maya": {
+        id: "p-maya",
+        nickname: "מאיה",
+        score: 0,
+        streak: 0,
+        isHost: false,
+        isBot: false,
+        connected: true,
+        ready: true,
+        joinedMidRound: false,
+        validRounds: 0,
+        firstPlaceCount: 0,
+        bestRarityCount: null,
+      },
+      "p-dan": {
+        id: "p-dan",
+        nickname: "דן",
+        score: 0,
+        streak: 0,
+        isHost: false,
+        isBot: false,
+        connected: true,
+        ready: true,
+        joinedMidRound: false,
+        validRounds: 0,
+        firstPlaceCount: 0,
+        bestRarityCount: null,
+      },
+    };
+
+    clientHolder.callbacks?.onJoinAck({
+      type: "JOIN_ACK",
+      accepted: true,
+      playerId: "p-maya",
+      reconnectToken: "tok-maya",
+    });
+    clientHolder.callbacks?.onRoomSync(baseRoom, Date.now());
+
+    // Confirm constraintsLoader is still unloaded on a guest session before promotion
+    if ((options.phase ?? "lobby") !== "lobby") {
+      expect(constraintsLoader.get()).toBeNull();
+    }
+
+    const promotion: HostPromotionPayload = {
+      hostToken: "rotated-host-token",
+      hostEpoch: 2,
+      promotedPlayerId: "p-maya",
+      baseRoom: {
+        room: baseRoom as unknown as Record<string, unknown>,
+        serverNow: Date.now(),
+      },
+      playerSubmissions: {},
+      senderToPlayer: {
+        "sender-maya": "p-maya",
+        "sender-dan": "p-dan",
+      },
+    };
+
+    clientHolder.callbacks?.onHostPromotion?.(promotion);
+
+    if ((options.phase ?? "lobby") === "lobby") {
+      await vi.waitFor(() => {
+        expect(root.querySelector("#btn-lobby-country-US")).not.toBeNull();
+        expect(root.querySelector("#btn-start-game")).not.toBeNull();
+      });
+    }
+
+    return {
+      dispose,
+      broadcastSpy,
+      getLastBroadcastRoom: () => lastBroadcastRoom,
+    };
+  }
+
+  it("prefetches constraintsLoader during host promotion and registers it on lobby mount", async () => {
+    const prefetchSpy = vi.spyOn(constraintsLoader, "prefetch");
+    const { dispose } = await mountAndPromoteGuestToLobbyHost({
+      country: "IL",
+      customConstraintPool: constraints.getAllActiveConstraintIds("IL"),
+    });
+
+    expect(prefetchSpy).toHaveBeenCalledTimes(1);
+    expect(constraintsLoader.get()).not.toBeNull();
+
+    dispose();
+  });
+
+  it("retains all 17 custom rules when a promoted host switches IL -> US and US -> IL", async () => {
+    const { dispose, getLastBroadcastRoom } = await mountAndPromoteGuestToLobbyHost({
+      country: "IL",
+      customConstraintPool: constraints.getAllActiveConstraintIds("IL"),
+    });
+
+    // Switch IL -> US
+    root.querySelector<HTMLButtonElement>("#btn-lobby-country-US")?.click();
+    await flushMicrotasks();
+
+    const usExpected = constraints.getAllActiveConstraintIds("US");
+    expect(usExpected).toHaveLength(17);
+    expect(root.querySelector("#custom-pool-count-badge")?.textContent).toBe(
+      t("lobby.custom.selectedCount", { selected: 17, total: 17 }),
+    );
+    expect(getLastBroadcastRoom()?.settings.country).toBe("US");
+    expect(getLastBroadcastRoom()?.settings.customConstraintPool).toEqual(usExpected);
+
+    // Switch US -> IL
+    root.querySelector<HTMLButtonElement>("#btn-lobby-country-IL")?.click();
+    await flushMicrotasks();
+
+    const ilExpected = constraints.getAllActiveConstraintIds("IL");
+    expect(ilExpected).toHaveLength(17);
+    expect(root.querySelector("#custom-pool-count-badge")?.textContent).toBe(
+      t("lobby.custom.selectedCount", { selected: 17, total: 17 }),
+    );
+    expect(getLastBroadcastRoom()?.settings.country).toBe("IL");
+    expect(getLastBroadcastRoom()?.settings.customConstraintPool).toEqual(ilExpected);
+
+    dispose();
+  });
+
+  it("falls back to all 17 target rules and allows startRound when a promoted host switches country with a country-specific-only pool (IL -> US and US -> IL)", async () => {
+    // 1. IL-only pool -> switch to US -> startRound succeeds without app.customRuleRequired
+    const ilSession = await mountAndPromoteGuestToLobbyHost({
+      country: "IL",
+      customConstraintPool: ["no_yod_vav"],
+    });
+
+    root.querySelector<HTMLButtonElement>("#btn-lobby-country-US")?.click();
+    await flushMicrotasks();
+
+    const usExpected = constraints.getAllActiveConstraintIds("US");
+    expect(root.querySelector("#custom-pool-count-badge")?.textContent).toBe(
+      t("lobby.custom.selectedCount", { selected: 17, total: 17 }),
+    );
+    expect(ilSession.getLastBroadcastRoom()?.settings.customConstraintPool).toEqual(usExpected);
+
+    root.querySelector<HTMLButtonElement>("#btn-start-game")?.click();
+    await vi.waitFor(() => {
+      expect(ilSession.getLastBroadcastRoom()?.phase).toBe("countdown");
+    });
+    expect(root.querySelector("#toast-banner")?.textContent ?? "").not.toContain(
+      t("app.customRuleRequired"),
+    );
+    ilSession.dispose();
+
+    // Reset DOM and deferred loaders for US-only pool -> IL test
+    root.replaceChildren();
+    localStorage.clear();
+    sessionStorage.clear();
+    resetLoadedDeferredModules();
+
+    // 2. US-only pool -> switch to IL -> startRound succeeds without app.customRuleRequired
+    const usSession = await mountAndPromoteGuestToLobbyHost({
+      country: "US",
+      customConstraintPool: ["ends_y"],
+    });
+
+    root.querySelector<HTMLButtonElement>("#btn-lobby-country-IL")?.click();
+    await flushMicrotasks();
+
+    const ilExpected = constraints.getAllActiveConstraintIds("IL");
+    expect(root.querySelector("#custom-pool-count-badge")?.textContent).toBe(
+      t("lobby.custom.selectedCount", { selected: 17, total: 17 }),
+    );
+    expect(usSession.getLastBroadcastRoom()?.settings.customConstraintPool).toEqual(ilExpected);
+
+    root.querySelector<HTMLButtonElement>("#btn-start-game")?.click();
+    await vi.waitFor(() => {
+      expect(usSession.getLastBroadcastRoom()?.phase).toBe("countdown");
+    });
+    expect(root.querySelector("#toast-banner")?.textContent ?? "").not.toContain(
+      t("app.customRuleRequired"),
+    );
+    usSession.dispose();
+  });
+
+  it("reconciles custom rule pools asynchronously when constraintsLoader is reset before a lobby country switch", async () => {
+    const { dispose, getLastBroadcastRoom } = await mountAndPromoteGuestToLobbyHost({
+      country: "IL",
+      customConstraintPool: ["no_yod_vav"],
+    });
+
+    // Force constraintsLoader to be empty so onUpdateSettings exercises the async fallback path
+    constraintsLoader.reset();
+    expect(constraintsLoader.get()).toBeNull();
+
+    let resolveConstraints!: (mod: typeof constraints) => void;
+    const deferredConstraintsPromise = new Promise<typeof constraints>((resolve) => {
+      resolveConstraints = resolve;
+    });
+    const loadSpy = vi
+      .spyOn(constraintsLoader, "load")
+      .mockReturnValueOnce(deferredConstraintsPromise);
+
+    root.querySelector<HTMLButtonElement>("#btn-lobby-country-US")?.click();
+    expect(loadSpy).toHaveBeenCalledTimes(1);
+
+    // Resolve the deferred constraints chunk
+    constraintsLoader.register(constraints);
+    resolveConstraints(constraints);
+    await flushMicrotasks();
+
+    const usExpected = constraints.getAllActiveConstraintIds("US");
+    expect(root.querySelector("#custom-pool-count-badge")?.textContent).toBe(
+      t("lobby.custom.selectedCount", { selected: 17, total: 17 }),
+    );
+    expect(getLastBroadcastRoom()?.settings.country).toBe("US");
+    expect(getLastBroadcastRoom()?.settings.customConstraintPool).toEqual(usExpected);
+
+    // Start round must succeed without app.customRuleRequired
+    root.querySelector<HTMLButtonElement>("#btn-start-game")?.click();
+    await vi.waitFor(() => {
+      expect(getLastBroadcastRoom()?.phase).toBe("countdown");
+    });
+    expect(root.querySelector("#toast-banner")?.textContent ?? "").not.toContain(
+      t("app.customRuleRequired"),
+    );
+
+    dispose();
+  });
+
+  it("handles constraintsLoader.load() rejection cleanly in onUpdateSettings without unhandled rejections", async () => {
+    const { dispose } = await mountAndPromoteGuestToLobbyHost({
+      country: "IL",
+      customConstraintPool: constraints.getAllActiveConstraintIds("IL"),
+    });
+
+    constraintsLoader.reset();
+    vi.spyOn(constraintsLoader, "load").mockRejectedValueOnce(
+      new Error("Offline constraints chunk"),
+    );
+
+    root.querySelector<HTMLButtonElement>("#btn-lobby-country-US")?.click();
+    await flushMicrotasks();
+
+    // Still in lobby and responsive (no crash / unhandled rejection)
+    expect(root.querySelector("#btn-lobby-country-IL")).not.toBeNull();
+
+    dispose();
+  });
+
+  it("ignores stale async reconciliation when the host switches country again before constraintsLoader resolves", async () => {
+    const { dispose, getLastBroadcastRoom } = await mountAndPromoteGuestToLobbyHost({
+      country: "IL",
+      customConstraintPool: ["no_yod_vav"],
+    });
+
+    constraintsLoader.reset();
+
+    let resolveFirst!: (mod: typeof constraints) => void;
+    const firstLoadPromise = new Promise<typeof constraints>((resolve) => {
+      resolveFirst = resolve;
+    });
+    vi.spyOn(constraintsLoader, "load")
+      .mockReturnValueOnce(firstLoadPromise)
+      .mockResolvedValueOnce(constraints);
+
+    // Switch IL -> US (triggers firstLoadPromise), then immediately back US -> IL
+    root.querySelector<HTMLButtonElement>("#btn-lobby-country-US")?.click();
+    root.querySelector<HTMLButtonElement>("#btn-lobby-country-IL")?.click();
+    await flushMicrotasks();
+
+    // Now resolve the stale IL -> US promise; country must remain IL with IL rules
+    resolveFirst(constraints);
+    await flushMicrotasks();
+
+    expect(getLastBroadcastRoom()?.settings.country).toBe("IL");
+    expect(getLastBroadcastRoom()?.settings.customConstraintPool).toEqual(
+      constraints.getAllActiveConstraintIds("IL"),
+    );
 
     dispose();
   });
