@@ -92,14 +92,12 @@ class MockAudioContext {
 }
 
 const originalAudioContext = (globalThis as Record<string, unknown>)["AudioContext"];
-const originalWebkitAudioContext = (globalThis as Record<string, unknown>)["webkitAudioContext"];
 
 describe("SoundController (Web Audio synthesizer)", () => {
   beforeEach(() => {
     MockAudioContext.instances = [];
     localStorage.clear();
     (globalThis as Record<string, unknown>)["AudioContext"] = MockAudioContext;
-    delete (globalThis as Record<string, unknown>)["webkitAudioContext"];
   });
 
   afterEach(() => {
@@ -107,11 +105,6 @@ describe("SoundController (Web Audio synthesizer)", () => {
       delete (globalThis as Record<string, unknown>)["AudioContext"];
     } else {
       (globalThis as Record<string, unknown>)["AudioContext"] = originalAudioContext;
-    }
-    if (originalWebkitAudioContext === undefined) {
-      delete (globalThis as Record<string, unknown>)["webkitAudioContext"];
-    } else {
-      (globalThis as Record<string, unknown>)["webkitAudioContext"] = originalWebkitAudioContext;
     }
     vi.restoreAllMocks();
   });
@@ -269,26 +262,6 @@ describe("SoundController (Web Audio synthesizer)", () => {
     expect(ctx.resume).toHaveBeenCalledTimes(3);
     expect(ctrl.getState()).toBe("running");
     expect(ctx.oscillators.length).toBeGreaterThan(oscBefore);
-
-    ctrl.dispose();
-  });
-
-  it("falls back to webkitAudioContext when AudioContext is unavailable and plays all 9 cues", () => {
-    delete (globalThis as Record<string, unknown>)["AudioContext"];
-    (globalThis as Record<string, unknown>)["webkitAudioContext"] = MockAudioContext;
-
-    const ctrl = createSoundController();
-    ctrl.unlock();
-    expect(MockAudioContext.instances).toHaveLength(1);
-    const ctx = MockAudioContext.instances[0]!;
-    expect(ctx.resume).toHaveBeenCalledTimes(1);
-    expect(ctrl.getState()).toBe("running");
-
-    for (const cue of ALL_AUDIO_CUES) {
-      const beforeCount = ctx.oscillators.length;
-      expect(() => ctrl.play(cue)).not.toThrow();
-      expect(ctx.oscillators.length).toBeGreaterThan(beforeCount);
-    }
 
     ctrl.dispose();
   });

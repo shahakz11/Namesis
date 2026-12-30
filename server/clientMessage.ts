@@ -1,5 +1,4 @@
 import {
-  type ClientMessageType,
   hasOnlyAllowedKeys,
   isFiniteNumber,
   isNonEmptyString,
@@ -11,7 +10,7 @@ import {
   isValidReactionEmoji,
 } from "../shared/clientMessage.js";
 
-export { type ClientMessageType, isValidClientMessage };
+export { isValidClientMessage };
 
 const REACTION_BURST_ALLOWED_KEYS: ReadonlySet<string> = new Set([
   "type",

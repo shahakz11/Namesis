@@ -3,14 +3,7 @@
  */
 
 import { classifyErrorKind, reportDiagnostic } from "@/telemetry/diagnostics";
-import type {
-  ClientToHostMessage,
-  ClientTransportErrorCode,
-  HostErrorCode,
-  HostToClientMessage,
-  JoinRejectReasonCode,
-  KickReasonCode,
-} from "@/types";
+import type { ClientToHostMessage, HostToClientMessage } from "@/types";
 import {
   isSafeIdentifier,
   isValidClientMessage,
@@ -39,7 +32,6 @@ export {
   SOLO_NICKNAME_STORAGE_KEY,
   UI_LANG_STORAGE_KEY,
 } from "./storageKeys";
-export type { ClientTransportErrorCode, HostErrorCode, JoinRejectReasonCode, KickReasonCode };
 
 const PEER_ID_PREFIX = "namesis-";
 export const BROADCAST_CHANNEL_NAME = "namesis_channel_v2";

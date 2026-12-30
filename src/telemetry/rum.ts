@@ -43,15 +43,11 @@ import {
 import { __resetRumBootQueueForTests, flushRumBootQueue } from "./bootBridge";
 import {
   __resetRumScreenPhaseForTests,
-  formatRumScreenPhase,
   getRumScreenPhase,
   type RumScreenPhase,
   type RumTransportRttSummary,
-  recordChunkLoad,
-  recordShardFetch,
   recordTransportRtt,
   setRumRecorders,
-  setRumScreenPhase,
   VALID_SCREEN_PHASES,
 } from "./rumState";
 
@@ -66,15 +62,7 @@ export type {
   RumVitalName,
   RumVitalRating,
 };
-export {
-  formatRumScreenPhase,
-  getRumScreenPhase,
-  type RumScreenPhase,
-  recordChunkLoad,
-  recordShardFetch,
-  recordTransportRtt,
-  setRumScreenPhase,
-};
+export { getRumScreenPhase, type RumScreenPhase, recordTransportRtt };
 
 export interface RumVitalEvent extends RumVitalEventPayload {
   readonly ts: number;
