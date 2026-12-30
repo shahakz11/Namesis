@@ -44,7 +44,7 @@ import {
 } from "@/engine";
 import { DAILY_ARCHIVE_WINDOW_DAYS, getDailyArchiveDateKeys } from "@/engine/dailyArchive";
 import { formatDailyShareSummary } from "@/engine/shareSummary";
-import { registerHeCatalog, type TranslationKey, t } from "@/i18n";
+import { getLocale, getLocaleDir, registerHeCatalog, type TranslationKey, t } from "@/i18n";
 import { deferredHeCatalog } from "@/i18n/deferredHe";
 
 registerHeCatalog(deferredHeCatalog);
@@ -1042,27 +1042,48 @@ export function openDailySummaryModal(
     onNotify,
     onOpenDailyHub,
   } = options;
+  const activeLocale = locale ?? getLocale();
   const streakLabel =
     currentStreak === 1
       ? t("home.dailyStreakOne")
       : t("home.dailyStreakMany", { count: formatNumber(currentStreak) });
   const timezoneLabel = getDailyTimezoneLabel(country, locale);
 
-  const countdownTextEl = el("bdi", {
-    id: "daily-modal-countdown",
-    className: "font-black text-amber-200 tabular-nums",
-    attrs: { dir: "ltr" },
-    text: formatDailyCountdown(getMsUntilNextDailyReset(undefined, country)),
-  });
+  let countdownTimer: number | null = null;
+  let countdownBox: HTMLElement | null = null;
+  if (!isArchive) {
+    const countdownTextEl = el("bdi", {
+      id: "daily-modal-countdown",
+      className: "font-black text-amber-200 tabular-nums",
+      attrs: { dir: "ltr" },
+      text: formatDailyCountdown(getMsUntilNextDailyReset(undefined, country)),
+    });
 
-  const countdownTimer =
-    typeof window !== "undefined"
-      ? window.setInterval(() => {
-          countdownTextEl.textContent = formatDailyCountdown(
-            getMsUntilNextDailyReset(undefined, country),
-          );
-        }, 1_000)
-      : null;
+    countdownTimer =
+      typeof window !== "undefined"
+        ? window.setInterval(() => {
+            countdownTextEl.textContent = formatDailyCountdown(
+              getMsUntilNextDailyReset(undefined, country),
+            );
+          }, 1_000)
+        : null;
+
+    countdownBox = el(
+      "div",
+      {
+        className:
+          "inline-flex flex-wrap items-center justify-center gap-2 px-3.5 py-2 rounded-xl bg-slate-900/70 border border-slate-700/70 text-xs text-slate-300",
+      },
+      icon(Clock, "w-3.5 h-3.5 text-amber-300 shrink-0"),
+      el("span", { text: t("home.dailyNextIn") }),
+      countdownTextEl,
+      el("span", {
+        className: "text-slate-400",
+        text: timezoneLabel,
+        attrs: { lang: activeLocale, dir: getLocaleDir(activeLocale) },
+      }),
+    );
+  }
 
   const stopTimer = (): void => {
     if (countdownTimer !== null && typeof window !== "undefined") {
@@ -1083,9 +1104,10 @@ export function openDailySummaryModal(
             {
               puzzleNumber: result.puzzleNumber,
               score: result.score,
-              streak: currentStreak,
+              streak: isArchive ? 0 : currentStreak,
               rounds: result.rounds,
               shareUrl,
+              isArchive,
             },
             country,
             locale,
@@ -1120,12 +1142,14 @@ export function openDailySummaryModal(
           on: {
             click: () => {
               handle?.close();
-              onOpenDailyHub("stats");
+              onOpenDailyHub(isArchive ? "archive" : "stats");
             },
           },
         },
-        icon(ChartColumn, "w-4 h-4 text-amber-300 shrink-0"),
-        el("span", { text: t("home.dailyArchiveBtn") }),
+        icon(isArchive ? Calendar : ChartColumn, "w-4 h-4 text-amber-300 shrink-0"),
+        el("span", {
+          text: isArchive ? t("modals.daily.openArchiveBtn") : t("home.dailyArchiveBtn"),
+        }),
       )
     : null;
 
@@ -1145,7 +1169,7 @@ export function openDailySummaryModal(
           text: isArchive ? t("modals.daily.archiveCompleted") : t("modals.daily.todayCompleted"),
         }),
       ),
-      currentStreak > 0
+      !isArchive && currentStreak > 0
         ? el(
             "span",
             {
@@ -1206,17 +1230,7 @@ export function openDailySummaryModal(
           challengerName: challenger.challengerName,
         })
       : null,
-    el(
-      "div",
-      {
-        className:
-          "inline-flex items-center justify-center gap-2 px-3.5 py-2 rounded-xl bg-slate-900/70 border border-slate-700/70 text-xs text-slate-300",
-      },
-      icon(Clock, "w-3.5 h-3.5 text-amber-300 shrink-0"),
-      el("span", { text: t("home.dailyNextIn") }),
-      countdownTextEl,
-      el("span", { className: "text-slate-400", text: `(${timezoneLabel})` }),
-    ),
+    countdownBox,
   );
 
   const footer = el("div", { className: "flex flex-col gap-2" }, shareBtn, hubShortcutBtn);
@@ -1804,9 +1818,11 @@ export function openDailyHubModal(
     if (isStats) {
       footerHintEl.textContent = t("modals.daily.footerStatsHint");
       footerSwitchBtn.textContent = t("modals.daily.goToArchive");
+      footerSwitchBtn.hidden = stats.played === 0;
     } else {
       footerHintEl.textContent = t("modals.daily.footerArchiveHint");
       footerSwitchBtn.textContent = t("modals.daily.backToStats");
+      footerSwitchBtn.hidden = false;
     }
 
     if (moveFocus) {

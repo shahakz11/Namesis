@@ -916,10 +916,10 @@ describe("Country setting, validation, selectors, LTR input, and dynamic dataset
       ).find((node) => node.textContent === "מתחיל באות A");
       expect(constraintBadge?.getAttribute("dir")).toBe("rtl");
       const tzSpan = Array.from(root.querySelectorAll<HTMLElement>('span[lang="he"]')).find(
-        (node) => Boolean(node.textContent?.startsWith("(")),
+        (node) => node.textContent === "שעון החוף המזרחי (ארה״ב)",
       );
       expect(tzSpan?.getAttribute("dir")).toBe("rtl");
-      expect(tzSpan?.textContent).toBe("(שעון החוף המזרחי (ארה״ב))");
+      expect(tzSpan?.textContent).toBe("שעון החוף המזרחי (ארה״ב)");
       podiumView.dispose?.();
 
       // 4. Name Insights card (body, chart, header bdi, subtitle bdi, error/empty states)
