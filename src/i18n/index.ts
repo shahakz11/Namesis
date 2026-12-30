@@ -383,6 +383,28 @@ export function formatLocalizedList(
 }
 
 /**
+ * Formats a numeric rank with locale-appropriate ordinal suffixes
+ * (`"1st"`, `"2nd"`, `"3rd"`, `"4th"`, `"11th"`, `"21st"` in English;
+ * plain digits in Hebrew where `"מקום {rank}"` is used).
+ */
+export function formatRankOrdinal(rank: number, locale: UiLocale = activeLocale): string {
+  if (locale !== "en") return String(rank);
+  const absRank = Math.abs(Math.trunc(rank));
+  const mod100 = absRank % 100;
+  if (mod100 >= 11 && mod100 <= 13) return `${rank}th`;
+  switch (absRank % 10) {
+    case 1:
+      return `${rank}st`;
+    case 2:
+      return `${rank}nd`;
+    case 3:
+      return `${rank}rd`;
+    default:
+      return `${rank}th`;
+  }
+}
+
+/**
  * Resets in-memory i18n state for hermetic unit tests.
  */
 export function resetI18nForTests(options?: {

@@ -21,7 +21,7 @@ import {
 } from "@/engine";
 import * as botsModule from "@/engine/bots";
 import { getDailyDateKey, getDailyPuzzleNumber } from "@/engine/dailyDate";
-import { getLocale, resetI18nForTests, setLocale, t } from "@/i18n";
+import { formatRankOrdinal, getLocale, resetI18nForTests, setLocale, t } from "@/i18n";
 import {
   buildInviteUrl,
   buildRulePresetUrl,
@@ -23774,6 +23774,240 @@ describe("PWA manifest metadata, iOS capability tag, and ?mode= startup shortcut
       expect(root.querySelector("#btn-solo-quick-play")).not.toBeNull();
     } finally {
       dispose();
+    }
+  });
+
+  it("formats locale-aware rank ordinals for English (including teens) and Hebrew", () => {
+    expect(formatRankOrdinal(1, "en")).toBe("1st");
+    expect(formatRankOrdinal(2, "en")).toBe("2nd");
+    expect(formatRankOrdinal(3, "en")).toBe("3rd");
+    expect(formatRankOrdinal(4, "en")).toBe("4th");
+    expect(formatRankOrdinal(11, "en")).toBe("11th");
+    expect(formatRankOrdinal(12, "en")).toBe("12th");
+    expect(formatRankOrdinal(13, "en")).toBe("13th");
+    expect(formatRankOrdinal(21, "en")).toBe("21st");
+    expect(formatRankOrdinal(22, "en")).toBe("22nd");
+    expect(formatRankOrdinal(23, "en")).toBe("23rd");
+
+    expect(formatRankOrdinal(1, "he")).toBe("1");
+    expect(formatRankOrdinal(2, "he")).toBe("2");
+    expect(formatRankOrdinal(3, "he")).toBe("3");
+    expect(formatRankOrdinal(4, "he")).toBe("4");
+    expect(formatRankOrdinal(11, "he")).toBe("11");
+    expect(formatRankOrdinal(21, "he")).toBe("21");
+  });
+
+  it("prevents rarity pill and population wrapping on Results and renders uniform English ordinals across Results and Podium while keeping Hebrew unchanged", async () => {
+    const baseRoom = createRoomState("RNK42", { country: "US", roundsCount: 3 });
+    baseRoom.phase = "results";
+    baseRoom.round = 1;
+    baseRoom.constraint = "none";
+    baseRoom.players = {
+      p1: {
+        id: "p1",
+        nickname: "Alice",
+        score: 100,
+        connected: true,
+        isHost: true,
+        isBot: false,
+        streak: 1,
+        joinedMidRound: false,
+        validRounds: 1,
+        firstPlaceCount: 1,
+        bestRarityCount: 14,
+      },
+      p2: {
+        id: "p2",
+        nickname: "Bob",
+        score: 70,
+        connected: true,
+        isHost: false,
+        isBot: true,
+        streak: 1,
+        joinedMidRound: false,
+        validRounds: 1,
+        firstPlaceCount: 0,
+        bestRarityCount: 2191,
+      },
+      p3: {
+        id: "p3",
+        nickname: "Carol",
+        score: 50,
+        connected: true,
+        isHost: false,
+        isBot: true,
+        streak: 1,
+        joinedMidRound: false,
+        validRounds: 1,
+        firstPlaceCount: 0,
+        bestRarityCount: 54330,
+      },
+      p4: {
+        id: "p4",
+        nickname: "Dave",
+        score: 25,
+        connected: true,
+        isHost: false,
+        isBot: true,
+        streak: 1,
+        joinedMidRound: false,
+        validRounds: 1,
+        firstPlaceCount: 0,
+        bestRarityCount: 4448633,
+      },
+    };
+    baseRoom.roundResults[1] = [
+      {
+        playerId: "p1",
+        nickname: "Alice",
+        submittedName: "Zephaniah",
+        canonicalName: "Zephaniah",
+        status: "valid",
+        count: 14,
+        source: "local_db",
+        rank: 1,
+        basePoints: 100,
+        rarityBonus: 20,
+        points: 120,
+        rarityPct: 98,
+        rarityTier: "legendary",
+      },
+      {
+        playerId: "p2",
+        nickname: "Bob",
+        submittedName: "Michelina",
+        canonicalName: "Michelina",
+        status: "valid",
+        count: 2191,
+        source: "local_db",
+        rank: 2,
+        basePoints: 70,
+        rarityBonus: 0,
+        points: 70,
+        rarityPct: 72,
+        rarityTier: "very_rare",
+      },
+      {
+        playerId: "p3",
+        nickname: "Carol",
+        submittedName: "Wendell",
+        canonicalName: "Wendell",
+        status: "valid",
+        count: 54330,
+        source: "local_db",
+        rank: 3,
+        basePoints: 50,
+        rarityBonus: 0,
+        points: 50,
+        rarityPct: 35,
+        rarityTier: "familiar",
+      },
+      {
+        playerId: "p4",
+        nickname: "Dave",
+        submittedName: "Michael",
+        canonicalName: "Michael",
+        status: "valid",
+        count: 4448633,
+        source: "local_db",
+        rank: 4,
+        basePoints: 25,
+        rarityBonus: 0,
+        points: 25,
+        rarityPct: 10,
+        rarityTier: "mainstream",
+      },
+    ];
+
+    try {
+      // English LTR checks
+      await setLocale("en");
+
+      const enResults = createResultsScreen(
+        baseRoom,
+        "host",
+        "p1",
+        new Map(),
+        { onNextRound: vi.fn(), onPlayCue: vi.fn() },
+        { soloMode: true, locale: "en" },
+      );
+
+      const rankBadges = Array.from(
+        enResults.element.querySelectorAll<HTMLElement>('[data-rank-badge="true"]'),
+      ).map((el) => el.textContent);
+      expect(rankBadges).toEqual(["🥇 1st Place", "🥈 2nd Place", "🥉 3rd Place", "4th Place"]);
+
+      const rarityPills = Array.from(
+        enResults.element.querySelectorAll<HTMLElement>("[data-rarity-tier]"),
+      );
+      expect(rarityPills).toHaveLength(4);
+      for (const pill of rarityPills) {
+        expect(pill.classList.contains("whitespace-nowrap")).toBe(true);
+        expect(pill.classList.contains("shrink-0")).toBe(true);
+      }
+
+      const rarityRows = Array.from(
+        enResults.element.querySelectorAll<HTMLElement>('[data-cbs-rarity-row="true"]'),
+      );
+      expect(rarityRows).toHaveLength(4);
+      for (const row of rarityRows) {
+        const popSpan = row.querySelector<HTMLElement>("span.font-semibold");
+        expect(popSpan?.classList.contains("whitespace-nowrap")).toBe(true);
+      }
+      enResults.dispose();
+
+      const enPodium = createPodiumScreen(
+        { ...baseRoom, phase: "podium" },
+        "host",
+        "p1",
+        "https://namesis.app",
+        { onPlayAgain: vi.fn(), onReturnHome: vi.fn(), onPlayCue: vi.fn(), onNotify: vi.fn() },
+        { soloMode: true, suppressCelebration: true, locale: "en" },
+      );
+      const enPodiumLabels = [1, 2, 3].map(
+        (rank) =>
+          enPodium.element.querySelector<HTMLElement>(
+            `article[data-podium-rank="${rank}"] .text-xs.font-bold`,
+          )?.textContent,
+      );
+      expect(enPodiumLabels).toEqual(["1st Place", "2nd Place", "3rd Place"]);
+      enPodium.dispose?.();
+
+      // Hebrew RTL checks remain unchanged ("מקום {rank}")
+      await setLocale("he");
+
+      const heResults = createResultsScreen(
+        baseRoom,
+        "host",
+        "p1",
+        new Map(),
+        { onNextRound: vi.fn(), onPlayCue: vi.fn() },
+        { soloMode: true, locale: "he" },
+      );
+      const heRankBadges = Array.from(
+        heResults.element.querySelectorAll<HTMLElement>('[data-rank-badge="true"]'),
+      ).map((el) => el.textContent);
+      expect(heRankBadges).toEqual(["🥇 מקום 1", "🥈 מקום 2", "🥉 מקום 3", "מקום 4"]);
+      heResults.dispose();
+
+      const hePodium = createPodiumScreen(
+        { ...baseRoom, phase: "podium" },
+        "host",
+        "p1",
+        "https://namesis.app",
+        { onPlayAgain: vi.fn(), onReturnHome: vi.fn(), onPlayCue: vi.fn(), onNotify: vi.fn() },
+        { soloMode: true, suppressCelebration: true, locale: "he" },
+      );
+      const hePodiumLabels = [1, 2, 3].map(
+        (rank) =>
+          hePodium.element.querySelector<HTMLElement>(
+            `article[data-podium-rank="${rank}"] .text-xs.font-bold`,
+          )?.textContent,
+      );
+      expect(hePodiumLabels).toEqual(["מקום 1", "מקום 2", "מקום 3"]);
+      hePodium.dispose?.();
+    } finally {
+      resetI18nForTests();
     }
   });
 

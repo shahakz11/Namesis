@@ -45,7 +45,14 @@ import {
 import { DAILY_ARCHIVE_WINDOW_DAYS, getDailyArchiveDateKeys } from "@/engine/dailyArchive";
 import { buildDailyScorecardModel, shareOrDownloadScorecard } from "@/engine/scorecardImage";
 import { formatDailyShareSummary } from "@/engine/shareSummary";
-import { getLocale, getLocaleDir, registerHeCatalog, type TranslationKey, t } from "@/i18n";
+import {
+  formatRankOrdinal,
+  getLocale,
+  getLocaleDir,
+  registerHeCatalog,
+  type TranslationKey,
+  t,
+} from "@/i18n";
 import { deferredHeCatalog } from "@/i18n/deferredHe";
 
 registerHeCatalog(deferredHeCatalog);
@@ -1242,7 +1249,7 @@ export function openDailySummaryModal(
         decorativeSeparator(),
         el("span", {
           className: "text-xs font-bold text-slate-300 whitespace-nowrap",
-          text: t("modals.daily.rankVsBots", { rank: result.rank }),
+          text: t("modals.daily.rankVsBots", { rank: formatRankOrdinal(result.rank) }),
         }),
         bestStreak > 1 ? decorativeSeparator() : null,
         bestStreak > 1
