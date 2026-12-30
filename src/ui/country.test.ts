@@ -5,7 +5,7 @@
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { getCountryMeta } from "@/data/countryMeta";
-import { __resetLoadedNamesDbForTests } from "@/data/namesMeta";
+import { __resetLoadedNamesDbForTests, registerLoadedNamesDb } from "@/data/namesMeta";
 import * as engine from "@/engine";
 import {
   createRoomState,
@@ -18,7 +18,7 @@ import {
   __resetDefaultNameDatabaseForTests,
   __resetUsNameDatabaseForTests,
 } from "@/engine/database";
-import { resetI18nForTests, setLocale } from "@/i18n";
+import { resetI18nForTests, setLocale, t } from "@/i18n";
 import { DEFAULT_GAME_SETTINGS, isValidRoomState, type RoundResult } from "@/types";
 import { mountNamesisApp } from "./app";
 import {
@@ -674,7 +674,7 @@ describe("Country setting, validation, selectors, LTR input, and dynamic dataset
       expect(modal.element.textContent).toContain("בארה״ב");
       expect(modal.element.textContent).toContain("James");
       expect(modal.element.textContent).toContain("Calliope");
-      expect(modal.element.textContent).toContain("Zephaniah");
+      expect(modal.element.textContent).toContain("Methuselah");
       assertNoIsraelCbsCopy(modal.element.textContent, "How to Play modal in USA mode");
       modal.close();
     });
@@ -1020,7 +1020,7 @@ describe("Country setting, validation, selectors, LTR input, and dynamic dataset
       const exampleNames = Array.from(
         modal.element.querySelectorAll<HTMLElement>('div[dir="ltr"][lang="en"]'),
       ).map((node) => node.textContent);
-      expect(exampleNames).toEqual(["James", "Calliope", "Zephaniah"]);
+      expect(exampleNames).toEqual(["James", "Calliope", "Methuselah"]);
       modal.close();
     });
 
@@ -1363,6 +1363,179 @@ describe("Country setting, validation, selectors, LTR input, and dynamic dataset
           ).find((node) => node.textContent === pair.plainName);
           expect(podiumPlainName?.getAttribute("dir")).toBe(pair.countryDir);
           podiumView.dispose?.();
+        }
+      } finally {
+        resetI18nForTests();
+      }
+    });
+
+    it("reads live US dataset counts from getLoadedNamesDb('US') in openHowToPlayModal when loaded and falls back cleanly when unloaded", () => {
+      __resetLoadedNamesDbForTests("US");
+
+      const unloadedModal = openHowToPlayModal(root, undefined, "US");
+      expect(unloadedModal.element.textContent).toContain("5,274,520");
+      expect(unloadedModal.element.textContent).toContain("6,098");
+      expect(unloadedModal.element.textContent).toContain("5");
+      unloadedModal.close();
+
+      registerLoadedNamesDb("US", {
+        James: 5_300_001,
+        Calliope: 6_123,
+        Methuselah: 7,
+      });
+
+      const loadedModal = openHowToPlayModal(root, undefined, "US");
+      expect(loadedModal.element.textContent).toContain("5,300,001");
+      expect(loadedModal.element.textContent).toContain("6,123");
+      expect(loadedModal.element.textContent).toContain("7");
+      loadedModal.close();
+    });
+  });
+
+  describe("Offline US dataset load errors and reconnect retry recovery", () => {
+    it("shows localized offline toast in Hebrew and English when US dataset fails offline and recovers cleanly after reconnecting", async () => {
+      const originalOnLineDesc = Object.getOwnPropertyDescriptor(Navigator.prototype, "onLine");
+      const setBrowserOnline = (online: boolean): void => {
+        Object.defineProperty(navigator, "onLine", {
+          configurable: true,
+          get: () => online,
+        });
+        window.dispatchEvent(new Event(online ? "online" : "offline"));
+      };
+
+      try {
+        for (const locale of ["he", "en"] as const) {
+          await setLocale(locale, { persist: false });
+          __resetLoadedNamesDbForTests("US");
+          let failUsLoad = true;
+          let loadAttempts = 0;
+          __resetUsNameDatabaseForTests(async () => {
+            loadAttempts += 1;
+            if (failUsLoad) {
+              throw new Error("ChunkLoadError: offline");
+            }
+            return { James: 5250000, Zephaniah: 12 };
+          });
+
+          setBrowserOnline(false);
+          const dispose = mountNamesisApp(root);
+          try {
+            // Start Solo session (IL by default), then switch to USA in lobby while offline
+            root.querySelector<HTMLButtonElement>("#btn-solo-quick-play")!.click();
+            await vi.waitFor(() => {
+              expect(root.querySelector("#btn-lobby-country-US")).not.toBeNull();
+            });
+            root.querySelector<HTMLButtonElement>("#btn-lobby-country-US")!.click();
+
+            await vi.waitFor(() => {
+              const toastsText = root.querySelector("#toast-banner")?.textContent ?? "";
+              expect(toastsText).toContain(t("app.namesDbOfflineErr"));
+            });
+            expect(loadAttempts).toBe(1);
+
+            // Reconnect and switch IL -> US to retry loading without page reload
+            failUsLoad = false;
+            setBrowserOnline(true);
+            root.querySelector<HTMLButtonElement>("#btn-lobby-country-IL")!.click();
+            root.querySelector<HTMLButtonElement>("#btn-lobby-country-US")!.click();
+
+            await vi.waitFor(() => {
+              expect(loadAttempts).toBe(2);
+            });
+            const db = await loadNameDatabaseForCountry("US");
+            expect(db.lookup("Zephaniah").count).toBe(12);
+          } finally {
+            dispose();
+          }
+        }
+      } finally {
+        __resetLoadedNamesDbForTests("US");
+        __resetUsNameDatabaseForTests(null);
+        resetI18nForTests();
+        if (originalOnLineDesc) {
+          Object.defineProperty(Navigator.prototype, "onLine", originalOnLineDesc);
+        } else {
+          Object.defineProperty(navigator, "onLine", {
+            configurable: true,
+            get: () => true,
+          });
+        }
+      }
+    });
+
+    it("renders offline-specific scoring database load error in Hebrew and English when offline", async () => {
+      try {
+        for (const locale of ["he", "en"] as const) {
+          await setLocale(locale, { persist: false });
+          const room = createRoomState("OFFUS", { country: "US", hostPlays: true });
+          room.phase = "finalizing";
+          room.round = 1;
+          room.players["p_host"] = {
+            id: "p_host",
+            nickname: "Alex",
+            score: 0,
+            isBot: false,
+            isHost: true,
+            connected: true,
+            streak: 0,
+            validRounds: 0,
+            firstPlaceCount: 0,
+            bestRarityCount: null,
+            joinedMidRound: false,
+          };
+          room.submissions[1] = {
+            p_host: {
+              playerId: "p_host",
+              rawName: "Zephaniah",
+              normalizedName: "zephaniah",
+              submittedAt: Date.now(),
+            },
+          };
+          room.scoringError = {
+            kind: "db_load_failed",
+            message: t("se.dbOffline"),
+            occurredAt: Date.now(),
+          };
+
+          const offlineView = createInputScreen(
+            room,
+            "host",
+            "p_host",
+            {
+              onSubmitGuess: vi.fn(() => true),
+              onFinishRoundEarly: vi.fn(),
+              onKickPlayer: vi.fn(),
+              onRetryScoring: vi.fn(),
+              onSkipRound: vi.fn(),
+            },
+            { soloMode: true, locale, isOffline: () => true },
+          );
+          const offlineBanner =
+            offlineView.element.querySelector<HTMLElement>("#scoring-error-banner")!;
+          expect(offlineBanner.hidden).toBe(false);
+          expect(offlineBanner.textContent).toContain(t("se.dbOffline"));
+          if (locale === "en") {
+            expect(offlineBanner.textContent).not.toMatch(/[\u0590-\u05FF]/);
+          }
+          offlineView.dispose();
+
+          const onlineView = createInputScreen(
+            room,
+            "host",
+            "p_host",
+            {
+              onSubmitGuess: vi.fn(() => true),
+              onFinishRoundEarly: vi.fn(),
+              onKickPlayer: vi.fn(),
+              onRetryScoring: vi.fn(),
+              onSkipRound: vi.fn(),
+            },
+            { soloMode: true, locale, isOffline: () => false },
+          );
+          const onlineBanner =
+            onlineView.element.querySelector<HTMLElement>("#scoring-error-banner")!;
+          expect(onlineBanner.textContent).toContain(t("se.db"));
+          onlineView.dispose();
         }
       } finally {
         resetI18nForTests();
