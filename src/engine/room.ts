@@ -23,9 +23,7 @@ import {
 
 export { generateRoomCode } from "@/types";
 export {
-  applyRoundResultsToRoom,
   createHostRoomEventHandlers,
-  findPlayerRarestValidName,
   type HostRoomEventContext,
   type HostRoomEventHandlers,
 } from "./roomHostHandlers";
@@ -227,3 +225,5 @@ export function areAllActiveSubmitted(room: RoomState): boolean {
   const subs = room.submissions[room.round] ?? {};
   return active.every((p) => getOwnRecordValue(subs, p.id) !== undefined);
 }
+
+export { saveHostSession } from "@/network/matchRecorder";

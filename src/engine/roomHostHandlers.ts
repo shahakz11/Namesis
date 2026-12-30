@@ -7,12 +7,10 @@
 
 import type {
   JoinRejectReasonCode,
-  NameHighlightRecord,
   Player,
   PlayerAvatar,
   ReactionEmoji,
   RoomState,
-  RoundResult,
   SanitizedRoomState,
   Spectator,
   UiLocale,
@@ -432,95 +430,4 @@ export function createHostRoomEventHandlers(ctx: HostRoomEventContext): HostRoom
       ctx.syncHostAfterPlayerDeparture();
     },
   };
-}
-
-function createNameHighlightRecord(res: RoundResult, round: number): NameHighlightRecord {
-  return {
-    name: res.canonicalName || res.submittedName,
-    count: res.count,
-    playerId: res.playerId,
-    nickname: res.nickname,
-    round,
-  };
-}
-
-function updateMostCommonHighlight(
-  targetRoom: RoomState,
-  res: RoundResult,
-  targetRound: number,
-): void {
-  if (
-    res.count > 0 &&
-    (!targetRoom.mostCommonOverall || res.count > targetRoom.mostCommonOverall.count)
-  ) {
-    targetRoom.mostCommonOverall = createNameHighlightRecord(res, targetRound);
-  }
-}
-
-export function findPlayerRarestValidName(
-  targetRoom: RoomState,
-  playerId: string | null,
-): { name: string; count: number } | null {
-  if (!playerId) return null;
-  let best: { name: string; count: number } | null = null;
-  for (const roundEntries of Object.values(targetRoom.roundResults)) {
-    for (const res of roundEntries) {
-      if (res.playerId !== playerId || res.status !== "valid" || res.count <= 0) {
-        continue;
-      }
-      const name = (res.canonicalName || res.submittedName).trim();
-      if (!name) continue;
-      if (!best || res.count < best.count) {
-        best = { name, count: res.count };
-      }
-    }
-  }
-  return best;
-}
-
-export function applyRoundResultsToRoom(
-  targetRoom: RoomState,
-  targetRound: number,
-  results: readonly RoundResult[],
-  computeMostConsistent?: (room: RoomState) => RoomState["mostConsistentPlayer"],
-): void {
-  targetRoom.roundResults[targetRound] = [...results];
-
-  const duplicateGroups = new Set<string>();
-  for (const res of results) {
-    const player = getOwnRecordValue(targetRoom.players, res.playerId);
-    if (!player) continue;
-
-    player.score += res.points;
-
-    if (res.status === "valid") {
-      player.validRounds += 1;
-      if (res.rank === 1) {
-        player.streak += 1;
-        player.firstPlaceCount += 1;
-      } else {
-        player.streak = 0;
-      }
-      if (res.count > 0) {
-        player.bestRarityCount =
-          player.bestRarityCount === null ? res.count : Math.min(player.bestRarityCount, res.count);
-
-        if (!targetRoom.rarestOverall || res.count < targetRoom.rarestOverall.count) {
-          targetRoom.rarestOverall = createNameHighlightRecord(res, targetRound);
-        }
-        updateMostCommonHighlight(targetRoom, res, targetRound);
-      }
-    } else {
-      player.streak = 0;
-      if (res.status === "duplicate") {
-        duplicateGroups.add(res.canonicalName || res.submittedName);
-        updateMostCommonHighlight(targetRoom, res, targetRound);
-      }
-    }
-  }
-
-  targetRoom.totalDuplicateCollisions += duplicateGroups.size;
-  if (computeMostConsistent) {
-    targetRoom.mostConsistentPlayer = computeMostConsistent(targetRoom);
-  }
 }
