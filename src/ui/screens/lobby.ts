@@ -1477,10 +1477,8 @@ export function createLobbyScreen(
   let customPoolGuestPreviewBadge: HTMLElement | null = null;
   let customPresetNameInput: HTMLInputElement | null = null;
   let customPresetCountLabel: HTMLElement | null = null;
-  let customPresetCopiedPill: HTMLElement | null = null;
   let customPresetFeedbackEl: HTMLElement | null = null;
   let customPresetChipsList: HTMLElement | null = null;
-  let customPresetCopiedTimer: number | null = null;
   let customPresetShareRow: ShareActionRowHandle | null = null;
   let renderSavedPresetChips:
     | ((country: CountryCode, activePool: readonly ConstraintId[]) => void)
@@ -2110,22 +2108,6 @@ export function createLobbyScreen(
       customPresetFeedbackEl.hidden = !message;
     };
 
-    const flashPresetLinkCopied = (): void => {
-      if (customPresetCopiedTimer !== null) {
-        window.clearTimeout(customPresetCopiedTimer);
-        customPresetCopiedTimer = null;
-      }
-      if (customPresetCopiedPill) {
-        customPresetCopiedPill.hidden = false;
-      }
-      customPresetCopiedTimer = window.setTimeout(() => {
-        customPresetCopiedTimer = null;
-        if (!disposed && customPresetCopiedPill) {
-          customPresetCopiedPill.hidden = true;
-        }
-      }, 2500);
-    };
-
     const buildRulePresetSharePayload = (
       ruleIds: readonly ConstraintId[],
       presetName?: string,
@@ -2161,12 +2143,13 @@ export function createLobbyScreen(
       };
     };
 
-    const handlePresetCopiedFeedback = (): void => {
+    const handlePresetCopiedFeedback = (feedbackOptions?: { skipToast?: boolean }): void => {
       if (disposed) return;
       showPresetFeedback("");
-      flashPresetLinkCopied();
       announcePolite(t("lobby.custom.linkCopiedToast"));
-      callbacks.onNotify(t("lobby.custom.linkCopiedToast"));
+      if (!feedbackOptions?.skipToast) {
+        callbacks.onNotify(t("lobby.custom.linkCopiedToast"));
+      }
     };
 
     const handlePresetShareError = (): void => {
@@ -2290,7 +2273,13 @@ export function createLobbyScreen(
         );
         return buildRulePresetSharePayload(currentPool, customPresetNameInput?.value);
       },
-      onCopied: handlePresetCopiedFeedback,
+      onCopied: () => handlePresetCopiedFeedback({ skipToast: true }),
+      onPopupBlockedCopied: (message) => {
+        if (disposed) return;
+        showPresetFeedback("");
+        announcePolite(message);
+        callbacks.onNotify(message);
+      },
       onFailed: handlePresetShareError,
       onUnavailable: handlePresetShareError,
       compact: true,
@@ -2304,18 +2293,6 @@ export function createLobbyScreen(
         primary: "btn-copy-custom-preset-link",
       },
     });
-
-    customPresetCopiedPill = el(
-      "span",
-      {
-        id: "custom-preset-copied-pill",
-        className:
-          "min-h-[36px] px-3 py-1 rounded-full bg-amber-500/15 border border-amber-400/40 text-amber-200 text-xs font-bold inline-flex items-center gap-1.5 shrink-0",
-        attrs: { hidden: true, role: "status", "aria-live": "polite" },
-      },
-      icon(Check, "w-3.5 h-3.5 text-amber-300 shrink-0"),
-      el("span", { text: t("lobby.custom.linkCopied") }),
-    );
 
     customPresetFeedbackEl = el("p", {
       id: "custom-preset-feedback",
@@ -2467,7 +2444,6 @@ export function createLobbyScreen(
         { className: "flex flex-wrap items-center gap-2" },
         customPresetNameInput,
         saveCustomPresetBtn,
-        customPresetCopiedPill,
       ),
       customPresetShareRow.element,
       customPresetFeedbackEl,
@@ -3471,6 +3447,9 @@ export function createLobbyScreen(
     }
 
     const players = Object.values(room.players);
+    if (reactionTray) {
+      reactionTray.element.hidden = players.length === 0;
+    }
     const botCount = players.filter((p) => p.isBot).length;
     const connectedCount = players.filter((p) => p.connected || p.isBot).length;
     const activeMode = resolveLobbyMode(room.settings.constraintMode);
@@ -3796,10 +3775,6 @@ export function createLobbyScreen(
       }
       flushHostNickChange();
       blockedPlayersController.dispose();
-      if (customPresetCopiedTimer !== null) {
-        window.clearTimeout(customPresetCopiedTimer);
-        customPresetCopiedTimer = null;
-      }
       customPresetShareRow?.dispose();
       customPresetShareRow = null;
       kickConfirmController.dispose();

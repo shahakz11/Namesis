@@ -897,6 +897,9 @@ export function createPodiumScreen(
       onCopied: () => {
         callbacks.onNotify(t("podium.copiedDaily"));
       },
+      onPopupBlockedCopied: (message) => {
+        callbacks.onNotify(message);
+      },
       onFailed: () => {
         callbacks.onNotify(t("podium.copyFailed"));
       },
@@ -1696,6 +1699,9 @@ export function createPodiumScreen(
         getPayload: getPodiumSharePayload,
         onCopied: () => {
           callbacks.onNotify(t("podium.copiedGame"));
+        },
+        onPopupBlockedCopied: (message) => {
+          callbacks.onNotify(message);
         },
         onFailed: () => {
           callbacks.onNotify(t("podium.copyFailed"));

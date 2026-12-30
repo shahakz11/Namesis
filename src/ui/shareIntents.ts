@@ -8,7 +8,7 @@
 
 import { Check, Copy, MessageCircle, Send, Share2 } from "lucide";
 import { t } from "@/i18n";
-import { el, icon, type LucideIconNode, shareOrCopy } from "./dom";
+import { copyToClipboard, el, icon, type LucideIconNode, shareOrCopy } from "./dom";
 
 const COPY_FEEDBACK_MS = 2000;
 
@@ -176,7 +176,9 @@ export interface ShareActionRowOptions {
   getPayload: () => ShareIntentPayload | null;
   /** Called when clipboard copy succeeds on the primary Copy/Share button. */
   onCopied?: () => void;
-  /** Called when clipboard copy fails on the primary Copy/Share button. */
+  /** Called when a direct share popup is blocked and the fallback text is copied to clipboard. */
+  onPopupBlockedCopied?: (message: string) => void;
+  /** Called when clipboard copy fails on the primary Copy/Share button or popup-blocked fallback. */
   onFailed?: () => void;
   /** Called when `getPayload()` returns `null`. */
   onUnavailable?: () => void;
@@ -218,14 +220,29 @@ export function createShareActionRow(options: ShareActionRowOptions): ShareActio
 
   const baseBtnClasses = `${sizeClasses} inline-flex items-center justify-center gap-1.5 transition active:scale-[0.98] whitespace-nowrap`;
 
-  const launchChannel = (channel: ShareChannel): void => {
+  const launchChannel = async (channel: ShareChannel): Promise<void> => {
     const payload = options.getPayload();
     if (!payload) {
       options.onUnavailable?.();
       return;
     }
     const intentUrl = buildChannelShareUrl(channel, payload);
-    openShareIntent(intentUrl);
+    const opened = openShareIntent(intentUrl);
+    if (opened !== null) {
+      return;
+    }
+    const fallbackText = payload.fallbackText ?? ensureUrlInText(payload.text, payload.url);
+    const copied = await copyToClipboard(fallbackText);
+    if (disposed) return;
+    if (copied) {
+      if (options.onPopupBlockedCopied) {
+        options.onPopupBlockedCopied(t("share.popupBlockedCopied"));
+      } else {
+        options.onCopied?.();
+      }
+    } else {
+      options.onFailed?.();
+    }
   };
 
   const whatsappButton = el(
@@ -239,7 +256,9 @@ export function createShareActionRow(options: ShareActionRowOptions): ShareActio
       },
       dataset: { shareChannel: "whatsapp" },
       on: {
-        click: () => launchChannel("whatsapp"),
+        click: () => {
+          void launchChannel("whatsapp");
+        },
       },
     },
     icon(MessageCircle, "w-4 h-4 shrink-0"),
@@ -257,7 +276,9 @@ export function createShareActionRow(options: ShareActionRowOptions): ShareActio
       },
       dataset: { shareChannel: "telegram" },
       on: {
-        click: () => launchChannel("telegram"),
+        click: () => {
+          void launchChannel("telegram");
+        },
       },
     },
     icon(Send, "w-4 h-4 shrink-0"),
@@ -281,11 +302,12 @@ export function createShareActionRow(options: ShareActionRowOptions): ShareActio
       },
       dataset: { shareChannel: "x" },
       on: {
-        click: () => launchChannel("x"),
+        click: () => {
+          void launchChannel("x");
+        },
       },
     },
     xGlyph,
-    el("span", { text: t("share.x") }),
   );
 
   let primaryButton: HTMLButtonElement | null = null;

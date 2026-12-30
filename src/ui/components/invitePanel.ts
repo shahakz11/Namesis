@@ -308,7 +308,7 @@ export function createInvitePanel(options: InvitePanelOptions): InvitePanelHandl
       id: ids.shareLinkBtn,
       className:
         "min-h-[44px] rounded-2xl bg-slate-800/85 hover:bg-slate-700 border border-slate-600/70 text-slate-100 font-bold text-sm px-4 inline-flex items-center justify-center gap-2 transition whitespace-nowrap",
-      attrs: { type: "button" },
+      attrs: { type: "button", hidden: !hasNativeShare },
       dataset: { shareMode: hasNativeShare ? "native" : "copy" },
       on: {
         click: async () => {
@@ -371,6 +371,8 @@ export function createInvitePanel(options: InvitePanelOptions): InvitePanelHandl
       };
     },
     onUnavailable: () => options.onNotify(t("vNoL")),
+    onPopupBlockedCopied: (message) => options.onNotify(message),
+    onFailed: () => options.onNotify(t("vShE")),
     includePrimaryAction: false,
     compact: true,
     ids: {
