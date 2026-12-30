@@ -35,8 +35,10 @@ import type { NameDatabase } from "@/engine/database";
 import { getCountryNormalizer } from "@/engine/normalize";
 import {
   applyDocumentLocale,
+  ensureDeferredEnglishCatalog,
   getLocale,
   hasTranslationKey,
+  isDeferredEnglishCatalogLoaded,
   setLocale,
   subscribeLocale,
   type TranslationKey,
@@ -753,8 +755,10 @@ function runDeferredModule<T>(
   onLoaded: (mod: T, isAsync: boolean) => void,
   onError: (err?: unknown) => void,
 ): void {
+  const needsDeferredEn =
+    Boolean(loader.requiresDeferredEn) && getLocale() === "en" && !isDeferredEnglishCatalogLoaded();
   const loaded = loader.get();
-  if (loaded) {
+  if (loaded && !needsDeferredEn) {
     onLoaded(loaded, false);
     return;
   }
@@ -1439,11 +1443,19 @@ export function mountNamesisApp(
         click: () => {
           sound.unlock();
           const nextLocale: UiLocale = getLocale() === "en" ? "he" : "en";
-          void setLocale(nextLocale).then(() => {
-            if (!disposed) {
-              announcePolite(t("nav.langSwitched"));
-            }
-          });
+          const localeOptions =
+            nextLocale === "en" && (screen === "room" || Boolean(activeModal))
+              ? { includeDeferred: true }
+              : undefined;
+          void setLocale(nextLocale, localeOptions)
+            .then(() => {
+              if (!disposed) {
+                announcePolite(t("nav.langSwitched"));
+              }
+            })
+            .catch(() => {
+              // Locale chunk load failure; keep current locale active
+            });
         },
       },
     },
@@ -4018,6 +4030,7 @@ export function mountNamesisApp(
     sound.unlock();
     teardownTransports();
     clearKickBlocklist();
+    prefetchDeferredEnglishIfNeeded();
 
     const finishCreateHostSession = (
       roomEngineMod: typeof import("@/engine/room"),
@@ -4568,6 +4581,7 @@ export function mountNamesisApp(
     }, JOIN_TIMEOUT_MS);
 
     const transportGen = ++transportGeneration;
+    prefetchDeferredEnglishIfNeeded();
     lobbyScreenLoader.prefetch();
     roomEngineLoader.prefetch();
 
@@ -6155,10 +6169,56 @@ export function mountNamesisApp(
     }
   };
 
+  let deferredEnIdleCancel: (() => void) | null = null;
+
+  const prefetchDeferredEnglishIfNeeded = (): void => {
+    if (getLocale() !== "en" || isDeferredEnglishCatalogLoaded()) {
+      return;
+    }
+    void ensureDeferredEnglishCatalog().catch(() => {
+      // Best-effort prefetch; deferred UI loaders and locale switches retry on demand
+    });
+  };
+
+  const cancelDeferredEnglishIdlePrefetch = (): void => {
+    deferredEnIdleCancel?.();
+    deferredEnIdleCancel = null;
+  };
+
+  const scheduleDeferredEnglishIdlePrefetch = (): void => {
+    if (
+      disposed ||
+      deferredEnIdleCancel ||
+      getLocale() !== "en" ||
+      isDeferredEnglishCatalogLoaded()
+    ) {
+      return;
+    }
+    const run = (): void => {
+      deferredEnIdleCancel = null;
+      if (disposed) return;
+      prefetchDeferredEnglishIfNeeded();
+    };
+    const ric = window.requestIdleCallback;
+    const cic = window.cancelIdleCallback;
+    if (typeof ric === "function" && typeof cic === "function") {
+      const idleId = ric(run, { timeout: 2500 });
+      deferredEnIdleCancel = () => {
+        cic(idleId);
+      };
+      return;
+    }
+    const timerId = window.setTimeout(run, 1500);
+    deferredEnIdleCancel = () => {
+      window.clearTimeout(timerId);
+    };
+  };
+
   // Apply active locale metadata at mount and subscribe to live switches
   applyDocumentLocale(getLocale());
   const unsubscribeLocale = subscribeLocale(() => {
     if (disposed) return;
+    scheduleDeferredEnglishIdlePrefetch();
     const switcherHadFocus = document.activeElement === langSwitcherBtn;
     const draftRoom = root.querySelector<HTMLInputElement>("#inp-room")?.value ?? "";
     const draftNick = root.querySelector<HTMLInputElement>("#inp-nick")?.value ?? "";
@@ -6243,6 +6303,7 @@ export function mountNamesisApp(
   // Initial mount
   syncScreenView();
   syncUpdateToastVisibility();
+  scheduleDeferredEnglishIdlePrefetch();
 
   // If opened via a ?daily= deep link that the player already completed, open the comparison modal directly
   if (!urlRoomCode && pendingDailyChallenge) {
@@ -6334,6 +6395,7 @@ export function mountNamesisApp(
 
   const dispose = (): void => {
     disposed = true;
+    cancelDeferredEnglishIdlePrefetch();
     unsubscribeLocale();
     unsubscribeSwUpdate();
     unsubscribeConnectivity();

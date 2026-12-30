@@ -7,6 +7,7 @@
  * a chunk has been loaded (or prefetched).
  */
 
+import { ensureDeferredEnglishCatalog, getLocale, isDeferredEnglishCatalogLoaded } from "@/i18n";
 import { recordChunkLoad } from "@/telemetry/rum";
 
 type LobbyScreenModule = typeof import("./screens/lobby");
@@ -58,11 +59,16 @@ export interface DeferredModulesRegistry {
 }
 
 export interface LazyModuleLoader<T> {
+  readonly requiresDeferredEn?: boolean;
   get: () => T | null;
   load: () => Promise<T>;
   prefetch: () => void;
   register: (mod: T) => void;
   reset: () => void;
+}
+
+export interface LazyModuleLoaderOptions {
+  requiresDeferredEn?: boolean;
 }
 
 function nowPerfMs(): number {
@@ -74,18 +80,34 @@ function nowPerfMs(): number {
 export function createLazyModuleLoader<T>(
   chunkName: string,
   importer: () => Promise<T>,
+  options: LazyModuleLoaderOptions = {},
 ): LazyModuleLoader<T> {
+  const requiresDeferredEn = Boolean(options.requiresDeferredEn);
   let cached: T | null = null;
   let pending: Promise<T> | null = null;
 
+  const loadDeferredEnIfNeeded = (): Promise<void> => {
+    if (!requiresDeferredEn || getLocale() !== "en" || isDeferredEnglishCatalogLoaded()) {
+      return Promise.resolve();
+    }
+    return ensureDeferredEnglishCatalog().catch(() => {
+      // Best-effort: allow UI module to mount with Hebrew fallback if deferredEn fails;
+      // ensureDeferredEnglishCatalog clears its pending promise so later transitions can retry.
+    });
+  };
+
   const load = (): Promise<T> => {
     if (cached) {
+      if (requiresDeferredEn && getLocale() === "en" && !isDeferredEnglishCatalogLoaded()) {
+        const mod = cached;
+        return loadDeferredEnIfNeeded().then(() => mod);
+      }
       return Promise.resolve(cached);
     }
     if (!pending) {
       const startMs = nowPerfMs();
-      pending = importer()
-        .then((mod) => {
+      pending = Promise.all([importer(), loadDeferredEnIfNeeded()])
+        .then(([mod]) => {
           if (!mod) {
             throw new Error("Deferred module failed to load");
           }
@@ -98,14 +120,22 @@ export function createLazyModuleLoader<T>(
           recordChunkLoad(chunkName, Math.max(0, nowPerfMs() - startMs), "error");
           throw err;
         });
+      return pending;
+    }
+    if (requiresDeferredEn && getLocale() === "en" && !isDeferredEnglishCatalogLoaded()) {
+      return Promise.all([pending, loadDeferredEnIfNeeded()]).then(([mod]) => mod);
     }
     return pending;
   };
 
   return {
+    requiresDeferredEn,
     get: () => cached,
     load,
     prefetch: () => {
+      if (requiresDeferredEn && getLocale() === "en" && !isDeferredEnglishCatalogLoaded()) {
+        void loadDeferredEnIfNeeded();
+      }
       if (cached || pending) return;
       void load().catch(() => {
         // Best-effort prefetch; errors will be surfaced if the user actually navigates.
@@ -125,26 +155,32 @@ export function createLazyModuleLoader<T>(
 export const lobbyScreenLoader = createLazyModuleLoader<LobbyScreenModule>(
   "lobby",
   () => import("./screens/lobby"),
+  { requiresDeferredEn: true },
 );
 export const countdownScreenLoader = createLazyModuleLoader<CountdownScreenModule>(
   "countdown",
   () => import("./screens/countdown"),
+  { requiresDeferredEn: true },
 );
 export const inputScreenLoader = createLazyModuleLoader<InputScreenModule>(
   "input",
   () => import("./screens/input"),
+  { requiresDeferredEn: true },
 );
 export const resultsScreenLoader = createLazyModuleLoader<ResultsScreenModule>(
   "results",
   () => import("./screens/results"),
+  { requiresDeferredEn: true },
 );
 export const podiumScreenLoader = createLazyModuleLoader<PodiumScreenModule>(
   "podium",
   () => import("./screens/podium"),
+  { requiresDeferredEn: true },
 );
 export const modalsLoader = createLazyModuleLoader<ModalsModule>(
   "modals",
   () => import("./modals"),
+  { requiresDeferredEn: true },
 );
 export const hostTransportLoader = createLazyModuleLoader<HostTransportModule>(
   "hostTransport",
