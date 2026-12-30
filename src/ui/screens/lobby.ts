@@ -451,6 +451,7 @@ export function createLobbyScreen(
     invitePanel = createInvitePanel({
       roomCode: initialRoom.code,
       baseUrl: currentBaseUrl,
+      country: initialRoom.settings.country,
       onNotify: callbacks.onNotify,
       canToggleLock: isHost && !soloMode,
       isLocked: Boolean(initialRoom.isLocked),
@@ -3479,7 +3480,13 @@ export function createLobbyScreen(
     renderBlockedPlayersBanner();
 
     if (!soloMode) {
-      invitePanel?.update(room.code, currentBaseUrl, Boolean(room.isLocked));
+      invitePanel?.update(
+        room.code,
+        currentBaseUrl,
+        Boolean(room.isLocked),
+        undefined,
+        room.settings.country,
+      );
       if (peerStatusBadge && peerReconnectSlot && peerStatus !== lastPeerStatus) {
         lastPeerStatus = peerStatus;
         const statusLabel = renderPeerBadgeContent(

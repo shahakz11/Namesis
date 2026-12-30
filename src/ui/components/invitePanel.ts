@@ -9,6 +9,7 @@
 import { Check, Copy, Eye, EyeOff, Lock, LockOpen, QrCode, Share2, TriangleAlert } from "lucide";
 import { t } from "@/i18n";
 import { buildInviteUrl, isLocalhostUrl } from "@/network/url";
+import type { GameCountry } from "@/types";
 import { copyToClipboard, el, icon, type LucideIconNode, shareOrCopy } from "../dom";
 import { createShareActionRow, supportsNativeWebShare } from "../shareIntents";
 
@@ -56,6 +57,7 @@ export interface InvitePanelIds {
 export interface InvitePanelOptions {
   roomCode: string;
   baseUrl: string;
+  country?: GameCountry;
   onNotify: (message: string) => void;
   canToggleLock?: boolean;
   isLocked?: boolean;
@@ -73,6 +75,7 @@ export interface InvitePanelHandle {
     baseUrl: string,
     isLocked?: boolean,
     allowSpectators?: boolean,
+    country?: GameCountry,
   ) => void;
   dispose: () => void;
 }
@@ -81,6 +84,7 @@ export function createInvitePanel(options: InvitePanelOptions): InvitePanelHandl
   const ids = options.ids ?? {};
   let currentRoomCode = options.roomCode;
   let currentBaseUrl = options.baseUrl;
+  let currentCountry = options.country;
   let currentLocked = Boolean(options.isLocked);
   let currentAllowSpectators = options.allowSpectators !== false;
   let lastQrInviteUrl = "";
@@ -198,10 +202,10 @@ export function createInvitePanel(options: InvitePanelOptions): InvitePanelHandl
     }),
   );
 
-  const refreshQr = (roomCode: string, baseUrl: string): void => {
+  const refreshQr = (roomCode: string, baseUrl: string, country?: GameCountry): void => {
     if (disposed) return;
 
-    const inviteUrl = buildInviteUrl(baseUrl, roomCode);
+    const inviteUrl = buildInviteUrl(baseUrl, roomCode, country);
     const localWarn = isLocalhostUrl(baseUrl);
     localOriginWarning.hidden = !localWarn;
 
@@ -261,7 +265,7 @@ export function createInvitePanel(options: InvitePanelOptions): InvitePanelHandl
       attrs: { type: "button" },
       on: {
         click: async () => {
-          const link = buildInviteUrl(currentBaseUrl, currentRoomCode);
+          const link = buildInviteUrl(currentBaseUrl, currentRoomCode, currentCountry);
           if (!link) {
             options.onNotify(t("vNoL"));
             return;
@@ -301,7 +305,7 @@ export function createInvitePanel(options: InvitePanelOptions): InvitePanelHandl
       dataset: { shareMode: hasNativeShare ? "native" : "copy" },
       on: {
         click: async () => {
-          const link = buildInviteUrl(currentBaseUrl, currentRoomCode);
+          const link = buildInviteUrl(currentBaseUrl, currentRoomCode, currentCountry);
           if (!link) {
             options.onNotify(t("vNoL"));
             return;
@@ -340,7 +344,7 @@ export function createInvitePanel(options: InvitePanelOptions): InvitePanelHandl
 
   const directShareRow = createShareActionRow({
     getPayload: () => {
-      const link = buildInviteUrl(currentBaseUrl, currentRoomCode);
+      const link = buildInviteUrl(currentBaseUrl, currentRoomCode, currentCountry);
       if (!link) return null;
       return {
         title: t("vShT", { code: currentRoomCode }),
@@ -506,10 +510,14 @@ export function createInvitePanel(options: InvitePanelOptions): InvitePanelHandl
     baseUrl: string,
     isLocked?: boolean,
     allowSpectators?: boolean,
+    country?: GameCountry,
   ): void => {
     if (disposed) return;
     currentRoomCode = roomCode;
     currentBaseUrl = baseUrl;
+    if (country !== undefined) {
+      currentCountry = country;
+    }
     if (isLocked !== undefined && currentLocked !== isLocked) {
       currentLocked = isLocked;
       syncLockToggleUi();
@@ -521,7 +529,7 @@ export function createInvitePanel(options: InvitePanelOptions): InvitePanelHandl
     if (codeText.textContent !== roomCode) {
       codeText.textContent = roomCode;
     }
-    refreshQr(roomCode, baseUrl);
+    refreshQr(roomCode, baseUrl, currentCountry);
   };
 
   const dispose = (): void => {
@@ -535,7 +543,7 @@ export function createInvitePanel(options: InvitePanelOptions): InvitePanelHandl
     directShareRow.dispose();
   };
 
-  refreshQr(currentRoomCode, currentBaseUrl);
+  refreshQr(currentRoomCode, currentBaseUrl, currentCountry);
 
   return {
     element,
