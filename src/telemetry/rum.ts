@@ -8,19 +8,20 @@
  *   initial landing JS bundle stays well within its gzip budget.
  * - Never collects PII, player nicknames, room codes, raw URLs/query strings,
  *   user agent strings, or cross-session identifiers.
- * - Silent no-op when `VITE_RUM_ENDPOINT` is unset or during Vitest runs.
+ * - Defaults to `/api/rum` in production builds when `VITE_RUM_ENDPOINT` is
+ *   unset; silent no-op in non-production/Vitest runs or when explicitly disabled.
  * - Never throws or surfaces runtime errors to gameplay.
  */
 
 import type { CountryCode } from "@/engine/normalize";
 import {
-  __resetRumStateForTests,
+  __resetRumScreenPhaseForTests,
   formatRumScreenPhase,
   getRumScreenPhase,
   type RumScreenPhase,
   recordChunkLoad,
   recordShardFetch,
-  registerRumEventRecorder,
+  setRumRecorders,
   setRumScreenPhase,
   VALID_SCREEN_PHASES,
 } from "./rumState";
@@ -111,6 +112,7 @@ export interface RumInitOptions {
   readonly scheduleIdle?: (cb: () => void) => () => void;
 }
 
+export const DEFAULT_RUM_ENDPOINT = "/api/rum";
 export const DEFAULT_RUM_SAMPLE_RATE = 0.1;
 export const MAX_RUM_QUEUE_SIZE = 50;
 export const AUTO_FLUSH_BATCH_SIZE = 25;
@@ -507,7 +509,7 @@ export function flushRumQueue(): void {
   sendPayload(activeState.endpoint, payload);
 }
 
-function recordChunkLoadInternal(chunk: string, durationMs: number, outcome: "ok" | "error"): void {
+function recordChunkLoadImpl(chunk: string, durationMs: number, outcome: "ok" | "error"): void {
   try {
     if (!activeState || activeState.disposed) return;
     enqueueEvent(
@@ -525,7 +527,7 @@ function recordChunkLoadInternal(chunk: string, durationMs: number, outcome: "ok
   }
 }
 
-function recordShardFetchInternal(
+function recordShardFetchImpl(
   country: CountryCode,
   durationMs: number,
   outcome: "ok" | "http_error" | "network_error",
@@ -580,7 +582,13 @@ export function initRumTelemetry(options: RumInitOptions = {}): () => void {
   }
 
   const rawEndpoint =
-    options.endpoint !== undefined ? options.endpoint : import.meta.env.VITE_RUM_ENDPOINT;
+    options.endpoint !== undefined
+      ? options.endpoint
+      : import.meta.env.VITE_RUM_ENDPOINT !== undefined
+        ? import.meta.env.VITE_RUM_ENDPOINT
+        : import.meta.env.PROD === true
+          ? DEFAULT_RUM_ENDPOINT
+          : undefined;
   const endpoint = resolveRumEndpoint(rawEndpoint);
   if (!endpoint) {
     return () => {};
@@ -608,9 +616,9 @@ export function initRumTelemetry(options: RumInitOptions = {}): () => void {
     disposed: false,
   };
   activeState = state;
-  registerRumEventRecorder({
-    recordChunkLoad: recordChunkLoadInternal,
-    recordShardFetch: recordShardFetchInternal,
+  setRumRecorders({
+    recordChunkLoad: recordChunkLoadImpl,
+    recordShardFetch: recordShardFetchImpl,
   });
 
   const onVisibilityChange = (): void => {
@@ -678,7 +686,7 @@ export function initRumTelemetry(options: RumInitOptions = {}): () => void {
     }
     if (activeState === state) {
       activeState = null;
-      registerRumEventRecorder(null);
+      setRumRecorders(null);
     }
     if (activeCleanup === dispose) {
       activeCleanup = null;
@@ -697,5 +705,5 @@ export function __resetRumForTests(): void {
   activeCleanup?.();
   activeCleanup = null;
   activeState = null;
-  __resetRumStateForTests();
+  __resetRumScreenPhaseForTests();
 }

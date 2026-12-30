@@ -660,27 +660,17 @@ export function initAppBootstrap(options: BootstrapOptions = {}): () => void {
       isMounted = true;
       markBootWatchdogDone();
       schedulePreloadGuardCleanup();
-      const rumEndpoint = import.meta.env.VITE_RUM_ENDPOINT;
-      if (!isVitest && typeof rumEndpoint === "string" && rumEndpoint.trim().length > 0) {
-        void import("@/telemetry/rum")
-          .then(({ initRumTelemetry }) => {
-            if (isDisposed) return;
-            try {
-              disposeRum = initRumTelemetry();
-            } catch (err) {
-              reportDiagnostic("app.rum_init", err, {
-                failureStage: "rum_init",
-                errorKind: classifyErrorKind(err),
-              });
-            }
-          })
-          .catch((err) => {
-            reportDiagnostic("app.rum_init", err, {
-              failureStage: "rum_init",
-              errorKind: classifyErrorKind(err),
-            });
+      void import("@/telemetry/rum")
+        .then((mod) => {
+          if (isDisposed || !mod) return;
+          disposeRum = mod.initRumTelemetry();
+        })
+        .catch((err) => {
+          reportDiagnostic("app.rum_init", err, {
+            failureStage: "rum_init",
+            errorKind: classifyErrorKind(err),
           });
-      }
+        });
       void registerSw()
         .then((registration) => {
           if (!isDisposed) {
