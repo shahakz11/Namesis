@@ -5,6 +5,7 @@ import { fileURLToPath } from "node:url";
 import handleHealthRequest from "./health.js";
 import handleRoomRequest, { MAX_REQUEST_BODY_BYTES } from "./room.js";
 import handleRumRequest, { MAX_RUM_BODY_BYTES } from "./rum.js";
+import { rewriteSocialPreviewHtml } from "./socialPreview.js";
 import handleTelemetryRequest, { MAX_TELEMETRY_BODY_BYTES } from "./telemetry.js";
 
 const __dirname = fileURLToPath(new URL(".", import.meta.url));
@@ -44,6 +45,8 @@ const ROOT_IMAGE_ASSETS: ReadonlySet<string> = new Set([
   "/apple-touch-icon.png",
   "/og-image.jpg",
   "/og-image.svg",
+  "/og-image-en.jpg",
+  "/og-image-en.svg",
 ]);
 
 const SCREENSHOT_IMAGE_PATTERN = /^\/screenshots\/[^/]+\.(?:png|jpe?g|webp)$/i;
@@ -318,6 +321,37 @@ export interface AppServerOptions {
 
 export function createAppServer(options?: AppServerOptions): Server {
   const staticRoot = resolve(options?.distDir ?? DIST_DIR);
+  const indexHtmlPath = join(staticRoot, "index.html");
+  let cachedIndexHtml: string | null = null;
+
+  async function loadIndexHtmlTemplate(): Promise<string> {
+    if (cachedIndexHtml !== null) {
+      return cachedIndexHtml;
+    }
+    const content = await readFile(indexHtmlPath, "utf8");
+    cachedIndexHtml = content;
+    return content;
+  }
+
+  async function serveIndexHtml(
+    res: ServerResponse,
+    searchParams: URLSearchParams,
+    isHead: boolean,
+  ): Promise<void> {
+    const baseHtml = await loadIndexHtmlTemplate();
+    const html = rewriteSocialPreviewHtml(baseHtml, searchParams);
+
+    applySecurityHeaders(res);
+    res.setHeader("Content-Type", "text/html; charset=utf-8");
+    res.setHeader("Cache-Control", "no-cache");
+    res.setHeader("Content-Length", Buffer.byteLength(html, "utf8"));
+    res.statusCode = 200;
+    if (isHead) {
+      res.end();
+      return;
+    }
+    res.end(html);
+  }
 
   return createServer(async (req, res) => {
     try {
@@ -380,6 +414,12 @@ export function createAppServer(options?: AppServerOptions): Server {
       }
 
       const isHead = req.method === "HEAD";
+
+      if (pathname === "/index.html") {
+        await serveIndexHtml(res, url.searchParams, isHead);
+        return;
+      }
+
       const safeRelPath = normalize(pathname)
         .replace(/^(\.\.[/\\])+/, "")
         .replace(/^[/\\]+/, "");
@@ -402,7 +442,7 @@ export function createAppServer(options?: AppServerOptions): Server {
         return;
       }
 
-      await serveFile(res, join(staticRoot, "index.html"), "/index.html", isHead);
+      await serveIndexHtml(res, url.searchParams, isHead);
     } catch (err) {
       console.error("Server error:", err);
       if (!res.headersSent && !res.writableEnded) {
