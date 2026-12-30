@@ -798,7 +798,7 @@ export function createHomeScreen(
           );
         })
         .catch(() => {
-          // Non-critical career strip chunk; ignore transient load failures.
+          // benign-catch: non-critical career strip chunk; ignore transient load failures
         });
     }
   }
@@ -1106,7 +1106,7 @@ export function createHomeScreen(
           placeholder.replaceWith(rendered);
         })
         .catch(() => {
-          // Non-critical banner chunk failure; keep Home interactive.
+          // benign-catch: non-critical banner chunk failure; keep Home interactive
         });
     }
   } else if (dailyState) {

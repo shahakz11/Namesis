@@ -723,6 +723,75 @@ export function normalizeCustomConstraintPool(
   return normalized;
 }
 
+export type CountrySwitchPoolReconciliationKind =
+  "unchanged" | "all_preserved" | "partial_adjusted" | "fallback_all";
+
+export interface CountrySwitchPoolReconciliation {
+  nextPool: ConstraintId[];
+  kind: CountrySwitchPoolReconciliationKind;
+  keptCount: number;
+  droppedCount: number;
+  totalNextCount: number;
+}
+
+/**
+ * Reconciles a room's custom constraint pool when switching between countries:
+ * - Full-pool (or empty/unset) selections stay full-pool for `nextCountry`.
+ * - Partial custom subsets preserve overlapping rules; if country-specific rules
+ *   were dropped, reports `"partial_adjusted"` (or `"fallback_all"` if zero
+ *   overlapping rules remain).
+ */
+export function reconcileCustomConstraintPoolForCountrySwitch(
+  previousPool: readonly ConstraintId[] | undefined,
+  prevCountry: CountryCode,
+  nextCountry: CountryCode,
+): CountrySwitchPoolReconciliation {
+  const nextAllIds = getAllActiveConstraintIds(nextCountry);
+  if (prevCountry === nextCountry) {
+    const normalized = normalizeCustomConstraintPool(previousPool, nextCountry);
+    return {
+      nextPool: normalized,
+      kind: "unchanged",
+      keptCount: normalized.length,
+      droppedCount: 0,
+      totalNextCount: nextAllIds.length,
+    };
+  }
+
+  const prevAllIds = getAllActiveConstraintIds(prevCountry);
+  const prevNormalized = normalizeCustomConstraintPool(previousPool, prevCountry);
+
+  if (prevNormalized.length === 0 || prevNormalized.length === prevAllIds.length) {
+    return {
+      nextPool: [...nextAllIds],
+      kind: "all_preserved",
+      keptCount: nextAllIds.length,
+      droppedCount: 0,
+      totalNextCount: nextAllIds.length,
+    };
+  }
+
+  const remappedPool = normalizeCustomConstraintPool(prevNormalized, nextCountry);
+  const droppedCount = prevNormalized.length - remappedPool.length;
+  if (remappedPool.length === 0) {
+    return {
+      nextPool: [...nextAllIds],
+      kind: "fallback_all",
+      keptCount: 0,
+      droppedCount,
+      totalNextCount: nextAllIds.length,
+    };
+  }
+
+  return {
+    nextPool: remappedPool,
+    kind: droppedCount > 0 ? "partial_adjusted" : "unchanged",
+    keptCount: remappedPool.length,
+    droppedCount,
+    totalNextCount: nextAllIds.length,
+  };
+}
+
 export function getConstraintById(
   id: ConstraintId,
   country: CountryCode = DEFAULT_COUNTRY_CODE,
