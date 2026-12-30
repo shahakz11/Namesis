@@ -1511,7 +1511,7 @@ export function createLobbyScreen(
   } else if (soloMode) {
     hostNickInput = createHostNickInput({
       className:
-        "w-full min-h-[44px] bg-transparent border-0 p-0 text-base sm:text-sm font-bold text-white focus:outline-none text-end",
+        "namesis-input flex-1 min-w-0 min-h-[48px] rounded-2xl bg-slate-950/75 focus:border-amber-400 px-3.5 text-base sm:text-sm font-bold text-white placeholder:text-slate-400 transition-colors",
       placeholder: t("lobby.defaultPlayerNick"),
       initialValue: initialHostNickname,
       extraAttrs: {
@@ -3269,22 +3269,19 @@ export function createLobbyScreen(
       ),
       el(
         "div",
-        { className: "flex items-center gap-2" },
-        soloAvatarControls.toggleBtn,
+        { className: "space-y-1.5" },
+        el("label", {
+          className: "block text-xs font-bold text-slate-300",
+          text: t("lobby.solo.nickLabel"),
+          attrs: { for: "inp-host-nick" },
+        }),
         el(
           "div",
-          {
-            className:
-              "namesis-input flex-1 min-w-0 flex items-center gap-3 bg-slate-950/75 rounded-2xl px-3.5 min-h-[48px] focus-within:border-amber-400/70 has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-offset-2 has-[:focus-visible]:outline-amber-400 transition-colors",
-          },
-          el("label", {
-            className: "text-xs font-bold text-slate-300 shrink-0",
-            text: t("lobby.solo.nickLabel"),
-            attrs: { for: "inp-host-nick" },
-          }),
+          { className: "flex items-center gap-2" },
+          soloAvatarControls.toggleBtn,
           hostNickInput,
+          soloAvatarControls.randomBtn,
         ),
-        soloAvatarControls.randomBtn,
       ),
       soloAvatarControls.picker,
       el(

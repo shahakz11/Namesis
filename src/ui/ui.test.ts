@@ -9519,7 +9519,7 @@ describe("Mobile Modal, Desktop Home Layout & Control Polish", () => {
     expect(track.dataset["checked"]).toBe("true");
     partyLobby.dispose();
 
-    // 3. Solo lobby nickname wrapper
+    // 3. Solo lobby standalone nickname input
     const soloRoom = createRoomState("SLO01");
     soloRoom.settings.hostPlays = true;
     const soloLobby = createLobbyScreen(
@@ -9540,11 +9540,11 @@ describe("Mobile Modal, Desktop Home Layout & Control Polish", () => {
       },
       { soloMode: true },
     );
-    const soloNickWrapper =
-      soloLobby.element.querySelector<HTMLInputElement>("#inp-host-nick")!.parentElement!;
-    expect(soloNickWrapper.classList.contains("namesis-input")).toBe(true);
-    expect(soloNickWrapper.classList.contains("border-slate-700/75")).toBe(false);
-    expect(soloNickWrapper.classList.contains("focus-within:border-amber-400/70")).toBe(true);
+    const soloNickInput = soloLobby.element.querySelector<HTMLInputElement>("#inp-host-nick")!;
+    expect(soloNickInput.classList.contains("namesis-input")).toBe(true);
+    expect(soloNickInput.classList.contains("border-slate-700/75")).toBe(false);
+    expect(soloNickInput.classList.contains("focus:border-amber-400")).toBe(true);
+    expect(soloNickInput.classList.contains("text-end")).toBe(false);
     soloLobby.dispose();
 
     // 4. Round guess input (#inp-guess)
@@ -10362,7 +10362,7 @@ describe("Mobile Modal, Desktop Home Layout & Control Polish", () => {
     }
   });
 
-  it("renders a 2px amber has-[:focus-visible] ring on the solo nickname wrapper while keeping focus:outline-none on #inp-host-nick", () => {
+  it("renders Solo Lobby #inp-host-nick as a standalone bordered .namesis-input without text-end and with an external label above the identity row", () => {
     const room = createRoomState("SOL01");
     room.settings.hostPlays = true;
     const lobby = createLobbyScreen(
@@ -10387,17 +10387,27 @@ describe("Mobile Modal, Desktop Home Layout & Control Polish", () => {
 
     const nickInput = lobby.element.querySelector<HTMLInputElement>("#inp-host-nick");
     expect(nickInput).not.toBeNull();
-    expect(nickInput?.classList.contains("focus:outline-none")).toBe(true);
+    expect(nickInput?.classList.contains("namesis-input")).toBe(true);
+    expect(nickInput?.classList.contains("min-h-[48px]")).toBe(true);
+    expect(nickInput?.classList.contains("focus:border-amber-400")).toBe(true);
+    expect(nickInput?.classList.contains("focus:outline-none")).toBe(false);
+    expect(nickInput?.classList.contains("border-0")).toBe(false);
+    expect(nickInput?.classList.contains("bg-transparent")).toBe(false);
+    expect(nickInput?.classList.contains("p-0")).toBe(false);
+    expect(nickInput?.classList.contains("text-end")).toBe(false);
 
-    const wrapper = nickInput?.parentElement;
-    expect(wrapper).not.toBeNull();
-    expect(wrapper?.classList.contains("has-[:focus-visible]:outline-2")).toBe(true);
-    expect(wrapper?.classList.contains("has-[:focus-visible]:outline-offset-2")).toBe(true);
-    expect(wrapper?.classList.contains("has-[:focus-visible]:outline-amber-400")).toBe(true);
-    expect(wrapper?.classList.contains("focus-within:border-amber-400/70")).toBe(true);
+    const identityRow = nickInput?.parentElement;
+    expect(identityRow).not.toBeNull();
+    expect(identityRow?.classList.contains("namesis-input")).toBe(false);
+    expect(identityRow?.children[0]?.id).toBe("btn-solo-avatar-toggle");
+    expect(identityRow?.children[1]).toBe(nickInput);
+    expect(identityRow?.children[2]?.id).toBe("btn-solo-avatar-random");
 
-    const label = wrapper?.querySelector<HTMLLabelElement>('label[for="inp-host-nick"]');
+    const label = lobby.element.querySelector<HTMLLabelElement>('label[for="inp-host-nick"]');
     expect(label).not.toBeNull();
+    expect(label?.classList.contains("block")).toBe(true);
+    expect(identityRow?.contains(label as Node)).toBe(false);
+    expect(label?.nextElementSibling).toBe(identityRow);
 
     lobby.dispose();
   });
@@ -24151,7 +24161,7 @@ describe("PWA manifest metadata, iOS capability tag, and ?mode= startup shortcut
       { soloMode: true },
     );
     const soloNick = soloLobby.element.querySelector<HTMLInputElement>("#inp-host-nick")!;
-    expect(soloNick.parentElement?.classList.contains("namesis-input")).toBe(true);
+    expect(soloNick.classList.contains("namesis-input")).toBe(true);
     expect(soloNick.classList.contains("text-base")).toBe(true);
     expect(soloNick.classList.contains("sm:text-sm")).toBe(true);
     expect(soloNick.classList.contains("text-sm")).toBe(false);
