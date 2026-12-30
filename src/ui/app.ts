@@ -38,6 +38,7 @@ import {
   getLocale,
   hasTranslationKey,
   isDeferredEnglishCatalogLoaded,
+  isDeferredHebrewCatalogLoaded,
   setLocale,
   subscribeLocale,
   type TranslationKey,
@@ -135,6 +136,7 @@ import {
   clientTransportLoader,
   constraintsLoader,
   countdownScreenLoader,
+  dailyChallengeBannerLoader,
   dailyEngineLoader,
   databaseLoader,
   hostStatusBannerLoader,
@@ -148,6 +150,7 @@ import {
   resultsScreenLoader,
   roomEngineLoader,
   scoringLoader,
+  soloCareerStripLoader,
 } from "./lazyModules";
 import type {
   HostReconnectOverlayHandle,
@@ -757,8 +760,10 @@ function runDeferredModule<T>(
 ): void {
   const needsDeferredEn =
     Boolean(loader.requiresDeferredEn) && getLocale() === "en" && !isDeferredEnglishCatalogLoaded();
+  const needsDeferredHe =
+    Boolean(loader.requiresDeferredHe) && getLocale() === "he" && !isDeferredHebrewCatalogLoaded();
   const loaded = loader.get();
-  if (loaded && !needsDeferredEn) {
+  if (loaded && !needsDeferredEn && !needsDeferredHe) {
     onLoaded(loaded, false);
     return;
   }
@@ -1509,10 +1514,12 @@ export function mountNamesisApp(
         click: () => {
           sound.unlock();
           const nextLocale: UiLocale = getLocale() === "en" ? "he" : "en";
-          const localeOptions =
-            nextLocale === "en" && (screen === "room" || Boolean(activeModal))
-              ? { includeDeferred: true }
-              : undefined;
+          const hasActiveDeferredUi =
+            screen === "room" ||
+            Boolean(activeModal) ||
+            Boolean(soloCareerStripLoader.get()) ||
+            Boolean(dailyChallengeBannerLoader.get());
+          const localeOptions = hasActiveDeferredUi ? { includeDeferred: true } : undefined;
           void setLocale(nextLocale, localeOptions)
             .then(() => {
               if (!disposed) {

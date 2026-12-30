@@ -7,12 +7,9 @@
  */
 
 import { Check, Copy, Eye, EyeOff, Lock, LockOpen, QrCode, Share2, TriangleAlert } from "lucide";
-import { registerHeCatalog, t } from "@/i18n";
-import { deferredHeCatalog } from "@/i18n/deferredHe";
+import { t } from "@/i18n";
 import { buildInviteUrl, isLocalhostUrl } from "@/network/url";
 import { copyToClipboard, el, icon, type LucideIconNode, shareOrCopy } from "../dom";
-
-registerHeCatalog(deferredHeCatalog);
 
 const COPY_FEEDBACK_MS = 2000;
 

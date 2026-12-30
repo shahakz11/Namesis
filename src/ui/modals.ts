@@ -44,10 +44,7 @@ import {
 } from "@/engine";
 import { DAILY_ARCHIVE_WINDOW_DAYS, getDailyArchiveDateKeys } from "@/engine/dailyArchive";
 import { formatDailyShareSummary } from "@/engine/shareSummary";
-import { registerHeCatalog, type TranslationKey, t } from "@/i18n";
-import { deferredHeCatalog } from "@/i18n/deferredHe";
-
-registerHeCatalog(deferredHeCatalog);
+import { type TranslationKey, t } from "@/i18n";
 
 import { computeDailyCareerStats } from "@/network/dailyStats";
 import {

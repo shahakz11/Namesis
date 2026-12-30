@@ -36,7 +36,13 @@ import {
   getDailyDateKey,
   getMsUntilNextDailyReset,
 } from "@/engine/dailyDate";
-import { getLocale, getLocaleDir, t } from "@/i18n";
+import {
+  getLocale,
+  getLocaleDir,
+  isDeferredEnglishCatalogLoaded,
+  isDeferredHebrewCatalogLoaded,
+  t,
+} from "@/i18n";
 import type { DailyChallengeDeepLink, DailyChallengeResult, SoloCareerStats } from "@/network";
 import { extractRoomCodeFromUrl } from "@/network/url";
 import {
@@ -745,7 +751,10 @@ export function createHomeScreen(
   if (initial.soloCareerStats && initial.soloCareerStats.gamesPlayed >= 1) {
     const careerStats = initial.soloCareerStats;
     const cachedStripMod = soloCareerStripLoader.get();
-    if (cachedStripMod) {
+    const needsDeferredCatalog =
+      (getLocale() === "he" && !isDeferredHebrewCatalogLoaded()) ||
+      (getLocale() === "en" && !isDeferredEnglishCatalogLoaded());
+    if (cachedStripMod && !needsDeferredCatalog) {
       soloStatsStrip = cachedStripMod.createSoloCareerStrip(careerStats, {
         id: "home-solo-stats-strip",
       });
@@ -1038,7 +1047,10 @@ export function createHomeScreen(
       },
     };
     const cachedBannerMod = dailyChallengeBannerLoader.get();
-    if (cachedBannerMod) {
+    const needsDeferredCatalog =
+      (getLocale() === "he" && !isDeferredHebrewCatalogLoaded()) ||
+      (getLocale() === "en" && !isDeferredEnglishCatalogLoaded());
+    if (cachedBannerMod && !needsDeferredCatalog) {
       dailyCard = cachedBannerMod.createDailyChallengeBanner(bannerOptions);
     } else {
       const placeholder = el("section", {

@@ -27,8 +27,7 @@ import {
 } from "lucide";
 import { getCountryMeta } from "@/data/countryMeta";
 import { getConstraintById, getCountryCalibration, rankLeaderboard } from "@/engine";
-import { formatLocalizedList, registerHeCatalog, t } from "@/i18n";
-import { deferredHeCatalog } from "@/i18n/deferredHe";
+import { formatLocalizedList, t } from "@/i18n";
 import {
   type AppRole,
   type AudioCue,
@@ -62,8 +61,6 @@ import {
   triggerConfetti,
 } from "../dom";
 import { nameInsightsCardLoader, nameInsightsDataLoader } from "../lazyModules";
-
-registerHeCatalog(deferredHeCatalog);
 
 export type ResultsAutoAdvancePauseReason = "insights" | "kick";
 

@@ -28,18 +28,21 @@ let enCoreCatalogCache: TranslationCatalog | null = null;
 let enCoreCatalogPromise: Promise<TranslationCatalog> | null = null;
 const extraHeCatalog: Record<string, string> = {};
 let extraHeCatalogCount = 0;
+let heDeferredCatalogLoaded = false;
+let heDeferredCatalogPromise: Promise<void> | null = null;
 const extraEnCatalog: Record<string, string> = {};
 let enDeferredCatalogLoaded = false;
 let enDeferredCatalogPromise: Promise<void> | null = null;
 let localeRequestSeq = 0;
 
 /**
- * Registers additional Hebrew catalog entries from lazy-loaded UI chunks
- * (screens, modals) without adding them to the initial entry bundle.
+ * Registers additional Hebrew catalog entries from the deferred Hebrew chunk
+ * without adding them to the initial entry bundle.
  */
 export function registerHeCatalog(entries: Readonly<Record<string, string>>): void {
   Object.assign(extraHeCatalog, entries);
   extraHeCatalogCount = Object.keys(extraHeCatalog).length;
+  heDeferredCatalogLoaded = true;
 }
 
 /**
@@ -75,6 +78,10 @@ export function isEnglishCatalogLoaded(): boolean {
 
 export function isDeferredEnglishCatalogLoaded(): boolean {
   return enDeferredCatalogLoaded;
+}
+
+export function isDeferredHebrewCatalogLoaded(): boolean {
+  return heDeferredCatalogLoaded;
 }
 
 function isVitestRuntime(): boolean {
@@ -201,6 +208,28 @@ export async function ensureDeferredEnglishCatalog(): Promise<void> {
   return enDeferredCatalogPromise;
 }
 
+/**
+ * Lazily loads the deferred Hebrew catalog (`./deferredHe`) on demand using a
+ * single-flight promise. Clears the pending promise on failure so subsequent
+ * attempts can retry cleanly.
+ */
+export async function ensureDeferredHebrewCatalog(): Promise<void> {
+  if (heDeferredCatalogLoaded) {
+    return;
+  }
+  if (!heDeferredCatalogPromise) {
+    heDeferredCatalogPromise = import("./deferredHe")
+      .then((deferredMod) => {
+        registerHeCatalog(deferredMod.deferredHeCatalog);
+      })
+      .catch((err) => {
+        heDeferredCatalogPromise = null;
+        throw err;
+      });
+  }
+  return heDeferredCatalogPromise;
+}
+
 function notifyListeners(locale: UiLocale): void {
   for (const listener of Array.from(listeners)) {
     listener(locale);
@@ -238,6 +267,14 @@ export async function setLocale(
     }
     if (loads.length > 0) {
       await Promise.all(loads);
+      if (seq !== localeRequestSeq) {
+        return activeLocale;
+      }
+    }
+  } else {
+    const shouldLoadDeferred = options.includeDeferred ?? enDeferredCatalogLoaded;
+    if (shouldLoadDeferred && !heDeferredCatalogLoaded) {
+      await ensureDeferredHebrewCatalog();
       if (seq !== localeRequestSeq) {
         return activeLocale;
       }
@@ -310,7 +347,12 @@ export function tLocale(locale: UiLocale, key: TranslationKey, params?: Translat
  * Returns true if `key` is a valid compile-time translation key in the catalog.
  */
 export function hasTranslationKey(key: string): key is TranslationKey {
-  return Object.hasOwn(heCatalog, key) || Object.hasOwn(extraHeCatalog, key);
+  return (
+    Object.hasOwn(heCatalog, key) ||
+    Object.hasOwn(extraHeCatalog, key) ||
+    (enCoreCatalogCache !== null && Object.hasOwn(enCoreCatalogCache, key)) ||
+    Object.hasOwn(extraEnCatalog, key)
+  );
 }
 
 /**
@@ -364,6 +406,8 @@ export function resetI18nForTests(options?: {
       delete extraHeCatalog[key];
     }
     extraHeCatalogCount = 0;
+    heDeferredCatalogLoaded = false;
+    heDeferredCatalogPromise = null;
   }
   applyDocumentLocale("he");
 }

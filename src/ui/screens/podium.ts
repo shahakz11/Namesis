@@ -41,8 +41,7 @@ import {
   rankLeaderboard,
 } from "@/engine";
 import { formatShareSummary } from "@/engine/shareSummary";
-import { getLocale, getLocaleDir, registerHeCatalog, t, tLocale } from "@/i18n";
-import { deferredHeCatalog } from "@/i18n/deferredHe";
+import { getLocale, getLocaleDir, t, tLocale } from "@/i18n";
 import type { SoloCareerStats, SoloRarestNameRecord } from "@/network/storage";
 import {
   buildDailyChallengeUrl,
@@ -96,8 +95,6 @@ import {
 } from "../dom";
 import { nameInsightsCardLoader } from "../lazyModules";
 import type { PwaInstallMode } from "../pwaInstall";
-
-registerHeCatalog(deferredHeCatalog);
 
 export interface PodiumCallbacks {
   onPlayAgain: () => void;

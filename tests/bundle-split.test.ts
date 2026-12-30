@@ -34,6 +34,7 @@ const FORBIDDEN_INITIAL_PRELOAD_SUBSTRINGS = [
   "room",
   "protocol",
   "deferredEn",
+  "deferredHe",
 ] as const;
 
 const FORBIDDEN_INITIAL_MODULE_SUBSTRINGS = [
@@ -64,6 +65,7 @@ const FORBIDDEN_INITIAL_MODULE_SUBSTRINGS = [
   "src/ui/components/hostStatusBanner",
   "virtual:name-insights-shards",
   "src/i18n/deferredEn",
+  "src/i18n/deferredHe",
 ] as const;
 
 const MAX_INITIAL_JS_GZIP_BYTES = 70 * 1024;
@@ -196,6 +198,37 @@ describe("production bundle split regression guard", () => {
       ),
       "Core en chunk must not inline src/i18n/deferredEn",
     ).toBe(false);
+
+    // Deferred Hebrew (deferredHe) must be emitted as its own separate async chunk
+    // with zero static importers across all lazy UI and entry chunks
+    const deferredHeChunk = jsChunks.find(
+      (c) =>
+        !c.isEntry &&
+        Object.keys(c.modules).some((id) =>
+          id.replace(/\\/g, "/").endsWith("src/i18n/deferredHe.ts"),
+        ),
+    );
+    expect(
+      deferredHeChunk,
+      "Expected separate async chunk for deferred src/i18n/deferredHe.ts",
+    ).toBeDefined();
+    expect(deferredHeChunk?.fileName).not.toBe(deferredEnChunk?.fileName);
+    const staticDeferredHeImporters = jsChunks.filter(
+      (c) => deferredHeChunk && c.imports.includes(deferredHeChunk.fileName),
+    );
+    expect(
+      staticDeferredHeImporters.map((c) => c.fileName),
+      "Zero chunks may statically import deferredHe",
+    ).toEqual([]);
+    for (const chunk of jsChunks) {
+      if (chunk.fileName === deferredHeChunk?.fileName) continue;
+      expect(
+        Object.keys(chunk.modules).some((id) =>
+          id.replace(/\\/g, "/").includes("src/i18n/deferredHe"),
+        ),
+        `JS chunk "${chunk.fileName}" must not inline src/i18n/deferredHe`,
+      ).toBe(false);
+    }
 
     // Israel names-db chunk must not import or inline any USA dataset files
     const israelDbChunk = jsChunks.find((c) => !c.isEntry && c.name === "names-db");

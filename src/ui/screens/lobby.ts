@@ -39,10 +39,7 @@ import {
   getSpicyActiveConstraintIds,
   normalizeCustomConstraintPool,
 } from "@/engine/constraints";
-import { getLocale, getLocaleDir, registerHeCatalog, t, tLocale, type UiLocale } from "@/i18n";
-import { deferredHeCatalog } from "@/i18n/deferredHe";
-
-registerHeCatalog(deferredHeCatalog);
+import { getLocale, getLocaleDir, t, tLocale, type UiLocale } from "@/i18n";
 
 import {
   type AppRole,
