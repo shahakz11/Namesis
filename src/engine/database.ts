@@ -20,6 +20,8 @@ import {
   unifyFinalLetters,
 } from "./normalize";
 
+export { getCountryNormalizer };
+
 const DATA_GOV_RESOURCE_ID = "c4fb2685-381f-4e99-a88e-b9b7ed703117";
 const DATA_GOV_ENDPOINT = "https://data.gov.il/api/3/action/datastore_search";
 const DEFAULT_LOOKUP_TIMEOUT_MS = 2500;
@@ -247,7 +249,7 @@ export function createNameDatabase(
   const effectiveBase = baseDb ?? loadedBundledDb ?? {};
   const isPreNormalizedBase =
     Boolean(options?.preNormalized) ||
-    (country === "IL" && loadedBundledDb !== null && effectiveBase === loadedBundledDb);
+    (loadedBundledDb !== null && effectiveBase === loadedBundledDb);
   const baseEntries = isPreNormalizedBase ? null : new Map<string, IndexedEntry>();
   const remoteEntries = new Map<string, IndexedEntry>();
   const remoteMissCache = new Set<string>();
@@ -396,9 +398,13 @@ export function createNameDatabase(
       return { found: false, canonical: "", count: 0, source: "none" };
     }
 
-    const canMatchFuzzy = country !== "IL" || hasFinalEligibleLetter(norm);
-    const hit = normalizer.resolve(norm, lookupExact, (variant) =>
-      canMatchFuzzy ? (ensureFuzzyIndex().get(variant) ?? lookupExact(variant)) : undefined,
+    const canMatchFuzzy = country === "IL" ? hasFinalEligibleLetter(norm) : country !== "US";
+    const hit = normalizer.resolve(
+      norm,
+      lookupExact,
+      canMatchFuzzy
+        ? (variant) => ensureFuzzyIndex().get(variant) ?? lookupExact(variant)
+        : undefined,
     );
     if (hit) {
       return {
@@ -409,7 +415,7 @@ export function createNameDatabase(
       };
     }
 
-    if (/[A-Za-z]/.test(norm)) {
+    if (country !== "US" && /[A-Za-z]/.test(norm)) {
       const titleCase = norm.charAt(0).toUpperCase() + norm.slice(1).toLowerCase();
       const titleHit = lookupExact(titleCase);
       if (titleHit) {
@@ -587,25 +593,17 @@ type UsNamesDbLoader = () => Promise<Readonly<Record<string, number>>>;
 
 const defaultDbPromises = new Map<CountryCode, Promise<NameDatabase>>();
 let customDefaultDbLoader: DefaultNamesDbLoader | null = null;
-let usDbPromise: Promise<NameDatabase> | null = null;
 let customUsDbLoader: UsNamesDbLoader | null = null;
 
-/**
- * Lazily loads the bundled names dataset for `country` (defaults to `"IL"`) via
- * dynamic `import()` and caches the resulting `NameDatabase` instance per country.
- *
- * If loading fails (e.g., transient network chunk error), only that country's cached
- * promise is cleared so a subsequent call can retry cleanly.
- */
-export function loadDefaultNameDatabase(
-  country: CountryCode = DEFAULT_COUNTRY_CODE,
+function loadCachedNameDatabase(
+  country: CountryCode,
+  rawLoader: () => Promise<Readonly<Record<string, number>>>,
 ): Promise<NameDatabase> {
   const existing = defaultDbPromises.get(country);
   if (existing) {
     return existing;
   }
-  const loader = customDefaultDbLoader ?? loadNamesDb;
-  const pending = loader(country)
+  const pending = rawLoader()
     .then((raw) => createNameDatabase(raw, { preNormalized: true, country }))
     .catch((err) => {
       if (defaultDbPromises.get(country) === pending) {
@@ -617,8 +615,18 @@ export function loadDefaultNameDatabase(
   return pending;
 }
 
-async function loadUsNamesRaw(): Promise<Readonly<Record<string, number>>> {
-  return loadNamesDb("US");
+/**
+ * Lazily loads the bundled names dataset for `country` (defaults to `"IL"`) via
+ * dynamic `import()` and caches the resulting `NameDatabase` instance per country.
+ *
+ * If loading fails (e.g., transient network chunk error), only that country's cached
+ * promise is cleared so a subsequent call can retry cleanly.
+ */
+export function loadDefaultNameDatabase(
+  country: CountryCode = DEFAULT_COUNTRY_CODE,
+): Promise<NameDatabase> {
+  const loader = customDefaultDbLoader ?? loadNamesDb;
+  return loadCachedNameDatabase(country, () => loader(country));
 }
 
 /**
@@ -629,16 +637,8 @@ export function loadNameDatabaseForCountry(country: GameCountry = "IL"): Promise
   if (country === "IL") {
     return loadDefaultNameDatabase("IL");
   }
-  if (!usDbPromise) {
-    const loader = customUsDbLoader ?? loadUsNamesRaw;
-    usDbPromise = loader()
-      .then((raw) => createNameDatabase(raw, { preNormalized: true, country: "US" }))
-      .catch((err) => {
-        usDbPromise = null;
-        throw err;
-      });
-  }
-  return usDbPromise;
+  const rawLoader = customUsDbLoader ?? (() => loadNamesDb("US"));
+  return loadCachedNameDatabase("US", rawLoader);
 }
 
 /**
@@ -647,7 +647,6 @@ export function loadNameDatabaseForCountry(country: GameCountry = "IL"): Promise
  */
 export function __resetDefaultNameDatabaseForTests(loader?: DefaultNamesDbLoader | null): void {
   defaultDbPromises.clear();
-  usDbPromise = null;
   if (loader !== undefined) {
     customDefaultDbLoader = loader;
   }
@@ -658,7 +657,7 @@ export function __resetDefaultNameDatabaseForTests(loader?: DefaultNamesDbLoader
  * inject a custom loader.
  */
 export function __resetUsNameDatabaseForTests(loader?: UsNamesDbLoader | null): void {
-  usDbPromise = null;
+  defaultDbPromises.delete("US");
   if (loader !== undefined) {
     customUsDbLoader = loader;
   }

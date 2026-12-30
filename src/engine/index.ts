@@ -73,6 +73,7 @@ export {
   formatDailyRarityGridLabel,
   RARITY_TIER_EMOJI,
   RARITY_TIER_LABEL,
+  RARITY_TIER_LABELS,
 } from "./dailyRarity";
 export type { CreateNameDatabaseOptions, NameDatabase } from "./database";
 export {
