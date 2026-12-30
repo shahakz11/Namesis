@@ -96,6 +96,7 @@ import {
 } from "../dom";
 import { nameInsightsCardLoader } from "../lazyModules";
 import type { PwaInstallMode } from "../pwaInstall";
+import { createShareActionRow, type ShareIntentPayload } from "../shareIntents";
 
 registerHeCatalog(deferredHeCatalog);
 
@@ -661,7 +662,7 @@ export function createPodiumScreen(
     }),
   );
 
-  const shareSummaryAction = async (): Promise<void> => {
+  const getPodiumSharePayload = (): ShareIntentPayload => {
     const cleanShareUrl = sanitizeBaseUrl(shareUrl) ?? CANONICAL_ORIGIN;
     const localPlayerNickname = localPlayerId
       ? getOwnRecordValue(room.players, localPlayerId)?.nickname?.trim()
@@ -675,7 +676,7 @@ export function createPodiumScreen(
       localPlayerNickname !== "Player"
         ? localPlayerNickname
         : undefined;
-    const dailyShareUrl = dailyChallenge
+    const targetUrl = dailyChallenge
       ? (buildDailyChallengeUrl(cleanShareUrl, {
           dateKey: dailyChallenge.dateKey,
           country,
@@ -687,7 +688,7 @@ export function createPodiumScreen(
     const summary = dailyChallenge
       ? formatShareSummary(
           room,
-          dailyShareUrl,
+          targetUrl,
           {
             soloMode: true,
             soloPlayerId: localPlayerId,
@@ -716,16 +717,26 @@ export function createPodiumScreen(
           )
         : formatShareSummary(room, cleanShareUrl, undefined, calibration, activeLocale);
 
+    return {
+      title: dailyChallenge
+        ? `Namesis #${dailyChallenge.puzzleNumber}`
+        : soloMode
+          ? t("podium.shareTitleSolo")
+          : t("podium.shareTitleGame"),
+      text: summary,
+      url: targetUrl,
+      fallbackText: summary,
+    };
+  };
+
+  const shareSummaryAction = async (): Promise<void> => {
+    const payload = getPodiumSharePayload();
     const outcome = await shareOrCopy(
       {
-        title: dailyChallenge
-          ? `Namesis #${dailyChallenge.puzzleNumber}`
-          : soloMode
-            ? t("podium.shareTitleSolo")
-            : t("podium.shareTitleGame"),
-        text: summary,
+        title: payload.title,
+        text: payload.text,
       },
-      summary,
+      payload.fallbackText ?? payload.text,
     );
     if (outcome === "shared" || outcome === "aborted") {
       return;
@@ -1448,7 +1459,7 @@ export function createPodiumScreen(
       },
       {
         itemSelector: 'button[data-kick-btn="true"]',
-        fallbacks: [playAgainOrWaiting, shareBtn, homeBtn],
+        fallbacks: [playAgainOrWaiting, shareRow.primaryButton ?? shareRow.whatsappButton, homeBtn],
       },
     );
     kickConfirmController.applyFocus(extraStandingsList, focusConfirmForId, focusKickForId);
@@ -1456,23 +1467,23 @@ export function createPodiumScreen(
 
   const roundRecapAccordion = buildRoundRecapAccordion(room, localPlayerId, activeUiLocale);
 
-  // Share WhatsApp Summary + Play Again + Home Actions
-  const shareBtn = el(
-    "button",
-    {
-      id: "btn-share-summary",
-      className:
-        "w-full min-h-[52px] rounded-2xl bg-emerald-700 hover:bg-emerald-800 border border-emerald-300/40 text-white font-black text-base px-5 inline-flex items-center justify-center gap-2 transition",
-      attrs: { type: "button" },
-      on: {
-        click: () => void shareSummaryAction(),
-      },
+  // Multi-Channel Direct Share Row + Play Again + Home Actions
+  const shareRow = createShareActionRow({
+    getPayload: getPodiumSharePayload,
+    onCopied: () => {
+      callbacks.onNotify(dailyChallenge ? t("podium.copiedDaily") : t("podium.copiedGame"));
     },
-    icon(Share2, "w-5 h-5"),
-    el("span", {
-      text: dailyChallenge ? t("podium.shareDailyWhatsapp") : t("podium.shareResultsWhatsapp"),
-    }),
-  );
+    onFailed: () => {
+      callbacks.onNotify(t("podium.copyFailed"));
+    },
+    ids: {
+      container: "podium-share-row",
+      whatsapp: "btn-share-summary-whatsapp",
+      telegram: "btn-share-summary-telegram",
+      x: "btn-share-summary-x",
+      primary: "btn-share-summary",
+    },
+  });
 
   const playAgainOrWaiting = isHost
     ? el(
@@ -1534,13 +1545,13 @@ export function createPodiumScreen(
         "section",
         { className: "space-y-3 pt-1" },
         reactionTray?.element ?? null,
-        shareBtn,
+        shareRow.element,
         el("div", { className: "flex flex-col sm:flex-row gap-3" }, playAgainOrWaiting, homeBtn),
       )
     : el(
         "section",
         { className: "space-y-3 pt-1" },
-        shareBtn,
+        shareRow.element,
         reactionTray?.element ?? null,
         playAgainOrWaiting,
         el("div", { className: "flex justify-center pt-1" }, homeBtn),
@@ -1688,6 +1699,7 @@ export function createPodiumScreen(
       podiumInsightsHandle?.dispose();
       podiumInsightsHandle = null;
       reactionTray?.dispose();
+      shareRow.dispose();
     },
   };
 }

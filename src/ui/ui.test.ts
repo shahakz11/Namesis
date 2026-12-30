@@ -1885,7 +1885,7 @@ describe("XSS-Safe Rendering, Focus Stability & Accessibility", () => {
     resultsView.dispose();
   });
 
-  it("applies high-contrast emerald fill and border on #btn-share-summary and preserves .btn-primary-glow on #btn-play-again", () => {
+  it("applies high-contrast emerald fill and border on #btn-share-summary-whatsapp, keeps #btn-share-summary accessible, and preserves .btn-primary-glow on #btn-play-again", () => {
     const room = createRoomState("CNTR1", { hostPlays: false });
     room.players["p1"] = makePlayer({ id: "p1", nickname: "יעל", score: 100 });
     const podium = createPodiumScreen(room, "host", null, "https://namesis.app/?room=CNTR1", {
@@ -1896,14 +1896,18 @@ describe("XSS-Safe Rendering, Focus Stability & Accessibility", () => {
     });
     root.replaceChildren(podium.element);
 
+    const whatsappBtn = root.querySelector<HTMLButtonElement>("#btn-share-summary-whatsapp");
+    expect(whatsappBtn).not.toBeNull();
+    expect(whatsappBtn?.className).toContain("bg-emerald-700");
+    expect(whatsappBtn?.className).toContain("hover:bg-emerald-800");
+    expect(whatsappBtn?.className).toContain("border-emerald-300/40");
+    expect(whatsappBtn?.className).toContain("text-white");
+    expect(whatsappBtn?.className).not.toContain("bg-emerald-600");
+    expect(whatsappBtn?.className).not.toContain("hover:bg-emerald-500");
+
     const shareBtn = root.querySelector<HTMLButtonElement>("#btn-share-summary");
     expect(shareBtn).not.toBeNull();
-    expect(shareBtn?.className).toContain("bg-emerald-700");
-    expect(shareBtn?.className).toContain("hover:bg-emerald-800");
-    expect(shareBtn?.className).toContain("border-emerald-300/40");
-    expect(shareBtn?.className).toContain("text-white");
-    expect(shareBtn?.className).not.toContain("bg-emerald-600");
-    expect(shareBtn?.className).not.toContain("hover:bg-emerald-500");
+    expect(shareBtn?.className).toContain("min-h-[48px]");
 
     const playAgainBtn = root.querySelector<HTMLButtonElement>("#btn-play-again");
     expect(playAgainBtn).not.toBeNull();
@@ -6878,13 +6882,14 @@ describe("WCAG 2.2 AA & Hebrew ARIA Remediation", () => {
     expect(copyLinkBtn.textContent?.trim()).toBe("הועתק!");
     expect(copyLinkBtn.dataset.copied).toBe("true");
 
-    // 3. Share button clipboard fallback
-    expect(shareBtn.textContent?.trim()).toBe("שתף");
+    // 3. Share button clipboard fallback (honest Copy Invite label on non-Web-Share browsers)
+    expect(shareBtn.textContent?.trim()).toBe("העתק הזמנה");
     shareBtn.click();
     await Promise.resolve();
     await Promise.resolve();
     expect(shareBtn.textContent?.trim()).toBe("הועתק!");
     expect(shareBtn.dataset.copied).toBe("true");
+    expect(writeTextMock).toHaveBeenLastCalledWith(expect.stringContaining("TOP99"));
 
     // After 2 seconds, all buttons restore their original labels and aria-label
     vi.advanceTimersByTime(2000);
@@ -6893,7 +6898,7 @@ describe("WCAG 2.2 AA & Hebrew ARIA Remediation", () => {
     expect(copyCodeBtn.dataset.copied).toBeUndefined();
     expect(copyLinkBtn.textContent?.trim()).toBe("העתק קישור להזמנה");
     expect(copyLinkBtn.dataset.copied).toBeUndefined();
-    expect(shareBtn.textContent?.trim()).toBe("שתף");
+    expect(shareBtn.textContent?.trim()).toBe("העתק הזמנה");
     expect(shareBtn.dataset.copied).toBeUndefined();
 
     // Failed clipboard copy should not flash 'הועתק!'
