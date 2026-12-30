@@ -93,8 +93,6 @@ import {
   getFallbackAvatar,
   getOwnRecordValue,
   type HostToClientMessage,
-  isReservedLocalPlayerId,
-  isSafeIdentifier,
   isValidAvatarColor,
   isValidAvatarEmoji,
   isValidReactionEmoji,
@@ -116,7 +114,6 @@ import {
   resolveGameCountry,
   resolveResultsAutoAdvanceSec,
   type ScoringErrorKind,
-  type Spectator,
   sanitizeRoomCode,
   type UiLocale,
 } from "@/types";
@@ -138,6 +135,7 @@ import {
   dailyEngineLoader,
   databaseLoader,
   hostStatusBannerLoader,
+  hostTransportCallbacksLoader,
   hostTransportLoader,
   inputScreenLoader,
   type LazyModuleLoader,
@@ -3605,427 +3603,88 @@ export function mountNamesisApp(
     }
   };
 
-  const createAppHostTransport = (
-    createTransport: typeof import("@/network/hostTransport").createHostTransport,
-  ): HostTransport =>
-    createTransport({
-      onBatchStart: () => {
-        hostBatchDepth += 1;
-      },
-      onBatchEnd: () => {
-        if (hostBatchDepth <= 0) return;
-        hostBatchDepth -= 1;
-        if (hostBatchDepth > 0) return;
-
-        const shouldPersistImmediately = hostBatchPendingImmediateStorage;
-        const shouldScheduleStorage = hostBatchPendingScheduledStorage;
-        const shouldPatchView = hostBatchPendingViewPatch;
-        resetHostBatchPending();
-
-        if (disposed || !room || role !== "host") return;
-
-        if (!isSoloSession) {
-          if (shouldPersistImmediately) {
-            persistHostSessionNow();
-          } else if (shouldScheduleStorage) {
-            scheduleHostStorageSave();
-          }
-        }
-
-        if (shouldPatchView) {
-          applyActiveRoomViewPatch();
-        }
-      },
-      onPeerStatusChange: (status, activeCode) => {
-        if (disposed || !room || role !== "host") return;
-        const wasDropped = hostHadConnectionDrop;
-        peerStatus = status;
-        if (isHostAlertStatus(status)) {
-          hostHadConnectionDrop = true;
-        } else if (status === "ready" && wasDropped) {
-          hostHadConnectionDrop = false;
-          if (!isSoloSession) {
-            showToast(t("app.reconnected"));
-          }
-        }
-        if (activeCode && room.code !== activeCode) {
-          room.code = activeCode;
-          syncHeaderChrome();
-        } else {
-          syncHostStatusBanner();
-        }
-        mountedView?.lobby?.patch(room, peerStatus);
-      },
-      onRoomCodeChanged: (newCode) => {
-        if (disposed || !room || role !== "host") return;
-        const oldHostId = hostPlayerIdFor(room.code);
-        const newHostId = hostPlayerIdFor(newCode);
-        const existingHost = getOwnRecordValue(room.players, oldHostId);
-        if (existingHost) {
-          delete room.players[oldHostId];
-          room.players[newHostId] = { ...existingHost, id: newHostId };
-          localPlayerId = newHostId;
-        }
-        room.code = newCode;
-        syncHeaderChrome();
-        broadcastHostRoom({ immediateStorage: true });
-        mountedView?.lobby?.patch(room, peerStatus);
-      },
-      onClientJoin: (playerId, nickname, isRejoin, avatar, asSpectator) => {
-        const reject = (
-          reasonCode: JoinRejectReasonCode,
-          extra?: { canSpectate?: boolean; spectatorCount?: number },
-        ) => ({
-          accepted: false as const,
-          reasonCode,
-          reason: localizeJoinRejectCode(reasonCode, Boolean(extra?.canSpectate)),
-          ...extra,
-        });
-        if (!room || role !== "host") return reject("ROOM_INACTIVE");
-        if (!isSafeIdentifier(playerId, 2, 64)) return reject("INVALID_PLAYER_ID");
-        if (isReservedLocalPlayerId(playerId)) return reject("RESERVED_PLAYER_ID");
-        if (!room.spectators) {
-          room.spectators = {};
-        }
-
-        // 1. Returning player authenticated via REJOIN: restore connected without touching joinedMidRound/score/streak
-        const existing = getOwnRecordValue(room.players, playerId);
-        if (existing) {
-          if (existing.isHost || existing.isBot) return reject("RESERVED_PLAYER_ID");
-          if (!isRejoin) return reject("DUPLICATE_PLAYER_ID");
-          existing.connected = true;
-          existing.ready = false;
-          if (room.phase === "lobby" && avatar) {
-            if (isValidAvatarEmoji(avatar.emoji)) existing.avatarEmoji = avatar.emoji;
-            if (isValidAvatarColor(avatar.color)) existing.avatarColor = avatar.color;
-          }
-          broadcastHostRoom({ immediateStorage: true });
-          patchActiveRoomView();
-          const roomEngine = roomEngineLoader.get();
-          if (!roomEngine) return reject("ROOM_INACTIVE");
-          return {
-            accepted: true,
-            role: "player",
-            assignedNickname: existing.nickname,
-            room: roomEngine.sanitizeRoomForPeer(room, playerId),
-          };
-        }
-
-        // 2. Returning spectator authenticated via REJOIN
-        const existingSpectator = getOwnRecordValue(room.spectators, playerId);
-        if (existingSpectator) {
-          if (!isRejoin) return reject("DUPLICATE_SPECTATOR_ID");
-          if (isPlayerBlockedFromRoom(playerId, existingSpectator.nickname)) {
-            return reject("PLAYER_BLOCKED", { canSpectate: false });
-          }
-          existingSpectator.connected = true;
-          broadcastHostRoom({ immediateStorage: true });
-          if (hostBatchDepth === 0) {
-            syncHeaderChrome();
-          }
-          patchActiveRoomView();
-          const roomEngine = roomEngineLoader.get();
-          if (!roomEngine) return reject("ROOM_INACTIVE");
-          return {
-            accepted: true,
-            role: "spectator",
-            assignedNickname: existingSpectator.nickname,
-            room: roomEngine.sanitizeRoomForPeer(room, playerId),
-          };
-        }
-
-        // 3. Enforce kick blocklist for both players and spectators
-        if (isPlayerBlockedFromRoom(playerId, nickname)) {
-          return reject("PLAYER_BLOCKED", { canSpectate: false });
-        }
-
-        const roomEngine = roomEngineLoader.get();
-        if (!roomEngine) return reject("ROOM_INACTIVE");
-        const allowSpectators = room.settings.allowSpectators !== false;
-        const totalSpectators = Object.keys(room.spectators).length;
-        const connectedSpectators = roomEngine.getConnectedSpectatorCount(room);
-        const canAcceptSpectator = allowSpectators && totalSpectators < MAX_SPECTATORS_PER_ROOM;
-
-        // 4. Explicit spectator join request
-        if (asSpectator) {
-          if (!allowSpectators) {
-            return reject("SPECTATORS_DISABLED", {
-              canSpectate: false,
-              spectatorCount: connectedSpectators,
-            });
-          }
-          if (totalSpectators >= MAX_SPECTATORS_PER_ROOM) {
-            return reject("SPECTATORS_FULL", {
-              canSpectate: false,
-              spectatorCount: connectedSpectators,
-            });
-          }
-          const assignedNickname = roomEngine.disambiguateNickname(
-            nickname || getDefaultSpectatorNickname(),
-            room.players,
-            undefined,
-            getActiveUiLocale(),
-          );
-          const spectator: Spectator = {
-            id: playerId,
-            nickname: assignedNickname,
-            connected: true,
-            joinedAt: Date.now(),
-          };
-          room.spectators[playerId] = spectator;
-          broadcastHostRoom({ immediateStorage: true });
-          if (hostBatchDepth === 0) {
-            syncHeaderChrome();
-          }
-          patchActiveRoomView();
-          return {
-            accepted: true,
-            role: "spectator",
-            assignedNickname,
-            room: roomEngine.sanitizeRoomForPeer(room, playerId),
-          };
-        }
-
-        if (room.isLocked) {
-          return reject("ROOM_LOCKED", {
-            canSpectate: canAcceptSpectator,
-            spectatorCount: connectedSpectators,
-          });
-        }
-
-        if (Object.keys(room.players).length >= MAX_PLAYERS_PER_ROOM) {
-          return reject("ROOM_FULL", {
-            canSpectate: canAcceptSpectator,
-            spectatorCount: connectedSpectators,
-          });
-        }
-
-        const assignedNickname = roomEngine.disambiguateNickname(
-          nickname,
-          room.players,
-          undefined,
-          getActiveUiLocale(),
-        );
-        const midRound =
-          room.phase === "countdown" || room.phase === "input" || room.phase === "finalizing";
-        const fallbackAvatar = getFallbackAvatar(playerId);
-
-        const player: Player = {
-          id: playerId,
-          nickname: assignedNickname,
-          score: 0,
-          isBot: false,
-          isHost: false,
-          avatarEmoji: isValidAvatarEmoji(avatar?.emoji) ? avatar.emoji : fallbackAvatar.emoji,
-          avatarColor: isValidAvatarColor(avatar?.color) ? avatar.color : fallbackAvatar.color,
-          connected: true,
-          joinedMidRound: midRound,
-          ready: false,
-          streak: 0,
-          validRounds: 0,
-          firstPlaceCount: 0,
-          bestRarityCount: null,
-        };
-        room.players[playerId] = player;
-        playCue("join");
-        broadcastHostRoom({ immediateStorage: true });
-        patchActiveRoomView();
-
-        return {
-          accepted: true,
-          role: "player",
-          assignedNickname,
-          room: roomEngine.sanitizeRoomForPeer(room, playerId),
-        };
-      },
-      onClientUpdateAvatar: (playerId, avatarEmoji, avatarColor) => {
-        if (!room || role !== "host" || room.phase !== "lobby") return;
-        if (isReservedLocalPlayerId(playerId)) return;
-        if (getOwnRecordValue(room.spectators, playerId)) return;
-        if (!isValidAvatarEmoji(avatarEmoji) || !isValidAvatarColor(avatarColor)) return;
-        const target = getOwnRecordValue(room.players, playerId);
-        if (!target || target.isHost || target.isBot) return;
-        if (target.avatarEmoji === avatarEmoji && target.avatarColor === avatarColor) return;
-        target.avatarEmoji = avatarEmoji;
-        target.avatarColor = avatarColor;
-        broadcastHostRoom();
-        patchActiveRoomView();
-      },
-      onClientUpdateNickname: (playerId, nextNickname) => {
-        if (!room || role !== "host" || room.phase !== "lobby") return;
-        if (isReservedLocalPlayerId(playerId)) return;
-        if (getOwnRecordValue(room.spectators, playerId)) return;
-        const trimmed = nextNickname.trim().slice(0, 18);
-        if (trimmed.length < 2) return;
-        const target = getOwnRecordValue(room.players, playerId);
-        if (!target || target.isHost || target.isBot) return;
-        const roomEngine = roomEngineLoader.get();
-        if (!roomEngine) return;
-        const resolved = roomEngine.disambiguateNickname(
-          trimmed,
-          room.players,
-          playerId,
-          getActiveUiLocale(),
-        );
-        if (target.nickname === resolved && trimmed === resolved) return;
-        target.nickname = resolved;
-        broadcastHostRoom();
-        patchActiveRoomView();
-      },
-      onClientSetReady: (playerId, ready) => {
-        if (!room || role !== "host" || room.phase !== "lobby") return;
-        if (isReservedLocalPlayerId(playerId)) return;
-        if (getOwnRecordValue(room.spectators, playerId)) return;
-        const target = getOwnRecordValue(room.players, playerId);
-        if (!target || target.isHost || target.isBot || !target.connected) return;
-        if (Boolean(target.ready) === ready) return;
-        target.ready = ready;
-        broadcastHostRoom();
-        patchActiveRoomView();
-      },
-      onClientClaimSeat: (playerId, requestedNickname, avatar) => {
-        const rejectClaim = (reasonCode: JoinRejectReasonCode) => ({
-          accepted: false as const,
-          reasonCode,
-          reason: localizeJoinRejectCode(reasonCode, false),
-        });
-        if (!room || role !== "host") return rejectClaim("ROOM_INACTIVE");
-        const roomEngine = roomEngineLoader.get();
-        if (!roomEngine) return rejectClaim("ROOM_INACTIVE");
-        if (!isSafeIdentifier(playerId, 2, 64)) return rejectClaim("INVALID_PLAYER_ID");
-        if (isReservedLocalPlayerId(playerId)) return rejectClaim("RESERVED_PLAYER_ID");
-        if (room.phase !== "lobby") return rejectClaim("CLAIM_SEAT_LOBBY_ONLY");
-        if (room.isLocked) return rejectClaim("ROOM_LOCKED");
-        const existingSpectator = getOwnRecordValue(room.spectators, playerId);
-        if (!existingSpectator) return rejectClaim("CLAIM_SEAT_SPECTATORS_ONLY");
-        const trimmedRequested = requestedNickname?.trim().slice(0, 18) ?? "";
-        const desiredNickname =
-          trimmedRequested.length >= 2 ? trimmedRequested : existingSpectator.nickname;
-        if (
-          isPlayerBlockedFromRoom(playerId, desiredNickname) ||
-          isPlayerBlockedFromRoom(playerId, existingSpectator.nickname)
-        ) {
-          return rejectClaim("PLAYER_BLOCKED");
-        }
-        if (Object.keys(room.players).length >= MAX_PLAYERS_PER_ROOM) {
-          return rejectClaim("ROOM_FULL");
-        }
-
-        const assignedNickname = roomEngine.disambiguateNickname(
-          desiredNickname,
-          room.players,
-          undefined,
-          getActiveUiLocale(),
-        );
-        const fallbackAvatar = getFallbackAvatar(playerId);
-        if (room.spectators) {
-          delete room.spectators[playerId];
-        }
-        const player: Player = {
-          id: playerId,
-          nickname: assignedNickname,
-          score: 0,
-          isBot: false,
-          isHost: false,
-          avatarEmoji: isValidAvatarEmoji(avatar?.emoji) ? avatar.emoji : fallbackAvatar.emoji,
-          avatarColor: isValidAvatarColor(avatar?.color) ? avatar.color : fallbackAvatar.color,
-          connected: true,
-          ready: false,
-          joinedMidRound: false,
-          streak: 0,
-          validRounds: 0,
-          firstPlaceCount: 0,
-          bestRarityCount: null,
-        };
-        room.players[playerId] = player;
-        playCue("join");
-        broadcastHostRoom({ immediateStorage: true });
-        if (hostBatchDepth === 0) {
-          syncHeaderChrome();
-        }
-        patchActiveRoomView();
-        return {
-          accepted: true,
-          role: "player",
-          assignedNickname,
-          room: roomEngine.sanitizeRoomForPeer(room, playerId),
-        };
-      },
-      onClientSubmit: (playerId, targetRound, guess) => {
-        if (!room || role !== "host") return;
-        if (isReservedLocalPlayerId(playerId)) return;
-        if (getOwnRecordValue(room.spectators, playerId)) return;
-        const sender = getOwnRecordValue(room.players, playerId);
-        if (!sender || sender.isHost || sender.isBot) return;
-        recordHostSubmission(playerId, targetRound, guess);
-      },
-      onClientReaction: (playerId, emoji) => {
-        if (!room || role !== "host") return;
-        if (isReservedLocalPlayerId(playerId)) return;
-        dispatchHostReactionBurst(playerId, emoji);
-      },
-      onClientLeave: (playerId) => {
-        if (!room || role !== "host") return;
-        if (isReservedLocalPlayerId(playerId)) return;
-        if (room.spectators && getOwnRecordValue(room.spectators, playerId)) {
-          delete room.spectators[playerId];
-          broadcastHostRoom();
-          if (hostBatchDepth === 0) {
-            syncHeaderChrome();
-          }
-          patchActiveRoomView();
-          return;
-        }
-        const leaving = getOwnRecordValue(room.players, playerId);
-        if (!leaving || leaving.isHost || leaving.isBot) return;
-        delete room.players[playerId];
-        room.submittedPlayerIds = room.submittedPlayerIds.filter((id) => id !== playerId);
-        syncHostAfterPlayerDeparture();
-      },
-      onPeerDisconnected: (playerId) => {
-        if (!room || role !== "host") return;
-        if (isReservedLocalPlayerId(playerId)) return;
-        const spec = getOwnRecordValue(room.spectators, playerId);
-        if (spec) {
-          spec.connected = false;
-          broadcastHostRoom();
-          if (hostBatchDepth === 0) {
-            syncHeaderChrome();
-          }
-          patchActiveRoomView();
-          return;
-        }
-        const p = getOwnRecordValue(room.players, playerId);
-        if (!p || p.isHost || p.isBot) return;
-        p.connected = false;
-        p.ready = false;
-        syncHostAfterPlayerDeparture();
-      },
-    });
-
   const startDeferredHostTransport = (startTransport: (transport: HostTransport) => void): void => {
     const transportGen = ++transportGeneration;
-    runDeferredModule(
-      hostTransportLoader,
-      (mod, isAsync) => {
-        if (
-          disposed ||
-          transportGen !== transportGeneration ||
-          screen !== "room" ||
-          role !== "host" ||
-          !room ||
-          isSoloSession
-        ) {
-          return;
-        }
-        const transport = createAppHostTransport(mod.createHostTransport);
-        hostTransport = transport;
-        startTransport(transport);
-        if (isAsync) {
-          broadcastHostRoom({ immediateStorage: true });
-        }
-      },
-      (err) => {
+    const applyLoaded = (
+      createTransport: typeof import("@/network/hostTransport").createHostTransport,
+      buildAppHostTransport: typeof import("./hostTransportCallbacks").createAppHostTransport,
+      isAsync: boolean,
+    ): void => {
+      if (
+        disposed ||
+        transportGen !== transportGeneration ||
+        screen !== "room" ||
+        role !== "host" ||
+        !room ||
+        isSoloSession
+      ) {
+        return;
+      }
+      const transport = buildAppHostTransport(createTransport, {
+        getDisposed: () => disposed,
+        getRoom: () => room,
+        getRole: () => role,
+        getIsSoloSession: () => isSoloSession,
+        getHostBatchDepth: () => hostBatchDepth,
+        setHostBatchDepth: (depth) => {
+          hostBatchDepth = depth;
+        },
+        getHostBatchPending: () => ({
+          immediateStorage: hostBatchPendingImmediateStorage,
+          scheduledStorage: hostBatchPendingScheduledStorage,
+          viewPatch: hostBatchPendingViewPatch,
+        }),
+        resetHostBatchPending,
+        getPeerStatus: () => peerStatus,
+        setPeerStatus: (status) => {
+          peerStatus = status;
+        },
+        getHostHadConnectionDrop: () => hostHadConnectionDrop,
+        setHostHadConnectionDrop: (dropped) => {
+          hostHadConnectionDrop = dropped;
+        },
+        setLocalPlayerId: (id) => {
+          localPlayerId = id;
+        },
+        getMountedLobby: () => mountedView?.lobby,
+        persistHostSessionNow,
+        scheduleHostStorageSave,
+        applyActiveRoomViewPatch,
+        isHostAlertStatus,
+        showToast,
+        syncHeaderChrome,
+        syncHostStatusBanner,
+        hostPlayerIdFor,
+        broadcastHostRoom,
+        localizeJoinRejectCode,
+        patchActiveRoomView,
+        isPlayerBlockedFromRoom,
+        getDefaultSpectatorNickname,
+        getActiveUiLocale,
+        playCue,
+        recordHostSubmission,
+        dispatchHostReactionBurst,
+        syncHostAfterPlayerDeparture,
+      });
+      hostTransport = transport;
+      startTransport(transport);
+      if (isAsync) {
+        broadcastHostRoom({ immediateStorage: true });
+      }
+    };
+
+    const syncTransport = hostTransportLoader.get();
+    const syncCallbacks = hostTransportCallbacksLoader.get();
+    if (syncTransport && syncCallbacks) {
+      applyLoaded(syncTransport.createHostTransport, syncCallbacks.createAppHostTransport, false);
+      return;
+    }
+
+    void Promise.all([hostTransportLoader.load(), hostTransportCallbacksLoader.load()])
+      .then(([transportMod, callbacksMod]) => {
+        applyLoaded(transportMod.createHostTransport, callbacksMod.createAppHostTransport, true);
+      })
+      .catch((err) => {
         reportDiagnostic("ui.transport_import", err, {
           level: "error",
           failureStage: "host_transport_import",
@@ -4046,8 +3705,7 @@ export function mountNamesisApp(
           mountedView?.lobby?.patch(room, peerStatus);
         }
         showToast(t("app.transportLoadErr"));
-      },
-    );
+      });
   };
 
   const showSessionLoadRecovery = (recoveryKey: string, onRetry: () => void): void => {
