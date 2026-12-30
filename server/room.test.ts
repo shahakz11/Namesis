@@ -1,4 +1,8 @@
+// @vitest-environment node
+import type { Server } from "node:http";
+import type { AddressInfo } from "node:net";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { createAppServer } from "./index";
 import {
   type RelayLogRecord,
   setRelayLogLevelForTests,
@@ -44,15 +48,12 @@ async function post(
   data: Record<string, unknown>;
 }> {
   const headers: Record<string, string> = { "Content-Type": "application/json" };
-  if (clientIp) {
-    headers["x-nf-client-connection-ip"] = clientIp;
-  }
   const req = new Request("https://namesis.netlify.app/api/room", {
     method: "POST",
     headers,
     body: JSON.stringify(body),
   });
-  const res = await handler(req);
+  const res = await handler(req, clientIp ? { ip: clientIp } : undefined);
   expect(res.headers.get("Cache-Control")).toBe("no-store");
   return {
     status: res.status,
@@ -2826,15 +2827,12 @@ async function postToInstance(
   data: Record<string, unknown>;
 }> {
   const headers: Record<string, string> = { "Content-Type": "application/json" };
-  if (clientIp) {
-    headers["x-nf-client-connection-ip"] = clientIp;
-  }
   const req = new Request("https://namesis.netlify.app/api/room", {
     method: "POST",
     headers,
     body: JSON.stringify(body),
   });
-  const res = await mod.default(req);
+  const res = await mod.default(req, clientIp ? { ip: clientIp } : undefined);
   return {
     status: res.status,
     headers: res.headers,
@@ -4325,6 +4323,172 @@ describe("memoryStore secondary indexes and per-room pending count indexing", ()
     );
     expect(stillFullAfterClose.status).toBe(429);
     expect(stillFullAfterClose.data["error"]).toBe("INBOX_QUOTA_EXCEEDED");
+  });
+});
+
+describe("server/room trusted proxy client IP extraction and /api/room HTTP routing", () => {
+  let server: Server | null = null;
+  let baseUrl = "";
+
+  async function startRoomTestServer(): Promise<{ server: Server; baseUrl: string }> {
+    const appServer = createAppServer();
+    await new Promise<void>((resolve) => {
+      appServer.listen(0, "127.0.0.1", () => resolve());
+    });
+    const addr = appServer.address() as AddressInfo;
+    return { server: appServer, baseUrl: `http://127.0.0.1:${addr.port}` };
+  }
+
+  async function stopRoomTestServer(appServer: Server | null): Promise<void> {
+    if (!appServer) return;
+    await new Promise<void>((resolve) => {
+      appServer.close(() => resolve());
+    });
+  }
+
+  beforeEach(async () => {
+    resetMemoryStoreForTests();
+    const started = await startRoomTestServer();
+    server = started.server;
+    baseUrl = started.baseUrl;
+  });
+
+  afterEach(async () => {
+    await stopRoomTestServer(server);
+    server = null;
+    resetMemoryStoreForTests();
+  });
+
+  it("isolates 11 distinct X-Forwarded-For client IPs without x-nf-client-connection-ip", async () => {
+    for (let i = 1; i <= HOST_OPEN_RATE_LIMIT_MAX + 1; i += 1) {
+      const res = await fetch(`${baseUrl}/api/room`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-Forwarded-For": `198.51.100.${i}`,
+        },
+        body: JSON.stringify({
+          action: "host_open",
+          code: `SHRD${String(i).padStart(2, "0")}`,
+          hostToken: `tok-${i}`,
+        }),
+      });
+      expect(res.status).toBe(200);
+    }
+  });
+
+  it("ignores varying x-nf-client-connection-ip headers and throttles at HOST_OPEN_RATE_LIMIT_MAX", async () => {
+    const statuses: number[] = [];
+    for (let i = 1; i <= HOST_OPEN_RATE_LIMIT_MAX + 2; i += 1) {
+      const res = await fetch(`${baseUrl}/api/room`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-Forwarded-For": "203.0.113.10",
+          "x-nf-client-connection-ip": `203.0.113.${100 + i}`,
+        },
+        body: JSON.stringify({
+          action: "host_open",
+          code: `SPOF${String(i).padStart(2, "0")}`,
+          hostToken: `tok-spoof-${i}`,
+        }),
+      });
+      statuses.push(res.status);
+      if (i === HOST_OPEN_RATE_LIMIT_MAX + 1) {
+        expect(await res.json()).toEqual({ ok: false, error: "RATE_LIMITED" });
+      }
+    }
+
+    expect(statuses.slice(0, HOST_OPEN_RATE_LIMIT_MAX)).toEqual(
+      Array(HOST_OPEN_RATE_LIMIT_MAX).fill(200),
+    );
+    expect(statuses.slice(HOST_OPEN_RATE_LIMIT_MAX)).toEqual([429, 429]);
+  });
+
+  it("ignores prepended spoofed X-Forwarded-For entries and buckets by the right-most proxy-appended IP", async () => {
+    const statuses: number[] = [];
+    for (let i = 1; i <= HOST_OPEN_RATE_LIMIT_MAX + 2; i += 1) {
+      const res = await fetch(`${baseUrl}/api/room`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-Forwarded-For": `192.0.2.${i}, 203.0.113.10`,
+        },
+        body: JSON.stringify({
+          action: "host_open",
+          code: `XFFS${String(i).padStart(2, "0")}`,
+          hostToken: `tok-xff-${i}`,
+        }),
+      });
+      statuses.push(res.status);
+      if (i === HOST_OPEN_RATE_LIMIT_MAX + 1) {
+        expect(await res.json()).toEqual({ ok: false, error: "RATE_LIMITED" });
+      }
+    }
+
+    expect(statuses.slice(0, HOST_OPEN_RATE_LIMIT_MAX)).toEqual(
+      Array(HOST_OPEN_RATE_LIMIT_MAX).fill(200),
+    );
+    expect(statuses.slice(HOST_OPEN_RATE_LIMIT_MAX)).toEqual([429, 429]);
+  });
+
+  it("falls back to req.socket.remoteAddress (and normalized IPv4-mapped IPv6 context.ip) when X-Forwarded-For is absent", async () => {
+    // Exhaust quota via direct HTTP socket connection (no X-Forwarded-For header)
+    for (let i = 1; i <= HOST_OPEN_RATE_LIMIT_MAX; i += 1) {
+      const res = await fetch(`${baseUrl}/api/room`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "host_open",
+          code: `DIRC${String(i).padStart(2, "0")}`,
+          hostToken: `tok-direct-${i}`,
+        }),
+      });
+      expect(res.status).toBe(200);
+    }
+
+    // 11th direct request from the same loopback socket is throttled under 127.0.0.1 (not "unknown")
+    const blockedDirect = await fetch(`${baseUrl}/api/room`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        action: "host_open",
+        code: "DIRC11",
+        hostToken: "tok-direct-11",
+      }),
+    });
+    expect(blockedDirect.status).toBe(429);
+    expect(await blockedDirect.json()).toEqual({ ok: false, error: "RATE_LIMITED" });
+
+    // IPv4-mapped IPv6 ::ffff:127.0.0.1 maps to the exact same 127.0.0.1 bucket
+    const mappedDirect = await handler(
+      new Request("http://127.0.0.1/api/room", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "host_open",
+          code: "DIRC12",
+          hostToken: "tok-direct-12",
+        }),
+      }),
+      { ip: "::ffff:127.0.0.1" },
+    );
+    expect(mappedDirect.status).toBe(429);
+
+    // An explicit context.ip for another IPv6 address has its own isolated bucket
+    const ipv6Allowed = await handler(
+      new Request("http://127.0.0.1/api/room", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "host_open",
+          code: "IPV601",
+          hostToken: "tok-ipv6",
+        }),
+      }),
+      { ip: "2001:DB8::42" },
+    );
+    expect(ipv6Allowed.status).toBe(200);
   });
 });
 

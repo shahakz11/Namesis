@@ -3290,15 +3290,16 @@ describe("Netlify HTTPS Relay (/api/room)", () => {
     }
   });
 
-  it("isolates host_open rate limits per IP, prefers context.ip, and ignores spoofed x-forwarded-for", async () => {
-    // Exhaust IP A via x-nf-client-connection-ip fallback
+  it("isolates host_open rate limits per trusted X-Forwarded-For IP, ignores spoofed prefixes and x-nf-client-connection-ip, and falls back to context.ip", async () => {
+    // Exhaust IP A via trusted right-most X-Forwarded-For IP while prepending spoofed entries
     for (let i = 1; i <= 10; i += 1) {
       const res = await handler(
         new Request("https://namesis.local/api/room", {
           method: "POST",
           headers: {
             "Content-Type": "application/json",
-            "x-nf-client-connection-ip": "198.51.100.1",
+            "x-forwarded-for": `192.0.2.${i}, 198.51.100.1`,
+            "x-nf-client-connection-ip": `203.0.113.${i}`,
           },
           body: JSON.stringify({
             action: "host_open",
@@ -3315,14 +3316,15 @@ describe("Netlify HTTPS Relay (/api/room)", () => {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
-          "x-nf-client-connection-ip": "198.51.100.1",
+          "x-forwarded-for": "192.0.2.99, 198.51.100.1",
+          "x-nf-client-connection-ip": "203.0.113.99",
         },
         body: JSON.stringify({ action: "host_open", code: "IPA011", hostToken: "tok-a" }),
       }),
     );
     expect(blockedA.status).toBe(429);
 
-    // Different IP B is unaffected; context.ip takes precedence over x-nf-client-connection-ip
+    // Different IP B via direct context.ip fallback is unaffected (x-nf-client-connection-ip is ignored)
     const allowedB = await handler(
       new Request("https://namesis.local/api/room", {
         method: "POST",
@@ -3336,8 +3338,8 @@ describe("Netlify HTTPS Relay (/api/room)", () => {
     );
     expect(allowedB.status).toBe(200);
 
-    // Spoofing x-forwarded-for without Netlify IP headers maps to the shared fallback bucket
-    for (let i = 1; i <= 10; i += 1) {
+    // Distinct trusted X-Forwarded-For client IPs receive isolated buckets
+    for (let i = 1; i <= 11; i += 1) {
       const res = await handler(
         new Request("https://namesis.local/api/room", {
           method: "POST",
@@ -3354,18 +3356,6 @@ describe("Netlify HTTPS Relay (/api/room)", () => {
       );
       expect(res.status).toBe(200);
     }
-
-    const blockedSpoof = await handler(
-      new Request("https://namesis.local/api/room", {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          "x-forwarded-for": "192.0.2.99",
-        },
-        body: JSON.stringify({ action: "host_open", code: "XFF011", hostToken: "tok-xff" }),
-      }),
-    );
-    expect(blockedSpoof.status).toBe(429);
   });
 
   it("enforces memoryStoreMap room capacity with 503 CAPACITY_EXCEEDED and prunes expired idle rooms", async () => {
@@ -3492,7 +3482,7 @@ describe("Netlify HTTPS Relay (/api/room)", () => {
     const postRaw = async (body: Record<string, unknown>, clientIp?: string) => {
       const headers: Record<string, string> = { "Content-Type": "application/json" };
       if (clientIp) {
-        headers["x-nf-client-connection-ip"] = clientIp;
+        headers["x-forwarded-for"] = clientIp;
       }
       const res = await relayFetch("/api/room", {
         method: "POST",
@@ -3706,7 +3696,7 @@ describe("Netlify HTTPS Relay (/api/room)", () => {
     const post = async (body: Record<string, unknown>, clientIp?: string) => {
       const headers: Record<string, string> = { "Content-Type": "application/json" };
       if (clientIp) {
-        headers["x-nf-client-connection-ip"] = clientIp;
+        headers["x-forwarded-for"] = clientIp;
       }
       const res = await relayFetch("/api/room", {
         method: "POST",
@@ -3833,11 +3823,10 @@ describe("Netlify HTTPS Relay (/api/room)", () => {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
-          "x-nf-client-connection-ip": ip,
         },
         body: JSON.stringify(body),
       });
-      const res = await handler(req);
+      const res = await handler(req, { ip } as Context);
       return { status: res.status, data: (await res.json()) as Record<string, unknown> };
     };
 
@@ -5054,11 +5043,10 @@ describe("batched room-wide slot reclamation RTT and edge cases", () => {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
-        "x-nf-client-connection-ip": clientIp,
       },
       body: JSON.stringify(body),
     });
-    const res = await handler(req);
+    const res = await handler(req, { ip: clientIp } as Context);
     return { status: res.status, data: (await res.json()) as Record<string, unknown> };
   }
 
