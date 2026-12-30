@@ -213,6 +213,9 @@ export interface ToastControllerOptions {
 }
 
 const TOAST_STICKY_FOOTER_GAP_PX = 12;
+const TOAST_BOTTOM_OFFSET_VAR = "--namesis-toast-bottom-offset";
+const TOAST_SCROLL_OFFSET_VAR = "--namesis-toast-offset";
+const TOAST_SCROLL_OFFSET_FALLBACK = "calc(5.5rem + env(safe-area-inset-bottom, 0px))";
 
 export function createToastController(
   root: HTMLElement,
@@ -220,6 +223,7 @@ export function createToastController(
   options?: ToastControllerOptions,
 ): ToastController {
   const onIdle = options?.onIdle;
+  const doc = typeof document !== "undefined" ? document : null;
   interface ToastSlotState {
     el: HTMLElement;
     timeout: number | null;
@@ -234,20 +238,25 @@ export function createToastController(
   let actionPreviouslyFocusedEl: HTMLElement | null = null;
   let isToastPopoverOpen = false;
   let disposed = false;
+  let toastResizeObserver: ResizeObserver | null = null;
+  let toastScrollOffsetRafId: number | null = null;
+  let lastToastScrollOffsetValue: string | null = null;
+  let lastMountedInModal = false;
 
+  const TRANSITION_CLS = "transition-[opacity,transform] duration-200";
+  const PILL_COMMON_CLS = `namesis-toast-pill font-bold text-white max-w-[min(28rem,calc(100vw-2rem))] ${TRANSITION_CLS}`;
+  const FOCUS_RING_CLS =
+    "focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber-400";
   // Visual toast overlay (`popover="manual"` in Top Layer anchored at bottom; screen-reader announcements go through the shared persistent announcer)
   const toastEl = el("div", {
     id: "toast-banner",
-    className:
-      "namesis-toast-popover transition-[opacity,transform] duration-200 opacity-0 translate-y-2",
+    className: `namesis-toast-popover ${TRANSITION_CLS} opacity-0 translate-y-2`,
     attrs: {
       popover: "manual",
     },
   });
-  const INFO_PILL_BASE =
-    "namesis-toast-pill rounded-full px-5 py-2 text-sm font-bold text-white max-w-[min(28rem,calc(100vw-2rem))] text-center transition-[opacity,transform] duration-200";
-  const ACTION_PILL_BASE =
-    "namesis-toast-pill w-full max-w-[min(28rem,calc(100vw-2rem))] rounded-2xl sm:rounded-full py-1.5 ps-3.5 pe-1.5 text-xs sm:text-sm font-bold text-white flex flex-wrap items-center justify-between gap-x-2.5 gap-y-2 transition-[opacity,transform] duration-200";
+  const INFO_PILL_BASE = `${PILL_COMMON_CLS} rounded-full px-5 py-2 text-sm text-center`;
+  const ACTION_PILL_BASE = `${PILL_COMMON_CLS} w-full rounded-2xl sm:rounded-full py-1.5 ps-3.5 pe-1.5 text-xs sm:text-sm flex flex-wrap items-center justify-between gap-x-2.5 gap-y-2`;
   const HIDDEN_PILL_CLS = "pointer-events-none opacity-0 translate-y-2";
   const SHOWN_PILL_CLS = "pointer-events-auto opacity-100 translate-y-0";
 
@@ -313,29 +322,59 @@ export function createToastController(
     isToastPopoverOpen = false;
   };
 
+  const isAnyToastVisible = (): boolean => infoSlot.visible || actionSlot.visible;
+
+  const clearToastScrollOffset = (): void => {
+    if (toastScrollOffsetRafId !== null) {
+      globalThis.cancelAnimationFrame?.(toastScrollOffsetRafId);
+      toastScrollOffsetRafId = null;
+    }
+    toastResizeObserver?.disconnect();
+    toastResizeObserver = null;
+    if (lastToastScrollOffsetValue !== null) {
+      doc?.documentElement.style.removeProperty(TOAST_SCROLL_OFFSET_VAR);
+      lastToastScrollOffsetValue = null;
+    }
+  };
+
+  const syncToastScrollOffset = (mountedInModal = lastMountedInModal): void => {
+    lastMountedInModal = mountedInModal;
+    if (disposed || !isAnyToastVisible()) {
+      clearToastScrollOffset();
+      return;
+    }
+    if (!doc) return;
+    const toastHeight = toastEl.getBoundingClientRect().height || toastEl.offsetHeight;
+    // 16px modal inset or 12px sticky-bar gap + 16px scroll-padding buffer
+    const nextValue =
+      toastHeight > 0
+        ? `${Math.ceil(toastHeight) + (mountedInModal ? 32 : 28)}px`
+        : TOAST_SCROLL_OFFSET_FALLBACK;
+    if (nextValue === lastToastScrollOffsetValue) return;
+    lastToastScrollOffsetValue = nextValue;
+    doc.documentElement.style.setProperty(TOAST_SCROLL_OFFSET_VAR, nextValue);
+  };
+
   const syncBottomOffset = (mountedInModal: boolean): void => {
-    if (mountedInModal) {
-      toastEl.style.removeProperty("--namesis-toast-bottom-offset");
-      return;
+    let barHeight = 0;
+    if (!mountedInModal) {
+      const startBar = root.querySelector<HTMLElement>("#lobby-start-bar");
+      if (startBar && !startBar.hidden) {
+        const computed = window.getComputedStyle(startBar);
+        if (computed.display !== "none" && computed.visibility !== "hidden") {
+          barHeight = startBar.getBoundingClientRect().height || startBar.offsetHeight;
+        }
+      }
     }
-    const startBar = root.querySelector<HTMLElement>("#lobby-start-bar");
-    if (!startBar || startBar.hidden) {
-      toastEl.style.removeProperty("--namesis-toast-bottom-offset");
-      return;
+    if (barHeight > 0) {
+      toastEl.style.setProperty(
+        TOAST_BOTTOM_OFFSET_VAR,
+        `${Math.ceil(barHeight) + TOAST_STICKY_FOOTER_GAP_PX}px`,
+      );
+    } else {
+      toastEl.style.removeProperty(TOAST_BOTTOM_OFFSET_VAR);
     }
-    const computed = window.getComputedStyle(startBar);
-    if (computed.display === "none" || computed.visibility === "hidden") {
-      toastEl.style.removeProperty("--namesis-toast-bottom-offset");
-      return;
-    }
-    const rectHeight = startBar.getBoundingClientRect().height;
-    const barHeight = rectHeight > 0 ? rectHeight : startBar.offsetHeight;
-    if (barHeight <= 0) {
-      toastEl.style.removeProperty("--namesis-toast-bottom-offset");
-      return;
-    }
-    const bottomOffsetPx = Math.ceil(barHeight) + TOAST_STICKY_FOOTER_GAP_PX;
-    toastEl.style.setProperty("--namesis-toast-bottom-offset", `${bottomOffsetPx}px`);
+    syncToastScrollOffset(mountedInModal);
   };
 
   const syncToastMountTarget = (): { mountedInModal: boolean; reparented: boolean } => {
@@ -364,12 +403,12 @@ export function createToastController(
   };
 
   const isFocusInsideActionToast = (): boolean =>
-    typeof document !== "undefined" &&
-    document.activeElement instanceof Node &&
-    actionToastInner.contains(document.activeElement);
+    doc !== null &&
+    doc.activeElement instanceof Node &&
+    actionToastInner.contains(doc.activeElement);
 
   const restoreFocusAfterDismiss = (candidate: HTMLElement | null): void => {
-    if (typeof document === "undefined") return;
+    if (!doc) return;
     if (
       candidate?.isConnected &&
       !toastEl.contains(candidate) &&
@@ -401,14 +440,11 @@ export function createToastController(
     }
   };
 
-  const syncContainerHide = (hideImmediately: boolean): void => {
-    if (infoSlot.visible || actionSlot.visible) return;
+  const syncContainerHide = (): void => {
+    if (isAnyToastVisible()) return;
     toastEl.classList.remove("opacity-100", "translate-y-0");
     toastEl.classList.add("opacity-0", "translate-y-2");
-    if (hideImmediately) {
-      safeHideToastPopover();
-      toastRegion.hidden = true;
-    }
+    clearToastScrollOffset();
   };
 
   const dismissSlot = (slot: ToastSlotState, immediate: boolean, afterHide?: () => void): void => {
@@ -422,22 +458,13 @@ export function createToastController(
     slot.el.classList.remove("pointer-events-auto", "opacity-100", "translate-y-0");
     slot.el.classList.add("pointer-events-none", "opacity-0", "translate-y-2");
     syncToastTagAttr();
-    if (immediate) {
-      slot.el.hidden = true;
-      slot.el.replaceChildren();
-      syncContainerHide(true);
-      afterHide?.();
-      if (wasVisible && !disposed && !slot.visible) {
-        onIdle?.(closedTag);
-      }
-      return;
-    }
-    syncContainerHide(false);
-    slot.hideTimeout = window.setTimeout(() => {
+    const finishHide = (): void => {
       slot.el.hidden = true;
       slot.el.replaceChildren();
       slot.hideTimeout = null;
-      if (!infoSlot.visible && !actionSlot.visible) {
+      if (isAnyToastVisible()) {
+        syncToastScrollOffset();
+      } else {
         safeHideToastPopover();
         toastRegion.hidden = true;
       }
@@ -445,7 +472,13 @@ export function createToastController(
       if (wasVisible && !disposed && !slot.visible) {
         onIdle?.(closedTag);
       }
-    }, 200);
+    };
+    syncContainerHide();
+    if (immediate) {
+      finishHide();
+      return;
+    }
+    slot.hideTimeout = window.setTimeout(finishHide, 200);
   };
 
   const dismissActionSlot = (userInitiated: boolean, immediate: boolean): void => {
@@ -496,19 +529,9 @@ export function createToastController(
   const promoteToastContainer = (preserveActionFocus: boolean): void => {
     const { mountedInModal, reparented } = syncToastMountTarget();
     toastRegion.hidden = mountedInModal;
-    const hasPopoverApi =
-      typeof toastEl.showPopover === "function" && typeof toastEl.hidePopover === "function";
-    if (hasPopoverApi) {
-      const alreadyOpenInPlace = isToastOpenInTopLayer() && !reparented;
-      if (!(preserveActionFocus && alreadyOpenInPlace)) {
-        if (isToastOpenInTopLayer()) {
-          try {
-            toastEl.hidePopover();
-          } catch {
-            // benign-catch: ignore if toast popover is already closed
-          }
-          isToastPopoverOpen = false;
-        }
+    if (typeof toastEl.showPopover === "function" && typeof toastEl.hidePopover === "function") {
+      if (!(preserveActionFocus && isToastOpenInTopLayer() && !reparented)) {
+        safeHideToastPopover();
         try {
           toastEl.showPopover();
           isToastPopoverOpen = true;
@@ -520,6 +543,36 @@ export function createToastController(
     }
     toastEl.classList.remove("opacity-0", "translate-y-2");
     toastEl.classList.add("opacity-100", "translate-y-0");
+    if (!toastResizeObserver && typeof ResizeObserver === "function") {
+      toastResizeObserver = new ResizeObserver(() => syncToastScrollOffset());
+      toastResizeObserver.observe(toastEl);
+    }
+    syncToastScrollOffset(mountedInModal);
+    if (typeof requestAnimationFrame === "function") {
+      if (toastScrollOffsetRafId !== null) {
+        globalThis.cancelAnimationFrame?.(toastScrollOffsetRafId);
+      }
+      toastScrollOffsetRafId = requestAnimationFrame(() => {
+        toastScrollOffsetRafId = null;
+        syncToastScrollOffset();
+      });
+    }
+  };
+
+  const activateSlot = (
+    slot: ToastSlotState,
+    opts: ToastOptions | undefined,
+    durationMs: number,
+    baseCls: string,
+  ): void => {
+    clearSlotTimeouts(slot);
+    slot.visible = true;
+    slot.persistAcrossNav = Boolean(opts?.persistAcrossNav);
+    slot.persistent = Boolean(opts?.persistAcrossNav && durationMs === 0);
+    slot.tag = opts?.tag ?? null;
+    syncToastTagAttr();
+    slot.el.hidden = false;
+    slot.el.className = `${SHOWN_PILL_CLS} ${baseCls}`;
   };
 
   const showToast = (message: string, options?: ToastOptions): void => {
@@ -529,29 +582,16 @@ export function createToastController(
     const durationMs = options?.durationMs ?? (action ? 0 : 3200);
 
     if (action) {
-      if (
-        typeof document !== "undefined" &&
-        document.activeElement instanceof HTMLElement &&
-        !toastEl.contains(document.activeElement)
-      ) {
-        actionPreviouslyFocusedEl = document.activeElement;
+      if (doc?.activeElement instanceof HTMLElement && !toastEl.contains(doc.activeElement)) {
+        actionPreviouslyFocusedEl = doc.activeElement;
       }
 
-      clearSlotTimeouts(actionSlot);
-      actionSlot.visible = true;
-      actionSlot.persistAcrossNav = Boolean(options?.persistAcrossNav);
-      actionSlot.persistent = Boolean(options?.persistAcrossNav && durationMs === 0);
-      actionSlot.tag = options?.tag ?? null;
       actionOnDismiss = options?.onDismiss ?? null;
-      syncToastTagAttr();
-
-      actionToastInner.hidden = false;
-      actionToastInner.className = `${SHOWN_PILL_CLS} ${ACTION_PILL_BASE}`;
+      activateSlot(actionSlot, options, durationMs, ACTION_PILL_BASE);
       const actionBtn = el(
         "button",
         {
-          className:
-            "min-h-[44px] px-3.5 rounded-full bg-amber-400/20 hover:bg-amber-400/30 border border-amber-400/40 text-amber-200 font-bold text-xs shrink-0 active:scale-95 disabled:opacity-60 disabled:cursor-wait disabled:hover:bg-amber-400/20 disabled:active:scale-100 transition inline-flex items-center justify-center whitespace-nowrap focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber-400",
+          className: `min-h-[44px] px-3.5 rounded-full bg-amber-400/20 hover:bg-amber-400/30 border border-amber-400/40 text-amber-200 font-bold text-xs shrink-0 active:scale-95 disabled:opacity-60 disabled:cursor-wait disabled:hover:bg-amber-400/20 disabled:active:scale-100 transition inline-flex items-center justify-center whitespace-nowrap ${FOCUS_RING_CLS}`,
           attrs: {
             type: "button",
             ...(action.ariaLabel ? { "aria-label": action.ariaLabel } : {}),
@@ -560,8 +600,7 @@ export function createToastController(
           dataset: { toastAction: "true" },
           on: {
             click: () => {
-              if (action.disabled) return;
-              action.onClick();
+              if (!action.disabled) action.onClick();
             },
           },
         },
@@ -570,17 +609,14 @@ export function createToastController(
       const closeBtn = el(
         "button",
         {
-          className:
-            "min-h-[44px] min-w-[44px] shrink-0 rounded-full text-slate-300 hover:text-white hover:bg-white/10 active:scale-95 transition inline-flex items-center justify-center focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber-400",
+          className: `min-h-[44px] min-w-[44px] shrink-0 rounded-full text-slate-300 hover:text-white hover:bg-white/10 active:scale-95 transition inline-flex items-center justify-center ${FOCUS_RING_CLS}`,
           attrs: {
             type: "button",
             "aria-label": options?.dismissAriaLabel ?? t("nav.dismissToastAria"),
           },
           dataset: { toastDismiss: "true" },
           on: {
-            click: () => {
-              dismissActionSlot(true, true);
-            },
+            click: () => dismissActionSlot(true, true),
           },
         },
         icon(X, "w-4 h-4"),
@@ -615,15 +651,7 @@ export function createToastController(
       return;
     }
 
-    clearSlotTimeouts(infoSlot);
-    infoSlot.visible = true;
-    infoSlot.persistAcrossNav = Boolean(options?.persistAcrossNav);
-    infoSlot.persistent = Boolean(options?.persistAcrossNav && durationMs === 0);
-    infoSlot.tag = options?.tag ?? null;
-    syncToastTagAttr();
-
-    infoToastInner.hidden = false;
-    infoToastInner.className = `${SHOWN_PILL_CLS} ${INFO_PILL_BASE}`;
+    activateSlot(infoSlot, options, durationMs, INFO_PILL_BASE);
     infoToastInner.textContent = message;
     announcePolite(message);
     promoteToastContainer(isFocusInsideActionToast());
@@ -638,31 +666,18 @@ export function createToastController(
 
   const handleDocumentKeyDown = (ev: KeyboardEvent): void => {
     if (ev.key !== "Escape" || ev.defaultPrevented || !actionSlot.visible) return;
-    if (typeof document !== "undefined" && document.querySelector("dialog[open]")) {
-      return;
-    }
-    const focusInsideToast = isFocusInsideActionToast();
-    if (
-      !focusInsideToast &&
-      typeof document !== "undefined" &&
-      document.querySelector("[data-kick-confirm-group]")
-    ) {
-      return;
-    }
+    if (doc?.querySelector("dialog[open]")) return;
+    if (!isFocusInsideActionToast() && doc?.querySelector("[data-kick-confirm-group]")) return;
     ev.preventDefault();
     ev.stopImmediatePropagation();
     dismissActionSlot(true, true);
   };
 
-  if (typeof document !== "undefined") {
-    document.addEventListener("keydown", handleDocumentKeyDown);
-  }
+  doc?.addEventListener("keydown", handleDocumentKeyDown);
 
   const dispose = (): void => {
     disposed = true;
-    if (typeof document !== "undefined") {
-      document.removeEventListener("keydown", handleDocumentKeyDown);
-    }
+    doc?.removeEventListener("keydown", handleDocumentKeyDown);
     dismissToast();
   };
 
