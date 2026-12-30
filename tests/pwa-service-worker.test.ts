@@ -80,14 +80,16 @@ describe("PWA service worker build output and precache manifest", () => {
     const workboxFiles = readdirSync(buildDir).filter((file) => /^workbox-[^/]+\.js$/.test(file));
     expect(workboxFiles.length).toBeGreaterThanOrEqual(1);
 
-    // Ensure manifest.webmanifest from public/ is preserved untouched
+    // Ensure both manifest.webmanifest and manifest.en.webmanifest from public/ are preserved untouched
     expect(existsSync(join(buildDir, "manifest.webmanifest"))).toBe(true);
+    expect(existsSync(join(buildDir, "manifest.en.webmanifest"))).toBe(true);
     const indexHtml = readFileSync(join(buildDir, "index.html"), "utf8");
     expect(indexHtml).not.toContain("vite-plugin-pwa:register-sw");
 
     precacheUrls = extractPrecacheUrls(swSource);
     expect(precacheUrls).toContain("index.html");
     expect(precacheUrls).toContain("manifest.webmanifest");
+    expect(precacheUrls).toContain("manifest.en.webmanifest");
 
     // Core CSS/JS entry bundles, Solo & Daily lazy screen chunks, statically imported UI helpers,
     // and the default Israeli CBS name DB remain precached
@@ -282,6 +284,14 @@ describe("service worker response headers and routing in server/index.ts and ver
       return rule?.headers.find((header) => header.key.toLowerCase() === key.toLowerCase())?.value;
     };
 
+    expect(findHeader("/manifest.webmanifest", "Content-Type")).toBe(
+      "application/manifest+json; charset=utf-8",
+    );
+    expect(findHeader("/manifest.webmanifest", "Cache-Control")).toBe("public, max-age=3600");
+    expect(findHeader("/manifest.en.webmanifest", "Content-Type")).toBe(
+      "application/manifest+json; charset=utf-8",
+    );
+    expect(findHeader("/manifest.en.webmanifest", "Cache-Control")).toBe("public, max-age=3600");
     expect(findHeader("/sw.js", "Cache-Control")).toBe("no-cache");
     expect(findHeader("/sw.js", "Content-Type")).toBe("application/javascript; charset=utf-8");
     expect(findHeader("/workbox-(.*)\\.js", "Cache-Control")).toBe("no-cache");

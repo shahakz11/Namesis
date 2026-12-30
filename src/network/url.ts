@@ -211,9 +211,7 @@ export function extractRoomCodeFromUrl(urlOrSearch: string): string | null {
 
   try {
     if (input.startsWith("?")) {
-      const hashIdx = input.indexOf("#");
-      const cleanSearch = hashIdx >= 0 ? input.slice(0, hashIdx) : input;
-      return normalizeValidRoomParam(new URLSearchParams(cleanSearch).get("room"));
+      return normalizeValidRoomParam(parseQueryParams(input)?.get("room") ?? null);
     }
 
     const urlMatches = input.match(EMBEDDED_HTTP_URL_PATTERN);
@@ -240,11 +238,7 @@ export function extractRoomCodeFromUrl(urlOrSearch: string): string | null {
       return null;
     }
 
-    const qIdx = input.indexOf("?");
-    const searchPart = qIdx >= 0 ? input.slice(qIdx) : input;
-    const hashIdx = searchPart.indexOf("#");
-    const cleanSearch = hashIdx >= 0 ? searchPart.slice(0, hashIdx) : searchPart;
-    return normalizeValidRoomParam(new URLSearchParams(cleanSearch).get("room"));
+    return normalizeValidRoomParam(parseQueryParams(input)?.get("room") ?? null);
   } catch {
     // benign-catch: malformed URL query string returns null
     return null;
@@ -253,18 +247,17 @@ export function extractRoomCodeFromUrl(urlOrSearch: string): string | null {
 
 export type LaunchMode = "solo" | "daily";
 
-function readQueryParam(urlOrSearch: string, key: string): string | null {
+function parseQueryParams(urlOrSearch: string): URLSearchParams | null {
   const input = String(urlOrSearch || "").trim();
   if (!input) return null;
 
   try {
     if (input.startsWith("?")) {
       const hashIdx = input.indexOf("#");
-      const cleanSearch = hashIdx >= 0 ? input.slice(0, hashIdx) : input;
-      return new URLSearchParams(cleanSearch).get(key);
+      return new URLSearchParams(hashIdx >= 0 ? input.slice(0, hashIdx) : input);
     }
     if (/^https?:\/\//i.test(input)) {
-      return new URL(input).searchParams.get(key);
+      return new URL(input).searchParams;
     }
     if (URL_SCHEME_PATTERN.test(input)) {
       return null;
@@ -272,12 +265,15 @@ function readQueryParam(urlOrSearch: string, key: string): string | null {
     const qIdx = input.indexOf("?");
     const searchPart = qIdx >= 0 ? input.slice(qIdx) : input;
     const hashIdx = searchPart.indexOf("#");
-    const cleanSearch = hashIdx >= 0 ? searchPart.slice(0, hashIdx) : searchPart;
-    return new URLSearchParams(cleanSearch).get(key);
+    return new URLSearchParams(hashIdx >= 0 ? searchPart.slice(0, hashIdx) : searchPart);
   } catch {
     // benign-catch: malformed URL query string returns null
     return null;
   }
+}
+
+function readQueryParam(urlOrSearch: string, key: string): string | null {
+  return parseQueryParams(urlOrSearch)?.get(key) ?? null;
 }
 
 /**
@@ -297,6 +293,20 @@ export function extractLaunchModeFromUrl(urlOrSearch: string): LaunchMode | null
 export function extractCountryFromUrl(urlOrSearch: string): GameCountry | null {
   const normalized = (readQueryParam(urlOrSearch, "country") ?? "").trim().toUpperCase();
   return isValidGameCountry(normalized) ? normalized : null;
+}
+
+/**
+ * Safely extracts and validates a `?country=` or `?c=` query parameter from a full URL or
+ * query string (`country` takes precedence over `c`). Rejects non-http(s) protocols and
+ * returns `null` for missing or unsupported country codes.
+ */
+export function extractCountryHintFromUrl(urlOrSearch: string): GameCountry | null {
+  const params = parseQueryParams(urlOrSearch);
+  if (!params) return null;
+  const explicit = (params.get("country") ?? "").trim().toUpperCase();
+  if (isValidGameCountry(explicit)) return explicit;
+  const shortCode = (params.get("c") ?? "").trim().toUpperCase();
+  return isValidGameCountry(shortCode) ? shortCode : null;
 }
 
 /**
@@ -382,31 +392,8 @@ export function buildDailyChallengeUrl(
  * scores, and unsafe characters in challenger names.
  */
 export function extractDailyChallengeFromUrl(urlOrSearch: string): DailyChallengeDeepLink | null {
-  const input = String(urlOrSearch || "").trim();
-  if (!input) return null;
-
-  let searchParams: URLSearchParams;
-  try {
-    if (input.startsWith("?")) {
-      const hashIdx = input.indexOf("#");
-      const cleanSearch = hashIdx >= 0 ? input.slice(0, hashIdx) : input;
-      searchParams = new URLSearchParams(cleanSearch);
-    } else if (/^https?:\/\//i.test(input)) {
-      searchParams = new URL(input).searchParams;
-    } else if (URL_SCHEME_PATTERN.test(input)) {
-      // Reject non-http(s) protocols (e.g. javascript:, file:, data:)
-      return null;
-    } else {
-      const qIdx = input.indexOf("?");
-      const searchPart = qIdx >= 0 ? input.slice(qIdx) : input;
-      const hashIdx = searchPart.indexOf("#");
-      const cleanSearch = hashIdx >= 0 ? searchPart.slice(0, hashIdx) : searchPart;
-      searchParams = new URLSearchParams(cleanSearch);
-    }
-  } catch {
-    // benign-catch: malformed URL query string returns null
-    return null;
-  }
+  const searchParams = parseQueryParams(urlOrSearch);
+  if (!searchParams) return null;
 
   const rawDate = (searchParams.get("daily") ?? "").trim();
   if (!isValidDailyDateKey(rawDate)) {

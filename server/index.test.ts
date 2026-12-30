@@ -1288,6 +1288,14 @@ describe("server/index dynamic social preview metadata and English OG image", ()
   beforeEach(async () => {
     tempDistDir = mkdtempSync(join(tmpdir(), "namesis-social-preview-"));
     copyFileSync(join(repoRoot, "index.html"), join(tempDistDir, "index.html"));
+    copyFileSync(
+      join(publicDir, "manifest.webmanifest"),
+      join(tempDistDir, "manifest.webmanifest"),
+    );
+    copyFileSync(
+      join(publicDir, "manifest.en.webmanifest"),
+      join(tempDistDir, "manifest.en.webmanifest"),
+    );
     copyFileSync(join(publicDir, "og-image-en.jpg"), join(tempDistDir, "og-image-en.jpg"));
     copyFileSync(join(publicDir, "og-image-en.svg"), join(tempDistDir, "og-image-en.svg"));
 
@@ -1349,6 +1357,7 @@ describe("server/index dynamic social preview metadata and English OG image", ()
     );
     expect(extractMetaContent(html, "name", "twitter:image")).toMatch(/\/og-image-en\.jpg$/);
     expect(extractCanonicalHref(html)).toBe("https://namesis.netlify.app/");
+    expect(html).toContain('<link rel="manifest" href="/manifest.en.webmanifest" />');
   });
 
   it("rewrites room invite links with room code while keeping root canonical", async () => {
@@ -1367,6 +1376,7 @@ describe("server/index dynamic social preview metadata and English OG image", ()
     expect(langRes.status).toBe(200);
     const langHtml = await langRes.text();
     expect(langHtml).toContain('<html lang="en" dir="ltr">');
+    expect(langHtml).toContain('<link rel="manifest" href="/manifest.en.webmanifest" />');
     expect(extractMetaContent(langHtml, "property", "og:locale")).toBe("en_US");
     expect(extractMetaContent(langHtml, "property", "og:image")).toMatch(/\/og-image-en\.jpg$/);
     expect(extractCanonicalHref(langHtml)).toBe("https://namesis.netlify.app/?lang=en");
@@ -1382,6 +1392,7 @@ describe("server/index dynamic social preview metadata and English OG image", ()
     expect(countryRes.status).toBe(200);
     const countryHtml = await countryRes.text();
     expect(countryHtml).toContain('<html lang="en" dir="ltr">');
+    expect(countryHtml).toContain('<link rel="manifest" href="/manifest.en.webmanifest" />');
     expect(extractMetaContent(countryHtml, "property", "og:locale")).toBe("en_US");
     expect(extractMetaContent(countryHtml, "property", "og:image")).toMatch(/\/og-image-en\.jpg$/);
     expect(extractMetaContent(countryHtml, "property", "og:url")).toBe(
@@ -1393,6 +1404,7 @@ describe("server/index dynamic social preview metadata and English OG image", ()
     expect(countryHeRes.status).toBe(200);
     const countryHeHtml = await countryHeRes.text();
     expect(countryHeHtml).toContain('<html lang="he" dir="rtl">');
+    expect(countryHeHtml).toContain('<link rel="manifest" href="/manifest.webmanifest" />');
     expect(extractMetaContent(countryHeHtml, "property", "og:locale")).toBe("he_IL");
     expect(extractMetaContent(countryHeHtml, "property", "og:url")).toBe(
       "https://namesis.netlify.app/?country=US&amp;lang=he",
@@ -1465,5 +1477,19 @@ describe("server/index dynamic social preview metadata and English OG image", ()
     expect(svgRes.status).toBe(200);
     expect(svgRes.headers.get("content-type")).toBe("image/svg+xml");
     expect(svgRes.headers.get("cache-control")).toBe(expectedCache);
+  });
+
+  it("serves /manifest.en.webmanifest with manifest MIME type, 1h cache-control, and English PWA metadata", async () => {
+    const res = await fetch(`${baseUrl}/manifest.en.webmanifest`);
+    expect(res.status).toBe(200);
+    expect(res.headers.get("content-type")).toBe("application/manifest+json; charset=utf-8");
+    expect(res.headers.get("cache-control")).toBe("public, max-age=3600");
+    expect(res.headers.get("x-content-type-options")).toBe("nosniff");
+
+    const manifest = (await res.json()) as Record<string, unknown>;
+    expect(manifest["id"]).toBe("/");
+    expect(manifest["lang"]).toBe("en");
+    expect(manifest["dir"]).toBe("ltr");
+    expect(manifest["start_url"]).toBe("/?lang=en");
   });
 });

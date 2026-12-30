@@ -9,7 +9,7 @@
  */
 
 import { loadUiLanguage, saveUiLanguage } from "@/network/storage";
-import { extractLocaleFromUrl } from "@/network/url";
+import { extractCountryHintFromUrl, extractLocaleFromUrl } from "@/network/url";
 import { recordChunkLoad } from "@/telemetry/bootBridge";
 import { isValidUiLocale, type UiLocale } from "@/types";
 import type { DeferredTranslationKey } from "./deferredHe";
@@ -138,10 +138,11 @@ export interface ResolveInitialLocaleOptions {
  * Resolves the initial UI locale:
  * 1. Explicit `?lang=he|en` query parameter in the URL (highest precedence for direct entry).
  * 2. Explicit persisted user choice in `namesis_ui_lang_v1`.
- * 3. Browser language preference (`navigator.languages` / `navigator.language`).
+ * 3. US country hint (`?country=US` or `?c=US`, with `country` taking precedence over `c`) -> `"en"`.
+ * 4. Browser language preference (`navigator.languages` / `navigator.language`).
  *    Skipped automatically in Vitest unless `browserLanguages` is explicitly
  *    provided so hermetic jsdom tests remain deterministic in Hebrew.
- * 4. Default `"he"`.
+ * 5. Default `"he"`.
  */
 export function resolveInitialLocale(options: ResolveInitialLocaleOptions = {}): UiLocale {
   const urlSearch =
@@ -160,6 +161,11 @@ export function resolveInitialLocale(options: ResolveInitialLocaleOptions = {}):
     return saved;
   }
 
+  const urlCountry = urlSearch ? extractCountryHintFromUrl(urlSearch) : null;
+  if (urlCountry === "US") {
+    return "en";
+  }
+
   if (options.browserLanguages !== undefined) {
     return parseBrowserLocale(options.browserLanguages) ?? "he";
   }
@@ -172,22 +178,28 @@ export function resolveInitialLocale(options: ResolveInitialLocaleOptions = {}):
 }
 
 /**
- * Applies `lang` and `dir` metadata to `document.documentElement`.
+ * Applies `lang`, `dir`, and manifest link metadata to `document`.
  */
 export function applyDocumentLocale(locale: UiLocale = activeLocale): void {
   if (typeof document === "undefined" || !document.documentElement) {
     return;
   }
+  const root = document.documentElement;
   const dir = getLocaleDir(locale);
-  if (document.documentElement.lang !== locale) {
-    document.documentElement.lang = locale;
+  if (root.lang !== locale) {
+    root.lang = locale;
   }
-  if (document.documentElement.dir !== dir) {
-    document.documentElement.dir = dir;
+  if (root.dir !== dir) {
+    root.dir = dir;
   }
   const browserBanner = document.getElementById("namesis-browser-banner");
   if (browserBanner && browserBanner.getAttribute("dir") !== dir) {
     browserBanner.setAttribute("dir", dir);
+  }
+  const manifestHref = `/manifest${locale === "en" ? ".en" : ""}.webmanifest`;
+  const manifestLink = document.querySelector<HTMLLinkElement>('link[rel="manifest"]');
+  if (manifestLink && manifestLink.getAttribute("href") !== manifestHref) {
+    manifestLink.setAttribute("href", manifestHref);
   }
 }
 
