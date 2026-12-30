@@ -1814,4 +1814,105 @@ describe("Country setting, validation, selectors, LTR input, and dynamic dataset
       }
     });
   });
+
+  describe("Room country propagation in Lobby invite panel and fresh guest invite deep links", () => {
+    it("updates Lobby invite QR code and share links immediately when room country switches between IL and US", async () => {
+      const qrMod = await import("qrcode");
+      const toDataURLSpy = vi.mocked(qrMod.default.toDataURL);
+      toDataURLSpy.mockClear();
+
+      const origClipboard = navigator.clipboard;
+      const writeText = vi.fn(async () => undefined);
+      Object.defineProperty(navigator, "clipboard", {
+        value: { writeText },
+        configurable: true,
+      });
+
+      const room = createRoomState("LBYQR", { country: "IL", hostPlays: false });
+      const lobby = createLobbyScreen(
+        room,
+        "host",
+        null,
+        "ready",
+        "https://namesis.netlify.app/",
+        "Host",
+        {
+          onUpdateSettings: vi.fn(),
+          onToggleHostPlays: vi.fn(),
+          onHostNicknameChange: vi.fn(),
+          onAddBot: vi.fn(),
+          onKickPlayer: vi.fn(),
+          onStartGame: vi.fn(),
+          onNotify: vi.fn(),
+        },
+      );
+      root.replaceChildren(lobby.element);
+
+      try {
+        await vi.waitFor(() => {
+          expect(toDataURLSpy).toHaveBeenLastCalledWith(
+            "https://namesis.netlify.app/?room=LBYQR",
+            expect.any(Object),
+          );
+        });
+
+        root.querySelector<HTMLButtonElement>("#btn-copy-invite")!.click();
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        expect(writeText).toHaveBeenLastCalledWith("https://namesis.netlify.app/?room=LBYQR");
+
+        // Switch room country to US without remounting Lobby
+        room.settings.country = "US";
+        lobby.patch(room, "ready");
+        await vi.waitFor(() => {
+          expect(toDataURLSpy).toHaveBeenLastCalledWith(
+            "https://namesis.netlify.app/?room=LBYQR&country=US",
+            expect.any(Object),
+          );
+        });
+
+        root.querySelector<HTMLButtonElement>("#btn-copy-invite")!.click();
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        expect(writeText).toHaveBeenLastCalledWith(
+          "https://namesis.netlify.app/?room=LBYQR&country=US",
+        );
+
+        // Switch room country back to IL without remounting Lobby
+        room.settings.country = "IL";
+        lobby.patch(room, "ready");
+        await vi.waitFor(() => {
+          expect(toDataURLSpy).toHaveBeenLastCalledWith(
+            "https://namesis.netlify.app/?room=LBYQR",
+            expect.any(Object),
+          );
+        });
+
+        root.querySelector<HTMLButtonElement>("#btn-copy-invite")!.click();
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        expect(writeText).toHaveBeenLastCalledWith("https://namesis.netlify.app/?room=LBYQR");
+      } finally {
+        lobby.dispose();
+        Object.defineProperty(navigator, "clipboard", {
+          value: origClipboard,
+          configurable: true,
+        });
+      }
+    });
+
+    it("initializes USA join screen for fresh guests opening ?room=ABCD&country=US", async () => {
+      window.history.replaceState({}, "", "/?room=ABCD&country=US");
+      const dispose = mountNamesisApp(root);
+      try {
+        await vi.waitFor(() => {
+          const roomInput = root.querySelector<HTMLInputElement>("#inp-room");
+          expect(roomInput?.value).toBe("ABCD");
+        });
+        const usCountryBtn = root.querySelector<HTMLButtonElement>("#btn-home-country-US");
+        const ilCountryBtn = root.querySelector<HTMLButtonElement>("#btn-home-country-IL");
+        expect(usCountryBtn?.getAttribute("aria-pressed")).toBe("true");
+        expect(ilCountryBtn?.getAttribute("aria-pressed")).toBe("false");
+      } finally {
+        dispose();
+      }
+    });
+  });
 });

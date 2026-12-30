@@ -20,6 +20,7 @@ import {
   resolvePlayerAvatar,
 } from "@/types";
 import relayHandler, { resetMemoryStoreForTests } from "../../server/room";
+import { buildSocialPreviewMetadata } from "../../server/socialPreview";
 import { createClientTransport } from "./clientTransport";
 import { createHostTransport, type HostTransportCallbacks } from "./hostTransport";
 import {
@@ -2045,8 +2046,55 @@ describe("network module", () => {
       expect(buildInviteUrl("https://namesis.app/game/?foo=1#bad", "k7p2m")).toBe(
         "https://namesis.app/game?room=K7P2M",
       );
+      expect(buildInviteUrl("https://namesis.netlify.app/", "ABCD", "US")).toBe(
+        "https://namesis.netlify.app/?room=ABCD&country=US",
+      );
+      expect(buildInviteUrl("https://namesis.app/game/?foo=1#bad", "k7p2m", " us ")).toBe(
+        "https://namesis.app/game?room=K7P2M&country=US",
+      );
+      expect(buildInviteUrl("https://namesis.netlify.app/", "ABCD", "IL")).toBe(
+        "https://namesis.netlify.app/?room=ABCD",
+      );
+      expect(buildInviteUrl("https://namesis.netlify.app/", "ABCD", "il")).toBe(
+        "https://namesis.netlify.app/?room=ABCD",
+      );
+      expect(buildInviteUrl("https://namesis.netlify.app/", "ABCD")).toBe(
+        "https://namesis.netlify.app/?room=ABCD",
+      );
+      expect(buildInviteUrl("https://namesis.netlify.app/", "ABCD", null)).toBe(
+        "https://namesis.netlify.app/?room=ABCD",
+      );
+      expect(buildInviteUrl("https://namesis.netlify.app/", "ABCD", "INVALID")).toBe(
+        "https://namesis.netlify.app/?room=ABCD",
+      );
       expect(buildInviteUrl("javascript:alert(1)", "K7P2M")).toBeNull();
+      expect(buildInviteUrl("javascript:alert(1)", "K7P2M", "US")).toBeNull();
       expect(buildInviteUrl("https://namesis.app/", "1")).toBeNull();
+      expect(buildInviteUrl("https://namesis.app/", "1", "US")).toBeNull();
+
+      // Verify USA invite URL produces English social preview metadata while Israel stays Hebrew
+      const usInviteUrl = buildInviteUrl("https://namesis.netlify.app/", "ABCD", "US")!;
+      expect(usInviteUrl).not.toContain("lang=");
+      const usPreview = buildSocialPreviewMetadata(
+        new URL(usInviteUrl).searchParams,
+        "https://namesis.netlify.app",
+      );
+      expect(usPreview).not.toBeNull();
+      expect(usPreview?.ogLocale).toBe("en_US");
+      expect(usPreview?.ogImageUrl).toBe("https://namesis.netlify.app/og-image-en.jpg");
+      expect(usPreview?.ogUrl).toBe("https://namesis.netlify.app/?room=ABCD&country=US");
+      expect(usPreview?.title).toContain("Join Namesis Room ABCD");
+      expect(usPreview?.description).toContain("live multiplayer room ABCD");
+
+      const ilInviteUrl = buildInviteUrl("https://namesis.netlify.app/", "ABCD", "IL")!;
+      const ilPreview = buildSocialPreviewMetadata(
+        new URL(ilInviteUrl).searchParams,
+        "https://namesis.netlify.app",
+      );
+      expect(ilPreview).not.toBeNull();
+      expect(ilPreview?.ogLocale).toBe("he_IL");
+      expect(ilPreview?.ogImageUrl).toBe("https://namesis.netlify.app/og-image.jpg");
+      expect(ilPreview?.ogUrl).toBe("https://namesis.netlify.app/?room=ABCD");
 
       expect(buildCountryShareUrl("https://namesis.app", "US")).toBe(
         "https://namesis.app/?country=US",

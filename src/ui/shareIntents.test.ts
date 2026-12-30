@@ -370,4 +370,150 @@ describe("createShareActionRow and multi-channel surface integration", () => {
     expect(root.querySelector("#btn-modal-invite-x")).not.toBeNull();
     modal.close();
   });
+
+  it("propagates room country across QR, copy, Web Share, and social intents in createInvitePanel and regenerates on update", async () => {
+    await setLocale("en");
+    const qrMod = await import("qrcode");
+    const toDataURLSpy = vi.mocked(qrMod.default.toDataURL);
+    toDataURLSpy.mockClear();
+
+    const shareSpy = vi.fn(async () => undefined);
+    Object.defineProperty(navigator, "share", { value: shareSpy, configurable: true });
+    const writeText = vi.fn(async () => undefined);
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText },
+      configurable: true,
+    });
+    const openSpy = vi.spyOn(window, "open").mockReturnValue(null);
+    const onNotify = vi.fn();
+
+    const panel = createInvitePanel({
+      roomCode: "USA99",
+      baseUrl: "https://namesis.app/",
+      country: "US",
+      onNotify,
+      ids: {
+        copyLinkBtn: "btn-us-copy-link",
+        shareLinkBtn: "btn-us-share-link",
+        whatsappBtn: "btn-us-wa",
+        telegramBtn: "btn-us-tg",
+        xBtn: "btn-us-x",
+      },
+    });
+    root.replaceChildren(panel.element);
+
+    await vi.waitFor(() => {
+      expect(toDataURLSpy).toHaveBeenCalledWith(
+        "https://namesis.app/?room=USA99&country=US",
+        expect.any(Object),
+      );
+    });
+
+    // Copy link includes country=US
+    root.querySelector<HTMLButtonElement>("#btn-us-copy-link")!.click();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(writeText).toHaveBeenLastCalledWith("https://namesis.app/?room=USA99&country=US");
+
+    // Web Share payload includes country=US and no lang=
+    root.querySelector<HTMLButtonElement>("#btn-us-share-link")!.click();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(shareSpy).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        url: "https://namesis.app/?room=USA99&country=US",
+      }),
+    );
+
+    // Direct social intents include country=US
+    root.querySelector<HTMLButtonElement>("#btn-us-wa")!.click();
+    expect(decodeURIComponent(String(openSpy.mock.calls.at(-1)?.[0] ?? ""))).toContain(
+      "https://namesis.app/?room=USA99&country=US",
+    );
+    root.querySelector<HTMLButtonElement>("#btn-us-tg")!.click();
+    expect(String(openSpy.mock.calls.at(-1)?.[0] ?? "")).toContain(
+      encodeURIComponent("https://namesis.app/?room=USA99&country=US"),
+    );
+    root.querySelector<HTMLButtonElement>("#btn-us-x")!.click();
+    expect(String(openSpy.mock.calls.at(-1)?.[0] ?? "")).toContain(
+      encodeURIComponent("https://namesis.app/?room=USA99&country=US"),
+    );
+
+    // Updating without country (undefined) preserves currentCountry ("US") without regenerating QR
+    const callsBeforeUndefinedUpdate = toDataURLSpy.mock.calls.length;
+    panel.update("USA99", "https://namesis.app/", true, false);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(toDataURLSpy.mock.calls.length).toBe(callsBeforeUndefinedUpdate);
+    root.querySelector<HTMLButtonElement>("#btn-us-copy-link")!.click();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(writeText).toHaveBeenLastCalledWith("https://namesis.app/?room=USA99&country=US");
+
+    // Switching country to IL regenerates QR without country param and updates copy link
+    panel.update("USA99", "https://namesis.app/", true, false, "IL");
+    await vi.waitFor(() => {
+      expect(toDataURLSpy).toHaveBeenLastCalledWith(
+        "https://namesis.app/?room=USA99",
+        expect.any(Object),
+      );
+    });
+    root.querySelector<HTMLButtonElement>("#btn-us-copy-link")!.click();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(writeText).toHaveBeenLastCalledWith("https://namesis.app/?room=USA99");
+
+    panel.dispose();
+  });
+
+  it("propagates room country in openRoomInviteModal and preserves it across lock and spectator updates", async () => {
+    await setLocale("en");
+    const qrMod = await import("qrcode");
+    const toDataURLSpy = vi.mocked(qrMod.default.toDataURL);
+    toDataURLSpy.mockClear();
+
+    Object.defineProperty(navigator, "share", { value: undefined, configurable: true });
+    const writeText = vi.fn(async () => undefined);
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText },
+      configurable: true,
+    });
+    const openSpy = vi.spyOn(window, "open").mockReturnValue(null);
+
+    const modal = openRoomInviteModal(root, {
+      roomCode: "MIDUS",
+      baseUrl: "https://namesis.app/",
+      country: "US",
+      canToggleLock: true,
+      isLocked: false,
+      onToggleLock: vi.fn(),
+      canToggleSpectators: true,
+      allowSpectators: true,
+      onToggleSpectators: vi.fn(),
+      onNotify: vi.fn(),
+    });
+
+    await vi.waitFor(() => {
+      expect(toDataURLSpy).toHaveBeenCalledWith(
+        "https://namesis.app/?room=MIDUS&country=US",
+        expect.any(Object),
+      );
+    });
+
+    // Toggle lock & spectators and verify country=US is preserved across all share actions
+    modal.updateLockState(true);
+    modal.updateSpectatorsAllowed(false);
+
+    root.querySelector<HTMLButtonElement>("#btn-modal-copy-invite")!.click();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(writeText).toHaveBeenLastCalledWith("https://namesis.app/?room=MIDUS&country=US");
+
+    root.querySelector<HTMLButtonElement>("#btn-modal-share-invite")!.click();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(writeText).toHaveBeenLastCalledWith(
+      "Come play Namesis! Room code: MIDUS\nhttps://namesis.app/?room=MIDUS&country=US",
+    );
+
+    root.querySelector<HTMLButtonElement>("#btn-modal-invite-whatsapp")!.click();
+    expect(decodeURIComponent(String(openSpy.mock.calls.at(-1)?.[0] ?? ""))).toContain(
+      "https://namesis.app/?room=MIDUS&country=US",
+    );
+
+    modal.close();
+  });
 });
