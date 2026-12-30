@@ -8,6 +8,7 @@
     name="description"
     content="משחק מסיבות בזמן אמת — בחרו את השם הפרטי הכי נדיר ונצחו את החברים! Real-time multiplayer rare names party game."
   />
+  <meta name="google-site-verification" content="6RdnFoG7vTSygpWTnMPPCxoxgDWT16Dn8CbpmNGobxE" />
   <meta name="theme-color" content="#1e1b4b" />
   <meta name="color-scheme" content="dark" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
@@ -17,38 +18,83 @@
     // biome-ignore lint/complexity/useArrowFunction: pre-paint ES5 IIFE must run in legacy browsers without ES6 syntax
     (function () {
       var locale = "he";
+      var urlLang = null;
+      var search = "";
+      var pairs;
+      var pair;
+      var eqIdx;
+      var key;
+      var val;
       var saved = null;
       var langs;
       var i;
       var code;
       try {
-        if (window.localStorage) {
-          saved = window.localStorage.getItem("namesis_ui_lang_v1");
-        }
-      } catch (_err) {
-        saved = null;
-      }
-      if (saved === "he" || saved === "en") {
-        locale = saved;
-      } else if (typeof navigator !== "undefined") {
-        langs =
-          Object.prototype.toString.call(navigator.languages) === "[object Array]" &&
-          navigator.languages.length > 0
-            ? navigator.languages
-            : navigator.language
-              ? [navigator.language]
-              : [];
-        for (i = 0; i < langs.length; i++) {
-          code = String(langs[i] || "")
-            .replace(/^\s+|\s+$/g, "")
-            .toLowerCase();
-          if (code === "he" || code.indexOf("he-") === 0 || code.indexOf("iw") === 0) {
-            locale = "he";
-            break;
+        if (window.location && typeof window.location.search === "string") {
+          search = window.location.search;
+          if (search.charAt(0) === "?") {
+            search = search.slice(1);
           }
-          if (code === "en" || code.indexOf("en-") === 0) {
-            locale = "en";
-            break;
+          if (search) {
+            pairs = search.split("&");
+            for (i = 0; i < pairs.length; i++) {
+              pair = pairs[i];
+              if (!pair) {
+                continue;
+              }
+              eqIdx = pair.indexOf("=");
+              key = eqIdx >= 0 ? pair.slice(0, eqIdx) : pair;
+              if (key === "lang") {
+                val = eqIdx >= 0 ? pair.slice(eqIdx + 1) : "";
+                try {
+                  val = decodeURIComponent(val.replace(/\+/g, " "));
+                } catch (_decodeErr) {
+                  // Ignore malformed percent-encoding
+                }
+                val = val.replace(/^\s+|\s+$/g, "").toLowerCase();
+                if (val === "he" || val === "en") {
+                  urlLang = val;
+                }
+                break;
+              }
+            }
+          }
+        }
+      } catch (_urlErr) {
+        urlLang = null;
+      }
+      if (urlLang) {
+        locale = urlLang;
+      } else {
+        try {
+          if (window.localStorage) {
+            saved = window.localStorage.getItem("namesis_ui_lang_v1");
+          }
+        } catch (_err) {
+          saved = null;
+        }
+        if (saved === "he" || saved === "en") {
+          locale = saved;
+        } else if (typeof navigator !== "undefined") {
+          langs =
+            Object.prototype.toString.call(navigator.languages) === "[object Array]" &&
+            navigator.languages.length > 0
+              ? navigator.languages
+              : navigator.language
+                ? [navigator.language]
+                : [];
+          for (i = 0; i < langs.length; i++) {
+            code = String(langs[i] || "")
+              .replace(/^\s+|\s+$/g, "")
+              .toLowerCase();
+            if (code === "he" || code.indexOf("he-") === 0 || code.indexOf("iw") === 0) {
+              locale = "he";
+              break;
+            }
+            if (code === "en" || code.indexOf("en-") === 0) {
+              locale = "en";
+              break;
+            }
           }
         }
       }
@@ -67,6 +113,7 @@
   <!-- Canonical & Internationalization (self-referencing hreflang) -->
   <link rel="canonical" href="https://namesis.netlify.app/" />
   <link rel="alternate" hreflang="he-IL" href="https://namesis.netlify.app/" />
+  <link rel="alternate" hreflang="en" href="https://namesis.netlify.app/?lang=en" />
   <link rel="alternate" hreflang="x-default" href="https://namesis.netlify.app/" />
 
   <!-- Structured Data (VideoGame & WebApplication) -->
@@ -659,7 +706,7 @@
     <section
       id="namesis-static-overview"
       class="namesis-static-overview"
-      aria-labelledby="namesis-overview-heading"
+      aria-labelledby="namesis-overview-heading namesis-overview-heading-en"
     >
       <div class="namesis-overview-card">
         <div class="namesis-overview-section" dir="rtl" lang="he">
@@ -687,10 +734,13 @@
         </div>
         <hr class="namesis-overview-divider" aria-hidden="true" />
         <div class="namesis-overview-section" dir="ltr" lang="en">
-          <h2 class="namesis-overview-heading">About Namesis — The Rare Names Party Game</h2>
+          <h2 class="namesis-overview-heading" id="namesis-overview-heading-en">
+            About Namesis — The Rare Names Party Game
+          </h2>
           <p class="namesis-overview-copy">
             Namesis is a real-time trivia and party game played across 5 timed rounds. Pick the rarest real first name that satisfies each round's constraint to earn rarity points—duplicate guesses with another player score 0.
           </p>
+          <h3 class="namesis-overview-subheading">Game Modes</h3>
           <ul class="namesis-overview-list">
             <li>
               <strong>Solo Quick Play:</strong> jump straight into a match against smart bots.
@@ -782,7 +832,7 @@
         </section>
         <section
           class="namesis-overview-card"
-          aria-labelledby="namesis-noscript-guide-heading"
+          aria-labelledby="namesis-noscript-guide-heading namesis-noscript-guide-heading-en"
           style="background:rgba(24,28,52,0.88);color:#f8fafc;"
         >
           <div class="namesis-overview-section" dir="rtl" lang="he">
@@ -810,10 +860,13 @@
           </div>
           <hr class="namesis-overview-divider" aria-hidden="true" />
           <div class="namesis-overview-section" dir="ltr" lang="en">
-            <h2 class="namesis-overview-heading">How to Play Namesis</h2>
+            <h2 class="namesis-overview-heading" id="namesis-noscript-guide-heading-en">
+              How to Play Namesis
+            </h2>
             <p class="namesis-overview-copy">
               Namesis is a 5-round timed party game where players pick the rarest real first name matching each round's constraint. Rarer names earn higher scores, while duplicate guesses score 0.
             </p>
+            <h3 class="namesis-overview-subheading">Game Modes &amp; Datasets</h3>
             <ul class="namesis-overview-list">
               <li>
                 <strong>Solo Quick Play:</strong> play immediately against smart bots.
