@@ -2,7 +2,12 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, type Mock, vi } from "vitest";
 import { resetI18nForTests, setLocale } from "@/i18n";
-import { type DiagnosticRecord, registerDiagnosticSink } from "@/telemetry/diagnostics";
+import {
+  __resetDiagnosticsForTests,
+  type DiagnosticRecord,
+  registerDiagnosticSink,
+  reportDiagnostic,
+} from "@/telemetry/diagnostics";
 import { __resetErrorReporterForTests } from "@/telemetry/errorReporter";
 import {
   canRegisterServiceWorker,
@@ -656,10 +661,44 @@ describe("src/main.ts startup & runtime error recovery", () => {
     expect(toastBanner.dataset.toastTag).toBe("sw-update");
     expect(toastBanner.textContent).toContain("גרסה חדשה של Namesis זמינה");
 
-    // Clicking update button without a waiting SW falls back to cooldown-guarded reload
+    // Clicking update button without a waiting SW reloads directly without gating on sessionStorage
     toastBanner.querySelector<HTMLButtonElement>('[data-toast-action="true"]')?.click();
     expect(reloadSpy).toHaveBeenCalledTimes(1);
-    expect(window.sessionStorage.getItem(PRELOAD_RELOAD_STORAGE_KEY)).not.toBeNull();
+  });
+
+  it("reloads on explicit Update toast click after active-room vite:preloadError even when sessionStorage is blocked", () => {
+    const reloadSpy = vi.fn();
+    vi.spyOn(Storage.prototype, "getItem").mockImplementation(() => {
+      throw new DOMException("Storage disabled", "SecurityError");
+    });
+    vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
+      throw new DOMException("Storage disabled", "SecurityError");
+    });
+    vi.spyOn(Storage.prototype, "removeItem").mockImplementation(() => {
+      throw new DOMException("Storage disabled", "SecurityError");
+    });
+
+    cleanup = initAppBootstrap({ reload: reloadSpy });
+
+    // Automatic preload error outside active rooms stays suppressed when sessionStorage is blocked
+    const homePreloadEvent = new Event("vite:preloadError", { cancelable: true });
+    window.dispatchEvent(homePreloadEvent);
+    expect(reloadSpy).not.toHaveBeenCalled();
+
+    // Enter Solo Lobby (active room session) and trigger preload error -> shows sw-update toast
+    root.querySelector<HTMLButtonElement>("#btn-solo-quick-play")?.click();
+    const roomPreloadEvent = new Event("vite:preloadError", { cancelable: true });
+    window.dispatchEvent(roomPreloadEvent);
+    expect(roomPreloadEvent.defaultPrevented).toBe(true);
+    expect(reloadSpy).not.toHaveBeenCalled();
+
+    const toastBanner = root.querySelector<HTMLElement>("#toast-banner")!;
+    expect(toastBanner.classList.contains("opacity-100")).toBe(true);
+    expect(toastBanner.dataset.toastTag).toBe("sw-update");
+
+    // Explicit user click on Update must reload reliably even though sessionStorage throws
+    toastBanner.querySelector<HTMLButtonElement>('[data-toast-action="true"]')?.click();
+    expect(reloadSpy).toHaveBeenCalledTimes(1);
   });
 
   it("reports app.sw_register diagnostic when boot-time registerServiceWorker rejects", async () => {
@@ -1159,6 +1198,56 @@ describe("index.html async fonts, pre-paint localization, noscript, and PWA meta
       window.history.replaceState({}, "", "/");
       document.body.innerHTML = "";
       delete window.__NAMESIS_BOOT__;
+      if (originalSendBeacon) {
+        Object.defineProperty(navigator, "sendBeacon", originalSendBeacon);
+      } else {
+        delete (navigator as { sendBeacon?: unknown }).sendBeacon;
+      }
+    }
+  });
+
+  it("skips automatic diagnostic sink registration in Vitest by default and unregisters it on bootstrap cleanup when enabled", () => {
+    __resetDiagnosticsForTests();
+    const originalSendBeacon = Object.getOwnPropertyDescriptor(navigator, "sendBeacon");
+    const sendBeaconSpy = vi.fn(() => true);
+    Object.defineProperty(navigator, "sendBeacon", {
+      configurable: true,
+      value: sendBeaconSpy,
+    });
+
+    try {
+      document.body.innerHTML = '<div id="app"></div>';
+
+      // Default Vitest bootstrap skips automatic diagnostic sink registration
+      const defaultCleanup = initAppBootstrap({
+        mount: vi.fn(() => () => {}),
+        reload: vi.fn(),
+      });
+      reportDiagnostic("app.test_default", new Error("Should stay quiet in Vitest"), {
+        level: "error",
+      });
+      expect(sendBeaconSpy).toHaveBeenCalledTimes(0);
+      defaultCleanup();
+
+      // Enabling diagnosticTelemetry registers the sink and bootstrap cleanup removes it
+      const activeCleanup = initAppBootstrap({
+        mount: vi.fn(() => () => {}),
+        reload: vi.fn(),
+        diagnosticTelemetry: { allowInTest: true, warnSampleRate: 1 },
+      });
+      reportDiagnostic("app.test_enabled", new Error("Forwarded during active bootstrap"), {
+        level: "error",
+      });
+      expect(sendBeaconSpy).toHaveBeenCalledTimes(1);
+
+      activeCleanup();
+      reportDiagnostic("app.test_disposed", new Error("Not forwarded after cleanup"), {
+        level: "error",
+      });
+      expect(sendBeaconSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      __resetDiagnosticsForTests();
+      document.body.innerHTML = "";
       if (originalSendBeacon) {
         Object.defineProperty(navigator, "sendBeacon", originalSendBeacon);
       } else {

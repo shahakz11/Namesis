@@ -41,8 +41,7 @@ import {
   getSpicyActiveConstraintIds,
   normalizeCustomConstraintPool,
 } from "@/engine/constraints";
-import { getLocale, getLocaleDir, registerHeCatalog, t, tLocale, type UiLocale } from "@/i18n";
-import { deferredHeCatalog } from "@/i18n/deferredHe";
+import { getLocale, getLocaleDir, t, tLocale, type UiLocale } from "@/i18n";
 import {
   buildRulePresetUrl,
   deleteRulePreset,
@@ -53,8 +52,6 @@ import {
   saveRulePreset,
 } from "@/network/rulePresets";
 import { detectSafeBaseUrl } from "@/network/url";
-
-registerHeCatalog(deferredHeCatalog);
 
 import {
   type AppRole,

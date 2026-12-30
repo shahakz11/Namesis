@@ -82,7 +82,16 @@ describe("deferred English gating for lazy UI loaders and Home screen", () => {
 
     for (const loader of loaders) {
       expect(loader.requiresDeferredEn).toBe(true);
-      // Cached modules are still returned synchronously in Hebrew
+      expect(loader.requiresDeferredHe).toBe(true);
+      // With deferredHe unloaded in Hebrew, get() must return null
+      expect(loader.get()).toBeNull();
+    }
+
+    // Once deferredHe is loaded, cached modules are returned synchronously in Hebrew
+    await i18n.ensureDeferredHebrewCatalog();
+    expect(i18n.isDeferredHebrewCatalogLoaded()).toBe(true);
+
+    for (const loader of loaders) {
       expect(loader.get()).not.toBeNull();
     }
 

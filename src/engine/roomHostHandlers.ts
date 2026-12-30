@@ -120,11 +120,13 @@ export function createHostRoomEventHandlers(ctx: HostRoomEventContext): HostRoom
     ctx.broadcastHostRoom({ immediateStorage: true });
   };
 
-  const resolveMutableLobbyHumanPlayer = (
+  const resolveMutableHumanPlayer = (
     playerId: string,
+    allowPodium = false,
   ): { room: RoomState; target: Player } | null => {
     const room = ctx.getRoom();
-    if (!room || !ctx.isHost() || room.phase !== "lobby") return null;
+    const isAllowedPhase = room?.phase === "lobby" || (allowPodium && room?.phase === "podium");
+    if (!room || !ctx.isHost() || !isAllowedPhase) return null;
     if (isReservedLocalPlayerId(playerId)) return null;
     if (getOwnRecordValue(room.spectators, playerId)) return null;
     const target = getOwnRecordValue(room.players, playerId);
@@ -264,7 +266,7 @@ export function createHostRoomEventHandlers(ctx: HostRoomEventContext): HostRoom
 
     onClientUpdateAvatar: (playerId, avatarEmoji, avatarColor) => {
       if (!isValidAvatarEmoji(avatarEmoji) || !isValidAvatarColor(avatarColor)) return;
-      const resolved = resolveMutableLobbyHumanPlayer(playerId);
+      const resolved = resolveMutableHumanPlayer(playerId);
       if (!resolved) return;
       const { target } = resolved;
       if (target.avatarEmoji === avatarEmoji && target.avatarColor === avatarColor) return;
@@ -275,7 +277,7 @@ export function createHostRoomEventHandlers(ctx: HostRoomEventContext): HostRoom
     },
 
     onClientUpdateNickname: (playerId, nextNickname) => {
-      const resolvedPlayer = resolveMutableLobbyHumanPlayer(playerId);
+      const resolvedPlayer = resolveMutableHumanPlayer(playerId);
       if (!resolvedPlayer) return;
       const { room, target } = resolvedPlayer;
       const trimmed = nextNickname.trim().slice(0, 18);
@@ -293,7 +295,7 @@ export function createHostRoomEventHandlers(ctx: HostRoomEventContext): HostRoom
     },
 
     onClientSetReady: (playerId, ready) => {
-      const resolved = resolveMutableLobbyHumanPlayer(playerId);
+      const resolved = resolveMutableHumanPlayer(playerId, true);
       if (!resolved?.target.connected) return;
       const { target } = resolved;
       if (Boolean(target.ready) === ready) return;

@@ -7,8 +7,7 @@
 
 import { Sparkles, Zap } from "lucide";
 import { getConstraintById } from "@/engine";
-import { registerHeCatalog, t } from "@/i18n";
-import { deferredHeCatalog } from "@/i18n/deferredHe";
+import { t } from "@/i18n";
 import {
   DEFAULT_COUNTRY_CODE,
   type RoomState,
@@ -17,8 +16,6 @@ import {
 } from "@/types";
 import { applyUiLocaleAttributes } from "../bidi";
 import { el, icon } from "../dom";
-
-registerHeCatalog(deferredHeCatalog);
 
 export interface CountdownOptions {
   locale?: UiLocale;

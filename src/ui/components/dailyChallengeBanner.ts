@@ -7,12 +7,9 @@
 
 import { Play, Share2, Trophy, X } from "lucide";
 import { getDailyPuzzleNumber } from "@/engine/dailyDate";
-import { registerHeCatalog, t } from "@/i18n";
-import { deferredHeCatalog } from "@/i18n/deferredHe";
+import { t } from "@/i18n";
 import type { DailyChallengeDeepLink } from "@/network/url";
 import { el, formatNumber, icon } from "../dom";
-
-registerHeCatalog(deferredHeCatalog);
 
 export interface DailyChallengeBannerOptions {
   challenge: DailyChallengeDeepLink;

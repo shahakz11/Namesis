@@ -45,6 +45,7 @@ import {
   hasExtraHeCatalog,
   hasTranslationKey,
   isDeferredEnglishCatalogLoaded,
+  isDeferredHebrewCatalogLoaded,
   setLocale,
   subscribeLocale,
   type TranslationKey,
@@ -142,6 +143,7 @@ import {
   clientTransportLoader,
   constraintsLoader,
   countdownScreenLoader,
+  dailyChallengeBannerLoader,
   dailyEngineLoader,
   databaseLoader,
   hostStatusBannerLoader,
@@ -157,6 +159,7 @@ import {
   resultsScreenLoader,
   roomEngineLoader,
   scoringLoader,
+  soloCareerStripLoader,
 } from "./lazyModules";
 import type {
   BlockedPlayersModalHandle,
@@ -178,6 +181,7 @@ import { createSwUpdateCoordinator, type SwUpdateCoordinator } from "./swUpdate"
 export interface ToastAction {
   label: string;
   ariaLabel?: string;
+  disabled?: boolean;
   onClick: () => void;
 }
 
@@ -202,9 +206,18 @@ export interface ToastController {
   dispose: () => void;
 }
 
+export interface ToastControllerOptions {
+  onIdle?: (closedTag: string | null) => void;
+}
+
 const TOAST_STICKY_FOOTER_GAP_PX = 12;
 
-export function createToastController(root: HTMLElement, modalRoot: HTMLElement): ToastController {
+export function createToastController(
+  root: HTMLElement,
+  modalRoot: HTMLElement,
+  options?: ToastControllerOptions,
+): ToastController {
+  const onIdle = options?.onIdle;
   interface ToastSlotState {
     el: HTMLElement;
     timeout: number | null;
@@ -397,6 +410,8 @@ export function createToastController(root: HTMLElement, modalRoot: HTMLElement)
   };
 
   const dismissSlot = (slot: ToastSlotState, immediate: boolean, afterHide?: () => void): void => {
+    const wasVisible = slot.visible;
+    const closedTag = slot.tag;
     clearSlotTimeouts(slot);
     slot.visible = false;
     slot.persistAcrossNav = false;
@@ -410,6 +425,9 @@ export function createToastController(root: HTMLElement, modalRoot: HTMLElement)
       slot.el.replaceChildren();
       syncContainerHide(true);
       afterHide?.();
+      if (wasVisible && !disposed && !slot.visible) {
+        onIdle?.(closedTag);
+      }
       return;
     }
     syncContainerHide(false);
@@ -422,6 +440,9 @@ export function createToastController(root: HTMLElement, modalRoot: HTMLElement)
         toastRegion.hidden = true;
       }
       afterHide?.();
+      if (wasVisible && !disposed && !slot.visible) {
+        onIdle?.(closedTag);
+      }
     }, 200);
   };
 
@@ -528,14 +549,16 @@ export function createToastController(root: HTMLElement, modalRoot: HTMLElement)
         "button",
         {
           className:
-            "min-h-[44px] px-3.5 rounded-full bg-amber-400/20 hover:bg-amber-400/30 border border-amber-400/40 text-amber-200 font-bold text-xs shrink-0 active:scale-95 transition inline-flex items-center justify-center whitespace-nowrap focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber-400",
+            "min-h-[44px] px-3.5 rounded-full bg-amber-400/20 hover:bg-amber-400/30 border border-amber-400/40 text-amber-200 font-bold text-xs shrink-0 active:scale-95 disabled:opacity-60 disabled:cursor-wait disabled:hover:bg-amber-400/20 disabled:active:scale-100 transition inline-flex items-center justify-center whitespace-nowrap focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber-400",
           attrs: {
             type: "button",
             ...(action.ariaLabel ? { "aria-label": action.ariaLabel } : {}),
+            ...(action.disabled ? { disabled: true } : {}),
           },
           dataset: { toastAction: "true" },
           on: {
             click: () => {
+              if (action.disabled) return;
               action.onClick();
             },
           },
@@ -825,8 +848,10 @@ function runDeferredModule<T>(
 ): void {
   const needsDeferredEn =
     Boolean(loader.requiresDeferredEn) && getLocale() === "en" && !isDeferredEnglishCatalogLoaded();
+  const needsDeferredHe =
+    Boolean(loader.requiresDeferredHe) && getLocale() === "he" && !isDeferredHebrewCatalogLoaded();
   const loaded = loader.get();
-  if (loaded && !needsDeferredEn) {
+  if (loaded && !needsDeferredEn && !needsDeferredHe) {
     onLoaded(loaded, false);
     return;
   }
@@ -1338,7 +1363,18 @@ export function mountNamesisApp(
 
   const modalRoot = el("div", { id: "modal-root" });
 
-  const toastController = createToastController(root, modalRoot);
+  const SW_UPDATE_TOAST_TAG = "sw-update";
+  let lastUpdateToastApplying: boolean | null = null;
+  const toastController = createToastController(root, modalRoot, {
+    onIdle: (closedTag) => {
+      if (
+        closedTag !== SW_UPDATE_TOAST_TAG &&
+        !toastController.getActiveTag()?.startsWith("kick-unblock:")
+      ) {
+        syncUpdateToastVisibility();
+      }
+    },
+  });
   const toastRegion = toastController.element;
   const showToast = toastController.showToast;
   const syncToastBottomOffset = toastController.syncBottomOffset;
@@ -1347,17 +1383,22 @@ export function mountNamesisApp(
   const pwaInstall = options.pwaInstall ?? createPwaInstallController();
   const ownsSwUpdate = !options.swUpdate;
   const swUpdate = options.swUpdate ?? createSwUpdateCoordinator({ reload: reloadPage });
-  const SW_UPDATE_TOAST_TAG = "sw-update";
 
   const syncUpdateToastVisibility = (forceRefreshCopy = false): void => {
     if (disposed) return;
     const state = swUpdate.getState();
     if (state.shouldShowPrompt) {
-      if (forceRefreshCopy || toastController.getActiveTag() !== SW_UPDATE_TOAST_TAG) {
+      if (
+        forceRefreshCopy ||
+        toastController.getActiveTag() !== SW_UPDATE_TOAST_TAG ||
+        lastUpdateToastApplying !== state.applyingUpdate
+      ) {
+        lastUpdateToastApplying = state.applyingUpdate;
         showToast(t("pwa.updateAvailableToast"), {
           action: {
-            label: t("pwa.updateAction"),
-            ariaLabel: t("pwa.updateActionAria"),
+            label: state.applyingUpdate ? t("pwa.updateApplyingAction") : t("pwa.updateAction"),
+            ...(state.applyingUpdate ? {} : { ariaLabel: t("pwa.updateActionAria") }),
+            disabled: state.applyingUpdate,
             onClick: () => {
               swUpdate.applyUpdate();
             },
@@ -1376,6 +1417,7 @@ export function mountNamesisApp(
       }
       return;
     }
+    lastUpdateToastApplying = null;
     toastController.dismissToastByTag(SW_UPDATE_TOAST_TAG);
   };
 
@@ -1842,19 +1884,20 @@ export function mountNamesisApp(
           const hasDeferredHomeWidgets =
             screen === "home" &&
             (Boolean(pendingDailyChallenge) ||
+              Boolean(soloCareerStripLoader.get()) ||
+              Boolean(dailyChallengeBannerLoader.get()) ||
+              Boolean(importedPresetBannerLoader.get()) ||
               Boolean(
                 root.querySelector(
-                  "#home-solo-stats-strip, #home-solo-stats-strip-slot, #home-daily-challenge-banner, #home-daily-challenge-banner-slot, #home-avatar-picker:not([hidden])",
+                  "#home-solo-stats-strip, #home-solo-stats-strip-slot, #home-daily-challenge-banner, #home-daily-challenge-banner-slot, #home-imported-preset-banner, #home-avatar-picker:not([hidden])",
                 ),
               ));
-          const localeOptions =
-            nextLocale === "en" &&
-            (screen === "room" ||
-              Boolean(activeModal) ||
-              hasDeferredHomeWidgets ||
-              hasExtraHeCatalog())
-              ? { includeDeferred: true }
-              : undefined;
+          const hasActiveDeferredUi =
+            screen === "room" ||
+            Boolean(activeModal) ||
+            hasDeferredHomeWidgets ||
+            (nextLocale === "en" && hasExtraHeCatalog());
+          const localeOptions = hasActiveDeferredUi ? { includeDeferred: true } : undefined;
           void setLocale(nextLocale, localeOptions)
             .then(() => {
               if (!disposed) {
@@ -6306,6 +6349,17 @@ export function mountNamesisApp(
             onNotify: showToast,
             onPlayCue: (cue) => playCue(cue),
             onKickPlayer: (pid) => kickPlayerFromRoom(pid),
+            onToggleReady: (ready) => {
+              if (room?.phase !== "podium") return;
+              if (role !== "player" || !localPlayerId || !clientTransport) return;
+              const sent = clientTransport.setReady?.(ready);
+              if (sent === false) return;
+              const selfPlayer = getOwnRecordValue(room.players, localPlayerId);
+              if (selfPlayer && !selfPlayer.isHost && !selfPlayer.isBot) {
+                selfPlayer.ready = ready;
+                podiumView.patch(room);
+              }
+            },
             onSendReaction: isSoloSession ? undefined : (emoji) => sendLocalReaction(emoji),
             onInstallClick: () => {
               handleInstallAction();

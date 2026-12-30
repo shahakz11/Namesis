@@ -4,11 +4,8 @@
  */
 
 import { Equal, Flame, Trophy } from "lucide";
-import { registerHeCatalog, t } from "@/i18n";
-import { deferredHeCatalog } from "@/i18n/deferredHe";
+import { t } from "@/i18n";
 import { el, formatNumber, icon } from "../dom";
-
-registerHeCatalog(deferredHeCatalog);
 
 export interface DailyChallengeComparisonOptions {
   playerScore: number;

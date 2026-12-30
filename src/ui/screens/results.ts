@@ -35,8 +35,7 @@ import {
   rankLeaderboard,
   type ShadowGuessEvaluation,
 } from "@/engine";
-import { formatLocalizedList, formatRankOrdinal, registerHeCatalog, t } from "@/i18n";
-import { deferredHeCatalog } from "@/i18n/deferredHe";
+import { formatLocalizedList, formatRankOrdinal, t } from "@/i18n";
 import {
   type AppRole,
   type AudioCue,
@@ -66,8 +65,6 @@ import { el, formatNumber, icon, isReducedMotion, syncActionButton } from "../do
 import { replaceChildrenPreservingFocus } from "../domFocus";
 import { nameInsightsCardLoader, nameInsightsDataLoader } from "../lazyModules";
 import { loadShadowGuess } from "../shadowGuessStore";
-
-registerHeCatalog(deferredHeCatalog);
 
 export type ResultsAutoAdvancePauseReason = "insights" | "kick";
 

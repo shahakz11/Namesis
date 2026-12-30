@@ -7,8 +7,7 @@
 
 import { Bookmark, Check, Crown, SlidersHorizontal, X } from "lucide";
 import { getCountryMeta } from "@/data/countryMeta";
-import { getLocaleDir, registerHeCatalog, t } from "@/i18n";
-import { deferredHeCatalog } from "@/i18n/deferredHe";
+import { getLocaleDir, t } from "@/i18n";
 import {
   MAX_SAVED_RULE_PRESETS_PER_COUNTRY,
   type RulePresetDeepLink,
@@ -17,8 +16,6 @@ import {
 import { el, icon, renderCountryLabel } from "../dom";
 
 export { extractRulePresetFromUrl } from "@/network/rulePresets";
-
-registerHeCatalog(deferredHeCatalog);
 
 export interface ImportedPresetBannerOptions {
   preset: RulePresetDeepLink;
