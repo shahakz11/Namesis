@@ -22,7 +22,7 @@ import {
   unifyFinalLetters,
 } from "@/engine/normalize";
 import { getLocale, t } from "@/i18n";
-import { recordShardFetch } from "@/telemetry/rum";
+import { recordShardFetch } from "@/telemetry/rumBridge";
 import { getNameInsightsShardIndex } from "./nameInsightsShard";
 
 export interface NameInsightsDecade {

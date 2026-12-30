@@ -13,16 +13,17 @@
  */
 
 import type { CountryCode } from "@/engine/normalize";
-import type { AppScreen, RoundPhase } from "@/types";
+import {
+  formatRumScreenPhase,
+  getRumScreenPhase,
+  type RumScreenPhase,
+  registerRumRecorders,
+  resetRumScreenPhase,
+  setRumScreenPhase,
+  VALID_SCREEN_PHASES,
+} from "./rumBridge";
 
-export type RumScreenPhase =
-  | "home"
-  | "room:lobby"
-  | "room:countdown"
-  | "room:input"
-  | "room:finalizing"
-  | "room:results"
-  | "room:podium";
+export { formatRumScreenPhase, getRumScreenPhase, type RumScreenPhase, setRumScreenPhase };
 
 export type RumDeviceClass = "mobile" | "tablet" | "desktop";
 
@@ -125,15 +126,6 @@ const VALID_NAVIGATION_TYPES: ReadonlySet<string> = new Set<RumNavigationType>([
   "prerender",
   "restore",
 ]);
-const VALID_SCREEN_PHASES: ReadonlySet<string> = new Set<RumScreenPhase>([
-  "home",
-  "room:lobby",
-  "room:countdown",
-  "room:input",
-  "room:finalizing",
-  "room:results",
-  "room:podium",
-]);
 const VALID_DEVICE_CLASSES: ReadonlySet<string> = new Set<RumDeviceClass>([
   "mobile",
   "tablet",
@@ -164,7 +156,6 @@ interface ActiveRumState {
   disposed: boolean;
 }
 
-let currentPhase: RumScreenPhase = "home";
 let activeState: ActiveRumState | null = null;
 let activeCleanup: (() => void) | null = null;
 
@@ -187,24 +178,6 @@ function nowRelativeMs(): number {
     // benign-catch: ignore restricted performance environments
   }
   return 0;
-}
-
-export function formatRumScreenPhase(screen: AppScreen, phase?: RoundPhase | null): RumScreenPhase {
-  if (screen === "room" && phase) {
-    const candidate = `room:${phase}`;
-    if (VALID_SCREEN_PHASES.has(candidate)) {
-      return candidate as RumScreenPhase;
-    }
-  }
-  return "home";
-}
-
-export function setRumScreenPhase(screen: AppScreen, phase?: RoundPhase | null): void {
-  currentPhase = formatRumScreenPhase(screen, phase);
-}
-
-export function getRumScreenPhase(): RumScreenPhase {
-  return currentPhase;
 }
 
 export function parseRumSampleRate(
@@ -534,7 +507,7 @@ export function recordChunkLoad(chunk: string, durationMs: number, outcome: "ok"
         chunk,
         durationMs,
         outcome,
-        phase: currentPhase,
+        phase: getRumScreenPhase(),
         ts: nowRelativeMs(),
       }),
     );
@@ -558,7 +531,7 @@ export function recordShardFetch(
         durationMs,
         outcome,
         ...(httpStatus !== undefined ? { httpStatus } : {}),
-        phase: currentPhase,
+        phase: getRumScreenPhase(),
         ts: nowRelativeMs(),
       }),
     );
@@ -566,6 +539,11 @@ export function recordShardFetch(
     // benign-catch: RUM telemetry must never throw
   }
 }
+
+registerRumRecorders({
+  recordChunkLoad,
+  recordShardFetch,
+});
 
 function defaultScheduleIdle(cb: () => void): () => void {
   if (typeof window === "undefined") {
@@ -653,7 +631,7 @@ export function initRumTelemetry(options: RumInitOptions = {}): () => void {
         rating: metric.rating,
         delta: metric.delta,
         navigationType: metric.navigationType,
-        phase: currentPhase,
+        phase: getRumScreenPhase(),
         ts: nowRelativeMs(),
       }),
     );
@@ -710,5 +688,5 @@ export function __resetRumForTests(): void {
   activeCleanup?.();
   activeCleanup = null;
   activeState = null;
-  currentPhase = "home";
+  resetRumScreenPhase();
 }
