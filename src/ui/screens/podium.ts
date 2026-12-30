@@ -87,9 +87,11 @@ import { createSoloCareerStrip } from "../components/soloCareerStrip";
 import { triggerConfetti } from "../confetti";
 import {
   el,
+  focusFirstAvailable,
   formatCount,
   formatNumber,
   icon,
+  isFocusWithin,
   isReducedMotion,
   transferFocusIfContained,
 } from "../dom";
@@ -1047,8 +1049,11 @@ export function createPodiumScreen(
   const podiumInsightsSlot = el("div", {
     id: "podium-insights-slot",
     className: "space-y-2",
-    attrs: { hidden: true },
+    attrs: { hidden: true, tabindex: "-1" },
   });
+
+  const getHighlightInspectButton = (name: string): HTMLButtonElement | null =>
+    highlightInspectButtons.find((entry) => entry.name === name)?.button ?? null;
 
   const scrollPodiumInsightsIntoView = (): void => {
     if (typeof podiumInsightsSlot.scrollIntoView === "function") {
@@ -1129,7 +1134,15 @@ export function createPodiumScreen(
     announcePolite(t("podium.insightsLoading"));
   };
 
-  const renderPodiumInsightsError = (failedName: string): void => {
+  const renderPodiumInsightsError = (
+    failedName: string,
+    restoreFocusAnchor: HTMLElement | null = null,
+  ): void => {
+    const shouldRestoreFocus = Boolean(
+      restoreFocusAnchor &&
+        typeof document !== "undefined" &&
+        document.activeElement === restoreFocusAnchor,
+    );
     const retryBtn = el(
       "button",
       {
@@ -1174,6 +1187,9 @@ export function createPodiumScreen(
       retryBtn,
     );
     podiumInsightsSlot.replaceChildren(errorCard);
+    if (shouldRestoreFocus) {
+      focusFirstAvailable(retryBtn, podiumInsightsSlot);
+    }
     announceAssertive(t("podium.insightsLoadError"));
   };
 
@@ -1191,7 +1207,13 @@ export function createPodiumScreen(
   const mountOrSelectPodiumInsights = (
     name: string,
     createCard: typeof import("../components/nameInsightsCard").createNameInsightsCard,
+    restoreFocusAnchor: HTMLElement | null = null,
   ): void => {
+    const shouldRestoreFocus = Boolean(
+      restoreFocusAnchor &&
+        typeof document !== "undefined" &&
+        document.activeElement === restoreFocusAnchor,
+    );
     if (!podiumInsightsHandle) {
       podiumInsightsHandle = createCard({
         candidates: podiumInsightCandidates,
@@ -1212,12 +1234,20 @@ export function createPodiumScreen(
     activeHighlightName = podiumInsightsHandle.getSelectedName() ?? name;
     podiumInsightsSlot.hidden = false;
     syncHighlightInspectButtons();
+    if (shouldRestoreFocus) {
+      const activeSwitcherBtn = podiumInsightsHandle.element.querySelector<HTMLButtonElement>(
+        '[data-winner-switch-index][aria-pressed="true"]',
+      );
+      const cardHeading = podiumInsightsHandle.element.querySelector<HTMLElement>("h2");
+      focusFirstAvailable(activeSwitcherBtn, cardHeading, podiumInsightsSlot);
+    }
     scrollPodiumInsightsIntoView();
   };
 
   const inspectHighlightName = (name: string, options?: { forceRetry?: boolean }): void => {
     if (!options?.forceRetry && !podiumInsightsSlot.hidden && activeHighlightName === name) {
       insightsLoadToken += 1;
+      transferFocusIfContained(podiumInsightsSlot, getHighlightInspectButton(name));
       podiumInsightsSlot.hidden = true;
       activeHighlightName = null;
       pendingHighlightName = null;
@@ -1228,11 +1258,20 @@ export function createPodiumScreen(
       return;
     }
 
+    const focusStartedInSlot = isFocusWithin(podiumInsightsSlot);
+    const temporaryFocusAnchor = focusStartedInSlot
+      ? transferFocusIfContained(
+          podiumInsightsSlot,
+          getHighlightInspectButton(name),
+          podiumInsightsSlot,
+        )
+      : null;
+
     const loadedCard = nameInsightsCardLoader.get();
     if (loadedCard) {
       insightsLoadToken += 1;
       pendingHighlightName = null;
-      mountOrSelectPodiumInsights(name, loadedCard.createNameInsightsCard);
+      mountOrSelectPodiumInsights(name, loadedCard.createNameInsightsCard, temporaryFocusAnchor);
       return;
     }
 
@@ -1258,7 +1297,7 @@ export function createPodiumScreen(
         }
         const targetName = pendingHighlightName;
         pendingHighlightName = null;
-        mountOrSelectPodiumInsights(targetName, mod.createNameInsightsCard);
+        mountOrSelectPodiumInsights(targetName, mod.createNameInsightsCard, temporaryFocusAnchor);
       })
       .catch(() => {
         // benign-catch: podium insights card load failure handled via inline error state
@@ -1273,7 +1312,7 @@ export function createPodiumScreen(
         const failedName = pendingHighlightName;
         pendingHighlightName = null;
         activeHighlightName = failedName;
-        renderPodiumInsightsError(failedName);
+        renderPodiumInsightsError(failedName, temporaryFocusAnchor);
         syncHighlightInspectButtons();
       });
   };

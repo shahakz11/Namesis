@@ -71,6 +71,7 @@ import {
   formatNumber,
   icon,
   renderCountryLabel,
+  setDisabledPreservingFocus,
   setFieldError,
   transferFocusIfContained,
 } from "../dom";
@@ -1365,7 +1366,7 @@ export function createHomeScreen(
     ariaDisabled: boolean,
   ): void => {
     if (!button) return;
-    button.disabled = disabled;
+    setDisabledPreservingFocus(button, disabled, soloBtn, roomInput, nickInput);
     if (ariaDisabled) {
       button.setAttribute("aria-disabled", "true");
     } else {

@@ -227,6 +227,8 @@ export function focusFirstAvailable(
   return null;
 }
 
+export type DisableableElement = HTMLElement & { disabled: boolean };
+
 /**
  * Safely transfers focus to the first available fallback target ONLY if `document.activeElement`
  * is currently inside `container`. Never steals focus when the user is focused elsewhere.
@@ -237,6 +239,26 @@ export function transferFocusIfContained(
 ): HTMLElement | null {
   if (!isFocusWithin(container)) return null;
   return focusFirstAvailable(...fallbacks);
+}
+
+/**
+ * Sets `control.disabled = disabled`. When `disabled` becomes `true` and keyboard focus is
+ * currently inside `control`, transfers focus to the first available fallback BEFORE disabling
+ * so `document.activeElement` never drops to `document.body`.
+ * Never steals focus when focus sits outside `control`.
+ */
+export function setDisabledPreservingFocus(
+  control: DisableableElement | null | undefined,
+  disabled: boolean,
+  ...fallbacks: ReadonlyArray<HTMLElement | null | undefined>
+): HTMLElement | null {
+  if (!control) return null;
+  let movedTo: HTMLElement | null = null;
+  if (disabled && isFocusWithin(control)) {
+    movedTo = focusFirstAvailable(...fallbacks.filter((candidate) => candidate !== control));
+  }
+  control.disabled = disabled;
+  return movedTo;
 }
 
 export type LucideIconNode = Parameters<typeof createLucideElement>[0];
