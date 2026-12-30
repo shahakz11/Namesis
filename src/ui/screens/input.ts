@@ -47,7 +47,11 @@ import {
   type UiLocale,
 } from "@/types";
 import { announceAssertive, announcePolite } from "../announcer";
-import { applyUiLocaleAttributes, syncCountryInputAttributes } from "../bidi";
+import {
+  applyCountryNameAttributes,
+  applyUiLocaleAttributes,
+  syncCountryInputAttributes,
+} from "../bidi";
 import { createPlayerAvatarBadge } from "../components/avatarBadge";
 import {
   createKickConfirmationController,
@@ -160,6 +164,9 @@ export interface InputView {
 }
 
 const GUESS_SEND_TIMEOUT_MS = 8_000;
+const COMPACT_MOBILE_MAX_WIDTH = 640;
+const COMPACT_MOBILE_MAX_HEIGHT = 520;
+const COMPACT_MOBILE_KEYBOARD_DELTA = 150;
 
 export function createInputScreen(
   initialRoom: RoomState,
@@ -257,7 +264,7 @@ export function createInputScreen(
     "div",
     {
       className:
-        "w-full h-2.5 rounded-full bg-slate-900/90 border border-slate-700/70 overflow-hidden",
+        "input-timer-progress w-full h-2.5 rounded-full bg-slate-900/90 border border-slate-700/70 overflow-hidden",
       attrs: {
         role: "progressbar",
         "aria-label": t("input.timerProgressAria"),
@@ -272,13 +279,13 @@ export function createInputScreen(
 
   const topStrip = el(
     "div",
-    { className: "w-full space-y-2.5" },
+    { className: "input-top-strip w-full space-y-2.5" },
     el(
       "div",
-      { className: "flex items-center justify-between gap-3" },
+      { className: "input-top-strip-row flex items-center justify-between gap-3" },
       el("div", {
         className:
-          "px-3.5 py-1.5 rounded-full glass-pill text-xs sm:text-sm font-black text-indigo-200",
+          "input-round-pill px-3.5 py-1.5 rounded-full glass-pill text-xs sm:text-sm font-black text-indigo-200",
         text: t("input.roundCounter", {
           round: initialRoom.round,
           roundsCount: initialRoom.settings.roundsCount,
@@ -288,6 +295,23 @@ export function createInputScreen(
     ),
     timerProgressBar,
     timerSrAlert,
+  );
+
+  const ruleDescriptionEl = applyUiLocaleAttributes(
+    el("p", {
+      className: "input-rule-desc text-sm text-slate-200",
+      text:
+        initialRoom.constraint === "none"
+          ? getCountryMeta(initialRoom.settings.country).openConstraintDescription
+          : constraint.description,
+      on: {
+        click: () => {
+          const expanded = ruleDescriptionEl.dataset.ruleExpanded === "true";
+          ruleDescriptionEl.dataset.ruleExpanded = expanded ? "false" : "true";
+        },
+      },
+    }),
+    uiLocale,
   );
 
   // Final Round 2× Double Points Banner (mounted once; never recreated on timer ticks or SYNC_ROOM)
@@ -328,31 +352,38 @@ export function createInputScreen(
   const constraintBanner = el(
     "section",
     {
-      className: "glass-card-highlight w-full rounded-3xl px-5 py-4 text-center space-y-1",
+      className:
+        "input-constraint-banner glass-card-highlight w-full rounded-3xl px-5 py-4 text-center space-y-1",
     },
     el(
       "div",
-      { className: "inline-flex items-center gap-1.5 text-xs font-bold text-amber-300" },
+      {
+        className:
+          "input-constraint-badge inline-flex items-center gap-1.5 text-xs font-bold text-amber-300",
+      },
       icon(Sparkles, "w-3.5 h-3.5"),
       el("span", { text: t("input.constraintBadge") }),
     ),
-    applyUiLocaleAttributes(
-      el("h1", {
-        className: "text-xl sm:text-2xl font-black text-white",
-        text: constraint.label,
-      }),
-      uiLocale,
+    el(
+      "div",
+      { className: "input-rule-title-wrap" },
+      icon(Sparkles, "input-rule-title-sparkle hidden w-3.5 h-3.5 text-amber-400 shrink-0"),
+      applyUiLocaleAttributes(
+        el("h1", {
+          className: "input-rule-title text-xl sm:text-2xl font-black text-white",
+          text: constraint.label,
+        }),
+        uiLocale,
+      ),
     ),
-    applyUiLocaleAttributes(
-      el("p", {
-        className: "text-sm text-slate-200",
-        text:
-          initialRoom.constraint === "none"
-            ? getCountryMeta(initialRoom.settings.country).openConstraintDescription
-            : constraint.description,
-      }),
-      uiLocale,
-    ),
+    ruleDescriptionEl,
+  );
+
+  const stickyHeader = el(
+    "header",
+    { className: "input-sticky-header w-full flex flex-col gap-4" },
+    topStrip,
+    constraintBanner,
   );
 
   // Guess Card Slot (only swaps on explicit confirmed submit / edit toggle; NEVER touched on sync/timer ticks!)
@@ -706,7 +737,7 @@ export function createInputScreen(
     const form = el(
       "form",
       {
-        className: "glass-card rounded-3xl p-5 sm:p-6 space-y-3.5",
+        className: "input-guess-form glass-card rounded-3xl p-5 sm:p-6 flex flex-col gap-3.5",
         attrs: { novalidate: true },
         on: {
           keydown: (ev) => {
@@ -1753,17 +1784,46 @@ export function createInputScreen(
     "div",
     {
       className:
-        "relative z-10 flex-1 w-full max-w-2xl mx-auto px-4 pb-10 pt-2 flex flex-col items-center gap-4",
+        "input-screen relative z-10 flex-1 w-full max-w-2xl mx-auto px-4 pb-10 pt-2 flex flex-col items-center gap-4",
     },
-    topStrip,
+    stickyHeader,
     doublePointsBanner,
-    constraintBanner,
     pausedBanner,
     finalizingBanner,
     scoringErrorBanner,
     isSpectator || localCanPlay || localJoinedMidRound ? guessCardSlot : null,
     progressCard,
   );
+
+  const computeCompactMobile = (): boolean => {
+    if (typeof window === "undefined") return false;
+    const vv = window.visualViewport;
+    const viewportWidth = vv ? vv.width : window.innerWidth;
+    if (viewportWidth >= COMPACT_MOBILE_MAX_WIDTH) return false;
+    const viewportHeight = vv ? vv.height : window.innerHeight;
+    const shrunkByKeyboard = vv
+      ? window.innerHeight - vv.height > COMPACT_MOBILE_KEYBOARD_DELTA
+      : false;
+    return viewportHeight <= COMPACT_MOBILE_MAX_HEIGHT || shrunkByKeyboard;
+  };
+
+  const syncCompactMobileState = (): void => {
+    const compact = computeCompactMobile();
+    main.dataset.compactMobile = compact ? "true" : "false";
+    if (!compact && ruleDescriptionEl.dataset.ruleExpanded === "true") {
+      ruleDescriptionEl.dataset.ruleExpanded = "false";
+    }
+  };
+
+  const visualViewport = typeof window !== "undefined" ? window.visualViewport : null;
+  const handleViewportResize = (): void => {
+    syncCompactMobileState();
+  };
+  syncCompactMobileState();
+  visualViewport?.addEventListener("resize", handleViewportResize);
+  if (typeof window !== "undefined") {
+    window.addEventListener("resize", handleViewportResize);
+  }
 
   let alertedUrgent = false;
   let lastDisplayedSec = initialSecs;
@@ -2273,6 +2333,10 @@ export function createInputScreen(
       }
     },
     dispose: () => {
+      visualViewport?.removeEventListener("resize", handleViewportResize);
+      if (typeof window !== "undefined") {
+        window.removeEventListener("resize", handleViewportResize);
+      }
       kickConfirmController.dispose();
       clearSendTimeout();
       clearLiveFeedbackAnnounceTimer();
