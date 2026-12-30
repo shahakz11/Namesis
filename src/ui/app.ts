@@ -333,11 +333,7 @@ export function createToastController(root: HTMLElement, modalRoot: HTMLElement)
     }
   };
 
-  const dismissToastInternal = (userInitiated: boolean): void => {
-    const shouldRestoreFocus = isFocusInsideToast();
-    const focusTarget = previouslyFocusedEl;
-    const onDismiss = userInitiated ? activeOnDismiss : null;
-    clearToastTimeouts();
+  const resetToastStateAndClasses = (): void => {
     isActionableToastOpen = false;
     activeToastPersistAcrossNav = false;
     activeToastPersistent = false;
@@ -349,6 +345,14 @@ export function createToastController(root: HTMLElement, modalRoot: HTMLElement)
     toastEl.classList.add("opacity-0", "translate-y-2");
     toastInner.classList.remove("pointer-events-auto");
     toastInner.classList.add("pointer-events-none");
+  };
+
+  const dismissToastInternal = (userInitiated: boolean): void => {
+    const shouldRestoreFocus = isFocusInsideToast();
+    const focusTarget = previouslyFocusedEl;
+    const onDismiss = userInitiated ? activeOnDismiss : null;
+    clearToastTimeouts();
+    resetToastStateAndClasses();
     safeHideToastPopover();
     toastRegion.hidden = true;
     toastInner.replaceChildren();
@@ -500,17 +504,7 @@ export function createToastController(root: HTMLElement, modalRoot: HTMLElement)
       toastTimeoutHandle = window.setTimeout(() => {
         const shouldRestoreFocus = isFocusInsideToast();
         const focusTarget = previouslyFocusedEl;
-        isActionableToastOpen = false;
-        activeToastPersistAcrossNav = false;
-        activeToastPersistent = false;
-        activeToastTag = null;
-        activeOnDismiss = null;
-        previouslyFocusedEl = null;
-        delete toastEl.dataset.toastTag;
-        toastEl.classList.remove("opacity-100", "translate-y-0");
-        toastEl.classList.add("opacity-0", "translate-y-2");
-        toastInner.classList.remove("pointer-events-auto");
-        toastInner.classList.add("pointer-events-none");
+        resetToastStateAndClasses();
         toastTimeoutHandle = null;
 
         toastHideTimeoutHandle = window.setTimeout(() => {
@@ -3077,6 +3071,18 @@ export function mountNamesisApp(
     }
   };
 
+  const transitionRoomToResultsPhase = (targetRoom: RoomState): void => {
+    targetRoom.isFinalizingRound = false;
+    targetRoom.isPaused = false;
+    targetRoom.roundRemainingMs = 0;
+    targetRoom.roundTotalDurationMs = 0;
+    targetRoom.roundEndsAt = null;
+    resultsAutoAdvancePauseReason = null;
+    targetRoom.phase = "results";
+    broadcastHostRoom({ immediateStorage: true });
+    syncScreenView();
+  };
+
   const finalizeRound = async (options?: {
     flushPendingBots?: boolean;
     allowRetry?: boolean;
@@ -3177,15 +3183,7 @@ export function mountNamesisApp(
     pendingFlushBotsOnRetry = false;
     room.scoringError = null;
     applyRoundResultsToRoom(room, targetRound, results);
-    room.isFinalizingRound = false;
-    room.isPaused = false;
-    room.roundRemainingMs = 0;
-    room.roundTotalDurationMs = 0;
-    room.roundEndsAt = null;
-    resultsAutoAdvancePauseReason = null;
-    room.phase = "results";
-    broadcastHostRoom({ immediateStorage: true });
-    syncScreenView();
+    transitionRoomToResultsPhase(room);
   };
 
   const retryFinalizeRound = (): void => {
@@ -3206,15 +3204,7 @@ export function mountNamesisApp(
       room.skippedRounds = [...existingSkipped, targetRound];
     }
     applyRoundResultsToRoom(room, targetRound, []);
-    room.isFinalizingRound = false;
-    room.isPaused = false;
-    room.roundRemainingMs = 0;
-    room.roundTotalDurationMs = 0;
-    room.roundEndsAt = null;
-    resultsAutoAdvancePauseReason = null;
-    room.phase = "results";
-    broadcastHostRoom({ immediateStorage: true });
-    syncScreenView();
+    transitionRoomToResultsPhase(room);
   };
 
   const advanceFromResults = (): void => {
@@ -3228,17 +3218,24 @@ export function mountNamesisApp(
     if (room.round >= room.settings.roundsCount) {
       const activeCountry = room.settings.country ?? DEFAULT_COUNTRY_CODE;
       const scoringMod = scoringLoader.get();
+      const targetRoom = room;
+      const resolveLocalPodiumStanding = (playerId: string) => {
+        const soloPlayer = getOwnRecordValue(targetRoom.players, playerId);
+        if (!soloPlayer) return null;
+        const standings = scoringMod
+          ? scoringMod.rankLeaderboard(
+              Object.values(targetRoom.players),
+              undefined,
+              targetRoom.settings.country,
+            )
+          : [];
+        const soloEntry = standings.find((entry) => entry.player.id === playerId);
+        return { soloPlayer, soloEntry };
+      };
       if (activeDailyChallenge && localPlayerId) {
-        const soloPlayer = getOwnRecordValue(room.players, localPlayerId);
-        if (soloPlayer) {
-          const standings = scoringMod
-            ? scoringMod.rankLeaderboard(
-                Object.values(room.players),
-                undefined,
-                room.settings.country,
-              )
-            : [];
-          const soloEntry = standings.find((entry) => entry.player.id === localPlayerId);
+        const standing = resolveLocalPodiumStanding(localPlayerId);
+        if (standing) {
+          const { soloPlayer, soloEntry } = standing;
           const rounds = scoringMod
             ? scoringMod.extractDailyRoundOutcomes(room, localPlayerId, DAILY_ROUNDS_COUNT)
             : [];
@@ -3265,16 +3262,9 @@ export function mountNamesisApp(
           };
         }
       } else if (isSoloSession && localPlayerId) {
-        const soloPlayer = getOwnRecordValue(room.players, localPlayerId);
-        if (soloPlayer) {
-          const standings = scoringMod
-            ? scoringMod.rankLeaderboard(
-                Object.values(room.players),
-                undefined,
-                room.settings.country,
-              )
-            : [];
-          const soloEntry = standings.find((entry) => entry.player.id === localPlayerId);
+        const standing = resolveLocalPodiumStanding(localPlayerId);
+        if (standing) {
+          const { soloPlayer, soloEntry } = standing;
           const matchRarest = findPlayerRarestValidName(room, localPlayerId);
           lastSoloMatchRarest = matchRarest;
           lastSoloPodiumRecord = recordSoloGameResult(
@@ -3605,6 +3595,35 @@ export function mountNamesisApp(
     }
   };
 
+  const registerHumanPlayer = (
+    targetRoom: RoomState,
+    playerId: string,
+    assignedNickname: string,
+    avatar: Partial<PlayerAvatar> | undefined,
+    joinedMidRound: boolean,
+  ): void => {
+    const fallbackAvatar = getFallbackAvatar(playerId);
+    const player: Player = {
+      id: playerId,
+      nickname: assignedNickname,
+      score: 0,
+      isBot: false,
+      isHost: false,
+      avatarEmoji: isValidAvatarEmoji(avatar?.emoji) ? avatar.emoji : fallbackAvatar.emoji,
+      avatarColor: isValidAvatarColor(avatar?.color) ? avatar.color : fallbackAvatar.color,
+      connected: true,
+      joinedMidRound,
+      ready: false,
+      streak: 0,
+      validRounds: 0,
+      firstPlaceCount: 0,
+      bestRarityCount: null,
+    };
+    targetRoom.players[playerId] = player;
+    playCue("join");
+    broadcastHostRoom({ immediateStorage: true });
+  };
+
   const createAppHostTransport = (
     createTransport: typeof import("@/network/hostTransport").createHostTransport,
   ): HostTransport =>
@@ -3808,27 +3827,7 @@ export function mountNamesisApp(
         );
         const midRound =
           room.phase === "countdown" || room.phase === "input" || room.phase === "finalizing";
-        const fallbackAvatar = getFallbackAvatar(playerId);
-
-        const player: Player = {
-          id: playerId,
-          nickname: assignedNickname,
-          score: 0,
-          isBot: false,
-          isHost: false,
-          avatarEmoji: isValidAvatarEmoji(avatar?.emoji) ? avatar.emoji : fallbackAvatar.emoji,
-          avatarColor: isValidAvatarColor(avatar?.color) ? avatar.color : fallbackAvatar.color,
-          connected: true,
-          joinedMidRound: midRound,
-          ready: false,
-          streak: 0,
-          validRounds: 0,
-          firstPlaceCount: 0,
-          bestRarityCount: null,
-        };
-        room.players[playerId] = player;
-        playCue("join");
-        broadcastHostRoom({ immediateStorage: true });
+        registerHumanPlayer(room, playerId, assignedNickname, avatar, midRound);
         patchActiveRoomView();
 
         return {
@@ -3917,29 +3916,10 @@ export function mountNamesisApp(
           undefined,
           getActiveUiLocale(),
         );
-        const fallbackAvatar = getFallbackAvatar(playerId);
         if (room.spectators) {
           delete room.spectators[playerId];
         }
-        const player: Player = {
-          id: playerId,
-          nickname: assignedNickname,
-          score: 0,
-          isBot: false,
-          isHost: false,
-          avatarEmoji: isValidAvatarEmoji(avatar?.emoji) ? avatar.emoji : fallbackAvatar.emoji,
-          avatarColor: isValidAvatarColor(avatar?.color) ? avatar.color : fallbackAvatar.color,
-          connected: true,
-          ready: false,
-          joinedMidRound: false,
-          streak: 0,
-          validRounds: 0,
-          firstPlaceCount: 0,
-          bestRarityCount: null,
-        };
-        room.players[playerId] = player;
-        playCue("join");
-        broadcastHostRoom({ immediateStorage: true });
+        registerHumanPlayer(room, playerId, assignedNickname, avatar, false);
         if (hostBatchDepth === 0) {
           syncHeaderChrome();
         }
