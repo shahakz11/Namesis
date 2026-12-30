@@ -15,16 +15,27 @@ import { createConnectivityController, isBrowserOffline } from "./connectivity";
 import { createHomeScreen } from "./screens/home";
 
 const hostTransportStartMock = vi.fn();
+const hostTransportReconnectMock = vi.fn();
 const clientTransportJoinMock = vi.fn();
+let latestHostCallbacks: {
+  onPeerStatusChange?: (status: string, activeCode?: string) => void;
+} | null = null;
 
 vi.mock("@/network/hostTransport", () => ({
-  createHostTransport: vi.fn(() => ({
-    start: hostTransportStartMock,
-    broadcastRoom: vi.fn(),
-    sendToPlayer: vi.fn(),
-    reconnect: vi.fn(),
-    dispose: vi.fn(),
-  })),
+  createHostTransport: vi.fn(
+    (callbacks?: { onPeerStatusChange?: (status: string, activeCode?: string) => void }) => {
+      latestHostCallbacks = callbacks ?? null;
+      return {
+        start: hostTransportStartMock,
+        broadcast: vi.fn(),
+        broadcastRoom: vi.fn(),
+        sendToPlayer: vi.fn(),
+        reconnect: hostTransportReconnectMock,
+        kickPeer: vi.fn(),
+        dispose: vi.fn(),
+      };
+    },
+  ),
 }));
 
 vi.mock("@/network/clientTransport", () => ({
@@ -87,7 +98,9 @@ describe("Connectivity Controller, Offline Gating & Insights Recovery", () => {
     sessionStorage.clear();
     resetI18nForTests();
     hostTransportStartMock.mockClear();
+    hostTransportReconnectMock.mockClear();
     clientTransportJoinMock.mockClear();
+    latestHostCallbacks = null;
     document.body.replaceChildren();
   });
 
@@ -388,6 +401,189 @@ describe("Connectivity Controller, Offline Gating & Insights Recovery", () => {
       expect(onlineRemovedCount).toBe(onlineAddedCount);
       expect(offlineRemovedCount).toBe(offlineAddedCount);
     });
+
+    it.each(["en", "he"] as const)(
+      "keeps #btn-join-room disabled when editing #inp-room or #inp-nick after a validation error while offline (%s)",
+      async (locale) => {
+        await setLocale(locale, { persist: false });
+        const root = document.createElement("div");
+        document.body.appendChild(root);
+        const disposeApp = mountNamesisApp(root);
+
+        const roomInput = root.querySelector<HTMLInputElement>("#inp-room");
+        const nickInput = root.querySelector<HTMLInputElement>("#inp-nick");
+        const joinBtn = root.querySelector<HTMLButtonElement>("#btn-join-room");
+        const joinForm = root.querySelector<HTMLFormElement>("form");
+        expect(roomInput).not.toBeNull();
+        expect(nickInput).not.toBeNull();
+        expect(joinBtn).not.toBeNull();
+
+        // 1. Trigger a room-code validation error while online, then go offline
+        if (roomInput) roomInput.value = "A";
+        if (nickInput) nickInput.value = locale === "en" ? "Alex" : "דניאל";
+        joinForm?.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+        await flushMicrotasks();
+        expect(root.querySelector("#home-error-text")?.textContent).toContain(
+          t("app.invalidRoomCode"),
+        );
+
+        setNavigatorOnLine(false);
+        window.dispatchEvent(new Event("offline"));
+        expect(joinBtn?.disabled).toBe(true);
+        expect(joinBtn?.getAttribute("aria-disabled")).toBe("true");
+
+        // Editing #inp-room clears the validation banner but keeps #btn-join-room gated
+        if (roomInput) {
+          roomInput.value = "AB";
+          roomInput.dispatchEvent(new Event("input", { bubbles: true }));
+        }
+        expect(root.querySelector("#home-error-text")?.textContent).toBe("");
+        expect(joinBtn?.disabled).toBe(true);
+        expect(joinBtn?.getAttribute("aria-disabled")).toBe("true");
+
+        // 2. Come online, trigger a nickname validation error, go offline, and edit #inp-nick
+        setNavigatorOnLine(true);
+        window.dispatchEvent(new Event("online"));
+        expect(joinBtn?.disabled).toBe(false);
+
+        if (roomInput) roomInput.value = "K7P2M";
+        if (nickInput) nickInput.value = "A";
+        joinForm?.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+        await flushMicrotasks();
+        expect(root.querySelector("#home-error-text")?.textContent).toContain(
+          t("app.invalidNickname"),
+        );
+
+        setNavigatorOnLine(false);
+        window.dispatchEvent(new Event("offline"));
+        expect(joinBtn?.disabled).toBe(true);
+        expect(joinBtn?.getAttribute("aria-disabled")).toBe("true");
+
+        if (nickInput) {
+          nickInput.value = locale === "en" ? "Alex" : "נועה";
+          nickInput.dispatchEvent(new Event("input", { bubbles: true }));
+        }
+        expect(root.querySelector("#home-error-text")?.textContent).toBe("");
+        expect(joinBtn?.disabled).toBe(true);
+        expect(joinBtn?.getAttribute("aria-disabled")).toBe("true");
+
+        disposeApp();
+      },
+    );
+
+    it.each([
+      { from: "en" as const, to: "he" as const },
+      { from: "he" as const, to: "en" as const },
+    ])(
+      "re-localizes offline join error on locale switch ($from -> $to) and clears it on reconnect",
+      async ({ from, to }) => {
+        await setLocale(from, { persist: false });
+        setNavigatorOnLine(false);
+
+        const root = document.createElement("div");
+        document.body.appendChild(root);
+        const disposeApp = mountNamesisApp(root);
+
+        const roomInput = root.querySelector<HTMLInputElement>("#inp-room");
+        const nickInput = root.querySelector<HTMLInputElement>("#inp-nick");
+        const joinForm = root.querySelector<HTMLFormElement>("form");
+        if (roomInput) roomInput.value = "K7P2M";
+        if (nickInput) nickInput.value = from === "en" ? "Alex" : "דניאל";
+
+        joinForm?.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+        await flushMicrotasks();
+
+        const initialOfflineError = t("offJ");
+        expect(root.querySelector("#home-error-text")?.textContent).toBe(initialOfflineError);
+
+        // Switch locale while still offline -> error re-localizes to new locale
+        await setLocale(to, { persist: false });
+        await flushMicrotasks();
+
+        const switchedOfflineError = t("offJ");
+        expect(switchedOfflineError).not.toBe(initialOfflineError);
+        expect(root.querySelector("#home-error-text")?.textContent).toBe(switchedOfflineError);
+        expect(root.querySelector<HTMLButtonElement>("#btn-join-room")?.disabled).toBe(true);
+
+        // Reconnect -> offline join error clears cleanly regardless of active locale
+        setNavigatorOnLine(true);
+        window.dispatchEvent(new Event("online"));
+        await flushMicrotasks();
+
+        expect(root.querySelector("#home-error-text")?.textContent).toBe("");
+        expect(root.querySelector<HTMLButtonElement>("#btn-join-room")?.disabled).toBe(false);
+
+        disposeApp();
+      },
+    );
+
+    it.each(["en", "he"] as const)(
+      "immediately syncs Party Lobby badge, host disconnect banner, offline reconnect guard, and online recovery (%s)",
+      async (locale) => {
+        await setLocale(locale, { persist: false });
+        const root = document.createElement("div");
+        document.body.appendChild(root);
+        const disposeApp = mountNamesisApp(root);
+
+        // Enter a live Party Lobby as host
+        const createBtn = root.querySelector<HTMLButtonElement>("#btn-create-room");
+        expect(createBtn).not.toBeNull();
+        createBtn?.click();
+        await flushMicrotasks(16);
+
+        // Simulate host transport reaching ready state
+        latestHostCallbacks?.onPeerStatusChange?.("ready");
+        await flushMicrotasks();
+
+        const badge = root.querySelector<HTMLElement>("#peer-status-badge");
+        expect(badge).not.toBeNull();
+        expect(badge?.textContent).toContain(t("lobby.peer.readyHost"));
+
+        const mainMount = root.querySelector<HTMLElement>("#main-content");
+        const mountedLobbyChild = mainMount?.firstElementChild ?? null;
+
+        // Browser goes offline -> badge and host banner immediately update without unmounting lobby
+        setNavigatorOnLine(false);
+        window.dispatchEvent(new Event("offline"));
+        await flushMicrotasks(8);
+
+        expect(mainMount?.firstElementChild).toBe(mountedLobbyChild);
+        expect(root.querySelector<HTMLElement>("#header-offline-pill")?.hidden).toBe(false);
+        expect(badge?.textContent).toContain(t("lobby.peer.offline"));
+        expect(badge?.textContent).not.toContain(t("lobby.peer.readyHost"));
+
+        const bannerWrap = root.querySelector<HTMLElement>("#host-status-banner-wrap");
+        const bannerTitle = root.querySelector<HTMLElement>("#host-disconnect-banner-title");
+        const bannerSubtitle = root.querySelector<HTMLElement>("#host-disconnect-banner-subtitle");
+        const bannerReconnectBtn = root.querySelector<HTMLButtonElement>(
+          "#btn-host-banner-reconnect",
+        );
+
+        expect(bannerWrap).not.toBeNull();
+        expect(bannerWrap?.hidden).toBe(false);
+        expect(bannerTitle?.textContent).toBe(t("hOt"));
+        expect(bannerSubtitle?.textContent).toBe(t("hDs"));
+        expect(bannerReconnectBtn?.textContent).toContain(t("hRb"));
+
+        // Clicking Reconnect while still offline shows offline toast instead of starting reconnect loop
+        bannerReconnectBtn?.click();
+        await flushMicrotasks();
+        expect(hostTransportReconnectMock).not.toHaveBeenCalled();
+        expect(root.textContent).toContain(t("offP"));
+
+        // Browser comes back online -> triggers host reconnect recovery and restores status
+        setNavigatorOnLine(true);
+        window.dispatchEvent(new Event("online"));
+        await flushMicrotasks(8);
+
+        expect(hostTransportReconnectMock).toHaveBeenCalledTimes(1);
+        expect(root.querySelector<HTMLElement>("#header-offline-pill")?.hidden).toBe(true);
+        expect(badge?.textContent).toContain(t("lobby.peer.readyHost"));
+        expect(bannerWrap?.hidden).toBe(true);
+
+        disposeApp();
+      },
+    );
   });
 
   describe("createNameInsightsCard offline copy and reconnect recovery", () => {

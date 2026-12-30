@@ -16,11 +16,11 @@ import {
   resolveReleaseSha,
   scrubTelemetryPath,
   scrubTelemetryText,
-  sendTelemetryPayload,
   TELEMETRY_ENDPOINT,
   type TelemetryAppPhase,
 } from "@/telemetry/errorReporter";
 import { getRumScreenPhase } from "@/telemetry/rum";
+import { nowRelativeMs, sendTelemetryPayload } from "@/telemetry/transport";
 
 export type DiagnosticLevel = "error" | "warn" | "debug";
 export type DiagnosticTelemetryLevel = "error" | "warn";
@@ -338,17 +338,6 @@ export function reportDiagnostic(
 
 function isVitestRuntime(): boolean {
   return typeof globalThis === "object" && "__vitest_worker__" in globalThis;
-}
-
-function nowRelativeMs(): number {
-  try {
-    if (typeof performance !== "undefined" && typeof performance.now === "function") {
-      return Math.max(0, Math.round(performance.now()));
-    }
-  } catch {
-    // benign-catch: ignore restricted performance environments
-  }
-  return 0;
 }
 
 function resolveDiagnosticPhase(metadata: DiagnosticMetadata): TelemetryAppPhase {
