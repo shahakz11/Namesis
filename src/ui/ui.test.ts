@@ -104,6 +104,8 @@ import {
   setFieldError,
   shareOrCopy,
   stopConfetti,
+  syncActionButton,
+  syncToggleButton,
   transferFocusIfContained,
   triggerConfetti,
 } from "./dom";
@@ -5470,7 +5472,7 @@ describe("Host Pause, Resume, and +15s Timer Extension", () => {
     expect(pausedBroadcast.roundRemainingMs).toBeGreaterThan(25_000);
 
     expect(pausedBanner.hidden).toBe(false);
-    expect(pauseBtn.getAttribute("aria-pressed")).toBe("true");
+    expect(pauseBtn.getAttribute("aria-pressed")).toBeNull();
     expect(pauseBtn.textContent).toContain("המשך סיבוב");
     expect(root.querySelector<HTMLInputElement>("#inp-guess")).toBe(guessInput);
     expect(guessInput.value).toBe("עתל");
@@ -5495,7 +5497,7 @@ describe("Host Pause, Resume, and +15s Timer Extension", () => {
     expect(resumedBroadcast.isPaused).toBe(false);
     expect(typeof resumedBroadcast.roundEndsAt).toBe("number");
     expect(pausedBanner.hidden).toBe(true);
-    expect(pauseBtn.getAttribute("aria-pressed")).toBe("false");
+    expect(pauseBtn.getAttribute("aria-pressed")).toBeNull();
     expect(pauseBtn.textContent).toContain("השהה סיבוב");
     expect(root.querySelector<HTMLInputElement>("#inp-guess")).toBe(guessInput);
     expect(guessInput.value).toBe("עתל");
@@ -19545,12 +19547,12 @@ describe("room sync DOM memoization & layout read guards", () => {
     expect(pauseBtn.disabled).toBe(true);
     expect(replaceSpy).toHaveBeenCalledTimes(0);
 
-    // Toggling isPaused updates aria-pressed, label, and children immediately
+    // Toggling isPaused updates action label and children immediately without setting aria-pressed
     const pausedRoom = structuredClone(workingRoom);
     pausedRoom.isPaused = true;
     inputView.patchRoom(pausedRoom);
     expect(pauseBtn.disabled).toBe(false);
-    expect(pauseBtn.getAttribute("aria-pressed")).toBe("true");
+    expect(pauseBtn.getAttribute("aria-pressed")).toBeNull();
     expect(pauseBtn.textContent).toContain("המשך סיבוב");
     expect(replaceSpy).toHaveBeenCalledTimes(1);
 
@@ -19560,11 +19562,11 @@ describe("room sync DOM memoization & layout read guards", () => {
     expect(replaceSpy).toHaveBeenCalledTimes(1);
     expect(Array.from(pauseBtn.children)).toEqual(pausedChildren);
 
-    // Resuming updates back to pause icon & label
+    // Resuming updates back to pause icon & label without setting aria-pressed
     const resumedRoom = structuredClone(workingRoom);
     resumedRoom.isPaused = false;
     inputView.patchRoom(resumedRoom);
-    expect(pauseBtn.getAttribute("aria-pressed")).toBe("false");
+    expect(pauseBtn.getAttribute("aria-pressed")).toBeNull();
     expect(pauseBtn.textContent).toContain("השהה סיבוב");
     expect(replaceSpy).toHaveBeenCalledTimes(2);
 
@@ -19605,7 +19607,7 @@ describe("room sync DOM memoization & layout read guards", () => {
       expect(lockBtn.hidden).toBe(false);
       expect(lockBtn.children.length).toBe(2);
       expect(lockBtn.dataset.roomLocked).toBe("false");
-      expect(lockBtn.textContent).toContain("החדר פתוח");
+      expect(lockBtn.textContent).toContain("נעילת חדר");
 
       const initialChildren = Array.from(lockBtn.children);
       const replaceSpy = vi.spyOn(lockBtn, "replaceChildren");
@@ -19618,12 +19620,12 @@ describe("room sync DOM memoization & layout read guards", () => {
       expect(replaceSpy).toHaveBeenCalledTimes(0);
       expect(Array.from(lockBtn.children)).toEqual(initialChildren);
 
-      // Toggling lock updates immediately
+      // Toggling lock updates aria-pressed immediately while keeping fixed label
       lockBtn.click();
       expect(replaceSpy).toHaveBeenCalledTimes(1);
       expect(lockBtn.dataset.roomLocked).toBe("true");
       expect(lockBtn.getAttribute("aria-pressed")).toBe("true");
-      expect(lockBtn.textContent).toContain("החדר נעול");
+      expect(lockBtn.textContent).toContain("נעילת חדר");
 
       // Another unrelated sync while locked -> still 0 extra rebuilds
       const lockedChildren = Array.from(lockBtn.children);
@@ -19631,12 +19633,12 @@ describe("room sync DOM memoization & layout read guards", () => {
       expect(replaceSpy).toHaveBeenCalledTimes(1);
       expect(Array.from(lockBtn.children)).toEqual(lockedChildren);
 
-      // Unlocking updates immediately
+      // Unlocking updates aria-pressed immediately while keeping fixed label
       lockBtn.click();
       expect(replaceSpy).toHaveBeenCalledTimes(2);
       expect(lockBtn.dataset.roomLocked).toBe("false");
       expect(lockBtn.getAttribute("aria-pressed")).toBe("false");
-      expect(lockBtn.textContent).toContain("החדר פתוח");
+      expect(lockBtn.textContent).toContain("נעילת חדר");
     } finally {
       dispose();
     }
@@ -23877,6 +23879,174 @@ describe("PWA manifest metadata, iOS capability tag, and ?mode= startup shortcut
       resetI18nForTests();
     }
   });
+});
+
+describe("Shared toggle & action button helpers and WCAG 2.2 SC 4.1.2 invariant", () => {
+  let root: HTMLDivElement;
+
+  const getAccessibleButtonName = (btn: HTMLButtonElement): string => {
+    const ariaLabel = btn.getAttribute("aria-label");
+    if (ariaLabel?.trim()) {
+      return ariaLabel.replace(/\s+/g, " ").trim();
+    }
+    return getVisibleButtonText(btn);
+  };
+
+  const getPoliteAnnouncementText = (): string => {
+    const announcer = getActiveAnnouncerElement();
+    if (!announcer) return "";
+    return Array.from(
+      announcer.querySelectorAll<HTMLElement>('[data-namesis-live-region="polite"]'),
+    )
+      .map((slot) => slot.textContent?.trim() ?? "")
+      .filter(Boolean)
+      .join(" ");
+  };
+
+  beforeEach(() => {
+    root = document.createElement("div");
+    document.body.appendChild(root);
+    window.history.replaceState({}, "", "/");
+    localStorage.clear();
+    sessionStorage.clear();
+    resetI18nForTests();
+  });
+
+  afterEach(() => {
+    root.remove();
+    vi.useRealTimers();
+    window.history.replaceState({}, "", "/");
+    localStorage.clear();
+    sessionStorage.clear();
+    resetI18nForTests();
+  });
+
+  it("syncToggleButton sets aria-pressed and stable labels; syncActionButton always strips aria-pressed", () => {
+    const btn = document.createElement("button");
+    btn.type = "button";
+
+    syncToggleButton(btn, { pressed: false, ariaLabel: "Mute sounds", title: "Mute sounds" });
+    expect(btn.getAttribute("aria-pressed")).toBe("false");
+    expect(btn.getAttribute("aria-label")).toBe("Mute sounds");
+    expect(btn.getAttribute("title")).toBe("Mute sounds");
+
+    syncToggleButton(btn, { pressed: true, ariaLabel: "Mute sounds" });
+    expect(btn.getAttribute("aria-pressed")).toBe("true");
+    expect(btn.getAttribute("aria-label")).toBe("Mute sounds");
+
+    syncActionButton(btn, { ariaLabel: "Resume Round", title: null });
+    expect(btn.getAttribute("aria-pressed")).toBeNull();
+    expect(btn.getAttribute("aria-label")).toBe("Resume Round");
+    expect(btn.getAttribute("title")).toBeNull();
+
+    syncActionButton(btn, { ariaLabel: null });
+    expect(btn.getAttribute("aria-pressed")).toBeNull();
+    expect(btn.getAttribute("aria-label")).toBeNull();
+
+    // Null-safe no-ops
+    expect(() => syncToggleButton(null, { pressed: true })).not.toThrow();
+    expect(() => syncActionButton(undefined)).not.toThrow();
+  });
+
+  it.each([
+    {
+      locale: "he" as const,
+      expectedMuteName: "השתקת צלילים",
+      expectedLockName: "נעילת חדר",
+      expectedPauseText: "השהה סיבוב",
+      expectedResumeText: "המשך סיבוב",
+      expectedPausedSr: "הסיבוב הושהה",
+      expectedResumedSr: "הסיבוב חודש",
+    },
+    {
+      locale: "en" as const,
+      expectedMuteName: "Mute sounds",
+      expectedLockName: "Lock room",
+      expectedPauseText: "Pause Round",
+      expectedResumeText: "Resume Round",
+      expectedPausedSr: "Round paused",
+      expectedResumedSr: "Round resumed",
+    },
+  ])(
+    "enforces toggle-name stability and action-button aria-pressed omission in $locale",
+    async ({
+      locale,
+      expectedMuteName,
+      expectedLockName,
+      expectedPauseText,
+      expectedResumeText,
+      expectedPausedSr,
+      expectedResumedSr,
+    }) => {
+      vi.useFakeTimers();
+      await setLocale(locale, { includeDeferred: true });
+
+      const dispose = mountNamesisApp(root);
+      try {
+        // Enter multiplayer host room and start active input round
+        root.querySelector<HTMLButtonElement>("#btn-create-room")!.click();
+        await vi.advanceTimersByTimeAsync(100);
+        root.querySelector<HTMLButtonElement>("#btn-toggle-host-plays")!.click();
+        root.querySelector<HTMLButtonElement>("#btn-add-3-bots")!.click();
+        root.querySelector<HTMLButtonElement>("#btn-start-game")!.click();
+        await vi.advanceTimersByTimeAsync(3200);
+
+        // 1) #btn-mute: true toggle (aria-pressed changes, accessible name stays constant)
+        const muteBtn = root.querySelector<HTMLButtonElement>("#btn-mute")!;
+        expect(muteBtn.getAttribute("aria-pressed")).toBe("false");
+        const muteNameBefore = getAccessibleButtonName(muteBtn);
+        expect(muteNameBefore).toBe(expectedMuteName);
+
+        muteBtn.click();
+        expect(muteBtn.getAttribute("aria-pressed")).toBe("true");
+        expect(getAccessibleButtonName(muteBtn)).toBe(muteNameBefore);
+
+        muteBtn.click();
+        expect(muteBtn.getAttribute("aria-pressed")).toBe("false");
+        expect(getAccessibleButtonName(muteBtn)).toBe(muteNameBefore);
+
+        // 2) #btn-header-room-lock: true toggle (aria-pressed changes, fixed label matches visible text)
+        const lockBtn = root.querySelector<HTMLButtonElement>("#btn-header-room-lock")!;
+        expect(lockBtn.hidden).toBe(false);
+        expect(lockBtn.getAttribute("aria-pressed")).toBe("false");
+        const lockNameBefore = getAccessibleButtonName(lockBtn);
+        expect(lockNameBefore).toBe(expectedLockName);
+        expect(lockNameBefore).toContain(getVisibleButtonText(lockBtn));
+
+        lockBtn.click();
+        expect(lockBtn.getAttribute("aria-pressed")).toBe("true");
+        expect(getAccessibleButtonName(lockBtn)).toBe(lockNameBefore);
+        expect(getVisibleButtonText(lockBtn)).toBe(expectedLockName);
+
+        lockBtn.click();
+        expect(lockBtn.getAttribute("aria-pressed")).toBe("false");
+        expect(getAccessibleButtonName(lockBtn)).toBe(lockNameBefore);
+        expect(getVisibleButtonText(lockBtn)).toBe(expectedLockName);
+
+        // 3) #btn-lang-switcher: dynamic action button (no aria-pressed in any state)
+        const langBtn = root.querySelector<HTMLButtonElement>("#btn-lang-switcher")!;
+        expect(langBtn.getAttribute("aria-pressed")).toBeNull();
+        expect(getAccessibleButtonName(langBtn)).toContain(getVisibleButtonText(langBtn));
+
+        // 4) #btn-toggle-pause: dynamic action button (no aria-pressed, announces via announcePolite)
+        const pauseBtn = root.querySelector<HTMLButtonElement>("#btn-toggle-pause")!;
+        expect(pauseBtn.getAttribute("aria-pressed")).toBeNull();
+        expect(getAccessibleButtonName(pauseBtn)).toBe(expectedPauseText);
+
+        pauseBtn.click();
+        expect(pauseBtn.getAttribute("aria-pressed")).toBeNull();
+        expect(getAccessibleButtonName(pauseBtn)).toBe(expectedResumeText);
+        expect(getPoliteAnnouncementText()).toBe(expectedPausedSr);
+
+        pauseBtn.click();
+        expect(pauseBtn.getAttribute("aria-pressed")).toBeNull();
+        expect(getAccessibleButtonName(pauseBtn)).toBe(expectedPauseText);
+        expect(getPoliteAnnouncementText()).toBe(expectedResumedSr);
+      } finally {
+        dispose();
+      }
+    },
+  );
 });
 
 describe("iOS Safari audio recovery & gesture unlock lifecycle", () => {
