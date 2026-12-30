@@ -92,7 +92,8 @@ export function createLazyModuleLoader<T>(
     }
     return ensureDeferredEnglishCatalog().catch(() => {
       // Best-effort: allow UI module to mount with Hebrew fallback if deferredEn fails;
-      // ensureDeferredEnglishCatalog clears its pending promise so later transitions can retry.
+      // ensureDeferredEnglishCatalog records chunk telemetry and clears its pending promise
+      // so later transitions or retries can refresh mounted fallback UI to English.
     });
   };
 
@@ -130,7 +131,12 @@ export function createLazyModuleLoader<T>(
 
   return {
     requiresDeferredEn,
-    get: () => cached,
+    get: () => {
+      if (requiresDeferredEn && getLocale() === "en" && !isDeferredEnglishCatalogLoaded()) {
+        return null;
+      }
+      return cached;
+    },
     load,
     prefetch: () => {
       if (requiresDeferredEn && getLocale() === "en" && !isDeferredEnglishCatalogLoaded()) {
@@ -193,10 +199,12 @@ export const clientTransportLoader = createLazyModuleLoader<ClientTransportModul
 export const avatarPickerLoader = createLazyModuleLoader<AvatarPickerModule>(
   "avatarPicker",
   () => import("./components/avatarPicker"),
+  { requiresDeferredEn: true },
 );
 export const nameInsightsCardLoader = createLazyModuleLoader<NameInsightsCardModule>(
   "nameInsightsCard",
   () => import("./components/nameInsightsCard"),
+  { requiresDeferredEn: true },
 );
 export const nameInsightsDataLoader = createLazyModuleLoader<NameInsightsDataModule>(
   "nameInsights",
@@ -226,19 +234,23 @@ export const dailyEngineLoader = createLazyModuleLoader<DailyEngineModule>(
 export const reactionsLoader = createLazyModuleLoader<ReactionsModule>(
   "reactions",
   () => import("./components/reactions"),
+  { requiresDeferredEn: true },
 );
 export const audioLoader = createLazyModuleLoader<AudioModule>("audio", () => import("@/audio"));
 export const hostStatusBannerLoader = createLazyModuleLoader<HostStatusBannerModule>(
   "hostStatusBanner",
   () => import("./components/hostStatusBanner"),
+  { requiresDeferredEn: true },
 );
 export const dailyChallengeBannerLoader = createLazyModuleLoader<DailyChallengeBannerModule>(
   "dailyChallengeBanner",
   () => import("./components/dailyChallengeBanner"),
+  { requiresDeferredEn: true },
 );
 export const soloCareerStripLoader = createLazyModuleLoader<SoloCareerStripModule>(
   "soloCareerStrip",
   () => import("./components/soloCareerStrip"),
+  { requiresDeferredEn: true },
 );
 
 export function registerLoadedDeferredModules(registry: DeferredModulesRegistry): void {

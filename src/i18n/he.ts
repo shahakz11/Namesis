@@ -38,6 +38,7 @@ export const heCatalog = {
   "nav.langHeCode": "עב",
   "nav.langTitle": "החלפת שפה: עברית / English",
   "nav.langSwitched": "שפת הממשק הוחלפה לעברית",
+  "nav.langLoadErr": "שגיאה בטעינת השפה — בדקו את החיבור ונסו שוב",
   "nav.specsNoneAria": "אין צופים מחוברים בחדר",
   "nav.specsOneAria": "צופה אחד מחובר בחדר",
   "nav.toastsAria": "התראות מערכת",

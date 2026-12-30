@@ -9,6 +9,7 @@
  */
 
 import { loadUiLanguage, saveUiLanguage } from "@/network/storage";
+import { recordChunkLoad } from "@/telemetry/rum";
 import { isValidUiLocale, type UiLocale } from "@/types";
 import type { DeferredTranslationKey } from "./deferredHe";
 import { type CoreTranslationKey, heCatalog } from "./he";
@@ -31,7 +32,14 @@ let extraHeCatalogCount = 0;
 const extraEnCatalog: Record<string, string> = {};
 let enDeferredCatalogLoaded = false;
 let enDeferredCatalogPromise: Promise<void> | null = null;
+let deferredEnglishFallbackRendered = false;
 let localeRequestSeq = 0;
+
+function nowPerfMs(): number {
+  return typeof performance !== "undefined" && typeof performance.now === "function"
+    ? performance.now()
+    : Date.now();
+}
 
 /**
  * Registers additional Hebrew catalog entries from lazy-loaded UI chunks
@@ -49,9 +57,10 @@ export function registerHeCatalog(entries: Readonly<Record<string, string>>): vo
 export function registerEnCatalog(entries: Readonly<Record<string, string>>): void {
   Object.assign(extraEnCatalog, entries);
   enDeferredCatalogLoaded = true;
+  deferredEnglishFallbackRendered = false;
 }
 
-function hasExtraHeCatalog(): boolean {
+export function hasExtraHeCatalog(): boolean {
   return extraHeCatalogCount > 0;
 }
 
@@ -189,12 +198,19 @@ export async function ensureDeferredEnglishCatalog(): Promise<void> {
     return;
   }
   if (!enDeferredCatalogPromise) {
+    const startMs = nowPerfMs();
     enDeferredCatalogPromise = import("./deferredEn")
       .then((deferredMod) => {
+        const hadFallback = deferredEnglishFallbackRendered;
         registerEnCatalog(deferredMod.deferredEnCatalog);
+        recordChunkLoad("deferredEn", Math.max(0, nowPerfMs() - startMs), "ok");
+        if (activeLocale === "en" && hasExtraHeCatalog() && hadFallback) {
+          notifyListeners(activeLocale);
+        }
       })
       .catch((err) => {
         enDeferredCatalogPromise = null;
+        recordChunkLoad("deferredEn", Math.max(0, nowPerfMs() - startMs), "error");
         throw err;
       });
   }
@@ -246,6 +262,9 @@ export async function setLocale(
 
   const changed = activeLocale !== target;
   activeLocale = target;
+  if (target === "he") {
+    deferredEnglishFallbackRendered = false;
+  }
 
   if (persist) {
     saveUiLanguage(target);
@@ -302,6 +321,15 @@ function interpolate(template: string, params?: TranslationParams): string {
 export function tLocale(locale: UiLocale, key: TranslationKey, params?: TranslationParams): string {
   const heLookup = (heCatalog as TranslationCatalog)[key] ?? extraHeCatalog[key];
   const enLookup = enCoreCatalogCache?.[key] ?? extraEnCatalog[key];
+  if (
+    locale === "en" &&
+    activeLocale === "en" &&
+    !enDeferredCatalogLoaded &&
+    enLookup === undefined &&
+    Object.hasOwn(extraHeCatalog, key)
+  ) {
+    deferredEnglishFallbackRendered = true;
+  }
   const template = locale === "en" ? (enLookup ?? heLookup) : heLookup;
   return interpolate(template ?? key, params);
 }
@@ -349,6 +377,7 @@ export function resetI18nForTests(options?: {
 }): void {
   localeRequestSeq += 1;
   activeLocale = "he";
+  deferredEnglishFallbackRendered = false;
   listeners.clear();
   if (options?.clearCatalogCache) {
     enCoreCatalogCache = null;
