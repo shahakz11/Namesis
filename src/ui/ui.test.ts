@@ -22558,4 +22558,219 @@ describe("PWA manifest metadata, iOS capability tag, and ?mode= startup shortcut
       vi.useRealTimers();
     }
   });
+
+  it("routes #lobby-ready-counter updates through shared polite announcer in Hebrew and English without hidden-toggled live-region attributes or unchanged-patch noise", async () => {
+    const unmountAnnouncer = mountAnnouncerScope(root, "root");
+    const getPoliteSlots = (): [string, string] => {
+      const announcer = getActiveAnnouncerElement()!;
+      const slots = announcer.querySelectorAll<HTMLElement>('[data-namesis-live-region="polite"]');
+      return [slots[0]?.textContent ?? "", slots[1]?.textContent ?? ""];
+    };
+
+    try {
+      for (const locale of ["he", "en"] as const) {
+        await setLocale(locale, { persist: false });
+
+        const room = createRoomState(`RDY${locale === "he" ? "11" : "22"}`, { hostPlays: true });
+        room.players = {
+          host_1: makePlayer({ id: "host_1", nickname: "מארח", isHost: true }),
+          p_noa: makePlayer({ id: "p_noa", nickname: "נועה", ready: false }),
+          p_dan: makePlayer({ id: "p_dan", nickname: "דניאל", ready: false }),
+        };
+
+        const lobby = createLobbyScreen(
+          room,
+          "host",
+          "host_1",
+          "ready",
+          "https://namesis.app/",
+          "מארח",
+          {
+            onUpdateSettings: vi.fn(),
+            onToggleHostPlays: vi.fn(),
+            onHostNicknameChange: vi.fn(),
+            onAddBot: vi.fn(),
+            onKickPlayer: vi.fn(),
+            onStartGame: vi.fn(),
+            onNotify: vi.fn(),
+          },
+          { locale },
+        );
+        root.appendChild(lobby.element);
+
+        const counter = lobby.element.querySelector<HTMLElement>("#lobby-ready-counter")!;
+        expect(counter.getAttribute("role")).toBeNull();
+        expect(counter.getAttribute("aria-live")).toBeNull();
+        expect(counter.hidden).toBe(false);
+
+        const startBtn = lobby.element.querySelector<HTMLButtonElement>("#btn-start-game")!;
+        startBtn.focus();
+        const slotsBefore = getPoliteSlots();
+
+        // Unrelated patch (same ready count 0/2) must not announce
+        lobby.patch(
+          {
+            ...room,
+            settings: { ...room.settings, roundsCount: 3 },
+          },
+          "ready",
+        );
+        expect(getPoliteSlots()).toEqual(slotsBefore);
+
+        // Guest marks ready -> polite slot announces localized count without moving focus
+        const updatedRoom: RoomState = {
+          ...room,
+          players: {
+            ...room.players,
+            p_noa: { ...room.players["p_noa"]!, ready: true },
+          },
+        };
+        lobby.patch(updatedRoom, "ready");
+        const slotsAfterChange = getPoliteSlots();
+        const expectedText = locale === "he" ? "1/2 מוכנים" : "1/2 ready";
+        expect(slotsAfterChange.join("")).toBe(expectedText);
+        expect(document.activeElement).toBe(startBtn);
+
+        // Re-patching unchanged ready state must not alternate slots or re-announce
+        lobby.patch(updatedRoom, "ready");
+        expect(getPoliteSlots()).toEqual(slotsAfterChange);
+
+        lobby.dispose();
+        lobby.element.remove();
+      }
+    } finally {
+      unmountAnnouncer();
+      resetI18nForTests();
+    }
+  });
+
+  it("routes #spectator-claim-nick-error and #guest-nick-error through shared assertive announcer on repeated invalid submissions while preserving ARIA associations and focus", async () => {
+    const unmountAnnouncer = mountAnnouncerScope(root, "root");
+    const getAssertiveSlots = (): [string, string] => {
+      const announcer = getActiveAnnouncerElement()!;
+      const slots = announcer.querySelectorAll<HTMLElement>(
+        '[data-namesis-live-region="assertive"]',
+      );
+      return [slots[0]?.textContent ?? "", slots[1]?.textContent ?? ""];
+    };
+
+    try {
+      for (const locale of ["he", "en"] as const) {
+        await setLocale(locale, { persist: false });
+        const expectedError = t("lobby.guestNickMinError");
+
+        // 1. Spectator claim seat invalid nickname
+        const specRoom = createRoomState("SPC42");
+        specRoom.players = {
+          p1: makePlayer({ id: "p1", nickname: "עומר", isHost: true }),
+        };
+        specRoom.spectators = {
+          spec_dana: {
+            id: "spec_dana",
+            nickname: "דנה",
+            connected: true,
+            joinedAt: Date.now(),
+          },
+        };
+        const specLobby = createLobbyScreen(
+          specRoom,
+          "spectator",
+          "spec_dana",
+          "ready",
+          "https://namesis.app/",
+          "",
+          {
+            onUpdateSettings: vi.fn(),
+            onToggleHostPlays: vi.fn(),
+            onHostNicknameChange: vi.fn(),
+            onAddBot: vi.fn(),
+            onKickPlayer: vi.fn(),
+            onStartGame: vi.fn(),
+            onNotify: vi.fn(),
+            onClaimSeat: vi.fn(() => true),
+          },
+          { locale },
+        );
+        root.appendChild(specLobby.element);
+
+        const specErrorEl = specLobby.element.querySelector<HTMLElement>(
+          "#spectator-claim-nick-error",
+        )!;
+        const specInput = specLobby.element.querySelector<HTMLInputElement>(
+          "#inp-spectator-claim-nick",
+        )!;
+        const claimBtn = specLobby.element.querySelector<HTMLButtonElement>("#btn-claim-seat")!;
+
+        expect(specErrorEl.getAttribute("role")).toBeNull();
+        expect(specErrorEl.getAttribute("aria-live")).toBeNull();
+
+        specInput.value = "a";
+        claimBtn.click();
+        const firstSlots = getAssertiveSlots();
+        expect(specErrorEl.hidden).toBe(false);
+        expect(specInput.getAttribute("aria-invalid")).toBe("true");
+        expect(specInput.getAttribute("aria-describedby")).toBe("spectator-claim-nick-error");
+        expect(document.activeElement).toBe(specInput);
+        expect(firstSlots.join("")).toBe(expectedError);
+
+        // Repeated identical invalid submission alternates assertive slot
+        claimBtn.click();
+        const secondSlots = getAssertiveSlots();
+        expect(secondSlots.join("")).toBe(expectedError);
+        expect(secondSlots).not.toEqual(firstSlots);
+        expect(document.activeElement).toBe(specInput);
+
+        specLobby.dispose();
+        specLobby.element.remove();
+
+        // 2. Guest inline nickname edit error
+        const guestRoom = createRoomState("GST42");
+        guestRoom.players = {
+          p1: makePlayer({ id: "p1", nickname: "עומר", isHost: true }),
+          p2: makePlayer({ id: "p2", nickname: "נועה" }),
+        };
+        const guestLobby = createLobbyScreen(
+          guestRoom,
+          "player",
+          "p2",
+          "ready",
+          "https://namesis.app/",
+          "",
+          {
+            onUpdateSettings: vi.fn(),
+            onToggleHostPlays: vi.fn(),
+            onHostNicknameChange: vi.fn(),
+            onUpdateNickname: vi.fn(),
+            onAddBot: vi.fn(),
+            onKickPlayer: vi.fn(),
+            onStartGame: vi.fn(),
+            onNotify: vi.fn(),
+          },
+          { locale },
+        );
+        root.appendChild(guestLobby.element);
+
+        guestLobby.element.querySelector<HTMLButtonElement>("#btn-edit-guest-nickname")!.click();
+        const guestErrorEl = guestLobby.element.querySelector<HTMLElement>("#guest-nick-error")!;
+        expect(guestErrorEl.getAttribute("role")).toBeNull();
+        expect(guestErrorEl.getAttribute("aria-live")).toBeNull();
+
+        const guestInput = guestLobby.element.querySelector<HTMLInputElement>("#inp-guest-nick")!;
+        guestInput.value = "a";
+        guestInput.dispatchEvent(new Event("input", { bubbles: true }));
+        const beforeGuestSubmit = getAssertiveSlots();
+        guestLobby.element.querySelector<HTMLButtonElement>("#btn-save-guest-nickname")!.click();
+        const afterGuestSubmit = getAssertiveSlots();
+        expect(afterGuestSubmit.join("")).toBe(expectedError);
+        expect(afterGuestSubmit).not.toEqual(beforeGuestSubmit);
+        expect(document.activeElement?.id).toBe("inp-guest-nick");
+
+        guestLobby.dispose();
+        guestLobby.element.remove();
+      }
+    } finally {
+      unmountAnnouncer();
+      resetI18nForTests();
+    }
+  });
 });
