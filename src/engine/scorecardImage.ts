@@ -11,7 +11,7 @@
 import { getCountryMeta } from "@/data/countryMeta";
 import {
   formatRankOrdinal,
-  isEnglishCatalogLoaded,
+  isDeferredEnglishCatalogLoaded,
   type TranslationKey,
   type TranslationParams,
   tLocale,
@@ -134,7 +134,7 @@ function resolveCardText(
   key: TranslationKey,
   params?: TranslationParams,
 ): string {
-  if (locale === "en" && !isEnglishCatalogLoaded()) {
+  if (locale === "en" && !isDeferredEnglishCatalogLoaded()) {
     const fallback = EN_FALLBACK_STRINGS[key];
     if (fallback) {
       return interpolateFallback(fallback, params);
