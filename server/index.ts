@@ -14,6 +14,7 @@ import {
 import { mapResponseLogLevel, resolveRequestId, sanitizeErrorMessage } from "./relayLogger.js";
 import handleRoomRequest, { MAX_REQUEST_BODY_BYTES } from "./room.js";
 import handleRumRequest, { MAX_RUM_BODY_BYTES } from "./rum.js";
+import { parseSocialQuery, rewriteSocialPreviewHtml } from "./socialPreview.js";
 import handleTelemetryRequest, { MAX_TELEMETRY_BODY_BYTES } from "./telemetry.js";
 
 const __dirname = fileURLToPath(new URL(".", import.meta.url));
@@ -54,6 +55,8 @@ const ROOT_IMAGE_ASSETS: ReadonlySet<string> = new Set([
   "/og-image.jpg",
   "/og-image.png",
   "/og-image.svg",
+  "/og-image-en.jpg",
+  "/og-image-en.svg",
 ]);
 
 const SCREENSHOT_IMAGE_PATTERN = /^\/screenshots\/[^/]+\.(?:png|jpe?g|webp)$/i;
@@ -513,9 +516,59 @@ export interface AppServerOptions {
   readonly readFile?: ReadFileFn;
 }
 
+function hasDynamicSocialPreview(searchParams: URLSearchParams): boolean {
+  if (searchParams.entries().next().done) {
+    return false;
+  }
+  const parsed = parseSocialQuery(searchParams);
+  return (
+    parsed.daily !== null ||
+    parsed.roomCode !== null ||
+    parsed.lang === "en" ||
+    parsed.country === "US"
+  );
+}
+
 export function createAppServer(options?: AppServerOptions): Server {
   const staticRoot = resolve(options?.distDir ?? DIST_DIR);
   const readFileFn: ReadFileFn = options?.readFile ?? readFile;
+  const indexHtmlPath = join(staticRoot, "index.html");
+  let cachedIndexHtml: string | null = null;
+
+  async function loadIndexHtmlTemplate(): Promise<string> {
+    if (cachedIndexHtml !== null) {
+      return cachedIndexHtml;
+    }
+    const content = (await readFileFn(indexHtmlPath)).toString("utf8");
+    cachedIndexHtml = content;
+    return content;
+  }
+
+  async function serveIndexHtml(
+    req: IncomingMessage,
+    res: ServerResponse,
+    searchParams: URLSearchParams,
+    isHead: boolean,
+  ): Promise<void> {
+    if (!hasDynamicSocialPreview(searchParams)) {
+      await serveFile(req, res, indexHtmlPath, "/index.html", isHead, undefined, readFileFn);
+      return;
+    }
+
+    const baseHtml = await loadIndexHtmlTemplate();
+    const html = rewriteSocialPreviewHtml(baseHtml, searchParams);
+
+    applySecurityHeaders(res);
+    res.setHeader("Content-Type", "text/html; charset=utf-8");
+    res.setHeader("Cache-Control", "no-cache");
+    res.setHeader("Content-Length", String(Buffer.byteLength(html, "utf8")));
+    res.statusCode = 200;
+    if (isHead) {
+      res.end();
+      return;
+    }
+    res.end(html);
+  }
 
   return createServer(async (req, res) => {
     const requestId = resolveRequestId(
@@ -526,10 +579,12 @@ export function createAppServer(options?: AppServerOptions): Server {
 
     try {
       let pathname: string;
+      let searchParams: URLSearchParams;
       try {
         const url = new URL(req.url ?? "/", `http://localhost:${PORT}`);
         pathname = decodeURIComponent(url.pathname);
         loggedPath = sanitizeLoggedPath(pathname);
+        searchParams = url.searchParams;
       } catch {
         // benign-catch: malformed request URL or percent-encoding returns HTTP 400
         sendBadRequest(req, res);
@@ -609,6 +664,12 @@ export function createAppServer(options?: AppServerOptions): Server {
       }
 
       const isHead = req.method === "HEAD";
+
+      if (pathname === "/index.html") {
+        await serveIndexHtml(req, res, searchParams, isHead);
+        return;
+      }
+
       const safeRelPath = normalize(pathname)
         .replace(/^(\.\.[/\\])+/, "")
         .replace(/^[/\\]+/, "");
@@ -631,15 +692,7 @@ export function createAppServer(options?: AppServerOptions): Server {
         return;
       }
 
-      await serveFile(
-        req,
-        res,
-        join(staticRoot, "index.html"),
-        "/index.html",
-        isHead,
-        undefined,
-        readFileFn,
-      );
+      await serveIndexHtml(req, res, searchParams, isHead);
     } catch (err) {
       const method = (req.method ?? "GET").toUpperCase();
       const { errorName, errorMessage } = sanitizeErrorMessage(err);

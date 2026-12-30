@@ -1690,6 +1690,7 @@ describe("Country setting, validation, selectors, LTR input, and dynamic dataset
             });
             const db = await loadNameDatabaseForCountry("US");
             expect(db.lookup("Zephaniah").count).toBe(12);
+            expect(db.lookup("zephaniah").count).toBe(12);
           } finally {
             dispose();
           }

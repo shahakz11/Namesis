@@ -298,7 +298,7 @@ export function createSoundController(): SoundController {
               emitStateIfChanged();
             },
             () => {
-              // Autoplay blocked until next user gesture — ignore gracefully
+              // benign-catch: autoplay blocked until next user gesture
             },
           );
         }
@@ -372,7 +372,9 @@ export function createSoundController(): SoundController {
           if (typeof ctx.close === "function" && ctx.state !== "closed") {
             const res = ctx.close();
             if (res && typeof res.catch === "function") {
-              res.catch(() => {});
+              res.catch(() => {
+                // benign-catch: ignore AudioContext close errors during disposal
+              });
             }
           }
         } catch {
