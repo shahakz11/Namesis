@@ -240,6 +240,64 @@ describe("deferred English gating for lazy UI loaders and Home screen", () => {
     expect(document.activeElement).toBe(root.querySelector("#btn-lang-switcher"));
   });
 
+  it("refreshes mounted fallback UI to English on a native English session (empty extraHeCatalog) after retry while preserving inputs and focus", async () => {
+    seedSoloStats();
+    await i18n.setLocale("en", { persist: false, includeDeferred: false });
+    expect(i18n.hasExtraHeCatalog()).toBe(false);
+    expect(i18n.isDeferredHebrewCatalogLoaded()).toBe(false);
+
+    const ensureSpy = vi
+      .spyOn(i18n, "ensureDeferredEnglishCatalog")
+      .mockRejectedValueOnce(new Error("Transient native English deferredEn failure"));
+
+    cleanup = mountNamesisApp(root);
+
+    // Mounted with raw key fallback because extraHeCatalog is empty on a native English session
+    await vi.waitFor(() => {
+      expect(root.querySelector("#home-solo-stats-strip")).not.toBeNull();
+    });
+    expect(root.querySelector("#home-solo-stats-strip")?.textContent).toContain("sH");
+    expect(i18n.hasExtraHeCatalog()).toBe(false);
+    expect(i18n.isDeferredHebrewCatalogLoaded()).toBe(false);
+
+    // Populate inputs and focus language switcher before retry completes
+    const roomInput = root.querySelector<HTMLInputElement>("#inp-room");
+    const nickInput = root.querySelector<HTMLInputElement>("#inp-nick");
+    const langBtn = root.querySelector<HTMLButtonElement>("#btn-lang-switcher");
+    expect(roomInput).not.toBeNull();
+    expect(nickInput).not.toBeNull();
+    expect(langBtn).not.toBeNull();
+
+    if (roomInput) {
+      roomInput.value = "K7P2M";
+      roomInput.dispatchEvent(new Event("input", { bubbles: true }));
+    }
+    if (nickInput) {
+      nickInput.value = "Alex";
+      nickInput.dispatchEvent(new Event("input", { bubbles: true }));
+    }
+    langBtn?.focus();
+    expect(document.activeElement).toBe(langBtn);
+
+    // Restore and retry ensureDeferredEnglishCatalog -> refreshes mounted UI to English
+    ensureSpy.mockRestore();
+    await i18n.ensureDeferredEnglishCatalog();
+
+    await vi.waitFor(() => {
+      expect(root.querySelector("#home-solo-stats-strip")?.textContent).toContain(
+        "Your Solo Stats",
+      );
+    });
+    const refreshedText = root.querySelector("#home-solo-stats-strip")?.textContent ?? "";
+    expect(refreshedText).not.toContain("sH");
+    expect(HEBREW_CHAR_RE.test(refreshedText)).toBe(false);
+    expect(i18n.hasExtraHeCatalog()).toBe(false);
+    expect(i18n.isDeferredHebrewCatalogLoaded()).toBe(false);
+    expect(root.querySelector<HTMLInputElement>("#inp-room")?.value).toBe("K7P2M");
+    expect(root.querySelector<HTMLInputElement>("#inp-nick")?.value).toBe("Alex");
+    expect(document.activeElement).toBe(root.querySelector("#btn-lang-switcher"));
+  });
+
   it("passes includeDeferred when switching to English on Home with deferred widgets and shows error toast on failure", async () => {
     seedSoloStats();
     cleanup = mountNamesisApp(root);

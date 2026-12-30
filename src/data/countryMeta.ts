@@ -100,43 +100,59 @@ function buildCountryMeta(code: GameCountry, lang: UiLocale): CountryMetadata {
         tr("country.us.ultraRareBonus", { bonusPoints, threshold, namesList }),
       inputDir: "ltr",
       inputLang: "en",
-      inputLabel: tr("country.us.inputLabel"),
-      inputPlaceholder: tr("country.us.inputPlaceholder"),
-      openConstraintDescription: tr("country.us.openConstraint"),
-      finalizingBannerText: tr("country.us.finalizingBanner"),
+      get inputLabel() {
+        return tr("country.us.inputLabel");
+      },
+      get inputPlaceholder() {
+        return tr("country.us.inputPlaceholder");
+      },
+      get openConstraintDescription() {
+        return tr("country.us.openConstraint");
+      },
+      get finalizingBannerText() {
+        return tr("country.us.finalizingBanner");
+      },
       hasInsightsData: true,
-      insightsButtonLabel: tr("country.us.insightsBtn"),
+      get insightsButtonLabel() {
+        return tr("country.us.insightsBtn");
+      },
       formatInsightsButtonAriaLabel: (name: string) => tr("country.us.insightsBtnAria", { name }),
-      roundInsightsSwitcherAriaLabel: tr("country.us.roundInsightsAria"),
-      podiumInsightsSwitcherAriaLabel: tr("country.us.podiumInsightsAria"),
-      howToPlay: Object.freeze({
-        step2Desc: tr("country.us.howToPlayStep2"),
-        step4Desc: tr("country.us.howToPlayStep4"),
-        exampleHeading: tr("country.us.howToPlayHeading"),
-        examples: Object.freeze<CountryHowToPlayExample[]>([
-          {
-            name: "James",
-            fallbackCount: 5274520,
-            badge: tr("country.example.tooCommon"),
-            tone: "border-rose-400/30 bg-rose-500/10 text-rose-200",
-            dir: "ltr",
-          },
-          {
-            name: "Calliope",
-            fallbackCount: 6098,
-            badge: tr("country.example.greatPick"),
-            tone: "border-amber-400/35 bg-amber-500/10 text-amber-200",
-            dir: "ltr",
-          },
-          {
-            name: "Methuselah",
-            fallbackCount: 5,
-            badge: tr("country.example.ultraRare"),
-            tone: "border-violet-400/45 bg-violet-500/15 text-violet-200",
-            dir: "ltr",
-          },
-        ]),
-      }),
+      get roundInsightsSwitcherAriaLabel() {
+        return tr("country.us.roundInsightsAria");
+      },
+      get podiumInsightsSwitcherAriaLabel() {
+        return tr("country.us.podiumInsightsAria");
+      },
+      get howToPlay() {
+        return Object.freeze({
+          step2Desc: tr("country.us.howToPlayStep2"),
+          step4Desc: tr("country.us.howToPlayStep4"),
+          exampleHeading: tr("country.us.howToPlayHeading"),
+          examples: Object.freeze<CountryHowToPlayExample[]>([
+            {
+              name: "James",
+              fallbackCount: 5274520,
+              badge: tr("country.example.tooCommon"),
+              tone: "border-rose-400/30 bg-rose-500/10 text-rose-200",
+              dir: "ltr",
+            },
+            {
+              name: "Calliope",
+              fallbackCount: 6098,
+              badge: tr("country.example.greatPick"),
+              tone: "border-amber-400/35 bg-amber-500/10 text-amber-200",
+              dir: "ltr",
+            },
+            {
+              name: "Methuselah",
+              fallbackCount: 5,
+              badge: tr("country.example.ultraRare"),
+              tone: "border-violet-400/45 bg-violet-500/15 text-violet-200",
+              dir: "ltr",
+            },
+          ]),
+        });
+      },
     });
   }
 
@@ -170,43 +186,59 @@ function buildCountryMeta(code: GameCountry, lang: UiLocale): CountryMetadata {
       tr("country.il.ultraRareBonus", { bonusPoints, threshold, namesList }),
     inputDir: "rtl",
     inputLang: "he",
-    inputLabel: tr("country.il.inputLabel"),
-    inputPlaceholder: tr("country.il.inputPlaceholder"),
-    openConstraintDescription: tr("country.il.openConstraint"),
-    finalizingBannerText: tr("country.il.finalizingBanner"),
+    get inputLabel() {
+      return tr("country.il.inputLabel");
+    },
+    get inputPlaceholder() {
+      return tr("country.il.inputPlaceholder");
+    },
+    get openConstraintDescription() {
+      return tr("country.il.openConstraint");
+    },
+    get finalizingBannerText() {
+      return tr("country.il.finalizingBanner");
+    },
     hasInsightsData: true,
-    insightsButtonLabel: tr("country.il.insightsBtn"),
+    get insightsButtonLabel() {
+      return tr("country.il.insightsBtn");
+    },
     formatInsightsButtonAriaLabel: (name: string) => tr("country.il.insightsBtnAria", { name }),
-    roundInsightsSwitcherAriaLabel: tr("country.il.roundInsightsAria"),
-    podiumInsightsSwitcherAriaLabel: tr("country.il.podiumInsightsAria"),
-    howToPlay: Object.freeze({
-      step2Desc: tr("country.il.howToPlayStep2"),
-      step4Desc: tr("country.il.howToPlayStep4"),
-      exampleHeading: tr("country.il.howToPlayHeading"),
-      examples: Object.freeze<CountryHowToPlayExample[]>([
-        {
-          name: "דוד",
-          fallbackCount: 97354,
-          badge: tr("country.example.tooCommon"),
-          tone: "border-rose-400/30 bg-rose-500/10 text-rose-200",
-          dir: "rtl",
-        },
-        {
-          name: "עתליה",
-          fallbackCount: 615,
-          badge: tr("country.example.greatPick"),
-          tone: "border-amber-400/35 bg-amber-500/10 text-amber-200",
-          dir: "rtl",
-        },
-        {
-          name: "מתושלח",
-          fallbackCount: 5,
-          badge: tr("country.example.ultraRare"),
-          tone: "border-violet-400/45 bg-violet-500/15 text-violet-200",
-          dir: "rtl",
-        },
-      ]),
-    }),
+    get roundInsightsSwitcherAriaLabel() {
+      return tr("country.il.roundInsightsAria");
+    },
+    get podiumInsightsSwitcherAriaLabel() {
+      return tr("country.il.podiumInsightsAria");
+    },
+    get howToPlay() {
+      return Object.freeze({
+        step2Desc: tr("country.il.howToPlayStep2"),
+        step4Desc: tr("country.il.howToPlayStep4"),
+        exampleHeading: tr("country.il.howToPlayHeading"),
+        examples: Object.freeze<CountryHowToPlayExample[]>([
+          {
+            name: "דוד",
+            fallbackCount: 97354,
+            badge: tr("country.example.tooCommon"),
+            tone: "border-rose-400/30 bg-rose-500/10 text-rose-200",
+            dir: "rtl",
+          },
+          {
+            name: "עתליה",
+            fallbackCount: 615,
+            badge: tr("country.example.greatPick"),
+            tone: "border-amber-400/35 bg-amber-500/10 text-amber-200",
+            dir: "rtl",
+          },
+          {
+            name: "מתושלח",
+            fallbackCount: 5,
+            badge: tr("country.example.ultraRare"),
+            tone: "border-violet-400/45 bg-violet-500/15 text-violet-200",
+            dir: "rtl",
+          },
+        ]),
+      });
+    },
   });
 }
 
