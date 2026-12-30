@@ -948,7 +948,7 @@ describe("Dynamic active UI locale resolution across app, screens, modals, and c
       );
       root.replaceChildren(view.element);
 
-      const expectedTz = country === "IL" ? "(Israel Time (IST))" : "(ET (US Eastern))";
+      const expectedTz = country === "IL" ? "Israel Time (IST)" : "ET (US Eastern)";
       const tzSpan = Array.from(root.querySelectorAll<HTMLElement>('span[lang="en"]')).find(
         (node) => node.textContent === expectedTz,
       );
