@@ -9,11 +9,55 @@
  * tested in `tests/async-chunks.test.ts` after calling `resetLoadedDeferredModules()`.
  */
 
-import { beforeAll } from "vitest";
+import { beforeAll, vi } from "vitest";
 import { registerHeCatalog } from "@/i18n";
 import { deferredHeCatalog } from "@/i18n/deferredHe";
 import { attachDiagnosticsModule, attachErrorReporterModule } from "@/telemetry/bootBridge";
 import { registerLoadedDeferredModules } from "@/ui/lazyModules";
+
+/**
+ * Prevent jsdom unit tests from opening real PeerJS signaling WebSockets to
+ * `wss://0.peerjs.com`, which is both flaky/network-dependent and crashes in
+ * Node 22 when undici's native `WebSocket` dispatches a jsdom `Event`.
+ */
+vi.mock("peerjs", () => {
+  class StubPeer {
+    readonly id?: string;
+    destroyed = false;
+    disconnected = false;
+
+    constructor(id?: string | Record<string, unknown>) {
+      if (typeof id === "string") {
+        this.id = id;
+      }
+    }
+
+    connect() {
+      return {
+        peer: "",
+        open: false,
+        send() {},
+        close() {},
+        on() {
+          return this;
+        },
+      };
+    }
+
+    reconnect() {}
+
+    destroy() {
+      this.destroyed = true;
+      this.disconnected = true;
+    }
+
+    on() {
+      return this;
+    }
+  }
+
+  return { default: StubPeer };
+});
 
 beforeAll(async () => {
   registerHeCatalog(deferredHeCatalog);
