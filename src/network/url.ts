@@ -6,7 +6,13 @@
  */
 
 import { isValidDailyDateKey } from "@/engine/dailyDate";
-import { type GameCountry, isValidGameCountry, isValidRoomCode, sanitizeRoomCode } from "@/types";
+import {
+  DEFAULT_COUNTRY_CODE,
+  type GameCountry,
+  isValidGameCountry,
+  isValidRoomCode,
+  sanitizeRoomCode,
+} from "@/types";
 
 const LOCALHOST_HOSTNAMES = new Set(["localhost", "127.0.0.1", "0.0.0.0", "::1", "[::1]"]);
 const URL_SCHEME_PATTERN = /^[a-zA-Z][a-zA-Z\d+\-.]*:/;
@@ -103,6 +109,27 @@ export function buildInviteUrl(baseUrl: string, roomCode: string): string | null
     return null;
   }
   return `${cleanBase}?room=${encodeURIComponent(cleanCode)}`;
+}
+
+/**
+ * Builds a clean, XSS-safe share URL for a country dataset (`https://example.com/?country=US`
+ * or `https://example.com/path?country=US`) with untrusted query params and `#hash` stripped.
+ * Returns the bare sanitized base URL for the default country (`IL`) or missing/invalid country
+ * values, and returns `null` if `baseUrl` is invalid or non-http(s).
+ */
+export function buildCountryShareUrl(
+  baseUrl: string,
+  country?: GameCountry | string | null,
+): string | null {
+  const cleanBase = sanitizeBaseUrl(baseUrl);
+  if (!cleanBase) {
+    return null;
+  }
+  const normalizedCountry = typeof country === "string" ? country.trim().toUpperCase() : "";
+  if (!isValidGameCountry(normalizedCountry) || normalizedCountry === DEFAULT_COUNTRY_CODE) {
+    return cleanBase;
+  }
+  return `${cleanBase}?country=${encodeURIComponent(normalizedCountry)}`;
 }
 
 /**
