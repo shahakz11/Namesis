@@ -96,9 +96,23 @@ export type RelayActionKind =
   | "host_send"
   | "host_broadcast"
   | "host_broadcast_reaction"
+  | "host_transfer"
+  | "host_leave"
   | "host_close"
   | "client_send"
   | "client_poll";
+
+export interface HostPromotionPayload {
+  readonly hostToken: string;
+  readonly hostEpoch: number;
+  readonly promotedPlayerId: string;
+  readonly baseRoom: {
+    readonly room: Record<string, unknown>;
+    readonly serverNow: number;
+  };
+  readonly playerSubmissions: Record<string, unknown>;
+  readonly senderToPlayer: Record<string, string>;
+}
 
 export type TransportDiagnosticEvent =
   | (TransportDiagnosticBase & {

@@ -635,27 +635,35 @@ export function openExitConfirmModal(
   options: {
     isHost: boolean;
     soloMode?: boolean;
+    willTransferHost?: boolean;
     onConfirm: () => void;
     onCancel?: () => void;
   },
 ): ModalHandle {
   const isSolo = Boolean(options.soloMode);
+  const willTransfer = options.isHost && !isSolo && Boolean(options.willTransferHost);
   const message = isSolo
     ? t("modals.exit.soloDesc")
-    : options.isHost
-      ? t("modals.exit.hostDesc")
-      : t("modals.exit.guestDesc");
+    : willTransfer
+      ? t("modals.exit.hostTransferDesc")
+      : options.isHost
+        ? t("modals.exit.hostDesc")
+        : t("modals.exit.guestDesc");
 
   const confirmText = isSolo
     ? t("modals.exit.confirmSolo")
-    : options.isHost
-      ? t("modals.exit.confirmHost")
-      : t("modals.exit.confirmGuest");
+    : willTransfer
+      ? t("modals.exit.confirmHostTransfer")
+      : options.isHost
+        ? t("modals.exit.confirmHost")
+        : t("modals.exit.confirmGuest");
   const titleText = isSolo
     ? t("modals.exit.titleSolo")
-    : options.isHost
-      ? t("modals.exit.titleHost")
-      : t("modals.exit.titleGuest");
+    : willTransfer
+      ? t("modals.exit.titleHostTransfer")
+      : options.isHost
+        ? t("modals.exit.titleHost")
+        : t("modals.exit.titleGuest");
 
   const body = el(
     "p",
@@ -999,7 +1007,7 @@ export function openBlockedPlayersModal(
 }
 
 export interface HostReconnectOverlayState {
-  status: "reconnecting" | "offline";
+  status: "reconnecting" | "migrating" | "offline";
   attempt?: number;
   maxAttempts?: number;
   reason?: "connection_lost" | "room_closed" | null;
@@ -1111,12 +1119,14 @@ export function createHostReconnectingOverlay(
     shouldAnnounce: boolean,
   ): void => {
     const isOffline = state.status === "offline";
+    const isMigrating = state.status === "migrating";
     const isRoomClosed = state.reason === "room_closed";
     const nextAnnouncementKey = getAnnouncementKey(state);
     const announcementChanged = nextAnnouncementKey !== lastAnnouncementKey;
     lastAnnouncementKey = nextAnnouncementKey;
 
     handle.element.classList.toggle("border-rose-400/30", isOffline);
+    handle.element.classList.toggle("border-indigo-400/35", isMigrating);
     handle.element.setAttribute("data-reconnect-state", state.status);
 
     if (isOffline) {
@@ -1152,6 +1162,31 @@ export function createHostReconnectingOverlay(
 
       if (moveFocus) {
         (options.onRetry ? retryBtn : returnHomeBtn).focus();
+      }
+      return;
+    }
+
+    if (isMigrating) {
+      titleIcon.className =
+        "w-14 h-14 mx-auto rounded-2xl bg-indigo-500/20 border border-indigo-400/40 text-indigo-300 flex items-center justify-center";
+      titleIcon.replaceChildren(icon(LoaderCircle, "w-7 h-7 animate-spin"));
+
+      if (titleEl) {
+        titleEl.textContent = t("modals.reconnect.migratingTitle");
+      }
+
+      progressBadge.hidden = true;
+      progressBadge.textContent = "";
+
+      description.textContent = t("modals.reconnect.migratingDesc");
+      footer.replaceChildren(returnHomeBtn);
+
+      if (shouldAnnounce && announcementChanged) {
+        announcePolite(t("modals.reconnect.srMigrating"));
+      }
+
+      if (moveFocus) {
+        returnHomeBtn.focus();
       }
       return;
     }
