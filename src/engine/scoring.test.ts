@@ -161,6 +161,107 @@ describe("scoring", () => {
       });
     });
 
+    it("supports optional round multiplier (1x default, 2x final round with ultra-rare bonus, duplicates stay 0)", async () => {
+      const db = createNameDatabase({
+        אחיתופל: 9, // < 15 -> +20 ultra-rare bonus
+        אליעזר: 1420,
+        אברהם: 8910,
+        אורי: 5000,
+      });
+
+      const players = [
+        makePlayer({ id: "p1", nickname: "מיה" }),
+        makePlayer({ id: "p2", nickname: "נועם" }),
+        makePlayer({ id: "p3", nickname: "דן" }),
+        makePlayer({ id: "p4", nickname: "תמר" }),
+        makePlayer({ id: "p5", nickname: "גיל" }),
+        makePlayer({ id: "p6", nickname: "יעל" }),
+      ];
+
+      const subs: Record<string, Submission> = {
+        p1: makeSub("p1", "אחיתופל", 100),
+        p2: makeSub("p2", "אליעזר", 200),
+        p3: makeSub("p3", "אברהם", 300),
+        p4: makeSub("p4", "אורי", 400),
+        p5: makeSub("p5", "אורי", 450), // duplicate with p4
+        // p6: no submission
+      };
+
+      // Omitted options defaults to multiplier = 1
+      const defaultResults = await scoreRound(players, subs, "none", db);
+      const defaultById = new Map(defaultResults.map((r) => [r.playerId, r]));
+      expect(defaultById.get("p1")).toMatchObject({
+        basePoints: 100,
+        rarityBonus: 20,
+        multiplier: 1,
+        points: 120,
+      });
+      expect(defaultById.get("p2")).toMatchObject({
+        basePoints: 70,
+        rarityBonus: 0,
+        multiplier: 1,
+        points: 70,
+      });
+
+      // Explicit multiplier: 1 matches default
+      const explicit1x = await scoreRound(players, subs, "none", db, undefined, { multiplier: 1 });
+      const byId1x = new Map(explicit1x.map((r) => [r.playerId, r]));
+      expect(byId1x.get("p1")?.points).toBe(120);
+      expect(byId1x.get("p1")?.multiplier).toBe(1);
+
+      // Final round multiplier: 2 doubles (basePoints + rarityBonus), keeps duplicates & misses at 0
+      const doubleResults = await scoreRound(players, subs, "none", db, undefined, {
+        multiplier: 2,
+      });
+      const doubleById = new Map(doubleResults.map((r) => [r.playerId, r]));
+
+      expect(doubleById.get("p1")).toMatchObject({
+        status: "valid",
+        rank: 1,
+        basePoints: 100,
+        rarityBonus: 20,
+        multiplier: 2,
+        points: 240,
+      });
+      expect(doubleById.get("p2")).toMatchObject({
+        status: "valid",
+        rank: 2,
+        basePoints: 70,
+        rarityBonus: 0,
+        multiplier: 2,
+        points: 140,
+      });
+      expect(doubleById.get("p3")).toMatchObject({
+        status: "valid",
+        rank: 3,
+        basePoints: 50,
+        rarityBonus: 0,
+        multiplier: 2,
+        points: 100,
+      });
+      expect(doubleById.get("p4")).toMatchObject({
+        status: "duplicate",
+        basePoints: 0,
+        rarityBonus: 0,
+        multiplier: 2,
+        points: 0,
+      });
+      expect(doubleById.get("p5")).toMatchObject({
+        status: "duplicate",
+        basePoints: 0,
+        rarityBonus: 0,
+        multiplier: 2,
+        points: 0,
+      });
+      expect(doubleById.get("p6")).toMatchObject({
+        status: "no_submission",
+        basePoints: 0,
+        rarityBonus: 0,
+        multiplier: 2,
+        points: 0,
+      });
+    });
+
     it("awards +20 uniqueness bonus strictly for valid unique count < 15 (14 -> +20, 15 -> 0, duplicate count 10 -> 0)", async () => {
       const db = createNameDatabase({
         אחיתופל: 14,
