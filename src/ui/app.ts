@@ -80,7 +80,7 @@ import {
   sanitizeBaseUrl,
 } from "@/network/url";
 import { classifyErrorKind, reportDiagnostic } from "@/telemetry/diagnostics";
-import { setRumScreenPhase } from "@/telemetry/rum";
+import { setRumScreenPhase } from "@/telemetry/rumBridge";
 import {
   type AppRole,
   type AppScreen,
