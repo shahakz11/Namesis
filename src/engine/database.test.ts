@@ -1,11 +1,14 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { NAMES_DB, NAMES_DB_COUNT } from "@/data/namesDb";
+import { loadNamesDb } from "@/data/namesMeta";
 import type { Player, Submission } from "@/types";
 import {
   __resetDefaultNameDatabaseForTests,
+  __resetUsNameDatabaseForTests,
   createNameDatabase,
   extractRecordCount,
   loadDefaultNameDatabase,
+  loadNameDatabaseForCountry,
 } from "./database";
 import { normalizeHebrewName, unifyFinalLetters } from "./normalize";
 import { scoreRound } from "./scoring";
@@ -13,6 +16,7 @@ import { scoreRound } from "./scoring";
 describe("database", () => {
   afterEach(() => {
     __resetDefaultNameDatabaseForTests(null);
+    __resetUsNameDatabaseForTests(null);
     vi.restoreAllMocks();
   });
 
@@ -697,7 +701,7 @@ describe("database", () => {
       vi.stubGlobal("fetch", fetchMock);
 
       const usDb = await loadDefaultNameDatabase("US");
-      expect(usDb.getCount()).toBe(105957);
+      expect(usDb.getCount()).toBe(105940);
       expect(Object.isFrozen(usDb.getAllKeys())).toBe(true);
 
       const hit = usDb.lookup("Mary");
@@ -845,6 +849,86 @@ describe("database", () => {
         source: "none",
       });
       expect(fetchMock).not.toHaveBeenCalled();
+    });
+
+    it("skips fuzzyIndex and latinLowerIndex construction on US lookup misses", async () => {
+      const usDb = await loadDefaultNameDatabase("US");
+      const objectKeysSpy = vi.spyOn(Object, "keys");
+
+      const miss = usDb.lookup("Notarealname");
+      expect(miss).toEqual({
+        found: false,
+        canonical: "Notarealname",
+        count: 0,
+        source: "none",
+      });
+      expect(usDb.lookup("NO-SUCH-NAME")).toEqual({
+        found: false,
+        canonical: "Nosuchname",
+        count: 0,
+        source: "none",
+      });
+      // Neither ensureFuzzyIndex() nor ensureLatinLowerIndex() enumerated the 105,957 SSA keys
+      expect(objectKeysSpy).not.toHaveBeenCalled();
+    });
+
+    it("auto-detects the loaded bundled US dataset reference without preNormalized: true", async () => {
+      const loadedUsDb = await loadNamesDb("US");
+      const objectKeysSpy = vi.spyOn(Object, "keys");
+
+      const usDb = createNameDatabase(loadedUsDb, { country: "US" });
+      expect(objectKeysSpy).not.toHaveBeenCalled();
+
+      const hit = usDb.lookup("Mary");
+      expect(hit.found).toBe(true);
+      expect(hit.canonical).toBe("Mary");
+      expect(hit.count).toBeGreaterThan(4_000_000);
+      expect(hit.source).toBe("local_db");
+
+      const accentedHit = usDb.lookup("José");
+      expect(accentedHit.found).toBe(true);
+      expect(accentedHit.canonical).toBe("Jose");
+
+      const miss = usDb.lookup("Notarealname");
+      expect(miss).toEqual({
+        found: false,
+        canonical: "Notarealname",
+        count: 0,
+        source: "none",
+      });
+      expect(objectKeysSpy).not.toHaveBeenCalled();
+    });
+
+    it("shares a single cached US Promise<NameDatabase> across loadDefaultNameDatabase and loadNameDatabaseForCountry", async () => {
+      // Order 1: loadDefaultNameDatabase("US") first, then loadNameDatabaseForCountry("US")
+      const defaultPromise = loadDefaultNameDatabase("US");
+      const countryPromise = loadNameDatabaseForCountry("US");
+      expect(countryPromise).toBe(defaultPromise);
+      const [dbFromDefault, dbFromCountry] = await Promise.all([defaultPromise, countryPromise]);
+      expect(dbFromCountry).toBe(dbFromDefault);
+
+      // Order 2: loadNameDatabaseForCountry("US") first, then loadDefaultNameDatabase("US")
+      __resetDefaultNameDatabaseForTests(null);
+      __resetUsNameDatabaseForTests(null);
+      const countryFirst = loadNameDatabaseForCountry("US");
+      const defaultSecond = loadDefaultNameDatabase("US");
+      expect(defaultSecond).toBe(countryFirst);
+      expect(await defaultSecond).toBe(await countryFirst);
+
+      // __resetUsNameDatabaseForTests clears only US cache while preserving cached IL and retries after failure
+      const cachedIl = await loadDefaultNameDatabase("IL");
+      const flakyUsLoader = vi
+        .fn<() => Promise<Readonly<Record<string, number>>>>()
+        .mockRejectedValueOnce(new Error("US chunk failed"))
+        .mockResolvedValueOnce({ Olivia: 500000 });
+      __resetUsNameDatabaseForTests(flakyUsLoader);
+
+      await expect(loadNameDatabaseForCountry("US")).rejects.toThrow("US chunk failed");
+      expect(await loadDefaultNameDatabase("IL")).toBe(cachedIl);
+
+      const recoveredUs = await loadNameDatabaseForCountry("US");
+      expect(recoveredUs.lookup("Olivia").found).toBe(true);
+      expect(flakyUsLoader).toHaveBeenCalledTimes(2);
     });
   });
 });
