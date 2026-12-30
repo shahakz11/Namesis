@@ -22668,4 +22668,444 @@ describe("PWA manifest metadata, iOS capability tag, and ?mode= startup shortcut
       vi.useRealTimers();
     }
   });
+
+  it("routes #lobby-ready-counter updates through shared polite announcer in Hebrew and English without hidden-toggled live-region attributes or unchanged-patch noise", async () => {
+    const unmountAnnouncer = mountAnnouncerScope(root, "root");
+    const getPoliteSlots = (): [string, string] => {
+      const announcer = getActiveAnnouncerElement()!;
+      const slots = announcer.querySelectorAll<HTMLElement>('[data-namesis-live-region="polite"]');
+      return [slots[0]?.textContent ?? "", slots[1]?.textContent ?? ""];
+    };
+
+    try {
+      for (const locale of ["he", "en"] as const) {
+        await setLocale(locale, { persist: false });
+
+        const room = createRoomState(`RDY${locale === "he" ? "11" : "22"}`, { hostPlays: true });
+        room.players = {
+          host_1: makePlayer({ id: "host_1", nickname: "מארח", isHost: true }),
+          p_noa: makePlayer({ id: "p_noa", nickname: "נועה", ready: false }),
+          p_dan: makePlayer({ id: "p_dan", nickname: "דניאל", ready: false }),
+        };
+
+        const lobby = createLobbyScreen(
+          room,
+          "host",
+          "host_1",
+          "ready",
+          "https://namesis.app/",
+          "מארח",
+          {
+            onUpdateSettings: vi.fn(),
+            onToggleHostPlays: vi.fn(),
+            onHostNicknameChange: vi.fn(),
+            onAddBot: vi.fn(),
+            onKickPlayer: vi.fn(),
+            onStartGame: vi.fn(),
+            onNotify: vi.fn(),
+          },
+          { locale },
+        );
+        root.appendChild(lobby.element);
+
+        const counter = lobby.element.querySelector<HTMLElement>("#lobby-ready-counter")!;
+        expect(counter.getAttribute("role")).toBeNull();
+        expect(counter.getAttribute("aria-live")).toBeNull();
+        expect(counter.hidden).toBe(false);
+
+        const startBtn = lobby.element.querySelector<HTMLButtonElement>("#btn-start-game")!;
+        startBtn.focus();
+        const slotsBefore = getPoliteSlots();
+
+        // Unrelated patch (same ready count 0/2) must not announce
+        lobby.patch(
+          {
+            ...room,
+            settings: { ...room.settings, roundsCount: 3 },
+          },
+          "ready",
+        );
+        expect(getPoliteSlots()).toEqual(slotsBefore);
+
+        // Guest marks ready -> polite slot announces localized count without moving focus
+        const updatedRoom: RoomState = {
+          ...room,
+          players: {
+            ...room.players,
+            p_noa: { ...room.players["p_noa"]!, ready: true },
+          },
+        };
+        lobby.patch(updatedRoom, "ready");
+        const slotsAfterChange = getPoliteSlots();
+        const expectedText = locale === "he" ? "1/2 מוכנים" : "1/2 ready";
+        expect(slotsAfterChange.join("")).toBe(expectedText);
+        expect(document.activeElement).toBe(startBtn);
+
+        // Re-patching unchanged ready state must not alternate slots or re-announce
+        lobby.patch(updatedRoom, "ready");
+        expect(getPoliteSlots()).toEqual(slotsAfterChange);
+
+        lobby.dispose();
+        lobby.element.remove();
+      }
+    } finally {
+      unmountAnnouncer();
+      resetI18nForTests();
+    }
+  });
+
+  it("routes #spectator-claim-nick-error and #guest-nick-error through shared assertive announcer on repeated invalid submissions while preserving ARIA associations and focus", async () => {
+    const unmountAnnouncer = mountAnnouncerScope(root, "root");
+    const getAssertiveSlots = (): [string, string] => {
+      const announcer = getActiveAnnouncerElement()!;
+      const slots = announcer.querySelectorAll<HTMLElement>(
+        '[data-namesis-live-region="assertive"]',
+      );
+      return [slots[0]?.textContent ?? "", slots[1]?.textContent ?? ""];
+    };
+
+    try {
+      for (const locale of ["he", "en"] as const) {
+        await setLocale(locale, { persist: false });
+        const expectedError = t("lobby.guestNickMinError");
+
+        // 1. Spectator claim seat invalid nickname
+        const specRoom = createRoomState("SPC42");
+        specRoom.players = {
+          p1: makePlayer({ id: "p1", nickname: "עומר", isHost: true }),
+        };
+        specRoom.spectators = {
+          spec_dana: {
+            id: "spec_dana",
+            nickname: "דנה",
+            connected: true,
+            joinedAt: Date.now(),
+          },
+        };
+        const specLobby = createLobbyScreen(
+          specRoom,
+          "spectator",
+          "spec_dana",
+          "ready",
+          "https://namesis.app/",
+          "",
+          {
+            onUpdateSettings: vi.fn(),
+            onToggleHostPlays: vi.fn(),
+            onHostNicknameChange: vi.fn(),
+            onAddBot: vi.fn(),
+            onKickPlayer: vi.fn(),
+            onStartGame: vi.fn(),
+            onNotify: vi.fn(),
+            onClaimSeat: vi.fn(() => true),
+          },
+          { locale },
+        );
+        root.appendChild(specLobby.element);
+
+        const specErrorEl = specLobby.element.querySelector<HTMLElement>(
+          "#spectator-claim-nick-error",
+        )!;
+        const specInput = specLobby.element.querySelector<HTMLInputElement>(
+          "#inp-spectator-claim-nick",
+        )!;
+        const claimBtn = specLobby.element.querySelector<HTMLButtonElement>("#btn-claim-seat")!;
+
+        expect(specErrorEl.getAttribute("role")).toBeNull();
+        expect(specErrorEl.getAttribute("aria-live")).toBeNull();
+
+        specInput.value = "a";
+        claimBtn.click();
+        const firstSlots = getAssertiveSlots();
+        expect(specErrorEl.hidden).toBe(false);
+        expect(specInput.getAttribute("aria-invalid")).toBe("true");
+        expect(specInput.getAttribute("aria-describedby")).toBe("spectator-claim-nick-error");
+        expect(document.activeElement).toBe(specInput);
+        expect(firstSlots.join("")).toBe(expectedError);
+
+        // Repeated identical invalid submission alternates assertive slot
+        claimBtn.click();
+        const secondSlots = getAssertiveSlots();
+        expect(secondSlots.join("")).toBe(expectedError);
+        expect(secondSlots).not.toEqual(firstSlots);
+        expect(document.activeElement).toBe(specInput);
+
+        specLobby.dispose();
+        specLobby.element.remove();
+
+        // 2. Guest inline nickname edit error
+        const guestRoom = createRoomState("GST42");
+        guestRoom.players = {
+          p1: makePlayer({ id: "p1", nickname: "עומר", isHost: true }),
+          p2: makePlayer({ id: "p2", nickname: "נועה" }),
+        };
+        const guestLobby = createLobbyScreen(
+          guestRoom,
+          "player",
+          "p2",
+          "ready",
+          "https://namesis.app/",
+          "",
+          {
+            onUpdateSettings: vi.fn(),
+            onToggleHostPlays: vi.fn(),
+            onHostNicknameChange: vi.fn(),
+            onUpdateNickname: vi.fn(),
+            onAddBot: vi.fn(),
+            onKickPlayer: vi.fn(),
+            onStartGame: vi.fn(),
+            onNotify: vi.fn(),
+          },
+          { locale },
+        );
+        root.appendChild(guestLobby.element);
+
+        guestLobby.element.querySelector<HTMLButtonElement>("#btn-edit-guest-nickname")!.click();
+        const guestErrorEl = guestLobby.element.querySelector<HTMLElement>("#guest-nick-error")!;
+        expect(guestErrorEl.getAttribute("role")).toBeNull();
+        expect(guestErrorEl.getAttribute("aria-live")).toBeNull();
+
+        const guestInput = guestLobby.element.querySelector<HTMLInputElement>("#inp-guest-nick")!;
+        guestInput.value = "a";
+        guestInput.dispatchEvent(new Event("input", { bubbles: true }));
+        const beforeGuestSubmit = getAssertiveSlots();
+        guestLobby.element.querySelector<HTMLButtonElement>("#btn-save-guest-nickname")!.click();
+        const afterGuestSubmit = getAssertiveSlots();
+        expect(afterGuestSubmit.join("")).toBe(expectedError);
+        expect(afterGuestSubmit).not.toEqual(beforeGuestSubmit);
+        expect(document.activeElement?.id).toBe("inp-guest-nick");
+
+        guestLobby.dispose();
+        guestLobby.element.remove();
+      }
+    } finally {
+      unmountAnnouncer();
+      resetI18nForTests();
+    }
+  });
+});
+
+describe("iOS Safari audio recovery & gesture unlock lifecycle", () => {
+  type TestAudioState = AudioContextState | "interrupted";
+
+  class LifecycleMockAudioContext {
+    static instances: LifecycleMockAudioContext[] = [];
+    static defaultAutoResume = true;
+    state: TestAudioState = "suspended";
+    currentTime = 0;
+    destination = {};
+    autoResumeToRunning = LifecycleMockAudioContext.defaultAutoResume;
+    stateChangeListeners = new Set<EventListener>();
+
+    addEventListener = vi.fn((type: string, listener: EventListener) => {
+      if (type === "statechange") {
+        this.stateChangeListeners.add(listener);
+      }
+    });
+
+    removeEventListener = vi.fn((type: string, listener: EventListener) => {
+      if (type === "statechange") {
+        this.stateChangeListeners.delete(listener);
+      }
+    });
+
+    dispatchStateChange(nextState: TestAudioState): void {
+      this.state = nextState;
+      const ev = new Event("statechange");
+      for (const listener of [...this.stateChangeListeners]) {
+        listener(ev);
+      }
+    }
+
+    resume = vi.fn(() => {
+      if (this.autoResumeToRunning) {
+        this.state = "running";
+      }
+      return Promise.resolve();
+    });
+
+    close = vi.fn(() => {
+      this.state = "closed";
+      return Promise.resolve();
+    });
+
+    createOscillator = vi.fn(() => ({
+      type: "sine",
+      frequency: { setValueAtTime: vi.fn() },
+      connect: vi.fn(),
+      start: vi.fn(),
+      stop: vi.fn(),
+    }));
+
+    createGain = vi.fn(() => ({
+      gain: {
+        setValueAtTime: vi.fn(),
+        linearRampToValueAtTime: vi.fn(),
+        exponentialRampToValueAtTime: vi.fn(),
+      },
+      connect: vi.fn(),
+    }));
+
+    constructor() {
+      LifecycleMockAudioContext.instances.push(this);
+    }
+  }
+
+  let root: HTMLElement;
+  const originalAudioContext = (globalThis as Record<string, unknown>)["AudioContext"];
+  const originalVisibilityDescriptor = Object.getOwnPropertyDescriptor(document, "visibilityState");
+
+  const setDocumentVisibility = (state: DocumentVisibilityState): void => {
+    Object.defineProperty(document, "visibilityState", {
+      configurable: true,
+      get: () => state,
+    });
+  };
+
+  beforeEach(() => {
+    LifecycleMockAudioContext.instances = [];
+    LifecycleMockAudioContext.defaultAutoResume = true;
+    window.history.replaceState({}, "", "/");
+    localStorage.clear();
+    sessionStorage.clear();
+    (globalThis as Record<string, unknown>)["AudioContext"] = LifecycleMockAudioContext;
+    setDocumentVisibility("visible");
+    root = document.createElement("div");
+    document.body.appendChild(root);
+  });
+
+  afterEach(() => {
+    root.remove();
+    if (originalAudioContext === undefined) {
+      delete (globalThis as Record<string, unknown>)["AudioContext"];
+    } else {
+      (globalThis as Record<string, unknown>)["AudioContext"] = originalAudioContext;
+    }
+    if (originalVisibilityDescriptor) {
+      Object.defineProperty(document, "visibilityState", originalVisibilityDescriptor);
+    } else {
+      delete (document as unknown as Record<string, unknown>)["visibilityState"];
+    }
+    vi.restoreAllMocks();
+  });
+
+  it("keeps gesture listeners armed with passive pointerdown/touchstart until running, then disarms", () => {
+    const addSpy = vi.spyOn(document, "addEventListener");
+    const removeSpy = vi.spyOn(document, "removeEventListener");
+
+    const dispose = mountNamesisApp(root);
+    try {
+      expect(addSpy).toHaveBeenCalledWith("pointerdown", expect.any(Function), { passive: true });
+      expect(addSpy).toHaveBeenCalledWith("touchstart", expect.any(Function), { passive: true });
+      expect(addSpy).toHaveBeenCalledWith("click", expect.any(Function));
+      expect(addSpy).toHaveBeenCalledWith("keydown", expect.any(Function));
+      expect(addSpy).toHaveBeenCalledWith("visibilitychange", expect.any(Function));
+
+      // First gesture: simulate blocked resume (context stays suspended) -> listeners stay armed
+      LifecycleMockAudioContext.defaultAutoResume = false;
+      document.dispatchEvent(new Event("pointerdown"));
+      const ctx = LifecycleMockAudioContext.instances[0]!;
+      expect(ctx.resume).toHaveBeenCalledTimes(1);
+      expect(ctx.state).toBe("suspended");
+      expect(removeSpy).not.toHaveBeenCalledWith("pointerdown", expect.any(Function));
+
+      // Second gesture succeeds -> context reaches running and redundant gesture listeners are removed
+      ctx.autoResumeToRunning = true;
+      document.dispatchEvent(new Event("touchstart"));
+      expect(ctx.resume).toHaveBeenCalledTimes(2);
+      expect(ctx.state).toBe("running");
+
+      // Once running, redundant gesture unlock listeners are removed
+      expect(removeSpy).toHaveBeenCalledWith("pointerdown", expect.any(Function));
+      expect(removeSpy).toHaveBeenCalledWith("touchstart", expect.any(Function));
+      expect(removeSpy).toHaveBeenCalledWith("click", expect.any(Function));
+      expect(removeSpy).toHaveBeenCalledWith("keydown", expect.any(Function));
+    } finally {
+      dispose();
+    }
+  });
+
+  it("re-arms gesture listeners on statechange to interrupted/suspended and resumes on next tap or keydown", () => {
+    const dispose = mountNamesisApp(root);
+    try {
+      // Initial unlock via touchstart
+      document.dispatchEvent(new Event("touchstart"));
+      const ctx = LifecycleMockAudioContext.instances[0]!;
+      expect(ctx.resume).toHaveBeenCalledTimes(1);
+      expect(ctx.state).toBe("running");
+
+      // Simulate iOS interruption while audio was running
+      ctx.dispatchStateChange("interrupted");
+
+      // Next click re-unlocks the interrupted context
+      document.dispatchEvent(new MouseEvent("click"));
+      expect(ctx.resume).toHaveBeenCalledTimes(2);
+      expect(ctx.state).toBe("running");
+
+      // Simulate suspension -> next keydown re-unlocks
+      ctx.dispatchStateChange("suspended");
+      document.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter" }));
+      expect(ctx.resume).toHaveBeenCalledTimes(3);
+      expect(ctx.state).toBe("running");
+    } finally {
+      dispose();
+    }
+  });
+
+  it("attempts unlock on visibilitychange to visible and re-arms gesture listeners when still not running", () => {
+    const dispose = mountNamesisApp(root);
+    try {
+      document.dispatchEvent(new Event("pointerdown"));
+      const ctx = LifecycleMockAudioContext.instances[0]!;
+      expect(ctx.resume).toHaveBeenCalledTimes(1);
+
+      // Tab hidden -> visibilitychange does not unlock
+      ctx.autoResumeToRunning = false;
+      ctx.dispatchStateChange("interrupted");
+      setDocumentVisibility("hidden");
+      document.dispatchEvent(new Event("visibilitychange"));
+      expect(ctx.resume).toHaveBeenCalledTimes(1);
+
+      // Tab returns visible -> attempts unlock; since still interrupted, gesture listeners remain armed
+      setDocumentVisibility("visible");
+      document.dispatchEvent(new Event("visibilitychange"));
+      expect(ctx.resume).toHaveBeenCalledTimes(2);
+      expect(ctx.state).toBe("interrupted");
+
+      // Next user gesture succeeds and resumes audio
+      ctx.autoResumeToRunning = true;
+      document.dispatchEvent(new Event("touchstart"));
+      expect(ctx.resume).toHaveBeenCalledTimes(3);
+      expect(ctx.state).toBe("running");
+    } finally {
+      dispose();
+    }
+  });
+
+  it("detaches all gesture, visibilitychange, and statechange listeners cleanly on dispose()", () => {
+    const removeSpy = vi.spyOn(document, "removeEventListener");
+    const dispose = mountNamesisApp(root);
+
+    // Trigger context creation while keeping it interrupted so all listeners are armed at dispose time
+    document.dispatchEvent(new Event("pointerdown"));
+    const ctx = LifecycleMockAudioContext.instances[0]!;
+    ctx.dispatchStateChange("interrupted");
+
+    removeSpy.mockClear();
+    dispose();
+
+    expect(removeSpy).toHaveBeenCalledWith("pointerdown", expect.any(Function));
+    expect(removeSpy).toHaveBeenCalledWith("touchstart", expect.any(Function));
+    expect(removeSpy).toHaveBeenCalledWith("click", expect.any(Function));
+    expect(removeSpy).toHaveBeenCalledWith("keydown", expect.any(Function));
+    expect(removeSpy).toHaveBeenCalledWith("visibilitychange", expect.any(Function));
+    expect(ctx.removeEventListener).toHaveBeenCalledWith("statechange", expect.any(Function));
+    expect(ctx.stateChangeListeners.size).toBe(0);
+
+    // Post-dispose events do not attempt to resume
+    const resumeCallsAtDispose = ctx.resume.mock.calls.length;
+    document.dispatchEvent(new Event("pointerdown"));
+    document.dispatchEvent(new Event("visibilitychange"));
+    expect(ctx.resume).toHaveBeenCalledTimes(resumeCallsAtDispose);
+  });
 });

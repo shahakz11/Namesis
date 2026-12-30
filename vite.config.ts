@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { brotliDecompressSync } from "node:zlib";
 import tailwindcss from "@tailwindcss/vite";
@@ -320,6 +320,11 @@ export function transformCanonicalOriginHtml(html: string, rawOrigin?: string | 
   );
   next = replaceTagIfPresent(
     next,
+    /<link\s+[^>]*rel=["']alternate["'][^>]*hreflang=["']en["'][^>]*>/i,
+    `<link rel="alternate" hreflang="en" href="${rootUrl}?lang=en" />`,
+  );
+  next = replaceTagIfPresent(
+    next,
     /<link\s+[^>]*rel=["']alternate["'][^>]*hreflang=["']x-default["'][^>]*>/i,
     `<link rel="alternate" hreflang="x-default" href="${rootUrl}" />`,
   );
@@ -370,10 +375,44 @@ export function transformCanonicalOriginHtml(html: string, rawOrigin?: string | 
   return next;
 }
 
+export function transformCanonicalOriginRobotsTxt(
+  robotsTxt: string,
+  rawOrigin?: string | null,
+): string {
+  const origin = resolveCanonicalOrigin(rawOrigin);
+  return robotsTxt.replace(/^([ \t]*Sitemap:[ \t]*)https?:\/\/[^/\s?#]+/gim, `$1${origin}`);
+}
+
+export function transformCanonicalOriginSitemapXml(
+  sitemapXml: string,
+  rawOrigin?: string | null,
+): string {
+  const origin = resolveCanonicalOrigin(rawOrigin);
+  return sitemapXml.replace(
+    /(<loc(?:\s[^>]*)?>\s*)https?:\/\/[^/\s?#<]+([^<]*<\/loc>)/gi,
+    `$1${origin}$2`,
+  );
+}
+
+const CRAWL_ASSETS = [
+  {
+    fileName: "robots.txt",
+    contentType: "text/plain; charset=utf-8",
+    transform: transformCanonicalOriginRobotsTxt,
+  },
+  {
+    fileName: "sitemap.xml",
+    contentType: "application/xml; charset=utf-8",
+    transform: transformCanonicalOriginSitemapXml,
+  },
+] as const;
+
 export function canonicalOriginHtmlPlugin(explicitOrigin?: string | null): Plugin {
   let resolvedOrigin = resolveCanonicalOrigin(
     explicitOrigin ?? process.env["VITE_CANONICAL_ORIGIN"],
   );
+  let publicDir: string | false = false;
+  let normalizedBase = "/";
 
   return {
     name: "namesis-canonical-origin-html",
@@ -383,12 +422,67 @@ export function canonicalOriginHtmlPlugin(explicitOrigin?: string | null): Plugi
           process.env["VITE_CANONICAL_ORIGIN"] ??
           config.env?.["VITE_CANONICAL_ORIGIN"],
       );
+      publicDir = config.publicDir || false;
+      normalizedBase = config.base.endsWith("/") ? config.base : `${config.base}/`;
     },
     transformIndexHtml: {
       order: "pre",
       handler(html) {
         return transformCanonicalOriginHtml(html, resolvedOrigin);
       },
+    },
+    generateBundle() {
+      if (!publicDir) {
+        return;
+      }
+      for (const asset of CRAWL_ASSETS) {
+        const assetPath = resolve(publicDir, asset.fileName);
+        if (!existsSync(assetPath)) {
+          continue;
+        }
+        const source = readFileSync(assetPath, "utf8");
+        this.emitFile({
+          type: "asset",
+          fileName: asset.fileName,
+          source: asset.transform(source, resolvedOrigin),
+        });
+      }
+    },
+    configureServer(server) {
+      server.middlewares.use((req, res, next) => {
+        const method = (req.method ?? "GET").toUpperCase();
+        if (method !== "GET" && method !== "HEAD") {
+          next();
+          return;
+        }
+        if (!publicDir) {
+          next();
+          return;
+        }
+        const reqPath = (req.url ?? "").split("?")[0] ?? "";
+        const asset = CRAWL_ASSETS.find(
+          (entry) => reqPath === `${normalizedBase}${entry.fileName}`,
+        );
+        if (!asset) {
+          next();
+          return;
+        }
+        const assetPath = resolve(publicDir, asset.fileName);
+        if (!existsSync(assetPath)) {
+          next();
+          return;
+        }
+        const source = readFileSync(assetPath, "utf8");
+        const transformed = asset.transform(source, resolvedOrigin);
+        res.statusCode = 200;
+        res.setHeader("Content-Type", asset.contentType);
+        res.setHeader("Cache-Control", "no-cache");
+        if (method === "HEAD") {
+          res.end();
+          return;
+        }
+        res.end(transformed);
+      });
     },
   };
 }

@@ -28,10 +28,17 @@ export interface PlayCueOptions {
   stepIndex?: number;
 }
 
+export type SoundContextState = AudioContextState | "interrupted" | "uninitialized";
+export type SoundStateChangeListener = (state: SoundContextState) => void;
+
 export interface SoundController {
   isMuted(): boolean;
   setMuted(muted: boolean): void;
   toggleMuted(): boolean;
+  /** Current AudioContext state ("uninitialized" before context creation) */
+  getState(): SoundContextState;
+  /** Subscribe to AudioContext state transitions; returns an unsubscribe function */
+  onStateChange(listener: SoundStateChangeListener): () => void;
   /** Lazily creates and resumes AudioContext inside a user gesture */
   unlock(): void;
   play(cue: AudioCue, options?: PlayCueOptions): void;
@@ -48,9 +55,29 @@ interface NoteSpec {
 
 type AudioContextCtor = new () => AudioContext;
 
+type GlobalWithWebkitAudio = typeof globalThis & {
+  webkitAudioContext?: AudioContextCtor;
+};
+
 function resolveAudioContextCtor(): AudioContextCtor | null {
-  if (typeof globalThis === "undefined") return null;
-  return globalThis.AudioContext ?? null;
+  try {
+    if (typeof globalThis === "undefined") return null;
+    const g = globalThis as GlobalWithWebkitAudio;
+    return g.AudioContext ?? g.webkitAudioContext ?? null;
+  } catch {
+    // benign-catch: Web Audio constructor lookup may be blocked in restricted environments
+    return null;
+  }
+}
+
+function readContextState(ctx: AudioContext | null): SoundContextState {
+  if (!ctx) return "uninitialized";
+  try {
+    return (ctx.state as AudioContextState | "interrupted") ?? "uninitialized";
+  } catch {
+    // benign-catch: reading AudioContext.state may fail on detached or restricted contexts
+    return "uninitialized";
+  }
 }
 
 function readPersistedMute(): boolean {
@@ -179,16 +206,78 @@ export function createSoundController(): SoundController {
   let muted = readPersistedMute();
   let audioCtx: AudioContext | null = null;
   let disposed = false;
+  let lastNotifiedState: SoundContextState = "uninitialized";
+  const stateListeners = new Set<SoundStateChangeListener>();
+
+  function notifyStateListeners(state: SoundContextState): void {
+    for (const listener of [...stateListeners]) {
+      try {
+        listener(state);
+      } catch {
+        // benign-catch: never let subscriber errors disrupt audio or gameplay
+      }
+    }
+  }
+
+  function emitStateIfChanged(): void {
+    if (disposed || !audioCtx) return;
+    const nextState = readContextState(audioCtx);
+    if (nextState !== lastNotifiedState) {
+      lastNotifiedState = nextState;
+      notifyStateListeners(nextState);
+    }
+  }
+
+  const handleStateChange = (): void => {
+    if (disposed || !audioCtx) return;
+    try {
+      const nextState = readContextState(audioCtx);
+      lastNotifiedState = nextState;
+      notifyStateListeners(nextState);
+    } catch {
+      // benign-catch: ignore statechange handler errors so audio lifecycle stays resilient
+    }
+  };
+
+  function attachStateChangeListener(ctx: AudioContext): void {
+    try {
+      if (typeof ctx.addEventListener === "function") {
+        ctx.addEventListener("statechange", handleStateChange);
+      } else if ("onstatechange" in ctx) {
+        ctx.onstatechange = handleStateChange;
+      }
+    } catch {
+      // benign-catch: ignore listener registration errors on partial AudioContext implementations
+    }
+  }
+
+  function detachStateChangeListener(ctx: AudioContext): void {
+    try {
+      if (typeof ctx.removeEventListener === "function") {
+        ctx.removeEventListener("statechange", handleStateChange);
+      } else if ("onstatechange" in ctx && ctx.onstatechange === handleStateChange) {
+        ctx.onstatechange = null;
+      }
+    } catch {
+      // benign-catch: ignore listener removal errors during context teardown
+    }
+  }
 
   function ensureContext(): AudioContext | null {
     if (disposed) return null;
     if (audioCtx && audioCtx.state !== "closed") {
       return audioCtx;
     }
+    if (audioCtx) {
+      detachStateChangeListener(audioCtx);
+      audioCtx = null;
+    }
     const Ctor = resolveAudioContextCtor();
     if (!Ctor) return null;
     try {
       audioCtx = new Ctor();
+      lastNotifiedState = readContextState(audioCtx);
+      attachStateChangeListener(audioCtx);
       return audioCtx;
     } catch {
       // benign-catch: Web Audio API may be blocked or unavailable
@@ -198,13 +287,20 @@ export function createSoundController(): SoundController {
   }
 
   function resumeIfSuspended(ctx: AudioContext): void {
-    if (ctx.state === "suspended" && typeof ctx.resume === "function") {
+    const state = readContextState(ctx);
+    if ((state === "suspended" || state === "interrupted") && typeof ctx.resume === "function") {
       try {
         const res = ctx.resume();
-        if (res && typeof res.catch === "function") {
-          res.catch(() => {
-            // benign-catch: autoplay blocked until next user gesture
-          });
+        emitStateIfChanged();
+        if (res && typeof res.then === "function") {
+          res.then(
+            () => {
+              emitStateIfChanged();
+            },
+            () => {
+              // benign-catch: autoplay blocked until next user gesture
+            },
+          );
         }
       } catch {
         // benign-catch: ignore AudioContext resume errors before user gesture
@@ -226,6 +322,18 @@ export function createSoundController(): SoundController {
       muted = !muted;
       writePersistedMute(muted);
       return muted;
+    },
+
+    getState(): SoundContextState {
+      return readContextState(audioCtx);
+    },
+
+    onStateChange(listener: SoundStateChangeListener): () => void {
+      if (disposed) return () => {};
+      stateListeners.add(listener);
+      return () => {
+        stateListeners.delete(listener);
+      };
     },
 
     unlock(): void {
@@ -255,9 +363,11 @@ export function createSoundController(): SoundController {
     dispose(): void {
       if (disposed) return;
       disposed = true;
+      stateListeners.clear();
       if (audioCtx) {
         const ctx = audioCtx;
         audioCtx = null;
+        detachStateChangeListener(ctx);
         try {
           if (typeof ctx.close === "function" && ctx.state !== "closed") {
             const res = ctx.close();
