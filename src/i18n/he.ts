@@ -78,7 +78,6 @@ export const heCatalog = {
   // Country dataset labels & Home metadata
   "country.selectorAria": "בחירת מדינת מאגר השמות",
   "country.il.short": "ישראל",
-  "country.il.selector": "🇮🇱 ישראל",
   "country.il.sourceShort": "למ״ס",
   "country.il.datasetName": "מאגר הלמ״ס המלא",
   "country.il.homeBadge": "מאגר הלמ״ס המלא • {count} שמות ישראליים",
@@ -86,7 +85,6 @@ export const heCatalog = {
     "בחרו שם פרטי ישראלי שקיים אצל כמה שפחות אנשים במדינה — אבל אצל לפחות אדם אחד!",
   "country.il.inCountry": "בישראל",
   "country.us.short": "ארה״ב",
-  "country.us.selector": "🇺🇸 ארה״ב",
   "country.us.sourceShort": "SSA",
   "country.us.datasetName": "מאגר השמות האמריקאי (SSA)",
   "country.us.homeBadge": "מאגר השמות האמריקאי (SSA) • {count} שמות בארה״ב",
