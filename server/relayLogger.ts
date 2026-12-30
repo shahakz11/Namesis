@@ -9,7 +9,7 @@ import {
 
 export type RelayLogLevel = LogLevel;
 
-export type RelayStoreMode = "blobs" | "memory" | "memory_fallback" | "test_override";
+export type RelayStoreMode = "memory" | "test_override";
 
 export interface RelayRequestLogRecord {
   timestamp: string;
@@ -27,17 +27,6 @@ export interface RelayRequestLogRecord {
   storeMode: RelayStoreMode;
   roomHash: string | null;
   ipHash: string | null;
-}
-
-export interface RelayStoreFallbackLogRecord {
-  timestamp: string;
-  level: "warn";
-  severity: CloudLogSeverity;
-  message: string;
-  event: "relay.store_fallback";
-  requestId: string | null;
-  errorName: string;
-  errorMessage: string;
 }
 
 export const ALLOWED_SERVER_DIAGNOSTIC_KEYS = [
@@ -78,8 +67,7 @@ export interface RelayDiagnosticLogRecord {
   metadata: ServerDiagnosticMetadata;
 }
 
-export type RelayLogRecord =
-  RelayRequestLogRecord | RelayStoreFallbackLogRecord | RelayDiagnosticLogRecord;
+export type RelayLogRecord = RelayRequestLogRecord | RelayDiagnosticLogRecord;
 
 export type RelayLogSink = (line: string, record: RelayLogRecord) => void;
 
@@ -223,22 +211,6 @@ export function logRelayRequest(params: {
       params.clientIp && params.clientIp !== "unknown"
         ? hashRelayIdentifier("ip", params.clientIp)
         : null,
-  };
-  relayLogger.emit(record);
-}
-
-export function logRelayStoreFallback(err: unknown): void {
-  const { errorName, errorMessage } = sanitizeErrorMessage(err);
-  const ctx = requestContextStorage.getStore();
-  const record: RelayStoreFallbackLogRecord = {
-    timestamp: new Date().toISOString(),
-    level: "warn",
-    severity: mapLogLevelToSeverity("warn"),
-    message: `relay.store_fallback ${errorName}${errorMessage ? `: ${errorMessage}` : ""}`,
-    event: "relay.store_fallback",
-    requestId: ctx?.requestId ?? null,
-    errorName,
-    errorMessage,
   };
   relayLogger.emit(record);
 }
