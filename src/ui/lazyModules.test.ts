@@ -262,5 +262,71 @@ describe("deferred English gating for lazy UI loaders and Home screen", () => {
     expect(setLocaleSpy).toHaveBeenCalledWith("en", { includeDeferred: true });
     expect(i18n.getLocale()).toBe("he");
     expect(document.documentElement.lang).toBe("he");
+    expect(root.querySelector<HTMLButtonElement>("#btn-lang-switcher")?.disabled).toBe(false);
+    expect(
+      root.querySelector<HTMLButtonElement>("#btn-lang-switcher")?.getAttribute("aria-busy"),
+    ).toBeNull();
+  });
+
+  it("guards #btn-lang-switcher with disabled/aria-busy during pending setLocale, ignores double-clicks, and recovers cleanly on rejection", async () => {
+    cleanup = mountNamesisApp(root);
+
+    let rejectSwitch: ((reason?: unknown) => void) | undefined;
+    const setLocaleSpy = vi.spyOn(i18n, "setLocale").mockImplementationOnce(
+      () =>
+        new Promise((_resolve, reject) => {
+          rejectSwitch = reject;
+        }),
+    );
+
+    const switcher = root.querySelector<HTMLButtonElement>("#btn-lang-switcher")!;
+    expect(switcher.disabled).toBe(false);
+    expect(switcher.getAttribute("aria-busy")).toBeNull();
+
+    // First click locks the switcher in busy/disabled state
+    switcher.focus();
+    switcher.click();
+
+    expect(setLocaleSpy).toHaveBeenCalledTimes(1);
+    expect(switcher.disabled).toBe(true);
+    expect(switcher.getAttribute("aria-busy")).toBe("true");
+
+    // Rapid second click while pending is ignored cleanly
+    switcher.click();
+    switcher.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    expect(setLocaleSpy).toHaveBeenCalledTimes(1);
+
+    // Reject the pending catalog import -> restores interactive state, keeps Hebrew, shows toast + polite announcement
+    expect(rejectSwitch).toBeDefined();
+    (rejectSwitch as ((reason?: unknown) => void) | undefined)?.(
+      new Error("Simulated English chunk network failure"),
+    );
+
+    await vi.waitFor(() => {
+      expect(switcher.disabled).toBe(false);
+      expect(switcher.getAttribute("aria-busy")).toBeNull();
+      expect(root.querySelector("#toast-banner")?.textContent).toContain(
+        heCatalog["nav.langLoadErr"],
+      );
+    });
+    expect(switcher.dataset.uiLocale).toBe("he");
+    expect(i18n.getLocale()).toBe("he");
+    expect(document.documentElement.lang).toBe("he");
+    const politeTexts = Array.from(
+      root.querySelectorAll<HTMLElement>('[data-namesis-live-region="polite"]'),
+    )
+      .map((node) => node.textContent ?? "")
+      .join(" ");
+    expect(politeTexts).toContain(heCatalog["nav.langLoadErr"]);
+
+    // Subsequent retry succeeds cleanly
+    setLocaleSpy.mockRestore();
+    switcher.click();
+    await vi.waitFor(() => {
+      expect(i18n.getLocale()).toBe("en");
+      expect(switcher.disabled).toBe(false);
+      expect(switcher.getAttribute("aria-busy")).toBeNull();
+      expect(switcher.dataset.uiLocale).toBe("en");
+    });
   });
 });
