@@ -761,7 +761,10 @@ describe("Lobby country switch integration (pool remapping, bot relocalization, 
       cleanupHe();
     }
 
-    // English (LTR) check + Dismiss action
+    // English (LTR) check + Dismiss action (reset persisted country & URL from HE sub-check)
+    localStorage.clear();
+    sessionStorage.clear();
+    window.history.replaceState({}, "", "/");
     await setLocale("en");
     await ensureDeferredEnglishCatalog();
     const cleanupEn = mountNamesisApp(root);
