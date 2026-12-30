@@ -978,6 +978,30 @@ export function mountNamesisApp(
     return null;
   };
 
+  const syncStoredPlayerNicknames = (targetRoom: RoomState): void => {
+    for (const results of Object.values(targetRoom.roundResults)) {
+      if (!Array.isArray(results)) continue;
+      for (const res of results) {
+        const currentPlayer = getOwnRecordValue(targetRoom.players, res.playerId);
+        if (currentPlayer && res.nickname !== currentPlayer.nickname) {
+          res.nickname = currentPlayer.nickname;
+        }
+      }
+    }
+
+    const syncHighlight = (record: { playerId: string; nickname: string } | null): void => {
+      if (!record) return;
+      const currentPlayer = getOwnRecordValue(targetRoom.players, record.playerId);
+      if (currentPlayer && record.nickname !== currentPlayer.nickname) {
+        record.nickname = currentPlayer.nickname;
+      }
+    };
+
+    syncHighlight(targetRoom.rarestOverall);
+    syncHighlight(targetRoom.mostCommonOverall);
+    syncHighlight(targetRoom.mostConsistentPlayer);
+  };
+
   let hostNickname = getDefaultHostNickname();
   let isLocaleRerender = false;
   let reopenActiveModalForLocale: (() => void) | null = null;
@@ -6417,8 +6441,19 @@ export function mountNamesisApp(
                 room.settings.country,
                 getActiveUiLocale(),
               );
+              syncStoredPlayerNicknames(room);
               broadcastHostRoom();
-              patchActiveRoomView();
+              if (screen === "room" && (room.phase === "results" || room.phase === "podium")) {
+                unmountCurrentView();
+                isLocaleRerender = true;
+                try {
+                  syncScreenView();
+                } finally {
+                  isLocaleRerender = false;
+                }
+              } else {
+                patchActiveRoomView();
+              }
             })
             .catch(() => {
               if (disposed || !room || role !== "host" || room.code !== targetRoomCode) {
@@ -6430,6 +6465,7 @@ export function mountNamesisApp(
       }
 
       if (roomPlayersChanged) {
+        syncStoredPlayerNicknames(room);
         broadcastHostRoom();
       }
     }
