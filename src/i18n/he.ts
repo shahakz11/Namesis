@@ -21,6 +21,7 @@ export const heCatalog = {
   "nav.inviteCodeAria": "הצגת קוד QR וקישור הזמנה לחדר {code}",
   "nav.specs": "צופים: {count}",
   "nav.specsAria": "{count} צופים מחוברים בחדר",
+  "nav.lockRoom": "נעילת חדר",
   "nav.locked": "החדר נעול",
   "nav.open": "החדר פתוח",
   "nav.lockedAria": "החדר נעול — לחצו לפתיחת החדר",

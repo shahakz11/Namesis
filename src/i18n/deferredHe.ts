@@ -321,6 +321,8 @@ export const deferredHeCatalog = {
   "input.shadowLockedSr": "ניחוש הצד ננעל מקומית: {guess}",
   "input.pauseRound": "השהה סיבוב",
   "input.resumeRound": "המשך סיבוב",
+  "input.roundPausedSr": "הסיבוב הושהה",
+  "input.roundResumedSr": "הסיבוב חודש",
   "input.extend15sAria": "15 שנ׳ נוספות לסיבוב",
   "input.extend15s": "15 שנ׳",
   "input.earlyFinishOneHuman": "סיים סיבוב מוקדם (נותר שחקן 1)",
