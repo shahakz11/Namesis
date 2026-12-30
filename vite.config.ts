@@ -512,6 +512,9 @@ export default defineConfig({
       "@": resolve(import.meta.dirname, "src"),
     },
   },
+  json: {
+    namedExports: false,
+  },
   build: {
     target: "es2022",
     outDir: "dist",
@@ -535,7 +538,7 @@ export default defineConfig({
           groups: [
             {
               name: "names-db",
-              test: /src[\\/]data[\\/](?:namesDbData|namesDb\.ts$)/,
+              test: /src[\\/]data[\\/](?:namesDbData|namesDb\.ts$|loadIlNamesDb\.ts$)/,
             },
             {
               name: "names-db-us",

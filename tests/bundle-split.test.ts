@@ -37,6 +37,7 @@ const FORBIDDEN_INITIAL_PRELOAD_SUBSTRINGS = [
 
 const FORBIDDEN_INITIAL_MODULE_SUBSTRINGS = [
   "namesDbData.json",
+  "src/data/loadIlNamesDb",
   "src/data/usa/",
   "src/data/unisexNames",
   "src/data/usaUnisexNames",
@@ -65,6 +66,7 @@ const FORBIDDEN_INITIAL_MODULE_SUBSTRINGS = [
 ] as const;
 
 const MAX_INITIAL_JS_GZIP_BYTES = 70 * 1024;
+const MAX_IL_NAMES_DB_GZIP_BYTES = 100 * 1024;
 
 describe("production bundle split regression guard", () => {
   it("keeps initial JS <= 70 KB gzip and excludes deferred screens, transports, modals, and heavy UI from the initial entry graph", async () => {
@@ -163,7 +165,9 @@ describe("production bundle split regression guard", () => {
     const qrcodeChunk = jsChunks.find((c) => c.name === "qrcode");
     expect(qrcodeChunk?.imports.some((imp) => imp.includes("peerjs"))).toBe(false);
 
-    // Israel names-db chunk must not import or inline any USA dataset files
+    // Israel names-db chunk must not import or inline any USA dataset files,
+    // must stay under 100 KB gzipped, and must export only loadIlNamesDbData
+    // without per-key named JSON exports
     const israelDbChunk = jsChunks.find((c) => !c.isEntry && c.name === "names-db");
     expect(israelDbChunk).toBeDefined();
     expect(israelDbChunk?.imports.some((imp) => imp.includes("names-db-us"))).toBe(false);
@@ -172,6 +176,11 @@ describe("production bundle split regression guard", () => {
         id.replace(/\\/g, "/").includes("src/data/usa/"),
       ),
     ).toBe(false);
+    expect(israelDbChunk?.exports).toEqual(["loadIlNamesDbData"]);
+    expect(israelDbChunk?.code).toContain("JSON.parse(");
+    const israelGzipBytes = gzipSync(israelDbChunk?.code ?? "", { level: 9 }).byteLength;
+    expect(israelGzipBytes).toBeGreaterThan(50 * 1024);
+    expect(israelGzipBytes).toBeLessThanOrEqual(MAX_IL_NAMES_DB_GZIP_BYTES);
 
     // USA names-db-us chunk must stay isolated and near 294.8 KB gzip
     const usaDbChunk = jsChunks.find((c) => !c.isEntry && c.name === "names-db-us");
