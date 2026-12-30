@@ -37,8 +37,6 @@ import {
   PLAYER_AVATAR_STORAGE_KEY,
   PLAYER_PROFILE_STORAGE_KEY,
   PLAYER_SESSION_STORAGE_KEY,
-  PWA_INSTALL_DISMISS_COOLDOWN_MS,
-  PWA_INSTALL_DISMISSED_AT_STORAGE_KEY,
   SOLO_CAREER_STATS_STORAGE_KEY,
   SOLO_NICKNAME_STORAGE_KEY,
   UI_LANG_STORAGE_KEY,
@@ -82,7 +80,7 @@ export function getBrowserStorage(kind: "localStorage" | "sessionStorage"): Stor
   return null;
 }
 
-function readStorageItem(storage: Storage | null, key: string): string | null {
+export function readStorageItem(storage: Storage | null, key: string): string | null {
   if (!storage) {
     return null;
   }
@@ -638,7 +636,7 @@ export function createEmptySoloCareerStats(now: number = Date.now()): SoloCareer
   };
 }
 
-function parseSoloCareerStats(raw: string): SoloCareerStats | null {
+export function parseSoloCareerStats(raw: string): SoloCareerStats | null {
   let parsed: unknown;
   try {
     parsed = JSON.parse(raw);
@@ -729,26 +727,14 @@ export function loadSoloCareerStats(
 }
 
 /**
- * Persists validated solo career statistics to `localStorage` for `country` with private-mode guards.
+ * Persists validated solo career statistics & records match results (deferred module).
  */
-export function saveSoloCareerStats(
-  stats: SoloCareerStats,
-  country: CountryCode = DEFAULT_COUNTRY_CODE,
-): boolean {
-  const local = getBrowserStorage("localStorage");
-  if (!local) return false;
-
-  const validated = parseSoloCareerStats(JSON.stringify(stats));
-  if (!validated) return false;
-
-  return writeStorageItem(local, getSoloCareerStatsStorageKey(country), JSON.stringify(validated));
-}
-
-/**
- * Records a completed solo match into persisted career stats for `country`, returning the updated
- * totals alongside whether the match achieved a new personal best score or rarest name.
- */
-export { recordDailyChallengeResult, recordSoloGameResult } from "./matchRecorder";
+export {
+  recordDailyChallengeResult,
+  recordSoloGameResult,
+  saveDailyChallengeState,
+  saveSoloCareerStats,
+} from "./matchRecorder";
 
 /* -------------------------------------------------------------------------- */
 /* Daily Challenge Persistence (isolated from SoloCareerStats v1)             */
@@ -945,61 +931,6 @@ export function loadDailyChallengeState(
   return createEmptyDailyChallengeStorage(now);
 }
 
-function isQuotaExceededError(err: unknown): boolean {
-  if (!err || typeof err !== "object") return false;
-  const name = "name" in err ? (err as { name?: unknown }).name : undefined;
-  if (name === "QuotaExceededError" || name === "NS_ERROR_DOM_QUOTA_REACHED") {
-    return true;
-  }
-  const code = "code" in err ? (err as { code?: unknown }).code : undefined;
-  return code === 22 || code === 1014;
-}
-
-/**
- * Persists the Daily Challenge state into `localStorage` for `country`.
- * Falls back to progressively pruning oldest history entries if storage quota is exceeded.
- */
-export function saveDailyChallengeState(
-  state: DailyChallengeStorage,
-  country: CountryCode = DEFAULT_COUNTRY_CODE,
-): void {
-  const local = getBrowserStorage("localStorage");
-  if (!local) return;
-  const key = getDailyChallengeStorageKey(country);
-
-  let candidate: DailyChallengeStorage = state;
-  let reportedQuota = false;
-
-  while (true) {
-    try {
-      local.setItem(key, JSON.stringify(candidate));
-      return;
-    } catch (err) {
-      if (!isQuotaExceededError(err)) {
-        // benign-catch: ignore SecurityError in restricted/private browsing
-        return;
-      }
-      if (!reportedQuota) {
-        reportedQuota = true;
-        reportDiagnostic("network.storage", err, {
-          level: "warn",
-          failureStage: "save_daily_challenge_quota",
-          errorKind: classifyErrorKind(err),
-        });
-      }
-      const currentCount = Object.keys(candidate.history).length;
-      if (currentCount === 0) {
-        return;
-      }
-      const nextLimit = currentCount <= 1 ? 0 : Math.floor(currentCount / 2);
-      candidate = {
-        ...candidate,
-        history: pruneDailyHistory(candidate.history, nextLimit),
-      };
-    }
-  }
-}
-
 /**
  * Returns the persisted completion result for `dateKey`, or `null` if not yet played.
  */
@@ -1086,56 +1017,11 @@ export function saveHomeCountry(country: GameCountry): boolean {
   return writeStorageItem(storage, HOME_COUNTRY_STORAGE_KEY, country);
 }
 
-/**
- * Safely reads the timestamp (ms since epoch) when the user last dismissed
- * the contextual Podium PWA install prompt, or `null` if absent/invalid/blocked.
- */
-export function loadPwaInstallDismissedAt(): number | null {
-  const storage = getBrowserStorage("localStorage");
-  const raw = readStorageItem(storage, PWA_INSTALL_DISMISSED_AT_STORAGE_KEY);
-  if (raw === null) {
-    return null;
-  }
-  const trimmed = raw.trim();
-  if (!/^\d+$/.test(trimmed)) {
-    return null;
-  }
-  const parsed = Number(trimmed);
-  if (!Number.isSafeInteger(parsed) || parsed < 0) {
-    return null;
-  }
-  return parsed;
-}
-
-/**
- * Safely persists the Podium PWA install prompt dismissal timestamp to
- * `localStorage`, guarding against private-browsing and quota errors.
- */
-export function savePwaInstallDismissedAt(timestamp: number = Date.now()): boolean {
-  const safeTs =
-    typeof timestamp === "number" && Number.isFinite(timestamp) && timestamp >= 0
-      ? Math.floor(timestamp)
-      : Date.now();
-  const storage = getBrowserStorage("localStorage");
-  return writeStorageItem(storage, PWA_INSTALL_DISMISSED_AT_STORAGE_KEY, String(safeTs));
-}
-
-/**
- * Returns `true` when the Podium PWA install prompt was dismissed within `cooldownMs`
- * (default 14 days). Returns `false` if never dismissed, expired, or storage is blocked.
- */
-export function isPwaInstallPromptInCooldown(
-  now: number = Date.now(),
-  cooldownMs: number = PWA_INSTALL_DISMISS_COOLDOWN_MS,
-): boolean {
-  const dismissedAt = loadPwaInstallDismissedAt();
-  if (dismissedAt === null) {
-    return false;
-  }
-  const safeNow = typeof now === "number" && Number.isFinite(now) ? now : Date.now();
-  const elapsed = safeNow - dismissedAt;
-  return elapsed >= 0 && elapsed < cooldownMs;
-}
+export {
+  isPwaInstallPromptInCooldown,
+  loadPwaInstallDismissedAt,
+  savePwaInstallDismissedAt,
+} from "./pwaInstallStorage";
 
 const HOST_SETTINGS_STORAGE_VERSION = 1 as const;
 

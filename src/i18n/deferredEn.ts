@@ -226,23 +226,6 @@ export const deferredEnCatalog: Record<DeferredTranslationKey, string> = {
   "modals.shortcuts.mute": "Mute or unmute audio",
   "modals.shortcuts.fullscreen": "Toggle fullscreen",
   "modals.shortcuts.toggle": "Toggle shortcuts",
-  "modals.exit.soloDesc":
-    "Exiting now will end your current game and return to the home screen. Your progress will be lost.",
-  "modals.exit.hostDesc":
-    "Exiting will close the room and disconnect all connected players. Are you sure you want to leave?",
-  "modals.exit.hostTransferDesc":
-    "Exiting will automatically transfer hosting to another connected player so the game keeps going.",
-  "modals.exit.guestDesc": "Are you sure you want to leave the room and return to the home screen?",
-  "modals.exit.confirmSolo": "Exit to Home",
-  "modals.exit.confirmHost": "Close Room",
-  "modals.exit.confirmHostTransfer": "Transfer & Leave",
-  "modals.exit.confirmGuest": "Leave Room",
-  "modals.exit.titleSolo": "Exit Game?",
-  "modals.exit.titleHost": "Close Room?",
-  "modals.exit.titleHostTransfer": "Leave & Transfer Host?",
-  "modals.exit.titleGuest": "Leave Game?",
-  "modals.exit.stay": "Stay in Game",
-  "modals.exit.closeAria": "Cancel and close dialog",
   "modals.invite.lockedSubtitle":
     "Room is locked for new joins — existing players can still reconnect.",
   "modals.invite.openSubtitle": "New players can scan or open the link and join even mid-game.",

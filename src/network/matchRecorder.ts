@@ -6,6 +6,7 @@
  */
 
 import { getDailyDateKey, getPreviousDateKey } from "@/engine/dailyDate";
+import { classifyErrorKind, reportDiagnostic } from "@/telemetry/bootBridge";
 import {
   type CountryCode,
   DEFAULT_COUNTRY_CODE,
@@ -25,6 +26,7 @@ import {
   getDailyResultForDate,
   loadDailyChallengeState,
   loadSoloCareerStats,
+  parseSoloCareerStats,
   pruneDailyHistory,
   type SavedHostSession,
   type SoloCareerStats,
@@ -34,11 +36,84 @@ import {
   sanitizePlayerReconnectTokens,
   sanitizeRelayPlayerSenders,
   sanitizeSoloRarestName,
-  saveDailyChallengeState,
-  saveSoloCareerStats,
   writeStorageItem,
 } from "./storage";
-import { HOST_SESSION_STORAGE_KEY } from "./storageKeys";
+import {
+  getDailyChallengeStorageKey,
+  getSoloCareerStatsStorageKey,
+  HOST_SESSION_STORAGE_KEY,
+} from "./storageKeys";
+
+/**
+ * Persists validated solo career statistics to `localStorage` for `country` with private-mode guards.
+ */
+export function saveSoloCareerStats(
+  stats: SoloCareerStats,
+  country: CountryCode = DEFAULT_COUNTRY_CODE,
+): boolean {
+  const local = getBrowserStorage("localStorage");
+  if (!local) return false;
+
+  const validated = parseSoloCareerStats(JSON.stringify(stats));
+  if (!validated) return false;
+
+  return writeStorageItem(local, getSoloCareerStatsStorageKey(country), JSON.stringify(validated));
+}
+
+function isQuotaExceededError(err: unknown): boolean {
+  if (!err || typeof err !== "object") return false;
+  const name = "name" in err ? (err as { name?: unknown }).name : undefined;
+  if (name === "QuotaExceededError" || name === "NS_ERROR_DOM_QUOTA_REACHED") {
+    return true;
+  }
+  const code = "code" in err ? (err as { code?: unknown }).code : undefined;
+  return code === 22 || code === 1014;
+}
+
+/**
+ * Persists the Daily Challenge state into `localStorage` for `country`.
+ * Falls back to progressively pruning oldest history entries if storage quota is exceeded.
+ */
+export function saveDailyChallengeState(
+  state: DailyChallengeStorage,
+  country: CountryCode = DEFAULT_COUNTRY_CODE,
+): void {
+  const local = getBrowserStorage("localStorage");
+  if (!local) return;
+  const key = getDailyChallengeStorageKey(country);
+
+  let candidate: DailyChallengeStorage = state;
+  let reportedQuota = false;
+
+  while (true) {
+    try {
+      local.setItem(key, JSON.stringify(candidate));
+      return;
+    } catch (err) {
+      if (!isQuotaExceededError(err)) {
+        // benign-catch: ignore SecurityError in restricted/private browsing
+        return;
+      }
+      if (!reportedQuota) {
+        reportedQuota = true;
+        reportDiagnostic("network.storage", err, {
+          level: "warn",
+          failureStage: "save_daily_challenge_quota",
+          errorKind: classifyErrorKind(err),
+        });
+      }
+      const currentCount = Object.keys(candidate.history).length;
+      if (currentCount === 0) {
+        return;
+      }
+      const nextLimit = currentCount <= 1 ? 0 : Math.floor(currentCount / 2);
+      candidate = {
+        ...candidate,
+        history: pruneDailyHistory(candidate.history, nextLimit),
+      };
+    }
+  }
+}
 
 /**
  * Records a completed solo match into persisted career stats for `country`, returning the updated

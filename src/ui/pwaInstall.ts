@@ -14,7 +14,10 @@
  *   helpers (with an in-memory session fallback when `localStorage` is blocked).
  */
 
-import { isPwaInstallPromptInCooldown, savePwaInstallDismissedAt } from "@/network/storage";
+import {
+  isPwaInstallPromptInCooldown,
+  savePwaInstallDismissedAt,
+} from "@/network/pwaInstallStorage";
 import { PWA_INSTALL_DISMISS_COOLDOWN_MS } from "@/network/storageKeys";
 import { classifyErrorKind, reportDiagnostic } from "@/telemetry/diagnostics";
 

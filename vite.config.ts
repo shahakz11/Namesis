@@ -654,11 +654,11 @@ export default defineConfig({
             sideEffects: false,
           },
           {
-            test: /src[\\/]network[\\/](?:dailyStats|storage|matchRecorder)\.ts$/,
+            test: /src[\\/]network[\\/](?:dailyStats|storage|matchRecorder|pwaInstallStorage)\.ts$/,
             sideEffects: false,
           },
           {
-            test: /src[\\/]types\.ts$/,
+            test: /(?:src[\\/]types|shared[\\/]clientMessage)\.ts$/,
             sideEffects: false,
           },
           {

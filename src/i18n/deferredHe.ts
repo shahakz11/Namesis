@@ -219,22 +219,6 @@ export const deferredHeCatalog = {
   "modals.shortcuts.mute": "השתקה או הפעלה של צלילים",
   "modals.shortcuts.fullscreen": "הפעלה או יציאה ממסך מלא",
   "modals.shortcuts.toggle": "פתיחה או סגירה של חלון הקיצורים",
-  "modals.exit.soloDesc":
-    "יציאה עכשיו תסיים את המשחק הנוכחי ותחזיר אותך למסך הבית. ההתקדמות במשחק תאבד.",
-  "modals.exit.hostDesc": "יציאה תסגור את החדר ותנתק את כל השחקנים המחוברים. בטוחים שתרצו לצאת?",
-  "modals.exit.hostTransferDesc":
-    "יציאה תעביר את ניהול החדר אוטומטית לשחקן מחובר אחר כך שהמשחק ימשיך ללא הפרעה.",
-  "modals.exit.guestDesc": "בטוחים שתרצו לעזוב את החדר ולחזור למסך הבית?",
-  "modals.exit.confirmSolo": "יציאה למסך הבית",
-  "modals.exit.confirmHost": "סגירת החדר",
-  "modals.exit.confirmHostTransfer": "העבר ניהול וצא",
-  "modals.exit.confirmGuest": "עזיבת החדר",
-  "modals.exit.titleSolo": "יציאה מהמשחק?",
-  "modals.exit.titleHost": "סגירת החדר?",
-  "modals.exit.titleHostTransfer": "לעזוב ולהעביר את ניהול החדר?",
-  "modals.exit.titleGuest": "עזיבת המשחק?",
-  "modals.exit.stay": "הישאר במשחק",
-  "modals.exit.closeAria": "ביטול וסגירת חלון",
   "modals.invite.lockedSubtitle":
     "החדר נעול להצטרפויות חדשות — שחקנים קיימים עדיין יכולים להתחבר מחדש.",
   "modals.invite.openSubtitle":

@@ -80,7 +80,6 @@ export const enCatalog: Record<TranslationKey, string> = {
   "app.joinFailedHelp":
     "Could not connect to the room. Check the room code, make sure the host is open, or try another Wi-Fi network.",
   "app.clientLoadErr": "Failed to load connection module — check your connection and try again",
-  "app.exitModalLoadErr": "Failed to load exit dialog — please try again",
   "app.dailySummaryLoadErr": "Failed to load daily challenge summary — please try again",
   "app.dailyArchiveLoadErr": "Failed to load archive and stats — please try again",
   "app.screenLoadErr": "Failed to load screen — check your connection and try again",
@@ -92,6 +91,25 @@ export const enCatalog: Record<TranslationKey, string> = {
   "recovery.loadingBtn": "Loading screen...",
   "recovery.homeBtn": "Return to Home",
   "recovery.reloadBtn": "Reload Page",
+
+  // Exit room confirmation modal (entry bundle)
+  "modals.exit.soloDesc":
+    "Exiting now will end your current game and return to the home screen. Your progress will be lost.",
+  "modals.exit.hostDesc":
+    "Exiting will close the room and disconnect all connected players. Are you sure you want to leave?",
+  "modals.exit.hostTransferDesc":
+    "Exiting will automatically transfer hosting to another connected player so the game keeps going.",
+  "modals.exit.guestDesc": "Are you sure you want to leave the room and return to the home screen?",
+  "modals.exit.confirmSolo": "Exit to Home",
+  "modals.exit.confirmHost": "Close Room",
+  "modals.exit.confirmHostTransfer": "Transfer & Leave",
+  "modals.exit.confirmGuest": "Leave Room",
+  "modals.exit.titleSolo": "Exit Game?",
+  "modals.exit.titleHost": "Close Room?",
+  "modals.exit.titleHostTransfer": "Leave & Transfer Host?",
+  "modals.exit.titleGuest": "Leave Game?",
+  "modals.exit.stay": "Stay in Game",
+  "modals.exit.closeAria": "Cancel and close dialog",
 
   // Country dataset labels & Home metadata
   "country.selectorAria": "Choose name dataset country",

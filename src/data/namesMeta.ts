@@ -4,6 +4,8 @@
  * or U.S. SSA assets into the initial bundle.
  */
 
+export const US_NAMES_DB_COUNT = 105940 as const;
+
 export {
   findSortedNameIndex,
   getLoadedNameCount,

@@ -188,40 +188,45 @@ export function createLazyModuleLoader<T>(
   };
 }
 
+const DEFERRED_I18N: LazyModuleLoaderOptions = {
+  requiresDeferredEn: true,
+  requiresDeferredHe: true,
+};
+
 export const lobbyScreenLoader = createLazyModuleLoader<LobbyScreenModule>(
   "lobby",
   () => import("./screens/lobby"),
-  { requiresDeferredEn: true, requiresDeferredHe: true },
+  DEFERRED_I18N,
 );
 export const countdownScreenLoader = createLazyModuleLoader<CountdownScreenModule>(
   "countdown",
   () => import("./screens/countdown"),
-  { requiresDeferredEn: true, requiresDeferredHe: true },
+  DEFERRED_I18N,
 );
 export const inputScreenLoader = createLazyModuleLoader<InputScreenModule>(
   "input",
   () => import("./screens/input"),
-  { requiresDeferredEn: true, requiresDeferredHe: true },
+  DEFERRED_I18N,
 );
 export const resultsScreenLoader = createLazyModuleLoader<ResultsScreenModule>(
   "results",
   () => import("./screens/results"),
-  { requiresDeferredEn: true, requiresDeferredHe: true },
+  DEFERRED_I18N,
 );
 export const podiumScreenLoader = createLazyModuleLoader<PodiumScreenModule>(
   "podium",
   () => import("./screens/podium"),
-  { requiresDeferredEn: true, requiresDeferredHe: true },
+  DEFERRED_I18N,
 );
 export const modalsLoader = createLazyModuleLoader<ModalsModule>(
   "modals",
   () => import("./modals"),
-  { requiresDeferredEn: true, requiresDeferredHe: true },
+  DEFERRED_I18N,
 );
 export const hostTransportLoader = createLazyModuleLoader<HostTransportModule>(
   "hostTransport",
   () => import("@/network/hostTransport"),
-  { requiresDeferredEn: true, requiresDeferredHe: true },
+  DEFERRED_I18N,
 );
 export const hostTransportBridgeLoader = createLazyModuleLoader<HostTransportBridgeModule>(
   "hostTransportBridge",
@@ -230,17 +235,17 @@ export const hostTransportBridgeLoader = createLazyModuleLoader<HostTransportBri
 export const clientTransportLoader = createLazyModuleLoader<ClientTransportModule>(
   "clientTransport",
   () => import("@/network/clientTransport"),
-  { requiresDeferredEn: true, requiresDeferredHe: true },
+  DEFERRED_I18N,
 );
 export const avatarPickerLoader = createLazyModuleLoader<AvatarPickerModule>(
   "avatarPicker",
   () => import("./components/avatarPicker"),
-  { requiresDeferredEn: true, requiresDeferredHe: true },
+  DEFERRED_I18N,
 );
 export const nameInsightsCardLoader = createLazyModuleLoader<NameInsightsCardModule>(
   "nameInsightsCard",
   () => import("./components/nameInsightsCard"),
-  { requiresDeferredEn: true, requiresDeferredHe: true },
+  DEFERRED_I18N,
 );
 export const nameInsightsDataLoader = createLazyModuleLoader<NameInsightsDataModule>(
   "nameInsights",
@@ -270,28 +275,28 @@ export const dailyEngineLoader = createLazyModuleLoader<DailyEngineModule>(
 export const reactionsLoader = createLazyModuleLoader<ReactionsModule>(
   "reactions",
   () => import("./components/reactions"),
-  { requiresDeferredEn: true, requiresDeferredHe: true },
+  DEFERRED_I18N,
 );
 export const audioLoader = createLazyModuleLoader<AudioModule>("audio", () => import("@/audio"));
 export const hostStatusBannerLoader = createLazyModuleLoader<HostStatusBannerModule>(
   "hostStatusBanner",
   () => import("./components/hostStatusBanner"),
-  { requiresDeferredEn: true, requiresDeferredHe: true },
+  DEFERRED_I18N,
 );
 export const dailyChallengeBannerLoader = createLazyModuleLoader<DailyChallengeBannerModule>(
   "dailyChallengeBanner",
   () => import("./components/dailyChallengeBanner"),
-  { requiresDeferredEn: true, requiresDeferredHe: true },
+  DEFERRED_I18N,
 );
 export const importedPresetBannerLoader = createLazyModuleLoader<ImportedPresetBannerModule>(
   "importedPresetBanner",
   () => import("./components/importedPresetBanner"),
-  { requiresDeferredEn: true, requiresDeferredHe: true },
+  DEFERRED_I18N,
 );
 export const soloCareerStripLoader = createLazyModuleLoader<SoloCareerStripModule>(
   "soloCareerStrip",
   () => import("./components/soloCareerStrip"),
-  { requiresDeferredEn: true, requiresDeferredHe: true },
+  DEFERRED_I18N,
 );
 export const pwaInstallLoader = createLazyModuleLoader<PwaInstallModule>(
   "pwaInstall",
