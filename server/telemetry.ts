@@ -1,3 +1,4 @@
+import { extractClientIp } from "./clientIp.js";
 import {
   hashRelayIdentifier,
   mapResponseLogLevel,
@@ -187,26 +188,6 @@ function hasOnlyAllowedKeys(
     }
   }
   return { ok: true };
-}
-
-function normalizeClientIp(raw: string | null | undefined): string | null {
-  if (typeof raw !== "string") return null;
-  const trimmed = raw.trim();
-  if (!trimmed || trimmed.length > 128) return null;
-  return trimmed;
-}
-
-function extractClientIp(req: Request, context?: TelemetryRequestContext): string {
-  const fromContext = normalizeClientIp(context?.ip);
-  const forwarded = req.headers.get("x-forwarded-for");
-  if (forwarded) {
-    const first = normalizeClientIp(forwarded.split(",")[0]);
-    if (first) return first;
-  }
-  if (fromContext) {
-    return fromContext;
-  }
-  return "unknown";
 }
 
 function checkRateLimit(

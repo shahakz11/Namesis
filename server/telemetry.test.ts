@@ -361,6 +361,31 @@ describe("server/telemetry ingestion handler", () => {
     expect(arrayMetaRes.status).toBe(400);
     expect(await arrayMetaRes.json()).toEqual({ ok: false, error: "INVALID_METADATA" });
   });
+
+  it("uses the right-most proxy-appended X-Forwarded-For IP rather than spoofed left-most entries", async () => {
+    let currentTime = Date.UTC(2026, 6, 1, 13, 0, 0);
+    const now = () => currentTime;
+
+    for (let i = 0; i < TELEMETRY_RATE_LIMIT_MAX_REQUESTS; i += 1) {
+      const res = await handleTelemetryRequest(
+        makeTelemetryRequest(makeValidPayload(), {
+          "x-forwarded-for": `192.0.2.${i + 1}, 203.0.113.88`,
+        }),
+        { now },
+      );
+      expect(res.status).toBe(204);
+    }
+
+    const limitedRes = await handleTelemetryRequest(
+      makeTelemetryRequest(makeValidPayload(), {
+        "x-forwarded-for": "192.0.2.250, 203.0.113.88",
+      }),
+      { now },
+    );
+    expect(limitedRes.status).toBe(429);
+    expect(await limitedRes.json()).toEqual({ ok: false, error: "RATE_LIMITED" });
+    currentTime += 1;
+  });
 });
 
 describe("server/index HTTP routing for /api/telemetry and .map blocking", () => {
