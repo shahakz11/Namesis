@@ -450,6 +450,14 @@ export default defineConfig({
           globIgnores: [
             "**/*.map",
             "**/name-insights-*-shard-*.json",
+            "**/names-db-us-*.js",
+            "**/peerjs-*.js",
+            "**/hostTransport-*.js",
+            "**/qrcode-*.js",
+            "**/clientTransport-*.js",
+            "**/transportHelpers-*.js",
+            "**/hostStatusBanner-*.js",
+            "**/web-vitals-*.js",
             "og-image.*",
             "robots.txt",
             "sitemap.xml",
@@ -467,6 +475,20 @@ export default defineConfig({
                 cacheName: "namesis-name-insights-shards-v1",
                 expiration: {
                   maxEntries: 64,
+                  maxAgeSeconds: 2_592_000,
+                },
+                cacheableResponse: {
+                  statuses: [0, 200],
+                },
+              },
+            },
+            {
+              urlPattern: /\/assets\/names-db-us-[^/]+\.js$/i,
+              handler: "CacheFirst",
+              options: {
+                cacheName: "namesis-names-db-us-v1",
+                expiration: {
+                  maxEntries: 2,
                   maxAgeSeconds: 2_592_000,
                 },
                 cacheableResponse: {

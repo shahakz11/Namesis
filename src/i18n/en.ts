@@ -57,6 +57,8 @@ export const enCatalog: Record<TranslationKey, string> = {
   "app.inviteLoadErr": "Failed to load invite dialog — please try again",
   "app.hostConnectionLost": "Lost connection to host — try reconnecting",
   "app.namesDbLoadErr": "Failed to load names dataset — please try again",
+  "app.namesDbOfflineErr":
+    "You're offline — this names dataset requires a one-time internet connection to download",
   "app.botsLoadErr": "Failed to load bots — please try again",
   "app.transportLoadErr": "Failed to load networking module — check your connection and try again",
   "app.invalidRoomCode": "Room code must be 4 to 6 English letters or digits",
@@ -68,6 +70,14 @@ export const enCatalog: Record<TranslationKey, string> = {
   "app.dailySummaryLoadErr": "Failed to load daily challenge summary — please try again",
   "app.dailyArchiveLoadErr": "Failed to load archive and stats — please try again",
   "app.screenLoadErr": "Failed to load screen — check your connection and try again",
+
+  // Screen load recovery card (entry bundle)
+  "recovery.title": "Failed to load screen",
+  "recovery.desc": "We couldn't load this screen right now. Check your connection and try again.",
+  "recovery.retryBtn": "Try Again",
+  "recovery.loadingBtn": "Loading screen...",
+  "recovery.homeBtn": "Return to Home",
+  "recovery.reloadBtn": "Reload Page",
 
   // Country dataset labels & Home metadata
   "country.selectorAria": "Choose name dataset country",
