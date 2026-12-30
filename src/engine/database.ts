@@ -596,13 +596,14 @@ let customUsDbLoader: UsNamesDbLoader | null = null;
 function loadCachedNameDatabase(
   country: CountryCode,
   rawLoader: () => Promise<Readonly<Record<string, number>>>,
+  preNormalized = true,
 ): Promise<NameDatabase> {
   const existing = defaultDbPromises.get(country);
   if (existing) {
     return existing;
   }
   const pending = rawLoader()
-    .then((raw) => createNameDatabase(raw, { preNormalized: true, country }))
+    .then((raw) => createNameDatabase(raw, { preNormalized, country }))
     .catch((err) => {
       if (defaultDbPromises.get(country) === pending) {
         defaultDbPromises.delete(country);
@@ -624,7 +625,7 @@ export function loadDefaultNameDatabase(
   country: CountryCode = DEFAULT_COUNTRY_CODE,
 ): Promise<NameDatabase> {
   const loader = customDefaultDbLoader ?? loadNamesDb;
-  return loadCachedNameDatabase(country, () => loader(country));
+  return loadCachedNameDatabase(country, () => loader(country), customDefaultDbLoader === null);
 }
 
 /**
@@ -636,7 +637,7 @@ export function loadNameDatabaseForCountry(country: GameCountry = "IL"): Promise
     return loadDefaultNameDatabase("IL");
   }
   const rawLoader = customUsDbLoader ?? (() => loadNamesDb("US"));
-  return loadCachedNameDatabase("US", rawLoader);
+  return loadCachedNameDatabase("US", rawLoader, customUsDbLoader === null);
 }
 
 /**

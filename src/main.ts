@@ -9,7 +9,6 @@ import {
 } from "@/i18n";
 import { classifyErrorKind, reportDiagnostic } from "@/telemetry/diagnostics";
 import { reportClientError, type TelemetryErrorKind } from "@/telemetry/errorReporter";
-import { initRumTelemetry } from "@/telemetry/rum";
 import { mountNamesisApp } from "@/ui/app";
 import { createPwaInstallController } from "@/ui/pwaInstall";
 import { createSwUpdateCoordinator, type SwUpdateCoordinator } from "@/ui/swUpdate";
@@ -661,13 +660,23 @@ export function initAppBootstrap(options: BootstrapOptions = {}): () => void {
       isMounted = true;
       markBootWatchdogDone();
       schedulePreloadGuardCleanup();
-      try {
-        disposeRum = initRumTelemetry();
-      } catch (err) {
-        reportDiagnostic("app.rum_init", err, {
-          failureStage: "rum_init",
-          errorKind: classifyErrorKind(err),
-        });
+      const rumEndpoint =
+        typeof import.meta.env.VITE_RUM_ENDPOINT === "string"
+          ? import.meta.env.VITE_RUM_ENDPOINT.trim()
+          : "";
+      if (rumEndpoint) {
+        void import("@/telemetry/rum")
+          .then(({ initRumTelemetry }) => {
+            if (!isDisposed) {
+              disposeRum = initRumTelemetry();
+            }
+          })
+          .catch((err) => {
+            reportDiagnostic("app.rum_init", err, {
+              failureStage: "rum_init",
+              errorKind: classifyErrorKind(err),
+            });
+          });
       }
       void registerSw()
         .then((registration) => {
