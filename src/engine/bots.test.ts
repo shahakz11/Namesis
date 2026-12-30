@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { NAMES_DB } from "@/data/namesDb";
 import { loadNamesDb } from "@/data/namesMeta";
+import { USA_UNISEX_NAMES } from "@/data/usaUnisexNames";
 import type { Player } from "@/types";
 import {
   __getBucketedPoolForTests,
@@ -397,6 +398,71 @@ describe("bots", () => {
     assertPoolMatchesFullScan(smallDb, "smallDb");
     const smallUnisex = __getBucketedPoolForTests(smallDb, "unisex");
     expect([...smallUnisex.all].sort()).toEqual(["לי אור", "נועמ", "נועם", "ריפ"].sort());
+  });
+
+  it("uses the US unisex fast path with exact full-scan parity and falls back on small custom US DBs", async () => {
+    const usaRaw = await loadNamesDb("US");
+    const usaDb = createNameDatabase(usaRaw, { preNormalized: true, country: "US" });
+    const usUnisexConstraint = US_ROUND_CONSTRAINTS.find((c) => c.id === "unisex");
+    expect(usUnisexConstraint).toBeDefined();
+
+    // Verify cold US unisex pool construction queries only USA_UNISEX_NAMES (1,443 keys) instead of all 105,957 keys
+    const countSpy = vi.spyOn(usaDb, "getCountForKey");
+    const actual = __getBucketedPoolForTests(usaDb, "unisex", "US");
+    expect(countSpy).toHaveBeenCalledTimes(USA_UNISEX_NAMES.size);
+    expect(usaDb.getAllKeys().length).toBeGreaterThan(USA_UNISEX_NAMES.size);
+    countSpy.mockRestore();
+
+    // Compare against an exhaustive full scan over US_ROUND_CONSTRAINTS
+    const allKeys = usaDb.getAllKeys();
+    const expectedAll = allKeys.filter((k) => usUnisexConstraint!.matcher(k));
+    const expectedBuckets: [string[], string[], string[], string[]] = [[], [], [], []];
+    for (const key of expectedAll) {
+      const count = usaDb.getCountForKey(key) ?? US_CALIBRATION.bigBlunderThreshold;
+      expectedBuckets[classifyBucket(count, "US")].push(key);
+    }
+
+    expect(actual.all).toHaveLength(1443);
+    expect([...actual.all].sort()).toEqual([...expectedAll].sort());
+    expect(actual.buckets.map((b) => b.length)).toEqual([45, 156, 735, 507]);
+    for (let b = 0; b < 4; b += 1) {
+      expect([...actual.buckets[b as 0 | 1 | 2 | 3]].sort()).toEqual(
+        [...expectedBuckets[b as 0 | 1 | 2 | 3]].sort(),
+      );
+    }
+
+    // Small custom US database (allKeys.length <= USA_UNISEX_NAMES.size) must fall back to full scan
+    const smallUsDb = createNameDatabase(
+      {
+        Jordan: 250_000,
+        taylor: 40_000,
+        "Kelly-Ann": 5_000,
+        James: 5_000_000,
+        Avery: 1_200,
+      },
+      { preNormalized: true, country: "US" },
+    );
+    const smallSpy = vi.spyOn(smallUsDb, "getCountForKey");
+    const smallPool = __getBucketedPoolForTests(smallUsDb, "unisex", "US");
+    expect([...smallPool.all].sort()).toEqual(["Avery", "Jordan", "taylor"].sort());
+    // Full scan only calls getCountForKey for matching keys (3), never USA_UNISEX_NAMES.size (1,443)
+    expect(smallSpy).toHaveBeenCalledTimes(3);
+    expect(smallPool.buckets.map((b) => b.length)).toEqual([1, 1, 0, 1]);
+
+    // Large custom US database (> USA_UNISEX_NAMES.size) with sparse unisex entries skips absent keys cleanly
+    const sparseEntries: Record<string, number> = {
+      Jordan: 200_000,
+      Riley: 5_000,
+    };
+    for (let i = 0; i < USA_UNISEX_NAMES.size; i += 1) {
+      sparseEntries[`Zzznonunisex${i}`] = 100;
+    }
+    const sparseUsDb = createNameDatabase(sparseEntries, { preNormalized: true, country: "US" });
+    const sparseSpy = vi.spyOn(sparseUsDb, "getCountForKey");
+    const sparsePool = __getBucketedPoolForTests(sparseUsDb, "unisex", "US");
+    expect(sparseSpy).toHaveBeenCalledTimes(USA_UNISEX_NAMES.size);
+    expect([...sparsePool.all].sort()).toEqual(["Jordan", "Riley"]);
+    expect(sparsePool.buckets.map((b) => b.length)).toEqual([1, 0, 1, 0]);
   });
 
   describe("UI locale decoupling for bot personas", () => {

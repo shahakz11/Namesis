@@ -421,7 +421,7 @@ describe("constraints", () => {
       expect(ids.size).toBe(18);
     });
 
-    it("provides an SSA-derived USA_UNISEX_NAMES set of 868 to 1,447 verified names excluding all 9 placeholders", async () => {
+    it("provides an SSA-derived USA_UNISEX_NAMES set of 868 to 1,447 verified names excluding all 26 placeholders", async () => {
       expect(USA_UNISEX_NAMES.size).toBeGreaterThanOrEqual(868);
       expect(USA_UNISEX_NAMES.size).toBeLessThanOrEqual(1447);
 
@@ -547,7 +547,7 @@ describe("constraints", () => {
 
       const usaDb = await loadNamesDb("US");
       const dbKeys = Object.keys(usaDb);
-      expect(dbKeys).toHaveLength(105957);
+      expect(dbKeys).toHaveLength(105940);
 
       const allInputs = [...dbKeys, ...edgeInputs];
 

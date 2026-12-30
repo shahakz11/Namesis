@@ -4,7 +4,11 @@
  */
 
 import { Equal, Flame, Trophy } from "lucide";
+import { registerHeCatalog, t } from "@/i18n";
+import { deferredHeCatalog } from "@/i18n/deferredHe";
 import { el, formatNumber, icon } from "../dom";
+
+registerHeCatalog(deferredHeCatalog);
 
 export interface DailyChallengeComparisonOptions {
   playerScore: number;
@@ -63,29 +67,41 @@ export function createDailyChallengeComparisonCard(
   const headlineChildren: Array<Node | string> =
     outcome === "win"
       ? challengerName
-        ? ["ניצחת את ", el("bdi", { text: challengerName }), "!"]
-        : ["ניצחת את האתגר!"]
+        ? [
+            t("dailyComp.winChallengerPrefix"),
+            el("bdi", { text: challengerName }),
+            t("dailyComp.winChallengerSuffix"),
+          ]
+        : [t("dailyComp.winHeadline")]
       : outcome === "tie"
         ? challengerName
-          ? ["תיקו מדויק מול ", el("bdi", { text: challengerName }), "!"]
-          : ["תיקו מדויק מול היעד!"]
+          ? [
+              t("dailyComp.tieChallengerPrefix"),
+              el("bdi", { text: challengerName }),
+              t("dailyComp.tieChallengerSuffix"),
+            ]
+          : [t("dailyComp.tieHeadline")]
         : challengerName
-          ? ["כמעט! ", el("bdi", { text: challengerName }), " הוביל/ה הפעם"]
-          : ["היעד עדיין מחכה"];
+          ? [
+              t("dailyComp.lossChallengerPrefix"),
+              el("bdi", { text: challengerName }),
+              t("dailyComp.lossChallengerSuffix"),
+            ]
+          : [t("dailyComp.lossHeadline")];
 
   const deltaText =
     outcome === "win"
-      ? `+${formattedDelta} נק׳ מעל היעד`
+      ? t("dailyComp.winDelta", { delta: formattedDelta })
       : outcome === "tie"
-        ? `שוויון מדויק על ${formattedTarget} נק׳`
-        : `פער של ${formattedDelta} נק׳ מהיעד`;
+        ? t("dailyComp.tieDelta", { target: formattedTarget })
+        : t("dailyComp.lossDelta", { delta: formattedDelta });
 
   const ariaLabel =
     outcome === "win"
-      ? `השוואת אתגר: ניצחון בפער של ${formattedDelta} נקודות`
+      ? t("dailyComp.winAria", { delta: formattedDelta })
       : outcome === "tie"
-        ? `השוואת אתגר: תיקו על ${formattedTarget} נקודות`
-        : `השוואת אתגר: פער של ${formattedDelta} נקודות מהיעד`;
+        ? t("dailyComp.tieAria", { target: formattedTarget })
+        : t("dailyComp.lossAria", { delta: formattedDelta });
 
   return el(
     "div",
@@ -124,15 +140,19 @@ export function createDailyChallengeComparisonCard(
       { className: "flex items-center justify-center gap-3 flex-wrap text-xs text-slate-300" },
       el("span", {
         className: "tabular-nums",
-        text: `התוצאה שלך: ${formattedPlayer} נק׳`,
+        text: t("dailyComp.yourScore", { score: formattedPlayer }),
       }),
       el("span", { className: "text-slate-600", text: "•" }),
       el(
         "span",
         { className: "tabular-nums" },
         ...(challengerName
-          ? ["היעד של ", el("bdi", { text: challengerName }), `: ${formattedTarget} נק׳`]
-          : [`יעד האתגר: ${formattedTarget} נק׳`]),
+          ? [
+              t("dailyComp.challengerTargetPrefix"),
+              el("bdi", { text: challengerName }),
+              t("dailyComp.challengerTargetSuffix", { score: formattedTarget }),
+            ]
+          : [t("dailyComp.challengeTarget", { score: formattedTarget })]),
       ),
     ),
   );

@@ -87,6 +87,7 @@ export type RelayActionKind =
   | "host_poll"
   | "host_send"
   | "host_broadcast"
+  | "host_broadcast_reaction"
   | "host_close"
   | "client_send"
   | "client_poll";
