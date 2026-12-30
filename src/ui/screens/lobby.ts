@@ -28,6 +28,7 @@ import {
   Wifi,
   WifiOff,
   X,
+  Zap,
 } from "lucide";
 import { getCountryMeta } from "@/data/countryMeta";
 import { getCountryCalibration, stripBotSuffix } from "@/engine/calibration";
@@ -1383,6 +1384,7 @@ export function createLobbyScreen(
   >();
   let customGuardrailTriggered = false;
   let allowSpectatorsSwitch: HTMLButtonElement | null = null;
+  let finalRoundMultiplierSwitch: HTMLButtonElement | null = null;
   const spectatorSwitchBase =
     "min-h-[44px] px-3.5 rounded-2xl border flex items-center justify-between gap-3 w-full transition";
   const spectatorKnobBase =
@@ -2338,6 +2340,52 @@ export function createLobbyScreen(
       onChange: (botDifficulty) => callbacks.onUpdateSettings({ botDifficulty }),
     });
 
+    const initialFinalRoundMultiplier = initialRoom.settings.finalRoundMultiplier !== false;
+    const finalMultKnob = el("span", {
+      className: `${spectatorKnobBase} translate-x-0`,
+    });
+    finalRoundMultiplierSwitch = el(
+      "button",
+      {
+        id: "btn-toggle-final-round-multiplier",
+        className: spectatorSwitchBase,
+        attrs: {
+          type: "button",
+          role: "switch",
+          "aria-checked": String(initialFinalRoundMultiplier),
+        },
+        on: {
+          click: () => {
+            const next = currentRoom.settings.finalRoundMultiplier === false;
+            callbacks.onUpdateSettings({ finalRoundMultiplier: next });
+          },
+        },
+      },
+      el(
+        "span",
+        { className: "flex items-center gap-2 text-sm font-bold text-white" },
+        icon(Zap, "w-4 h-4 text-amber-300"),
+        el(
+          "span",
+          {},
+          t("lobby.finalRoundMultiplierPrefix"),
+          el("bdi", { attrs: { dir: "ltr" }, text: "2×" }),
+        ),
+      ),
+      el(
+        "span",
+        {
+          className:
+            "namesis-switch-track w-11 h-6 rounded-full inline-flex items-center justify-start transition-colors",
+          dataset: {
+            switchTrack: "true",
+            checked: String(initialFinalRoundMultiplier),
+          },
+        },
+        finalMultKnob,
+      ),
+    );
+
     if (!soloMode) {
       const initialAllowSpectators = initialRoom.settings.allowSpectators !== false;
       const specKnob = el("span", {
@@ -2417,6 +2465,7 @@ export function createLobbyScreen(
       timerGroup.element,
       ...(resultsAutoAdvanceGroup ? [resultsAutoAdvanceGroup.element] : []),
       diffGroup.element,
+      ...(finalRoundMultiplierSwitch ? [finalRoundMultiplierSwitch] : []),
       ...(allowSpectatorsSwitch ? [allowSpectatorsSwitch] : []),
     );
   } else {
@@ -3086,6 +3135,22 @@ export function createLobbyScreen(
       resultsAutoAdvanceGroup?.setValue(resolveResultsAutoAdvanceSec(room.settings, { soloMode }));
       diffGroup?.setValue(room.settings.botDifficulty);
 
+      if (finalRoundMultiplierSwitch) {
+        const finalRoundDouble = room.settings.finalRoundMultiplier !== false;
+        finalRoundMultiplierSwitch.setAttribute("aria-checked", String(finalRoundDouble));
+        finalRoundMultiplierSwitch.className = `${spectatorSwitchBase} ${
+          finalRoundDouble
+            ? "border-amber-400/50 bg-amber-400/15"
+            : "border-slate-500/70 bg-slate-900/65"
+        }`;
+        const track = finalRoundMultiplierSwitch.querySelector<HTMLElement>("[data-switch-track]");
+        const knob = track?.firstElementChild as HTMLElement | null;
+        if (track && knob) {
+          track.dataset["checked"] = String(finalRoundDouble);
+          knob.className = `${spectatorKnobBase} ${finalRoundDouble ? "rtl:-translate-x-5 ltr:translate-x-5" : "translate-x-0"}`;
+        }
+      }
+
       if (allowSpectatorsSwitch) {
         const allowSpectators = room.settings.allowSpectators !== false;
         allowSpectatorsSwitch.setAttribute("aria-checked", String(allowSpectators));
@@ -3154,7 +3219,8 @@ export function createLobbyScreen(
           ? normalizeCustomConstraintPool(room.settings.customConstraintPool, activeCountry)
           : [];
       const autoAdvanceSec = resolveResultsAutoAdvanceSec(room.settings, { soloMode });
-      const nextSettingsSummarySignature = `${activeCountry}|${activeMode}|${room.settings.roundsCount}|${room.settings.roundDurationSec}|${autoAdvanceSec}|${customPool.join(",")}`;
+      const finalRoundDouble = room.settings.finalRoundMultiplier !== false;
+      const nextSettingsSummarySignature = `${activeCountry}|${activeMode}|${room.settings.roundsCount}|${room.settings.roundDurationSec}|${autoAdvanceSec}|${finalRoundDouble ? 1 : 0}|${customPool.join(",")}`;
       if (nextSettingsSummarySignature !== lastSettingsSummarySignature) {
         lastSettingsSummarySignature = nextSettingsSummarySignature;
         const countryMeta = getCountryMeta(activeCountry);
@@ -3225,6 +3291,26 @@ export function createLobbyScreen(
               text: label,
             }),
           ),
+          ...(finalRoundDouble
+            ? [
+                el(
+                  "span",
+                  {
+                    id: "guest-final-round-multiplier-badge",
+                    className:
+                      "inline-flex items-center gap-1 px-3 py-1 rounded-full border border-amber-400/50 bg-amber-400/15 text-amber-200 text-xs font-bold",
+                    dataset: { finalRoundMultiplier: "true" },
+                  },
+                  icon(Zap, "w-3.5 h-3.5 text-amber-300 shrink-0"),
+                  el(
+                    "span",
+                    {},
+                    t("lobby.summary.finalRoundMultiplierPrefix"),
+                    el("bdi", { attrs: { dir: "ltr" }, text: "2×" }),
+                  ),
+                ),
+              ]
+            : []),
           ...(customSummaryLine ? [customSummaryLine] : []),
         );
       }

@@ -43,6 +43,8 @@ export const deferredEnCatalog: Record<DeferredTranslationKey, string> = {
   "countdown.upcomingConstraint": "Upcoming round rule",
   "countdown.roundOf": "Round {round} of {roundsCount}",
   "countdown.getReady": "Get ready to type...",
+  "countdown.finalRoundDoublePrefix": "FINAL ROUND · ",
+  "countdown.finalRoundDoubleSuffix": " POINTS",
 
   // Results screen
   "results.rank1": "🥇 1st Place",
@@ -94,6 +96,7 @@ export const deferredEnCatalog: Record<DeferredTranslationKey, string> = {
   "results.revealPendingGuest": "Standings and name stats will appear after the reveal",
   "results.headerRoundPrefix": "Round {round} of {roundsCount} Results • ",
   "results.revealTitle": "Rarity Reveal",
+  "results.finalRoundDoubleSuffix": " FINAL ROUND",
 
   // Podium screen
   "podium.duplicate": "Duplicate 💥",
@@ -257,6 +260,9 @@ export const deferredEnCatalog: Record<DeferredTranslationKey, string> = {
   "input.timerValueText": "{secs} seconds",
   "input.roundCounter": "Round {round} / {roundsCount}",
   "input.constraintBadge": "Round Rule",
+  "input.finalRoundDoublePrefix": "FINAL ROUND · ",
+  "input.finalRoundDoubleSuffix": " POINTS",
+  "input.finalRoundDoubleDesc": "All points this round are doubled — comeback time!",
   "input.updateName": "Update Name!",
   "input.submitName": "Submit Name!",
   "input.editCancelledSr": "Edit cancelled. Saved guess: {guess}",
@@ -492,6 +498,7 @@ export const deferredEnCatalog: Record<DeferredTranslationKey, string> = {
   "lobby.autoAdvance.manual": "Manual",
   "lobby.botDiff.legend": "Bot Difficulty",
   "lobby.allowSpectators": "Allow Spectators",
+  "lobby.finalRoundMultiplierPrefix": "Final Round ",
   "lobby.guest.ready": "Ready!",
   "lobby.guest.readyChecked": "Ready ✓",
   "lobby.guest.waitingHost": "Connected! Waiting for the host to start...",
@@ -517,6 +524,7 @@ export const deferredEnCatalog: Record<DeferredTranslationKey, string> = {
   "lobby.summary.rounds": "{count} rounds",
   "lobby.summary.secPerRound": "{sec}s per round",
   "lobby.summary.autoAdvance": "Auto-advance {sec}s",
+  "lobby.summary.finalRoundMultiplierPrefix": "Final Round ",
   "lobby.summary.activeRulesPrefix": "Active rules: ",
   "lobby.summary.andMore": " +{count} more",
 
@@ -539,6 +547,8 @@ export const deferredEnCatalog: Record<DeferredTranslationKey, string> = {
   "app.roomUnlockedToast": "Room unlocked for new joins",
   "app.spectatorsEnabled": "Spectator mode enabled for room",
   "app.spectatorsDisabled": "Spectator mode disabled for room",
+  "app.finalRoundMultiplierEnabled": "Final Round 2× points enabled",
+  "app.finalRoundMultiplierDisabled": "Final Round 2× points disabled",
   "app.kickedByHost": "The host removed you from the room",
   "app.playerRemovedGame": "{name} was removed from the game",
   "app.playerRemovedRoom": "{name} was removed from the room",
