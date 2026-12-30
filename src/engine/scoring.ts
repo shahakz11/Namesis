@@ -77,6 +77,11 @@ const STATUS_SORT_ORDER: Readonly<Record<SubmissionStatus, number>> = {
   no_submission: 4,
 };
 
+export interface ScoreRoundOptions {
+  /** Round score multiplier (defaults to 1; e.g. 2 for Final Round 2×). */
+  multiplier?: number;
+}
+
 /**
  * Evaluates and scores all active (`!joinedMidRound`) players' submissions for a round.
  *
@@ -85,6 +90,7 @@ const STATUS_SORT_ORDER: Readonly<Record<SubmissionStatus, number>> = {
  * - Detects duplicates using final-letter-unified canonical keys (`אברהמ` === `אברהם`).
  * - Applies standard competition ranking (`1, 1, 3, 4`) for population count ties.
  * - Awards `+20` Uniqueness Bonus (`rarityBonus`) for valid unique names with `count > 0 && count < 15`.
+ * - Multiplies `(basePoints + rarityBonus)` by `options.multiplier` (default `1`) for valid submissions.
  */
 export async function scoreRound(
   players: readonly Player[],
@@ -92,7 +98,13 @@ export async function scoreRound(
   constraintId: ConstraintId,
   db: NameDatabase,
   calibration?: CountryCalibrationInput,
+  options?: ScoreRoundOptions,
 ): Promise<RoundResult[]> {
+  const rawMultiplier = options?.multiplier;
+  const multiplier =
+    typeof rawMultiplier === "number" && Number.isFinite(rawMultiplier) && rawMultiplier >= 1
+      ? rawMultiplier
+      : 1;
   const cal = getCountryCalibration(calibration ?? db.country ?? DEFAULT_COUNTRY_CODE);
   const activeCountry: CountryCode = cal.country;
   const normalizer = getCountryNormalizer(activeCountry);
@@ -248,7 +260,8 @@ export async function scoreRound(
         rank,
         basePoints,
         rarityBonus,
-        points: basePoints + rarityBonus,
+        multiplier,
+        points: (basePoints + rarityBonus) * multiplier,
         rarityTier: getRarityTier(item.count, cal),
         rarityPct: computeRarityPct(item.count, cal),
         source: item.source,
@@ -265,6 +278,7 @@ export async function scoreRound(
       rank: null,
       basePoints: 0,
       rarityBonus: 0,
+      multiplier,
       points: 0,
       rarityTier: hasCount ? getRarityTier(item.count, cal) : null,
       rarityPct: hasCount ? computeRarityPct(item.count, cal) : 0,

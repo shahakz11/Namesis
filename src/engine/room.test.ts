@@ -500,6 +500,18 @@ describe("room", () => {
       expect(
         isValidRoomState({
           ...room,
+          settings: { ...room.settings, finalRoundMultiplier: false },
+        }),
+      ).toBe(true);
+      expect(
+        isValidRoomState({
+          ...room,
+          settings: { ...room.settings, finalRoundMultiplier: "2x" as unknown as boolean },
+        }),
+      ).toBe(false);
+      expect(
+        isValidRoomState({
+          ...room,
           spectators: {
             bad: { id: "other", nickname: "x", connected: true, joinedAt: 1 },
           },
