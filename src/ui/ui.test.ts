@@ -19775,6 +19775,102 @@ describe("Phase-aware lobby header chrome (hide duplicate invite & lock controls
       dispose();
     }
   });
+
+  it("compacts mobile header controls below sm, preserves aria-label/title on all six buttons, and toggles #header-status-strip for spectators", async () => {
+    type HostCbs = Parameters<typeof createHostTransport>[0];
+    let capturedHostCallbacks: HostCbs | null = null;
+    vi.mocked(createHostTransport).mockImplementationOnce((callbacks) => {
+      capturedHostCallbacks = callbacks;
+      return {
+        roomCode: "HDR99",
+        status: "ready" as const,
+        relayHostToken: "mock_relay_token",
+        relayPlayerSenders: {},
+        playerReconnectTokens: {},
+        start: vi.fn(() => {
+          callbacks.onPeerStatusChange("ready", "HDR99");
+        }),
+        broadcast: vi.fn(),
+        kickPeer: vi.fn(),
+        reconnect: vi.fn(),
+        dispose: vi.fn(),
+      };
+    });
+
+    const dispose = mountNamesisApp(root);
+    try {
+      const topNav = root.querySelector<HTMLElement>("nav")!;
+      const langBtn = root.querySelector<HTMLButtonElement>("#btn-lang-switcher")!;
+      const statusStrip = root.querySelector<HTMLElement>("#header-status-strip")!;
+      const spectatorPill = root.querySelector<HTMLElement>("#header-spectator-pill")!;
+
+      // Home screen: full two-code language switcher visible at all widths, status strip hidden
+      expect(topNav.className).toContain("px-3 sm:px-4");
+      expect(topNav.className).toContain("flex-wrap sm:flex-nowrap");
+      expect(statusStrip.hidden).toBe(true);
+      const homeLangSpans = Array.from(langBtn.querySelectorAll("span"));
+      expect(homeLangSpans).toHaveLength(3);
+      for (const span of homeLangSpans) {
+        expect(span.className).not.toContain("hidden sm:inline");
+      }
+
+      // Enter multiplayer host room and start active round
+      root.querySelector<HTMLButtonElement>("#btn-create-room")!.click();
+      root.querySelector<HTMLButtonElement>("#btn-add-3-bots")!.click();
+      root.querySelector<HTMLButtonElement>("#btn-start-game")!.click();
+
+      const exitBtn = root.querySelector<HTMLButtonElement>("#btn-exit-room")!;
+      const inviteBtn = root.querySelector<HTMLButtonElement>("#btn-room-invite")!;
+      const lockBtn = root.querySelector<HTMLButtonElement>("#btn-header-room-lock")!;
+      const helpBtn = root.querySelector<HTMLButtonElement>("#btn-how-to-play")!;
+      const muteBtn = root.querySelector<HTMLButtonElement>("#btn-mute")!;
+
+      // All six buttons keep >= 44x44px classes and full aria-label + title attributes
+      for (const btn of [exitBtn, inviteBtn, lockBtn, langBtn, helpBtn, muteBtn]) {
+        expect(btn.hidden).toBe(false);
+        expect(btn.className).toContain("min-h-[44px]");
+        expect(btn.className).toContain("min-w-[44px]");
+        expect(btn.getAttribute("aria-label")).toBeTruthy();
+        expect(btn.getAttribute("title")).toBeTruthy();
+      }
+
+      // Exit button collapses text label below sm while keeping directional icon mirroring
+      expect(exitBtn.querySelector("span")?.className).toContain("hidden sm:inline");
+      expect(exitBtn.querySelector("svg")?.getAttribute("class")).toContain("ltr:scale-x-[-1]");
+      expect(inviteBtn.querySelector("span")?.getAttribute("dir")).toBe("ltr");
+
+      // Inside room (Hebrew default): only active HE code stays visible below sm; divider & EN hide below sm
+      const [heSpan, dividerSpan, enSpan] = Array.from(langBtn.querySelectorAll("span"));
+      expect(heSpan?.className).not.toContain("hidden sm:inline");
+      expect(dividerSpan?.className).toContain("hidden sm:inline");
+      expect(enSpan?.className).toContain("hidden sm:inline");
+
+      // Switching to English flips visible compact segment to EN while keeping aria-label + title
+      langBtn.click();
+      await vi.waitFor(() => {
+        expect(document.documentElement.lang).toBe("en");
+      });
+      expect(enSpan?.className).not.toContain("hidden sm:inline");
+      expect(dividerSpan?.className).toContain("hidden sm:inline");
+      expect(heSpan?.className).toContain("hidden sm:inline");
+
+      // Connecting a spectator reveals #header-spectator-pill inside the responsive secondary status strip
+      expect(statusStrip.hidden).toBe(true);
+      expect(statusStrip.className).toContain("order-3 basis-full");
+      expect(statusStrip.className).toContain("sm:order-2 sm:basis-auto");
+      capturedHostCallbacks!.onClientJoin("spec_hdr", "Watcher", false, undefined, true);
+      expect(spectatorPill.hidden).toBe(false);
+      expect(statusStrip.hidden).toBe(false);
+
+      // Restore Hebrew locale for subsequent tests
+      langBtn.click();
+      await vi.waitFor(() => {
+        expect(document.documentElement.lang).toBe("he");
+      });
+    } finally {
+      dispose();
+    }
+  });
 });
 
 describe("Card backdrop-filter removal & gameplay aurora pausing", () => {
