@@ -992,6 +992,7 @@ export function createResultsScreen(
   let lastAutoAdvanceCaption: string | null = null;
   let lastPauseBtnPaused: boolean | null = null;
   let lastShowPlayerCountdown: boolean | null = null;
+  let lastAnnouncedPlayerPaused: boolean | null = null;
 
   const formatCountdownText = (sec: number): string =>
     isFinalRound ? t("results.autoPodiumIn", { sec }) : t("results.autoNextIn", { sec });
@@ -1123,6 +1124,20 @@ export function createResultsScreen(
     if (nextPlayerLabel !== lastAutoAdvanceLabel) {
       lastAutoAdvanceLabel = nextPlayerLabel;
       autoAdvanceLabel.textContent = nextPlayerLabel;
+    }
+    if (showPlayerCountdown) {
+      if (lastAnnouncedPlayerPaused === null) {
+        lastAnnouncedPlayerPaused = isPaused;
+      } else if (lastAnnouncedPlayerPaused !== isPaused) {
+        lastAnnouncedPlayerPaused = isPaused;
+        announcePolite(
+          isPaused
+            ? t("results.srHostPaused", { sec: secondsLeft })
+            : t("results.srHostResumed", { sec: secondsLeft }),
+        );
+      }
+    } else {
+      lastAnnouncedPlayerPaused = null;
     }
   };
 

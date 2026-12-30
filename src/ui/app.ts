@@ -2874,6 +2874,14 @@ export function mountNamesisApp(
     broadcastHostRoom();
     mountedView?.results?.patch(room);
     mountedView?.results?.updateAutoAdvanceTimer(remainingMs, room.roundTotalDurationMs);
+    const remainingSec = Math.max(0, Math.ceil(remainingMs / 1000));
+    announcePolite(
+      reason === "insights"
+        ? t("results.srPausedInsights")
+        : reason === "kick"
+          ? t("results.srPausedKick")
+          : t("results.srPausedManual", { sec: remainingSec }),
+    );
   };
 
   const clearResultsAutoAdvanceKickPauseReason = (): void => {
@@ -2908,6 +2916,8 @@ export function mountNamesisApp(
     broadcastHostRoom();
     mountedView?.results?.patch(room);
     mountedView?.results?.updateAutoAdvanceTimer(remainingMs, totalMs);
+    const remainingSec = Math.max(0, Math.ceil(remainingMs / 1000));
+    announcePolite(t("results.srResumed", { sec: remainingSec }));
   };
 
   const togglePauseResultsAutoAdvance = (): void => {
@@ -2955,6 +2965,8 @@ export function mountNamesisApp(
     broadcastHostRoom();
     mountedView?.results?.patch(room);
     mountedView?.results?.updateAutoAdvanceTimer(nextRemainingMs, nextTotalMs);
+    const remainingSec = Math.max(0, Math.ceil(nextRemainingMs / 1000));
+    announcePolite(t("results.srExtended10s", { sec: remainingSec }));
   };
 
   const maybeAdvanceInputRound = (): void => {

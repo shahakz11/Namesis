@@ -89,6 +89,13 @@ export const deferredEnCatalog: Record<DeferredTranslationKey, string> = {
   "results.pausedForKick": "Timer auto-paused while confirming player removal",
   "results.pausedManual": "Auto-advance paused — click Resume or continue now",
   "results.hostPausedWithSec": "Host paused auto-advance ({sec}s)",
+  "results.srPausedManual": "Auto-advance paused ({sec}s remaining)",
+  "results.srPausedInsights": "Auto-advance paused while viewing name stats",
+  "results.srPausedKick": "Auto-advance paused while confirming player removal",
+  "results.srResumed": "Auto-advance resumed ({sec}s remaining)",
+  "results.srExtended10s": "Added 10 seconds to auto-advance ({sec}s remaining)",
+  "results.srHostPaused": "Host paused auto-advance ({sec}s remaining)",
+  "results.srHostResumed": "Host resumed auto-advance ({sec}s remaining)",
   "results.revealPendingHost":
     "Standings, name stats, and the continue button will appear after the reveal",
   "results.revealPendingGuest": "Standings and name stats will appear after the reveal",
