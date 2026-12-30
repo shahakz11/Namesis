@@ -69,13 +69,14 @@ import {
 } from "./protocol";
 import {
   type BaseTransportOptions,
+  buildRelayPollFailedPayload,
   createRelayPollController,
-  createTransportDiagnosticBus,
-  hashRoomCodeForDiagnostics,
-  rememberBoundedId,
+  createTransportDiagnosticEmitter,
+  pruneAcknowledgedRelayIds,
   resolveTransportOptions,
   sanitizeDiagnosticCode,
   teardownBroadcastChannel,
+  trackRelayMessageId,
 } from "./transportHelpers";
 
 export { INVALID_REJOIN_REASON };
@@ -257,17 +258,7 @@ export function createHostTransport(
   callbacks: HostTransportCallbacks,
   options: HostTransportOptions = {},
 ): HostTransport {
-  const {
-    peerFactory: customPeerFactory,
-    broadcastChannelFactory,
-    relayFetch,
-    relayEndpoint,
-    relayPollIntervalMs,
-    relayHiddenPollIntervalMs,
-    onDiagnostic,
-    diagnosticBufferSize,
-  } = resolveTransportOptions(options);
-  const diagnostics = createTransportDiagnosticBus(onDiagnostic, diagnosticBufferSize);
+  const transportOptions = resolveTransportOptions(options);
   const eagerPeerFallback = options.eagerPeerFallback ?? false;
   const relayIdlePollIntervalMs =
     options.relayIdlePollIntervalMs ??
@@ -402,23 +393,14 @@ export function createHostTransport(
     }
   }
 
-  type HostDiagnosticPayload = TransportDiagnosticEvent extends infer E
-    ? E extends TransportDiagnosticEvent
-      ? Omit<E, "ts" | "role" | "hasRoomCode" | "roomIdHash">
-      : never
-    : never;
-
-  function emitDiagnostic(payload: HostDiagnosticPayload): void {
-    if (disposed) return;
-    const hasRoomCode = currentCode.length > 0;
-    const base = {
-      ts: Date.now(),
-      role: "host" as const,
-      hasRoomCode,
-      ...(hasRoomCode ? { roomIdHash: hashRoomCodeForDiagnostics(currentCode) } : {}),
-    };
-    diagnostics.emit({ ...base, ...payload } as TransportDiagnosticEvent);
-  }
+  const diagnostics = createTransportDiagnosticEmitter({
+    role: "host",
+    getRoomCode: () => currentCode,
+    isDisposed: () => disposed,
+    onDiagnostic: transportOptions.onDiagnostic,
+    diagnosticBufferSize: transportOptions.diagnosticBufferSize,
+  });
+  const emitDiagnostic = diagnostics.emit;
 
   function scheduleTimer(fn: () => void, delayMs: number): void {
     const handle = setTimeout(() => {
@@ -684,7 +666,7 @@ export function createHostTransport(
         const acquired = await acquireRelaySendSlot(sessionId);
         if (!acquired) return;
         try {
-          await postRelayJson(relayFetch, relayEndpoint, {
+          await postRelayJson(transportOptions.relayFetch, transportOptions.relayEndpoint, {
             action: "host_send",
             code,
             hostToken,
@@ -720,8 +702,8 @@ export function createHostTransport(
   }
 
   function getDesiredRelayPollIntervalMs(): number {
-    if (relayPollIntervalMs <= 0) return 0;
-    return hasRelayTargets() ? relayPollIntervalMs : relayIdlePollIntervalMs;
+    if (transportOptions.relayPollIntervalMs <= 0) return 0;
+    return hasRelayTargets() ? transportOptions.relayPollIntervalMs : relayIdlePollIntervalMs;
   }
 
   function syncRelayPollInterval(): void {
@@ -739,7 +721,7 @@ export function createHostTransport(
       return;
     }
     relayPollIntervalActiveMs = desired;
-    relayPoll.start(pollRelayInbox, desired, false, relayHiddenPollIntervalMs);
+    relayPoll.start(pollRelayInbox, desired, false, transportOptions.relayHiddenPollIntervalMs);
   }
 
   function dispatchBroadcast(room: RoomState, sanitize: RoomSanitizer): void {
@@ -799,10 +781,7 @@ export function createHostTransport(
               shouldRelayBroadcast &&
               pendingRelayBroadcast &&
               !relayBroadcastInFlight &&
-              relayActive &&
-              currentCode &&
-              relayHostToken &&
-              hasRelayTargets()
+              isRelayBroadcastReady()
             ) {
               void flushRelayBroadcastQueue();
             }
@@ -816,8 +795,18 @@ export function createHostTransport(
     }
   }
 
+  function isRelayBroadcastReady(): boolean {
+    return (
+      !disposed &&
+      relayActive &&
+      Boolean(currentCode) &&
+      Boolean(relayHostToken) &&
+      hasRelayTargets()
+    );
+  }
+
   function enqueueRelayBroadcast(room: RoomState, sanitize: RoomSanitizer): void {
-    if (disposed || !relayActive || !currentCode || !relayHostToken || !hasRelayTargets()) {
+    if (!isRelayBroadcastReady()) {
       return;
     }
     pendingRelayBroadcast = { room, sanitize };
@@ -836,15 +825,7 @@ export function createHostTransport(
     relayBroadcastInFlight = true;
     const sessionId = relaySessionId;
     try {
-      while (
-        pendingRelayBroadcast &&
-        !disposed &&
-        relayActive &&
-        sessionId === relaySessionId &&
-        currentCode &&
-        relayHostToken &&
-        hasRelayTargets()
-      ) {
+      while (pendingRelayBroadcast && sessionId === relaySessionId && isRelayBroadcastReady()) {
         const next = pendingRelayBroadcast;
         pendingRelayBroadcast = null;
 
@@ -874,7 +855,7 @@ export function createHostTransport(
           continue;
         }
 
-        await postRelayJson(relayFetch, relayEndpoint, {
+        await postRelayJson(transportOptions.relayFetch, transportOptions.relayEndpoint, {
           action: "host_broadcast",
           code: targetCode,
           hostToken: targetToken,
@@ -887,15 +868,7 @@ export function createHostTransport(
     } finally {
       if (sessionId === relaySessionId) {
         relayBroadcastInFlight = false;
-        if (
-          pendingRelayBroadcast &&
-          batchDepth === 0 &&
-          !disposed &&
-          relayActive &&
-          currentCode &&
-          relayHostToken &&
-          hasRelayTargets()
-        ) {
+        if (pendingRelayBroadcast && batchDepth === 0 && isRelayBroadcastReady()) {
           void flushRelayBroadcastQueue();
         }
       }
@@ -909,11 +882,8 @@ export function createHostTransport(
     if (messages.length === 0) return;
     runInBatch(() => {
       for (const item of messages) {
-        if (typeof item.id === "string" && item.id.length > 0) {
-          relayPendingAckIds.push(item.id);
-          if (!rememberBoundedId(relaySeenMessageIds, item.id)) {
-            continue;
-          }
+        if (!trackRelayMessageId(item.id, relayPendingAckIds, relaySeenMessageIds)) {
+          continue;
         }
         if (typeof item.seq === "number" && item.seq > relayLastInboxSeq) {
           relayLastInboxSeq = item.seq;
@@ -966,14 +936,7 @@ export function createHostTransport(
     if (disposed) return;
     if (terminalStatus === 403 || terminalStatus === 404) {
       const nextConsecutive = relayConsecutiveErrors + 1;
-      emitDiagnostic({
-        kind: "relay_poll_failed",
-        mode: "relay",
-        httpStatus: meta?.httpStatus ?? terminalStatus,
-        errorCode: meta?.errorCode ? sanitizeDiagnosticCode(meta.errorCode) : undefined,
-        rttMs: meta?.rttMs,
-        consecutiveErrors: nextConsecutive,
-      });
+      emitDiagnostic(buildRelayPollFailedPayload(nextConsecutive, meta, terminalStatus));
       relayActive = false;
       relayConsecutiveErrors = 0;
       stopRelayPolling();
@@ -984,7 +947,7 @@ export function createHostTransport(
             mode: "relay",
             reason: "relay_room_not_found",
             httpStatus: 404,
-            errorCode: meta?.errorCode ? sanitizeDiagnosticCode(meta.errorCode) : undefined,
+            errorCode: meta?.errorCode,
             rttMs: meta?.rttMs,
           });
         }
@@ -994,14 +957,7 @@ export function createHostTransport(
     }
 
     relayConsecutiveErrors += 1;
-    emitDiagnostic({
-      kind: "relay_poll_failed",
-      mode: "relay",
-      httpStatus: meta?.httpStatus,
-      errorCode: meta?.errorCode ? sanitizeDiagnosticCode(meta.errorCode) : undefined,
-      rttMs: meta?.rttMs,
-      consecutiveErrors: relayConsecutiveErrors,
-    });
+    emitDiagnostic(buildRelayPollFailedPayload(relayConsecutiveErrors, meta));
     if (!peerReady) {
       if (relayConsecutiveErrors >= relayMaxConsecutiveErrors) {
         if (currentStatus !== "offline") {
@@ -1010,7 +966,7 @@ export function createHostTransport(
             mode: "relay",
             reason: "relay_poll_failed",
             httpStatus: meta?.httpStatus,
-            errorCode: meta?.errorCode ? sanitizeDiagnosticCode(meta.errorCode) : undefined,
+            errorCode: meta?.errorCode,
             rttMs: meta?.rttMs,
           });
           setStatus("offline");
@@ -1035,13 +991,17 @@ export function createHostTransport(
           response: res,
           rttMs,
           httpStatus,
-        } = await postRelayJsonWithTiming(relayFetch, relayEndpoint, {
-          action: "host_poll",
-          code: pollCode,
-          hostToken: pollToken,
-          afterSeq: relayLastInboxSeq,
-          ackIds: ackBatch.length > 0 ? ackBatch : undefined,
-        });
+        } = await postRelayJsonWithTiming(
+          transportOptions.relayFetch,
+          transportOptions.relayEndpoint,
+          {
+            action: "host_poll",
+            code: pollCode,
+            hostToken: pollToken,
+            afterSeq: relayLastInboxSeq,
+            ackIds: ackBatch.length > 0 ? ackBatch : undefined,
+          },
+        );
         if (disposed || pollCode !== currentCode || pollToken !== relayHostToken || !relayActive) {
           return;
         }
@@ -1070,10 +1030,7 @@ export function createHostTransport(
           return;
         }
 
-        if (ackBatch.length > 0) {
-          const ackedSet = new Set(ackBatch);
-          relayPendingAckIds = relayPendingAckIds.filter((id) => !ackedSet.has(id));
-        }
+        relayPendingAckIds = pruneAcknowledgedRelayIds(relayPendingAckIds, ackBatch);
 
         relayConsecutiveErrors = 0;
         if (currentStatus !== "ready") {
@@ -1160,7 +1117,7 @@ export function createHostTransport(
 
   function openRelayRoom(persistedToken?: string, options: { reportFailure?: boolean } = {}): void {
     const sessionId = resetRelaySessionState(false);
-    if (!relayFetch || !currentCode) return;
+    if (!transportOptions.relayFetch || !currentCode) return;
 
     const targetCode = currentCode;
     const trimmedPersisted = typeof persistedToken === "string" ? persistedToken.trim() : "";
@@ -1255,12 +1212,16 @@ export function createHostTransport(
             response: pollRes,
             rttMs: pollRttMs,
             httpStatus: pollHttpStatus,
-          } = await postRelayJsonWithTiming(relayFetch, relayEndpoint, {
-            action: "host_poll",
-            code: targetCode,
-            hostToken: token,
-            afterSeq: 0,
-          });
+          } = await postRelayJsonWithTiming(
+            transportOptions.relayFetch,
+            transportOptions.relayEndpoint,
+            {
+              action: "host_poll",
+              code: targetCode,
+              hostToken: token,
+              afterSeq: 0,
+            },
+          );
           if (isStaleSession()) {
             return;
           }
@@ -1326,11 +1287,15 @@ export function createHostTransport(
           response: res,
           rttMs,
           httpStatus,
-        } = await postRelayJsonWithTiming(relayFetch, relayEndpoint, {
-          action: "host_open",
-          code: targetCode,
-          hostToken: token,
-        });
+        } = await postRelayJsonWithTiming(
+          transportOptions.relayFetch,
+          transportOptions.relayEndpoint,
+          {
+            action: "host_open",
+            code: targetCode,
+            hostToken: token,
+          },
+        );
         if (isStaleSession()) {
           return;
         }
@@ -1455,7 +1420,7 @@ export function createHostTransport(
     resetRelaySessionState(true);
 
     if (notifyServer && wasActive && oldCode && oldToken) {
-      void postRelayJson(relayFetch, relayEndpoint, {
+      void postRelayJson(transportOptions.relayFetch, transportOptions.relayEndpoint, {
         action: "host_close",
         code: oldCode,
         hostToken: oldToken,
@@ -2114,7 +2079,7 @@ export function createHostTransport(
 
   function openBroadcastChannel(): void {
     closeBroadcastChannel(false);
-    const channel = broadcastChannelFactory(BROADCAST_CHANNEL_NAME);
+    const channel = transportOptions.broadcastChannelFactory(BROADCAST_CHANNEL_NAME);
     if (!channel) return;
     broadcastChannel = channel;
 
@@ -2350,6 +2315,18 @@ export function createHostTransport(
     });
   }
 
+  function handlePeerInitFailure(initialStatus: PeerStatus): void {
+    if (!relayActive && !(initialStatus === "reconnecting" && relayOpening)) {
+      emitDiagnostic({
+        kind: "offline",
+        mode: "peer",
+        reason: "peer_init_failed",
+        reconnectCount: hostReconnectAttempts,
+      });
+      setStatus("offline");
+    }
+  }
+
   function initPeerForCurrentCode(initialStatus: PeerStatus = "connecting"): void {
     destroyActivePeer();
     if (disposed) return;
@@ -2363,22 +2340,16 @@ export function createHostTransport(
 
     let peerOrPromise: PeerLike | Promise<PeerLike>;
     try {
-      peerOrPromise = customPeerFactory ? customPeerFactory(peerId) : createDefaultPeer(peerId);
+      peerOrPromise = transportOptions.peerFactory
+        ? transportOptions.peerFactory(peerId)
+        : createDefaultPeer(peerId);
     } catch (err) {
       reportDiagnostic("network.host_transport", err, {
         failureStage: "peer_init",
         transportMode: "peer",
         errorKind: classifyErrorKind(err),
       });
-      if (!relayActive && !(initialStatus === "reconnecting" && relayOpening)) {
-        emitDiagnostic({
-          kind: "offline",
-          mode: "peer",
-          reason: "peer_init_failed",
-          reconnectCount: hostReconnectAttempts,
-        });
-        setStatus("offline");
-      }
+      handlePeerInitFailure(initialStatus);
       return;
     }
 
@@ -2397,15 +2368,7 @@ export function createHostTransport(
         })
         .catch(() => {
           if (disposed || initSeq !== peerInitSeq) return;
-          if (!relayActive && !(initialStatus === "reconnecting" && relayOpening)) {
-            emitDiagnostic({
-              kind: "offline",
-              mode: "peer",
-              reason: "peer_init_failed",
-              reconnectCount: hostReconnectAttempts,
-            });
-            setStatus("offline");
-          }
+          handlePeerInitFailure(initialStatus);
         });
     } else {
       attachPeerListeners(peerOrPromise);
@@ -2521,7 +2484,7 @@ export function createHostTransport(
       hostReconnectAttempts = 0;
       peerFallbackActive = false;
       openBroadcastChannel();
-      if (relayFetch) {
+      if (transportOptions.relayFetch) {
         if (currentStatus !== "connecting") {
           setStatus("connecting");
         }
@@ -2555,7 +2518,7 @@ export function createHostTransport(
       }
 
       setStatus("reconnecting");
-      if (!relayFetch) {
+      if (!transportOptions.relayFetch) {
         initPeerForCurrentCode("reconnecting");
         return;
       }

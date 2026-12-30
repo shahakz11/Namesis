@@ -17,6 +17,8 @@ import {
   RELAY_API_ENDPOINT,
   type TransportDiagnosticEvent,
   type TransportDiagnosticSink,
+  type TransportMode,
+  type TransportRole,
 } from "./protocol";
 
 export const DEFAULT_DIAGNOSTIC_BUFFER_SIZE = 100;
@@ -102,6 +104,105 @@ export function createTransportDiagnosticBus(
   };
 }
 
+export type TransportDiagnosticPayload = TransportDiagnosticEvent extends infer E
+  ? E extends TransportDiagnosticEvent
+    ? Omit<E, "ts" | "role" | "hasRoomCode" | "roomIdHash">
+    : never
+  : never;
+
+export type TransportDiagnosticPayloadWithOptionalMode = TransportDiagnosticEvent extends infer E
+  ? E extends TransportDiagnosticEvent
+    ? Omit<E, "ts" | "role" | "mode" | "hasRoomCode" | "roomIdHash"> & {
+        readonly mode?: TransportMode;
+      }
+    : never
+  : never;
+
+export interface TransportDiagnosticEmitter<TPayload> {
+  emit(payload: TPayload): void;
+  snapshot(): readonly TransportDiagnosticEvent[];
+  clear(): void;
+}
+
+export function createTransportDiagnosticEmitter(config: {
+  role: TransportRole;
+  getRoomCode: () => string;
+  isDisposed: () => boolean;
+  getDefaultMode: () => TransportMode;
+  onDiagnostic?: TransportDiagnosticSink;
+  diagnosticBufferSize?: number;
+}): TransportDiagnosticEmitter<TransportDiagnosticPayloadWithOptionalMode>;
+export function createTransportDiagnosticEmitter(config: {
+  role: TransportRole;
+  getRoomCode: () => string;
+  isDisposed: () => boolean;
+  onDiagnostic?: TransportDiagnosticSink;
+  diagnosticBufferSize?: number;
+}): TransportDiagnosticEmitter<TransportDiagnosticPayload>;
+export function createTransportDiagnosticEmitter(config: {
+  role: TransportRole;
+  getRoomCode: () => string;
+  isDisposed: () => boolean;
+  getDefaultMode?: () => TransportMode;
+  onDiagnostic?: TransportDiagnosticSink;
+  diagnosticBufferSize?: number;
+}): TransportDiagnosticEmitter<TransportDiagnosticPayloadWithOptionalMode> {
+  const bus = createTransportDiagnosticBus(config.onDiagnostic, config.diagnosticBufferSize);
+
+  return {
+    emit(payload: TransportDiagnosticPayloadWithOptionalMode): void {
+      if (config.isDisposed()) return;
+      const roomCode = config.getRoomCode();
+      const hasRoomCode = roomCode.length > 0;
+      const mode = payload.mode ?? config.getDefaultMode?.() ?? "peer";
+      const sanitizedPayload =
+        "errorCode" in payload
+          ? {
+              ...payload,
+              errorCode: payload.errorCode ? sanitizeDiagnosticCode(payload.errorCode) : undefined,
+            }
+          : payload;
+      const base = {
+        ts: Date.now(),
+        role: config.role,
+        mode,
+        hasRoomCode,
+        ...(hasRoomCode ? { roomIdHash: hashRoomCodeForDiagnostics(roomCode) } : {}),
+      };
+      bus.emit({ ...base, ...sanitizedPayload, mode } as TransportDiagnosticEvent);
+    },
+
+    snapshot(): readonly TransportDiagnosticEvent[] {
+      return bus.snapshot();
+    },
+
+    clear(): void {
+      bus.clear();
+    },
+  };
+}
+
+export interface RelayPollFailureMeta {
+  httpStatus?: number;
+  errorCode?: string;
+  rttMs?: number;
+}
+
+export function buildRelayPollFailedPayload(
+  consecutiveErrors: number,
+  meta?: RelayPollFailureMeta,
+  fallbackHttpStatus?: number,
+): Extract<TransportDiagnosticPayload, { kind: "relay_poll_failed" }> {
+  return {
+    kind: "relay_poll_failed",
+    mode: "relay",
+    httpStatus: meta?.httpStatus ?? fallbackHttpStatus,
+    errorCode: meta?.errorCode ? sanitizeDiagnosticCode(meta.errorCode) : undefined,
+    rttMs: meta?.rttMs,
+    consecutiveErrors,
+  };
+}
+
 export interface BaseTransportOptions {
   peerFactory?: PeerFactory;
   broadcastChannelFactory?: BroadcastChannelFactory;
@@ -172,6 +273,28 @@ export function rememberBoundedId(seenIds: Set<string>, id: string, maxEntries =
     }
   }
   return true;
+}
+
+export function pruneAcknowledgedRelayIds(
+  pendingAckIds: string[],
+  ackBatch: readonly string[],
+): string[] {
+  if (ackBatch.length === 0) return pendingAckIds;
+  const ackedSet = new Set(ackBatch);
+  return pendingAckIds.filter((id) => !ackedSet.has(id));
+}
+
+export function trackRelayMessageId(
+  id: unknown,
+  pendingAckIds: string[],
+  seenMessageIds: Set<string>,
+  maxSeenEntries = 500,
+): boolean {
+  if (typeof id !== "string" || id.length === 0) {
+    return true;
+  }
+  pendingAckIds.push(id);
+  return rememberBoundedId(seenMessageIds, id, maxSeenEntries);
 }
 
 export interface RelayPollController {
