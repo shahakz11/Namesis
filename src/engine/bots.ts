@@ -458,7 +458,7 @@ export function flushPendingBotGuessesForRoom(
   pendingBotGuesses: Map<string, string>,
   usePreselected: boolean,
   resolvedDb: NameDatabase | null,
-  normalizer: CountryNormalizer,
+  normalizer: Pick<CountryNormalizer, "country" | "normalize" | "toDedupeKey">,
 ): void {
   const targetRound = room.round;
   const roundSubs = room.submissions[targetRound] ?? {};
