@@ -192,8 +192,11 @@ describe("createShareActionRow and multi-channel surface integration", () => {
 
     expect(getVisibleText(desktopHe.whatsappButton)).toBe("וואטסאפ");
     expect(getVisibleText(desktopHe.telegramButton)).toBe("טלגרם");
-    expect(getVisibleText(desktopHe.xButton)).toBe("X");
-    // Every button satisfies >= 44px touch targets and WCAG 2.5.3 label-in-name
+    // X button renders only the 𝕏 glyph (no redundant trailing "X" text span) with accessible aria-label
+    expect(desktopHe.xButton.textContent?.trim()).toBe("𝕏");
+    expect(desktopHe.xButton.children).toHaveLength(1);
+    expect(desktopHe.xButton.getAttribute("aria-label")).toBe(t("share.xAria"));
+    // Every button satisfies >= 44px touch targets and WCAG 2.5.3 label-in-name (for text-labeled buttons)
     for (const btn of [
       desktopHe.whatsappButton,
       desktopHe.telegramButton,
@@ -203,8 +206,11 @@ describe("createShareActionRow and multi-channel surface integration", () => {
       expect(btn.className).toMatch(/min-h-\[(44|48)px\]/);
       expect(btn.className).toContain("min-w-[44px]");
       const aria = btn.getAttribute("aria-label") ?? "";
+      expect(aria.length).toBeGreaterThan(0);
       const visible = getVisibleText(btn);
-      expect(aria.startsWith(visible)).toBe(true);
+      if (visible) {
+        expect(aria.startsWith(visible)).toBe(true);
+      }
     }
     desktopHe.dispose();
 
@@ -221,8 +227,68 @@ describe("createShareActionRow and multi-channel surface integration", () => {
     expect(mobileEn.primaryButton?.dataset.shareAction).toBe("native");
     expect(getVisibleText(mobileEn.whatsappButton)).toBe("WhatsApp");
     expect(getVisibleText(mobileEn.telegramButton)).toBe("Telegram");
-    expect(getVisibleText(mobileEn.xButton)).toBe("X");
+    expect(mobileEn.xButton.textContent?.trim()).toBe("𝕏");
+    expect(mobileEn.xButton.children).toHaveLength(1);
+    expect(mobileEn.xButton.getAttribute("aria-label")).toBe(t("share.xAria"));
     mobileEn.dispose();
+  });
+
+  it("falls back to copying share text and notifying when window.open returns null (popup blocked), and calls onFailed if clipboard fails", async () => {
+    await setLocale("en");
+    Object.defineProperty(navigator, "share", { value: undefined, configurable: true });
+    const writeText = vi.fn(async () => undefined);
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText },
+      configurable: true,
+    });
+    vi.spyOn(window, "open").mockReturnValue(null);
+
+    const onPopupBlockedCopied = vi.fn();
+    const onCopied = vi.fn();
+    const onFailed = vi.fn();
+    const row = createShareActionRow({
+      getPayload: () => ({
+        text: "Come play Namesis!",
+        url: "https://namesis.app/?room=BLK11",
+        fallbackText: "Come play Namesis!\nhttps://namesis.app/?room=BLK11",
+      }),
+      onPopupBlockedCopied,
+      onCopied,
+      onFailed,
+    });
+    root.replaceChildren(row.element);
+
+    // 1. Blocked popup -> copies fallback text to clipboard and invokes onPopupBlockedCopied
+    row.whatsappButton.click();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(writeText).toHaveBeenCalledTimes(1);
+    expect(writeText).toHaveBeenCalledWith("Come play Namesis!\nhttps://namesis.app/?room=BLK11");
+    expect(onPopupBlockedCopied).toHaveBeenCalledWith(t("share.popupBlockedCopied"));
+    expect(onCopied).not.toHaveBeenCalled();
+    expect(onFailed).not.toHaveBeenCalled();
+
+    // 2. Blocked popup + clipboard failure -> invokes onFailed
+    writeText.mockRejectedValueOnce(new Error("Clipboard denied"));
+    row.xButton.click();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(onFailed).toHaveBeenCalledTimes(1);
+
+    row.dispose();
+
+    // 3. Fallback to onCopied when onPopupBlockedCopied is not provided
+    const onCopiedOnly = vi.fn();
+    const fallbackRow = createShareActionRow({
+      getPayload: () => ({
+        text: "Share me",
+        url: "https://namesis.app/",
+      }),
+      onCopied: onCopiedOnly,
+    });
+    root.replaceChildren(fallbackRow.element);
+    fallbackRow.telegramButton.click();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(onCopiedOnly).toHaveBeenCalledTimes(1);
+    fallbackRow.dispose();
   });
 
   it("launches WhatsApp, Telegram, and X intents from Podium and shows honest Copy toast on desktop", async () => {
@@ -233,7 +299,7 @@ describe("createShareActionRow and multi-channel surface integration", () => {
       value: { writeText },
       configurable: true,
     });
-    const openSpy = vi.spyOn(window, "open").mockReturnValue(null);
+    const openSpy = vi.spyOn(window, "open").mockReturnValue({} as Window);
     const onNotify = vi.fn();
 
     const room = createRoomState("POD77", { hostPlays: true });
@@ -444,7 +510,7 @@ describe("createShareActionRow and multi-channel surface integration", () => {
       value: { writeText },
       configurable: true,
     });
-    const openSpy = vi.spyOn(window, "open").mockReturnValue(null);
+    const openSpy = vi.spyOn(window, "open").mockReturnValue({} as Window);
     const onNotify = vi.fn();
 
     const panel = createInvitePanel({
@@ -452,6 +518,7 @@ describe("createShareActionRow and multi-channel surface integration", () => {
       baseUrl: "https://namesis.app/",
       onNotify,
       ids: {
+        copyLinkBtn: "btn-test-copy-link",
         shareLinkBtn: "btn-test-share-invite",
         whatsappBtn: "btn-test-invite-wa",
         telegramBtn: "btn-test-invite-tg",
@@ -460,8 +527,11 @@ describe("createShareActionRow and multi-channel surface integration", () => {
     });
     root.replaceChildren(panel.element);
 
-    // Desktop non-Web-Share label is honest "Copy Invite"
+    // Desktop non-Web-Share hides duplicate shareLinkBtn and keeps primary copyLinkBtn visible
+    const copyLinkBtn = root.querySelector<HTMLButtonElement>("#btn-test-copy-link")!;
     const shareBtn = root.querySelector<HTMLButtonElement>("#btn-test-share-invite")!;
+    expect(copyLinkBtn.hidden).toBe(false);
+    expect(shareBtn.hidden).toBe(true);
     expect(shareBtn.textContent?.trim()).toBe("Copy Invite");
 
     // Clicking copies localized invite text + room code + invite URL with lang=en on IL+en mismatch
@@ -497,14 +567,25 @@ describe("createShareActionRow and multi-channel surface integration", () => {
       "noopener,noreferrer",
     );
 
+    // Blocked popup in invitePanel falls back to clipboard and notifies via onNotify
+    openSpy.mockReturnValueOnce(null);
+    root.querySelector<HTMLButtonElement>("#btn-test-invite-wa")!.click();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(writeText).toHaveBeenLastCalledWith(
+      "Come play Namesis! Room code: K7P2M\nhttps://namesis.app/?room=K7P2M&lang=en",
+    );
+    expect(onNotify).toHaveBeenLastCalledWith(t("share.popupBlockedCopied"));
+
     panel.dispose();
 
-    // Also verify mid-game room invite modal renders direct-share buttons
+    // Also verify mid-game room invite modal renders direct-share buttons and hides duplicate share button on desktop
     const modal = openRoomInviteModal(root, {
       roomCode: "MID42",
       baseUrl: "https://namesis.app/",
       onNotify,
     });
+    expect(root.querySelector<HTMLButtonElement>("#btn-modal-copy-invite")?.hidden).toBe(false);
+    expect(root.querySelector<HTMLButtonElement>("#btn-modal-share-invite")?.hidden).toBe(true);
     expect(root.querySelector("#btn-modal-invite-whatsapp")).not.toBeNull();
     expect(root.querySelector("#btn-modal-invite-telegram")).not.toBeNull();
     expect(root.querySelector("#btn-modal-invite-x")).not.toBeNull();
@@ -524,7 +605,7 @@ describe("createShareActionRow and multi-channel surface integration", () => {
       value: { writeText },
       configurable: true,
     });
-    const openSpy = vi.spyOn(window, "open").mockReturnValue(null);
+    const openSpy = vi.spyOn(window, "open").mockReturnValue({} as Window);
     const onNotify = vi.fn();
 
     const panel = createInvitePanel({
@@ -541,6 +622,13 @@ describe("createShareActionRow and multi-channel surface integration", () => {
       },
     });
     root.replaceChildren(panel.element);
+
+    // With native Web Share available, both copyLinkBtn and shareLinkBtn are visible with distinct labels
+    expect(root.querySelector<HTMLButtonElement>("#btn-us-copy-link")?.hidden).toBe(false);
+    expect(root.querySelector<HTMLButtonElement>("#btn-us-share-link")?.hidden).toBe(false);
+    expect(root.querySelector<HTMLButtonElement>("#btn-us-share-link")?.dataset.shareMode).toBe(
+      "native",
+    );
 
     await vi.waitFor(() => {
       expect(toDataURLSpy).toHaveBeenCalledWith(
@@ -667,7 +755,7 @@ describe("createShareActionRow and multi-channel surface integration", () => {
       value: { writeText },
       configurable: true,
     });
-    const openSpy = vi.spyOn(window, "open").mockReturnValue(null);
+    const openSpy = vi.spyOn(window, "open").mockReturnValue({} as Window);
     const onNotify = vi.fn();
 
     const room = createRoomState("PRES1", {
@@ -734,7 +822,7 @@ describe("createShareActionRow and multi-channel surface integration", () => {
     );
     expect(xParsed.searchParams.get("text")).toContain("5 rules");
 
-    // Primary copy button writes invite text + preset URL and shows copied pill
+    // Primary copy button writes invite text + preset URL, flashes Copied! in place without inline pill or duplicate toast
     primaryBtn.click();
     await new Promise((resolve) => setTimeout(resolve, 0));
     expect(writeText).toHaveBeenCalledTimes(1);
@@ -745,8 +833,10 @@ describe("createShareActionRow and multi-channel surface integration", () => {
       ruleIds: ["starts_a", "starts_j", "starts_m", "starts_s", "starts_c"],
       name: "Classic Mix",
     });
-    expect(root.querySelector<HTMLElement>("#custom-preset-copied-pill")?.hidden).toBe(false);
-    expect(onNotify).toHaveBeenCalledWith(t("lobby.custom.linkCopiedToast"));
+    expect(primaryBtn.dataset.copied).toBe("true");
+    expect(primaryBtn.textContent?.trim()).toBe(t("share.copied"));
+    expect(root.querySelector<HTMLElement>("#custom-preset-copied-pill")).toBeNull();
+    expect(onNotify).not.toHaveBeenCalled();
 
     lobby.dispose();
     localStorage.removeItem(getCustomRulePresetsStorageKey("US"));
