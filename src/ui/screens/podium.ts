@@ -21,7 +21,6 @@ import {
   Gem,
   House,
   RotateCcw,
-  Share2,
   Sparkles,
   Target,
   TriangleAlert,
@@ -99,11 +98,14 @@ import {
   transferFocusIfContained,
 } from "../dom";
 import { mutateContainerPreservingFocus } from "../domFocus";
-import { shareOrCopy } from "../domShare";
 import { nameInsightsCardLoader } from "../lazyModules";
 import type { DailyHubTab } from "../modals";
 import type { PwaInstallMode } from "../pwaInstall";
-import { createShareActionRow, type ShareIntentPayload } from "../shareIntents";
+import {
+  createShareActionRow,
+  type ShareActionRowHandle,
+  type ShareIntentPayload,
+} from "../shareIntents";
 
 export interface PodiumCallbacks {
   onPlayAgain: () => void;
@@ -751,27 +753,6 @@ export function createPodiumScreen(
     };
   };
 
-  const shareSummaryAction = async (): Promise<void> => {
-    const payload = getPodiumSharePayload();
-    const outcome = await shareOrCopy(
-      {
-        title: payload.title,
-        text: payload.text,
-      },
-      payload.fallbackText ?? payload.text,
-    );
-    if (outcome === "shared" || outcome === "aborted") {
-      return;
-    }
-    callbacks.onNotify(
-      outcome === "copied"
-        ? dailyChallenge
-          ? t("podium.copiedDaily")
-          : t("podium.copiedGame")
-        : t("podium.copyFailed"),
-    );
-  };
-
   const shareScorecardImageAction = async (): Promise<void> => {
     const cleanShareUrl = sanitizeBaseUrl(shareUrl) ?? CANONICAL_ORIGIN;
     const localPlayerNickname = localPlayerId
@@ -842,6 +823,7 @@ export function createPodiumScreen(
   const isArchiveDaily = Boolean(dailyChallenge?.isArchive);
 
   let dailySummaryCard: HTMLElement | null = null;
+  let dailyShareRow: ShareActionRowHandle | null = null;
   if (dailyChallenge) {
     const streakText =
       dailyChallenge.streak === 1
@@ -904,6 +886,26 @@ export function createPodiumScreen(
             el("span", { text: streakText }),
           )
         : null;
+
+    dailyShareRow = createShareActionRow({
+      getPayload: getPodiumSharePayload,
+      onCopied: () => {
+        callbacks.onNotify(t("podium.copiedDaily"));
+      },
+      onFailed: () => {
+        callbacks.onNotify(t("podium.copyFailed"));
+      },
+      compact: true,
+      columns: "auto",
+      ariaLabel: t("podium.shareDailySpoilerFree"),
+      ids: {
+        container: "daily-podium-share-row",
+        whatsapp: "btn-daily-podium-share-whatsapp",
+        telegram: "btn-daily-podium-share-telegram",
+        x: "btn-daily-podium-share-x",
+        primary: "btn-daily-podium-share",
+      },
+    });
 
     dailySummaryCard = el(
       "section",
@@ -970,18 +972,7 @@ export function createPodiumScreen(
           compact: true,
           onClick: shareScorecardImageAction,
         }).wrapper,
-        el(
-          "button",
-          {
-            id: "btn-daily-podium-share",
-            className:
-              "w-full min-h-[48px] rounded-2xl btn-daily-glow text-slate-950 font-black text-sm sm:text-base px-5 inline-flex items-center justify-center gap-2",
-            attrs: { type: "button" },
-            on: { click: () => void shareSummaryAction() },
-          },
-          icon(Share2, "w-4 h-4 shrink-0"),
-          el("span", { text: t("podium.shareDailySpoilerFree") }),
-        ),
+        dailyShareRow.element,
       ),
     );
   }
@@ -1684,7 +1675,7 @@ export function createPodiumScreen(
 
   const roundRecapAccordion = buildRoundRecapAccordion(room, localPlayerId, activeUiLocale);
 
-  // Share Scorecard Image + Multi-Channel Direct Share Row (non-daily modes only; Daily mode uses #btn-daily-podium-share-image & #btn-daily-podium-share)
+  // Share Scorecard Image + Multi-Channel Direct Share Row (non-daily modes only; Daily mode renders #btn-daily-podium-share-image & #daily-podium-share-row inside #podium-daily-summary-card)
   const shareImageBtn = dailyChallenge
     ? null
     : createScorecardShareButton({
@@ -2040,6 +2031,8 @@ export function createPodiumScreen(
       podiumInsightsHandle?.dispose();
       podiumInsightsHandle = null;
       reactionTray?.dispose();
+      dailyShareRow?.dispose();
+      dailyShareRow = null;
       shareRow?.dispose();
     },
   };

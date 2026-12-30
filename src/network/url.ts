@@ -104,18 +104,35 @@ export function isLocalhostUrl(rawUrl: string): boolean {
   }
 }
 
+function normalizeNonDefaultCountry(country?: GameCountry | string | null): GameCountry | null {
+  const normalizedCountry = typeof country === "string" ? country.trim().toUpperCase() : "";
+  if (!isValidGameCountry(normalizedCountry) || normalizedCountry === DEFAULT_COUNTRY_CODE) {
+    return null;
+  }
+  return normalizedCountry;
+}
+
 /**
- * Builds a clean, XSS-safe invite URL (`https://example.com/?room=ABCDE` or
- * `https://example.com/path?room=ABCDE`) with `#hash` stripped.
+ * Builds a clean, XSS-safe invite URL (`https://example.com/?room=ABCDE`,
+ * `https://example.com/?room=ABCDE&country=US`, or `https://example.com/path?room=ABCDE`)
+ * with `#hash` stripped. Appends `&country=<CODE>` for valid non-default countries (`US`),
+ * omitting it for the default country (`IL`), missing, or invalid values.
  * Returns `null` if either `baseUrl` or `roomCode` is invalid.
  */
-export function buildInviteUrl(baseUrl: string, roomCode: string): string | null {
+export function buildInviteUrl(
+  baseUrl: string,
+  roomCode: string,
+  country?: GameCountry | string | null,
+): string | null {
   const cleanBase = sanitizeBaseUrl(baseUrl);
   const cleanCode = sanitizeRoomCode(roomCode);
   if (!cleanBase || !isValidRoomCode(cleanCode)) {
     return null;
   }
-  return `${cleanBase}?room=${encodeURIComponent(cleanCode)}`;
+  const nonDefaultCountry = normalizeNonDefaultCountry(country);
+  return nonDefaultCountry
+    ? `${cleanBase}?room=${encodeURIComponent(cleanCode)}&country=${encodeURIComponent(nonDefaultCountry)}`
+    : `${cleanBase}?room=${encodeURIComponent(cleanCode)}`;
 }
 
 function normalizeValidRoomParam(rawRoom: string | null): string | null {
@@ -141,11 +158,10 @@ export function buildCountryShareUrl(
   if (!cleanBase) {
     return null;
   }
-  const normalizedCountry = typeof country === "string" ? country.trim().toUpperCase() : "";
-  if (!isValidGameCountry(normalizedCountry) || normalizedCountry === DEFAULT_COUNTRY_CODE) {
-    return cleanBase;
-  }
-  return `${cleanBase}?country=${encodeURIComponent(normalizedCountry)}`;
+  const nonDefaultCountry = normalizeNonDefaultCountry(country);
+  return nonDefaultCountry
+    ? `${cleanBase}?country=${encodeURIComponent(nonDefaultCountry)}`
+    : cleanBase;
 }
 
 /**

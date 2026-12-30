@@ -1560,6 +1560,7 @@ export function mountNamesisApp(
         const inviteModal = mod.openRoomInviteModal(modalRoot, {
           roomCode: room.code,
           baseUrl: publicBaseUrl,
+          country: room.settings.country,
           onNotify: showToast,
           canToggleLock: role === "host" && !isSoloSession,
           isLocked: Boolean(room.isLocked),

@@ -63,7 +63,7 @@ import {
   getDailyResultForDate,
 } from "@/network/storage";
 import type { DailyChallengeDeepLink } from "@/network/url";
-import { type CountryCode, DEFAULT_COUNTRY_CODE, type UiLocale } from "@/types";
+import { type CountryCode, DEFAULT_COUNTRY_CODE, type GameCountry, type UiLocale } from "@/types";
 import { announceAssertive, announcePolite, mountAnnouncerScope } from "./announcer";
 import { createDailyChallengeComparisonCard } from "./components/dailyChallengeComparison";
 import { createDailyRarityGrid } from "./components/dailyRarityGrid";
@@ -734,6 +734,7 @@ export function openRoomInviteModal(
   options: {
     roomCode: string;
     baseUrl: string;
+    country?: GameCountry;
     onNotify: (message: string) => void;
     canToggleLock?: boolean;
     isLocked?: boolean;
@@ -747,6 +748,7 @@ export function openRoomInviteModal(
   const invitePanel = createInvitePanel({
     roomCode: options.roomCode,
     baseUrl: options.baseUrl,
+    country: options.country,
     onNotify: options.onNotify,
     canToggleLock: options.canToggleLock,
     isLocked: options.isLocked,
@@ -806,13 +808,19 @@ export function openRoomInviteModal(
   return {
     ...dialog,
     updateLockState: (isLocked: boolean) => {
-      invitePanel.update(options.roomCode, options.baseUrl, isLocked);
+      invitePanel.update(options.roomCode, options.baseUrl, isLocked, undefined, options.country);
       subtitle.textContent = isLocked
         ? t("modals.invite.lockedSubtitle")
         : t("modals.invite.openSubtitle");
     },
     updateSpectatorsAllowed: (allowSpectators: boolean) => {
-      invitePanel.update(options.roomCode, options.baseUrl, undefined, allowSpectators);
+      invitePanel.update(
+        options.roomCode,
+        options.baseUrl,
+        undefined,
+        allowSpectators,
+        options.country,
+      );
     },
   };
 }
