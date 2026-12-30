@@ -451,6 +451,9 @@ export function createLobbyScreen(
         localWarning: "qr-local-warning",
         copyLinkBtn: "btn-copy-invite",
         shareLinkBtn: "btn-share-invite",
+        whatsappBtn: "btn-invite-whatsapp",
+        telegramBtn: "btn-invite-telegram",
+        xBtn: "btn-invite-x",
         lockToggleBtn: "btn-lobby-room-lock",
       },
     });

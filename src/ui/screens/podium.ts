@@ -43,7 +43,7 @@ import {
 } from "@/engine";
 import { buildRoomScorecardModel, shareOrDownloadScorecard } from "@/engine/scorecardImage";
 import { formatShareSummary } from "@/engine/shareSummary";
-import { getLocale, getLocaleDir, registerHeCatalog, t, tLocale } from "@/i18n";
+import { formatRankOrdinal, getLocale, getLocaleDir, registerHeCatalog, t, tLocale } from "@/i18n";
 import { deferredHeCatalog } from "@/i18n/deferredHe";
 import type { SoloCareerStats, SoloRarestNameRecord } from "@/network/storage";
 import {
@@ -99,6 +99,7 @@ import { shareOrCopy } from "../domShare";
 import { nameInsightsCardLoader } from "../lazyModules";
 import type { DailyHubTab } from "../modals";
 import type { PwaInstallMode } from "../pwaInstall";
+import { createShareActionRow, type ShareIntentPayload } from "../shareIntents";
 
 registerHeCatalog(deferredHeCatalog);
 
@@ -602,7 +603,7 @@ function buildPodiumColumn(
     }),
     el("div", {
       className: "text-xs font-bold text-slate-300",
-      text: t("podium.rankLabel", { rank: entry.rank }),
+      text: t("podium.rankLabel", { rank: formatRankOrdinal(entry.rank) }),
     }),
     createPlayerAvatarBadge(entry.player, { size: "lg", className: "my-1" }),
     el("h2", {
@@ -668,7 +669,7 @@ export function createPodiumScreen(
     }),
   );
 
-  const shareSummaryAction = async (): Promise<void> => {
+  const getPodiumSharePayload = (): ShareIntentPayload => {
     const cleanShareUrl = sanitizeBaseUrl(shareUrl) ?? CANONICAL_ORIGIN;
     const localPlayerNickname = localPlayerId
       ? getOwnRecordValue(room.players, localPlayerId)?.nickname?.trim()
@@ -682,7 +683,7 @@ export function createPodiumScreen(
       localPlayerNickname !== "Player"
         ? localPlayerNickname
         : undefined;
-    const dailyShareUrl = dailyChallenge
+    const targetUrl = dailyChallenge
       ? (buildDailyChallengeUrl(cleanShareUrl, {
           dateKey: dailyChallenge.dateKey,
           country,
@@ -695,7 +696,7 @@ export function createPodiumScreen(
     const summary = dailyChallenge
       ? formatShareSummary(
           room,
-          dailyShareUrl,
+          targetUrl,
           {
             soloMode: true,
             soloPlayerId: localPlayerId,
@@ -725,16 +726,26 @@ export function createPodiumScreen(
           )
         : formatShareSummary(room, cleanShareUrl, undefined, calibration, activeLocale);
 
+    return {
+      title: dailyChallenge
+        ? `Namesis #${dailyChallenge.puzzleNumber}`
+        : soloMode
+          ? t("podium.shareTitleSolo")
+          : t("podium.shareTitleGame"),
+      text: summary,
+      url: targetUrl,
+      fallbackText: summary,
+    };
+  };
+
+  const shareSummaryAction = async (): Promise<void> => {
+    const payload = getPodiumSharePayload();
     const outcome = await shareOrCopy(
       {
-        title: dailyChallenge
-          ? `Namesis #${dailyChallenge.puzzleNumber}`
-          : soloMode
-            ? t("podium.shareTitleSolo")
-            : t("podium.shareTitleGame"),
-        text: summary,
+        title: payload.title,
+        text: payload.text,
       },
-      summary,
+      payload.fallbackText ?? payload.text,
     );
     if (outcome === "shared" || outcome === "aborted") {
       return;
@@ -1582,7 +1593,7 @@ export function createPodiumScreen(
         itemSelector: 'button[data-kick-btn="true"]',
         fallbacks: [
           playAgainOrWaiting,
-          ...(shareBtn ? [shareBtn] : []),
+          ...(shareRow ? [shareRow.primaryButton ?? shareRow.whatsappButton] : []),
           ...(dailyHubBtn ? [dailyHubBtn] : []),
           homeBtn,
         ],
@@ -1593,7 +1604,7 @@ export function createPodiumScreen(
 
   const roundRecapAccordion = buildRoundRecapAccordion(room, localPlayerId, activeUiLocale);
 
-  // Share Scorecard Image + Share WhatsApp Summary (non-daily modes only; Daily mode uses #btn-daily-podium-share-image & #btn-daily-podium-share)
+  // Share Scorecard Image + Multi-Channel Direct Share Row (non-daily modes only; Daily mode uses #btn-daily-podium-share-image & #btn-daily-podium-share)
   const shareImageBtn = dailyChallenge
     ? null
     : createScorecardShareButton({
@@ -1603,24 +1614,24 @@ export function createPodiumScreen(
         onClick: shareScorecardImageAction,
       });
 
-  const shareBtn = dailyChallenge
+  const shareRow = dailyChallenge
     ? null
-    : el(
-        "button",
-        {
-          id: "btn-share-summary",
-          className:
-            "w-full min-h-[52px] rounded-2xl bg-emerald-700 hover:bg-emerald-800 border border-emerald-300/40 text-white font-black text-base px-5 inline-flex items-center justify-center gap-2 transition",
-          attrs: { type: "button" },
-          on: {
-            click: () => void shareSummaryAction(),
-          },
+    : createShareActionRow({
+        getPayload: getPodiumSharePayload,
+        onCopied: () => {
+          callbacks.onNotify(t("podium.copiedGame"));
         },
-        icon(Share2, "w-5 h-5"),
-        el("span", {
-          text: t("podium.shareResultsWhatsapp"),
-        }),
-      );
+        onFailed: () => {
+          callbacks.onNotify(t("podium.copyFailed"));
+        },
+        ids: {
+          container: "podium-share-row",
+          whatsapp: "btn-share-summary-whatsapp",
+          telegram: "btn-share-summary-telegram",
+          x: "btn-share-summary-x",
+          primary: "btn-share-summary",
+        },
+      });
 
   const dailyHubBtn =
     dailyChallenge && callbacks.onOpenDailyHub
@@ -1776,7 +1787,7 @@ export function createPodiumScreen(
         { className: "space-y-3 pt-1" },
         reactionTray?.element ?? null,
         shareImageBtn?.wrapper ?? null,
-        shareBtn,
+        shareRow?.element ?? null,
         dailyHubBtn,
         el(
           "div",
@@ -1790,7 +1801,7 @@ export function createPodiumScreen(
         "section",
         { className: "space-y-3 pt-1" },
         shareImageBtn?.wrapper ?? null,
-        shareBtn,
+        shareRow?.element ?? null,
         dailyHubBtn,
         reactionTray?.element ?? null,
         guestReadyBtn
@@ -1948,6 +1959,7 @@ export function createPodiumScreen(
       podiumInsightsHandle?.dispose();
       podiumInsightsHandle = null;
       reactionTray?.dispose();
+      shareRow?.dispose();
     },
   };
 }
