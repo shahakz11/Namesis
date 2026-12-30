@@ -13,25 +13,42 @@
 export { USA_UNISEX_NAMES, USA_UNISEX_NAMES_COUNT } from "../usaUnisexNames";
 
 export const SSA_PLACEHOLDER_NAMES: ReadonlySet<string> = new Set<string>([
+  "Anon",
   "Baby",
   "Babyboy",
   "Babygirl",
+  "Boy",
+  "Child",
+  "Childnotnamed",
   "Female",
+  "Fnu",
+  "Girl",
   "Infant",
+  "Infantboy",
+  "Infantfemale",
+  "Infantgirl",
+  "Infantmale",
+  "Infantof",
   "Male",
+  "Newborn",
+  "Noname",
+  "Nonamegiven",
   "Notnamed",
+  "Unborn",
+  "Unk",
   "Unknown",
+  "Unkown",
   "Unnamed",
 ]);
 
-export const USA_NAMES_DB_COUNT = 105957 as const;
+export const USA_NAMES_DB_COUNT = 105940 as const;
 
 export const USA_NAMES_DB_META = Object.freeze({
-  count: 105957,
+  count: 105940,
   unisexCount: 1443,
   minCount: 5,
   maxCount: 5274520,
-  totalBirths: 375312919,
+  totalBirths: 375310767,
   yearRange: "1880-2025",
   source: "U.S. Social Security Administration (SSA)",
   sourceUrl: "https://www.ssa.gov/oact/babynames/limits.html",
