@@ -517,4 +517,255 @@ describe("Session relocalization on locale switch and Results skipReveal", () =>
     await vi.advanceTimersByTimeAsync(5000);
     expect(confettiMock).not.toHaveBeenCalled();
   });
+
+  it("preserves unsaved lobby nickname drafts (#inp-host-nick, #inp-guest-nick, #inp-spectator-claim-nick) across locale switches and dispatches input events", async () => {
+    // 1. Host unsaved draft in #inp-host-nick (e.g., 1-character edit not committed to room state)
+    cleanup = mountNamesisApp(root);
+    root.querySelector<HTMLButtonElement>("#btn-solo-quick-play")?.click();
+    await vi.waitFor(() => {
+      expect(root.querySelector("#inp-host-nick")).not.toBeNull();
+    });
+
+    const hostInput = root.querySelector<HTMLInputElement>("#inp-host-nick")!;
+    hostInput.value = "X";
+
+    let hostInputDispatched = false;
+    root.addEventListener("input", (ev) => {
+      if ((ev.target as HTMLElement | null)?.id === "inp-host-nick") {
+        hostInputDispatched = true;
+      }
+    });
+
+    root.querySelector<HTMLButtonElement>("#btn-lang-switcher")?.click();
+    await vi.waitFor(() => {
+      expect(getLocale()).toBe("en");
+      expect(root.querySelector<HTMLInputElement>("#inp-host-nick")?.value).toBe("X");
+    });
+    expect(hostInputDispatched).toBe(true);
+
+    cleanup();
+    cleanup = null;
+    await setLocale("he", { persist: false });
+
+    // 2. Guest inline nickname editor (#inp-guest-nick) stays open with unsaved draft and syncs on save
+    type ClientCallbacks = Parameters<
+      typeof import("@/network/clientTransport").createClientTransport
+    >[0];
+    let guestCallbacks: ClientCallbacks | null = null;
+    const updateNicknameMock = vi.fn();
+    const mockGuestClient = {
+      status: "connected" as const,
+      isLocalTab: true,
+      connect: vi.fn(),
+      submitGuess: vi.fn(async () => true),
+      sendReaction: vi.fn(),
+      updateNickname: updateNicknameMock,
+      claimSeat: vi.fn(),
+      leave: vi.fn(),
+      dispose: vi.fn(),
+      reconnect: vi.fn(),
+      get reconnectState() {
+        return { state: "idle" as const, attempt: 0, maxAttempts: 3, reason: null };
+      },
+    } as unknown as ClientTransport;
+    const originalClientMod = clientTransportLoader.get();
+    vi.spyOn(clientTransportLoader, "get").mockReturnValue({
+      ...(originalClientMod ?? {}),
+      createClientTransport: (cbs: ClientCallbacks) => {
+        guestCallbacks = cbs;
+        return mockGuestClient;
+      },
+    } as typeof import("@/network/clientTransport"));
+
+    cleanup = mountNamesisApp(root);
+    const roomInput = root.querySelector<HTMLInputElement>("#inp-room")!;
+    const nickInput = root.querySelector<HTMLInputElement>("#inp-nick")!;
+    roomInput.value = "ABCD";
+    nickInput.value = "דני";
+    root.querySelector<HTMLButtonElement>("#btn-join-room")?.click();
+
+    const lobbyRoom = createRoomState("ABCD", {
+      hostPlays: true,
+      roundsCount: 3,
+      roundDurationSec: 30,
+    });
+    lobbyRoom.players = {
+      host1: makePlayer({ id: "host1", nickname: "מארח", isHost: true }),
+      guest1: makePlayer({ id: "guest1", nickname: "דני" }),
+    };
+    guestCallbacks!.onJoinAck({
+      type: "JOIN_ACK",
+      accepted: true,
+      playerId: "guest1",
+    });
+    guestCallbacks!.onRoomSync(lobbyRoom, Date.now());
+
+    await vi.waitFor(() => {
+      expect(root.querySelector("#btn-edit-guest-nickname")).not.toBeNull();
+    });
+
+    root.querySelector<HTMLButtonElement>("#btn-edit-guest-nickname")!.click();
+    const guestNickInput = root.querySelector<HTMLInputElement>("#inp-guest-nick")!;
+    expect(guestNickInput).not.toBeNull();
+    guestNickInput.value = "DaniDraft";
+    guestNickInput.dispatchEvent(new Event("input", { bubbles: true }));
+
+    let guestInputDispatched = false;
+    root.addEventListener("input", (ev) => {
+      if ((ev.target as HTMLElement | null)?.id === "inp-guest-nick") {
+        guestInputDispatched = true;
+      }
+    });
+
+    root.querySelector<HTMLButtonElement>("#btn-lang-switcher")?.click();
+    await vi.waitFor(() => {
+      expect(getLocale()).toBe("en");
+      expect(root.querySelector<HTMLInputElement>("#inp-guest-nick")?.value).toBe("DaniDraft");
+    });
+    expect(guestInputDispatched).toBe(true);
+
+    // Saving immediately uses the synced draft value
+    root.querySelector<HTMLButtonElement>("#btn-save-guest-nickname")?.click();
+    expect(updateNicknameMock).toHaveBeenCalledWith("DaniDraft");
+
+    cleanup();
+    cleanup = null;
+    await setLocale("he", { persist: false });
+
+    // 3. Spectator claim seat nickname draft (#inp-spectator-claim-nick) survives locale switch
+    let spectatorCallbacks: ClientCallbacks | null = null;
+    vi.spyOn(clientTransportLoader, "get").mockReturnValue({
+      ...(originalClientMod ?? {}),
+      createClientTransport: (cbs: ClientCallbacks) => {
+        spectatorCallbacks = cbs;
+        return mockGuestClient;
+      },
+    } as typeof import("@/network/clientTransport"));
+
+    cleanup = mountNamesisApp(root);
+    const specRoomInput = root.querySelector<HTMLInputElement>("#inp-room")!;
+    const specNickInput = root.querySelector<HTMLInputElement>("#inp-nick")!;
+    specRoomInput.value = "WXYZ";
+    specNickInput.value = "צופה";
+    root.querySelector<HTMLButtonElement>("#btn-join-room")?.click();
+
+    const specLobbyRoom = createRoomState("WXYZ", {
+      hostPlays: true,
+      roundsCount: 3,
+      roundDurationSec: 30,
+    });
+    specLobbyRoom.players = {
+      host1: makePlayer({ id: "host1", nickname: "מארח", isHost: true }),
+    };
+    spectatorCallbacks!.onJoinAck({
+      type: "JOIN_ACK",
+      accepted: true,
+      playerId: "spec1",
+      role: "spectator",
+    });
+    spectatorCallbacks!.onRoomSync(specLobbyRoom, Date.now());
+
+    await vi.waitFor(() => {
+      expect(root.querySelector("#inp-spectator-claim-nick")).not.toBeNull();
+    });
+
+    const specClaimInput = root.querySelector<HTMLInputElement>("#inp-spectator-claim-nick")!;
+    specClaimInput.value = "SpecDraft";
+    specClaimInput.dispatchEvent(new Event("input", { bubbles: true }));
+
+    let specInputDispatched = false;
+    root.addEventListener("input", (ev) => {
+      if ((ev.target as HTMLElement | null)?.id === "inp-spectator-claim-nick") {
+        specInputDispatched = true;
+      }
+    });
+
+    root.querySelector<HTMLButtonElement>("#btn-lang-switcher")?.click();
+    await vi.waitFor(() => {
+      expect(getLocale()).toBe("en");
+      expect(root.querySelector<HTMLInputElement>("#inp-spectator-claim-nick")?.value).toBe(
+        "SpecDraft",
+      );
+    });
+    expect(specInputDispatched).toBe(true);
+  });
+
+  it("reopens Daily Hub modal on the active Archive tab when toggling language", async () => {
+    cleanup = mountNamesisApp(root);
+
+    await vi.waitFor(() => {
+      expect(root.querySelector("#btn-daily-hub")).not.toBeNull();
+    });
+
+    root.querySelector<HTMLButtonElement>("#btn-daily-hub")!.click();
+    await vi.waitFor(() => {
+      expect(root.querySelector("#daily-hub-modal")).not.toBeNull();
+    });
+
+    // Initially on Stats tab
+    expect(root.querySelector("#daily-hub-tab-stats")?.getAttribute("aria-selected")).toBe("true");
+    expect(root.querySelector<HTMLElement>("#daily-hub-panel-archive")?.hidden).toBe(true);
+
+    // Switch to Archive tab
+    root.querySelector<HTMLButtonElement>("#daily-hub-tab-archive")!.click();
+    expect(root.querySelector("#daily-hub-tab-archive")?.getAttribute("aria-selected")).toBe(
+      "true",
+    );
+    expect(root.querySelector<HTMLElement>("#daily-hub-panel-archive")?.hidden).toBe(false);
+
+    // Toggle language to English -> Daily Hub reopens on Archive tab in English
+    root.querySelector<HTMLButtonElement>("#btn-lang-switcher")?.click();
+    await vi.waitFor(() => {
+      expect(getLocale()).toBe("en");
+      expect(root.querySelector("#daily-hub-modal")).not.toBeNull();
+      expect(root.querySelector("#daily-hub-tab-archive")?.getAttribute("aria-selected")).toBe(
+        "true",
+      );
+      expect(root.querySelector<HTMLElement>("#daily-hub-panel-archive")?.hidden).toBe(false);
+      expect(root.querySelector<HTMLElement>("#daily-hub-panel-stats")?.hidden).toBe(true);
+    });
+
+    // Toggle back to Hebrew -> still preserves Archive tab
+    root.querySelector<HTMLButtonElement>("#btn-lang-switcher")?.click();
+    await vi.waitFor(() => {
+      expect(getLocale()).toBe("he");
+      expect(root.querySelector("#daily-hub-tab-archive")?.getAttribute("aria-selected")).toBe(
+        "true",
+      );
+      expect(root.querySelector<HTMLElement>("#daily-hub-panel-archive")?.hidden).toBe(false);
+    });
+  });
+
+  it("skips Results reveal animation when toggling language mid-reveal", async () => {
+    vi.useFakeTimers();
+    cleanup = mountNamesisApp(root);
+
+    root.querySelector<HTMLButtonElement>("#btn-solo-quick-play")?.click();
+    await vi.advanceTimersByTimeAsync(100);
+    root.querySelector<HTMLButtonElement>("#btn-start-game")!.click();
+    await vi.advanceTimersByTimeAsync(4000);
+
+    const guessInput = root.querySelector<HTMLInputElement>("#inp-guess")!;
+    guessInput.value = "אדר";
+    guessInput.dispatchEvent(new Event("input", { bubbles: true }));
+    root.querySelector<HTMLButtonElement>("#btn-submit-guess")?.click();
+    // Advance just enough to enter Results while reveal animation is still running
+    await vi.advanceTimersByTimeAsync(1500);
+
+    expect(root.querySelector("#post-reveal-sections")).not.toBeNull();
+    confettiMock.mockClear();
+
+    // Toggle language during active reveal -> immediately shows post-reveal sections with no replay
+    root.querySelector<HTMLButtonElement>("#btn-lang-switcher")?.click();
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(getLocale()).toBe("en");
+    expect(root.querySelector<HTMLElement>("#post-reveal-sections")?.hidden).toBe(false);
+    expect(root.querySelector<HTMLButtonElement>("#btn-skip-reveal")).toBeNull();
+    expect(confettiMock).not.toHaveBeenCalled();
+
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(confettiMock).not.toHaveBeenCalled();
+  });
 });

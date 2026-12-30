@@ -1896,12 +1896,18 @@ export function mountNamesisApp(
   const langDivider = decorativeIcon("|", "text-slate-500 font-normal");
   const langEnSegment = el("span", { text: "EN" });
 
+  let isSwitchingLocale = false;
+  const clearLocaleSwitchBusyState = (): void => {
+    isSwitchingLocale = false;
+    langSwitcherBtn.disabled = false;
+    langSwitcherBtn.removeAttribute("aria-busy");
+  };
   const langSwitcherBtn = el(
     "button",
     {
       id: "btn-lang-switcher",
       className:
-        "min-h-[44px] min-w-[44px] px-2.5 sm:px-3 rounded-xl glass-pill hover:bg-slate-800/90 text-xs font-bold inline-flex items-center justify-center gap-1 whitespace-nowrap shrink-0 transition",
+        "min-h-[44px] min-w-[44px] px-2.5 sm:px-3 rounded-xl glass-pill hover:bg-slate-800/90 text-xs font-bold inline-flex items-center justify-center gap-1 whitespace-nowrap shrink-0 transition disabled:opacity-60 disabled:cursor-wait",
       attrs: {
         type: "button",
         dir: "ltr",
@@ -1911,7 +1917,12 @@ export function mountNamesisApp(
       dataset: { uiLocale: getLocale() },
       on: {
         click: () => {
+          if (isSwitchingLocale || langSwitcherBtn.disabled) return;
           sound.unlock();
+          const switcherWasFocused = document.activeElement === langSwitcherBtn;
+          isSwitchingLocale = true;
+          langSwitcherBtn.disabled = true;
+          langSwitcherBtn.setAttribute("aria-busy", "true");
           const nextLocale: UiLocale = getLocale() === "en" ? "he" : "en";
           const hasDeferredHomeWidgets =
             screen === "home" &&
@@ -1944,6 +1955,15 @@ export function mountNamesisApp(
               if (!disposed) {
                 showToast(t("nav.langLoadErr"));
               }
+            })
+            .finally(() => {
+              clearLocaleSwitchBusyState();
+              if (!disposed) {
+                syncLangSwitcherButton();
+                if (switcherWasFocused && !activeModal) {
+                  langSwitcherBtn.focus({ preventScroll: true });
+                }
+              }
             });
         },
       },
@@ -1964,7 +1984,7 @@ export function mountNamesisApp(
       ariaLabel: isEn ? t("nav.langHeAria") : t("nav.langEnAria"),
       title: t("nav.langTitle"),
     });
-    langSwitcherBtn.className = `min-h-[44px] min-w-[44px] ${inRoom ? "px-0 sm:px-3" : "px-2.5 sm:px-3"} rounded-xl glass-pill hover:bg-slate-800/90 text-xs font-bold inline-flex items-center justify-center gap-1 whitespace-nowrap shrink-0 transition`;
+    langSwitcherBtn.className = `min-h-[44px] min-w-[44px] ${inRoom ? "px-0 sm:px-3" : "px-2.5 sm:px-3"} rounded-xl glass-pill hover:bg-slate-800/90 text-xs font-bold inline-flex items-center justify-center gap-1 whitespace-nowrap shrink-0 transition disabled:opacity-60 disabled:cursor-wait`;
     langHeSegment.className = isEn
       ? inRoom
         ? "hidden sm:inline text-slate-400 font-semibold"
@@ -6054,13 +6074,17 @@ export function mountNamesisApp(
   ): void => {
     const todayDateKey = getDailyDateKey(undefined, country);
     const dailyStorage = loadDailyChallengeState(undefined, country);
+    let activeTab: "stats" | "archive" = initialTab;
     openDeferredModal({
       open: (mod) =>
         mod.openDailyHubModal(modalRoot, {
           country,
           todayDateKey,
           storage: dailyStorage,
-          initialTab,
+          initialTab: activeTab,
+          onTabChange: (tab) => {
+            activeTab = tab;
+          },
           onPlayDate: (dateKey) => startDailyChallengeSession(country, dateKey),
           onViewResult: (dateKey) => openTodayDailySummaryModal(country, dateKey),
           onClose: () => {
@@ -6068,7 +6092,7 @@ export function mountNamesisApp(
             reopenActiveModalForLocale = null;
           },
         }),
-      reopenForLocale: () => openDailyHubModalForCountry(country, initialTab),
+      reopenForLocale: () => openDailyHubModalForCountry(country, activeTab),
       getErrorMessage: () => t("app.dailyArchiveLoadErr"),
     });
   };
@@ -6806,7 +6830,7 @@ export function mountNamesisApp(
     }
 
     if (effectivePhase === "results") {
-      const shouldSkipReveal = isLocaleRerender && resultsRevealCompletedToken === room.roundToken;
+      const shouldSkipReveal = isLocaleRerender;
       const mountResults = (mod: typeof import("./screens/results")): void => {
         if (!isMountCurrent() || !room) return;
         const resultsView = mod.createResultsScreen(
@@ -7007,9 +7031,20 @@ export function mountNamesisApp(
     if (disposed) return;
     scheduleDeferredEnglishIdlePrefetch();
     const switcherHadFocus = document.activeElement === langSwitcherBtn;
-    const draftRoom = root.querySelector<HTMLInputElement>("#inp-room")?.value ?? "";
-    const draftNick = root.querySelector<HTMLInputElement>("#inp-nick")?.value ?? "";
-    const draftGuess = root.querySelector<HTMLInputElement>("#inp-guess")?.value ?? "";
+    const readDraft = (selector: string): string =>
+      root.querySelector<HTMLInputElement>(selector)?.value ?? "";
+    const draftRoom = readDraft("#inp-room");
+    const draftNick = readDraft("#inp-nick");
+    const draftGuess = readDraft("#inp-guess");
+    const hostNickEl = root.querySelector<HTMLInputElement>("#inp-host-nick");
+    const draftHostNick =
+      hostNickEl && (hostNickEl.value === "" || !relocalizeDefaultNickname(hostNickEl.value))
+        ? hostNickEl.value
+        : null;
+    const guestNickEl = root.querySelector<HTMLInputElement>("#inp-guest-nick");
+    const draftGuestNick = guestNickEl ? guestNickEl.value : null;
+    const specNickEl = root.querySelector<HTMLInputElement>("#inp-spectator-claim-nick");
+    const draftSpecNick = specNickEl ? specNickEl.value : null;
     const hadVisibleHomeError =
       screen === "home" && Boolean(root.querySelector("#home-error-banner:not([hidden])"));
 
@@ -7076,6 +7111,7 @@ export function mountNamesisApp(
     topNav.setAttribute("aria-label", t("nav.topBarAria"));
     langHeSegment.textContent = t("nav.langHeCode");
     lastHeaderLockState = null;
+    clearLocaleSwitchBusyState();
     syncLangSwitcherButton();
     syncMuteButton();
     syncFullscreenButton();
@@ -7089,33 +7125,30 @@ export function mountNamesisApp(
       isLocaleRerender = false;
     }
 
-    if (draftRoom) {
-      const nextRoomInput = root.querySelector<HTMLInputElement>("#inp-room");
-      if (nextRoomInput && nextRoomInput.value !== draftRoom) {
-        nextRoomInput.value = draftRoom;
-        nextRoomInput.dispatchEvent(new Event("input", { bubbles: true }));
+    const restoreDraft = (selector: string, value: string): void => {
+      const input = root.querySelector<HTMLInputElement>(selector);
+      if (input && input.value !== value) {
+        input.value = value;
+        input.dispatchEvent(new Event("input", { bubbles: true }));
       }
-    }
-    if (draftNick) {
-      const nextNickInput = root.querySelector<HTMLInputElement>("#inp-nick");
-      if (nextNickInput && nextNickInput.value !== draftNick) {
-        nextNickInput.value = draftNick;
-        nextNickInput.dispatchEvent(new Event("input", { bubbles: true }));
-      }
-    }
+    };
+    if (draftRoom) restoreDraft("#inp-room", draftRoom);
+    if (draftNick) restoreDraft("#inp-nick", draftNick);
     if (screen === "home" && hadVisibleHomeError && homeError) {
       mountedView?.home?.updateJoinStatus(isJoining, resolveHomeErrorMessage(), homeErrorField, {
         canSpectate: homeCanSpectate,
         spectatorCount: homeSpectatorCount,
       });
     }
-    if (draftGuess) {
-      const nextGuessInput = root.querySelector<HTMLInputElement>("#inp-guess");
-      if (nextGuessInput && nextGuessInput.value !== draftGuess) {
-        nextGuessInput.value = draftGuess;
-        nextGuessInput.dispatchEvent(new Event("input", { bubbles: true }));
+    if (draftGuess) restoreDraft("#inp-guess", draftGuess);
+    if (draftHostNick !== null) restoreDraft("#inp-host-nick", draftHostNick);
+    if (draftGuestNick !== null) {
+      if (!root.querySelector<HTMLInputElement>("#inp-guest-nick")) {
+        root.querySelector<HTMLButtonElement>("#btn-edit-guest-nickname")?.click();
       }
+      restoreDraft("#inp-guest-nick", draftGuestNick);
     }
+    if (draftSpecNick !== null) restoreDraft("#inp-spectator-claim-nick", draftSpecNick);
 
     let reopenedModal = false;
     if (activeModal && reopenActiveModalForLocale) {
