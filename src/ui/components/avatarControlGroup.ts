@@ -19,8 +19,6 @@ import {
 } from "./avatarBadge";
 import type { AvatarPickerView } from "./avatarPicker";
 
-export const AVATAR_PICKER_LOAD_ERROR_MESSAGE = t("aEr");
-
 export function getAvatarPickerLoadErrorMessage(): string {
   return t("aEr");
 }

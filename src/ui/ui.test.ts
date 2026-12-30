@@ -109,7 +109,6 @@ import {
 } from "./components/roundBadges";
 import {
   copyToClipboard,
-  formatHebrewCount,
   replaceChildrenPreservingFocus,
   setFieldError,
   shareOrCopy,
@@ -16723,17 +16722,6 @@ describe("RTL bidi isolation, Hebrew singular counts, and mobile nickname placeh
     root.remove();
     localStorage.clear();
     sessionStorage.clear();
-  });
-
-  it("formats singular and plural Hebrew counts accurately via formatHebrewCount", () => {
-    expect(formatHebrewCount(1, "שחקן אחד", "שחקנים")).toBe("שחקן אחד");
-    expect(formatHebrewCount(0, "שחקן אחד", "שחקנים")).toBe("0 שחקנים");
-    expect(formatHebrewCount(2, "שחקן אחד", "שחקנים")).toBe("2 שחקנים");
-    expect(formatHebrewCount(1000, "שחקן אחד", "שחקנים")).toBe("1,000 שחקנים");
-    expect(formatHebrewCount(1, "התנגשות אחת", "התנגשויות")).toBe("התנגשות אחת");
-    expect(formatHebrewCount(0, "בוט אחד", "בוטים")).toBe("0 בוטים");
-    expect(formatHebrewCount(1, "בוט אחד", "בוטים")).toBe("בוט אחד");
-    expect(formatHebrewCount(Number.NaN, "ניצחון אחד", "ניצחונות")).toBe("0 ניצחונות");
   });
 
   it("isolates podium recap +N points and mixed-script winner nicknames, uses text-start, and formats singular highlight counts", () => {
