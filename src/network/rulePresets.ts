@@ -17,12 +17,14 @@ import {
   type UiLocale,
 } from "@/types";
 import { getCustomRulePresetsStorageKey } from "./storageKeys";
-import { resolveShareLocaleParam, sanitizeBaseUrl } from "./url";
+import {
+  extractQueryParams,
+  resolveShareLocaleParam,
+  sanitizeBaseUrl,
+  sanitizeUrlLabel,
+} from "./url";
 
-const URL_SCHEME_PATTERN = /^[a-zA-Z][a-zA-Z\d+\-.]*:/;
 const STRICT_PRESET_BITMASK_PATTERN = /^[0-9a-f]{1,5}$/i;
-// biome-ignore lint/suspicious/noControlCharactersInRegex: intentional check to block ASCII control characters in untrusted URL params
-const UNSAFE_PRESET_NAME_PATTERN = /[<>"'`\\\u0000-\u001F\u007F]/;
 
 export const MAX_RULE_PRESET_NAME_LENGTH = 24;
 export const MAX_RULE_PRESET_URL_LENGTH = 240;
@@ -111,14 +113,7 @@ export function getActiveConstraintIdsForCountry(
  * `undefined` when empty/omitted, or a trimmed safe string up to 24 characters.
  */
 export function sanitizeRulePresetName(raw: unknown): string | null | undefined {
-  if (raw === null || raw === undefined) return undefined;
-  if (typeof raw !== "string") return null;
-  if (UNSAFE_PRESET_NAME_PATTERN.test(raw)) {
-    return null;
-  }
-  const collapsed = raw.replace(/\s+/g, " ").trim();
-  if (!collapsed) return undefined;
-  return collapsed.slice(0, MAX_RULE_PRESET_NAME_LENGTH);
+  return sanitizeUrlLabel(raw, MAX_RULE_PRESET_NAME_LENGTH);
 }
 
 /**
@@ -196,31 +191,8 @@ export function buildRulePresetUrl(
  * and unsafe HTML/control characters in preset names.
  */
 export function extractRulePresetFromUrl(urlOrSearch: string): RulePresetDeepLink | null {
-  const input = String(urlOrSearch || "").trim();
-  if (!input) return null;
-
-  let searchParams: URLSearchParams;
-  try {
-    if (input.startsWith("?")) {
-      const hashIdx = input.indexOf("#");
-      const cleanSearch = hashIdx >= 0 ? input.slice(0, hashIdx) : input;
-      searchParams = new URLSearchParams(cleanSearch);
-    } else if (/^https?:\/\//i.test(input)) {
-      searchParams = new URL(input).searchParams;
-    } else if (URL_SCHEME_PATTERN.test(input)) {
-      // Reject non-http(s) protocols (e.g. javascript:, file:, data:)
-      return null;
-    } else {
-      const qIdx = input.indexOf("?");
-      const searchPart = qIdx >= 0 ? input.slice(qIdx) : input;
-      const hashIdx = searchPart.indexOf("#");
-      const cleanSearch = hashIdx >= 0 ? searchPart.slice(0, hashIdx) : searchPart;
-      searchParams = new URLSearchParams(cleanSearch);
-    }
-  } catch {
-    // benign-catch: malformed URL query string returns null
-    return null;
-  }
+  const searchParams = extractQueryParams(urlOrSearch);
+  if (!searchParams) return null;
 
   const rawMask = (searchParams.get("preset") ?? "").trim();
   if (!STRICT_PRESET_BITMASK_PATTERN.test(rawMask)) {
