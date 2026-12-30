@@ -333,6 +333,8 @@ export const deferredEnCatalog: Record<DeferredTranslationKey, string> = {
   "input.shadowLockedSr": "Shadow guess locked locally: {guess}",
   "input.pauseRound": "Pause Round",
   "input.resumeRound": "Resume Round",
+  "input.roundPausedSr": "Round paused",
+  "input.roundResumedSr": "Round resumed",
   "input.extend15sAria": "15s — add 15 seconds to round",
   "input.extend15s": "15s",
   "input.earlyFinishOneHuman": "End Round Early (1 player left)",

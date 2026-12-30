@@ -62,6 +62,7 @@ import {
   loadDailyChallengeState,
   loadHomeCountry,
   loadHostSession,
+  loadHostSettings,
   loadPlayerAvatar,
   loadPlayerProfile,
   loadPlayerSession,
@@ -70,6 +71,7 @@ import {
   type SoloMatchRecordResult,
   type SoloRarestNameRecord,
   saveHomeCountry,
+  saveHostSettings,
   savePlayerAvatar,
   savePlayerProfile,
   savePlayerSession,
@@ -133,7 +135,7 @@ import {
 } from "./components/screenRecoveryCard";
 import { stopActiveConfetti } from "./confettiStop";
 import { createConnectivityController } from "./connectivity";
-import { el, icon } from "./dom";
+import { el, icon, syncActionButton, syncToggleButton } from "./dom";
 import {
   audioLoader,
   botsLoader,
@@ -1070,6 +1072,30 @@ export function mountNamesisApp(
     return null;
   };
 
+  const syncStoredPlayerNicknames = (targetRoom: RoomState): void => {
+    for (const results of Object.values(targetRoom.roundResults)) {
+      if (!Array.isArray(results)) continue;
+      for (const res of results) {
+        const currentPlayer = getOwnRecordValue(targetRoom.players, res.playerId);
+        if (currentPlayer && res.nickname !== currentPlayer.nickname) {
+          res.nickname = currentPlayer.nickname;
+        }
+      }
+    }
+
+    const syncHighlight = (record: { playerId: string; nickname: string } | null): void => {
+      if (!record) return;
+      const currentPlayer = getOwnRecordValue(targetRoom.players, record.playerId);
+      if (currentPlayer && record.nickname !== currentPlayer.nickname) {
+        record.nickname = currentPlayer.nickname;
+      }
+    };
+
+    syncHighlight(targetRoom.rarestOverall);
+    syncHighlight(targetRoom.mostCommonOverall);
+    syncHighlight(targetRoom.mostConsistentPlayer);
+  };
+
   let hostNickname = getDefaultHostNickname();
   let isLocaleRerender = false;
   let reopenActiveModalForLocale: (() => void) | null = null;
@@ -1140,7 +1166,7 @@ export function mountNamesisApp(
       ? null
       : extractLaunchModeFromUrl(window.location.search);
   const urlCountry = extractCountryFromUrl(window.location.search);
-  const savedHomeCountry = loadHomeCountry();
+  const savedHomeCountry = loadHomeCountry() ?? loadHostSettings()?.country ?? null;
   if (pendingDailyChallenge) {
     selectedHomeCountry = pendingDailyChallenge.country;
   } else if (pendingRulePreset) {
@@ -1714,8 +1740,8 @@ export function mountNamesisApp(
     attrs: {
       type: "button",
       "aria-pressed": "false",
-      "aria-label": t("nav.openAria"),
-      title: t("nav.open"),
+      "aria-label": t("nav.lockRoom"),
+      title: t("nav.lockRoom"),
       hidden: true,
     },
     on: {
@@ -1809,7 +1835,6 @@ export function mountNamesisApp(
       attrs: {
         type: "button",
         dir: "ltr",
-        "aria-pressed": String(getLocale() === "en"),
         "aria-label": getLocale() === "en" ? t("nav.langHeAria") : t("nav.langEnAria"),
         title: t("nav.langTitle"),
       },
@@ -1862,9 +1887,10 @@ export function mountNamesisApp(
     const isEn = locale === "en";
     const inRoom = screen === "room" && room !== null;
     langSwitcherBtn.dataset.uiLocale = locale;
-    langSwitcherBtn.setAttribute("aria-pressed", String(isEn));
-    langSwitcherBtn.setAttribute("aria-label", isEn ? t("nav.langHeAria") : t("nav.langEnAria"));
-    langSwitcherBtn.setAttribute("title", t("nav.langTitle"));
+    syncActionButton(langSwitcherBtn, {
+      ariaLabel: isEn ? t("nav.langHeAria") : t("nav.langEnAria"),
+      title: t("nav.langTitle"),
+    });
     langSwitcherBtn.className = `min-h-[44px] min-w-[44px] ${inRoom ? "px-0 sm:px-3" : "px-2.5 sm:px-3"} rounded-xl glass-pill hover:bg-slate-800/90 text-xs font-bold inline-flex items-center justify-center gap-1 whitespace-nowrap shrink-0 transition`;
     langHeSegment.className = isEn
       ? inRoom
@@ -1891,9 +1917,11 @@ export function mountNamesisApp(
 
   const syncMuteButton = (): void => {
     const muted = sound.isMuted();
-    muteBtn.setAttribute("aria-pressed", String(muted));
-    muteBtn.setAttribute("aria-label", muted ? t("nav.unmute") : t("nav.mute"));
-    muteBtn.setAttribute("title", muted ? t("nav.unmuteTitle") : t("nav.muteTitle"));
+    syncToggleButton(muteBtn, {
+      pressed: muted,
+      ariaLabel: t("nav.mute"),
+      title: muted ? t("nav.unmuteTitle") : t("nav.muteTitle"),
+    });
     muteBtn.replaceChildren(
       icon(muted ? VolumeX : Volume2, muted ? "w-5 h-5 text-rose-300" : "w-5 h-5 text-emerald-300"),
     );
@@ -2124,14 +2152,17 @@ export function mountNamesisApp(
       const locked = Boolean(room.isLocked);
       if (locked !== lastHeaderLockState) {
         lastHeaderLockState = locked;
-        headerLockBtn.setAttribute("aria-pressed", String(locked));
-        headerLockBtn.setAttribute("aria-label", locked ? t("nav.lockedAria") : t("nav.openAria"));
-        headerLockBtn.setAttribute("title", locked ? t("nav.locked") : t("nav.open"));
+        const lockLabel = t("nav.lockRoom");
+        syncToggleButton(headerLockBtn, {
+          pressed: locked,
+          ariaLabel: lockLabel,
+          title: lockLabel,
+        });
         headerLockBtn.dataset.roomLocked = String(locked);
         const lockBase =
           "min-h-[44px] min-w-[44px] px-0 sm:px-3.5 rounded-xl text-xs sm:text-sm font-bold inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 transition";
         headerLockBtn.className = locked
-          ? `${lockBase} bg-amber-400/20 hover:bg-amber-400/30 border border-amber-400/55 text-amber-200`
+          ? `${lockBase} bg-amber-400/20 hover:bg-amber-400/30 border border-amber-400/55 ring-1 ring-amber-400/40 text-amber-200`
           : `${lockBase} glass-pill hover:bg-slate-800/90 text-slate-200`;
         headerLockBtn.replaceChildren(
           icon(
@@ -2140,7 +2171,7 @@ export function mountNamesisApp(
           ),
           el("span", {
             className: "hidden sm:inline whitespace-nowrap",
-            text: locked ? t("nav.locked") : t("nav.open"),
+            text: lockLabel,
           }),
         );
       }
@@ -3077,6 +3108,7 @@ export function mountNamesisApp(
       room.roundRemainingMs,
       room.roundTotalDurationMs || room.settings.roundDurationSec * 1000,
     );
+    announcePolite(t("input.roundPausedSr"));
   };
 
   const resumeRound = (): void => {
@@ -3107,6 +3139,7 @@ export function mountNamesisApp(
     mountedView?.input?.patchRoom(room);
     mountedView?.input?.updateTimer(remainingMs, totalMs);
     mountedView?.input?.focusInput();
+    announcePolite(t("input.roundResumedSr"));
   };
 
   const togglePauseRound = (): void => {
@@ -4146,6 +4179,9 @@ export function mountNamesisApp(
         }
       });
 
+      const savedHostSettings =
+        !options.dailyChallenge && !preserved ? loadHostSettings(sessionCountry) : null;
+
       if (presetToApply) {
         activeLobbyPresetName = presetToApply.name ?? "";
         pendingRulePreset = null;
@@ -4175,9 +4211,10 @@ export function mountNamesisApp(
               hostPlays: true,
             }
           : {
+              ...savedHostSettings,
               country: sessionCountry,
-              hostPlays: options.soloMode,
-              botDifficulty: "medium",
+              hostPlays: options.soloMode ? true : (savedHostSettings?.hostPlays ?? false),
+              botDifficulty: savedHostSettings?.botDifficulty ?? "medium",
               ...(presetToApply
                 ? {
                     constraintMode: "custom" as const,
@@ -4239,7 +4276,7 @@ export function mountNamesisApp(
           for (let i = 0; i < 3; i += 1) {
             const bot = botsMod.createBotPlayer(
               newRoom.players,
-              "medium",
+              newRoom.settings.botDifficulty,
               false,
               newRoom.settings.country,
               getActiveUiLocale(),
@@ -4291,6 +4328,9 @@ export function mountNamesisApp(
       if (preserved) {
         const preservedNick = preserved.nickname.trim().slice(0, 18) || getDefaultHostNickname();
         ensureHostPlayer(newRoom, true, preservedNick);
+      } else if (newRoom.settings.hostPlays) {
+        const persistedHostNick = preferredNickname.trim().slice(0, 18) || getDefaultHostNickname();
+        ensureHostPlayer(newRoom, true, persistedHostNick);
       } else {
         localPlayerId = null;
         hostNickname = getDefaultHostNickname();
@@ -5625,6 +5665,7 @@ export function mountNamesisApp(
             if (nextCountry === selectedHomeCountry) return;
             selectedHomeCountry = nextCountry;
             saveHomeCountry(nextCountry);
+            saveHostSettings({ country: nextCountry });
             updateUrlCountryParam(nextCountry);
             if (screen === "home" && !room) {
               unmountCurrentView();
@@ -5875,12 +5916,24 @@ export function mountNamesisApp(
                     : t("app.finalRoundMultiplierDisabled"),
                 );
               }
+              if (!activeDailyChallenge) {
+                if (isSoloSession) {
+                  const { hostPlays: _ignoredHostPlays, ...soloPersistableSettings } =
+                    room.settings;
+                  saveHostSettings(soloPersistableSettings);
+                } else {
+                  saveHostSettings(room.settings);
+                }
+              }
               broadcastHostRoom();
               lobbyView.patch(room, getEffectiveRoomPeerStatus());
             },
             onToggleHostPlays: (enabled, nick) => {
               if (!room || role !== "host") return;
               ensureHostPlayer(room, enabled, nick);
+              if (!activeDailyChallenge && !isSoloSession) {
+                saveHostSettings(room.settings);
+              }
               broadcastHostRoom();
               lobbyView.patch(room, getEffectiveRoomPeerStatus());
             },
@@ -6440,8 +6493,19 @@ export function mountNamesisApp(
                 room.settings.country,
                 getActiveUiLocale(),
               );
+              syncStoredPlayerNicknames(room);
               broadcastHostRoom();
-              patchActiveRoomView();
+              if (screen === "room" && (room.phase === "results" || room.phase === "podium")) {
+                unmountCurrentView();
+                isLocaleRerender = true;
+                try {
+                  syncScreenView();
+                } finally {
+                  isLocaleRerender = false;
+                }
+              } else {
+                patchActiveRoomView();
+              }
             })
             .catch((err) => {
               reportDiagnostic("ui.bots_load", err, {
@@ -6457,6 +6521,7 @@ export function mountNamesisApp(
       }
 
       if (roomPlayersChanged) {
+        syncStoredPlayerNicknames(room);
         broadcastHostRoom();
       }
     }
