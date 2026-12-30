@@ -64,7 +64,7 @@ import {
   type RoundResult,
   type UiLocale,
 } from "@/types";
-import { announcePolite } from "../announcer";
+import { announceAssertive, announcePolite } from "../announcer";
 import {
   applyCountryNameAttributes,
   applyUiLocaleAttributes,
@@ -1066,7 +1066,6 @@ export function createPodiumScreen(
         className:
           "glass-card-highlight rounded-3xl p-4 sm:p-5 space-y-4 overflow-hidden border border-indigo-400/25",
         attrs: {
-          role: "status",
           "aria-busy": "true",
           dir: getLocaleDir(),
           lang: getLocale(),
@@ -1127,6 +1126,7 @@ export function createPodiumScreen(
       ),
     );
     podiumInsightsSlot.replaceChildren(loadingCard);
+    announcePolite(t("podium.insightsLoading"));
   };
 
   const renderPodiumInsightsError = (failedName: string): void => {
@@ -1153,7 +1153,6 @@ export function createPodiumScreen(
         className:
           "glass-card-highlight rounded-3xl p-4 sm:p-5 border border-amber-400/30 flex flex-col items-center text-center gap-3 overflow-hidden",
         attrs: {
-          role: "alert",
           dir: getLocaleDir(),
           lang: getLocale(),
         },
@@ -1175,6 +1174,7 @@ export function createPodiumScreen(
       retryBtn,
     );
     podiumInsightsSlot.replaceChildren(errorCard);
+    announceAssertive(t("podium.insightsLoadError"));
   };
 
   const syncHighlightInspectButtons = (): void => {

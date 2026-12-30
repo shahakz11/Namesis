@@ -14251,6 +14251,12 @@ describe("WCAG 2.2 SC 2.5.3 Label in Name Guard", () => {
       },
     );
     root.replaceChildren(podiumView.element);
+    const unmountAnnouncer = mountAnnouncerScope(root, "root");
+    const getPoliteSlots = (): [string, string] => {
+      const announcer = getActiveAnnouncerElement()!;
+      const slots = announcer.querySelectorAll<HTMLElement>('[data-namesis-live-region="polite"]');
+      return [slots[0]?.textContent ?? "", slots[1]?.textContent ?? ""];
+    };
 
     const rarestBtn = root.querySelector<HTMLButtonElement>(
       '[data-podium-highlight-inspect="rarest"]',
@@ -14261,7 +14267,7 @@ describe("WCAG 2.2 SC 2.5.3 Label in Name Guard", () => {
     const slot = root.querySelector<HTMLElement>("#podium-insights-slot")!;
 
     try {
-      // Click first highlight while uncached -> skeleton renders immediately
+      // Click first highlight while uncached -> skeleton renders immediately and announces politely via shared announcer
       rarestBtn.click();
       expect(loadSpy).toHaveBeenCalledTimes(1);
       expect(slot.hidden).toBe(false);
@@ -14270,15 +14276,25 @@ describe("WCAG 2.2 SC 2.5.3 Label in Name Guard", () => {
 
       const skeleton = slot.querySelector<HTMLElement>('[data-podium-insights-loading="true"]');
       expect(skeleton).not.toBeNull();
-      expect(skeleton?.getAttribute("role")).toBe("status");
+      expect(skeleton?.getAttribute("role")).toBeNull();
       expect(skeleton?.getAttribute("aria-busy")).toBe("true");
       expect(skeleton?.textContent).toContain(t("podium.insightsLoading"));
+      const politeSlotsFirst = getPoliteSlots();
+      expect(politeSlotsFirst.join("")).toBe(t("podium.insightsLoading"));
 
-      // Click second highlight while first chunk load is still pending -> updates active highlight
+      // Click second highlight while first chunk load is still pending -> updates active highlight and alternates polite slot
       commonBtn.click();
       expect(rarestBtn.getAttribute("aria-expanded")).toBe("false");
       expect(commonBtn.getAttribute("aria-expanded")).toBe("true");
-      expect(slot.querySelector('[data-podium-insights-loading="true"]')).not.toBeNull();
+      const secondSkeleton = slot.querySelector<HTMLElement>(
+        '[data-podium-insights-loading="true"]',
+      );
+      expect(secondSkeleton).not.toBeNull();
+      expect(secondSkeleton?.getAttribute("role")).toBeNull();
+      expect(secondSkeleton?.getAttribute("aria-busy")).toBe("true");
+      const politeSlotsSecond = getPoliteSlots();
+      expect(politeSlotsSecond.join("")).toBe(t("podium.insightsLoading"));
+      expect(politeSlotsSecond).not.toEqual(politeSlotsFirst);
 
       // Resolving the chunk replaces the skeleton with the card selected to the latest highlight ("דוד")
       const actualMod = await import("./components/nameInsightsCard");
@@ -14293,6 +14309,7 @@ describe("WCAG 2.2 SC 2.5.3 Label in Name Guard", () => {
     } finally {
       loadSpy.mockRestore();
       podiumView.dispose?.();
+      unmountAnnouncer();
     }
   });
 
@@ -14334,6 +14351,19 @@ describe("WCAG 2.2 SC 2.5.3 Label in Name Guard", () => {
       },
     );
     root.replaceChildren(podiumView.element);
+    const unmountAnnouncer = mountAnnouncerScope(root, "root");
+    const getPoliteSlots = (): [string, string] => {
+      const announcer = getActiveAnnouncerElement()!;
+      const slots = announcer.querySelectorAll<HTMLElement>('[data-namesis-live-region="polite"]');
+      return [slots[0]?.textContent ?? "", slots[1]?.textContent ?? ""];
+    };
+    const getAssertiveSlots = (): [string, string] => {
+      const announcer = getActiveAnnouncerElement()!;
+      const slots = announcer.querySelectorAll<HTMLElement>(
+        '[data-namesis-live-region="assertive"]',
+      );
+      return [slots[0]?.textContent ?? "", slots[1]?.textContent ?? ""];
+    };
 
     const rarestBtn = root.querySelector<HTMLButtonElement>(
       '[data-podium-highlight-inspect="rarest"]',
@@ -14342,28 +14372,40 @@ describe("WCAG 2.2 SC 2.5.3 Label in Name Guard", () => {
 
     try {
       rarestBtn.click();
+      const politeSlotsInitial = getPoliteSlots();
+      expect(politeSlotsInitial.join("")).toBe(t("podium.insightsLoading"));
       await Promise.resolve();
       await Promise.resolve();
 
-      // Slot stays visible with error card and retry button
+      // Slot stays visible with error card (without ephemeral role="alert") and retry button outside [role="alert"]
       expect(slot.hidden).toBe(false);
       expect(rarestBtn.getAttribute("aria-expanded")).toBe("true");
       const errorCard = slot.querySelector<HTMLElement>('[data-podium-insights-error="true"]');
       expect(errorCard).not.toBeNull();
-      expect(errorCard?.getAttribute("role")).toBe("alert");
+      expect(errorCard?.getAttribute("role")).toBeNull();
       expect(errorCard?.textContent).toContain(t("podium.insightsLoadError"));
+      expect(getAssertiveSlots().join("")).toBe(t("podium.insightsLoadError"));
 
       const retryBtn = slot.querySelector<HTMLButtonElement>('[data-podium-insights-retry="true"]');
       expect(retryBtn).not.toBeNull();
+      expect(retryBtn?.closest('[role="alert"]')).toBeNull();
       expect(retryBtn?.textContent).toContain(t("podium.insightsRetry"));
       assertButtonAriaLabelsMatchVisibleText(slot, "podium-insights-error");
 
-      // Clicking retry shows skeleton again and re-invokes loader
+      // Clicking retry shows skeleton again (without ephemeral role="status"), announces politely on alternate slot, and re-invokes loader
       retryBtn!.click();
       expect(loadSpy).toHaveBeenCalledTimes(2);
       expect(slot.hidden).toBe(false);
-      expect(slot.querySelector('[data-podium-insights-loading="true"]')).not.toBeNull();
+      const retrySkeleton = slot.querySelector<HTMLElement>(
+        '[data-podium-insights-loading="true"]',
+      );
+      expect(retrySkeleton).not.toBeNull();
+      expect(retrySkeleton?.getAttribute("role")).toBeNull();
+      expect(retrySkeleton?.getAttribute("aria-busy")).toBe("true");
       expect(slot.querySelector('[data-podium-insights-error="true"]')).toBeNull();
+      const politeSlotsRetry = getPoliteSlots();
+      expect(politeSlotsRetry.join("")).toBe(t("podium.insightsLoading"));
+      expect(politeSlotsRetry).not.toEqual(politeSlotsInitial);
 
       // Resolving retry mounts the insights card
       const actualMod = await import("./components/nameInsightsCard");
@@ -14378,6 +14420,7 @@ describe("WCAG 2.2 SC 2.5.3 Label in Name Guard", () => {
     } finally {
       loadSpy.mockRestore();
       podiumView.dispose?.();
+      unmountAnnouncer();
     }
   });
 
