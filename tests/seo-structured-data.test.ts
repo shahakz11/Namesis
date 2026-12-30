@@ -51,7 +51,7 @@ describe("index.html SEO structured data and hreflang metadata", () => {
     });
   });
 
-  it("declares self-referencing he-IL and x-default hreflang links without emitting /en/", () => {
+  it("declares he-IL, en (?lang=en), and x-default hreflang links without emitting /en/", () => {
     const doc = loadIndexHtmlDocument();
     const alternateLinks = Array.from(doc.head.querySelectorAll('link[rel="alternate"][hreflang]'));
     const byHreflang = new Map(
@@ -62,6 +62,7 @@ describe("index.html SEO structured data and hreflang metadata", () => {
     );
 
     expect(byHreflang.get("he-IL")).toBe(CANONICAL_ROOT_URL);
+    expect(byHreflang.get("en")).toBe(`${CANONICAL_ROOT_URL}?lang=en`);
     expect(byHreflang.get("x-default")).toBe(CANONICAL_ROOT_URL);
     expect(byHreflang.has("en-US")).toBe(false);
     expect(alternateLinks.some((link) => (link.getAttribute("href") ?? "").includes("/en/"))).toBe(
@@ -79,6 +80,15 @@ describe("index.html SEO structured data and hreflang metadata", () => {
     expect(ogLocale?.getAttribute("content")).toBe("he_IL");
     expect(ogLocaleAlternates).toHaveLength(1);
     expect(ogLocaleAlternates[0]?.getAttribute("content")).toBe("en_US");
+  });
+
+  it("includes the Google Search Console site verification meta tag in <head>", () => {
+    const doc = loadIndexHtmlDocument();
+    const verificationMeta = doc.head.querySelector('meta[name="google-site-verification"]');
+
+    expect(verificationMeta?.getAttribute("content")).toBe(
+      "6RdnFoG7vTSygpWTnMPPCxoxgDWT16Dn8CbpmNGobxE",
+    );
   });
 });
 
