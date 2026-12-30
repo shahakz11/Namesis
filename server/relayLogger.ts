@@ -1,6 +1,11 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
-import { createStructuredLogger, type LogLevel } from "./logger.js";
+import {
+  type CloudLogSeverity,
+  createStructuredLogger,
+  type LogLevel,
+  mapLogLevelToSeverity,
+} from "./logger.js";
 
 export type RelayLogLevel = LogLevel;
 
@@ -9,6 +14,8 @@ export type RelayStoreMode = "blobs" | "memory" | "memory_fallback" | "test_over
 export interface RelayRequestLogRecord {
   timestamp: string;
   level: Exclude<RelayLogLevel, "silent">;
+  severity: CloudLogSeverity;
+  message: string;
   event: "relay.request";
   requestId: string;
   action: string | null;
@@ -25,6 +32,8 @@ export interface RelayRequestLogRecord {
 export interface RelayStoreFallbackLogRecord {
   timestamp: string;
   level: "warn";
+  severity: CloudLogSeverity;
+  message: string;
   event: "relay.store_fallback";
   requestId: string | null;
   errorName: string;
@@ -59,6 +68,8 @@ export interface RelayDiagnosticContext
 export interface RelayDiagnosticLogRecord {
   timestamp: string;
   level: Exclude<RelayLogLevel, "silent">;
+  severity: CloudLogSeverity;
+  message: string;
   event: "relay.diagnostic";
   requestId: string | null;
   scope: string;
@@ -196,6 +207,8 @@ export function logRelayRequest(params: {
   const record: RelayRequestLogRecord = {
     timestamp: new Date().toISOString(),
     level,
+    severity: mapLogLevelToSeverity(level),
+    message: `relay.request ${params.action ?? "unknown"} ${params.status}${params.errorCode ? ` ${params.errorCode}` : ""}`,
     event: "relay.request",
     requestId: params.requestId,
     action: params.action,
@@ -220,6 +233,8 @@ export function logRelayStoreFallback(err: unknown): void {
   const record: RelayStoreFallbackLogRecord = {
     timestamp: new Date().toISOString(),
     level: "warn",
+    severity: mapLogLevelToSeverity("warn"),
+    message: `relay.store_fallback ${errorName}${errorMessage ? `: ${errorMessage}` : ""}`,
     event: "relay.store_fallback",
     requestId: ctx?.requestId ?? null,
     errorName,
@@ -276,6 +291,8 @@ export function logRelayDiagnostic(
     const record: RelayDiagnosticLogRecord = {
       timestamp: new Date().toISOString(),
       level,
+      severity: mapLogLevelToSeverity(level),
+      message: `relay.diagnostic ${safeScope} ${errorName}${errorMessage ? `: ${errorMessage}` : ""}`,
       event: "relay.diagnostic",
       requestId: ctx?.requestId ?? null,
       scope: safeScope,

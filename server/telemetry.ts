@@ -8,7 +8,7 @@ import {
   RESERVED_KEYS,
   readAndParseJsonBody,
 } from "./ingestHelpers.js";
-import { createStructuredLogger } from "./logger.js";
+import { type CloudLogSeverity, createStructuredLogger, mapLogLevelToSeverity } from "./logger.js";
 import {
   hashRelayIdentifier,
   mapResponseLogLevel,
@@ -85,6 +85,7 @@ export interface TelemetryRequestContext {
 export interface TelemetryLogRecord {
   readonly timestamp: string;
   readonly level: Exclude<RelayLogLevel, "silent">;
+  readonly severity: CloudLogSeverity;
   readonly event: "telemetry.error";
   readonly requestId: string;
   readonly status: number;
@@ -93,7 +94,7 @@ export interface TelemetryLogRecord {
   readonly ipHash: string | null;
   readonly kind: TelemetryErrorKind | null;
   readonly name: string | null;
-  readonly message: string | null;
+  readonly message: string;
   readonly stack?: string;
   readonly phase: TelemetryAppPhase | null;
   readonly release: string | null;
@@ -368,6 +369,13 @@ export function validateTelemetryPayload(
   };
 }
 
+export function mapTelemetryCrashLogLevel(kind: TelemetryErrorKind): "warn" | "error" {
+  if (kind === "mount_error" || kind === "boot_timeout") {
+    return "error";
+  }
+  return "warn";
+}
+
 function isAcceptableContentType(contentType: string | null): boolean {
   if (!contentType) {
     return true;
@@ -392,9 +400,17 @@ export default async function handleTelemetryRequest(
     payload?: ValidatedTelemetryPayload;
     extraHeaders?: Record<string, string>;
   }): Response => {
+    const level =
+      params.status === 204 && params.payload
+        ? mapTelemetryCrashLogLevel(params.payload.kind)
+        : mapResponseLogLevel(params.status);
+    const message =
+      params.payload?.message ??
+      `telemetry.error ${params.status}${params.errorCode ? ` ${params.errorCode}` : ""}`;
     telemetryLogger.emit({
       timestamp: new Date(now).toISOString(),
-      level: params.status === 204 ? "info" : mapResponseLogLevel(params.status),
+      level,
+      severity: mapLogLevelToSeverity(level),
       event: "telemetry.error",
       requestId,
       status: params.status,
@@ -403,7 +419,7 @@ export default async function handleTelemetryRequest(
       ipHash,
       kind: params.payload?.kind ?? null,
       name: params.payload?.name ?? null,
-      message: params.payload?.message ?? null,
+      message,
       ...(params.payload?.stack ? { stack: params.payload.stack } : {}),
       phase: params.payload?.phase ?? null,
       release: params.payload?.release ?? null,
