@@ -5,11 +5,16 @@
  * so everyone reads the rule before the input clock starts.
  */
 
-import { Sparkles } from "lucide";
+import { Sparkles, Zap } from "lucide";
 import { getConstraintById } from "@/engine";
 import { registerHeCatalog, t } from "@/i18n";
 import { deferredHeCatalog } from "@/i18n/deferredHe";
-import { DEFAULT_COUNTRY_CODE, type RoomState, type UiLocale } from "@/types";
+import {
+  DEFAULT_COUNTRY_CODE,
+  type RoomState,
+  resolveRoundMultiplier,
+  type UiLocale,
+} from "@/types";
 import { applyUiLocaleAttributes } from "../bidi";
 import { el, icon } from "../dom";
 
@@ -17,6 +22,7 @@ registerHeCatalog(deferredHeCatalog);
 
 export interface CountdownOptions {
   locale?: UiLocale;
+  dailyChallenge?: boolean;
 }
 
 export interface CountdownView {
@@ -31,6 +37,8 @@ export function createCountdownScreen(
 ): CountdownView {
   const country = room.settings.country ?? DEFAULT_COUNTRY_CODE;
   const constraint = getConstraintById(room.constraint, country, options.locale);
+  const isDoublePoints =
+    resolveRoundMultiplier(room, { dailyChallenge: options.dailyChallenge }) > 1;
   let lastDisplayedSec = Math.max(1, initialSeconds);
 
   const numberEl = el("div", {
@@ -80,10 +88,33 @@ export function createCountdownScreen(
       className:
         "relative z-10 flex-1 w-full max-w-2xl mx-auto px-4 py-8 flex flex-col items-center justify-center gap-7 text-center",
     },
-    el("div", {
-      className: "px-4 py-1.5 rounded-full glass-pill text-sm font-black text-indigo-200",
-      text: t("countdown.roundOf", { round: room.round, roundsCount: room.settings.roundsCount }),
-    }),
+    el(
+      "div",
+      { className: "flex items-center justify-center gap-2 flex-wrap" },
+      el("div", {
+        className: "px-4 py-1.5 rounded-full glass-pill text-sm font-black text-indigo-200",
+        text: t("countdown.roundOf", { round: room.round, roundsCount: room.settings.roundsCount }),
+      }),
+      isDoublePoints
+        ? el(
+            "div",
+            {
+              id: "countdown-double-points-pill",
+              className:
+                "inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-amber-400 text-slate-950 text-xs sm:text-sm font-black shadow-[0_0_20px_rgba(245,158,11,0.45)]",
+              dataset: { doublePoints: "true" },
+            },
+            icon(Zap, "w-3.5 h-3.5 shrink-0"),
+            el(
+              "span",
+              {},
+              t("countdown.finalRoundDoublePrefix"),
+              el("bdi", { attrs: { dir: "ltr" }, text: "2×" }),
+              t("countdown.finalRoundDoubleSuffix"),
+            ),
+          )
+        : null,
+    ),
     el(
       "div",
       { className: "space-y-2" },
