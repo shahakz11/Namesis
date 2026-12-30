@@ -1014,9 +1014,20 @@ describe("XSS-Safe Rendering, Focus Stability & Accessibility", () => {
       "padding-top: calc(0.75rem + env(safe-area-inset-top, 0px));",
     );
     expect(topNavRuleMatch![0]).toContain(
-      "padding-left: calc(1rem + env(safe-area-inset-left, 0px));",
+      "padding-left: calc(0.75rem + env(safe-area-inset-left, 0px));",
     );
     expect(topNavRuleMatch![0]).toContain(
+      "padding-right: calc(0.75rem + env(safe-area-inset-right, 0px));",
+    );
+
+    const topNavSmRuleMatch = mainCss.match(
+      /@media\s*\(min-width:\s*640px\)\s*\{\s*\.safe-area-top-nav\s*\{[\s\S]*?\}\s*\}/,
+    );
+    expect(topNavSmRuleMatch).not.toBeNull();
+    expect(topNavSmRuleMatch![0]).toContain(
+      "padding-left: calc(1rem + env(safe-area-inset-left, 0px));",
+    );
+    expect(topNavSmRuleMatch![0]).toContain(
       "padding-right: calc(1rem + env(safe-area-inset-right, 0px));",
     );
 
@@ -1053,6 +1064,8 @@ describe("XSS-Safe Rendering, Focus Stability & Accessibility", () => {
 
     expect(topNav).not.toBeNull();
     expect(topNav?.classList.contains("safe-area-top-nav")).toBe(true);
+    expect(topNav?.classList.contains("px-3")).toBe(false);
+    expect(topNav?.classList.contains("sm:px-4")).toBe(false);
     expect(topNav?.classList.contains("px-4")).toBe(false);
     expect(topNav?.classList.contains("pt-3")).toBe(false);
 
@@ -19848,6 +19861,102 @@ describe("Phase-aware lobby header chrome (hide duplicate invite & lock controls
       dispose();
     }
   });
+
+  it("compacts mobile header controls below sm, preserves aria-label/title on all six buttons, and toggles #header-status-strip for spectators", async () => {
+    type HostCbs = Parameters<typeof createHostTransport>[0];
+    let capturedHostCallbacks: HostCbs | null = null;
+    vi.mocked(createHostTransport).mockImplementationOnce((callbacks) => {
+      capturedHostCallbacks = callbacks;
+      return {
+        roomCode: "HDR99",
+        status: "ready" as const,
+        relayHostToken: "mock_relay_token",
+        relayPlayerSenders: {},
+        playerReconnectTokens: {},
+        start: vi.fn(() => {
+          callbacks.onPeerStatusChange("ready", "HDR99");
+        }),
+        broadcast: vi.fn(),
+        kickPeer: vi.fn(),
+        reconnect: vi.fn(),
+        dispose: vi.fn(),
+      };
+    });
+
+    const dispose = mountNamesisApp(root);
+    try {
+      const topNav = root.querySelector<HTMLElement>("nav")!;
+      const langBtn = root.querySelector<HTMLButtonElement>("#btn-lang-switcher")!;
+      const statusStrip = root.querySelector<HTMLElement>("#header-status-strip")!;
+      const spectatorPill = root.querySelector<HTMLElement>("#header-spectator-pill")!;
+
+      // Home screen: full two-code language switcher visible at all widths, status strip hidden
+      expect(topNav.className).toContain("safe-area-top-nav");
+      expect(topNav.className).toContain("flex-wrap sm:flex-nowrap");
+      expect(statusStrip.hidden).toBe(true);
+      const homeLangSpans = Array.from(langBtn.querySelectorAll("span"));
+      expect(homeLangSpans).toHaveLength(3);
+      for (const span of homeLangSpans) {
+        expect(span.className).not.toContain("hidden sm:inline");
+      }
+
+      // Enter multiplayer host room and start active round
+      root.querySelector<HTMLButtonElement>("#btn-create-room")!.click();
+      root.querySelector<HTMLButtonElement>("#btn-add-3-bots")!.click();
+      root.querySelector<HTMLButtonElement>("#btn-start-game")!.click();
+
+      const exitBtn = root.querySelector<HTMLButtonElement>("#btn-exit-room")!;
+      const inviteBtn = root.querySelector<HTMLButtonElement>("#btn-room-invite")!;
+      const lockBtn = root.querySelector<HTMLButtonElement>("#btn-header-room-lock")!;
+      const helpBtn = root.querySelector<HTMLButtonElement>("#btn-how-to-play")!;
+      const muteBtn = root.querySelector<HTMLButtonElement>("#btn-mute")!;
+
+      // All six buttons keep >= 44x44px classes and full aria-label + title attributes
+      for (const btn of [exitBtn, inviteBtn, lockBtn, langBtn, helpBtn, muteBtn]) {
+        expect(btn.hidden).toBe(false);
+        expect(btn.className).toContain("min-h-[44px]");
+        expect(btn.className).toContain("min-w-[44px]");
+        expect(btn.getAttribute("aria-label")).toBeTruthy();
+        expect(btn.getAttribute("title")).toBeTruthy();
+      }
+
+      // Exit button collapses text label below sm while keeping directional icon mirroring
+      expect(exitBtn.querySelector("span")?.className).toContain("hidden sm:inline");
+      expect(exitBtn.querySelector("svg")?.getAttribute("class")).toContain("ltr:scale-x-[-1]");
+      expect(inviteBtn.querySelector("span")?.getAttribute("dir")).toBe("ltr");
+
+      // Inside room (Hebrew default): only active HE code stays visible below sm; divider & EN hide below sm
+      const [heSpan, dividerSpan, enSpan] = Array.from(langBtn.querySelectorAll("span"));
+      expect(heSpan?.className).not.toContain("hidden sm:inline");
+      expect(dividerSpan?.className).toContain("hidden sm:inline");
+      expect(enSpan?.className).toContain("hidden sm:inline");
+
+      // Switching to English flips visible compact segment to EN while keeping aria-label + title
+      langBtn.click();
+      await vi.waitFor(() => {
+        expect(document.documentElement.lang).toBe("en");
+      });
+      expect(enSpan?.className).not.toContain("hidden sm:inline");
+      expect(dividerSpan?.className).toContain("hidden sm:inline");
+      expect(heSpan?.className).toContain("hidden sm:inline");
+
+      // Connecting a spectator reveals #header-spectator-pill inside the responsive secondary status strip
+      expect(statusStrip.hidden).toBe(true);
+      expect(statusStrip.className).toContain("order-3 basis-full");
+      expect(statusStrip.className).toContain("sm:order-2 sm:basis-auto");
+      capturedHostCallbacks!.onClientJoin("spec_hdr", "Watcher", false, undefined, true);
+      expect(spectatorPill.hidden).toBe(false);
+      expect(statusStrip.hidden).toBe(false);
+
+      // Restore Hebrew locale for subsequent tests
+      langBtn.click();
+      await vi.waitFor(() => {
+        expect(document.documentElement.lang).toBe("he");
+      });
+    } finally {
+      dispose();
+    }
+  });
 });
 
 describe("Card backdrop-filter removal & gameplay aurora pausing", () => {
@@ -21999,6 +22108,168 @@ describe("PWA manifest metadata, iOS capability tag, and ?mode= startup shortcut
       expect(root.querySelector("#btn-solo-quick-play")).not.toBeNull();
     } finally {
       dispose();
+    }
+  });
+
+  it('sets mobile 16px sizing and autocomplete="nickname" on all four lobby nickname inputs', () => {
+    const baseCallbacks = {
+      onUpdateSettings: vi.fn(),
+      onToggleHostPlays: vi.fn(),
+      onHostNicknameChange: vi.fn(),
+      onUpdateAvatar: vi.fn(),
+      onUpdateNickname: vi.fn(),
+      onAddBot: vi.fn(),
+      onKickPlayer: vi.fn(),
+      onStartGame: vi.fn(),
+      onNotify: vi.fn(),
+      onClaimSeat: vi.fn(),
+    };
+
+    // 1. Multiplayer host #inp-host-nick
+    const hostRoom = createRoomState("NCK01", { hostPlays: true });
+    const hostLobby = createLobbyScreen(
+      hostRoom,
+      "host",
+      null,
+      "ready",
+      "https://namesis.app/",
+      "מארח",
+      baseCallbacks,
+    );
+    const hostNick = hostLobby.element.querySelector<HTMLInputElement>("#inp-host-nick")!;
+    expect(hostNick.classList.contains("namesis-input")).toBe(true);
+    expect(hostNick.classList.contains("text-base")).toBe(true);
+    expect(hostNick.classList.contains("sm:text-sm")).toBe(true);
+    expect(hostNick.classList.contains("text-sm")).toBe(false);
+    expect(hostNick.getAttribute("autocomplete")).toBe("nickname");
+    hostLobby.dispose();
+
+    // 2. Solo host #inp-host-nick
+    const soloRoom = createRoomState("NCK02", { hostPlays: true });
+    const soloLobby = createLobbyScreen(
+      soloRoom,
+      "host",
+      null,
+      "ready",
+      "https://namesis.app/",
+      "שחקן",
+      baseCallbacks,
+      { soloMode: true },
+    );
+    const soloNick = soloLobby.element.querySelector<HTMLInputElement>("#inp-host-nick")!;
+    expect(soloNick.parentElement?.classList.contains("namesis-input")).toBe(true);
+    expect(soloNick.classList.contains("text-base")).toBe(true);
+    expect(soloNick.classList.contains("sm:text-sm")).toBe(true);
+    expect(soloNick.classList.contains("text-sm")).toBe(false);
+    expect(soloNick.getAttribute("autocomplete")).toBe("nickname");
+    soloLobby.dispose();
+
+    // 3. Guest inline #inp-guest-nick
+    const guestRoom = createRoomState("NCK03", { hostPlays: true });
+    guestRoom.players = {
+      host_NCK03: makePlayer({ id: "host_NCK03", nickname: "מארח", isHost: true }),
+      p_guest: makePlayer({ id: "p_guest", nickname: "נועה" }),
+    };
+    const guestLobby = createLobbyScreen(
+      guestRoom,
+      "player",
+      "p_guest",
+      "ready",
+      "https://namesis.app/",
+      "",
+      baseCallbacks,
+    );
+    root.appendChild(guestLobby.element);
+    guestLobby.element.querySelector<HTMLButtonElement>("#btn-edit-guest-nickname")!.click();
+    const guestNick = guestLobby.element.querySelector<HTMLInputElement>("#inp-guest-nick")!;
+    expect(guestNick.classList.contains("namesis-input")).toBe(true);
+    expect(guestNick.classList.contains("text-base")).toBe(true);
+    expect(guestNick.classList.contains("sm:text-sm")).toBe(true);
+    expect(guestNick.classList.contains("text-sm")).toBe(false);
+    expect(guestNick.getAttribute("autocomplete")).toBe("nickname");
+    guestLobby.dispose();
+    guestLobby.element.remove();
+
+    // 4. Spectator claim #inp-spectator-claim-nick
+    const specRoom = createRoomState("NCK04", { hostPlays: true });
+    specRoom.players = {
+      host_NCK04: makePlayer({ id: "host_NCK04", nickname: "מארח", isHost: true }),
+      p_other: makePlayer({ id: "p_other", nickname: "איתי" }),
+    };
+    const specLobby = createLobbyScreen(
+      specRoom,
+      "spectator",
+      null,
+      "ready",
+      "https://namesis.app/",
+      "דנה",
+      baseCallbacks,
+    );
+    const specNick = specLobby.element.querySelector<HTMLInputElement>(
+      "#inp-spectator-claim-nick",
+    )!;
+    expect(specNick.classList.contains("namesis-input")).toBe(true);
+    expect(specNick.classList.contains("text-base")).toBe(true);
+    expect(specNick.getAttribute("autocomplete")).toBe("nickname");
+    specLobby.dispose();
+  });
+
+  it("flushes pending nickname once and blurs #inp-host-nick on Enter in multiplayer and solo lobbies", () => {
+    vi.useFakeTimers();
+    try {
+      for (const soloMode of [false, true]) {
+        const room = createRoomState(soloMode ? "ENT02" : "ENT01", { hostPlays: true });
+        const onHostNicknameChange = vi.fn();
+        const lobby = createLobbyScreen(
+          room,
+          "host",
+          null,
+          "ready",
+          "https://namesis.app/",
+          "מארח",
+          {
+            onUpdateSettings: vi.fn(),
+            onToggleHostPlays: vi.fn(),
+            onHostNicknameChange,
+            onAddBot: vi.fn(),
+            onKickPlayer: vi.fn(),
+            onStartGame: vi.fn(),
+            onNotify: vi.fn(),
+          },
+          soloMode ? { soloMode: true } : undefined,
+        );
+        root.appendChild(lobby.element);
+
+        const input = lobby.element.querySelector<HTMLInputElement>("#inp-host-nick")!;
+        input.focus();
+        expect(document.activeElement).toBe(input);
+
+        input.value = soloMode ? "שחקן חדש" : "מארח חדש";
+        input.dispatchEvent(new Event("input", { bubbles: true }));
+        expect(onHostNicknameChange).not.toHaveBeenCalled();
+
+        const enterEv = new KeyboardEvent("keydown", {
+          key: "Enter",
+          bubbles: true,
+          cancelable: true,
+        });
+        input.dispatchEvent(enterEv);
+
+        expect(enterEv.defaultPrevented).toBe(true);
+        expect(onHostNicknameChange).toHaveBeenCalledTimes(1);
+        expect(onHostNicknameChange).toHaveBeenCalledWith(soloMode ? "שחקן חדש" : "מארח חדש");
+        expect(document.activeElement).not.toBe(input);
+
+        // Subsequent blur event or debounce timer expiration must not fire a duplicate callback
+        input.dispatchEvent(new FocusEvent("blur"));
+        vi.advanceTimersByTime(500);
+        expect(onHostNicknameChange).toHaveBeenCalledTimes(1);
+
+        lobby.dispose();
+        lobby.element.remove();
+      }
+    } finally {
+      vi.useRealTimers();
     }
   });
 });
