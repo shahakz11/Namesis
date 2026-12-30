@@ -29,8 +29,7 @@ import {
   WifiOff,
   X,
 } from "lucide";
-import { getCountryMeta } from "@/data/countryMeta";
-import { NAMES_DB_COUNT } from "@/data/namesMeta";
+import { NAMES_DB_COUNT, US_NAMES_DB_COUNT } from "@/data/namesMeta";
 import {
   formatDailyCountdown,
   getDailyDateKey,
@@ -835,8 +834,7 @@ export function createHomeScreen(
   const ilDbCount = initial.dbCount ?? NAMES_DB_COUNT;
 
   const getBadgeText = (country: GameCountry): string => {
-    const meta = getCountryMeta(country);
-    const count = formatNumber(country === "IL" ? ilDbCount : meta.defaultNameCount);
+    const count = formatNumber(country === "IL" ? ilDbCount : US_NAMES_DB_COUNT);
     return country === "US"
       ? t("country.us.homeBadge", { count })
       : t("country.il.homeBadge", { count });
@@ -885,7 +883,7 @@ export function createHomeScreen(
     },
     ...GAME_COUNTRIES.map((code) => {
       const selected = code === activeCountry;
-      const meta = getCountryMeta(code);
+      const flag = code === "US" ? "🇺🇸" : "🇮🇱";
       const btn = el(
         "button",
         {
@@ -908,7 +906,7 @@ export function createHomeScreen(
             },
           },
         },
-        renderCountryLabel({ flag: meta.flag, shortLabel: getCountryShortText(code) }),
+        renderCountryLabel({ flag, shortLabel: getCountryShortText(code) }),
       );
       countryButtons.set(code, btn);
       return btn;

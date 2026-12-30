@@ -20,7 +20,7 @@ import {
   type UiLocale,
 } from "@/i18n";
 import { type GameCountry, resolveGameCountry, resolveUiLocale } from "@/types";
-import { NAMES_DB_COUNT } from "./namesMeta";
+import { NAMES_DB_COUNT, US_NAMES_DB_COUNT } from "./namesMeta";
 
 export interface CountryHowToPlayExample {
   name: string;
@@ -63,7 +63,7 @@ export interface CountryMetadata {
   };
 }
 
-export const US_NAMES_DB_COUNT = 105940 as const;
+export { US_NAMES_DB_COUNT };
 
 function buildCountryMeta(code: GameCountry, lang: UiLocale): CountryMetadata {
   const numLocale = getNumberLocale(lang);

@@ -141,6 +141,7 @@ import { createConnectivityController } from "./connectivity";
 import { createDeferredPwaInstallController } from "./deferredPwaInstall";
 import { createDeferredSwUpdateCoordinator } from "./deferredSwUpdate";
 import { decorativeIcon, el, icon, syncActionButton, syncToggleButton } from "./dom";
+import { type ModalHandle, openExitConfirmModal } from "./exitConfirmDialog";
 import {
   audioLoader,
   botsLoader,
@@ -169,7 +170,6 @@ import type {
   BlockedPlayersModalHandle,
   HostReconnectOverlayHandle,
   HostReconnectOverlayState,
-  ModalHandle,
   RoomInviteModalHandle,
 } from "./modals";
 import type { PwaInstallController } from "./pwaInstall";
@@ -5894,28 +5894,28 @@ export function mountNamesisApp(
       exitRoomToHome();
       return;
     }
-    if (modalRoot.querySelector("#modal-exit-confirm")) {
+    if (disposed || screen !== "room" || modalRoot.querySelector("#modal-exit-confirm")) {
       return;
     }
     const willTransferHost = isRelayFailoverActive() && hasConnectedHumanGuests();
-    openDeferredModal({
-      guard: () =>
-        screen === "room" && Boolean(room) && !modalRoot.querySelector("#modal-exit-confirm"),
-      open: (mod) =>
-        mod.openExitConfirmModal(modalRoot, {
-          isHost: role === "host",
-          soloMode: isSoloSession,
-          willTransferHost,
-          onConfirm: () => {
-            activeModal = null;
-            reopenActiveModalForLocale = null;
-            exitRoomToHome();
-          },
-          onCancel: clearActiveModalState,
-        }),
-      reopenForLocale: () => requestRoomExit(),
-      getErrorMessage: () => t("app.exitModalLoadErr"),
+    modalGeneration += 1;
+    if (activeModal) {
+      activeModal.close();
+      activeModal = null;
+    }
+    const modal = openExitConfirmModal(modalRoot, {
+      isHost: role === "host",
+      soloMode: isSoloSession,
+      willTransferHost,
+      onConfirm: () => {
+        activeModal = null;
+        reopenActiveModalForLocale = null;
+        exitRoomToHome();
+      },
+      onCancel: clearActiveModalState,
     });
+    activeModal = modal;
+    reopenActiveModalForLocale = () => requestRoomExit();
   };
 
   backBtn.addEventListener("click", () => {
@@ -6380,7 +6380,7 @@ export function mountNamesisApp(
         },
         onReturnHome: () => {
           sound.unlock();
-          requestRoomExit();
+          exitRoomToHome();
         },
         onReloadPage: () => {
           reloadPage();
