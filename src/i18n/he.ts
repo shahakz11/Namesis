@@ -194,6 +194,7 @@ export const heCatalog = {
   "pwa.updateAvailableToast": "גרסה חדשה של Namesis זמינה",
   "pwa.updateAction": "עדכון עכשיו",
   "pwa.updateActionAria": "עדכון עכשיו — רענון לגרסה החדשה של Namesis",
+  "pwa.updateApplyingAction": "מעדכן...",
   "pwa.updateDismissAria": "סגירת הודעת עדכון גרסה",
   "pwa.offlineChunkErr": "אין חיבור לאינטרנט — בדקו את החיבור ונסו שוב",
 } as const;
