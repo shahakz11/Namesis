@@ -9,7 +9,6 @@ import {
 import { createRoomState } from "@/engine/room";
 import { resetI18nForTests, setLocale, t } from "@/i18n";
 import {
-  clearDailyChallengeState,
   loadDailyChallengeState,
   recordDailyChallengeResult,
   savePlayerProfile,
@@ -35,8 +34,6 @@ describe("Daily Challenge UI", () => {
 
   afterEach(() => {
     resetI18nForTests();
-    clearDailyChallengeState("IL");
-    clearDailyChallengeState("US");
     localStorage.clear();
     window.history.replaceState(null, "", "/");
     root.remove();

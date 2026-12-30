@@ -42,7 +42,6 @@ import {
   clearHostSession,
   clearHostSettings,
   clearPlayerSession,
-  clearSoloCareerStats,
   loadHostSession,
   loadHostSettings,
   loadPlayerAvatar,
@@ -9694,7 +9693,6 @@ describe("Mobile Modal, Desktop Home Layout & Control Polish", () => {
     window.history.replaceState({}, "", "/");
     localStorage.clear();
     sessionStorage.clear();
-    clearSoloCareerStats();
 
     const shareSpy = vi.fn(async () => {});
     const origShare = navigator.share;
@@ -9783,7 +9781,6 @@ describe("Mobile Modal, Desktop Home Layout & Control Polish", () => {
         configurable: true,
         writable: true,
       });
-      clearSoloCareerStats();
       localStorage.clear();
       sessionStorage.clear();
       window.history.replaceState({}, "", "/");
