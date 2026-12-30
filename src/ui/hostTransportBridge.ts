@@ -2,6 +2,7 @@ import { t } from "@/i18n";
 import type { ClientReconnectState, ClientTransport } from "@/network/clientTransport";
 import type { HostTransport } from "@/network/hostTransport";
 import { clearPlayerSession, loadPlayerSession, savePlayerSession } from "@/network/storage";
+import { createTransportDiagnosticBridge } from "@/telemetry/transportDiagnostics";
 import {
   type AppRole,
   type AppScreen,
@@ -31,6 +32,26 @@ type HostCallbacks = Parameters<typeof import("@/network/hostTransport").createH
 type ClientCallbacks = Parameters<
   typeof import("@/network/clientTransport").createClientTransport
 >[0];
+
+function attachDiagnosticBridgeDisposal<T extends { dispose(): void }>(
+  transport: T,
+  disposeBridge: () => void,
+): T {
+  const originalDispose = transport.dispose.bind(transport);
+  try {
+    transport.dispose = () => {
+      try {
+        disposeBridge();
+      } catch {
+        // benign-catch: transport diagnostic bridge disposal must never block transport teardown
+      }
+      originalDispose();
+    };
+  } catch {
+    // benign-catch: allow non-writable transport mocks without breaking transport startup
+  }
+  return transport;
+}
 
 export interface AppHostTransportContext {
   isDisposed: () => boolean;
@@ -479,7 +500,11 @@ export function createAppHostTransportWithBridge(
     },
   };
 
-  return createTransport(callbacks);
+  const diagnosticBridge = createTransportDiagnosticBridge({ role: "host" });
+  const transport = createTransport(callbacks, {
+    onDiagnostic: diagnosticBridge.onDiagnostic,
+  });
+  return attachDiagnosticBridgeDisposal(transport, () => diagnosticBridge.dispose());
 }
 
 export interface AppClientTransportContext {
@@ -696,5 +721,9 @@ export function createAppClientTransportWithBridge(
     },
   };
 
-  return createTransport(callbacks);
+  const diagnosticBridge = createTransportDiagnosticBridge({ role: "client" });
+  const transport = createTransport(callbacks, {
+    onDiagnostic: diagnosticBridge.onDiagnostic,
+  });
+  return attachDiagnosticBridgeDisposal(transport, () => diagnosticBridge.dispose());
 }
