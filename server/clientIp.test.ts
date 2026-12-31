@@ -1,8 +1,10 @@
 // @vitest-environment node
+import type { IncomingHttpHeaders } from "node:http";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   DEFAULT_TRUSTED_PROXY_HOPS,
   extractClientIp,
+  extractClientIpFromHeaders,
   getTrustedProxyHops,
   normalizeClientIp,
 } from "./clientIp";
@@ -126,6 +128,31 @@ describe("server/clientIp", () => {
         },
       });
       expect(extractClientIp(invalidRightMostReq, { ip: "127.0.0.1" })).toBe("127.0.0.1");
+    });
+
+    it("reads x-forwarded-for directly from Node IncomingHttpHeaders via extractClientIp and extractClientIpFromHeaders", () => {
+      const headers: IncomingHttpHeaders = {
+        "x-forwarded-for": "192.0.2.5, 198.51.100.9, 203.0.113.10",
+      };
+      expect(extractClientIp(headers, { ip: "::ffff:127.0.0.1" })).toBe("203.0.113.10");
+      expect(extractClientIpFromHeaders(headers, { ip: "::ffff:127.0.0.1" })).toBe("203.0.113.10");
+      expect(extractClientIp(headers, { ip: "127.0.0.1" }, { trustedProxyHops: 2 })).toBe(
+        "198.51.100.9",
+      );
+      expect(
+        extractClientIpFromHeaders(headers, { ip: "127.0.0.1" }, { trustedProxyHops: 0 }),
+      ).toBe("127.0.0.1");
+
+      const arrayHeaders: IncomingHttpHeaders = {
+        "x-forwarded-for": ["192.0.2.1", "203.0.113.42"],
+      };
+      expect(extractClientIp(arrayHeaders)).toBe("203.0.113.42");
+      expect(extractClientIpFromHeaders(arrayHeaders, undefined, { trustedProxyHops: 2 })).toBe(
+        "192.0.2.1",
+      );
+
+      expect(extractClientIp({}, { ip: "::ffff:127.0.0.1" })).toBe("127.0.0.1");
+      expect(extractClientIpFromHeaders({})).toBe("unknown");
     });
   });
 });
