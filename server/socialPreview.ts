@@ -118,12 +118,23 @@ export function normalizeCanonicalOrigin(raw?: string | null): string | null {
 }
 
 /**
+ * Reads `VITE_CANONICAL_ORIGIN` from Node's `process.env` when available,
+ * returning `undefined` safely in non-Node edge runtimes (e.g. Deno/Netlify Edge).
+ */
+function readDefaultCanonicalOriginEnv(): string | undefined {
+  const maybeProcess = (
+    globalThis as { readonly process?: { readonly env?: Record<string, string | undefined> } }
+  ).process;
+  return maybeProcess?.env?.["VITE_CANONICAL_ORIGIN"];
+}
+
+/**
  * Resolves the canonical origin from an explicit/env origin first, then from the
  * built HTML `<link rel="canonical">` tag, falling back to `DEFAULT_CANONICAL_ORIGIN`.
  */
 export function resolveCanonicalOrigin(
   html?: string,
-  rawOrigin: string | null | undefined = process.env["VITE_CANONICAL_ORIGIN"],
+  rawOrigin: string | null | undefined = readDefaultCanonicalOriginEnv(),
 ): string {
   const fromEnv = normalizeCanonicalOrigin(rawOrigin);
   if (fromEnv) {

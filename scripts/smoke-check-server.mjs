@@ -9,6 +9,9 @@
  *   Remote URL mode:
  *     node scripts/smoke-check-server.mjs --url https://namesis.example.run.app \
  *       [--retries 10] [--retry-delay-ms 2000] [--timeout-ms 5000]
+ *
+ *   Live-origin SEO-only mode (static/edge host without /api/*):
+ *     node scripts/smoke-check-server.mjs --url https://namesis.netlify.app --seo-only
  */
 
 import { spawn } from "node:child_process";
@@ -33,6 +36,7 @@ const DEFAULT_REMOTE_TIMEOUT_MS = 10000;
 const SHUTDOWN_GRACE_MS = 3000;
 const MAX_OUTPUT_CHARS = 4000;
 const ROOM_CODE_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
+const SAMPLE_DAILY_QUERY_PATH = "/?daily=2026-12-31&c=US&target=420&by=Maya";
 
 function parsePositiveInt(rawValue, flagName) {
   const parsed = Number.parseInt(rawValue, 10);
@@ -69,6 +73,7 @@ export function parseCliArgs(argv) {
   let retryDelayMs = null;
   let timeoutMs = null;
   let serverEntry = DEFAULT_SERVER_ENTRY;
+  let seoOnly = false;
 
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
@@ -148,6 +153,11 @@ export function parseCliArgs(argv) {
       continue;
     }
 
+    if (arg === "--seo-only") {
+      seoOnly = true;
+      continue;
+    }
+
     throw new Error(`Unknown argument: ${arg}`);
   }
 
@@ -155,6 +165,7 @@ export function parseCliArgs(argv) {
   return {
     url,
     serverEntry,
+    seoOnly,
     retries: retries ?? (isRemote ? DEFAULT_REMOTE_RETRIES : DEFAULT_LOCAL_RETRIES),
     retryDelayMs:
       retryDelayMs ?? (isRemote ? DEFAULT_REMOTE_RETRY_DELAY_MS : DEFAULT_LOCAL_RETRY_DELAY_MS),
@@ -350,15 +361,201 @@ async function checkRoomRoundTrip(fetchImpl, baseUrl, timeoutMs) {
   return { ok: true, closed: true };
 }
 
+async function checkRobotsEndpoint(fetchImpl, baseUrl, timeoutMs) {
+  const path = "/robots.txt";
+  const response = await fetchWithTimeout(
+    fetchImpl,
+    `${baseUrl}${path}`,
+    { method: "GET" },
+    timeoutMs,
+  );
+  if (response.status !== 200) {
+    throw new Error(`GET ${path} returned HTTP ${response.status} (expected 200)`);
+  }
+
+  const contentType = response.headers.get("content-type") ?? "";
+  if (!contentType.toLowerCase().includes("text/plain")) {
+    throw new Error(
+      `GET ${path} expected text/plain content-type, got ${JSON.stringify(contentType)}`,
+    );
+  }
+
+  const body = await response.text();
+  if (/<!doctype\s+html/i.test(body)) {
+    throw new Error(`GET ${path} returned HTML document instead of robots.txt`);
+  }
+  if (!body.includes("Disallow: /api/")) {
+    throw new Error(`GET ${path} missing expected "Disallow: /api/" directive`);
+  }
+  if (!/^Sitemap:\s*https:\/\/[^\s]+\/sitemap\.xml\b/im.test(body)) {
+    throw new Error(`GET ${path} missing canonical "Sitemap: https://.../sitemap.xml" directive`);
+  }
+
+  return { status: response.status, contentType };
+}
+
+async function checkSitemapEndpoint(fetchImpl, baseUrl, timeoutMs) {
+  const path = "/sitemap.xml";
+  const response = await fetchWithTimeout(
+    fetchImpl,
+    `${baseUrl}${path}`,
+    { method: "GET" },
+    timeoutMs,
+  );
+  if (response.status !== 200) {
+    throw new Error(`GET ${path} returned HTTP ${response.status} (expected 200)`);
+  }
+
+  const contentType = response.headers.get("content-type") ?? "";
+  const lowerContentType = contentType.toLowerCase();
+  if (!lowerContentType.includes("application/xml") && !lowerContentType.includes("text/xml")) {
+    throw new Error(
+      `GET ${path} expected application/xml content-type, got ${JSON.stringify(contentType)}`,
+    );
+  }
+
+  const body = await response.text();
+  if (/<!doctype\s+html/i.test(body)) {
+    throw new Error(`GET ${path} returned HTML document instead of sitemap.xml`);
+  }
+  if (!body.includes("<urlset")) {
+    throw new Error(`GET ${path} missing <urlset> root element`);
+  }
+  if (!body.includes("/?lang=en")) {
+    throw new Error(`GET ${path} missing English "/?lang=en" URL entry`);
+  }
+  if (!body.includes('hreflang="he-IL"') || !body.includes('hreflang="en"')) {
+    throw new Error(`GET ${path} missing hreflang alternates for he-IL and en`);
+  }
+
+  return { status: response.status, contentType };
+}
+
+async function checkEnglishHtmlEndpoint(fetchImpl, baseUrl, timeoutMs) {
+  const path = "/?lang=en";
+  const response = await fetchWithTimeout(
+    fetchImpl,
+    `${baseUrl}${path}`,
+    { method: "GET" },
+    timeoutMs,
+  );
+  if (response.status !== 200) {
+    throw new Error(`GET ${path} returned HTTP ${response.status} (expected 200)`);
+  }
+
+  const contentType = response.headers.get("content-type") ?? "";
+  if (!contentType.toLowerCase().includes("text/html")) {
+    throw new Error(
+      `GET ${path} expected text/html content-type, got ${JSON.stringify(contentType)}`,
+    );
+  }
+
+  const body = await response.text();
+  if (
+    !/<html\b[^>]*\blang=["']en["'][^>]*>/i.test(body) ||
+    !/<html\b[^>]*\bdir=["']ltr["'][^>]*>/i.test(body)
+  ) {
+    throw new Error(`GET ${path} expected <html lang="en" dir="ltr">`);
+  }
+  if (
+    !/<link\s+[^>]*rel=["']canonical["'][^>]*href=["']https?:\/\/[^"']+\/\?lang=en["'][^>]*>/i.test(
+      body,
+    )
+  ) {
+    throw new Error(`GET ${path} missing self-referencing canonical URL ending in /?lang=en`);
+  }
+  if (!body.includes("og-image-en.jpg")) {
+    throw new Error(`GET ${path} missing English Open Graph image (og-image-en.jpg)`);
+  }
+
+  return { status: response.status, contentType };
+}
+
+async function checkDailySocialPreviewEndpoint(fetchImpl, baseUrl, timeoutMs) {
+  const path = SAMPLE_DAILY_QUERY_PATH;
+  const response = await fetchWithTimeout(
+    fetchImpl,
+    `${baseUrl}${path}`,
+    { method: "GET" },
+    timeoutMs,
+  );
+  if (response.status !== 200) {
+    throw new Error(`GET ${path} returned HTTP ${response.status} (expected 200)`);
+  }
+
+  const contentType = response.headers.get("content-type") ?? "";
+  if (!contentType.toLowerCase().includes("text/html")) {
+    throw new Error(
+      `GET ${path} expected text/html content-type, got ${JSON.stringify(contentType)}`,
+    );
+  }
+
+  const body = await response.text();
+  const titleMatch = /<title>([\s\S]*?)<\/title>/i.exec(body);
+  const title = titleMatch?.[1] ?? "";
+  if (!title.includes("Maya") || !title.includes("420")) {
+    throw new Error(
+      `GET ${path} expected rewritten <title> referencing Maya and 420, got ${JSON.stringify(title)}`,
+    );
+  }
+
+  const ogDescMatch =
+    /<meta\s+[^>]*property=["']og:description["'][^>]*content=["']([^"']*)["'][^>]*>/i.exec(body);
+  const ogDesc = ogDescMatch?.[1] ?? "";
+  if (!ogDesc.includes("Maya") || !ogDesc.includes("420")) {
+    throw new Error(
+      `GET ${path} expected rewritten og:description referencing Maya and 420, got ${JSON.stringify(ogDesc)}`,
+    );
+  }
+
+  const ogUrlMatch =
+    /<meta\s+[^>]*property=["']og:url["'][^>]*content=["']([^"']*)["'][^>]*>/i.exec(body);
+  const ogUrl = ogUrlMatch?.[1] ?? "";
+  if (
+    !ogUrl.includes("daily=2026-12-31") ||
+    !ogUrl.includes("target=420") ||
+    !ogUrl.includes("by=Maya")
+  ) {
+    throw new Error(
+      `GET ${path} expected rewritten og:url referencing daily=2026-12-31, target=420, and by=Maya, got ${JSON.stringify(ogUrl)}`,
+    );
+  }
+
+  if (!body.includes("og-image-en.jpg")) {
+    throw new Error(`GET ${path} missing English Open Graph image (og-image-en.jpg)`);
+  }
+
+  return { status: response.status, contentType };
+}
+
 export async function verifyServerEndpoints(
   baseUrl,
-  { fetchImpl = globalThis.fetch, timeoutMs = DEFAULT_REMOTE_TIMEOUT_MS } = {},
+  { fetchImpl = globalThis.fetch, timeoutMs = DEFAULT_REMOTE_TIMEOUT_MS, seoOnly = false } = {},
 ) {
-  const health = await checkJsonHealthEndpoint(fetchImpl, baseUrl, "/api/health", timeoutMs);
-  const ready = await checkJsonHealthEndpoint(fetchImpl, baseUrl, "/api/ready", timeoutMs);
+  const health = seoOnly
+    ? null
+    : await checkJsonHealthEndpoint(fetchImpl, baseUrl, "/api/health", timeoutMs);
+  const ready = seoOnly
+    ? null
+    : await checkJsonHealthEndpoint(fetchImpl, baseUrl, "/api/ready", timeoutMs);
   const root = await checkRootHeadEndpoint(fetchImpl, baseUrl, timeoutMs);
-  const room = await checkRoomRoundTrip(fetchImpl, baseUrl, timeoutMs);
-  return { health, ready, root, room };
+  const room = seoOnly ? null : await checkRoomRoundTrip(fetchImpl, baseUrl, timeoutMs);
+  const robots = await checkRobotsEndpoint(fetchImpl, baseUrl, timeoutMs);
+  const sitemap = await checkSitemapEndpoint(fetchImpl, baseUrl, timeoutMs);
+  const englishHtml = await checkEnglishHtmlEndpoint(fetchImpl, baseUrl, timeoutMs);
+  const dailyPreview = await checkDailySocialPreviewEndpoint(fetchImpl, baseUrl, timeoutMs);
+  return {
+    health,
+    ready,
+    root,
+    room,
+    seo: {
+      robots,
+      sitemap,
+      englishHtml,
+      dailyPreview,
+    },
+  };
 }
 
 export async function verifyWithRetries(
@@ -367,6 +564,7 @@ export async function verifyWithRetries(
     retries = DEFAULT_REMOTE_RETRIES,
     retryDelayMs = DEFAULT_REMOTE_RETRY_DELAY_MS,
     timeoutMs = DEFAULT_REMOTE_TIMEOUT_MS,
+    seoOnly = false,
     fetchImpl = globalThis.fetch,
     sleep = delay,
     logger = console,
@@ -381,7 +579,7 @@ export async function verifyWithRetries(
     }
 
     try {
-      const result = await verifyServerEndpoints(baseUrl, { fetchImpl, timeoutMs });
+      const result = await verifyServerEndpoints(baseUrl, { fetchImpl, timeoutMs, seoOnly });
       return { attempts: attempt, ...result };
     } catch (err) {
       lastError = err instanceof Error ? err : new Error(String(err));
@@ -447,6 +645,7 @@ export async function runLocalSmokeCheck({
   retries = DEFAULT_LOCAL_RETRIES,
   retryDelayMs = DEFAULT_LOCAL_RETRY_DELAY_MS,
   timeoutMs = DEFAULT_LOCAL_TIMEOUT_MS,
+  seoOnly = false,
   fetchImpl = globalThis.fetch,
   sleep = delay,
   logger = console,
@@ -529,13 +728,17 @@ export async function runLocalSmokeCheck({
       retries,
       retryDelayMs,
       timeoutMs,
+      seoOnly,
       fetchImpl,
       sleep,
       logger,
       abortCheck: abortIfChildExited,
     });
+    const checkedSummary = seoOnly
+      ? `HEAD / -> ${result.root.contentType}, GET /robots.txt, GET /sitemap.xml, GET /?lang=en, GET ${SAMPLE_DAILY_QUERY_PATH}`
+      : `GET /api/health, GET /api/ready, HEAD / -> ${result.root.contentType}, POST /api/room, GET /robots.txt, GET /sitemap.xml, GET /?lang=en, GET ${SAMPLE_DAILY_QUERY_PATH}`;
     logger.log(
-      `[smoke-check] Passed local smoke check on ${baseUrl} in ${result.attempts} attempt(s) (GET /api/health, GET /api/ready, HEAD / -> ${result.root.contentType}, POST /api/room)`,
+      `[smoke-check] Passed local smoke check on ${baseUrl} in ${result.attempts} attempt(s) (${checkedSummary})`,
     );
     return { mode: "local", baseUrl, ...result };
   } catch (err) {
@@ -555,6 +758,7 @@ export async function runSmokeCheck(options = {}) {
     retries,
     retryDelayMs,
     timeoutMs,
+    seoOnly = false,
     fetchImpl = globalThis.fetch,
     sleep = delay,
     logger = console,
@@ -566,12 +770,16 @@ export async function runSmokeCheck(options = {}) {
       retries: retries ?? DEFAULT_REMOTE_RETRIES,
       retryDelayMs: retryDelayMs ?? DEFAULT_REMOTE_RETRY_DELAY_MS,
       timeoutMs: timeoutMs ?? DEFAULT_REMOTE_TIMEOUT_MS,
+      seoOnly,
       fetchImpl,
       sleep,
       logger,
     });
+    const checkedSummary = seoOnly
+      ? `HEAD / -> ${result.root.contentType}, GET /robots.txt, GET /sitemap.xml, GET /?lang=en, GET ${SAMPLE_DAILY_QUERY_PATH}`
+      : `GET /api/health, GET /api/ready, HEAD / -> ${result.root.contentType}, POST /api/room, GET /robots.txt, GET /sitemap.xml, GET /?lang=en, GET ${SAMPLE_DAILY_QUERY_PATH}`;
     logger.log(
-      `[smoke-check] Passed remote smoke check on ${baseUrl} in ${result.attempts} attempt(s) (GET /api/health, GET /api/ready, HEAD / -> ${result.root.contentType}, POST /api/room)`,
+      `[smoke-check] Passed remote smoke check on ${baseUrl} in ${result.attempts} attempt(s) (${checkedSummary})`,
     );
     return { mode: "remote", baseUrl, ...result };
   }
@@ -581,6 +789,7 @@ export async function runSmokeCheck(options = {}) {
     retries: retries ?? DEFAULT_LOCAL_RETRIES,
     retryDelayMs: retryDelayMs ?? DEFAULT_LOCAL_RETRY_DELAY_MS,
     timeoutMs: timeoutMs ?? DEFAULT_LOCAL_TIMEOUT_MS,
+    seoOnly,
     fetchImpl,
     sleep,
     logger,
