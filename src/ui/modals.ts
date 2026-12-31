@@ -1814,7 +1814,7 @@ export function openDailyHubModal(
       isSelected: boolean,
     ): string => {
       const base =
-        "h-11 sm:h-12 w-full rounded-xl flex flex-col items-center justify-center transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400";
+        "min-h-11 sm:min-h-12 py-1 w-full rounded-xl flex flex-col items-center justify-center transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400";
       if (isSelected) {
         return isCompleted
           ? `${base} bg-emerald-500/25 border-2 border-amber-400 shadow-[0_0_14px_rgba(251,191,36,0.28)] gap-0.5`
@@ -1939,7 +1939,7 @@ export function openDailyHubModal(
       for (let i = 0; i < grid.leadingBlankSlots; i += 1) {
         cells.push(
           el("div", {
-            className: "h-11 sm:h-12 w-full",
+            className: "min-h-11 sm:min-h-12 w-full",
             attrs: { "aria-hidden": "true" },
           }),
         );
@@ -1952,7 +1952,7 @@ export function openDailyHubModal(
           cells.push(
             el("button", {
               className:
-                "h-11 sm:h-12 w-full rounded-xl bg-white/[0.02] border border-white/[0.04] flex flex-col items-center justify-center text-sm font-medium text-slate-600 opacity-45 cursor-not-allowed",
+                "min-h-11 sm:min-h-12 py-1 w-full rounded-xl bg-white/[0.02] border border-white/[0.04] flex flex-col items-center justify-center text-sm font-medium text-slate-600 opacity-45 cursor-not-allowed",
               attrs: {
                 type: "button",
                 disabled: true,
@@ -1984,22 +1984,37 @@ export function openDailyHubModal(
         });
         const content: DomChild[] = [dayNumberEl];
 
-        if (isCompleted) {
+        if (isCompleted && day.isToday) {
+          content.push(
+            " ",
+            el(
+              "span",
+              {
+                className:
+                  "inline-flex flex-wrap items-center justify-center gap-0.5 max-w-full leading-none mt-0.5",
+              },
+              icon(Check, "w-2.5 h-2.5 sm:w-3 sm:h-3 text-emerald-400 shrink-0"),
+              el("span", {
+                className: "text-[0.625rem] font-bold text-amber-400 leading-none",
+                text: t("modals.daily.today"),
+              }),
+            ),
+          );
+        } else if (isCompleted) {
           content.push(icon(Check, "w-3 h-3 text-emerald-400 shrink-0"));
         } else if (day.isToday) {
           content.push(
             " ",
             el("span", {
-              className: "text-[9px] font-bold text-amber-400 leading-none mt-0.5",
+              className: "text-[0.625rem] font-bold text-amber-400 leading-none mt-0.5",
               text: t("modals.daily.today"),
             }),
           );
         }
 
-        const visibleDayLabel =
-          !isCompleted && day.isToday
-            ? `${day.dayOfMonth} ${t("modals.daily.today")}`
-            : String(day.dayOfMonth);
+        const visibleDayLabel = day.isToday
+          ? `${day.dayOfMonth} ${t("modals.daily.today")}`
+          : String(day.dayOfMonth);
         const daySummary = t("modals.daily.daySelectedSr", {
           puzzleNumber: String(day.puzzleNumber ?? 1),
           dateLabel,
@@ -2012,6 +2027,7 @@ export function openDailyHubModal(
             className: getDayButtonClass(isCompleted, day.isToday, isSelected),
             attrs: {
               type: "button",
+              "aria-current": day.isToday ? "date" : undefined,
               "aria-pressed": isSelected ? "true" : "false",
               "aria-label": `${visibleDayLabel} — ${daySummary}`,
               tabindex: isSelected ? "0" : "-1",
