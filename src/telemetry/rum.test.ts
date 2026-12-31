@@ -1,5 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  MAX_RUM_CLS_VALUE,
+  MAX_RUM_DURATION_MS,
+  MAX_RUM_TRANSPORT_RTT_COUNT,
+  MAX_RUM_TS_MS,
+  MAX_RUM_VITAL_MS,
+} from "../../shared/rum.js";
+import { MAX_TELEMETRY_TS_MS } from "../../shared/telemetry.js";
+import {
   __getRumQueueSnapshotForTests,
   __resetRumForTests,
   DEFAULT_RUM_ENDPOINT,
@@ -7,6 +15,7 @@ import {
   flushRumQueue,
   getRumScreenPhase,
   initRumTelemetry,
+  MAX_RUM_QUEUE_SIZE,
   parseRumSampleRate,
   type RumBatchPayload,
   resolveRumEndpoint,
@@ -21,6 +30,7 @@ import {
   recordShardFetch,
   setRumScreenPhase,
 } from "./rumState";
+import { nowRelativeMs } from "./transport";
 
 async function readBeaconBody(blobOrData: BodyInit | null | undefined): Promise<string> {
   if (typeof blobOrData === "string") {
@@ -897,7 +907,134 @@ describe("src/telemetry/rum client collector", () => {
       phase: "home",
       ts: 86_400_000 * 3 + 500,
     });
-    expect(clamped?.ts).toBe(86_400_000);
+    expect(clamped?.ts).toBe(MAX_RUM_TS_MS);
+  });
+
+  it("clamps oversized vital, chunk, shard, and transport_rtt metrics to shared bounds and rejects reserved chunk names", () => {
+    const oversizedLcp = sanitizeRumEvent({
+      kind: "vital",
+      name: "LCP",
+      value: MAX_RUM_VITAL_MS + 50_000,
+      delta: MAX_RUM_VITAL_MS + 25_000,
+      rating: "poor",
+      phase: "home",
+      ts: 1000,
+    });
+    expect(oversizedLcp).toMatchObject({
+      kind: "vital",
+      name: "LCP",
+      value: MAX_RUM_VITAL_MS,
+      delta: MAX_RUM_VITAL_MS,
+    });
+
+    const oversizedCls = sanitizeRumEvent({
+      kind: "vital",
+      name: "CLS",
+      value: MAX_RUM_CLS_VALUE + 42.1234,
+      delta: MAX_RUM_CLS_VALUE + 10.5,
+      rating: "poor",
+      phase: "home",
+      ts: 1000,
+    });
+    expect(oversizedCls).toMatchObject({
+      kind: "vital",
+      name: "CLS",
+      value: MAX_RUM_CLS_VALUE,
+      delta: MAX_RUM_CLS_VALUE,
+    });
+
+    const oversizedChunk = sanitizeRumEvent({
+      kind: "chunk",
+      chunk: "results",
+      durationMs: MAX_RUM_DURATION_MS + 99_999,
+      outcome: "ok",
+      phase: "room:results",
+      ts: 1000,
+    });
+    expect(oversizedChunk).toMatchObject({
+      kind: "chunk",
+      chunk: "results",
+      durationMs: MAX_RUM_DURATION_MS,
+    });
+
+    for (const reserved of ["__proto__", "constructor", "prototype"]) {
+      expect(
+        sanitizeRumEvent({
+          kind: "chunk",
+          chunk: reserved,
+          durationMs: 25,
+          outcome: "ok",
+          phase: "home",
+          ts: 1000,
+        }),
+      ).toBeNull();
+    }
+
+    const oversizedShard = sanitizeRumEvent({
+      kind: "shard",
+      country: "IL",
+      durationMs: MAX_RUM_DURATION_MS + 12_345,
+      outcome: "ok",
+      httpStatus: 200,
+      phase: "room:results",
+      ts: 1000,
+    });
+    expect(oversizedShard).toMatchObject({
+      kind: "shard",
+      country: "IL",
+      durationMs: MAX_RUM_DURATION_MS,
+    });
+
+    const oversizedRtt = sanitizeRumEvent({
+      kind: "transport_rtt",
+      role: "host",
+      mode: "relay",
+      metric: "relay",
+      count: 10,
+      minMs: MAX_RUM_DURATION_MS + 1_000,
+      maxMs: MAX_RUM_DURATION_MS + 50_000,
+      avgMs: MAX_RUM_DURATION_MS + 20_000,
+      p95Ms: MAX_RUM_DURATION_MS + 40_000,
+      phase: "room:input",
+      ts: 1000,
+    });
+    expect(oversizedRtt).toMatchObject({
+      kind: "transport_rtt",
+      minMs: MAX_RUM_DURATION_MS,
+      maxMs: MAX_RUM_DURATION_MS,
+      avgMs: MAX_RUM_DURATION_MS,
+      p95Ms: MAX_RUM_DURATION_MS,
+    });
+
+    // Count above shared upper bound is still rejected
+    expect(
+      sanitizeRumEvent({
+        kind: "transport_rtt",
+        role: "client",
+        mode: "peer",
+        metric: "heartbeat",
+        count: MAX_RUM_TRANSPORT_RTT_COUNT + 1,
+        minMs: 10,
+        maxMs: 20,
+        avgMs: 15,
+        p95Ms: 20,
+        phase: "home",
+      }),
+    ).toBeNull();
+  });
+
+  it("clamps nowRelativeMs to MAX_TELEMETRY_TS_MS while keeping RUM ts clamped to 24h MAX_RUM_TS_MS", () => {
+    vi.spyOn(performance, "now").mockReturnValue(MAX_TELEMETRY_TS_MS + 123_456);
+    expect(nowRelativeMs()).toBe(MAX_TELEMETRY_TS_MS);
+
+    const rumEvent = sanitizeRumEvent({
+      kind: "chunk",
+      chunk: "lobby",
+      durationMs: 15,
+      outcome: "ok",
+      phase: "home",
+    });
+    expect(rumEvent?.ts).toBe(MAX_RUM_TS_MS);
   });
 
   it("defers web-vitals loading while offline and loads once with all 5 listeners on online recovery", async () => {
@@ -1029,6 +1166,209 @@ describe("src/telemetry/rum client collector", () => {
         Object.defineProperty(navigator, "onLine", originalOnLine);
       } else {
         delete (navigator as { onLine?: unknown }).onLine;
+      }
+    }
+  });
+
+  it("retains offline RUM events across auto-flush, visibilitychange, and pagehide up to MAX_RUM_QUEUE_SIZE and flushes on reconnect", async () => {
+    const originalOnLine = Object.getOwnPropertyDescriptor(navigator, "onLine");
+    const originalSendBeacon = Object.getOwnPropertyDescriptor(navigator, "sendBeacon");
+    let online = false;
+    Object.defineProperty(navigator, "onLine", {
+      configurable: true,
+      get: () => online,
+    });
+    const sendBeaconMock = vi.fn((_url: string, _data?: BodyInit | null) => true);
+    Object.defineProperty(navigator, "sendBeacon", {
+      configurable: true,
+      writable: true,
+      value: sendBeaconMock,
+    });
+    const fetchSpy = vi.fn();
+    vi.stubGlobal("fetch", fetchSpy);
+
+    const dispose = initRumTelemetry({
+      allowInTest: true,
+      endpoint: "/api/rum",
+      sampleRate: 1,
+      sessionId: "sess_offline_rum1",
+      scheduleIdle: () => () => {},
+    });
+
+    try {
+      // Exceed both AUTO_FLUSH_BATCH_SIZE (25) and MAX_RUM_QUEUE_SIZE (50) while offline
+      for (let i = 1; i <= MAX_RUM_QUEUE_SIZE + 10; i += 1) {
+        recordChunkLoad(`chunk_${i}`, i, "ok");
+      }
+
+      // Trigger visibilitychange (hidden), pagehide, and explicit flushRumQueue while offline
+      Object.defineProperty(document, "visibilityState", {
+        value: "hidden",
+        configurable: true,
+      });
+      document.dispatchEvent(new Event("visibilitychange"));
+      window.dispatchEvent(new Event("pagehide"));
+      flushRumQueue();
+
+      expect(sendBeaconMock).not.toHaveBeenCalled();
+      expect(fetchSpy).not.toHaveBeenCalled();
+
+      // Queue stays bounded to MAX_RUM_QUEUE_SIZE, dropping the oldest 10 events
+      const retained = __getRumQueueSnapshotForTests();
+      expect(retained).toHaveLength(MAX_RUM_QUEUE_SIZE);
+      expect(retained[0]).toMatchObject({ kind: "chunk", chunk: "chunk_11" });
+      expect(retained[MAX_RUM_QUEUE_SIZE - 1]).toMatchObject({
+        kind: "chunk",
+        chunk: `chunk_${MAX_RUM_QUEUE_SIZE + 10}`,
+      });
+
+      // Reconnecting flushes the retained batch once
+      online = true;
+      window.dispatchEvent(new Event("online"));
+
+      expect(sendBeaconMock).toHaveBeenCalledTimes(1);
+      expect(fetchSpy).not.toHaveBeenCalled();
+      expect(__getRumQueueSnapshotForTests()).toHaveLength(0);
+
+      const parsed = JSON.parse(
+        await readBeaconBody(sendBeaconMock.mock.calls[0]?.[1]),
+      ) as RumBatchPayload;
+      expect(parsed.events).toHaveLength(MAX_RUM_QUEUE_SIZE);
+      expect(parsed.events[0]).toMatchObject({ kind: "chunk", chunk: "chunk_11" });
+      expect(parsed.events[MAX_RUM_QUEUE_SIZE - 1]).toMatchObject({
+        kind: "chunk",
+        chunk: `chunk_${MAX_RUM_QUEUE_SIZE + 10}`,
+      });
+    } finally {
+      dispose();
+      if (originalOnLine) {
+        Object.defineProperty(navigator, "onLine", originalOnLine);
+      } else {
+        delete (navigator as { onLine?: unknown }).onLine;
+      }
+      if (originalSendBeacon) {
+        Object.defineProperty(navigator, "sendBeacon", originalSendBeacon);
+      } else {
+        delete (navigator as { sendBeacon?: unknown }).sendBeacon;
+      }
+    }
+  });
+
+  it("flushes RUM events queued during mid-session offline outages on reconnect and removes online listener on dispose", async () => {
+    const originalOnLine = Object.getOwnPropertyDescriptor(navigator, "onLine");
+    const originalSendBeacon = Object.getOwnPropertyDescriptor(navigator, "sendBeacon");
+    let online = true;
+    Object.defineProperty(navigator, "onLine", {
+      configurable: true,
+      get: () => online,
+    });
+    const sendBeaconMock = vi.fn((_url: string, _data?: BodyInit | null) => true);
+    Object.defineProperty(navigator, "sendBeacon", {
+      configurable: true,
+      writable: true,
+      value: sendBeaconMock,
+    });
+
+    const loadWebVitals = vi.fn(async () => ({
+      onLCP: vi.fn(),
+      onINP: vi.fn(),
+      onCLS: vi.fn(),
+      onFCP: vi.fn(),
+      onTTFB: vi.fn(),
+    }));
+
+    const dispose = initRumTelemetry({
+      allowInTest: true,
+      endpoint: "/api/rum",
+      sampleRate: 1,
+      sessionId: "sess_mid_offline1",
+      scheduleIdle: (cb) => {
+        cb();
+        return () => {};
+      },
+      loadWebVitals,
+    });
+
+    try {
+      await vi.waitFor(() => {
+        expect(loadWebVitals).toHaveBeenCalledTimes(1);
+      });
+
+      // Go offline mid-session after web-vitals already loaded
+      online = false;
+      recordChunkLoad("mid_offline_1", 12, "ok");
+      flushRumQueue();
+      expect(sendBeaconMock).not.toHaveBeenCalled();
+      expect(__getRumQueueSnapshotForTests()).toHaveLength(1);
+
+      // First reconnect flushes queued event without reloading web-vitals
+      online = true;
+      window.dispatchEvent(new Event("online"));
+      expect(sendBeaconMock).toHaveBeenCalledTimes(1);
+      expect(__getRumQueueSnapshotForTests()).toHaveLength(0);
+      expect(loadWebVitals).toHaveBeenCalledTimes(1);
+
+      // Second offline/online cycle also flushes on reconnect
+      online = false;
+      recordChunkLoad("mid_offline_2", 18, "ok");
+      window.dispatchEvent(new Event("pagehide"));
+      expect(sendBeaconMock).toHaveBeenCalledTimes(1);
+      expect(__getRumQueueSnapshotForTests()).toHaveLength(1);
+
+      online = true;
+      window.dispatchEvent(new Event("online"));
+      expect(sendBeaconMock).toHaveBeenCalledTimes(2);
+      expect(__getRumQueueSnapshotForTests()).toHaveLength(0);
+
+      // After dispose, online listener is removed and does not flush
+      online = false;
+      recordChunkLoad("before_dispose", 10, "ok");
+      dispose();
+      online = true;
+      window.dispatchEvent(new Event("online"));
+      expect(sendBeaconMock).toHaveBeenCalledTimes(2);
+    } finally {
+      dispose();
+      if (originalOnLine) {
+        Object.defineProperty(navigator, "onLine", originalOnLine);
+      } else {
+        delete (navigator as { onLine?: unknown }).onLine;
+      }
+      if (originalSendBeacon) {
+        Object.defineProperty(navigator, "sendBeacon", originalSendBeacon);
+      } else {
+        delete (navigator as { sendBeacon?: unknown }).sendBeacon;
+      }
+    }
+  });
+
+  it("handles sendTelemetryPayload returning false in flushRumQueue without throwing", () => {
+    const originalSendBeacon = Object.getOwnPropertyDescriptor(navigator, "sendBeacon");
+    Object.defineProperty(navigator, "sendBeacon", {
+      configurable: true,
+      writable: true,
+      value: undefined,
+    });
+    vi.stubGlobal("fetch", undefined);
+
+    const dispose = initRumTelemetry({
+      allowInTest: true,
+      endpoint: "/api/rum",
+      sampleRate: 1,
+      sessionId: "sess_no_transport",
+      scheduleIdle: () => () => {},
+    });
+
+    try {
+      recordChunkLoad("results", 20, "ok");
+      expect(() => flushRumQueue()).not.toThrow();
+      expect(__getRumQueueSnapshotForTests()).toHaveLength(0);
+    } finally {
+      dispose();
+      if (originalSendBeacon) {
+        Object.defineProperty(navigator, "sendBeacon", originalSendBeacon);
+      } else {
+        delete (navigator as { sendBeacon?: unknown }).sendBeacon;
       }
     }
   });

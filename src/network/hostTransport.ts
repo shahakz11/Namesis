@@ -169,6 +169,8 @@ interface HostTransportOptions extends BaseTransportOptions {
   maxUnavailableIdRetries?: number;
   maxHostReconnectAttempts?: number;
   hostReconnectBaseDelayMs?: number;
+  maxRelayRehydrateAttempts?: number;
+  relayRehydrateBaseDelayMs?: number;
   kickCloseDelayMs?: number;
   avatarUpdateThrottleMs?: number;
   nicknameUpdateThrottleMs?: number;
@@ -306,6 +308,8 @@ export function createHostTransport(
   const maxHostReconnectAttempts = options.maxHostReconnectAttempts ?? MAX_HOST_RECONNECT_ATTEMPTS;
   const hostReconnectBaseDelayMs =
     options.hostReconnectBaseDelayMs ?? DEFAULT_HOST_RECONNECT_BASE_DELAY_MS;
+  const maxRelayRehydrateAttempts = options.maxRelayRehydrateAttempts ?? maxHostReconnectAttempts;
+  const relayRehydrateBaseDelayMs = options.relayRehydrateBaseDelayMs ?? hostReconnectBaseDelayMs;
   const kickCloseDelayMs = options.kickCloseDelayMs ?? DEFAULT_KICK_CLOSE_DELAY_MS;
   const avatarUpdateThrottleMs =
     options.avatarUpdateThrottleMs ?? DEFAULT_AVATAR_UPDATE_THROTTLE_MS;
@@ -372,6 +376,8 @@ export function createHostTransport(
   let batchBroadcastPending = false;
   let batchRelayBroadcastPending = false;
   let relayConsecutiveErrors = 0;
+  let relayRehydrateAttempts = 0;
+  let relayRehydrateTimer: ReturnType<typeof setTimeout> | null = null;
   let relayPendingAckIds: string[] = [];
   const relaySeenMessageIds = new Set<string>();
   const relaySenderToPlayer = new Map<string, string>();
@@ -483,6 +489,13 @@ export function createHostTransport(
     }
   }
 
+  function clearRelayRehydrateTimer(): void {
+    if (relayRehydrateTimer !== null) {
+      clearTimeout(relayRehydrateTimer);
+      relayRehydrateTimer = null;
+    }
+  }
+
   function clearAllTimers(): void {
     for (const handle of pendingTimers) {
       clearTimeout(handle);
@@ -490,6 +503,7 @@ export function createHostTransport(
     pendingTimers.clear();
     clearAllHandshakeTimers();
     clearRelayLobbyGraceTimer();
+    clearRelayRehydrateTimer();
   }
 
   function enqueuePendingPeerMessage(conn: DataConnectionLike, msg: HostToClientMessage): void {
@@ -1244,25 +1258,97 @@ export function createHostTransport(
     callbacks.onHostSuperseded?.(hostEpoch);
   }
 
+  function scheduleRelayRehydration(meta?: {
+    httpStatus?: number;
+    errorCode?: string;
+    rttMs?: number;
+    requestId?: string;
+  }): void {
+    if (disposed || !currentCode || !relayHostToken) return;
+    const rehydrateCode = currentCode;
+    const rehydrateToken = relayHostToken;
+
+    // Preserve active relay player bindings so snapshots republish once the room re-activates.
+    for (const [playerId, senderId] of relayPlayerToSender.entries()) {
+      pendingResumeRelaySenders.set(playerId, senderId);
+    }
+
+    relayActive = false;
+    relayOpening = false;
+    relayConsecutiveErrors = 0;
+    stopRelayPolling();
+    clearRelayRehydrateTimer();
+
+    if (relayRehydrateAttempts >= maxRelayRehydrateAttempts) {
+      if (!peerReady) {
+        emitDiagnostic({
+          kind: "offline",
+          mode: "relay",
+          reason: "relay_room_not_found",
+          httpStatus: meta?.httpStatus ?? 404,
+          errorCode: meta?.errorCode ?? "ROOM_NOT_FOUND",
+          rttMs: meta?.rttMs,
+          requestId: meta?.requestId,
+        });
+        setStatus("offline");
+      }
+      return;
+    }
+
+    relayRehydrateAttempts += 1;
+    const delayMs = relayRehydrateBaseDelayMs * 2 ** (relayRehydrateAttempts - 1);
+    emitDiagnostic({
+      kind: "reconnect_attempt",
+      mode: "relay",
+      attempt: relayRehydrateAttempts,
+      maxAttempts: maxRelayRehydrateAttempts,
+      delayMs,
+    });
+    if (!peerReady && currentStatus !== "reconnecting") {
+      setStatus("reconnecting");
+    }
+
+    relayRehydrateTimer = setTimeout(() => {
+      relayRehydrateTimer = null;
+      if (disposed || currentCode !== rehydrateCode || relayHostToken !== rehydrateToken) {
+        return;
+      }
+      isResumeMode = true;
+      openRelayRoom(rehydrateToken, { reportFailure: true, isRehydration: true });
+    }, delayMs);
+  }
+
   function handleRelayPollFailure(
-    terminalStatus?: 403 | 404,
+    terminalStatus?: 403 | 404 | 410,
     meta?: { httpStatus?: number; errorCode?: string; rttMs?: number; requestId?: string },
   ): void {
     if (disposed) return;
-    if (terminalStatus === 403 || terminalStatus === 404) {
+    if (terminalStatus === 404) {
+      const nextConsecutive = relayConsecutiveErrors + 1;
+      emitDiagnostic(buildRelayPollFailedPayload(nextConsecutive, meta, 404));
+      scheduleRelayRehydration({
+        httpStatus: 404,
+        errorCode: meta?.errorCode ?? "ROOM_NOT_FOUND",
+        rttMs: meta?.rttMs,
+        requestId: meta?.requestId,
+      });
+      return;
+    }
+    if (terminalStatus === 403 || terminalStatus === 410) {
       const nextConsecutive = relayConsecutiveErrors + 1;
       emitDiagnostic(buildRelayPollFailedPayload(nextConsecutive, meta, terminalStatus));
       relayActive = false;
       relayConsecutiveErrors = 0;
+      clearRelayRehydrateTimer();
       stopRelayPolling();
       if (!peerReady) {
-        if (terminalStatus === 404) {
+        if (terminalStatus === 410) {
           emitDiagnostic({
             kind: "offline",
             mode: "relay",
-            reason: "relay_room_not_found",
-            httpStatus: 404,
-            errorCode: meta?.errorCode,
+            reason: "room_closed",
+            httpStatus: 410,
+            errorCode: meta?.errorCode ?? "ROOM_CLOSED",
             rttMs: meta?.rttMs,
             requestId: meta?.requestId,
           });
@@ -1337,22 +1423,29 @@ export function createHostTransport(
           ok: res.ok,
           httpStatus,
         });
-        if (res.status === 403 || res.status === 404) {
-          if (res.status === 403) {
-            try {
-              const errBody = (await res.json()) as { error?: unknown; hostEpoch?: unknown };
-              if (errBody?.error === "HOST_SUPERSEDED") {
-                handleHostSuperseded(
-                  typeof errBody.hostEpoch === "number" ? errBody.hostEpoch : undefined,
-                  { httpStatus: 403, rttMs, requestId },
-                );
-                return;
-              }
-            } catch {
-              // benign-catch: non-JSON 403 body falls through to standard poll failure
+        if (res.status === 403 || res.status === 404 || res.status === 410) {
+          let parsedErrorCode: string | undefined;
+          try {
+            const errBody = (await res.json()) as { error?: unknown; hostEpoch?: unknown };
+            if (res.status === 403 && errBody?.error === "HOST_SUPERSEDED") {
+              handleHostSuperseded(
+                typeof errBody.hostEpoch === "number" ? errBody.hostEpoch : undefined,
+                { httpStatus: 403, rttMs, requestId },
+              );
+              return;
             }
+            if (typeof errBody?.error === "string") {
+              parsedErrorCode = sanitizeDiagnosticCode(errBody.error);
+            }
+          } catch {
+            // benign-catch: non-JSON error body falls through to standard poll failure
           }
-          handleRelayPollFailure(res.status, { httpStatus: res.status, rttMs, requestId });
+          handleRelayPollFailure(res.status, {
+            httpStatus: res.status,
+            errorCode: parsedErrorCode,
+            rttMs,
+            requestId,
+          });
           return;
         }
         if (!res.ok) {
@@ -1380,6 +1473,7 @@ export function createHostTransport(
         relayPendingAckIds = pruneAcknowledgedRelayIds(relayPendingAckIds, ackBatch);
 
         relayConsecutiveErrors = 0;
+        relayRehydrateAttempts = 0;
         if (currentStatus !== "ready") {
           setStatus("ready");
         }
@@ -1462,13 +1556,18 @@ export function createHostTransport(
     relaySenderLastSeen.clear();
     relaySenderLastServerPresence.clear();
     if (clearResumeState) {
+      clearRelayRehydrateTimer();
+      relayRehydrateAttempts = 0;
       relayHostToken = "";
       pendingResumeRelaySenders.clear();
     }
     return relaySessionId;
   }
 
-  function openRelayRoom(persistedToken?: string, options: { reportFailure?: boolean } = {}): void {
+  function openRelayRoom(
+    persistedToken?: string,
+    options: { reportFailure?: boolean; isRehydration?: boolean } = {},
+  ): void {
     const sessionId = resetRelaySessionState(false);
     if (!transportOptions.relayFetch || !currentCode) return;
 
@@ -1509,6 +1608,7 @@ export function createHostTransport(
     const reportRelayOpenFailure = (
       status: "offline" | "error" = "offline",
       meta?: { httpStatus?: number; errorCode?: string; rttMs?: number; requestId?: string },
+      terminal = false,
     ): void => {
       if (isStaleSession()) return;
       const safeErrorCode = meta?.errorCode ? sanitizeDiagnosticCode(meta.errorCode) : undefined;
@@ -1521,13 +1621,25 @@ export function createHostTransport(
         requestId: meta?.requestId,
         terminalStatus: status,
       });
+      if (options.isRehydration && !terminal && status === "offline") {
+        scheduleRelayRehydration({
+          httpStatus: meta?.httpStatus,
+          errorCode: safeErrorCode,
+          rttMs: meta?.rttMs,
+          requestId: meta?.requestId,
+        });
+        return;
+      }
       if (!options.reportFailure && (eagerPeerFallback || activePeer !== null)) return;
       if (!peerReady && !relayActive) {
         if (status === "offline") {
           emitDiagnostic({
             kind: "offline",
             mode: "relay",
-            reason: "relay_open_failed",
+            reason:
+              meta?.httpStatus === 410 || safeErrorCode === "ROOM_CLOSED"
+                ? "room_closed"
+                : "relay_open_failed",
             httpStatus: meta?.httpStatus,
             errorCode: safeErrorCode,
             rttMs: meta?.rttMs,
@@ -1623,6 +1735,7 @@ export function createHostTransport(
           if (isStaleSession()) return;
 
           if (pollRes.ok && pollData?.ok) {
+            relayRehydrateAttempts = 0;
             emitDiagnostic({
               kind: "relay_rtt",
               mode: "relay",
@@ -1659,12 +1772,18 @@ export function createHostTransport(
               );
               return;
             }
-            reportRelayOpenFailure(pollRes.status === 403 ? "error" : "offline", {
-              httpStatus: pollHttpStatus,
-              rttMs: pollRttMs,
-              errorCode: pollData?.error,
-              requestId: pollRequestId,
-            });
+            const isTerminalRoomClosed =
+              pollRes.status === 410 || pollData?.error === "ROOM_CLOSED";
+            reportRelayOpenFailure(
+              pollRes.status === 403 ? "error" : "offline",
+              {
+                httpStatus: pollHttpStatus,
+                rttMs: pollRttMs,
+                errorCode: pollData?.error ?? (isTerminalRoomClosed ? "ROOM_CLOSED" : undefined),
+                requestId: pollRequestId,
+              },
+              isTerminalRoomClosed || pollRes.status === 403,
+            );
             return;
           }
         }
@@ -1695,13 +1814,17 @@ export function createHostTransport(
           return;
         }
         if (res.status === 409) {
-          if (rotateRoomCodeOnCollision("relay_conflict", { httpStatus, rttMs })) {
+          if (
+            !options.isRehydration &&
+            rotateRoomCodeOnCollision("relay_conflict", { httpStatus, rttMs })
+          ) {
             isResumeMode = false;
             openRelayRoom();
             if (eagerPeerFallback) {
               initPeerForCurrentCode();
             }
           } else if (!peerReady) {
+            clearRelayRehydrateTimer();
             emitDiagnostic({
               kind: "relay_open_failed",
               mode: "relay",
@@ -1719,8 +1842,13 @@ export function createHostTransport(
         if (!res.ok) {
           let isStructuredJsonError = false;
           let parsedErrorCode: string | undefined;
+          let parsedHostEpoch: number | undefined;
           try {
-            const errBody = (await res.json()) as { ok?: unknown; error?: unknown };
+            const errBody = (await res.json()) as {
+              ok?: unknown;
+              error?: unknown;
+              hostEpoch?: unknown;
+            };
             if (
               errBody !== null &&
               typeof errBody === "object" &&
@@ -1731,11 +1859,30 @@ export function createHostTransport(
               if (typeof errBody.error === "string") {
                 parsedErrorCode = errBody.error;
               }
+              if (typeof errBody.hostEpoch === "number") {
+                parsedHostEpoch = errBody.hostEpoch;
+              }
             }
           } catch {
             // benign-catch: non-JSON error response (e.g. static host 404 or proxy 5xx HTML)
           }
           if (isStaleSession()) return;
+
+          if (res.status === 403 && parsedErrorCode === "HOST_SUPERSEDED") {
+            emitDiagnostic({
+              kind: "offline",
+              mode: "relay",
+              reason: "host_superseded",
+              httpStatus: httpStatus ?? 403,
+              errorCode: "HOST_SUPERSEDED",
+              rttMs,
+              requestId,
+            });
+            resetRelaySessionState(true);
+            setStatus("offline");
+            callbacks.onHostSuperseded?.(parsedHostEpoch);
+            return;
+          }
 
           if (
             !isStructuredJsonError &&
@@ -1749,12 +1896,18 @@ export function createHostTransport(
             });
             return;
           }
-          reportRelayOpenFailure(res.status === 403 ? "error" : "offline", {
-            httpStatus,
-            rttMs,
-            errorCode: parsedErrorCode,
-            requestId,
-          });
+          const isTerminalOpenError =
+            res.status === 403 || res.status === 410 || parsedErrorCode === "ROOM_CLOSED";
+          reportRelayOpenFailure(
+            res.status === 403 ? "error" : "offline",
+            {
+              httpStatus,
+              rttMs,
+              errorCode: parsedErrorCode ?? (res.status === 410 ? "ROOM_CLOSED" : undefined),
+              requestId,
+            },
+            isTerminalOpenError,
+          );
           return;
         }
         try {
@@ -2973,6 +3126,7 @@ export function createHostTransport(
       }
       unavailableIdRetries = 0;
       hostReconnectAttempts = 0;
+      relayRehydrateAttempts = 0;
       peerFallbackActive = false;
       openBroadcastChannel();
       if (transportOptions.relayFetch) {
@@ -2992,6 +3146,7 @@ export function createHostTransport(
       if (disposed || !currentCode) return;
       clearAllTimers();
       relayConsecutiveErrors = 0;
+      relayRehydrateAttempts = 0;
       hostReconnectAttempts = 0;
       unavailableIdRetries = 0;
 

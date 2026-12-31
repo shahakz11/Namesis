@@ -1,0 +1,18 @@
+{
+  "id": "namesis-availability-28d",
+  "displayName": "[Namesis] Cloud Run Availability SLO (99.5% / 28d)",
+  "userLabels": {
+    "managed_by": "namesis-monitoring-sync",
+    "service": "namesis"
+  },
+  "goal": 0.995,
+  "rollingPeriod": "2419200s",
+  "serviceLevelIndicator": {
+    "requestBased": {
+      "goodTotalRatio": {
+        "goodServiceFilter": "metric.type=\"run.googleapis.com/request_count\" AND resource.type=\"cloud_run_revision\" AND resource.labels.service_name=\"namesis\" AND resource.labels.location=\"europe-west3\" AND metric.labels.response_code_class!=\"5xx\"",
+        "totalServiceFilter": "metric.type=\"run.googleapis.com/request_count\" AND resource.type=\"cloud_run_revision\" AND resource.labels.service_name=\"namesis\" AND resource.labels.location=\"europe-west3\""
+      }
+    }
+  }
+}

@@ -42,7 +42,10 @@ import {
   renderCanonicalizedName,
   syncCountryInputAttributes,
 } from "./bidi";
-import { buildNameInsightsBody, createNameInsightsCard } from "./components/nameInsightsCard";
+import {
+  buildNameInsightsBody,
+  createNameInsightsCard,
+} from "./components/nameInsights/nameInsightsCard";
 import { decorativeIcon, decorativeSeparator, renderCountryLabel } from "./dom";
 import { openHowToPlayModal } from "./modals";
 import { createCountdownScreen } from "./screens/countdown";

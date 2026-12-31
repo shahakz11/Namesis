@@ -55,7 +55,7 @@ const FORBIDDEN_INITIAL_MODULE_SUBSTRINGS = [
   "node_modules/qrcode",
   "node_modules/canvas-confetti",
   "src/ui/components/avatarPicker",
-  "src/ui/components/nameInsightsCard",
+  "src/ui/components/nameInsights",
   "src/ui/components/invitePanel",
   "src/ui/modals",
   "src/network/hostTransport",

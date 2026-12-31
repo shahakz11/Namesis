@@ -154,3 +154,12 @@ export const VALID_TRANSPORT_RTT_METRICS: ReadonlySet<string> = new Set<RumTrans
 export const SAFE_SESSION_ID_REGEX = /^[A-Za-z0-9_-]{8,64}$/;
 export const SAFE_CHUNK_NAME_REGEX = /^[A-Za-z0-9_-]{1,48}$/;
 export const MAX_RUM_TS_MS = 86_400_000; // 24 hours relative page session time
+export const MAX_RUM_DURATION_MS = 300_000;
+export const MAX_RUM_VITAL_MS = 600_000;
+export const MAX_RUM_CLS_VALUE = 100;
+export const MAX_RUM_TRANSPORT_RTT_COUNT = 10_000;
+export const RESERVED_KEYS: ReadonlySet<string> = new Set([
+  "__proto__",
+  "constructor",
+  "prototype",
+]);

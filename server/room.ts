@@ -65,6 +65,7 @@ const PENDING_PROMOTION_CLAIM_GRACE_MS = 10_000; // 10 seconds before re-electin
 const MAX_PREVIOUS_HOST_TOKENS = 8;
 const ROOM_TTL_MS = 2 * 60 * 60 * 1000; // 2 hours
 const IDLE_ROOM_TTL_MS = 15 * 60 * 1000; // 15 minutes for rooms with zero joined clients
+export const CLOSED_ROOM_TOMBSTONE_TTL_MS = 90_000; // 90 seconds for explicit host_close tombstones
 const META_TTL_REFRESH_MS = 60_000; // 1 minute
 const PRESENCE_WRITE_THROTTLE_MS = 3_000; // 3 seconds
 export const MAX_INBOX_SIZE = 200;
@@ -107,9 +108,15 @@ export const HOST_OPEN_RATE_LIMIT_MAX = 10;
 export const DEFAULT_MAX_MEMORY_ROOMS = 250;
 const MAX_MEMORY_RATE_LIMIT_KEYS = 2000;
 const MEMORY_RATE_LIMIT_EVICT_BATCH = Math.max(1, Math.floor(MAX_MEMORY_RATE_LIMIT_KEYS * 0.1));
+const MAX_MEMORY_CLOSED_TOMBSTONES = 1_000;
+const MEMORY_CLOSED_TOMBSTONE_EVICT_BATCH = Math.max(
+  1,
+  Math.floor(MAX_MEMORY_CLOSED_TOMBSTONES * 0.1),
+);
 const MEMORY_SWEEP_MIN_INTERVAL_MS = 1_000;
 export const DIAGNOSTIC_WARN_COOLDOWN_MS = 60_000;
 const ROOM_KEY_PREFIX = "room:";
+const CLOSED_ROOM_KEY_PREFIX = "closed:";
 const RATE_LIMIT_GLOBAL_PREFIX = "ratelimit:";
 const RATE_LIMIT_KEY_PREFIX = "ratelimit:host_open:";
 const CLIENT_REGISTER_IP_RATE_LIMIT_KEY_PREFIX = "ratelimit:client_register:";
@@ -207,6 +214,10 @@ interface SenderIndexEntry {
   senders: Record<string, number>;
 }
 
+interface ClosedRoomTombstone {
+  closedAt: number;
+}
+
 interface CachedPresenceState {
   lastSeen: number;
   lastPolledAt?: number;
@@ -257,11 +268,13 @@ const memoryStoreMap = new Map<string, MemoryBlobEntry>();
 const roomKeyIndexes = new Map<string, RoomKeyIndex>();
 const roomMetaCodes = new Set<string>();
 const rateLimitKeys = new Set<string>();
+const closedRoomKeys = new Set<string>();
 let memoryEtagCounter = 0;
 let maxMemoryRooms = DEFAULT_MAX_MEMORY_ROOMS;
 let memoryStoreSetCount = 0;
 let lastRoomMetaSweepAt = -Infinity;
 let lastRateLimitKeySweepAt = -Infinity;
+let lastClosedTombstoneSweepAt = -Infinity;
 let storeOverrideForTests: BlobStoreLike | null = null;
 let activeRelayStore: RelayStoreAdapter | null = null;
 let activeRelayStoreUrl: string | null = null;
@@ -316,6 +329,10 @@ function indexMemoryKey(key: string): void {
     rateLimitKeys.add(key);
     return;
   }
+  if (key.startsWith(CLOSED_ROOM_KEY_PREFIX)) {
+    closedRoomKeys.add(key);
+    return;
+  }
   if (!key.startsWith(ROOM_KEY_PREFIX)) {
     return;
   }
@@ -360,6 +377,10 @@ function indexMemoryKey(key: string): void {
 function unindexMemoryKey(key: string): void {
   if (key.startsWith(RATE_LIMIT_GLOBAL_PREFIX)) {
     rateLimitKeys.delete(key);
+    return;
+  }
+  if (key.startsWith(CLOSED_ROOM_KEY_PREFIX)) {
+    closedRoomKeys.delete(key);
     return;
   }
   if (!key.startsWith(ROOM_KEY_PREFIX)) {
@@ -459,11 +480,25 @@ function computeRateLimitBucketExpiresAt(key: string, entry: MemoryBlobEntry): n
   return maxTs === -Infinity ? undefined : maxTs + windowMs;
 }
 
+function computeClosedRoomTombstoneExpiresAt(entry: MemoryBlobEntry): number | undefined {
+  const parsed = entry.hasObjectValue
+    ? isPlainObject(entry.objectValue)
+      ? (entry.objectValue as Partial<ClosedRoomTombstone>)
+      : null
+    : parseJson<Partial<ClosedRoomTombstone>>(entry.value ?? null);
+  if (!parsed || typeof parsed.closedAt !== "number" || !Number.isFinite(parsed.closedAt)) {
+    return undefined;
+  }
+  return parsed.closedAt + CLOSED_ROOM_TOMBSTONE_TTL_MS;
+}
+
 function setMemoryEntry(key: string, entry: MemoryBlobEntry): void {
   if (extractRoomCodeFromMetaKey(key) !== null) {
     entry.updatedAt = computeMemoryRoomUpdatedAt(entry);
   } else if (key.startsWith(RATE_LIMIT_GLOBAL_PREFIX)) {
     entry.expiresAt = computeRateLimitBucketExpiresAt(key, entry);
+  } else if (key.startsWith(CLOSED_ROOM_KEY_PREFIX)) {
+    entry.expiresAt = computeClosedRoomTombstoneExpiresAt(entry);
   }
   const isNew = !memoryStoreMap.has(key);
   memoryStoreMap.set(key, entry);
@@ -500,6 +535,12 @@ function listMemoryKeys(prefix: string): string[] {
       return Array.from(rateLimitKeys).sort();
     }
     return filterSetByPrefix(rateLimitKeys, prefix);
+  }
+  if (prefix.startsWith(CLOSED_ROOM_KEY_PREFIX)) {
+    if (prefix === CLOSED_ROOM_KEY_PREFIX) {
+      return Array.from(closedRoomKeys).sort();
+    }
+    return filterSetByPrefix(closedRoomKeys, prefix);
   }
   if (prefix.startsWith(ROOM_KEY_PREFIX)) {
     const codeEnd = prefix.indexOf(":", ROOM_KEY_PREFIX.length);
@@ -737,6 +778,26 @@ function pruneExpiredMemoryRateLimitKeys(now: number): void {
   }
 }
 
+function pruneExpiredMemoryClosedTombstones(now: number): void {
+  if (
+    now >= lastClosedTombstoneSweepAt &&
+    now - lastClosedTombstoneSweepAt < MEMORY_SWEEP_MIN_INTERVAL_MS
+  ) {
+    return;
+  }
+  lastClosedTombstoneSweepAt = now;
+  const expiredClosedKeys: string[] = [];
+  for (const key of closedRoomKeys) {
+    const entry = memoryStoreMap.get(key);
+    if (!entry || entry.expiresAt === undefined || now >= entry.expiresAt) {
+      expiredClosedKeys.push(key);
+    }
+  }
+  for (const key of expiredClosedKeys) {
+    deleteMemoryEntry(key);
+  }
+}
+
 function serializeMemoryEntryValue(entry: MemoryBlobEntry): string {
   if (entry.value !== undefined) {
     return entry.value;
@@ -826,6 +887,27 @@ function writeMemoryBlobEntry(
               limit: MAX_MEMORY_RATE_LIMIT_KEYS,
             },
           );
+        }
+      }
+    }
+  }
+  if (
+    key.startsWith(CLOSED_ROOM_KEY_PREFIX) &&
+    !memoryStoreMap.has(key) &&
+    closedRoomKeys.size >= MAX_MEMORY_CLOSED_TOMBSTONES
+  ) {
+    pruneExpiredMemoryClosedTombstones(now);
+    if (closedRoomKeys.size >= MAX_MEMORY_CLOSED_TOMBSTONES) {
+      const evictCount = Math.max(
+        MEMORY_CLOSED_TOMBSTONE_EVICT_BATCH,
+        closedRoomKeys.size - MAX_MEMORY_CLOSED_TOMBSTONES + 1,
+      );
+      let evicted = 0;
+      for (const oldestKey of closedRoomKeys) {
+        deleteMemoryEntry(oldestKey);
+        evicted += 1;
+        if (evicted >= evictCount) {
+          break;
         }
       }
     }
@@ -961,11 +1043,13 @@ export function resetMemoryStoreForTests(): void {
   roomKeyIndexes.clear();
   roomMetaCodes.clear();
   rateLimitKeys.clear();
+  closedRoomKeys.clear();
   memoryEtagCounter = 0;
   maxMemoryRooms = DEFAULT_MAX_MEMORY_ROOMS;
   memoryStoreSetCount = 0;
   lastRoomMetaSweepAt = -Infinity;
   lastRateLimitKeySweepAt = -Infinity;
+  lastClosedTombstoneSweepAt = -Infinity;
   storeOverrideForTests = null;
   if (activeRelayStore && activeRelayStore !== memoryStore) {
     void activeRelayStore.close();
@@ -1733,6 +1817,10 @@ function withInProcessIpRateLimitLock<T>(clientIp: string, fn: () => Promise<T>)
 
 function roomPrefix(code: string): string {
   return `${ROOM_KEY_PREFIX}${code}:`;
+}
+
+function closedRoomKey(code: string): string {
+  return `${CLOSED_ROOM_KEY_PREFIX}${code}`;
 }
 
 function broadcastKey(code: string): string {
@@ -2732,6 +2820,64 @@ async function deleteRoomKeys(store: BlobStoreLike, code: string): Promise<void>
   await Promise.all(blobs.map((blob) => store.delete(blob.key)));
 }
 
+async function writeClosedRoomTombstone(
+  store: BlobStoreLike,
+  code: string,
+  now = Date.now(),
+): Promise<void> {
+  await storeSetObject<ClosedRoomTombstone>(store, closedRoomKey(code), { closedAt: now });
+}
+
+function clearClosedRoomTombstone(store: BlobStoreLike, code: string): Promise<void> | undefined {
+  const key = closedRoomKey(code);
+  if (store === memoryStore) {
+    if (!memoryStoreMap.has(key)) {
+      return undefined;
+    }
+    return store.delete(key);
+  }
+  return storeGetObject<ClosedRoomTombstone>(store, key).then((existing) =>
+    existing ? store.delete(key) : undefined,
+  );
+}
+
+async function isRoomClosedTombstoneActive(
+  store: BlobStoreLike,
+  code: string,
+  now = Date.now(),
+): Promise<boolean> {
+  const key = closedRoomKey(code);
+  const tombstone = await storeGetObject<ClosedRoomTombstone>(store, key);
+  if (
+    !tombstone ||
+    typeof tombstone.closedAt !== "number" ||
+    !Number.isFinite(tombstone.closedAt)
+  ) {
+    return false;
+  }
+  if (now - tombstone.closedAt >= CLOSED_ROOM_TOMBSTONE_TTL_MS) {
+    await store.delete(key);
+    return false;
+  }
+  return true;
+}
+
+async function buildMissingRoomResponse(
+  store: BlobStoreLike,
+  code: string,
+  clientIp: string,
+  recordFailure = true,
+): Promise<RoomApiResult> {
+  const now = Date.now();
+  if (await isRoomClosedTombstoneActive(store, code, now)) {
+    return jsonResponse({ ok: false, error: "ROOM_CLOSED" }, 410);
+  }
+  if (recordFailure) {
+    recordIpLookupFailure(clientIp, now);
+  }
+  return jsonResponse({ ok: false, error: "ROOM_NOT_FOUND" }, 404);
+}
+
 interface LoadedRoomMeta {
   meta: RoomMeta;
   etag?: string;
@@ -3288,10 +3434,9 @@ async function loadAuthorizedHostRoom(
         response: missingResponse(),
       };
     }
-    recordIpLookupFailure(clientIp, Date.now());
     return {
       ok: false,
-      response: jsonResponse({ ok: false, error: "ROOM_NOT_FOUND" }, 404),
+      response: await buildMissingRoomResponse(store, code, clientIp, true),
     };
   }
   if (!tokensMatch(hostToken, loaded.meta.hostToken)) {
@@ -3355,12 +3500,9 @@ function runAuthorizedHostMetaCas(
             response: onMissingMeta(),
           };
         }
-        if (recordFailureOnReload) {
-          recordIpLookupFailure(clientIp, Date.now());
-        }
         return {
           committed: true,
-          response: jsonResponse({ ok: false, error: "ROOM_NOT_FOUND" }, 404),
+          response: await buildMissingRoomResponse(store, code, clientIp, recordFailureOnReload),
         };
       }
       if (!tokensMatch(hostToken, reloaded.meta.hostToken)) {
@@ -3758,6 +3900,10 @@ async function executeRoomRequest<T>(
               };
             }
 
+            const clearTombstonePromise = clearClosedRoomTombstone(store, code);
+            if (clearTombstonePromise) {
+              await clearTombstonePromise;
+            }
             return { committed: true, response: jsonResponse({ ok: true }) };
           });
         }
@@ -4587,6 +4733,7 @@ async function executeRoomRequest<T>(
 
           if (eligible.length === 0) {
             await deleteRoomKeys(store, code);
+            await writeClosedRoomTombstone(store, code, now);
             loggedHostEpoch = resolveRoomHostEpoch(auth.meta);
             loggedHandoffOutcome = "closed";
             return jsonResponse({ ok: true, closed: true });
@@ -4595,6 +4742,7 @@ async function executeRoomRequest<T>(
           const elected = eligible[0];
           if (!elected) {
             await deleteRoomKeys(store, code);
+            await writeClosedRoomTombstone(store, code, now);
             loggedHostEpoch = resolveRoomHostEpoch(auth.meta);
             loggedHandoffOutcome = "closed";
             return jsonResponse({ ok: true, closed: true });
@@ -4729,8 +4877,7 @@ async function executeRoomRequest<T>(
                 : Promise.resolve(null),
             ]);
             if (!meta) {
-              recordIpLookupFailure(clientIp, Date.now());
-              return jsonResponse({ ok: false, error: "ROOM_NOT_FOUND" }, 404);
+              return buildMissingRoomResponse(store, code, clientIp, true);
             }
 
             const isNewSender = !existingTokenEntry || !isNonEmptyString(existingTokenEntry.token);
@@ -5188,8 +5335,7 @@ async function executeRoomRequest<T>(
           ]);
           const meta = loadedMeta?.meta ?? null;
           if (!meta) {
-            recordIpLookupFailure(clientIp, Date.now());
-            return jsonResponse({ ok: false, error: "ROOM_NOT_FOUND" }, 404);
+            return buildMissingRoomResponse(store, code, clientIp, true);
           }
 
           if (
