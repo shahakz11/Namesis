@@ -9,6 +9,19 @@ import { createInputScreen } from "./screens/input";
 import { createLobbyScreen } from "./screens/lobby";
 import { createPodiumScreen } from "./screens/podium";
 
+vi.mock("canvas-confetti", () => {
+  const confettiFn = Object.assign(
+    vi.fn(() => null),
+    { reset: vi.fn() },
+  );
+  const confettiMock = Object.assign(confettiFn, {
+    create: vi.fn(() => confettiFn),
+  });
+  return {
+    default: confettiMock,
+  };
+});
+
 function makePlayer(overrides: Partial<Player> & { id: string; nickname: string }): Player {
   return {
     score: 0,
@@ -199,13 +212,20 @@ describe("WCAG 2.2 SC 4.1.2 stable toggle accessible names and desktop static ru
         },
       };
 
-      const podium = createPodiumScreen(room, "player", "guest_1", "https://namesis.app/", {
-        onPlayAgain: vi.fn(),
-        onReturnHome: vi.fn(),
-        onNotify: vi.fn(),
-        onPlayCue: vi.fn(),
-        onToggleReady: vi.fn(),
-      });
+      const podium = createPodiumScreen(
+        room,
+        "player",
+        "guest_1",
+        "https://namesis.app/",
+        {
+          onPlayAgain: vi.fn(),
+          onReturnHome: vi.fn(),
+          onNotify: vi.fn(),
+          onPlayCue: vi.fn(),
+          onToggleReady: vi.fn(),
+        },
+        { suppressCelebration: true },
+      );
 
       const expectedLabel = t("podium.readyForRematch");
       const readyBtn = podium.element.querySelector<HTMLButtonElement>("#btn-podium-ready")!;
