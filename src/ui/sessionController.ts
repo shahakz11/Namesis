@@ -5990,6 +5990,10 @@ export function createSessionController(shell: AppShellContext): SessionControll
     runLocaleRerender: (fn: () => void) => void;
   }): void => {
     const draftGuess = helpers.readDraft("#inp-guess");
+    const shadowGuessEl = root.querySelector<HTMLInputElement>("#inp-shadow-guess");
+    const draftShadowGuess = shadowGuessEl ? shadowGuessEl.value : null;
+    const customPresetNameEl = root.querySelector<HTMLInputElement>("#inp-custom-preset-name");
+    const draftCustomPresetName = customPresetNameEl ? customPresetNameEl.value : null;
     const hostNickEl = root.querySelector<HTMLInputElement>("#inp-host-nick");
     const draftHostNick =
       hostNickEl && (hostNickEl.value === "" || !relocalizeDefaultNickname(hostNickEl.value))
@@ -6070,6 +6074,15 @@ export function createSessionController(shell: AppShellContext): SessionControll
     }
 
     if (draftGuess) helpers.restoreDraft("#inp-guess", draftGuess);
+    if (draftShadowGuess !== null) {
+      if (!root.querySelector<HTMLInputElement>("#inp-shadow-guess")) {
+        root.querySelector<HTMLButtonElement>("#btn-edit-shadow-guess")?.click();
+      }
+      helpers.restoreDraft("#inp-shadow-guess", draftShadowGuess);
+    }
+    if (draftCustomPresetName !== null) {
+      helpers.restoreDraft("#inp-custom-preset-name", draftCustomPresetName);
+    }
     if (draftHostNick !== null) helpers.restoreDraft("#inp-host-nick", draftHostNick);
     if (draftGuestNick !== null) {
       if (!root.querySelector<HTMLInputElement>("#inp-guest-nick")) {

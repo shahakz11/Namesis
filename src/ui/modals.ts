@@ -1342,6 +1342,7 @@ export function openDailySummaryModal(
           rounds: result.rounds,
           shareUrl,
           rank: result.rank,
+          isArchive,
         },
         country,
         activeLocale,
