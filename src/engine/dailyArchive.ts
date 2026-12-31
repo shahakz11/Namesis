@@ -1,4 +1,9 @@
-import { DAILY_LAUNCH_DATE_KEY, getDailyPuzzleNumber, isValidDailyDateKey } from "./dailyDate";
+import {
+  DAILY_LAUNCH_DATE_KEY,
+  getDailyPuzzleNumber,
+  getPreviousDateKey,
+  isValidDailyDateKey,
+} from "./dailyDate";
 
 export const DAILY_ARCHIVE_WINDOW_DAYS = 30 as const;
 
@@ -172,4 +177,150 @@ export function buildDailyArchiveMonthGrid(
     prevMonthKey: hasPrevMonth ? shiftArchiveMonthKey(clampedMonthKey, -1) : null,
     nextMonthKey: hasNextMonth ? shiftArchiveMonthKey(clampedMonthKey, 1) : null,
   };
+}
+
+export type DailyCompletedDateKeys = ReadonlySet<string> | Readonly<Record<string, unknown>>;
+
+export interface FindUnplayedDailyOptions {
+  excludeDateKey?: string | null;
+}
+
+export interface FindRandomUnplayedDailyOptions extends FindUnplayedDailyOptions {
+  random?: () => number;
+}
+
+export interface NearestUnplayedMonthResult {
+  monthKey: string;
+  dateKey: string;
+}
+
+function isDateKeyCompleted(completedDateKeys: DailyCompletedDateKeys, dateKey: string): boolean {
+  if (completedDateKeys instanceof Set) {
+    return completedDateKeys.has(dateKey);
+  }
+  return (
+    Object.hasOwn(completedDateKeys, dateKey) &&
+    Boolean((completedDateKeys as Record<string, unknown>)[dateKey])
+  );
+}
+
+/**
+ * Scans `[DAILY_LAUNCH_DATE_KEY, todayDateKey]` in reverse chronological order
+ * and returns the most recent unplayed date key not present in `completedDateKeys`
+ * (and not matching `options.excludeDateKey`), or `null` if all archive days are completed.
+ */
+export function findNextUnplayedDailyDateKey(
+  todayDateKey: string,
+  completedDateKeys: DailyCompletedDateKeys,
+  options: FindUnplayedDailyOptions = {},
+): string | null {
+  if (!isValidDailyDateKey(todayDateKey) || todayDateKey < DAILY_LAUNCH_DATE_KEY) {
+    return null;
+  }
+
+  const excludeDateKey = options.excludeDateKey ?? null;
+  let cursor = todayDateKey;
+  while (cursor >= DAILY_LAUNCH_DATE_KEY) {
+    if (cursor !== excludeDateKey && !isDateKeyCompleted(completedDateKeys, cursor)) {
+      return cursor;
+    }
+    if (cursor === DAILY_LAUNCH_DATE_KEY) {
+      break;
+    }
+    cursor = getPreviousDateKey(cursor);
+  }
+  return null;
+}
+
+/**
+ * Collects all unplayed archive date keys in `[DAILY_LAUNCH_DATE_KEY, todayDateKey]`
+ * (in reverse chronological order, skipping `options.excludeDateKey`) and picks one
+ * uniformly using `options.random` (defaults to `Math.random`), or returns `null`
+ * when every archive day in the window is completed.
+ */
+export function findRandomUnplayedDailyDateKey(
+  todayDateKey: string,
+  completedDateKeys: DailyCompletedDateKeys,
+  options: FindRandomUnplayedDailyOptions = {},
+): string | null {
+  if (!isValidDailyDateKey(todayDateKey) || todayDateKey < DAILY_LAUNCH_DATE_KEY) {
+    return null;
+  }
+
+  const excludeDateKey = options.excludeDateKey ?? null;
+  const unplayed: string[] = [];
+  let cursor = todayDateKey;
+  while (cursor >= DAILY_LAUNCH_DATE_KEY) {
+    if (cursor !== excludeDateKey && !isDateKeyCompleted(completedDateKeys, cursor)) {
+      unplayed.push(cursor);
+    }
+    if (cursor === DAILY_LAUNCH_DATE_KEY) {
+      break;
+    }
+    cursor = getPreviousDateKey(cursor);
+  }
+
+  if (unplayed.length === 0) {
+    return null;
+  }
+
+  const rng = options.random ?? Math.random;
+  const raw = rng();
+  const normalized = Number.isFinite(raw) ? Math.min(0.999999999999, Math.max(0, raw)) : 0;
+  const index = Math.floor(normalized * unplayed.length);
+  return unplayed[index] ?? unplayed[0] ?? null;
+}
+
+/**
+ * Finds the nearest archive month to `activeMonthKey` that contains at least one unplayed
+ * puzzle within `[DAILY_LAUNCH_DATE_KEY, todayDateKey]`, returning `{ monthKey, dateKey }`
+ * where `dateKey` is the most recent unplayed puzzle in that month.
+ * Ties in month distance prefer the more recent month. Returns `null` when all puzzles are completed.
+ */
+export function findNearestMonthWithUnplayedDaily(
+  activeMonthKey: string,
+  todayDateKey: string,
+  completedDateKeys: DailyCompletedDateKeys,
+  options: FindUnplayedDailyOptions = {},
+): NearestUnplayedMonthResult | null {
+  const clampedActive = clampArchiveMonthKey(activeMonthKey, todayDateKey);
+  if (!clampedActive) return null;
+  const activeParsed = parseArchiveMonthKey(clampedActive);
+  if (!activeParsed) return null;
+
+  const excludeDateKey = options.excludeDateKey ?? null;
+  const newestUnplayedByMonth = new Map<string, string>();
+  let cursor = todayDateKey;
+  while (cursor >= DAILY_LAUNCH_DATE_KEY) {
+    if (cursor !== excludeDateKey && !isDateKeyCompleted(completedDateKeys, cursor)) {
+      const mk = cursor.slice(0, 7);
+      if (!newestUnplayedByMonth.has(mk)) {
+        newestUnplayedByMonth.set(mk, cursor);
+      }
+    }
+    if (cursor === DAILY_LAUNCH_DATE_KEY) {
+      break;
+    }
+    cursor = getPreviousDateKey(cursor);
+  }
+
+  if (newestUnplayedByMonth.size === 0) {
+    return null;
+  }
+
+  const activeTotalMonths = activeParsed.year * 12 + activeParsed.month;
+  let best: NearestUnplayedMonthResult | null = null;
+  let bestDistance = Number.POSITIVE_INFINITY;
+
+  for (const [monthKey, dateKey] of newestUnplayedByMonth) {
+    const parsed = parseArchiveMonthKey(monthKey);
+    if (!parsed) continue;
+    const distance = Math.abs(parsed.year * 12 + parsed.month - activeTotalMonths);
+    if (distance < bestDistance) {
+      bestDistance = distance;
+      best = { monthKey, dateKey };
+    }
+  }
+
+  return best;
 }

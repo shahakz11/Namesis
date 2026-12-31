@@ -142,6 +142,7 @@ export const deferredHeCatalog = {
   "podium.trophyScore": "{score} נק׳",
   "podium.shareDailySpoilerFree": "שתף אתגר יומי ללא ספוילרים",
   "podium.dailyHubBtn": "ארכיון 30 ימים וסטטיסטיקה",
+  "podium.playNextUnplayed": "שחק/י את האתגר הבא שטרם שוחק",
   "podium.topThreeAria": "שלושת המקומות הראשונים",
   "podium.rarestOverallDetail": "השם הכי נדיר במשחק • הוגש ע״י {nickname}",
   "podium.mostCommonOverallDetail": "השם הכי נפוץ במשחק • הוגש ע״י {nickname}",
@@ -315,6 +316,13 @@ export const deferredHeCatalog = {
   "modals.daily.hubTitlePrefix": "ארכיון וסטטיסטיקה ",
   "modals.daily.closeHubAria": "סגירת חלון ארכיון וסטטיסטיקה",
   "modals.daily.backupTransferBtn": "גיבוי והעברה",
+  "modals.daily.unplayedOnlyFilter": "טרם שוחקו בלבד",
+  "modals.daily.playNextUnplayed": "שחק/י את הבא",
+  "modals.daily.allCaughtUp": "השלמת הכל! כל אתגרי הארכיון הושלמו.",
+  "modals.daily.noUnplayedInMonth": "כל האתגרים בחודש זה הושלמו.",
+  "modals.daily.jumpToUnplayedMonth": "מעבר אל {monthLabel}",
+  "modals.daily.filterEnabledSr": "מציג אתגרים שטרם שוחקו בלבד",
+  "modals.daily.filterDisabledSr": "מציג את כל האתגרים",
 
   // Backup & Transfer modal
   "modals.backup.title": "גיבוי והעברה",

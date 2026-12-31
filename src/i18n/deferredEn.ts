@@ -148,6 +148,7 @@ export const deferredEnCatalog: Record<DeferredTranslationKey, string> = {
   "podium.trophyScore": "{score} pts",
   "podium.shareDailySpoilerFree": "Share Spoiler-Free Daily Result",
   "podium.dailyHubBtn": "30-Day Archive & Stats",
+  "podium.playNextUnplayed": "Play Next Unplayed",
   "podium.topThreeAria": "Top three finishers",
   "podium.rarestOverallDetail": "Rarest name of the game • Picked by {nickname}",
   "podium.mostCommonOverallDetail": "Most common name of the game • Picked by {nickname}",
@@ -326,6 +327,13 @@ export const deferredEnCatalog: Record<DeferredTranslationKey, string> = {
   "modals.daily.hubTitlePrefix": "Archive & Stats ",
   "modals.daily.closeHubAria": "Close archive and stats dialog",
   "modals.daily.backupTransferBtn": "Backup & Transfer",
+  "modals.daily.unplayedOnlyFilter": "Unplayed only",
+  "modals.daily.playNextUnplayed": "Play Next Unplayed",
+  "modals.daily.allCaughtUp": "All caught up! Every archive puzzle is completed.",
+  "modals.daily.noUnplayedInMonth": "All puzzles in this month are completed.",
+  "modals.daily.jumpToUnplayedMonth": "Jump to {monthLabel}",
+  "modals.daily.filterEnabledSr": "Showing unplayed puzzles only",
+  "modals.daily.filterDisabledSr": "Showing all puzzles",
 
   // Backup & Transfer modal
   "modals.backup.title": "Backup & Transfer",
