@@ -13,7 +13,10 @@ import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { brotliCompress, gzip, constants as zlibConstants } from "node:zlib";
 import { extractClientIpFromHeaders } from "./clientIp.js";
-import handleHealthRequest, { handleReadyRequest } from "./health.js";
+import handleHealthRequest, {
+  handleReadyRequest,
+  type SseStreamMetricsSnapshot,
+} from "./health.js";
 import {
   type ActiveLogLevel,
   type CloudLogSeverity,
@@ -466,6 +469,7 @@ interface ServerLifecycleLogRecord {
   readonly draining?: boolean;
   readonly exitCode?: number;
   readonly timedOut?: boolean;
+  readonly closedStreams?: number;
   readonly errorName?: string;
   readonly errorMessage?: string;
 }
@@ -483,6 +487,7 @@ interface ServerStreamLogRecord {
   readonly ok: boolean;
   readonly activeStreams: number;
   readonly ipHash: string;
+  readonly durationMs?: number;
   readonly reason?: string;
   readonly errorName?: string;
   readonly errorMessage?: string;
@@ -898,6 +903,7 @@ interface RegisteredSseStream {
   readonly path: string;
   readonly res: ServerResponse;
   readonly write: (chunk: string) => boolean;
+  readonly closeDeadSocket: (reason: string) => void;
   readonly closeForShutdown: (reconnectFrame: string, reason: string) => void;
 }
 
@@ -936,6 +942,11 @@ export class SseStreamRegistry {
   private readonly activeStreams = new Set<RegisteredSseStream>();
   private readonly perIpCounts = new Map<string, number>();
   private keepaliveTimer: ReturnType<typeof setInterval> | null = null;
+  private openedStreamsCount = 0;
+  private globalRejectionsCount = 0;
+  private perIpRejectionsCount = 0;
+  private drainingRejectionsCount = 0;
+  private deadSocketCleanupsCount = 0;
   readonly maxGlobalStreams: number;
   readonly maxPerIpStreams: number;
   readonly keepaliveIntervalMs: number;
@@ -968,6 +979,42 @@ export class SseStreamRegistry {
     return this.perIpCounts.get(ipKey) ?? 0;
   }
 
+  recordRejection(reason: "global_limit" | "per_ip_limit" | "draining"): void {
+    if (reason === "global_limit") {
+      this.globalRejectionsCount += 1;
+    } else if (reason === "per_ip_limit") {
+      this.perIpRejectionsCount += 1;
+    } else {
+      this.drainingRejectionsCount += 1;
+    }
+  }
+
+  recordDeadSocketCleanup(): void {
+    this.deadSocketCleanupsCount += 1;
+  }
+
+  getMetricsSnapshot(): SseStreamMetricsSnapshot {
+    const activeStreams = this.activeStreams.size;
+    const utilizationPercent =
+      this.maxGlobalStreams > 0
+        ? Math.min(
+            100,
+            Math.max(0, Math.round((activeStreams / this.maxGlobalStreams) * 10000) / 100),
+          )
+        : 100;
+    return {
+      activeStreams,
+      maxGlobalStreams: this.maxGlobalStreams,
+      maxPerIpStreams: this.maxPerIpStreams,
+      utilizationPercent,
+      openedStreams: this.openedStreamsCount,
+      globalRejections: this.globalRejectionsCount,
+      perIpRejections: this.perIpRejectionsCount,
+      drainingRejections: this.drainingRejectionsCount,
+      deadSocketCleanups: this.deadSocketCleanupsCount,
+    };
+  }
+
   checkCapacity(ipKey: string): "ok" | "global_limit" | "per_ip_limit" {
     if (this.activeStreams.size >= this.maxGlobalStreams) {
       return "global_limit";
@@ -983,6 +1030,7 @@ export class SseStreamRegistry {
       return;
     }
     this.activeStreams.add(stream);
+    this.openedStreamsCount += 1;
     this.perIpCounts.set(stream.ipKey, (this.perIpCounts.get(stream.ipKey) ?? 0) + 1);
     this.ensureKeepaliveTimer();
   }
@@ -1031,7 +1079,7 @@ export class SseStreamRegistry {
           stream.res.destroyed ||
           !stream.write(SSE_KEEPALIVE_FRAME)
         ) {
-          this.unregister(stream);
+          stream.closeDeadSocket("keepalive_dead_socket");
         }
       }
     }, this.keepaliveIntervalMs);
@@ -1071,6 +1119,7 @@ async function handleSseStreamRoute(
   }
 
   if (options.isDraining()) {
+    options.streamRegistry.recordRejection("draining");
     sendEarlyApiRejection(req, res, 503, "SERVER_DRAINING", requestId, pathname, {
       "Retry-After": "2",
     });
@@ -1082,12 +1131,14 @@ async function handleSseStreamRoute(
   });
   const capacity = options.streamRegistry.checkCapacity(clientIp);
   if (capacity === "global_limit") {
+    options.streamRegistry.recordRejection("global_limit");
     sendEarlyApiRejection(req, res, 503, "SSE_CAPACITY_EXCEEDED", requestId, pathname, {
       "Retry-After": "5",
     });
     return;
   }
   if (capacity === "per_ip_limit") {
+    options.streamRegistry.recordRejection("per_ip_limit");
     sendEarlyApiRejection(req, res, 429, "SSE_TOO_MANY_STREAMS", requestId, pathname, {
       "Retry-After": "5",
     });
@@ -1111,13 +1162,18 @@ async function handleSseStreamRoute(
   res.setHeader("X-Request-Id", requestId);
   res.flushHeaders();
 
+  const openedAtMs = Date.now();
   const safePath = sanitizeLoggedPath(pathname);
   const ipHash = hashRelayIdentifier("ip", clientIp);
   const closeListeners = new Set<() => void>();
   let closed = false;
 
   const writeChunk = (chunk: string): boolean => {
-    if (closed || res.writableEnded || res.destroyed) {
+    if (closed) {
+      return false;
+    }
+    if (res.writableEnded || res.destroyed) {
+      cleanup("write_closed_socket", false, "close", true);
       return false;
     }
     try {
@@ -1125,7 +1181,7 @@ async function handleSseStreamRoute(
       return true;
     } catch {
       // benign-catch: broken client socket triggers stream cleanup
-      cleanup("write_error", false);
+      cleanup("write_error", false, "close", true);
       return false;
     }
   };
@@ -1137,6 +1193,9 @@ async function handleSseStreamRoute(
     path: safePath,
     res,
     write: writeChunk,
+    closeDeadSocket: (reason: string) => {
+      cleanup(reason, false, "close", true);
+    },
     closeForShutdown: (reconnectFrame: string, reason: string) => {
       if (closed) {
         return;
@@ -1162,6 +1221,7 @@ async function handleSseStreamRoute(
     reason: string,
     endResponse: boolean,
     logAction: "close" | "shutdown_close" = "close",
+    isDeadSocket = false,
   ): void => {
     if (closed) {
       return;
@@ -1169,6 +1229,9 @@ async function handleSseStreamRoute(
     closed = true;
     detachSocketListeners();
     options.streamRegistry.unregister(registeredStream);
+    if (isDeadSocket) {
+      options.streamRegistry.recordDeadSocketCleanup();
+    }
 
     if (endResponse && !res.writableEnded && !res.destroyed) {
       try {
@@ -1187,6 +1250,7 @@ async function handleSseStreamRoute(
     }
     closeListeners.clear();
 
+    const durationMs = Math.max(0, Date.now() - openedAtMs);
     const level: ActiveLogLevel = "info";
     if (serverLogger.shouldEmit(level)) {
       serverLogger.emit({
@@ -1202,6 +1266,7 @@ async function handleSseStreamRoute(
         ok: true,
         activeStreams: options.streamRegistry.activeCount,
         ipHash,
+        durationMs,
         reason,
       });
     }
@@ -1795,10 +1860,21 @@ export function createAppServer(options?: AppServerOptions): Server {
         }
 
         if (pathname === "/api/health") {
-          await handleWebApiHandler(req, res, "/api/health", requestId, handleHealthRequest, {
-            allowedMethods: ["GET", "HEAD"],
-            maxBodyBytes: 0,
-          });
+          await handleWebApiHandler(
+            req,
+            res,
+            "/api/health",
+            requestId,
+            (webReq) =>
+              handleHealthRequest(webReq, {
+                requestId,
+                getSseMetrics: () => sseStreamRegistry.getMetricsSnapshot(),
+              }),
+            {
+              allowedMethods: ["GET", "HEAD"],
+              maxBodyBytes: 0,
+            },
+          );
           return;
         }
 
@@ -1814,6 +1890,7 @@ export function createAppServer(options?: AppServerOptions): Server {
                 requestId,
                 isDraining: isDrainingFn,
                 isIndexHtmlReadable: () => indexHtmlReadable,
+                getSseMetrics: () => sseStreamRegistry.getMetricsSnapshot(),
               });
             },
             {
@@ -2128,6 +2205,7 @@ export function registerServerLifecycle(
     shutdownPromise = new Promise<void>((resolveShutdown) => {
       let finished = false;
       let timeoutHandle: ReturnType<typeof setTimeout> | null = null;
+      let closedStreams = 0;
 
       const finalize = (finalExitCode: number, timedOut: boolean, closeErr?: Error): void => {
         if (finished) return;
@@ -2151,6 +2229,7 @@ export function registerServerLifecycle(
             draining: true,
             exitCode: finalExitCode,
             timedOut,
+            closedStreams,
             errorName,
             errorMessage,
           });
@@ -2167,6 +2246,7 @@ export function registerServerLifecycle(
             draining: true,
             exitCode: finalExitCode,
             timedOut: true,
+            closedStreams,
           });
         } else {
           serverLogger.emit({
@@ -2181,6 +2261,7 @@ export function registerServerLifecycle(
             draining: true,
             exitCode: finalExitCode,
             timedOut: false,
+            closedStreams,
           });
         }
 
@@ -2203,7 +2284,7 @@ export function registerServerLifecycle(
       };
 
       if (!server.listening) {
-        activeStreamRegistry?.closeAllForShutdown(reason);
+        closedStreams = activeStreamRegistry?.closeAllForShutdown(reason) ?? 0;
         closeStoreAndFinalize(exitCode);
         return;
       }
@@ -2217,7 +2298,7 @@ export function registerServerLifecycle(
       server.close((closeErr) => {
         closeStoreAndFinalize(closeErr ? 1 : exitCode, closeErr ?? undefined);
       });
-      activeStreamRegistry?.closeAllForShutdown(reason);
+      closedStreams = activeStreamRegistry?.closeAllForShutdown(reason) ?? 0;
       server.closeIdleConnections?.();
     });
 
