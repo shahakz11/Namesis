@@ -39,6 +39,7 @@ export const heCatalog = {
   "nav.unmuteTitle": "הפעל צלילים (Alt+M)",
   "nav.mutedToast": "הצלילים הושתקו",
   "nav.unmutedToast": "הצלילים הופעלו",
+  "nav.fullscreen": "מסך מלא",
   "nav.fullscreenEnter": "מסך מלא",
   "nav.fullscreenExit": "יציאה ממסך מלא",
   "nav.fullscreenEnterTitle": "מעבר למסך מלא (F)",

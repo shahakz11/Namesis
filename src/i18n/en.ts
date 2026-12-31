@@ -42,6 +42,7 @@ export const enCatalog: Record<TranslationKey, string> = {
   "nav.unmuteTitle": "Unmute sounds (Alt+M)",
   "nav.mutedToast": "Sounds muted",
   "nav.unmutedToast": "Sounds enabled",
+  "nav.fullscreen": "Fullscreen",
   "nav.fullscreenEnter": "Enter fullscreen",
   "nav.fullscreenExit": "Exit fullscreen",
   "nav.fullscreenEnterTitle": "Enter fullscreen (F)",

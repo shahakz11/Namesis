@@ -128,54 +128,56 @@ describe("createInputScreen compact mobile sticky timer and rule bar", () => {
       onKickPlayer: vi.fn(),
     });
 
-    // Keyboard closed at 390x844 -> spacious layout
+    // Keyboard closed at 390x844 -> spacious layout renders static <p>
     expect(view.element.dataset.compactMobile).toBe("false");
 
-    const desc = view.element.querySelector<HTMLButtonElement>(".input-rule-desc");
-    expect(desc).not.toBeNull();
-    expect(desc?.tagName).toBe("BUTTON");
-    expect(desc?.type).toBe("button");
-    expect(desc?.disabled).toBe(true);
-    expect(desc?.getAttribute("aria-expanded")).toBe("false");
-    expect(desc?.dataset.ruleExpanded).toBe("false");
+    const staticDesc = view.element.querySelector<HTMLElement>(".input-rule-desc");
+    expect(staticDesc).not.toBeNull();
+    expect(staticDesc?.tagName).toBe("P");
+    expect(staticDesc?.hasAttribute("disabled")).toBe(false);
+    expect(staticDesc?.hasAttribute("aria-expanded")).toBe(false);
     expect(
-      desc?.querySelector(".input-rule-desc-text")?.textContent?.trim().length,
+      staticDesc?.querySelector(".input-rule-desc-text")?.textContent?.trim().length,
     ).toBeGreaterThan(0);
-    const chevron = desc?.querySelector("svg.input-rule-desc-chevron");
-    expect(chevron).not.toBeNull();
-    expect(chevron?.getAttribute("aria-hidden")).toBe("true");
-
-    // Clicking while disabled outside compact mode must not expand
-    desc?.click();
-    expect(desc?.dataset.ruleExpanded).toBe("false");
-    expect(desc?.getAttribute("aria-expanded")).toBe("false");
+    expect(staticDesc?.querySelector("svg.input-rule-desc-chevron")).toBeNull();
 
     // Keyboard opens: visualViewport shrinks from 844 to 560 (delta = 284 > 150)
     vv.height = 560;
     vv.dispatchEvent(new Event("resize"));
     expect(view.element.dataset.compactMobile).toBe("true");
-    expect(desc?.disabled).toBe(false);
-    expect(desc?.getAttribute("aria-expanded")).toBe("false");
+    const compactDesc = view.element.querySelector<HTMLButtonElement>(".input-rule-desc");
+    expect(compactDesc).not.toBeNull();
+    expect(compactDesc?.tagName).toBe("BUTTON");
+    expect(compactDesc?.type).toBe("button");
+    expect(compactDesc?.disabled).toBe(false);
+    expect(compactDesc?.getAttribute("aria-expanded")).toBe("false");
+    expect(compactDesc?.dataset.ruleExpanded).toBe("false");
+    const chevron = compactDesc?.querySelector("svg.input-rule-desc-chevron");
+    expect(chevron).not.toBeNull();
+    expect(chevron?.getAttribute("aria-hidden")).toBe("true");
 
     // Tap rule description to expand, collapse, expand again, then close keyboard and confirm reset
-    desc?.click();
-    expect(desc?.dataset.ruleExpanded).toBe("true");
-    expect(desc?.getAttribute("aria-expanded")).toBe("true");
+    compactDesc?.click();
+    expect(compactDesc?.dataset.ruleExpanded).toBe("true");
+    expect(compactDesc?.getAttribute("aria-expanded")).toBe("true");
 
-    desc?.click();
-    expect(desc?.dataset.ruleExpanded).toBe("false");
-    expect(desc?.getAttribute("aria-expanded")).toBe("false");
+    compactDesc?.click();
+    expect(compactDesc?.dataset.ruleExpanded).toBe("false");
+    expect(compactDesc?.getAttribute("aria-expanded")).toBe("false");
 
-    desc?.click();
-    expect(desc?.dataset.ruleExpanded).toBe("true");
-    expect(desc?.getAttribute("aria-expanded")).toBe("true");
+    compactDesc?.click();
+    expect(compactDesc?.dataset.ruleExpanded).toBe("true");
+    expect(compactDesc?.getAttribute("aria-expanded")).toBe("true");
 
     vv.height = 844;
     vv.dispatchEvent(new Event("resize"));
     expect(view.element.dataset.compactMobile).toBe("false");
-    expect(desc?.disabled).toBe(true);
-    expect(desc?.dataset.ruleExpanded).toBe("false");
-    expect(desc?.getAttribute("aria-expanded")).toBe("false");
+    const restoredDesc = view.element.querySelector<HTMLElement>(".input-rule-desc");
+    expect(restoredDesc?.tagName).toBe("P");
+    expect(restoredDesc?.hasAttribute("disabled")).toBe(false);
+    expect(restoredDesc?.hasAttribute("aria-expanded")).toBe(false);
+    expect(compactDesc?.dataset.ruleExpanded).toBe("false");
+    expect(compactDesc?.getAttribute("aria-expanded")).toBe("false");
 
     view.dispose();
   });
@@ -189,10 +191,10 @@ describe("createInputScreen compact mobile sticky timer and rule bar", () => {
     });
 
     expect(view.element.dataset.compactMobile).toBe("false");
-    const desc = view.element.querySelector<HTMLButtonElement>(".input-rule-desc");
-    expect(desc?.tagName).toBe("BUTTON");
-    expect(desc?.disabled).toBe(true);
-    expect(desc?.getAttribute("aria-expanded")).toBe("false");
+    const desc = view.element.querySelector<HTMLElement>(".input-rule-desc");
+    expect(desc?.tagName).toBe("P");
+    expect(desc?.hasAttribute("disabled")).toBe(false);
+    expect(desc?.hasAttribute("aria-expanded")).toBe(false);
     view.dispose();
   });
 

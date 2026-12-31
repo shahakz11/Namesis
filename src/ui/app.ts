@@ -1432,7 +1432,7 @@ export function mountNamesisApp(
     const isFullscreen = Boolean(document.fullscreenElement);
     syncToggleButton(fullscreenBtn, {
       pressed: isFullscreen,
-      ariaLabel: isFullscreen ? t("nav.fullscreenExit") : t("nav.fullscreenEnter"),
+      ariaLabel: t("nav.fullscreen"),
       title: isFullscreen ? t("nav.fullscreenExitTitle") : t("nav.fullscreenEnterTitle"),
     });
     fullscreenBtn.replaceChildren(

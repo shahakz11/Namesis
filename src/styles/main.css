@@ -661,7 +661,7 @@ dialog::backdrop {
   box-shadow: 0 0 8px rgba(245, 158, 11, 0.3);
 }
 
-/* Base reset for semantic rule disclosure button outside compact mobile mode */
+/* Shared base styles for static desktop <p> and compact mobile <button> rule descriptions */
 .input-rule-desc {
   display: block;
   width: 100%;
@@ -672,11 +672,6 @@ dialog::backdrop {
   font-family: inherit;
   text-align: center;
   appearance: none;
-}
-
-.input-rule-desc:disabled {
-  cursor: default;
-  opacity: 1;
 }
 
 .input-rule-desc-chevron {
