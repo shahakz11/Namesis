@@ -280,7 +280,7 @@ function createAccessibleDialog(container: HTMLElement, config: DialogConfig): M
       "div",
       {
         className:
-          "shrink-0 flex items-center justify-between gap-3 pb-4 border-b border-slate-700/60",
+          "namesis-dialog-header shrink-0 flex items-center justify-between gap-3 pb-4 border-b border-slate-700/60",
       },
       el(
         "div",
@@ -312,7 +312,7 @@ function createAccessibleDialog(container: HTMLElement, config: DialogConfig): M
     scrollWrapper = el(
       "div",
       {
-        className: "relative flex-1 min-h-0 flex flex-col",
+        className: "namesis-dialog-scroll-wrapper relative flex-1 min-h-0 flex flex-col",
         attrs: { "data-scroll-fade": "false" },
       },
       scrollBody,
@@ -323,7 +323,13 @@ function createAccessibleDialog(container: HTMLElement, config: DialogConfig): M
       header,
       scrollWrapper,
       ...(config.footer
-        ? [el("div", { className: "shrink-0 pt-3 border-t border-slate-700/60" }, config.footer)]
+        ? [
+            el(
+              "div",
+              { className: "namesis-dialog-footer shrink-0 pt-3 border-t border-slate-700/60" },
+              config.footer,
+            ),
+          ]
         : []),
     ];
   }
@@ -332,7 +338,7 @@ function createAccessibleDialog(container: HTMLElement, config: DialogConfig): M
     "dialog",
     {
       id: config.id,
-      className: `namesis-dialog namesis-dialog-max-h glass-card-highlight w-[calc(100%-2rem)] ${config.maxWidthClass ?? "max-w-lg"} rounded-3xl ${config.centered ? "p-6" : "p-5 sm:p-6"} shadow-2xl flex flex-col overflow-hidden text-slate-50`,
+      className: `namesis-dialog namesis-dialog-max-h glass-card-highlight w-[calc(100%-0.5rem)] sm:w-[calc(100%-2rem)] ${config.maxWidthClass ?? "max-w-lg"} rounded-3xl ${config.centered ? "p-6" : "px-2.5 py-5 sm:p-6"} shadow-2xl flex flex-col overflow-hidden text-slate-50`,
       attrs: {
         role,
         "aria-modal": "true",
@@ -1592,8 +1598,26 @@ export function openDailyHubModal(
     statsPanelContent,
   );
 
+  const setFooterHint = (target: HTMLElement, text: string): void => {
+    const parts = text.split(" • ");
+    if (parts.length <= 1) {
+      target.textContent = text;
+      return;
+    }
+    const children: DomChild[] = [];
+    parts.forEach((part, idx) => {
+      if (idx > 0) {
+        children.push(" ", decorativeSeparator(""), " ");
+      }
+      children.push(part);
+    });
+    target.replaceChildren();
+    appendChildren(target, children);
+  };
+
   // --- Archive Panel (Monthly Calendar) ---
   let archivePanelChildren: DomChild[];
+  let selectedDayBar: HTMLElement | null = null;
 
   if (!monthBounds || !todayMonthKey || availableMonthKeys.length === 0) {
     archivePanelChildren = [
@@ -1639,7 +1663,7 @@ export function openDailyHubModal(
       {
         id: "daily-archive-month-select",
         className:
-          "min-h-[44px] rounded-xl bg-white/[0.05] hover:bg-white/[0.09] border border-white/10 px-3 py-1.5 text-sm font-bold text-white cursor-pointer transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400",
+          "min-h-[44px] rounded-xl bg-white/[0.05] hover:bg-white/[0.09] border border-white/10 px-2 sm:px-3 py-1.5 text-xs sm:text-sm font-bold text-white cursor-pointer transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400",
         attrs: {
           "aria-label": t("modals.daily.monthSelectAria"),
         },
@@ -1668,13 +1692,13 @@ export function openDailyHubModal(
     const monthCounterBadge = el("span", {
       id: "daily-archive-month-counter",
       className:
-        "px-2.5 py-1 rounded-full bg-amber-400/15 border border-amber-400/30 text-amber-300 text-xs font-bold tracking-tight tabular-nums whitespace-nowrap",
+        "px-2 sm:px-2.5 py-1 rounded-full bg-amber-400/15 border border-amber-400/30 text-amber-300 text-[11px] sm:text-xs font-bold tracking-tight tabular-nums whitespace-nowrap",
     });
 
     const weekdayHeaderRow = el(
       "div",
       {
-        className: "grid grid-cols-7 gap-1.5 text-center pt-0.5",
+        className: "grid grid-cols-7 gap-1 sm:gap-1.5 text-center pt-0.5",
         attrs: { "aria-hidden": "true" },
       },
       ...ARCHIVE_WEEKDAY_KEYS.map((key) =>
@@ -1687,7 +1711,7 @@ export function openDailyHubModal(
 
     const calendarGridEl = el("div", {
       id: "daily-hub-archive-grid",
-      className: "grid grid-cols-7 gap-1.5",
+      className: "grid grid-cols-7 gap-1 sm:gap-1.5",
       attrs: { role: "group" },
     });
 
@@ -1704,12 +1728,12 @@ export function openDailyHubModal(
       attrs: { type: "button" },
     });
 
-    const selectedDayBar = el(
+    selectedDayBar = el(
       "div",
       {
         id: "daily-archive-selected-bar",
         className:
-          "bg-slate-900/80 border border-white/10 rounded-xl px-3.5 py-3 flex items-center justify-between gap-3",
+          "bg-slate-900/80 border border-white/10 rounded-xl px-3.5 py-2.5 flex items-center justify-between gap-3",
         dataset: { purpose: "selected-day-detail" },
       },
       el(
@@ -2130,10 +2154,10 @@ export function openDailyHubModal(
 
     const navBar = el(
       "div",
-      { className: "flex items-center justify-between gap-2 flex-wrap" },
+      { className: "flex items-center justify-between gap-1.5 sm:gap-2 flex-wrap" },
       el(
         "div",
-        { className: "flex items-center gap-1.5" },
+        { className: "flex items-center gap-1 sm:gap-1.5" },
         prevMonthBtn,
         monthSelect,
         nextMonthBtn,
@@ -2141,17 +2165,23 @@ export function openDailyHubModal(
       el("div", { className: "flex items-center gap-2 ms-auto" }, jumpTodayBtn, monthCounterBadge),
     );
 
+    const streakCaptionEl = el("p", {
+      id: "daily-archive-streak-caption",
+      className: "text-center text-[11px] leading-snug text-slate-400 pt-0.5",
+    });
+    setFooterHint(streakCaptionEl, t("modals.daily.footerArchiveHint"));
+
     archivePanelChildren = [
       el(
         "section",
         {
-          className: "flex flex-col gap-3",
+          className: "flex flex-col gap-2.5 sm:gap-3",
           attrs: { "aria-label": t("modals.daily.calendarRegionAria") },
         },
         navBar,
         weekdayHeaderRow,
         calendarGridEl,
-        selectedDayBar,
+        streakCaptionEl,
       ),
     ];
   }
@@ -2241,23 +2271,6 @@ export function openDailyHubModal(
   );
 
   // --- Footer Strip ---
-  const setFooterHint = (target: HTMLElement, text: string): void => {
-    const parts = text.split(" • ");
-    if (parts.length <= 1) {
-      target.textContent = text;
-      return;
-    }
-    const children: DomChild[] = [];
-    parts.forEach((part, idx) => {
-      if (idx > 0) {
-        children.push(" ", decorativeSeparator(""), " ");
-      }
-      children.push(part);
-    });
-    target.replaceChildren();
-    appendChildren(target, children);
-  };
-
   const footerHintEl = el("p", {
     className: "text-[11px] leading-snug text-slate-300",
   });
@@ -2277,9 +2290,10 @@ export function openDailyHubModal(
     el("span", { text: t("modals.daily.goToArchive") }),
   );
 
-  const footer = el(
+  const statsFooterStrip = el(
     "div",
     {
+      id: "daily-hub-stats-footer",
       className:
         "rounded-2xl bg-slate-900/75 border border-white/10 p-3 flex items-center justify-between gap-2.5",
     },
@@ -2291,6 +2305,8 @@ export function openDailyHubModal(
     ),
     footerSwitchBtn,
   );
+
+  const footer = el("div", { className: "w-full" }, statsFooterStrip, selectedDayBar);
 
   const ACTIVE_TAB_CLASS =
     "min-h-[44px] py-2 px-3 rounded-xl bg-gradient-to-r from-amber-500 to-amber-400 text-slate-950 font-extrabold text-xs shadow-md transition";
@@ -2314,13 +2330,31 @@ export function openDailyHubModal(
     archivePanel.hidden = isStats;
 
     if (isStats) {
+      statsFooterStrip.hidden = false;
+      if (selectedDayBar) {
+        selectedDayBar.hidden = true;
+      }
       setFooterHint(footerHintEl, t("modals.daily.footerStatsHint"));
       footerSwitchBtn.textContent = t("modals.daily.goToArchive");
       footerSwitchBtn.hidden = stats.played === 0;
     } else {
-      setFooterHint(footerHintEl, t("modals.daily.footerArchiveHint"));
-      footerSwitchBtn.textContent = t("modals.daily.backToStats");
-      footerSwitchBtn.hidden = false;
+      statsFooterStrip.hidden = true;
+      if (selectedDayBar) {
+        selectedDayBar.hidden = false;
+      }
+    }
+
+    if (dialogHandle) {
+      dialogHandle.element.dataset["activeTab"] = nextTab;
+      const footerWrapper =
+        dialogHandle.element.querySelector<HTMLElement>(".namesis-dialog-footer");
+      if (footerWrapper) {
+        footerWrapper.hidden = !isStats && !selectedDayBar;
+      }
+      const scrollBodyEl = dialogHandle.element.querySelector<HTMLElement>(
+        ".namesis-dialog-scroll-body",
+      );
+      scrollBodyEl?.dispatchEvent(new Event("scroll"));
     }
 
     if (moveFocus) {
@@ -2361,6 +2395,14 @@ export function openDailyHubModal(
     initialFocus: initialTab === "archive" ? archiveTabBtn : statsTabBtn,
     onClose,
   });
+
+  dialogHandle.element.dataset["activeTab"] = activeTab;
+  dialogHandle.element.dataset["hasArchive"] = selectedDayBar ? "true" : "false";
+  const initialFooterWrapper =
+    dialogHandle.element.querySelector<HTMLElement>(".namesis-dialog-footer");
+  if (initialFooterWrapper) {
+    initialFooterWrapper.hidden = activeTab === "archive" && !selectedDayBar;
+  }
 
   return dialogHandle;
 }

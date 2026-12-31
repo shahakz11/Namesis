@@ -1204,12 +1204,21 @@ describe("Daily Challenge UI", () => {
     expect(footerSwitchBtn).not.toBeNull();
     expect(footerSwitchBtn?.hidden).toBe(true);
 
-    // Switching to Archive tab reveals the footer button to switch back to Stats
+    // Switching to Archive tab hides the Stats footer strip and shows the pinned selected-day bar
     emptyArchiveBtn?.click();
-    expect(footerSwitchBtn?.hidden).toBe(false);
+    expect(handle.element.querySelector<HTMLElement>("#daily-hub-stats-footer")?.hidden).toBe(true);
+    expect(handle.element.querySelector<HTMLElement>("#daily-archive-selected-bar")?.hidden).toBe(
+      false,
+    );
 
-    // Switching back to Stats tab hides the redundant footer button again
-    footerSwitchBtn?.click();
+    // Switching back to Stats tab restores the Stats footer strip and keeps the redundant switch button hidden
+    handle.element.querySelector<HTMLButtonElement>("#daily-hub-tab-stats")?.click();
+    expect(handle.element.querySelector<HTMLElement>("#daily-hub-stats-footer")?.hidden).toBe(
+      false,
+    );
+    expect(handle.element.querySelector<HTMLElement>("#daily-archive-selected-bar")?.hidden).toBe(
+      true,
+    );
     expect(footerSwitchBtn?.hidden).toBe(true);
 
     handle.close();

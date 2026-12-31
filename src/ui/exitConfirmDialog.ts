@@ -256,7 +256,7 @@ function createMinimalAlertDialog(
     "div",
     {
       className:
-        "shrink-0 flex items-center justify-between gap-3 pb-4 border-b border-slate-700/60",
+        "namesis-dialog-header shrink-0 flex items-center justify-between gap-3 pb-4 border-b border-slate-700/60",
     },
     el(
       "div",
@@ -274,7 +274,7 @@ function createMinimalAlertDialog(
   const scrollWrapper = el(
     "div",
     {
-      className: "relative flex-1 min-h-0 flex flex-col",
+      className: "namesis-dialog-scroll-wrapper relative flex-1 min-h-0 flex flex-col",
       attrs: { "data-scroll-fade": "false" },
     },
     el(
@@ -300,7 +300,7 @@ function createMinimalAlertDialog(
     {
       id: config.id,
       className:
-        "namesis-dialog namesis-dialog-max-h glass-card-highlight w-[calc(100%-2rem)] max-w-md rounded-3xl p-5 sm:p-6 shadow-2xl flex flex-col overflow-hidden text-slate-50",
+        "namesis-dialog namesis-dialog-max-h glass-card-highlight w-[calc(100%-0.5rem)] sm:w-[calc(100%-2rem)] max-w-md rounded-3xl px-2.5 py-5 sm:p-6 shadow-2xl flex flex-col overflow-hidden text-slate-50",
       attrs: {
         role: "alertdialog",
         "aria-modal": "true",
@@ -310,7 +310,11 @@ function createMinimalAlertDialog(
     },
     header,
     scrollWrapper,
-    el("div", { className: "shrink-0 pt-3 border-t border-slate-700/60" }, config.footer),
+    el(
+      "div",
+      { className: "namesis-dialog-footer shrink-0 pt-3 border-t border-slate-700/60" },
+      config.footer,
+    ),
   );
 
   dialog.addEventListener("cancel", onCancel);
