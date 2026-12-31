@@ -4,7 +4,7 @@ const DEFAULT_RECONNECT_BASE_DELAY_MS = 1_000;
 const DEFAULT_RECONNECT_MAX_DELAY_MS = 30_000;
 
 interface RelayStreamTerminalError {
-  readonly status: 403 | 404;
+  readonly status: 403 | 404 | 410;
   readonly error?: string;
   readonly hostEpoch?: number;
 }
@@ -218,7 +218,7 @@ export function createRelayStreamController(
       return;
     }
 
-    if (res.status === 403 || res.status === 404) {
+    if (res.status === 403 || res.status === 404 || res.status === 410) {
       let errCode: string | undefined;
       let hostEpoch: number | undefined;
       try {
@@ -230,10 +230,10 @@ export function createRelayStreamController(
           hostEpoch = errBody.hostEpoch;
         }
       } catch {
-        // benign-catch: non-JSON 403/404 response still reports terminal HTTP status
+        // benign-catch: non-JSON 403/404/410 response still reports terminal HTTP status
       }
       if (!active || gen !== generation) return;
-      const terminalStatus = res.status as 403 | 404;
+      const terminalStatus = res.status as 403 | 404 | 410;
       stop();
       options.onTerminalError?.({
         status: terminalStatus,

@@ -530,8 +530,8 @@ export function createClientTransport(
         case "room_closed": {
           enterTerminalOffline("room_closed", {
             mode: "relay",
-            httpStatus: 404,
-            errorCode: "ROOM_NOT_FOUND",
+            httpStatus: 410,
+            errorCode: "ROOM_CLOSED",
           });
           return;
         }
@@ -541,7 +541,23 @@ export function createClientTransport(
     },
     onTerminalError: (err) => {
       if (disposed || kicked || leftIntentionally || !relayMode) return;
+      if (err.status === 410 && (!err.error || err.error === "ROOM_CLOSED")) {
+        enterTerminalOffline("room_closed", {
+          mode: "relay",
+          httpStatus: 410,
+          errorCode: "ROOM_CLOSED",
+        });
+        return;
+      }
       if (err.status === 404 && err.error === "ROOM_NOT_FOUND") {
+        if (hasJoinedOnce) {
+          handleUnexpectedDisconnect({
+            mode: "relay",
+            httpStatus: 404,
+            errorCode: "ROOM_NOT_FOUND",
+          });
+          return;
+        }
         enterTerminalOffline("room_closed", {
           mode: "relay",
           httpStatus: 404,

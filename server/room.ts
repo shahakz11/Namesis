@@ -5909,8 +5909,10 @@ export async function authenticateRoomStreamRequest(
     ]);
     const meta = loadedMeta?.meta ?? null;
     if (!meta) {
-      recordIpLookupFailure(clientIp, Date.now());
-      return { ok: false, response: jsonResponse({ ok: false, error: "ROOM_NOT_FOUND" }, 404) };
+      return {
+        ok: false,
+        response: await buildMissingRoomResponse(store, code, clientIp),
+      };
     }
 
     if (

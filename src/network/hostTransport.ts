@@ -893,7 +893,7 @@ export function createHostTransport(
           return;
         }
         case "room_closed": {
-          handleRelayPollFailure(404, { httpStatus: 404, errorCode: "ROOM_NOT_FOUND" });
+          handleRelayPollFailure(410, { httpStatus: 410, errorCode: "ROOM_CLOSED" });
           return;
         }
         default:
