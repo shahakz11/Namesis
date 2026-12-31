@@ -41,6 +41,7 @@ import {
   DEFAULT_RELAY_POLL_INTERVAL_MS,
   type FetchLike,
   type PeerLike,
+  postRelayJsonWithTiming,
   type TransportDiagnosticEvent,
 } from "./protocol";
 import { createRelayPollController } from "./transportHelpers";
@@ -7610,6 +7611,137 @@ describe("Host relay-first startup with lazy PeerJS fallback", () => {
       expect(serialized).not.toContain(hostToken);
       expect(serialized).not.toContain(capturedClientToken);
 
+      client.dispose();
+    });
+
+    it("postRelayJsonWithTiming sends X-Request-Id, captures server X-Request-Id, and propagates requestId + roomIdHash on failure events", async () => {
+      // 1. Sends a safe client-generated X-Request-Id and prefers server-echoed X-Request-Id
+      let capturedOutboundHeader: string | null = null;
+      const echoFetch: FetchLike = async (_input, init) => {
+        const headers = new Headers(init?.headers);
+        capturedOutboundHeader = headers.get("x-request-id");
+        return new Response(JSON.stringify({ ok: true }), {
+          status: 200,
+          headers: {
+            "Content-Type": "application/json",
+            "X-Request-Id": "srv-req-echo-98765",
+          },
+        });
+      };
+
+      const okResult = await postRelayJsonWithTiming(echoFetch, "/api/room", {
+        action: "host_open",
+      });
+      expect(capturedOutboundHeader).toMatch(/^req_[A-Za-z0-9._-]+$/);
+      expect(okResult.requestId).toBe("srv-req-echo-98765");
+      expect(okResult.httpStatus).toBe(200);
+
+      // 2. Preserves client-generated X-Request-Id when the network request throws (response lost)
+      let lostOutboundHeader: string | null = null;
+      const throwingFetch: FetchLike = async (_input, init) => {
+        const headers = new Headers(init?.headers);
+        lostOutboundHeader = headers.get("x-request-id");
+        throw new TypeError("Failed to fetch");
+      };
+      const lostResult = await postRelayJsonWithTiming(throwingFetch, "/api/room", {
+        action: "host_poll",
+      });
+      expect(lostResult.response).toBeNull();
+      expect(lostOutboundHeader).toMatch(/^req_[A-Za-z0-9._-]+$/);
+      expect(lostResult.requestId).toBe(lostOutboundHeader);
+
+      // 3. Transport failure diagnostics carry both server X-Request-Id and roomIdHash
+      const failingOpenFetch: FetchLike = async () =>
+        new Response(JSON.stringify({ ok: false, error: "RELAY_OVERLOADED" }), {
+          status: 503,
+          headers: {
+            "Content-Type": "application/json",
+            "X-Request-Id": "srv-open-fail-503",
+          },
+        });
+
+      const host = createHostTransport(
+        {
+          onPeerStatusChange: vi.fn(),
+          onClientJoin: () => ({ accepted: true }),
+          onClientSubmit: vi.fn(),
+          onClientLeave: vi.fn(),
+          onPeerDisconnected: vi.fn(),
+        },
+        {
+          peerFactory: () => {
+            throw new Error("PeerJS disabled");
+          },
+          broadcastChannelFactory: () => null,
+          relayFetch: failingOpenFetch,
+        },
+      );
+      host.start("REQ53");
+      await flushAsync();
+
+      const hostEvents = host.getDiagnostics?.() ?? [];
+      expect(hostEvents).toContainEqual(
+        expect.objectContaining({
+          kind: "relay_open_failed",
+          httpStatus: 503,
+          errorCode: "RELAY_OVERLOADED",
+          requestId: "srv-open-fail-503",
+          roomIdHash: expect.stringMatching(/^r_[0-9a-f]{16}$/),
+        }),
+      );
+      expect(hostEvents).toContainEqual(
+        expect.objectContaining({
+          kind: "offline",
+          reason: "relay_open_failed",
+          httpStatus: 503,
+          requestId: "srv-open-fail-503",
+          roomIdHash: expect.stringMatching(/^r_[0-9a-f]{16}$/),
+        }),
+      );
+      host.dispose();
+
+      // 4. Client fallback_to_peer carries server X-Request-Id and roomIdHash
+      const mockPeer: PeerLike = {
+        id: "client-req-fb",
+        connect: () => {
+          throw new Error("unused");
+        },
+        destroy: vi.fn(),
+        on: vi.fn(),
+      };
+      const clientFallbackFetch: FetchLike = async () =>
+        new Response("Bad Gateway", {
+          status: 502,
+          headers: { "X-Request-Id": "srv-client-fb-502" },
+        });
+      const client = createClientTransport(
+        {
+          onStatusChange: vi.fn(),
+          onRoomSync: vi.fn(),
+          onJoinAck: vi.fn(),
+          onKicked: vi.fn(),
+          onError: vi.fn(),
+          onHostDisconnected: vi.fn(),
+        },
+        {
+          peerFactory: () => mockPeer,
+          broadcastChannelFactory: () => null,
+          relayFetch: clientFallbackFetch,
+          localProbeTimeoutMs: 5,
+        },
+      );
+      client.connect("FB502", "p_req", "Tester");
+      await flushAsync();
+
+      const fbEvents = client.getDiagnostics?.() ?? [];
+      expect(fbEvents).toContainEqual(
+        expect.objectContaining({
+          kind: "fallback_to_peer",
+          httpStatus: 502,
+          requestId: "srv-client-fb-502",
+          roomIdHash: expect.stringMatching(/^r_[0-9a-f]{16}$/),
+        }),
+      );
       client.dispose();
     });
   });

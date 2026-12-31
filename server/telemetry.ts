@@ -6,7 +6,10 @@ import {
   MAX_TELEMETRY_NAME_LENGTH,
   MAX_TELEMETRY_STACK_LENGTH,
   SAFE_RELEASE_REGEX,
+  SAFE_REQUEST_ID_REGEX,
+  SAFE_ROOM_ID_HASH_REGEX,
   SAFE_SCOPE_REGEX,
+  SAFE_SESSION_ID_REGEX,
   scrubTelemetryPath,
   scrubTelemetryString,
   type TelemetryAppPhase,
@@ -59,6 +62,7 @@ export interface TelemetryLogRecord {
   readonly severity: CloudLogSeverity;
   readonly event: "telemetry.error";
   readonly requestId: string;
+  readonly sessionId?: string;
   readonly status: number;
   readonly ok: boolean;
   readonly errorCode: string | null;
@@ -81,6 +85,7 @@ export type TelemetryLogSink = (line: string, record: TelemetryLogRecord) => voi
 const ALLOWED_KEYS: ReadonlySet<string> = new Set([
   "v",
   "kind",
+  "sessionId",
   "name",
   "message",
   "stack",
@@ -125,6 +130,18 @@ export function validateTelemetryPayload(
   const kind = raw["kind"];
   if (typeof kind !== "string" || !VALID_TELEMETRY_ERROR_KINDS.has(kind)) {
     return { ok: false, error: "INVALID_KIND" };
+  }
+  const rawSessionId = raw["sessionId"];
+  let sessionId: string | undefined;
+  if (rawSessionId !== undefined) {
+    if (
+      typeof rawSessionId !== "string" ||
+      !SAFE_SESSION_ID_REGEX.test(rawSessionId) ||
+      RESERVED_KEYS.has(rawSessionId)
+    ) {
+      return { ok: false, error: "INVALID_SESSION_ID" };
+    }
+    sessionId = rawSessionId;
   }
   const rawName = raw["name"];
   if (typeof rawName !== "string" || rawName.trim().length === 0) {
@@ -200,6 +217,20 @@ export function validateTelemetryPayload(
     for (const key of Object.keys(rawMetadata)) {
       const typedKey = key as TelemetryDiagnosticMetadataKey;
       const val = rawMetadata[key];
+      if (typedKey === "requestId") {
+        if (typeof val !== "string" || !SAFE_REQUEST_ID_REGEX.test(val) || RESERVED_KEYS.has(val)) {
+          return { ok: false, error: "INVALID_METADATA_VALUE" };
+        }
+        sanitizedMetadata[typedKey] = val;
+        continue;
+      }
+      if (typedKey === "roomIdHash") {
+        if (typeof val !== "string" || !SAFE_ROOM_ID_HASH_REGEX.test(val)) {
+          return { ok: false, error: "INVALID_METADATA_VALUE" };
+        }
+        sanitizedMetadata[typedKey] = val;
+        continue;
+      }
       if (typeof val === "boolean") {
         sanitizedMetadata[typedKey] = val;
       } else if (typeof val === "number") {
@@ -239,6 +270,7 @@ export function validateTelemetryPayload(
     payload: {
       v: 1,
       kind: kind as TelemetryErrorKind,
+      ...(sessionId !== undefined ? { sessionId } : {}),
       name,
       message,
       ...(stack ? { stack } : {}),
@@ -292,6 +324,7 @@ export default async function handleTelemetryRequest(
         severity: mapLogLevelToSeverity(level),
         event: "telemetry.error",
         requestId,
+        ...(payload?.sessionId !== undefined ? { sessionId: payload.sessionId } : {}),
         status,
         ok,
         errorCode,

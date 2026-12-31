@@ -20,13 +20,14 @@ import {
   TELEMETRY_ENDPOINT,
   type TelemetryAppPhase,
 } from "@/telemetry/errorReporter";
-import { getRumScreenPhase } from "@/telemetry/rumState";
+import { getRumScreenPhase, getTelemetrySessionId } from "@/telemetry/rumState";
 import { nowRelativeMs, sendTelemetryPayload } from "@/telemetry/transport";
 import {
   ALLOWED_DIAGNOSTIC_METADATA_KEY_SET,
   ALLOWED_DIAGNOSTIC_METADATA_KEYS,
   MAX_TELEMETRY_METADATA_VALUE_LENGTH,
   MAX_TELEMETRY_NAME_LENGTH,
+  SAFE_SESSION_ID_REGEX,
   type TelemetryDiagnosticLevel,
   type TelemetryDiagnosticMetadata,
   type TelemetryDiagnosticMetadataKey,
@@ -40,6 +41,7 @@ export type DiagnosticTelemetryLevel = TelemetryDiagnosticLevel;
 export const MAX_DIAGNOSTIC_TELEMETRY_EVENTS_PER_SESSION = 10;
 export const DEFAULT_DIAGNOSTIC_WARN_SAMPLE_RATE = 0.25;
 export const DEFAULT_DIAGNOSTIC_ERROR_SAMPLE_RATE = 1;
+export const DEFAULT_DIAGNOSTIC_WARN_BREADCRUMB_BUFFER_SIZE = 5;
 
 export {
   ALLOWED_DIAGNOSTIC_METADATA_KEYS,
@@ -73,6 +75,7 @@ export type DiagnosticSink = (record: DiagnosticRecord) => void;
 export interface DiagnosticTelemetryPayload {
   readonly v: 1;
   readonly kind: "diagnostic";
+  readonly sessionId?: string;
   readonly scope: string;
   readonly level: DiagnosticTelemetryLevel;
   readonly name: string;
@@ -87,8 +90,10 @@ export interface DiagnosticTelemetryPayload {
 export interface DiagnosticTelemetryOptions {
   readonly endpoint?: string;
   readonly release?: string;
+  readonly sessionId?: string;
   readonly warnSampleRate?: number | string | null;
   readonly errorSampleRate?: number | string | null;
+  readonly warnBreadcrumbBufferSize?: number;
   readonly maxEvents?: number;
   readonly allowInTest?: boolean;
   readonly rng?: () => number;
@@ -331,19 +336,52 @@ export function createDiagnosticTelemetrySink(
   const warnSampledIn = warnSampleRate >= 1 || (warnSampleRate > 0 && sessionRoll < warnSampleRate);
   const errorSampledIn =
     errorSampleRate >= 1 || (errorSampleRate > 0 && sessionRoll < errorSampleRate);
+  const rawBreadcrumbCapacity =
+    typeof options.warnBreadcrumbBufferSize === "number" &&
+    Number.isFinite(options.warnBreadcrumbBufferSize)
+      ? Math.max(0, Math.floor(options.warnBreadcrumbBufferSize))
+      : DEFAULT_DIAGNOSTIC_WARN_BREADCRUMB_BUFFER_SIZE;
+  const maxBufferedWarnings = Math.min(rawBreadcrumbCapacity, Math.max(0, maxEvents - 1));
+
+  const explicitSessionId =
+    typeof options.sessionId === "string" && SAFE_SESSION_ID_REGEX.test(options.sessionId)
+      ? options.sessionId
+      : undefined;
 
   const sentFingerprints = new Set<string>();
+  const bufferedWarnings: Array<{
+    readonly fingerprint: string;
+    readonly payload: DiagnosticTelemetryPayload;
+  }> = [];
   let sessionEventCount = 0;
+
+  const resolveSessionId = (): string => explicitSessionId ?? getTelemetrySessionId();
+
+  const buildPayload = (
+    record: DiagnosticRecord,
+    level: DiagnosticTelemetryLevel,
+    phase: TelemetryAppPhase,
+  ): DiagnosticTelemetryPayload => {
+    const hasMetadata = Object.keys(record.metadata).length > 0;
+    return {
+      v: 1,
+      kind: "diagnostic",
+      sessionId: resolveSessionId(),
+      scope: record.scope,
+      level,
+      name: record.errorName,
+      message: record.message,
+      phase,
+      release: resolveReleaseSha(options.release),
+      path: scrubTelemetryPath(),
+      ts: nowRelativeMs(),
+      ...(hasMetadata ? { metadata: record.metadata } : {}),
+    };
+  };
 
   return (record: DiagnosticRecord): void => {
     try {
       if (record.level !== "error" && record.level !== "warn") {
-        return;
-      }
-      if (record.level === "warn" && !warnSampledIn) {
-        return;
-      }
-      if (record.level === "error" && !errorSampledIn) {
         return;
       }
       if (sessionEventCount >= maxEvents) {
@@ -351,29 +389,59 @@ export function createDiagnosticTelemetrySink(
       }
 
       const phase = resolveDiagnosticPhase(record.metadata);
-      const fingerprint = `${record.scope}|${record.level}|${record.errorName}|${record.message}|${phase}`;
+      const httpStatus = record.metadata.httpStatus ?? "";
+      const errorCode = record.metadata.errorCode ?? "";
+      const roomIdHash = record.metadata.roomIdHash ?? "";
+      const fingerprint = `${record.scope}|${record.level}|${record.errorName}|${record.message}|${phase}|${httpStatus}|${errorCode}|${roomIdHash}`;
+
       if (sentFingerprints.has(fingerprint)) {
         return;
+      }
+
+      if (record.level === "warn" && !warnSampledIn) {
+        if (!errorSampledIn || maxBufferedWarnings <= 0) {
+          return;
+        }
+        if (bufferedWarnings.some((entry) => entry.fingerprint === fingerprint)) {
+          return;
+        }
+        if (bufferedWarnings.length >= maxBufferedWarnings) {
+          bufferedWarnings.shift();
+        }
+        bufferedWarnings.push({
+          fingerprint,
+          payload: buildPayload(record, "warn", phase),
+        });
+        return;
+      }
+
+      if (record.level === "error" && !errorSampledIn) {
+        return;
+      }
+
+      if (record.level === "error" && bufferedWarnings.length > 0) {
+        // Reserve at least 1 slot for the triggering terminal error event.
+        const availableForWarnings = Math.max(0, maxEvents - sessionEventCount - 1);
+        const toFlush =
+          availableForWarnings > 0 ? bufferedWarnings.slice(-availableForWarnings) : [];
+        bufferedWarnings.length = 0;
+        for (const entry of toFlush) {
+          if (sessionEventCount >= maxEvents - 1) {
+            break;
+          }
+          if (sentFingerprints.has(entry.fingerprint)) {
+            continue;
+          }
+          sentFingerprints.add(entry.fingerprint);
+          sessionEventCount += 1;
+          sendTelemetryPayload(endpoint, entry.payload);
+        }
       }
 
       sentFingerprints.add(fingerprint);
       sessionEventCount += 1;
 
-      const hasMetadata = Object.keys(record.metadata).length > 0;
-      const payload: DiagnosticTelemetryPayload = {
-        v: 1,
-        kind: "diagnostic",
-        scope: record.scope,
-        level: record.level,
-        name: record.errorName,
-        message: record.message,
-        phase,
-        release: resolveReleaseSha(options.release),
-        path: scrubTelemetryPath(),
-        ts: nowRelativeMs(),
-        ...(hasMetadata ? { metadata: record.metadata } : {}),
-      };
-
+      const payload = buildPayload(record, record.level, phase);
       sendTelemetryPayload(endpoint, payload);
     } catch {
       // benign-catch: diagnostic telemetry sink must never throw or disrupt callers
