@@ -7,6 +7,7 @@ import {
 } from "./logger.js";
 import { resolveRequestId } from "./relayLogger.js";
 import {
+  checkRoomStoreHealthMetadata,
   getRelayOperationalCounters,
   getRoomStoreHealthMetadata,
   type RelayOperationalCounters,
@@ -55,6 +56,10 @@ interface HealthHandlerOptions {
   isDraining?: () => boolean;
   isIndexHtmlReadable?: () => boolean;
   requestId?: string;
+}
+
+interface AsyncHealthHandlerOptions extends Omit<HealthHandlerOptions, "getStoreMetadata"> {
+  getStoreMetadata?: () => RoomStoreHealthMetadata | Promise<RoomStoreHealthMetadata>;
 }
 
 export interface HealthLogRecord {
@@ -212,20 +217,14 @@ export default function handleHealthRequest(
   });
 }
 
-export function handleReadyRequest(req: Request, options?: HealthHandlerOptions): Response {
-  const method = req.method.toUpperCase();
-  const requestId = resolveRequestId(options?.requestId, req.headers.get("x-request-id"));
-  const nowMs = options?.now ? options.now() : Date.now();
-  const timestamp = new Date(nowMs).toISOString();
-
-  if (method !== "GET" && method !== "HEAD") {
-    return emitMethodNotAllowed("ready.check", method, requestId, timestamp);
-  }
-
+function buildReadyResponse(
+  method: string,
+  requestId: string,
+  timestamp: string,
+  store: RoomStoreHealthMetadata,
+  options?: Omit<HealthHandlerOptions, "getStoreMetadata">,
+): Response {
   const uptimeSeconds = resolveUptimeSeconds(options);
-  const store = options?.getStoreMetadata
-    ? options.getStoreMetadata()
-    : getRoomStoreHealthMetadata(nowMs);
   const counters = readOperationalCounters(options);
   const memory = readProcessMemoryDiagnostics(options?.getMemoryUsage);
   const draining = options?.isDraining ? options.isDraining() : false;
@@ -276,6 +275,41 @@ export function handleReadyRequest(req: Request, options?: HealthHandlerOptions)
     status,
     headers: buildHealthHeaders(requestId),
   });
+}
+
+export function handleReadyRequest(req: Request, options?: HealthHandlerOptions): Response {
+  const method = req.method.toUpperCase();
+  const requestId = resolveRequestId(options?.requestId, req.headers.get("x-request-id"));
+  const nowMs = options?.now ? options.now() : Date.now();
+  const timestamp = new Date(nowMs).toISOString();
+
+  if (method !== "GET" && method !== "HEAD") {
+    return emitMethodNotAllowed("ready.check", method, requestId, timestamp);
+  }
+
+  const store = options?.getStoreMetadata
+    ? options.getStoreMetadata()
+    : getRoomStoreHealthMetadata(nowMs);
+  return buildReadyResponse(method, requestId, timestamp, store, options);
+}
+
+export async function handleReadyRequestAsync(
+  req: Request,
+  options?: AsyncHealthHandlerOptions,
+): Promise<Response> {
+  const method = req.method.toUpperCase();
+  const requestId = resolveRequestId(options?.requestId, req.headers.get("x-request-id"));
+  const nowMs = options?.now ? options.now() : Date.now();
+  const timestamp = new Date(nowMs).toISOString();
+
+  if (method !== "GET" && method !== "HEAD") {
+    return emitMethodNotAllowed("ready.check", method, requestId, timestamp);
+  }
+
+  const store = options?.getStoreMetadata
+    ? await options.getStoreMetadata()
+    : await checkRoomStoreHealthMetadata(nowMs);
+  return buildReadyResponse(method, requestId, timestamp, store, options);
 }
 
 export function setHealthLogSinkForTests(sink: HealthLogSink | null): void {

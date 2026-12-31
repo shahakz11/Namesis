@@ -9,6 +9,7 @@ import handleHealthRequest, {
   type HealthLogRecord,
   type HealthResponseBody,
   handleReadyRequest,
+  handleReadyRequestAsync,
   type ReadyResponseBody,
   setHealthLogLevelForTests,
   setHealthLogSinkForTests,
@@ -24,7 +25,9 @@ import handleRoomRequest, {
   getRoomStoreHealthMetadata,
   resetMemoryStoreForTests,
   setMaxMemoryRoomsForTests,
+  setStoreForTests,
 } from "./room.js";
+import { createRedisRelayStore, type RedisClientLike } from "./store.js";
 
 function createHealthyDistFixture(): string {
   const dir = mkdtempSync(join(tmpdir(), "namesis-health-test-"));
@@ -752,5 +755,74 @@ describe("server/index HTTP routing for /api/health, /api/ready, and unknown /ap
     expect(healthRes.status).toBe(200);
     const healthBody = (await healthRes.json()) as HealthResponseBody;
     expect(healthBody.ok).toBe(true);
+  });
+
+  it("returns 200 on /api/ready when Redis responds to PING and 503 when Redis is unreachable while /api/health stays 200", async () => {
+    let pingHealthy = true;
+    const mockRedisClient: RedisClientLike = {
+      status: "ready",
+      async hget() {
+        return null;
+      },
+      async hmget(_key, ...fields) {
+        return fields.map(() => null);
+      },
+      async eval() {
+        return 1;
+      },
+      async ping() {
+        if (!pingHealthy) {
+          throw new Error("ECONNREFUSED redis://127.0.0.1:6379");
+        }
+        return "PONG";
+      },
+      async quit() {
+        return "OK";
+      },
+      disconnect() {},
+    };
+    const redisStore = createRedisRelayStore("redis://127.0.0.1:6379", {
+      client: mockRedisClient,
+    });
+    setStoreForTests(redisStore);
+
+    // Direct async handler check
+    const directOk = await handleReadyRequestAsync(
+      new Request("http://localhost:8080/api/ready", { method: "GET" }),
+    );
+    expect(directOk.status).toBe(200);
+    const directOkBody = (await directOk.json()) as ReadyResponseBody;
+    expect(directOkBody.ok).toBe(true);
+    expect(directOkBody.store.type).toBe("redis");
+    expect(directOkBody.store.ready).toBe(true);
+
+    // HTTP route check when healthy
+    const httpOk = await fetch(`${baseUrl}/api/ready`);
+    expect(httpOk.status).toBe(200);
+    const httpOkBody = (await httpOk.json()) as ReadyResponseBody;
+    expect(httpOkBody.ok).toBe(true);
+    expect(httpOkBody.status).toBe("ok");
+    expect(httpOkBody.store.type).toBe("redis");
+    expect(httpOkBody.store.ready).toBe(true);
+
+    // Simulate Redis disconnect / unreachable PING
+    pingHealthy = false;
+    const httpDown = await fetch(`${baseUrl}/api/ready`);
+    expect(httpDown.status).toBe(503);
+    const httpDownBody = (await httpDown.json()) as ReadyResponseBody;
+    expect(httpDownBody.ok).toBe(false);
+    expect(httpDownBody.status).toBe("degraded");
+    expect(httpDownBody.store.type).toBe("redis");
+    expect(httpDownBody.store.ready).toBe(false);
+
+    // Liveness (/api/health) stays 200
+    const healthRes = await fetch(`${baseUrl}/api/health`);
+    expect(healthRes.status).toBe(200);
+    const healthBody = (await healthRes.json()) as HealthResponseBody;
+    expect(healthBody.ok).toBe(true);
+    expect(healthBody.store.type).toBe("redis");
+    expect(healthBody.store.ready).toBe(false);
+
+    await redisStore.close();
   });
 });

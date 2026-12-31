@@ -12,7 +12,7 @@ import { extname, join, normalize, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { brotliCompress, gzip, constants as zlibConstants } from "node:zlib";
-import handleHealthRequest, { handleReadyRequest } from "./health.js";
+import handleHealthRequest, { handleReadyRequestAsync } from "./health.js";
 import {
   type ActiveLogLevel,
   type CloudLogSeverity,
@@ -23,7 +23,12 @@ import {
   runWithTraceContext,
 } from "./logger.js";
 import { mapResponseLogLevel, resolveRequestId, sanitizeErrorMessage } from "./relayLogger.js";
-import { handleRoomBufferRequest, MAX_REQUEST_BODY_BYTES, type RoomApiResult } from "./room.js";
+import {
+  closeRelayStore,
+  handleRoomBufferRequest,
+  MAX_REQUEST_BODY_BYTES,
+  type RoomApiResult,
+} from "./room.js";
 import handleRumRequest, { MAX_RUM_BODY_BYTES } from "./rum.js";
 import {
   buildSocialPreviewCacheKey,
@@ -1316,7 +1321,7 @@ export function createAppServer(options?: AppServerOptions): Server {
             requestId,
             async (webReq) => {
               const indexHtmlReadable = await checkIndexHtmlReadable();
-              return handleReadyRequest(webReq, {
+              return handleReadyRequestAsync(webReq, {
                 requestId,
                 isDraining: isDrainingFn,
                 isIndexHtmlReadable: () => indexHtmlReadable,
@@ -1630,8 +1635,22 @@ export function registerServerLifecycle(
         resolveShutdown();
       };
 
+      const closeStoreAndFinalize = (finalExitCode: number, closeErr?: Error): void => {
+        void closeRelayStore().then(
+          () => {
+            finalize(finalExitCode, false, closeErr);
+          },
+          (storeCloseErr: unknown) => {
+            const normalizedErr =
+              closeErr ??
+              (storeCloseErr instanceof Error ? storeCloseErr : new Error(String(storeCloseErr)));
+            finalize(1, false, normalizedErr);
+          },
+        );
+      };
+
       if (!server.listening) {
-        finalize(exitCode, false);
+        closeStoreAndFinalize(exitCode);
         return;
       }
 
@@ -1642,7 +1661,7 @@ export function registerServerLifecycle(
       timeoutHandle.unref?.();
 
       server.close((closeErr) => {
-        finalize(closeErr ? 1 : exitCode, false, closeErr ?? undefined);
+        closeStoreAndFinalize(closeErr ? 1 : exitCode, closeErr ?? undefined);
       });
       server.closeIdleConnections?.();
     });

@@ -15,6 +15,26 @@ import {
   resolveRequestId,
   runWithRelayRequestContext,
 } from "./relayLogger.js";
+import {
+  type BlobGetObjectWithMetadataResult,
+  type BlobGetWithMetadataResult,
+  type BlobListResult,
+  type BlobSetOptions,
+  type BlobStoreLike,
+  type BlobWriteResult,
+  createRelayStore,
+  isRelayStoreAdapter,
+  type RelayStoreAdapter,
+  resolveConfiguredRelayStoreUrl,
+} from "./store.js";
+
+export type {
+  BlobGetWithMetadataResult,
+  BlobListResult,
+  BlobSetOptions,
+  BlobStoreLike,
+  BlobWriteResult,
+};
 
 export interface RoomRequestContext {
   ip?: string;
@@ -192,46 +212,6 @@ interface CachedPresenceState {
   lastPolledAt?: number;
 }
 
-export interface BlobGetWithMetadataResult {
-  data: string;
-  etag?: string;
-}
-
-interface BlobGetObjectWithMetadataResult<T = unknown> {
-  data: T | null;
-  etag?: string;
-}
-
-export interface BlobSetOptions {
-  onlyIfNew?: boolean;
-  onlyIfMatch?: string;
-}
-
-export interface BlobWriteResult {
-  modified: boolean;
-}
-
-export interface BlobListResult {
-  blobs: Array<{ key: string }>;
-}
-
-export interface BlobStoreLike {
-  get(key: string): Promise<string | null>;
-  getWithMetadata(key: string): Promise<BlobGetWithMetadataResult | null>;
-  set(key: string, value: string, options?: BlobSetOptions): Promise<BlobWriteResult>;
-  getObject?<T = unknown>(key: string): Promise<T | null>;
-  getObjectWithMetadata?<T = unknown>(
-    key: string,
-  ): Promise<BlobGetObjectWithMetadataResult<T> | null>;
-  setObject?<T = unknown>(
-    key: string,
-    value: T,
-    options?: BlobSetOptions,
-  ): Promise<BlobWriteResult>;
-  delete(key: string): Promise<void>;
-  list(options?: { prefix?: string }): Promise<BlobListResult>;
-}
-
 interface MemoryBlobEntry {
   value?: string;
   objectValue?: unknown;
@@ -283,6 +263,8 @@ let memoryStoreSetCount = 0;
 let lastRoomMetaSweepAt = -Infinity;
 let lastRateLimitKeySweepAt = -Infinity;
 let storeOverrideForTests: BlobStoreLike | null = null;
+let activeRelayStore: RelayStoreAdapter | null = null;
+let activeRelayStoreUrl: string | null = null;
 
 let sortableCounter = 0;
 let lastGeneratedSeq = 0;
@@ -857,7 +839,9 @@ function writeMemoryBlobEntry(
   return { modified: true };
 }
 
-const memoryStore: BlobStoreLike = {
+const memoryStore: RelayStoreAdapter = {
+  mode: "memory",
+  isExternal: false,
   async get(key: string): Promise<string | null> {
     const entry = memoryStoreMap.get(key);
     if (!entry) return null;
@@ -902,6 +886,22 @@ const memoryStore: BlobStoreLike = {
   async list(options?: { prefix?: string }): Promise<BlobListResult> {
     const keys = listMemoryKeys(options?.prefix ?? "");
     return { blobs: keys.map((key) => ({ key })) };
+  },
+  async checkReadiness() {
+    const meta = getMemoryStoreHealthMetadata(Date.now());
+    return {
+      ready: meta.ready,
+      activeRooms: meta.activeRooms,
+      maxRooms: meta.maxRooms,
+      atCapacity: meta.atCapacity,
+      utilizationPercent: meta.utilizationPercent,
+    };
+  },
+  getLastKnownReady(): boolean {
+    return countMemoryRooms() < maxMemoryRooms;
+  },
+  async close(): Promise<void> {
+    // In-process memory store has no external sockets to close.
   },
 };
 
@@ -965,6 +965,11 @@ export function resetMemoryStoreForTests(): void {
   lastRoomMetaSweepAt = -Infinity;
   lastRateLimitKeySweepAt = -Infinity;
   storeOverrideForTests = null;
+  if (activeRelayStore && activeRelayStore !== memoryStore) {
+    void activeRelayStore.close();
+  }
+  activeRelayStore = null;
+  activeRelayStoreUrl = null;
   sortableCounter = 0;
   lastGeneratedSeq = 0;
   clientPollRateBuckets.clear();
@@ -1016,7 +1021,7 @@ export function clearPresenceCacheForTests(): void {
 }
 
 export interface RoomStoreHealthMetadata {
-  type: "memory";
+  type: "memory" | "redis";
   ready: boolean;
   activeRooms: number;
   maxRooms: number;
@@ -1024,7 +1029,7 @@ export interface RoomStoreHealthMetadata {
   utilizationPercent: number;
 }
 
-export function getRoomStoreHealthMetadata(now: number = Date.now()): RoomStoreHealthMetadata {
+function getMemoryStoreHealthMetadata(now: number = Date.now()): RoomStoreHealthMetadata {
   pruneExpiredMemoryRooms(now, true);
   const activeRooms = countMemoryRooms();
   const maxRooms = maxMemoryRooms;
@@ -1044,11 +1049,101 @@ export function getRoomStoreHealthMetadata(now: number = Date.now()): RoomStoreH
   };
 }
 
-function resolveStore(): { store: BlobStoreLike; storeMode: RelayStoreMode } {
-  if (storeOverrideForTests) {
-    return { store: storeOverrideForTests, storeMode: "test_override" };
+function getOrCreateConfiguredRelayStore(): RelayStoreAdapter {
+  const configuredUrl = resolveConfiguredRelayStoreUrl();
+  if (activeRelayStore !== null && activeRelayStoreUrl === configuredUrl) {
+    return activeRelayStore;
   }
-  return { store: memoryStore, storeMode: "memory" };
+  if (activeRelayStore !== null && activeRelayStore !== memoryStore) {
+    void activeRelayStore.close();
+  }
+  activeRelayStoreUrl = configuredUrl;
+  activeRelayStore = createRelayStore({
+    ...(configuredUrl !== null ? { url: configuredUrl } : {}),
+    fallbackStore: memoryStore,
+    roomTtlMs: ROOM_TTL_MS,
+    idleRoomTtlMs: IDLE_ROOM_TTL_MS,
+    hostOpenRateLimitWindowMs: HOST_OPEN_RATE_LIMIT_WINDOW_MS,
+    clientRegisterRateWindowMs: CLIENT_REGISTER_RATE_WINDOW_MS,
+    clientSendRateWindowMs: CLIENT_SEND_RATE_WINDOW_MS,
+  });
+  return activeRelayStore;
+}
+
+function isExternalRelayStore(store: BlobStoreLike): boolean {
+  return isRelayStoreAdapter(store) && store.isExternal;
+}
+
+function getActiveStoreModeForContext(): RelayStoreMode {
+  if (storeOverrideForTests) {
+    return isRelayStoreAdapter(storeOverrideForTests)
+      ? storeOverrideForTests.mode
+      : "test_override";
+  }
+  return resolveConfiguredRelayStoreUrl() !== null ? "redis" : "memory";
+}
+
+export async function closeRelayStore(): Promise<void> {
+  const storesToClose: RelayStoreAdapter[] = [];
+  if (activeRelayStore !== null) {
+    storesToClose.push(activeRelayStore);
+    activeRelayStore = null;
+    activeRelayStoreUrl = null;
+  }
+  if (storeOverrideForTests && isRelayStoreAdapter(storeOverrideForTests)) {
+    storesToClose.push(storeOverrideForTests);
+  }
+  for (const store of storesToClose) {
+    await store.close();
+  }
+}
+
+export function getRoomStoreHealthMetadata(now: number = Date.now()): RoomStoreHealthMetadata {
+  const { store } = resolveStore();
+  if (isRelayStoreAdapter(store) && store.isExternal) {
+    return {
+      type: "redis",
+      ready: store.getLastKnownReady ? store.getLastKnownReady() : true,
+      activeRooms: 0,
+      maxRooms: 0,
+      atCapacity: false,
+      utilizationPercent: 0,
+    };
+  }
+  return getMemoryStoreHealthMetadata(now);
+}
+
+export async function checkRoomStoreHealthMetadata(
+  now: number = Date.now(),
+): Promise<RoomStoreHealthMetadata> {
+  const { store } = resolveStore();
+  if (isRelayStoreAdapter(store) && store.isExternal) {
+    const readiness = await store.checkReadiness();
+    return {
+      type: "redis",
+      ready: readiness.ready,
+      activeRooms: readiness.activeRooms ?? 0,
+      maxRooms: readiness.maxRooms ?? 0,
+      atCapacity: readiness.atCapacity ?? false,
+      utilizationPercent: readiness.utilizationPercent ?? 0,
+    };
+  }
+  return getMemoryStoreHealthMetadata(now);
+}
+
+function resolveStore(): { store: BlobStoreLike; storeMode: RelayStoreMode; isExternal: boolean } {
+  if (storeOverrideForTests) {
+    if (isRelayStoreAdapter(storeOverrideForTests)) {
+      return {
+        store: storeOverrideForTests,
+        storeMode: storeOverrideForTests.mode,
+        isExternal: storeOverrideForTests.isExternal,
+      };
+    }
+    return { store: storeOverrideForTests, storeMode: "test_override", isExternal: false };
+  }
+  const adapter = getOrCreateConfiguredRelayStore();
+  return { store: adapter, storeMode: adapter.mode, isExternal: adapter.isExternal };
 }
 
 function jsonResponse(
@@ -1808,8 +1903,11 @@ async function removeSenderSlot(
   prelisted?: PrelistedSenderKeys,
   options?: { skipSenderIndexUpdate?: boolean },
 ): Promise<void> {
-  senderPresenceCache.delete(`${code}:${senderId}`);
-  if (store !== memoryStore) {
+  const isExternal = isExternalRelayStore(store);
+  if (!isExternal) {
+    senderPresenceCache.delete(`${code}:${senderId}`);
+  }
+  if (store !== memoryStore && !isExternal) {
     const senderOutboxKey = `${code}:${senderId}`;
     const prevSenderCount = senderOutboxPendingCounts.get(senderOutboxKey) ?? 0;
     senderOutboxPendingCounts.delete(senderOutboxKey);
@@ -2639,8 +2737,9 @@ function buildPresenceWriteOps(
 ): Array<Promise<unknown>> {
   const isPoll = options?.isPoll === true;
   const preserveLastPolled = options?.preserveLastPolled === true;
+  const useLocalPresenceCache = !isExternalRelayStore(store);
   const cacheKey = `${code}:${senderId}`;
-  const cached = senderPresenceCache.get(cacheKey);
+  const cached = useLocalPresenceCache ? senderPresenceCache.get(cacheKey) : undefined;
   const prevLastSeen = maxOptionalTimestamp(cached?.lastSeen, tokenEntry?.lastPresenceAt);
   const prevLastPolledAt = maxOptionalTimestamp(cached?.lastPolledAt, tokenEntry?.lastPolledAt);
 
@@ -2650,7 +2749,10 @@ function buildPresenceWriteOps(
     now - prevLastSeen < throttleMs &&
     (!isPoll || prevLastPolledAt !== undefined)
   ) {
-    if (!cached || cached.lastSeen < prevLastSeen || cached.lastPolledAt !== prevLastPolledAt) {
+    if (
+      useLocalPresenceCache &&
+      (!cached || cached.lastSeen < prevLastSeen || cached.lastPolledAt !== prevLastPolledAt)
+    ) {
       setBoundedMapEntry(
         senderPresenceCache,
         cacheKey,
@@ -2675,12 +2777,14 @@ function buildPresenceWriteOps(
       lastSeen: prevLastSeen,
       lastPolledAt: now,
     };
-    setBoundedMapEntry(
-      senderPresenceCache,
-      cacheKey,
-      { lastSeen: prevLastSeen, lastPolledAt: now },
-      MAX_PRESENCE_CACHE_ENTRIES,
-    );
+    if (useLocalPresenceCache) {
+      setBoundedMapEntry(
+        senderPresenceCache,
+        cacheKey,
+        { lastSeen: prevLastSeen, lastPolledAt: now },
+        MAX_PRESENCE_CACHE_ENTRIES,
+      );
+    }
     const ops: Array<Promise<unknown>> = [
       storeSetObject(store, presenceKey(code, senderId, prevLastSeen), entry),
     ];
@@ -2708,12 +2812,14 @@ function buildPresenceWriteOps(
     ...(nextLastPolledAt !== undefined ? { lastPolledAt: nextLastPolledAt } : {}),
   };
 
-  setBoundedMapEntry(
-    senderPresenceCache,
-    cacheKey,
-    { lastSeen: now, lastPolledAt: nextLastPolledAt },
-    MAX_PRESENCE_CACHE_ENTRIES,
-  );
+  if (useLocalPresenceCache) {
+    setBoundedMapEntry(
+      senderPresenceCache,
+      cacheKey,
+      { lastSeen: now, lastPolledAt: nextLastPolledAt },
+      MAX_PRESENCE_CACHE_ENTRIES,
+    );
+  }
 
   const ops: Array<Promise<unknown>> = [
     storeSetObject(store, presenceKey(code, senderId, now), entry),
@@ -3320,7 +3426,7 @@ export function handleRoomBufferRequest(
   const requestContext: ActiveRelayRequestContext = {
     requestId,
     casRetries: 0,
-    storeMode: storeOverrideForTests ? "test_override" : "memory",
+    storeMode: getActiveStoreModeForContext(),
     errorCode: null,
   };
 
@@ -3349,7 +3455,7 @@ export default function handler(req: Request, context?: RoomRequestContext): Pro
   const requestContext: ActiveRelayRequestContext = {
     requestId,
     casRetries: 0,
-    storeMode: storeOverrideForTests ? "test_override" : "memory",
+    storeMode: getActiveStoreModeForContext(),
     errorCode: null,
   };
 
@@ -3427,7 +3533,7 @@ async function executeRoomRequest<T>(
         return jsonResponse({ ok: false, error: "INVALID_ROOM_CODE" }, 400);
       }
 
-      const { store, storeMode } = resolveStore();
+      const { store, storeMode, isExternal } = resolveStore();
       requestContext.storeMode = storeMode;
 
       switch (action) {
@@ -3619,23 +3725,25 @@ async function executeRoomRequest<T>(
           const deletedInboxKeysInWave3 = deletedInboxKeys.length > 0;
 
           // Sync in-memory pending inbox counters with the post-poll inbox state
-          if (messages.length === 0) {
-            roomInboxPendingCounts.delete(code);
-            clearRoomSenderInboxPendingCounts(code);
-          } else {
-            setBoundedMapEntry(
-              roomInboxPendingCounts,
-              code,
-              messages.length,
-              MAX_INBOX_COUNT_ENTRIES,
-            );
-            const senderCounts = new Map<string, number>();
-            for (const msg of messages) {
-              senderCounts.set(msg.senderId, (senderCounts.get(msg.senderId) ?? 0) + 1);
-            }
-            clearRoomSenderInboxPendingCounts(code);
-            for (const [sid, count] of senderCounts) {
-              setSenderInboxPendingCount(code, `${code}:${sid}`, count);
+          if (!isExternal) {
+            if (messages.length === 0) {
+              roomInboxPendingCounts.delete(code);
+              clearRoomSenderInboxPendingCounts(code);
+            } else {
+              setBoundedMapEntry(
+                roomInboxPendingCounts,
+                code,
+                messages.length,
+                MAX_INBOX_COUNT_ENTRIES,
+              );
+              const senderCounts = new Map<string, number>();
+              for (const msg of messages) {
+                senderCounts.set(msg.senderId, (senderCounts.get(msg.senderId) ?? 0) + 1);
+              }
+              clearRoomSenderInboxPendingCounts(code);
+              for (const [sid, count] of senderCounts) {
+                setSenderInboxPendingCount(code, `${code}:${sid}`, count);
+              }
             }
           }
 
@@ -3826,7 +3934,12 @@ async function executeRoomRequest<T>(
                 ]
               : []),
           ]);
-          if (store !== memoryStore) {
+          if (isExternal) {
+            await Promise.all([
+              pruneExcessKeys(store, outboxPrefix(code, targetSenderId), MAX_OUTBOX_PER_SENDER),
+              pruneExcessRoomOutboxKeys(store, code, MAX_OUTBOX_PER_ROOM),
+            ]);
+          } else if (store !== memoryStore) {
             const senderOutboxKey = `${code}:${targetSenderId}`;
             const nextSenderCount = (senderOutboxPendingCounts.get(senderOutboxKey) ?? 0) + 1;
             let nextRoomCount = (roomOutboxPendingCounts.get(code) ?? 0) + 1;
@@ -4458,18 +4571,20 @@ async function executeRoomRequest<T>(
           let inboxSlotCommitted = false;
 
           // Synchronously reserve an in-memory slot before any await to prevent single-instance races
-          setBoundedMapEntry(
-            roomInboxPendingCounts,
-            code,
-            (roomInboxPendingCounts.get(code) ?? 0) + 1,
-            MAX_INBOX_COUNT_ENTRIES,
-          );
-          setSenderInboxPendingCount(
-            code,
-            senderCountKey,
-            (senderInboxPendingCounts.get(senderCountKey) ?? 0) + 1,
-          );
-          inboxSlotReserved = true;
+          if (!isExternal) {
+            setBoundedMapEntry(
+              roomInboxPendingCounts,
+              code,
+              (roomInboxPendingCounts.get(code) ?? 0) + 1,
+              MAX_INBOX_COUNT_ENTRIES,
+            );
+            setSenderInboxPendingCount(
+              code,
+              senderCountKey,
+              (senderInboxPendingCounts.get(senderCountKey) ?? 0) + 1,
+            );
+            inboxSlotReserved = true;
+          }
 
           try {
             const tokenKey = clientTokenKey(code, senderId);
@@ -4895,7 +5010,7 @@ async function executeRoomRequest<T>(
 
             inboxSlotCommitted = true;
             const finalCommittedQuota = committedQuota as RoomInboxQuota | null;
-            if (finalCommittedQuota !== null) {
+            if (!isExternal && finalCommittedQuota !== null) {
               setBoundedMapEntry(
                 roomInboxPendingCounts,
                 code,
@@ -5101,7 +5216,7 @@ async function executeRoomRequest<T>(
             await removeSenderSlot(store, code, senderId);
           } else if (keysToDelete.length > 0) {
             await Promise.all(keysToDelete.map((key) => store.delete(key)));
-            if (store !== memoryStore) {
+            if (store !== memoryStore && !isExternal) {
               const senderOutboxKey = `${code}:${senderId}`;
               const prevSenderCount = senderOutboxPendingCounts.get(senderOutboxKey) ?? 0;
               const nextSenderCount = Math.max(0, prevSenderCount - keysToDelete.length);
