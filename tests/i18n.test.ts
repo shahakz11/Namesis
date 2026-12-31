@@ -1353,36 +1353,45 @@ describe("Dynamic active UI locale resolution across app, screens, modals, and c
     }
   });
 
-  it("tags #btn-lang-switcher segments per H58 and keeps aria-label/title single-language in both locales", async () => {
+  it("tags #btn-lang-switcher segments per H58 and uses child-span naming with single-language sr-only/title in both locales", async () => {
     cleanup = mountNamesisApp(root);
 
     const switcher = root.querySelector<HTMLButtonElement>("#btn-lang-switcher");
     expect(switcher).not.toBeNull();
-    const [heSpan, dividerSpan, enSpan] = Array.from(switcher?.querySelectorAll("span") ?? []);
+    expect(switcher?.getAttribute("aria-label")).toBeNull();
+    const [heSpan, dividerSpan, enSpan, srSpan] = Array.from(
+      switcher?.querySelectorAll("span") ?? [],
+    );
 
     expect(heSpan?.getAttribute("lang")).toBe("he");
     expect(enSpan?.getAttribute("lang")).toBe("en");
+    expect(heSpan?.getAttribute("aria-hidden")).toBeNull();
+    expect(enSpan?.getAttribute("aria-hidden")).toBeNull();
     expect(dividerSpan?.getAttribute("aria-hidden")).toBe("true");
+    expect(srSpan?.className).toContain("sr-only");
 
-    // Hebrew: single-language Hebrew attributes starting with active code "עב"
-    const heAria = switcher?.getAttribute("aria-label") ?? "";
+    // Hebrew: single-language Hebrew sr-only suffix and title
+    const heSr = srSpan?.textContent ?? "";
     const heTitle = switcher?.getAttribute("title") ?? "";
-    expect(heAria.startsWith("עב")).toBe(true);
-    expect(/[A-Za-z]/.test(heAria)).toBe(false);
+    expect(heSr.length).toBeGreaterThan(0);
+    expect(/[A-Za-z]/.test(heSr)).toBe(false);
     expect(/[A-Za-z]/.test(heTitle)).toBe(false);
 
-    // Switch to English: single-language English attributes starting with active code "EN"
+    // Switch to English: single-language English sr-only suffix and title
     switcher?.click();
     await vi.waitFor(() => {
       expect(document.documentElement.lang).toBe("en");
     });
 
+    expect(switcher?.getAttribute("aria-label")).toBeNull();
     expect(heSpan?.getAttribute("lang")).toBe("he");
     expect(enSpan?.getAttribute("lang")).toBe("en");
-    const enAria = switcher?.getAttribute("aria-label") ?? "";
+    expect(heSpan?.getAttribute("aria-hidden")).toBeNull();
+    expect(enSpan?.getAttribute("aria-hidden")).toBeNull();
+    const enSr = srSpan?.textContent ?? "";
     const enTitle = switcher?.getAttribute("title") ?? "";
-    expect(enAria.startsWith("EN")).toBe(true);
-    expect(/[\u0590-\u05FF]/.test(enAria)).toBe(false);
+    expect(enSr.length).toBeGreaterThan(0);
+    expect(/[\u0590-\u05FF]/.test(enSr)).toBe(false);
     expect(/[\u0590-\u05FF]/.test(enTitle)).toBe(false);
   });
 });

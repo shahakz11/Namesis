@@ -285,11 +285,18 @@ export function createShareActionRow(options: ShareActionRowOptions): ShareActio
     el("span", { text: t("share.telegram") }),
   );
 
-  const xGlyph = el("span", {
-    className: "text-base font-black leading-none shrink-0",
-    attrs: { "aria-hidden": "true" },
-    text: "𝕏",
-  });
+  const xSvg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  xSvg.setAttribute("viewBox", "0 0 24 24");
+  xSvg.setAttribute("fill", "currentColor");
+  xSvg.setAttribute("aria-hidden", "true");
+  xSvg.setAttribute("focusable", "false");
+  xSvg.setAttribute("class", "w-4 h-4 shrink-0");
+  const xSvgPath = document.createElementNS("http://www.w3.org/2000/svg", "path");
+  xSvgPath.setAttribute(
+    "d",
+    "M18.244 2.25h3.308l-7.227 8.26 8.502 11.24H16.17l-5.214-6.817L4.99 21.75H1.68l7.73-8.835L1.254 2.25H8.08l4.713 6.231zm-1.161 17.52h1.833L7.084 4.126H5.117z",
+  );
+  xSvg.appendChild(xSvgPath);
 
   const xButton = el(
     "button",
@@ -307,7 +314,7 @@ export function createShareActionRow(options: ShareActionRowOptions): ShareActio
         },
       },
     },
-    xGlyph,
+    xSvg,
   );
 
   let primaryButton: HTMLButtonElement | null = null;

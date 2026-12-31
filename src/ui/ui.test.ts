@@ -13547,14 +13547,17 @@ describe("Inline Join Recovery Bar & Friendly Rejoin Fallback", () => {
 function getVisibleButtonText(button: HTMLButtonElement): string {
   const collect = (node: Node): string => {
     if (node.nodeType === Node.TEXT_NODE) {
-      return node.textContent ?? "";
+      const text = node.textContent ?? "";
+      return /[\p{L}\p{N}]/u.test(text) ? text : " ";
     }
     if (node.nodeType === Node.ELEMENT_NODE) {
       const elem = node as Element;
       if (
-        elem.getAttribute("aria-hidden") === "true" ||
         elem.hasAttribute("hidden") ||
-        elem.tagName.toLowerCase() === "svg"
+        elem.classList.contains("sr-only") ||
+        (elem as HTMLElement).style?.display === "none" ||
+        elem.tagName.toLowerCase() === "svg" ||
+        elem.tagName.toLowerCase() === "kbd"
       ) {
         return "";
       }
@@ -13569,17 +13572,43 @@ function getVisibleButtonText(button: HTMLButtonElement): string {
   return collect(button).replace(/\s+/g, " ").trim();
 }
 
+function getComputedButtonAccessibleName(button: HTMLButtonElement): string {
+  const ariaLabel = button.getAttribute("aria-label");
+  if (ariaLabel?.trim()) {
+    return ariaLabel.replace(/\s+/g, " ").trim();
+  }
+  const collect = (node: Node): string => {
+    if (node.nodeType === Node.TEXT_NODE) return node.textContent ?? "";
+    if (node.nodeType === Node.ELEMENT_NODE) {
+      const elem = node as Element;
+      if (
+        elem.getAttribute("aria-hidden") === "true" ||
+        elem.hasAttribute("hidden") ||
+        (elem as HTMLElement).style?.display === "none" ||
+        elem.tagName.toLowerCase() === "svg"
+      ) {
+        return "";
+      }
+      let out = "";
+      for (const child of elem.childNodes) out += collect(child);
+      return out;
+    }
+    return "";
+  };
+  return collect(button).replace(/\s+/g, " ").trim();
+}
+
 function assertButtonAriaLabelsMatchVisibleText(container: ParentNode, screenLabel: string): void {
-  const buttons = Array.from(container.querySelectorAll<HTMLButtonElement>("button[aria-label]"));
+  const buttons = Array.from(container.querySelectorAll<HTMLButtonElement>("button"));
   for (const btn of buttons) {
     if (btn.hidden || btn.closest("[hidden]") !== null) continue;
     const visibleText = getVisibleButtonText(btn);
     // Skip icon-only or emoji-only buttons without visible alphanumeric/Hebrew text
     if (!/[\p{L}\p{N}]/u.test(visibleText)) continue;
-    const ariaLabel = (btn.getAttribute("aria-label") ?? "").replace(/\s+/g, " ").trim();
+    const accessibleName = getComputedButtonAccessibleName(btn);
     expect(
-      ariaLabel,
-      `[${screenLabel}] button#${btn.id || "(no-id)"} aria-label "${ariaLabel}" must contain visible text "${visibleText}" (WCAG 2.2 SC 2.5.3)`,
+      accessibleName,
+      `[${screenLabel}] button#${btn.id || "(no-id)"} accessible name "${accessibleName}" must contain visible text "${visibleText}" (WCAG 2.2 SC 2.5.3)`,
     ).toContain(visibleText);
   }
 }
@@ -21009,10 +21038,11 @@ describe("Phase-aware lobby header chrome (hide duplicate invite & lock controls
       expect(topNav.className).toContain("flex-wrap sm:flex-nowrap");
       expect(statusStrip.hidden).toBe(true);
       const homeLangSpans = Array.from(langBtn.querySelectorAll("span"));
-      expect(homeLangSpans).toHaveLength(3);
-      for (const span of homeLangSpans) {
+      expect(homeLangSpans).toHaveLength(4);
+      for (const span of homeLangSpans.slice(0, 3)) {
         expect(span.className).not.toContain("hidden sm:inline");
       }
+      expect(homeLangSpans[3]?.className).toContain("sr-only");
 
       // Enter multiplayer host room and start active round
       root.querySelector<HTMLButtonElement>("#btn-create-room")!.click();
@@ -21025,12 +21055,12 @@ describe("Phase-aware lobby header chrome (hide duplicate invite & lock controls
       const helpBtn = root.querySelector<HTMLButtonElement>("#btn-how-to-play")!;
       const muteBtn = root.querySelector<HTMLButtonElement>("#btn-mute")!;
 
-      // All six buttons keep >= 44x44px classes and full aria-label + title attributes
+      // All six buttons keep >= 44x44px classes, accessible names, and title attributes
       for (const btn of [exitBtn, inviteBtn, lockBtn, langBtn, helpBtn, muteBtn]) {
         expect(btn.hidden).toBe(false);
         expect(btn.className).toContain("min-h-[44px]");
         expect(btn.className).toContain("min-w-[44px]");
-        expect(btn.getAttribute("aria-label")).toBeTruthy();
+        expect(getComputedButtonAccessibleName(btn)).toBeTruthy();
         expect(btn.getAttribute("title")).toBeTruthy();
       }
 
@@ -21072,39 +21102,46 @@ describe("Phase-aware lobby header chrome (hide duplicate invite & lock controls
     }
   });
 
-  it("tags #btn-lang-switcher segments with lang='he'/'en' and keeps aria-label/title single-language with SC 2.5.3 matching", async () => {
+  it("tags #btn-lang-switcher segments with lang='he'/'en' and uses child spans with SC 2.5.3 matching", async () => {
     const dispose = mountNamesisApp(root);
     try {
       const langBtn = root.querySelector<HTMLButtonElement>("#btn-lang-switcher")!;
-      const [heSpan, dividerSpan, enSpan] = Array.from(langBtn.querySelectorAll("span"));
+      const [heSpan, dividerSpan, enSpan, srSpan] = Array.from(langBtn.querySelectorAll("span"));
 
+      expect(langBtn.getAttribute("aria-label")).toBeNull();
       expect(heSpan?.getAttribute("lang")).toBe("he");
       expect(enSpan?.getAttribute("lang")).toBe("en");
+      expect(heSpan?.getAttribute("aria-hidden")).toBeNull();
+      expect(enSpan?.getAttribute("aria-hidden")).toBeNull();
       expect(dividerSpan?.getAttribute("aria-hidden")).toBe("true");
+      expect(srSpan?.className).toContain("sr-only");
 
-      // Hebrew locale: pure Hebrew aria-label & title starting with active code "עב"
-      const heAria = langBtn.getAttribute("aria-label") ?? "";
+      // Hebrew locale: child-span accessible name contains visible text; sr-only & title are pure Hebrew
+      const heName = getComputedButtonAccessibleName(langBtn);
+      const heSr = srSpan?.textContent ?? "";
       const heTitle = langBtn.getAttribute("title") ?? "";
-      expect(heAria.startsWith("עב")).toBe(true);
-      expect(heAria).toContain(getVisibleButtonText(langBtn));
-      expect(/[A-Za-z]/.test(heAria)).toBe(false);
+      expect(heName).toContain(getVisibleButtonText(langBtn));
+      expect(/[A-Za-z]/.test(heSr)).toBe(false);
       expect(/[A-Za-z]/.test(heTitle)).toBe(false);
 
-      // Switch to English: pure English aria-label & title starting with active code "EN"
+      // Switch to English: child-span accessible name contains visible text; sr-only & title are pure English
       langBtn.click();
       await vi.waitFor(() => {
         expect(document.documentElement.lang).toBe("en");
       });
 
+      expect(langBtn.getAttribute("aria-label")).toBeNull();
       expect(heSpan?.getAttribute("lang")).toBe("he");
       expect(enSpan?.getAttribute("lang")).toBe("en");
+      expect(heSpan?.getAttribute("aria-hidden")).toBeNull();
+      expect(enSpan?.getAttribute("aria-hidden")).toBeNull();
       expect(dividerSpan?.getAttribute("aria-hidden")).toBe("true");
 
-      const enAria = langBtn.getAttribute("aria-label") ?? "";
+      const enName = getComputedButtonAccessibleName(langBtn);
+      const enSr = srSpan?.textContent ?? "";
       const enTitle = langBtn.getAttribute("title") ?? "";
-      expect(enAria.startsWith("EN")).toBe(true);
-      expect(enAria).toContain(getVisibleButtonText(langBtn));
-      expect(/[\u0590-\u05FF]/.test(enAria)).toBe(false);
+      expect(enName).toContain(getVisibleButtonText(langBtn));
+      expect(/[\u0590-\u05FF]/.test(enSr)).toBe(false);
       expect(/[\u0590-\u05FF]/.test(enTitle)).toBe(false);
 
       // Restore Hebrew locale
@@ -25222,13 +25259,8 @@ describe("PWA manifest metadata, iOS capability tag, and ?mode= startup shortcut
 describe("Shared toggle & action button helpers and WCAG 2.2 SC 4.1.2 invariant", () => {
   let root: HTMLDivElement;
 
-  const getAccessibleButtonName = (btn: HTMLButtonElement): string => {
-    const ariaLabel = btn.getAttribute("aria-label");
-    if (ariaLabel?.trim()) {
-      return ariaLabel.replace(/\s+/g, " ").trim();
-    }
-    return getVisibleButtonText(btn);
-  };
+  const getAccessibleButtonName = (btn: HTMLButtonElement): string =>
+    getComputedButtonAccessibleName(btn);
 
   const getPoliteAnnouncementText = (): string => {
     const announcer = getActiveAnnouncerElement();
