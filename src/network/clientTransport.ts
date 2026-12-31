@@ -67,6 +67,7 @@ import {
   type TransportMode,
   type TransportOfflineReason,
 } from "./protocol";
+import { createRelayStreamController } from "./relayStream";
 import {
   type BaseTransportOptions,
   buildRelayPollFailedPayload,
@@ -202,6 +203,8 @@ export function createClientTransport(
   let relayLastOutboxSeq = 0;
   let relayLastReactionSeq = 0;
   const relayPoll = createRelayPollController();
+  let relayPollIntervalActiveMs: number | null = null;
+  let relayStreamActive = false;
   let relayHandshakePending = false;
   let relayHandshakeStepDownTimer: ReturnType<typeof setTimeout> | null = null;
   let relayConsecutiveErrors = 0;
@@ -340,10 +343,221 @@ export function createClientTransport(
     pongDeadlineTimer = clearTimer(pongDeadlineTimer);
   }
 
+  function syncRelayPollInterval(): void {
+    if (disposed || kicked || leftIntentionally || !relayMode) {
+      relayPoll.stop();
+      relayPollIntervalActiveMs = null;
+      return;
+    }
+    if (transportOptions.relayPollIntervalMs <= 0) {
+      relayPoll.start(pollRelayOutbox, 0, false);
+      relayPollIntervalActiveMs = null;
+      return;
+    }
+    const desired = relayStreamActive
+      ? transportOptions.relayStreamHeartbeatPollIntervalMs
+      : relayHandshakePending
+        ? relayHandshakePollIntervalMs
+        : transportOptions.relayPollIntervalMs;
+    if (relayPollIntervalActiveMs === desired) {
+      return;
+    }
+    relayPollIntervalActiveMs = desired;
+    const hiddenIntervalMs = relayStreamActive
+      ? Math.max(transportOptions.relayHiddenPollIntervalMs, desired)
+      : transportOptions.relayHiddenPollIntervalMs;
+    relayPoll.start(pollRelayOutbox, desired, false, hiddenIntervalMs);
+  }
+
+  const relayStream = createRelayStreamController({
+    fetchFn: transportOptions.relayFetch,
+    endpoint: transportOptions.relayStreamEndpoint,
+    getRequestBody: () => {
+      if (disposed || kicked || leftIntentionally || !relayMode || !roomCode || !relayClientToken) {
+        return null;
+      }
+      return {
+        role: "client",
+        code: roomCode,
+        senderId: tabSenderId,
+        clientToken: relayClientToken,
+        afterSeq: relayLastOutboxSeq,
+        afterReactionSeq: relayLastReactionSeq,
+        ...(hasJoinedOnce && lastSyncVersion >= 0 ? { sinceVersion: lastSyncVersion } : {}),
+      };
+    },
+    onOpen: () => {
+      if (disposed || kicked || leftIntentionally || !relayMode) return;
+      relayStreamActive = true;
+      relayConsecutiveErrors = 0;
+      syncRelayPollInterval();
+    },
+    onClose: () => {
+      if (!relayStreamActive) return;
+      relayStreamActive = false;
+      if (!disposed && !kicked && !leftIntentionally && relayMode) {
+        syncRelayPollInterval();
+      }
+    },
+    onEvent: (eventName, rawData) => {
+      if (disposed || kicked || leftIntentionally || !relayMode || !rawData) return;
+      if (typeof rawData !== "object") return;
+      const data = rawData as Record<string, unknown>;
+      relayConsecutiveErrors = 0;
+
+      switch (eventName) {
+        case "outbox": {
+          const messages = Array.isArray(data["messages"])
+            ? (data["messages"] as Array<{ id?: string; seq: number; payload: unknown }>)
+            : [];
+          for (const item of messages) {
+            if (!trackRelayMessageId(item.id, relayPendingAckIds, relaySeenMessageIds)) {
+              continue;
+            }
+            if (typeof item.seq === "number" && item.seq > relayLastOutboxSeq) {
+              relayLastOutboxSeq = item.seq;
+            }
+            handleHostMessage(item.payload);
+          }
+          return;
+        }
+        case "room_sync": {
+          const roomSync = data["roomSync"] as
+            | { room?: SanitizedRoomState; serverNow?: number }
+            | null
+            | undefined;
+          if (!roomSync || typeof roomSync !== "object" || !roomSync.room) return;
+          if (currentReconnectState.state === "migrating") {
+            emitDiagnostic({
+              kind: "host_failover",
+              mode: "relay",
+              action: "host_migration_resolved",
+              ok: true,
+            });
+            setReconnectState({
+              state: "idle",
+              attempt: 0,
+              maxAttempts: maxReconnectAttempts,
+              reason: null,
+            });
+          }
+          handleHostMessage({
+            type: "SYNC_ROOM",
+            room: roomSync.room,
+            serverNow:
+              typeof roomSync.serverNow === "number" && Number.isFinite(roomSync.serverNow)
+                ? roomSync.serverNow
+                : Date.now(),
+          });
+          return;
+        }
+        case "reactions": {
+          if (!hasJoinedOnce) return;
+          const reactionSeq = data["reactionSeq"];
+          if (
+            typeof reactionSeq === "number" &&
+            Number.isFinite(reactionSeq) &&
+            reactionSeq > relayLastReactionSeq
+          ) {
+            relayLastReactionSeq = reactionSeq;
+          }
+          const reactions = Array.isArray(data["reactions"])
+            ? (data["reactions"] as Array<{ id?: string; seq: number; payload: unknown }>)
+            : [];
+          for (const item of reactions) {
+            if (typeof item.id === "string" && item.id.length > 0) {
+              if (!rememberBoundedId(relaySeenMessageIds, item.id)) {
+                continue;
+              }
+            }
+            if (
+              typeof item.seq === "number" &&
+              Number.isFinite(item.seq) &&
+              item.seq > relayLastReactionSeq
+            ) {
+              relayLastReactionSeq = item.seq;
+            }
+            handleHostMessage(item.payload);
+          }
+          return;
+        }
+        case "host_promotion": {
+          const hostPromotion = data["hostPromotion"] as HostPromotionPayload | null | undefined;
+          if (
+            hostPromotion &&
+            typeof hostPromotion === "object" &&
+            typeof hostPromotion.hostToken === "string" &&
+            hostPromotion.hostToken.length > 0 &&
+            hostPromotion.baseRoom &&
+            typeof hostPromotion.baseRoom.room === "object" &&
+            hostPromotion.baseRoom.room !== null
+          ) {
+            emitDiagnostic({
+              kind: "host_failover",
+              mode: "relay",
+              action: "host_promotion",
+              ok: true,
+            });
+            stopRelayPolling();
+            relayMode = false;
+            setReconnectState({
+              state: "idle",
+              attempt: 0,
+              maxAttempts: maxReconnectAttempts,
+              reason: null,
+            });
+            callbacks.onHostPromotion?.(hostPromotion);
+          }
+          return;
+        }
+        case "host_migrating": {
+          if (currentReconnectState.state !== "migrating") {
+            emitDiagnostic({
+              kind: "host_failover",
+              mode: "relay",
+              action: "host_migrating",
+              ok: true,
+            });
+          }
+          setReconnectState({
+            state: "migrating",
+            attempt: 0,
+            maxAttempts: maxReconnectAttempts,
+            reason: null,
+          });
+          return;
+        }
+        case "room_closed": {
+          enterTerminalOffline("room_closed", {
+            mode: "relay",
+            httpStatus: 404,
+            errorCode: "ROOM_NOT_FOUND",
+          });
+          return;
+        }
+        default:
+          return;
+      }
+    },
+    onTerminalError: (err) => {
+      if (disposed || kicked || leftIntentionally || !relayMode) return;
+      if (err.status === 404 && err.error === "ROOM_NOT_FOUND") {
+        enterTerminalOffline("room_closed", {
+          mode: "relay",
+          httpStatus: 404,
+          errorCode: "ROOM_NOT_FOUND",
+        });
+      }
+    },
+  });
+
   function stopRelayPolling(): void {
     relayHandshakeStepDownTimer = clearTimer(relayHandshakeStepDownTimer);
     relayHandshakePending = false;
+    relayStream.stop();
+    relayStreamActive = false;
     relayPoll.stop();
+    relayPollIntervalActiveMs = null;
     relayConsecutiveErrors = 0;
     relayPendingAckIds = [];
     relaySeenMessageIds.clear();
@@ -702,12 +916,7 @@ export function createClientTransport(
         if (relayMode && relayHandshakePending) {
           relayHandshakePending = false;
           relayHandshakeStepDownTimer = clearTimer(relayHandshakeStepDownTimer);
-          relayPoll.start(
-            pollRelayOutbox,
-            transportOptions.relayPollIntervalMs,
-            false,
-            transportOptions.relayHiddenPollIntervalMs,
-          );
+          syncRelayPollInterval();
         }
         setStatus("ready");
         callbacks.onJoinAck(raw);
@@ -1362,12 +1571,8 @@ export function createClientTransport(
             });
             relayHandshakePending = true;
             relayHandshakeStepDownTimer = clearTimer(relayHandshakeStepDownTimer);
-            relayPoll.start(
-              pollRelayOutbox,
-              relayHandshakePollIntervalMs,
-              false,
-              transportOptions.relayHiddenPollIntervalMs,
-            );
+            syncRelayPollInterval();
+            relayStream.start();
             if (
               relayHandshakePollIntervalMs > 0 &&
               relayHandshakePollIntervalMs < transportOptions.relayPollIntervalMs
@@ -1384,12 +1589,7 @@ export function createClientTransport(
                   return;
                 }
                 relayHandshakePending = false;
-                relayPoll.start(
-                  pollRelayOutbox,
-                  transportOptions.relayPollIntervalMs,
-                  false,
-                  transportOptions.relayHiddenPollIntervalMs,
-                );
+                syncRelayPollInterval();
               }, DEFAULT_RELAY_HANDSHAKE_FAST_WINDOW_MS);
             }
             return;

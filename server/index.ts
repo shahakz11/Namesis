@@ -24,6 +24,11 @@ import {
 } from "./logger.js";
 import { mapResponseLogLevel, resolveRequestId, sanitizeErrorMessage } from "./relayLogger.js";
 import { handleRoomBufferRequest, MAX_REQUEST_BODY_BYTES, type RoomApiResult } from "./room.js";
+import {
+  MAX_STREAM_REQUEST_BODY_BYTES,
+  RoomStreamManager,
+  type RoomStreamManagerOptions,
+} from "./roomStream.js";
 import handleRumRequest, { MAX_RUM_BODY_BYTES } from "./rum.js";
 import {
   buildSocialPreviewCacheKey,
@@ -1077,10 +1082,14 @@ export interface AppServerOptions {
   readonly isDraining?: () => boolean;
   readonly checkIndexHtmlReadable?: () => Promise<boolean> | boolean;
   readonly indexHtmlCheckCacheMs?: number;
+  readonly roomStreamOptions?: RoomStreamManagerOptions;
 }
+
+const serverStreamManagers = new WeakMap<Server, RoomStreamManager>();
 
 export function createAppServer(options?: AppServerOptions): Server {
   const staticRoot = resolve(options?.distDir ?? DIST_DIR);
+  const roomStreamManager = new RoomStreamManager(options?.roomStreamOptions);
   const staticCache =
     options?.staticCache ??
     new StaticAssetCache(options?.staticCacheMaxBytes ?? DEFAULT_STATIC_CACHE_MAX_BYTES);
@@ -1272,7 +1281,7 @@ export function createAppServer(options?: AppServerOptions): Server {
     res.end(body);
   }
 
-  return createServer((req, res) => {
+  const server = createServer((req, res) => {
     const traceContext = parseCloudTraceContext(req.headers["x-cloud-trace-context"]);
     return runWithTraceContext(traceContext, async () => {
       const requestId = resolveRequestId(
@@ -1348,6 +1357,48 @@ export function createAppServer(options?: AppServerOptions): Server {
               compressThresholdBytes: apiCompressionThresholdBytes,
             },
           );
+          return;
+        }
+
+        if (pathname === "/api/room/stream") {
+          const method = (req.method ?? "GET").toUpperCase();
+          if (method !== "POST") {
+            sendEarlyApiRejection(
+              req,
+              res,
+              405,
+              "METHOD_NOT_ALLOWED",
+              requestId,
+              "/api/room/stream",
+              { Allow: "POST" },
+            );
+            return;
+          }
+          let bodyBuffer: Buffer | undefined;
+          try {
+            bodyBuffer = await readRequestBody(req, MAX_STREAM_REQUEST_BODY_BYTES);
+          } catch (err) {
+            if (err instanceof BodyTooLargeError) {
+              sendEarlyApiRejection(
+                req,
+                res,
+                413,
+                "PAYLOAD_TOO_LARGE",
+                requestId,
+                "/api/room/stream",
+              );
+              return;
+            }
+            throw err;
+          }
+          await roomStreamManager.handleStreamRequest({
+            req,
+            res,
+            bodyBuffer,
+            requestId,
+            isDraining: isDrainingFn,
+            applySecurityHeaders,
+          });
           return;
         }
 
@@ -1490,6 +1541,12 @@ export function createAppServer(options?: AppServerOptions): Server {
       }
     });
   });
+
+  serverStreamManagers.set(server, roomStreamManager);
+  server.on("close", () => {
+    roomStreamManager.closeAll();
+  });
+  return server;
 }
 
 interface ProcessSignalTarget {
@@ -1552,6 +1609,7 @@ export function registerServerLifecycle(
     }
 
     setDraining(true);
+    serverStreamManagers.get(server)?.closeAll();
     const signal = reason === "SIGTERM" || reason === "SIGINT" ? reason : undefined;
     const startLevel: ActiveLogLevel = exitCode === 0 ? "info" : "error";
     serverLogger.emit({
