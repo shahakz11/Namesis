@@ -59,6 +59,7 @@ import {
   syncToggleButton,
 } from "../dom";
 import { constraintsLoader } from "../loaders/engineLoaders";
+import { createStickyOffsetObserver } from "../stickyOffsetObserver";
 import type { ToastOptions } from "../toastController";
 import { createHostSettingsPanel } from "./lobby/hostSettingsPanel";
 import {
@@ -435,39 +436,15 @@ export function createLobbyScreen(
       )
     : null;
 
-  let disposed = false;
-  let startBarResizeObserver: ResizeObserver | null = null;
-  let scrollPaddingRafId: number | null = null;
-  let lastScrollPaddingValue: string | null = null;
-
-  const syncScrollPaddingBottom = (): void => {
-    if (disposed || !stickyStartBar) return;
-    const rectHeight = stickyStartBar.getBoundingClientRect().height;
-    const barHeight = rectHeight > 0 ? rectHeight : stickyStartBar.offsetHeight;
-    const nextValue =
-      barHeight > 0
-        ? `${Math.ceil(barHeight) + SCROLL_PADDING_BOTTOM_BUFFER_PX}px`
-        : SCROLL_PADDING_BOTTOM_FALLBACK;
-    if (nextValue === lastScrollPaddingValue) return;
-    lastScrollPaddingValue = nextValue;
-    document.documentElement.style.setProperty(SCROLL_PADDING_BOTTOM_VAR, nextValue);
-  };
-
-  if (stickyStartBar) {
-    syncScrollPaddingBottom();
-    if (typeof ResizeObserver === "function") {
-      startBarResizeObserver = new ResizeObserver(() => {
-        syncScrollPaddingBottom();
-      });
-      startBarResizeObserver.observe(stickyStartBar);
-    }
-    if (typeof requestAnimationFrame === "function") {
-      scrollPaddingRafId = requestAnimationFrame(() => {
-        scrollPaddingRafId = null;
-        syncScrollPaddingBottom();
-      });
-    }
-  }
+  const stickyBarObserver = stickyStartBar
+    ? createStickyOffsetObserver({
+        target: stickyStartBar,
+        cssVar: SCROLL_PADDING_BOTTOM_VAR,
+        bufferPx: SCROLL_PADDING_BOTTOM_BUFFER_PX,
+        fallbackValue: SCROLL_PADDING_BOTTOM_FALLBACK,
+      })
+    : null;
+  stickyBarObserver?.attach();
 
   // Player roster & moderation sub-module
   const playerRoster = createPlayerRoster({
@@ -874,8 +851,12 @@ export function createLobbyScreen(
         lastStartHelperVisible !== null && nextHelperVisible !== lastStartHelperVisible;
       lastCanStart = canStart;
       lastStartHelperVisible = nextHelperVisible;
-      if (!startBarResizeObserver && (canStartChanged || helperVisibilityChanged)) {
-        syncScrollPaddingBottom();
+      if (
+        stickyBarObserver &&
+        !stickyBarObserver.isObserving() &&
+        (canStartChanged || helperVisibilityChanged)
+      ) {
+        stickyBarObserver.sync();
       }
     } else if (playerSettingsSummary) {
       if (guestReadyBtn) {
@@ -1061,18 +1042,8 @@ export function createLobbyScreen(
       rulesResetNoticeVisible = true;
     },
     dispose: () => {
-      disposed = true;
       soloAvatarControls?.dispose();
-      if (scrollPaddingRafId !== null && typeof cancelAnimationFrame === "function") {
-        cancelAnimationFrame(scrollPaddingRafId);
-        scrollPaddingRafId = null;
-      }
-      startBarResizeObserver?.disconnect();
-      startBarResizeObserver = null;
-      lastScrollPaddingValue = null;
-      if (stickyStartBar) {
-        document.documentElement.style.removeProperty(SCROLL_PADDING_BOTTOM_VAR);
-      }
+      stickyBarObserver?.dispose();
       hostSettingsPanel?.dispose();
       playerRoster.dispose();
       spectatorSeatClaimCard?.dispose();
