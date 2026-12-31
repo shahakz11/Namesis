@@ -921,6 +921,7 @@ export function mountNamesisApp(
   void deferredSwUpdate?.hydrate();
   idlePrefetch.scheduleDeferredEnglishIdlePrefetch();
   idlePrefetch.scheduleUsDatasetIdlePrefetch();
+  idlePrefetch.scheduleAudioIdlePrefetch();
 
   // Lazily parse ?preset= deep links in production so preset storage & bitmask logic stay out of the initial entry bundle
   if (invalidPresetQuerySync) {
@@ -1003,11 +1004,13 @@ export function mountNamesisApp(
     sessionController?.handleConnectivityChange(online);
     if (online) {
       swUpdate.checkForUpdate();
+      idlePrefetch.scheduleAudioIdlePrefetch();
       if (!(sessionController?.isInRoom() ?? false) && selectedHomeCountry === "US") {
         idlePrefetch.scheduleUsDatasetIdlePrefetch();
       }
     } else {
       idlePrefetch.cancelUsDatasetIdlePrefetch();
+      idlePrefetch.cancelAudioIdlePrefetch();
     }
   });
 

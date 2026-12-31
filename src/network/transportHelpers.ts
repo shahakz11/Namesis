@@ -12,9 +12,11 @@ import {
   createDefaultFetch,
   DEFAULT_RELAY_HIDDEN_POLL_INTERVAL_MS,
   DEFAULT_RELAY_POLL_INTERVAL_MS,
+  DEFAULT_RELAY_STREAM_HEARTBEAT_POLL_INTERVAL_MS,
   type FetchLike,
   type PeerFactory,
   RELAY_API_ENDPOINT,
+  RELAY_STREAM_API_ENDPOINT,
   sanitizeRelayRequestId,
   type TransportDiagnosticEvent,
   type TransportDiagnosticSink,
@@ -218,7 +220,9 @@ export interface BaseTransportOptions {
   broadcastChannelFactory?: BroadcastChannelFactory;
   relayFetch?: FetchLike | null;
   relayEndpoint?: string;
+  relayStreamEndpoint?: string;
   relayPollIntervalMs?: number;
+  relayStreamHeartbeatPollIntervalMs?: number;
   relayHiddenPollIntervalMs?: number;
   onDiagnostic?: TransportDiagnosticSink;
   diagnosticBufferSize?: number;
@@ -229,7 +233,9 @@ interface ResolvedTransportOptions {
   broadcastChannelFactory: BroadcastChannelFactory;
   relayFetch: FetchLike | null;
   relayEndpoint: string;
+  relayStreamEndpoint: string;
   relayPollIntervalMs: number;
+  relayStreamHeartbeatPollIntervalMs: number;
   relayHiddenPollIntervalMs: number;
   onDiagnostic?: TransportDiagnosticSink;
   diagnosticBufferSize: number;
@@ -238,12 +244,21 @@ interface ResolvedTransportOptions {
 export function resolveTransportOptions(
   options: BaseTransportOptions = {},
 ): ResolvedTransportOptions {
+  const relayEndpoint = options.relayEndpoint ?? RELAY_API_ENDPOINT;
+  const relayStreamEndpoint =
+    options.relayStreamEndpoint ??
+    (relayEndpoint === RELAY_API_ENDPOINT
+      ? RELAY_STREAM_API_ENDPOINT
+      : `${relayEndpoint.replace(/\/+$/, "")}/stream`);
   return {
     peerFactory: options.peerFactory,
     broadcastChannelFactory: options.broadcastChannelFactory ?? createDefaultBroadcastChannel,
     relayFetch: options.relayFetch !== undefined ? options.relayFetch : createDefaultFetch(),
-    relayEndpoint: options.relayEndpoint ?? RELAY_API_ENDPOINT,
+    relayEndpoint,
+    relayStreamEndpoint,
     relayPollIntervalMs: options.relayPollIntervalMs ?? DEFAULT_RELAY_POLL_INTERVAL_MS,
+    relayStreamHeartbeatPollIntervalMs:
+      options.relayStreamHeartbeatPollIntervalMs ?? DEFAULT_RELAY_STREAM_HEARTBEAT_POLL_INTERVAL_MS,
     relayHiddenPollIntervalMs:
       options.relayHiddenPollIntervalMs ?? DEFAULT_RELAY_HIDDEN_POLL_INTERVAL_MS,
     onDiagnostic: options.onDiagnostic,

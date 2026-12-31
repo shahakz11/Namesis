@@ -12,6 +12,7 @@
  */
 
 import type { AudioCue } from "@/types";
+import { resolveAudioContextCtor } from "./contextCtor";
 
 export const AUDIO_MUTE_STORAGE_KEY = "namesis_muted";
 export const AUDIO_SFX_VOLUME_STORAGE_KEY = "namesis_sfx_volume";
@@ -77,8 +78,6 @@ interface LoopStepNote {
   gain: number;
   filterFreq?: number;
 }
-
-type AudioContextCtor = new () => AudioContext;
 
 const SCHEDULER_INTERVAL_MS = 100;
 const SCHEDULER_LOOKAHEAD_SEC = 0.2;
@@ -155,16 +154,6 @@ function isReducedMotionPreferred(): boolean {
   } catch {
     // benign-catch: matchMedia may be unavailable in restricted environments
     return false;
-  }
-}
-
-function resolveAudioContextCtor(): AudioContextCtor | null {
-  try {
-    if (typeof globalThis === "undefined") return null;
-    return globalThis.AudioContext ?? null;
-  } catch {
-    // benign-catch: Web Audio constructor lookup may be blocked in restricted environments
-    return null;
   }
 }
 
@@ -396,7 +385,9 @@ function scheduleLoopNote(
   osc.stop(endTime + 0.01);
 }
 
-export function createSoundController(): SoundController {
+export function createSoundController(options?: {
+  audioContext?: AudioContext | null;
+}): SoundController {
   let muted = readPersistedMute();
   let sfxVolume = readPersistedVolume(AUDIO_SFX_VOLUME_STORAGE_KEY, DEFAULT_SFX_VOLUME);
   let musicVolume = readInitialMusicVolume();
@@ -583,6 +574,19 @@ export function createSoundController(): SoundController {
       stopLoopScheduler();
       syncBusGains(0.015);
     } else {
+      if (audioCtx) {
+        const state = readContextState(audioCtx);
+        if (state === "suspended" || state === "interrupted") {
+          const prevNotified = lastNotifiedState;
+          resumeIfSuspended(audioCtx);
+          if (lastNotifiedState === prevNotified) {
+            const nextState = readContextState(audioCtx);
+            lastNotifiedState = nextState;
+            notifyStateListeners(nextState);
+          }
+          return;
+        }
+      }
       syncMusicPlayback();
     }
   };
@@ -631,20 +635,9 @@ export function createSoundController(): SoundController {
     masterGain = null;
   }
 
-  function ensureContext(): AudioContext | null {
-    if (disposed) return null;
-    if (audioCtx && audioCtx.state !== "closed") {
-      return audioCtx;
-    }
-    if (audioCtx) {
-      detachStateChangeListener(audioCtx);
-      disconnectBusNodes();
-      audioCtx = null;
-    }
-    const Ctor = resolveAudioContextCtor();
-    if (!Ctor) return null;
+  function attachContext(ctx: AudioContext): AudioContext | null {
     try {
-      audioCtx = new Ctor();
+      audioCtx = ctx;
       masterGain = audioCtx.createGain();
       sfxGain = audioCtx.createGain();
       musicGain = audioCtx.createGain();
@@ -663,10 +656,37 @@ export function createSoundController(): SoundController {
       return audioCtx;
     } catch {
       // benign-catch: Web Audio API may be blocked or unavailable
+      detachStateChangeListener(ctx);
       disconnectBusNodes();
       audioCtx = null;
       return null;
     }
+  }
+
+  function ensureContext(): AudioContext | null {
+    if (disposed) return null;
+    if (audioCtx && audioCtx.state !== "closed") {
+      return audioCtx;
+    }
+    if (audioCtx) {
+      detachStateChangeListener(audioCtx);
+      disconnectBusNodes();
+      audioCtx = null;
+    }
+    const Ctor = resolveAudioContextCtor();
+    if (!Ctor) return null;
+    try {
+      return attachContext(new Ctor());
+    } catch {
+      // benign-catch: Web Audio API may be blocked or unavailable
+      disconnectBusNodes();
+      audioCtx = null;
+      return null;
+    }
+  }
+
+  if (options?.audioContext && readContextState(options.audioContext) !== "closed") {
+    attachContext(options.audioContext);
   }
 
   function resumeIfSuspended(ctx: AudioContext): void {

@@ -31,6 +31,11 @@ import {
   sanitizeErrorMessage,
 } from "./relayLogger.js";
 import { handleRoomBufferRequest, MAX_REQUEST_BODY_BYTES, type RoomApiResult } from "./room.js";
+import {
+  MAX_STREAM_REQUEST_BODY_BYTES,
+  RoomStreamManager,
+  type RoomStreamManagerOptions,
+} from "./roomStream.js";
 import handleRumRequest, { MAX_RUM_BODY_BYTES } from "./rum.js";
 import {
   buildSocialPreviewCacheKey,
@@ -1553,12 +1558,16 @@ export interface AppServerOptions {
   readonly isDraining?: () => boolean;
   readonly checkIndexHtmlReadable?: () => Promise<boolean> | boolean;
   readonly indexHtmlCheckCacheMs?: number;
+  readonly roomStreamOptions?: RoomStreamManagerOptions;
   readonly sseStreamRegistry?: SseStreamRegistry;
   readonly sseRoutes?: Readonly<Record<string, SseRouteHandler>>;
 }
 
+const serverStreamManagers = new WeakMap<Server, RoomStreamManager>();
+
 export function createAppServer(options?: AppServerOptions): Server {
   const staticRoot = resolve(options?.distDir ?? DIST_DIR);
+  const roomStreamManager = new RoomStreamManager(options?.roomStreamOptions);
   const staticCache =
     options?.staticCache ??
     new StaticAssetCache(options?.staticCacheMaxBytes ?? DEFAULT_STATIC_CACHE_MAX_BYTES);
@@ -1831,6 +1840,59 @@ export function createAppServer(options?: AppServerOptions): Server {
           return;
         }
 
+        if (sseRoutes && Object.hasOwn(sseRoutes, pathname)) {
+          const sseHandler = sseRoutes[pathname];
+          if (sseHandler) {
+            await handleSseStreamRoute(req, res, pathname, searchParams, requestId, sseHandler, {
+              isDraining: isDrainingFn,
+              streamRegistry: sseStreamRegistry,
+            });
+            return;
+          }
+        }
+
+        if (pathname === "/api/room/stream") {
+          const method = (req.method ?? "GET").toUpperCase();
+          if (method !== "POST") {
+            sendEarlyApiRejection(
+              req,
+              res,
+              405,
+              "METHOD_NOT_ALLOWED",
+              requestId,
+              "/api/room/stream",
+              { Allow: "POST" },
+            );
+            return;
+          }
+          let bodyBuffer: Buffer | undefined;
+          try {
+            bodyBuffer = await readRequestBody(req, MAX_STREAM_REQUEST_BODY_BYTES);
+          } catch (err) {
+            if (err instanceof BodyTooLargeError) {
+              sendEarlyApiRejection(
+                req,
+                res,
+                413,
+                "PAYLOAD_TOO_LARGE",
+                requestId,
+                "/api/room/stream",
+              );
+              return;
+            }
+            throw err;
+          }
+          await roomStreamManager.handleStreamRequest({
+            req,
+            res,
+            bodyBuffer,
+            requestId,
+            isDraining: isDrainingFn,
+            applySecurityHeaders,
+          });
+          return;
+        }
+
         if (pathname === "/api/rum") {
           await handleWebApiHandler(
             req,
@@ -1858,17 +1920,6 @@ export function createAppServer(options?: AppServerOptions): Server {
             { allowedMethods: ["POST"], maxBodyBytes: MAX_TELEMETRY_BODY_BYTES },
           );
           return;
-        }
-
-        if (sseRoutes && Object.hasOwn(sseRoutes, pathname)) {
-          const sseHandler = sseRoutes[pathname];
-          if (sseHandler) {
-            await handleSseStreamRoute(req, res, pathname, searchParams, requestId, sseHandler, {
-              isDraining: isDrainingFn,
-              streamRegistry: sseStreamRegistry,
-            });
-            return;
-          }
         }
 
         if (pathname === "/api" || pathname.startsWith("/api/")) {
@@ -1982,6 +2033,10 @@ export function createAppServer(options?: AppServerOptions): Server {
     });
   });
 
+  serverStreamManagers.set(server, roomStreamManager);
+  server.on("close", () => {
+    roomStreamManager.closeAll();
+  });
   serverStreamRegistries.set(server, sseStreamRegistry);
   return server;
 }
@@ -2049,6 +2104,7 @@ export function registerServerLifecycle(
     }
 
     setDraining(true);
+    serverStreamManagers.get(server)?.closeAll();
     const signal = reason === "SIGTERM" || reason === "SIGINT" ? reason : undefined;
     const startLevel: ActiveLogLevel = exitCode === 0 ? "info" : "error";
     serverLogger.emit({

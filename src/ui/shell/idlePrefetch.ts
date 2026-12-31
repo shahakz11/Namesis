@@ -6,7 +6,7 @@
 import { getLoadedNamesDb, getLoadedNamesTable } from "@/data/namesMeta";
 import { ensureDeferredEnglishCatalog, getLocale, isDeferredEnglishCatalogLoaded } from "@/i18n";
 import type { GameCountry } from "@/types";
-import { databaseLoader } from "../loaders/engineLoaders";
+import { audioLoader, databaseLoader } from "../loaders/engineLoaders";
 
 interface IdlePrefetchDeps {
   isDisposed: () => boolean;
@@ -19,6 +19,8 @@ interface IdlePrefetchController {
   scheduleDeferredEnglishIdlePrefetch: () => void;
   scheduleUsDatasetIdlePrefetch: () => void;
   cancelUsDatasetIdlePrefetch: () => void;
+  scheduleAudioIdlePrefetch: () => void;
+  cancelAudioIdlePrefetch: () => void;
   dispose: () => void;
 }
 
@@ -46,6 +48,7 @@ function isUsDatasetLoaded(): boolean {
 export function createIdlePrefetchController(deps: IdlePrefetchDeps): IdlePrefetchController {
   let deferredEnIdleCancel: (() => void) | null = null;
   let usDatasetIdleCancel: (() => void) | null = null;
+  let audioIdleCancel: (() => void) | null = null;
 
   const prefetchDeferredEnglishIfNeeded = (): void => {
     if (getLocale() !== "en" || isDeferredEnglishCatalogLoaded()) {
@@ -145,9 +148,52 @@ export function createIdlePrefetchController(deps: IdlePrefetchDeps): IdlePrefet
     };
   };
 
+  const cancelAudioIdlePrefetch = (): void => {
+    audioIdleCancel?.();
+    audioIdleCancel = null;
+  };
+
+  const scheduleAudioIdlePrefetch = (): void => {
+    if (
+      deps.isDisposed() ||
+      audioIdleCancel ||
+      !deps.isOnline() ||
+      isSaveDataEnabled() ||
+      audioLoader.get() !== null
+    ) {
+      return;
+    }
+    const run = (): void => {
+      audioIdleCancel = null;
+      if (
+        deps.isDisposed() ||
+        !deps.isOnline() ||
+        isSaveDataEnabled() ||
+        audioLoader.get() !== null
+      ) {
+        return;
+      }
+      audioLoader.prefetch();
+    };
+    const ric = window.requestIdleCallback;
+    const cic = window.cancelIdleCallback;
+    if (typeof ric === "function" && typeof cic === "function") {
+      const idleId = ric(run, { timeout: 2500 });
+      audioIdleCancel = () => {
+        cic(idleId);
+      };
+      return;
+    }
+    const timerId = window.setTimeout(run, 1500);
+    audioIdleCancel = () => {
+      window.clearTimeout(timerId);
+    };
+  };
+
   const dispose = (): void => {
     cancelDeferredEnglishIdlePrefetch();
     cancelUsDatasetIdlePrefetch();
+    cancelAudioIdlePrefetch();
   };
 
   return {
@@ -155,6 +201,8 @@ export function createIdlePrefetchController(deps: IdlePrefetchDeps): IdlePrefet
     scheduleDeferredEnglishIdlePrefetch,
     scheduleUsDatasetIdlePrefetch,
     cancelUsDatasetIdlePrefetch,
+    scheduleAudioIdlePrefetch,
+    cancelAudioIdlePrefetch,
     dispose,
   };
 }
