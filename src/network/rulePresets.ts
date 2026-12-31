@@ -303,7 +303,7 @@ function generateRulePresetId(): string {
   return `rp_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
 }
 
-function parseStoredRulePresets(raw: string, country: GameCountry): SavedRulePreset[] {
+export function parseStoredRulePresets(raw: string, country: GameCountry): SavedRulePreset[] {
   try {
     const parsed: unknown = JSON.parse(raw);
     if (!Array.isArray(parsed)) return [];

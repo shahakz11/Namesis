@@ -1867,6 +1867,37 @@ export function mountNamesisApp(
     });
   };
 
+  const openStatsBackupModal = (options?: { returnToDailyHubCountry?: GameCountry }): void => {
+    const returnCountry = options?.returnToDailyHubCountry;
+    openDeferredModal({
+      open: (mod) =>
+        mod.openStatsBackupModal(modalRoot, {
+          onBack: returnCountry
+            ? () => openDailyHubModalForCountry(returnCountry, "stats")
+            : undefined,
+          onRestored: () => {
+            const restoredAvatar = loadPlayerProfile().avatar;
+            if (restoredAvatar) {
+              preferredAvatar = restoredAvatar;
+            }
+            if (mountedHomeView) {
+              syncHomeScreenView();
+            }
+            if (returnCountry) {
+              openDailyHubModalForCountry(returnCountry, "stats");
+            }
+          },
+          onNotify: showToast,
+          onClose: () => {
+            activeModal = null;
+            reopenActiveModalForLocale = null;
+          },
+        }),
+      reopenForLocale: () => openStatsBackupModal(options),
+      getErrorMessage: () => t("modals.backup.loadErr"),
+    });
+  };
+
   const openDailyHubModalForCountry = (
     country: GameCountry = DEFAULT_COUNTRY_CODE,
     initialTab: "stats" | "archive" = "stats",
@@ -1886,6 +1917,7 @@ export function mountNamesisApp(
           },
           onPlayDate: (dateKey) => startDailyChallengeSession(country, dateKey),
           onViewResult: (dateKey) => openTodayDailySummaryModal(country, dateKey),
+          onOpenBackup: () => openStatsBackupModal({ returnToDailyHubCountry: country }),
           onClose: () => {
             activeModal = null;
             reopenActiveModalForLocale = null;
@@ -2001,6 +2033,7 @@ export function mountNamesisApp(
     },
     openTodayDailySummaryModal,
     openDailyHubModalForCountry,
+    openStatsBackupModal,
     handleInstallAction,
     updateUrlRoomParam,
     clearUrlDailyParams,

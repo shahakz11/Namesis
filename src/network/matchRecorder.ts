@@ -78,9 +78,9 @@ function isQuotaExceededError(err: unknown): boolean {
 export function saveDailyChallengeState(
   state: DailyChallengeStorage,
   country: CountryCode = DEFAULT_COUNTRY_CODE,
-): void {
+): boolean {
   const local = getBrowserStorage("localStorage");
-  if (!local) return;
+  if (!local) return false;
   const key = getDailyChallengeStorageKey(country);
 
   let candidate: DailyChallengeStorage = state;
@@ -89,11 +89,11 @@ export function saveDailyChallengeState(
   while (true) {
     try {
       local.setItem(key, JSON.stringify(candidate));
-      return;
+      return true;
     } catch (err) {
       if (!isQuotaExceededError(err)) {
         // benign-catch: ignore SecurityError in restricted/private browsing
-        return;
+        return false;
       }
       if (!reportedQuota) {
         reportedQuota = true;
@@ -105,7 +105,7 @@ export function saveDailyChallengeState(
       }
       const currentCount = Object.keys(candidate.history).length;
       if (currentCount === 0) {
-        return;
+        return false;
       }
       const nextLimit = currentCount <= 1 ? 0 : Math.floor(currentCount / 2);
       candidate = {

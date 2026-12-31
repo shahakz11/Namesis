@@ -256,6 +256,7 @@ export interface AppShellContext {
     dateKeyOrOptions?: string | { dateKey?: string; challenger?: DailyChallengeDeepLink | null },
   ) => void;
   openDailyHubModalForCountry: (country?: GameCountry, initialTab?: "stats" | "archive") => void;
+  openStatsBackupModal?: (options?: { returnToDailyHubCountry?: GameCountry }) => void;
   handleInstallAction: () => void;
   updateUrlRoomParam: (roomCode: string | null) => void;
   clearUrlDailyParams: () => void;
@@ -383,6 +384,7 @@ export function createSessionController(shell: AppShellContext): SessionControll
     clearActiveModalState,
     openTodayDailySummaryModal,
     openDailyHubModalForCountry,
+    openStatsBackupModal,
     handleInstallAction,
     updateUrlRoomParam,
     clearUrlDailyParams,
@@ -5106,6 +5108,11 @@ export function createSessionController(shell: AppShellContext): SessionControll
             onDismissInstallPrompt: () => {
               pwaInstall.dismissPodiumPrompt();
             },
+            onOpenBackup: openStatsBackupModal
+              ? () => {
+                  openStatsBackupModal();
+                }
+              : undefined,
           },
           {
             soloMode: isSoloSession,
