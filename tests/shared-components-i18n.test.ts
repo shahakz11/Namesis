@@ -622,6 +622,37 @@ describe("Shared UI components & nameInsights localization (he / en)", () => {
         );
       }
     }
+
+    // Singular 1-point win and loss margins in English
+    const enWinOne = createDailyChallengeComparisonCard({
+      playerScore: 341,
+      targetScore: 340,
+    });
+    expect(enWinOne.getAttribute("aria-label")).toBe("Challenge comparison: win by 1 point");
+    assertNoHebrew(enWinOne.getAttribute("aria-label"), "dailyChallengeComparison win by 1 en");
+
+    const enLossOne = createDailyChallengeComparisonCard({
+      playerScore: 339,
+      targetScore: 340,
+    });
+    expect(enLossOne.getAttribute("aria-label")).toBe(
+      "Challenge comparison: 1 point behind target",
+    );
+    assertNoHebrew(enLossOne.getAttribute("aria-label"), "dailyChallengeComparison loss by 1 en");
+
+    // Singular 1-point win and loss margins in Hebrew
+    await setLocale("he");
+    const heWinOne = createDailyChallengeComparisonCard({
+      playerScore: 341,
+      targetScore: 340,
+    });
+    expect(heWinOne.getAttribute("aria-label")).toBe("השוואת אתגר: ניצחון בפער של נקודה אחת");
+
+    const heLossOne = createDailyChallengeComparisonCard({
+      playerScore: 339,
+      targetScore: 340,
+    });
+    expect(heLossOne.getAttribute("aria-label")).toBe("השוואת אתגר: פער של נקודה אחת מהיעד");
   });
 
   it("localizes screenRecoveryCard (idle, busy, and assertive announcements) in he and en", async () => {

@@ -960,9 +960,11 @@ export function createLobbyScreen(
         const rerollDisabled = remainingRerolls <= 0 || currentPeerStatusForClaim !== "ready";
         const rerollVisibleLabel = t("lobby.rerollNickname", { remaining: remainingRerolls });
         const rerollAriaLabel =
-          remainingRerolls > 0
+          remainingRerolls > 1
             ? t("lobby.rerollNicknameAria", { remaining: remainingRerolls })
-            : t("lobby.rerollNicknameEmptyAria");
+            : remainingRerolls === 1
+              ? t("lobby.rerollNicknameOneAria")
+              : t("lobby.rerollNicknameEmptyAria");
 
         const editNicknameBtn = canRerollGuestNickname
           ? el(
@@ -2403,10 +2405,14 @@ export function createLobbyScreen(
       }
       showPresetFeedback("");
       renderSavedPresetChips?.(country, currentPool);
-      const toastMsg = t("lobby.custom.savedToast", {
-        name: result.saved.name,
-        count: result.saved.ruleIds.length,
-      });
+      const savedRuleCount = result.saved.ruleIds.length;
+      const toastMsg =
+        savedRuleCount === 1
+          ? t("lobby.custom.savedToastOne", { name: result.saved.name })
+          : t("lobby.custom.savedToast", {
+              name: result.saved.name,
+              count: savedRuleCount,
+            });
       announcePolite(toastMsg);
       callbacks.onNotify(toastMsg);
     };
@@ -2510,11 +2516,14 @@ export function createLobbyScreen(
                 }
                 showPresetFeedback("");
                 applyCustomPoolUpdate(preset.ruleIds);
+                const appliedRuleCount = preset.ruleIds.length;
                 announcePolite(
-                  t("lobby.custom.srApplied", {
-                    name: preset.name,
-                    count: preset.ruleIds.length,
-                  }),
+                  appliedRuleCount === 1
+                    ? t("lobby.custom.srAppliedOne", { name: preset.name })
+                    : t("lobby.custom.srApplied", {
+                        name: preset.name,
+                        count: appliedRuleCount,
+                      }),
                 );
               },
             },
@@ -3731,10 +3740,14 @@ export function createLobbyScreen(
               : MAX_NICKNAME_REROLLS,
           );
           announcePolite(
-            t("lobby.rerollNicknameSr", {
-              nickname: selfPlayer.nickname,
-              remaining,
-            }),
+            remaining === 0
+              ? t("lobby.rerollNicknameEmptySr", { nickname: selfPlayer.nickname })
+              : remaining === 1
+                ? t("lobby.rerollNicknameOneSr", { nickname: selfPlayer.nickname })
+                : t("lobby.rerollNicknameSr", {
+                    nickname: selfPlayer.nickname,
+                    remaining,
+                  }),
           );
         }
         lastFriendlySelfNickname = selfPlayer.nickname;

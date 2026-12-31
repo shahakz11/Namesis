@@ -25,6 +25,7 @@ import {
   type RoomState,
   type UiLocale,
 } from "@/types";
+import { getActiveAnnouncerElement } from "./announcer";
 import { mountNamesisApp } from "./app";
 import {
   type AppHostTransportContext,
@@ -1046,6 +1047,153 @@ describe("Friendly Nicknames end-to-end flow", () => {
       errHost.dispose();
       hostCh.close();
       SharedBroadcastChannel.channels.clear();
+    }
+  });
+
+  it("uses singular, plural, and zero copy for reroll button ARIA and SR announcements in EN and HE (clamping negative counts to 0)", async () => {
+    const cases: ReadonlyArray<{
+      locale: UiLocale;
+      ariaPlural: string;
+      ariaOne: string;
+      ariaZero: string;
+      srPlural: string;
+      srOne: string;
+      srZero: string;
+      srNegative: string;
+    }> = [
+      {
+        locale: "en",
+        ariaPlural: "Reroll (2) — 2 spins remaining",
+        ariaOne: "Reroll (1) — 1 spin remaining",
+        ariaZero: "Reroll (0) — no spins remaining",
+        srPlural: "Your nickname changed to Brave Fox. 2 spins remaining",
+        srOne: "Your nickname changed to Clever Owl. 1 spin remaining",
+        srZero: "Your nickname changed to Swift Hawk. No spins remaining",
+        srNegative: "Your nickname changed to Quiet Bear. No spins remaining",
+      },
+      {
+        locale: "he",
+        ariaPlural: "הגרל שוב (2) — נותרו 2 הגרלות",
+        ariaOne: "הגרל שוב (1) — נותרה הגרלה אחת",
+        ariaZero: "הגרל שוב (0) — לא נותרו הגרלות",
+        srPlural: "הכינוי שלך עודכן ל־Brave Fox. נותרו 2 הגרלות",
+        srOne: "הכינוי שלך עודכן ל־Clever Owl. נותרה הגרלה אחת",
+        srZero: "הכינוי שלך עודכן ל־Swift Hawk. לא נותרו הגרלות",
+        srNegative: "הכינוי שלך עודכן ל־Quiet Bear. לא נותרו הגרלות",
+      },
+    ];
+
+    for (const c of cases) {
+      await setLocale(c.locale, { persist: false });
+
+      const initialRoom = makeRoom({
+        settings: { ...DEFAULT_GAME_SETTINGS, friendlyNicknames: true },
+        players: {
+          host_FRND1: makePlayer({ id: "host_FRND1", nickname: "Host", isHost: true, ready: true }),
+          p_guest: makePlayer({
+            id: "p_guest",
+            nickname: "Initial Nick",
+            nicknameRerollsRemaining: 3,
+          }),
+        },
+      });
+
+      const lobby = createLobbyScreen(
+        initialRoom,
+        "player",
+        "p_guest",
+        "ready",
+        "https://namesis.app/",
+        "Initial Nick",
+        {
+          onUpdateSettings: vi.fn(),
+          onToggleHostPlays: vi.fn(),
+          onHostNicknameChange: vi.fn(),
+          onAddBot: vi.fn(),
+          onKickPlayer: vi.fn(),
+          onStartGame: vi.fn(),
+          onNotify: vi.fn(),
+          onRerollNickname: vi.fn(),
+        },
+      );
+      document.body.replaceChildren(lobby.element);
+
+      // Baseline patch sets lastFriendlySelfNickname without announcing
+      lobby.patch(initialRoom, "ready");
+
+      // 2 spins remaining (plural)
+      const room2 = makeRoom({
+        settings: { ...DEFAULT_GAME_SETTINGS, friendlyNicknames: true },
+        players: {
+          ...initialRoom.players,
+          p_guest: makePlayer({
+            id: "p_guest",
+            nickname: "Brave Fox",
+            nicknameRerollsRemaining: 2,
+          }),
+        },
+      });
+      lobby.patch(room2, "ready");
+      expect(
+        lobby.element.querySelector("#btn-reroll-guest-nickname")?.getAttribute("aria-label"),
+      ).toBe(c.ariaPlural);
+      expect(getActiveAnnouncerElement()?.textContent).toBe(c.srPlural);
+
+      // 1 spin remaining (singular)
+      const room1 = makeRoom({
+        settings: { ...DEFAULT_GAME_SETTINGS, friendlyNicknames: true },
+        players: {
+          ...initialRoom.players,
+          p_guest: makePlayer({
+            id: "p_guest",
+            nickname: "Clever Owl",
+            nicknameRerollsRemaining: 1,
+          }),
+        },
+      });
+      lobby.patch(room1, "ready");
+      expect(
+        lobby.element.querySelector("#btn-reroll-guest-nickname")?.getAttribute("aria-label"),
+      ).toBe(c.ariaOne);
+      expect(getActiveAnnouncerElement()?.textContent).toBe(c.srOne);
+
+      // 0 spins remaining (zero)
+      const room0 = makeRoom({
+        settings: { ...DEFAULT_GAME_SETTINGS, friendlyNicknames: true },
+        players: {
+          ...initialRoom.players,
+          p_guest: makePlayer({
+            id: "p_guest",
+            nickname: "Swift Hawk",
+            nicknameRerollsRemaining: 0,
+          }),
+        },
+      });
+      lobby.patch(room0, "ready");
+      expect(
+        lobby.element.querySelector("#btn-reroll-guest-nickname")?.getAttribute("aria-label"),
+      ).toBe(c.ariaZero);
+      expect(getActiveAnnouncerElement()?.textContent).toBe(c.srZero);
+
+      // Negative count clamped to 0
+      const roomNeg = makeRoom({
+        settings: { ...DEFAULT_GAME_SETTINGS, friendlyNicknames: true },
+        players: {
+          ...initialRoom.players,
+          p_guest: makePlayer({
+            id: "p_guest",
+            nickname: "Quiet Bear",
+            nicknameRerollsRemaining: -2,
+          }),
+        },
+      });
+      lobby.patch(roomNeg, "ready");
+      expect(
+        lobby.element.querySelector("#btn-reroll-guest-nickname")?.getAttribute("aria-label"),
+      ).toBe(c.ariaZero);
+      expect(getActiveAnnouncerElement()?.textContent).toBe(c.srNegative);
+
+      lobby.dispose?.();
     }
   });
 });

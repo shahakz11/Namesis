@@ -23,6 +23,7 @@ import {
   saveRulePreset,
 } from "@/network/rulePresets";
 import type { RoomState } from "@/types";
+import { getActiveAnnouncerElement } from "./announcer";
 import { mountNamesisApp, type ToastOptions } from "./app";
 import { createImportedPresetBanner } from "./components/importedPresetBanner";
 import { importedPresetBannerLoader } from "./lazyModules";
@@ -347,5 +348,98 @@ describe("Rule presets UX flows (Home banner, broken links, Lobby conflict & und
 
     await setLocale("he");
     expect(t("lobby.custom.invalidNameError")).not.toMatch(/html/i);
+  });
+
+  it("uses singular and plural copy for 1-rule vs multi-rule custom preset save toasts and apply SR announcements in EN and HE", async () => {
+    const cases: ReadonlyArray<{
+      locale: "en" | "he";
+      oneName: string;
+      manyName: string;
+      savedOne: string;
+      savedMany: string;
+      appliedOne: string;
+      appliedMany: string;
+    }> = [
+      {
+        locale: "en",
+        oneName: "Solo Rule",
+        manyName: "Double Mix",
+        savedOne: 'Saved preset "Solo Rule" (1 rule)',
+        savedMany: 'Saved preset "Double Mix" (2 rules)',
+        appliedOne: 'Loaded preset "Solo Rule" (1 rule)',
+        appliedMany: 'Loaded preset "Double Mix" (2 rules)',
+      },
+      {
+        locale: "he",
+        oneName: "חוק בודד",
+        manyName: "שני חוקים",
+        savedOne: 'הפריסט "חוק בודד" נשמר (חוק אחד)',
+        savedMany: 'הפריסט "שני חוקים" נשמר (2 חוקים)',
+        appliedOne: 'נטען הפריסט "חוק בודד" (חוק אחד)',
+        appliedMany: 'נטען הפריסט "שני חוקים" (2 חוקים)',
+      },
+    ];
+
+    for (const c of cases) {
+      window.localStorage.clear();
+      await setLocale(c.locale);
+
+      const onNotify = vi.fn();
+      const oneRuleRoom = makeCustomHostRoom("US", ["starts_a"]);
+      const lobby = createLobbyScreen(
+        oneRuleRoom,
+        "host",
+        "host_1",
+        "ready",
+        "https://namesis.app/",
+        "Host",
+        {
+          onUpdateSettings: vi.fn(),
+          onToggleHostPlays: vi.fn(),
+          onHostNicknameChange: vi.fn(),
+          onAddBot: vi.fn(),
+          onKickPlayer: vi.fn(),
+          onStartGame: vi.fn(),
+          onNotify,
+        },
+        { soloMode: true },
+      );
+      root.replaceChildren(lobby.element);
+
+      const nameInput = lobby.element.querySelector<HTMLInputElement>("#inp-custom-preset-name")!;
+      const saveBtn = lobby.element.querySelector<HTMLButtonElement>("#btn-save-custom-preset")!;
+
+      // Save 1-rule preset
+      nameInput.value = c.oneName;
+      saveBtn.click();
+      expect(onNotify).toHaveBeenLastCalledWith(c.savedOne);
+      expect(getActiveAnnouncerElement()?.textContent).toBe(c.savedOne);
+
+      // Update room to 2 rules and save multi-rule preset
+      const twoRuleRoom = makeCustomHostRoom("US", ["starts_a", "unisex"]);
+      lobby.patch(twoRuleRoom, "ready");
+      nameInput.value = c.manyName;
+      saveBtn.click();
+      expect(onNotify).toHaveBeenLastCalledWith(c.savedMany);
+      expect(getActiveAnnouncerElement()?.textContent).toBe(c.savedMany);
+
+      const savedPresets = loadRulePresets("US");
+      const onePreset = savedPresets.find((p) => p.name === c.oneName)!;
+      const manyPreset = savedPresets.find((p) => p.name === c.manyName)!;
+
+      // Apply 1-rule preset -> singular SR announcement
+      lobby.element
+        .querySelector<HTMLButtonElement>(`button[data-preset-apply-id="${onePreset.id}"]`)!
+        .click();
+      expect(getActiveAnnouncerElement()?.textContent).toBe(c.appliedOne);
+
+      // Apply 2-rule preset -> plural SR announcement
+      lobby.element
+        .querySelector<HTMLButtonElement>(`button[data-preset-apply-id="${manyPreset.id}"]`)!
+        .click();
+      expect(getActiveAnnouncerElement()?.textContent).toBe(c.appliedMany);
+
+      lobby.dispose?.();
+    }
   });
 });
