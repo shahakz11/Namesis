@@ -181,19 +181,37 @@ describe("createShareActionRow and multi-channel surface integration", () => {
     });
     expect(desktopHe.primaryButton?.textContent?.trim()).toBe("העתק");
     expect(desktopHe.primaryButton?.dataset.shareAction).toBe("copy");
-    const getVisibleText = (btn: HTMLElement): string =>
-      Array.from(btn.childNodes)
-        .filter(
-          (node) => !(node instanceof HTMLElement && node.getAttribute("aria-hidden") === "true"),
-        )
-        .map((node) => node.textContent ?? "")
-        .join("")
-        .trim();
+    const getVisibleText = (btn: HTMLElement): string => {
+      const collect = (node: Node): string => {
+        if (node.nodeType === Node.TEXT_NODE) {
+          const text = node.textContent ?? "";
+          return /[\p{L}\p{N}]/u.test(text) ? text : " ";
+        }
+        if (node.nodeType === Node.ELEMENT_NODE) {
+          const elem = node as Element;
+          if (
+            elem.hasAttribute("hidden") ||
+            elem.classList.contains("sr-only") ||
+            (elem as HTMLElement).style?.display === "none" ||
+            elem.tagName.toLowerCase() === "svg"
+          ) {
+            return "";
+          }
+          return Array.from(elem.childNodes).map(collect).join("");
+        }
+        return "";
+      };
+      return collect(btn).replace(/\s+/g, " ").trim();
+    };
 
     expect(getVisibleText(desktopHe.whatsappButton)).toBe("וואטסאפ");
     expect(getVisibleText(desktopHe.telegramButton)).toBe("טלגרם");
-    // X button renders only the 𝕏 glyph (no redundant trailing "X" text span) with accessible aria-label
-    expect(desktopHe.xButton.textContent?.trim()).toBe("𝕏");
+    // X button renders a decorative inline SVG (no Unicode 𝕏 text node) with accessible aria-label
+    const heXSvg = desktopHe.xButton.querySelector("svg");
+    expect(heXSvg).not.toBeNull();
+    expect(heXSvg?.getAttribute("aria-hidden")).toBe("true");
+    expect(heXSvg?.getAttribute("focusable")).toBe("false");
+    expect(desktopHe.xButton.textContent?.trim()).toBe("");
     expect(desktopHe.xButton.children).toHaveLength(1);
     expect(desktopHe.xButton.getAttribute("aria-label")).toBe(t("share.xAria"));
     // Every button satisfies >= 44px touch targets and WCAG 2.5.3 label-in-name (for text-labeled buttons)
@@ -227,7 +245,11 @@ describe("createShareActionRow and multi-channel surface integration", () => {
     expect(mobileEn.primaryButton?.dataset.shareAction).toBe("native");
     expect(getVisibleText(mobileEn.whatsappButton)).toBe("WhatsApp");
     expect(getVisibleText(mobileEn.telegramButton)).toBe("Telegram");
-    expect(mobileEn.xButton.textContent?.trim()).toBe("𝕏");
+    const enXSvg = mobileEn.xButton.querySelector("svg");
+    expect(enXSvg).not.toBeNull();
+    expect(enXSvg?.getAttribute("aria-hidden")).toBe("true");
+    expect(enXSvg?.getAttribute("focusable")).toBe("false");
+    expect(mobileEn.xButton.textContent?.trim()).toBe("");
     expect(mobileEn.xButton.children).toHaveLength(1);
     expect(mobileEn.xButton.getAttribute("aria-label")).toBe(t("share.xAria"));
     mobileEn.dispose();

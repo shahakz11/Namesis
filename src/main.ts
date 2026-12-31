@@ -108,6 +108,26 @@ const BENIGN_ERROR_PATTERNS: readonly RegExp[] = [
 
 const EXTENSION_URL_PATTERN = /^(?:chrome|moz|safari|ms-browser)-extension:\/\//i;
 
+const BACKGROUND_TELEMETRY_CHUNK_PATTERN =
+  /(?:\/assets\/|\/src\/telemetry\/|["'(\s]|^)(?:web-vitals|rum|diagnostics|errorReporter)(?:-[A-Za-z0-9_-]+)?(?:\.(?:m?js|ts|css))?(?:[:?#"'()\s]|$)/i;
+
+export function isBackgroundTelemetryPreloadError(payload: unknown): boolean {
+  if (typeof payload === "string") {
+    return BACKGROUND_TELEMETRY_CHUNK_PATTERN.test(payload);
+  }
+  if (typeof payload !== "object" || payload === null) {
+    return false;
+  }
+  const record = payload as Record<string, unknown>;
+  for (const key of ["message", "stack", "filename", "url", "href"] as const) {
+    const value = record[key];
+    if (typeof value === "string" && BACKGROUND_TELEMETRY_CHUNK_PATTERN.test(value)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 function createSvgIcon(paths: readonly string[], size: number, strokeWidth: number): SVGSVGElement {
   const svg = document.createElementNS(SVG_NS, "svg");
   svg.setAttribute("aria-hidden", "true");
@@ -632,6 +652,12 @@ export function initAppBootstrap(options: BootstrapOptions = {}): () => void {
 
   const onVitePreloadError = (event: Event): void => {
     const preloadPayload = (event as Event & { payload?: unknown }).payload;
+    const isOffline = typeof navigator !== "undefined" && navigator.onLine === false;
+    if (isOffline && isBackgroundTelemetryPreloadError(preloadPayload)) {
+      event.preventDefault();
+      return;
+    }
+
     reportClientError({
       kind: "preload_error",
       error: preloadPayload,
@@ -645,7 +671,7 @@ export function initAppBootstrap(options: BootstrapOptions = {}): () => void {
     });
 
     event.preventDefault();
-    if (typeof navigator !== "undefined" && navigator.onLine === false) {
+    if (isOffline) {
       unmountApp?.notifyOfflinePreloadError?.();
       return;
     }

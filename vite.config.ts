@@ -668,7 +668,6 @@ export default defineConfig({
             "**/qrcode-*.js",
             "**/clientTransport-*.js",
             "**/transportHelpers-*.js",
-            "**/hostStatusBanner-*.js",
             "**/web-vitals-*.js",
             "og-image.*",
             "robots.txt",

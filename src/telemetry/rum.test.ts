@@ -899,4 +899,137 @@ describe("src/telemetry/rum client collector", () => {
     });
     expect(clamped?.ts).toBe(86_400_000);
   });
+
+  it("defers web-vitals loading while offline and loads once with all 5 listeners on online recovery", async () => {
+    const originalOnLine = Object.getOwnPropertyDescriptor(navigator, "onLine");
+    let online = false;
+    Object.defineProperty(navigator, "onLine", {
+      configurable: true,
+      get: () => online,
+    });
+
+    const mockVitalsModule: WebVitalsModuleLike = {
+      onLCP: vi.fn(),
+      onINP: vi.fn(),
+      onCLS: vi.fn(),
+      onFCP: vi.fn(),
+      onTTFB: vi.fn(),
+    };
+    const loadWebVitals = vi.fn(async () => mockVitalsModule);
+
+    let dispose: (() => void) | null = null;
+    try {
+      dispose = initRumTelemetry({
+        allowInTest: true,
+        endpoint: "/api/rum",
+        sampleRate: 1,
+        sessionId: "sess_offline_boot1",
+        scheduleIdle: (cb) => {
+          cb();
+          return () => {};
+        },
+        loadWebVitals,
+      });
+
+      // Must not attempt to import web-vitals while offline
+      await Promise.resolve();
+      expect(loadWebVitals).not.toHaveBeenCalled();
+
+      // Transition to online -> loads web-vitals once and attaches all 5 listeners
+      online = true;
+      window.dispatchEvent(new Event("online"));
+
+      await vi.waitFor(() => {
+        expect(loadWebVitals).toHaveBeenCalledTimes(1);
+        expect(mockVitalsModule.onLCP).toHaveBeenCalledTimes(1);
+        expect(mockVitalsModule.onINP).toHaveBeenCalledTimes(1);
+        expect(mockVitalsModule.onCLS).toHaveBeenCalledTimes(1);
+        expect(mockVitalsModule.onFCP).toHaveBeenCalledTimes(1);
+        expect(mockVitalsModule.onTTFB).toHaveBeenCalledTimes(1);
+      });
+
+      // Subsequent online events must not reload web-vitals
+      window.dispatchEvent(new Event("online"));
+      await Promise.resolve();
+      expect(loadWebVitals).toHaveBeenCalledTimes(1);
+    } finally {
+      dispose?.();
+      if (originalOnLine) {
+        Object.defineProperty(navigator, "onLine", originalOnLine);
+      } else {
+        delete (navigator as { onLine?: unknown }).onLine;
+      }
+    }
+  });
+
+  it("cleans up deferred online listener in dispose() and defers when going offline before idle runs", async () => {
+    const originalOnLine = Object.getOwnPropertyDescriptor(navigator, "onLine");
+    let online = false;
+    Object.defineProperty(navigator, "onLine", {
+      configurable: true,
+      get: () => online,
+    });
+
+    const loadWebVitals = vi.fn(async () => ({
+      onLCP: vi.fn(),
+      onINP: vi.fn(),
+      onCLS: vi.fn(),
+      onFCP: vi.fn(),
+      onTTFB: vi.fn(),
+    }));
+
+    try {
+      const disposeOffline = initRumTelemetry({
+        allowInTest: true,
+        endpoint: "/api/rum",
+        sampleRate: 1,
+        sessionId: "sess_offline_disp1",
+        scheduleIdle: (cb) => {
+          cb();
+          return () => {};
+        },
+        loadWebVitals,
+      });
+
+      // Dispose before going online -> listener must be removed
+      disposeOffline();
+      online = true;
+      window.dispatchEvent(new Event("online"));
+      await Promise.resolve();
+      expect(loadWebVitals).not.toHaveBeenCalled();
+
+      // Start online, go offline before idle callback runs -> defers until next online event
+      let runIdle: (() => void) | undefined;
+      const disposeDelayed = initRumTelemetry({
+        allowInTest: true,
+        endpoint: "/api/rum",
+        sampleRate: 1,
+        sessionId: "sess_offline_race1",
+        scheduleIdle: (cb) => {
+          runIdle = cb;
+          return () => {};
+        },
+        loadWebVitals,
+      });
+
+      online = false;
+      runIdle?.();
+      await Promise.resolve();
+      expect(loadWebVitals).not.toHaveBeenCalled();
+
+      online = true;
+      window.dispatchEvent(new Event("online"));
+      runIdle?.();
+      await vi.waitFor(() => {
+        expect(loadWebVitals).toHaveBeenCalledTimes(1);
+      });
+      disposeDelayed();
+    } finally {
+      if (originalOnLine) {
+        Object.defineProperty(navigator, "onLine", originalOnLine);
+      } else {
+        delete (navigator as { onLine?: unknown }).onLine;
+      }
+    }
+  });
 });

@@ -1988,12 +1988,23 @@ export function openDailyHubModal(
           content.push(icon(Check, "w-3 h-3 text-emerald-400 shrink-0"));
         } else if (day.isToday) {
           content.push(
+            " ",
             el("span", {
               className: "text-[9px] font-bold text-amber-400 leading-none mt-0.5",
               text: t("modals.daily.today"),
             }),
           );
         }
+
+        const visibleDayLabel =
+          !isCompleted && day.isToday
+            ? `${day.dayOfMonth} ${t("modals.daily.today")}`
+            : String(day.dayOfMonth);
+        const daySummary = t("modals.daily.daySelectedSr", {
+          puzzleNumber: String(day.puzzleNumber ?? 1),
+          dateLabel,
+          status: statusText,
+        });
 
         const dayBtn = el(
           "button",
@@ -2002,11 +2013,7 @@ export function openDailyHubModal(
             attrs: {
               type: "button",
               "aria-pressed": isSelected ? "true" : "false",
-              "aria-label": t("modals.daily.daySelectedSr", {
-                puzzleNumber: String(day.puzzleNumber ?? 1),
-                dateLabel,
-                status: statusText,
-              }),
+              "aria-label": `${visibleDayLabel} — ${daySummary}`,
               tabindex: isSelected ? "0" : "-1",
             },
             dataset: {

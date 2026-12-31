@@ -145,28 +145,30 @@ describe("Decorative glyph accessibility DOM guard (WCAG 2.2 SC 1.1.1)", () => {
     expect(findUnhiddenDecorativeGlyphs(sample)).toEqual([]);
   });
 
-  it("hides the pipe divider and inactive segment inside #btn-lang-switcher while tagging segment languages", async () => {
+  it("hides only the pipe divider inside #btn-lang-switcher while tagging segment languages and exposing sr-only action", async () => {
     const dispose = mountNamesisApp(root);
     try {
       const switcher = root.querySelector<HTMLButtonElement>("#btn-lang-switcher");
       expect(switcher).not.toBeNull();
+      expect(switcher!.getAttribute("aria-label")).toBeNull();
       expect(findUnhiddenDecorativeGlyphs(switcher!)).toEqual([]);
-      const [heSpan, pipeSpan, enSpan] = Array.from(switcher!.querySelectorAll("span"));
+      const [heSpan, pipeSpan, enSpan, srSpan] = Array.from(switcher!.querySelectorAll("span"));
       expect(heSpan?.getAttribute("lang")).toBe("he");
       expect(enSpan?.getAttribute("lang")).toBe("en");
       expect(pipeSpan?.getAttribute("aria-hidden")).toBe("true");
       expect(pipeSpan?.textContent).toBe("|");
       expect(heSpan?.getAttribute("aria-hidden")).toBeNull();
-      expect(enSpan?.getAttribute("aria-hidden")).toBe("true");
-      expect(getAccessibleText(switcher!)).toBe("עב");
+      expect(enSpan?.getAttribute("aria-hidden")).toBeNull();
+      expect(srSpan?.className).toContain("sr-only");
+      expect(getAccessibleText(switcher!)).toBe("עב EN החלפת שפה לאנגלית");
       expect(getAccessibleText(switcher!)).not.toContain("|");
 
       await setLocale("en", { persist: false });
       expect(heSpan?.getAttribute("lang")).toBe("he");
       expect(enSpan?.getAttribute("lang")).toBe("en");
-      expect(heSpan?.getAttribute("aria-hidden")).toBe("true");
+      expect(heSpan?.getAttribute("aria-hidden")).toBeNull();
       expect(enSpan?.getAttribute("aria-hidden")).toBeNull();
-      expect(getAccessibleText(switcher!)).toBe("EN");
+      expect(getAccessibleText(switcher!)).toBe("עב EN Switch language to Hebrew");
     } finally {
       dispose();
     }
