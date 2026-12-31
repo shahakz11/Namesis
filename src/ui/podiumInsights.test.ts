@@ -10,7 +10,7 @@ import { createRoomState } from "@/engine/room";
 import { resetI18nForTests, setLocale, t } from "@/i18n";
 import type { CountryCode, Player, RoomState } from "@/types";
 import { getActiveAnnouncerElement, mountAnnouncerScope } from "./announcer";
-import { createNameInsightsCard } from "./components/nameInsightsCard";
+import { createNameInsightsCard } from "./components/nameInsights/nameInsightsCard";
 import { nameInsightsCardLoader } from "./loaders/componentLoaders";
 import { createPodiumScreen } from "./screens/podium";
 
@@ -337,7 +337,7 @@ describe("Podium Insights: Empty State, Skeleton Geometry, and Offline Retry", (
       setNavigatorOnLine(false);
       vi.spyOn(nameInsightsData, "loadNameInsights").mockResolvedValue(null);
 
-      const actualMod = await import("./components/nameInsightsCard");
+      const actualMod = await import("./components/nameInsights/nameInsightsCard");
       const loadSpy = vi
         .spyOn(nameInsightsCardLoader, "load")
         .mockRejectedValueOnce(new TypeError("Failed to fetch"))

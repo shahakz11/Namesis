@@ -32,7 +32,10 @@ import {
   createKickPlayerButton,
   createKickPlayerControls,
 } from "@/ui/components/kickPlayerButton";
-import { buildNameInsightsBody, createNameInsightsCard } from "@/ui/components/nameInsightsCard";
+import {
+  buildNameInsightsBody,
+  createNameInsightsCard,
+} from "@/ui/components/nameInsights/nameInsightsCard";
 import {
   createReactionOverlay,
   createReactionTray,

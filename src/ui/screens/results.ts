@@ -55,7 +55,10 @@ import {
   KICK_ARMED_ROW_CLASS,
   reconcileStandingsKickRender,
 } from "../components/kickPlayerButton";
-import type { NameInsightCandidate, NameInsightsCardHandle } from "../components/nameInsightsCard";
+import type {
+  NameInsightCandidate,
+  NameInsightsCardHandle,
+} from "../components/nameInsights/nameInsightsCard";
 import { createReactionTray } from "../components/reactions";
 import {
   getNonValidStatusBadge,
