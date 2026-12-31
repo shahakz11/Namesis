@@ -1,6 +1,7 @@
 export interface SmokeCheckCliOptions {
   url: string | null;
   serverEntry: string;
+  seoOnly: boolean;
   retries: number;
   retryDelayMs: number;
   timeoutMs: number;
@@ -16,17 +17,27 @@ export interface HealthEndpointPayload {
   [key: string]: unknown;
 }
 
+export interface EndpointCheckResult {
+  status: number;
+  contentType: string;
+}
+
+export interface SeoVerificationResult {
+  robots: EndpointCheckResult;
+  sitemap: EndpointCheckResult;
+  englishHtml: EndpointCheckResult;
+  dailyPreview: EndpointCheckResult;
+}
+
 export interface SmokeCheckVerificationResult {
-  health: HealthEndpointPayload;
-  ready: HealthEndpointPayload;
-  root: {
-    status: number;
-    contentType: string;
-  };
+  health: HealthEndpointPayload | null;
+  ready: HealthEndpointPayload | null;
+  root: EndpointCheckResult;
   room: {
     ok: boolean;
     closed: boolean;
-  };
+  } | null;
+  seo: SeoVerificationResult;
 }
 
 export interface SmokeCheckRetryResult extends SmokeCheckVerificationResult {
@@ -41,6 +52,7 @@ export interface SmokeCheckRunResult extends SmokeCheckRetryResult {
 export interface VerifyEndpointsOptions {
   fetchImpl?: typeof fetch;
   timeoutMs?: number;
+  seoOnly?: boolean;
 }
 
 export interface VerifyWithRetriesOptions extends VerifyEndpointsOptions {

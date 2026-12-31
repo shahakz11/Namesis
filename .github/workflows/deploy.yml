@@ -427,27 +427,46 @@ jobs:
         id: deploy_canary
         env:
           CLOUDSDK_CORE_INTERACTIVE_UX_STYLE: OFF
+          RELAY_STORE_SECRET: ${{ vars.RELAY_STORE_SECRET }}
+          RELAY_STORE_URL: ${{ secrets.RELAY_STORE_URL }}
+          GCP_VPC_NETWORK: ${{ vars.GCP_VPC_NETWORK }}
+          GCP_VPC_SUBNET: ${{ vars.GCP_VPC_SUBNET }}
         run: |
           set -euo pipefail
-          gcloud alpha run deploy "${CLOUD_RUN_SERVICE}" \
-            --project="${GCP_PROJECT_ID}" \
-            --source . \
-            --no-build \
-            --base-image=nodejs22 \
-            --run-upload \
-            --region="${GCP_REGION}" \
-            --allow-unauthenticated \
-            --max=1 \
-            --concurrency=250 \
-            --timeout=3600s \
-            --no-cpu-boost \
-            --no-traffic \
-            --tag="canary-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" \
-            --update-env-vars="GOOGLE_CLOUD_PROJECT=${GCP_PROJECT_ID}" \
-            --startup-probe=httpGet.path=/api/ready,initialDelaySeconds=0,timeoutSeconds=3,periodSeconds=10,failureThreshold=3 \
-            --liveness-probe=httpGet.path=/api/health,initialDelaySeconds=10,timeoutSeconds=3,periodSeconds=30,failureThreshold=3 \
-            --labels=managed-by=antigravity \
+          deploy_args=(
+            alpha run deploy "${CLOUD_RUN_SERVICE}"
+            --project="${GCP_PROJECT_ID}"
+            --source .
+            --no-build
+            --base-image=nodejs22
+            --run-upload
+            --region="${GCP_REGION}"
+            --allow-unauthenticated
+            --max=5
+            --concurrency=250
+            --timeout=3600s
+            --no-cpu-boost
+            --no-traffic
+            --tag="canary-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+            --update-env-vars="GOOGLE_CLOUD_PROJECT=${GCP_PROJECT_ID}"
+            "--startup-probe=httpGet.path=/api/ready,initialDelaySeconds=0,timeoutSeconds=3,periodSeconds=10,failureThreshold=3"
+            "--liveness-probe=httpGet.path=/api/health,initialDelaySeconds=10,timeoutSeconds=3,periodSeconds=30,failureThreshold=3"
+            --labels=managed-by=antigravity
             --quiet
+          )
+          if [ -n "${RELAY_STORE_SECRET:-}" ]; then
+            deploy_args+=(--update-secrets="RELAY_STORE_URL=${RELAY_STORE_SECRET}")
+          elif [ -n "${RELAY_STORE_URL:-}" ]; then
+            deploy_args+=(--update-env-vars="RELAY_STORE_URL=${RELAY_STORE_URL}")
+          fi
+          if [ -n "${GCP_VPC_NETWORK:-}" ] && [ -n "${GCP_VPC_SUBNET:-}" ]; then
+            deploy_args+=(
+              --network="${GCP_VPC_NETWORK}"
+              --subnet="${GCP_VPC_SUBNET}"
+              --vpc-egress=private-ranges-only
+            )
+          fi
+          gcloud "${deploy_args[@]}"
 
       - name: Resolve staged Cloud Run revision and tagged URL
         id: resolve_canary

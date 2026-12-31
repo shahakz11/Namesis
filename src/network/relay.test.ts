@@ -9489,5 +9489,550 @@ describe("Host relay-first startup with lazy PeerJS fallback", () => {
 
       joinedClient.dispose();
     });
+
+    it("routes pre-join client_join HTTP 410 ROOM_CLOSED and relayOnly HTTP 404 ROOM_NOT_FOUND to onError without PeerJS fallback or enterTerminalOffline", async () => {
+      const peerFactory = vi.fn(() => {
+        throw new Error("PeerJS must not be invoked for explicit JSON 410/404");
+      });
+
+      // 1. Pre-join HTTP 410 ROOM_CLOSED
+      const closedEvents: TransportDiagnosticEvent[] = [];
+      const onError410 = vi.fn();
+      const onHostDisconnected410 = vi.fn();
+      const fetch410: FetchLike = async () =>
+        new Response(JSON.stringify({ ok: false, error: "ROOM_CLOSED" }), {
+          status: 410,
+          headers: { "Content-Type": "application/json" },
+        });
+
+      const client410 = createClientTransport(
+        {
+          onStatusChange: vi.fn(),
+          onRoomSync: vi.fn(),
+          onJoinAck: vi.fn(),
+          onKicked: vi.fn(),
+          onError: onError410,
+          onHostDisconnected: onHostDisconnected410,
+        },
+        {
+          peerFactory,
+          broadcastChannelFactory: () => null,
+          relayFetch: fetch410,
+          relayPollIntervalMs: 100,
+          localProbeTimeoutMs: 5,
+          onDiagnostic: (e) => closedEvents.push(e),
+        },
+      );
+
+      client410.connect("CL410", "p_pre410", "Noa");
+      await flushAsync();
+      await vi.advanceTimersByTimeAsync(20);
+      await flushAsync();
+
+      expect(client410.status).toBe("error");
+      expect(onError410).toHaveBeenCalledTimes(1);
+      expect(onError410).toHaveBeenCalledWith("ROOM_CLOSED", expect.any(String));
+      expect(String(onError410.mock.calls[0]?.[1] ?? "")).not.toMatch(/[\u0590-\u05FF]/);
+      expect(onHostDisconnected410).not.toHaveBeenCalled();
+      expect(peerFactory).not.toHaveBeenCalled();
+      expect(closedEvents).toContainEqual(
+        expect.objectContaining({
+          kind: "relay_open_failed",
+          mode: "relay",
+          httpStatus: 410,
+          errorCode: "ROOM_CLOSED",
+          terminalStatus: "error",
+        }),
+      );
+      expect(closedEvents.filter((e) => e.kind === "offline")).toHaveLength(0);
+      client410.dispose();
+
+      // 2. Pre-join HTTP 404 ROOM_NOT_FOUND (no PeerJS fallback)
+      const notFoundEvents: TransportDiagnosticEvent[] = [];
+      const onError404 = vi.fn();
+      const onHostDisconnected404 = vi.fn();
+      const fetch404: FetchLike = async () =>
+        new Response(JSON.stringify({ ok: false, error: "ROOM_NOT_FOUND" }), {
+          status: 404,
+          headers: { "Content-Type": "application/json" },
+        });
+
+      const client404 = createClientTransport(
+        {
+          onStatusChange: vi.fn(),
+          onRoomSync: vi.fn(),
+          onJoinAck: vi.fn(),
+          onKicked: vi.fn(),
+          onError: onError404,
+          onHostDisconnected: onHostDisconnected404,
+        },
+        {
+          peerFactory,
+          broadcastChannelFactory: () => null,
+          relayFetch: fetch404,
+          relayPollIntervalMs: 100,
+          localProbeTimeoutMs: 5,
+          onDiagnostic: (e) => notFoundEvents.push(e),
+        },
+      );
+
+      client404.connect("NF404", "p_pre404", "Dan");
+      await flushAsync();
+      await vi.advanceTimersByTimeAsync(20);
+      await flushAsync();
+
+      expect(client404.status).toBe("error");
+      expect(onError404).toHaveBeenCalledTimes(1);
+      expect(onError404).toHaveBeenCalledWith("ROOM_NOT_FOUND", expect.any(String));
+      expect(String(onError404.mock.calls[0]?.[1] ?? "")).not.toMatch(/[\u0590-\u05FF]/);
+      expect(onHostDisconnected404).not.toHaveBeenCalled();
+      expect(peerFactory).not.toHaveBeenCalled();
+      expect(notFoundEvents).toContainEqual(
+        expect.objectContaining({
+          kind: "relay_open_failed",
+          mode: "relay",
+          httpStatus: 404,
+          errorCode: "ROOM_NOT_FOUND",
+          terminalStatus: "error",
+        }),
+      );
+      expect(notFoundEvents.filter((e) => e.kind === "offline")).toHaveLength(0);
+      client404.dispose();
+    });
+
+    it("routes pre-join client_poll and client_send HTTP 410/404 before JOIN_ACK to onError and stops polling", async () => {
+      // 1. Pre-join client_poll 410 ROOM_CLOSED
+      let pollCount410 = 0;
+      const poll410Events: TransportDiagnosticEvent[] = [];
+      const onErrorPoll410 = vi.fn();
+      const onHostDisconnectedPoll410 = vi.fn();
+      const fetchPoll410: FetchLike = async (_url, init) => {
+        const body = JSON.parse(String(init?.body ?? "{}")) as { action?: string };
+        if (body.action === "client_send") {
+          return new Response(JSON.stringify({ ok: true, clientToken: "tok_pre_poll_410" }), {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          });
+        }
+        if (body.action === "client_poll") {
+          pollCount410 += 1;
+          return new Response(JSON.stringify({ ok: false, error: "ROOM_CLOSED" }), {
+            status: 410,
+            headers: { "Content-Type": "application/json" },
+          });
+        }
+        return new Response(JSON.stringify({ ok: true }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      };
+
+      const clientPoll410 = createClientTransport(
+        {
+          onStatusChange: vi.fn(),
+          onRoomSync: vi.fn(),
+          onJoinAck: vi.fn(),
+          onKicked: vi.fn(),
+          onError: onErrorPoll410,
+          onHostDisconnected: onHostDisconnectedPoll410,
+        },
+        {
+          peerFactory: () => {
+            throw new Error("PeerJS disabled");
+          },
+          broadcastChannelFactory: () => null,
+          relayFetch: fetchPoll410,
+          relayPollIntervalMs: 100,
+          localProbeTimeoutMs: 5,
+          onDiagnostic: (e) => poll410Events.push(e),
+        },
+      );
+
+      clientPoll410.connect("PL410", "p_poll410", "Maya");
+      await flushAsync();
+      await vi.advanceTimersByTimeAsync(120);
+      await flushAsync();
+
+      expect(clientPoll410.status).toBe("error");
+      expect(onErrorPoll410).toHaveBeenCalledTimes(1);
+      expect(onErrorPoll410).toHaveBeenCalledWith("ROOM_CLOSED", expect.any(String));
+      expect(onHostDisconnectedPoll410).not.toHaveBeenCalled();
+      expect(poll410Events).toContainEqual(
+        expect.objectContaining({
+          kind: "relay_open_failed",
+          httpStatus: 410,
+          errorCode: "ROOM_CLOSED",
+        }),
+      );
+      const pollsAfterFail = pollCount410;
+      await vi.advanceTimersByTimeAsync(500);
+      await flushAsync();
+      expect(pollCount410).toBe(pollsAfterFail);
+      clientPoll410.dispose();
+
+      // 2. Pre-join client_poll 404 ROOM_NOT_FOUND
+      const onErrorPoll404 = vi.fn();
+      const onHostDisconnectedPoll404 = vi.fn();
+      const fetchPoll404: FetchLike = async (_url, init) => {
+        const body = JSON.parse(String(init?.body ?? "{}")) as { action?: string };
+        if (body.action === "client_send") {
+          return new Response(JSON.stringify({ ok: true, clientToken: "tok_pre_poll_404" }), {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          });
+        }
+        if (body.action === "client_poll") {
+          return new Response(JSON.stringify({ ok: false, error: "ROOM_NOT_FOUND" }), {
+            status: 404,
+            headers: { "Content-Type": "application/json" },
+          });
+        }
+        return new Response(JSON.stringify({ ok: true }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      };
+
+      const clientPoll404 = createClientTransport(
+        {
+          onStatusChange: vi.fn(),
+          onRoomSync: vi.fn(),
+          onJoinAck: vi.fn(),
+          onKicked: vi.fn(),
+          onError: onErrorPoll404,
+          onHostDisconnected: onHostDisconnectedPoll404,
+        },
+        {
+          peerFactory: () => {
+            throw new Error("PeerJS disabled");
+          },
+          broadcastChannelFactory: () => null,
+          relayFetch: fetchPoll404,
+          relayPollIntervalMs: 100,
+          localProbeTimeoutMs: 5,
+        },
+      );
+
+      clientPoll404.connect("PL404", "p_poll404", "Ori");
+      await flushAsync();
+      await vi.advanceTimersByTimeAsync(120);
+      await flushAsync();
+
+      expect(clientPoll404.status).toBe("error");
+      expect(onErrorPoll404).toHaveBeenCalledTimes(1);
+      expect(onErrorPoll404).toHaveBeenCalledWith("ROOM_NOT_FOUND", expect.any(String));
+      expect(onHostDisconnectedPoll404).not.toHaveBeenCalled();
+      clientPoll404.dispose();
+
+      // 3. Post-join client_send (submitGuess) 410 ROOM_CLOSED still enters terminal offline without onError
+      const onErrorSend410 = vi.fn();
+      const onHostDisconnectedSend410 = vi.fn();
+      let sentJoinAck = false;
+      const fetchSend410: FetchLike = async (_url, init) => {
+        const body = JSON.parse(String(init?.body ?? "{}")) as {
+          action?: string;
+          payload?: { type?: string };
+        };
+        if (body.action === "client_send" && body.payload?.type === "JOIN") {
+          return new Response(JSON.stringify({ ok: true, clientToken: "tok_post_send_410" }), {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          });
+        }
+        if (body.action === "client_poll" && !sentJoinAck) {
+          sentJoinAck = true;
+          return new Response(
+            JSON.stringify({
+              ok: true,
+              messages: [
+                {
+                  id: "ack_send_410",
+                  seq: 1,
+                  payload: {
+                    type: "JOIN_ACK",
+                    playerId: "p_send410",
+                    accepted: true,
+                    assignedNickname: "Yael",
+                    room: sanitizeRoomForPeer(makeRoom("SN410"), "p_send410"),
+                  },
+                },
+              ],
+            }),
+            {
+              status: 200,
+              headers: { "Content-Type": "application/json" },
+            },
+          );
+        }
+        if (body.action === "client_send") {
+          return new Response(JSON.stringify({ ok: false, error: "ROOM_CLOSED" }), {
+            status: 410,
+            headers: { "Content-Type": "application/json" },
+          });
+        }
+        return new Response(JSON.stringify({ ok: true, messages: [] }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      };
+
+      const clientSend410 = createClientTransport(
+        {
+          onStatusChange: vi.fn(),
+          onRoomSync: vi.fn(),
+          onJoinAck: vi.fn(),
+          onKicked: vi.fn(),
+          onError: onErrorSend410,
+          onHostDisconnected: onHostDisconnectedSend410,
+        },
+        {
+          peerFactory: () => {
+            throw new Error("PeerJS disabled");
+          },
+          broadcastChannelFactory: () => null,
+          relayFetch: fetchSend410,
+          relayPollIntervalMs: 100,
+          localProbeTimeoutMs: 5,
+        },
+      );
+
+      clientSend410.connect("SN410", "p_send410", "Yael");
+      await flushAsync();
+      await vi.advanceTimersByTimeAsync(120);
+      await flushAsync();
+      expect(clientSend410.status).toBe("ready");
+
+      const sent = await clientSend410.submitGuess(1, "נועה");
+      expect(sent).toBe(false);
+      expect(clientSend410.status).toBe("offline");
+      expect(clientSend410.reconnectState.reason).toBe("room_closed");
+      expect(onHostDisconnectedSend410).toHaveBeenCalledTimes(1);
+      expect(onErrorSend410).not.toHaveBeenCalled();
+      clientSend410.dispose();
+    });
+
+    it("routes pre-join SSE room_closed/410/404 to onError while preserving post-join SSE room_closed terminal offline", async () => {
+      // 1. Pre-join SSE HTTP 410 terminal error before JOIN_ACK
+      const sse410Events: TransportDiagnosticEvent[] = [];
+      const onErrorSse410 = vi.fn();
+      const onHostDisconnectedSse410 = vi.fn();
+      const fetchSse410: FetchLike = async (input, init) => {
+        const url = String(input);
+        if (url.includes("/api/room/stream")) {
+          return new Response(JSON.stringify({ ok: false, error: "ROOM_CLOSED" }), {
+            status: 410,
+            headers: { "Content-Type": "application/json" },
+          });
+        }
+        const body = JSON.parse(String(init?.body ?? "{}")) as { action?: string };
+        if (body.action === "client_send") {
+          return new Response(JSON.stringify({ ok: true, clientToken: "tok_sse_pre410" }), {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          });
+        }
+        return new Response(JSON.stringify({ ok: true, messages: [] }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      };
+
+      const clientSse410 = createClientTransport(
+        {
+          onStatusChange: vi.fn(),
+          onRoomSync: vi.fn(),
+          onJoinAck: vi.fn(),
+          onKicked: vi.fn(),
+          onError: onErrorSse410,
+          onHostDisconnected: onHostDisconnectedSse410,
+        },
+        {
+          peerFactory: () => {
+            throw new Error("PeerJS disabled");
+          },
+          broadcastChannelFactory: () => null,
+          relayFetch: fetchSse410,
+          relayStreamEndpoint: "/api/room/stream",
+          relayPollIntervalMs: 500,
+          localProbeTimeoutMs: 5,
+          onDiagnostic: (e) => sse410Events.push(e),
+        },
+      );
+
+      clientSse410.connect("SS410", "p_sse410", "Tal");
+      await flushAsync();
+      await vi.advanceTimersByTimeAsync(20);
+      await flushAsync();
+
+      expect(clientSse410.status).toBe("error");
+      expect(onErrorSse410).toHaveBeenCalledTimes(1);
+      expect(onErrorSse410).toHaveBeenCalledWith("ROOM_CLOSED", expect.any(String));
+      expect(onHostDisconnectedSse410).not.toHaveBeenCalled();
+      expect(sse410Events).toContainEqual(
+        expect.objectContaining({
+          kind: "relay_open_failed",
+          httpStatus: 410,
+          errorCode: "ROOM_CLOSED",
+        }),
+      );
+      clientSse410.dispose();
+
+      // 2. Pre-join SSE room_closed frame before JOIN_ACK
+      const onErrorSseEvent = vi.fn();
+      const onHostDisconnectedSseEvent = vi.fn();
+      const encoder = new TextEncoder();
+      const fetchSseEvent: FetchLike = async (input, init) => {
+        const url = String(input);
+        if (url.includes("/api/room/stream")) {
+          const stream = new ReadableStream<Uint8Array>({
+            start(controller) {
+              controller.enqueue(
+                encoder.encode('event: room_closed\ndata: {"reason":"closed"}\n\n'),
+              );
+              controller.close();
+            },
+          });
+          return new Response(stream, {
+            status: 200,
+            headers: { "Content-Type": "text/event-stream" },
+          });
+        }
+        const body = JSON.parse(String(init?.body ?? "{}")) as { action?: string };
+        if (body.action === "client_send") {
+          return new Response(JSON.stringify({ ok: true, clientToken: "tok_sse_evt410" }), {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          });
+        }
+        return new Response(JSON.stringify({ ok: true, messages: [] }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      };
+
+      const clientSseEvent = createClientTransport(
+        {
+          onStatusChange: vi.fn(),
+          onRoomSync: vi.fn(),
+          onJoinAck: vi.fn(),
+          onKicked: vi.fn(),
+          onError: onErrorSseEvent,
+          onHostDisconnected: onHostDisconnectedSseEvent,
+        },
+        {
+          peerFactory: () => {
+            throw new Error("PeerJS disabled");
+          },
+          broadcastChannelFactory: () => null,
+          relayFetch: fetchSseEvent,
+          relayStreamEndpoint: "/api/room/stream",
+          relayPollIntervalMs: 500,
+          localProbeTimeoutMs: 5,
+        },
+      );
+
+      clientSseEvent.connect("SE410", "p_sse_evt", "Gil");
+      await flushAsync();
+      await vi.advanceTimersByTimeAsync(20);
+      await flushAsync();
+
+      expect(clientSseEvent.status).toBe("error");
+      expect(onErrorSseEvent).toHaveBeenCalledTimes(1);
+      expect(onErrorSseEvent).toHaveBeenCalledWith("ROOM_CLOSED", expect.any(String));
+      expect(onHostDisconnectedSseEvent).not.toHaveBeenCalled();
+      clientSseEvent.dispose();
+
+      // 3. Post-join SSE room_closed frame still enters terminal offline with zero retries and no onError
+      const onErrorPostJoinSse = vi.fn();
+      const onHostDisconnectedPostJoinSse = vi.fn();
+      const controllerHolder: { current: ReadableStreamDefaultController<Uint8Array> | null } = {
+        current: null,
+      };
+      const fetchPostJoinSse: FetchLike = async (input, init) => {
+        const url = String(input);
+        if (url.includes("/api/room/stream")) {
+          const stream = new ReadableStream<Uint8Array>({
+            start(controller) {
+              controllerHolder.current = controller;
+              const joinAckFrame = JSON.stringify({
+                messages: [
+                  {
+                    id: "ack_1",
+                    seq: 1,
+                    payload: {
+                      type: "JOIN_ACK",
+                      playerId: "p_post_sse",
+                      accepted: true,
+                      assignedNickname: "Gal",
+                      room: sanitizeRoomForPeer(makeRoom("SP410"), "p_post_sse"),
+                    },
+                  },
+                ],
+              });
+              controller.enqueue(encoder.encode(`event: outbox\ndata: ${joinAckFrame}\n\n`));
+            },
+          });
+          return new Response(stream, {
+            status: 200,
+            headers: { "Content-Type": "text/event-stream" },
+          });
+        }
+        const body = JSON.parse(String(init?.body ?? "{}")) as { action?: string };
+        if (body.action === "client_send") {
+          return new Response(JSON.stringify({ ok: true, clientToken: "tok_sse_post410" }), {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          });
+        }
+        return new Response(JSON.stringify({ ok: true, messages: [] }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      };
+
+      const clientPostJoinSse = createClientTransport(
+        {
+          onStatusChange: vi.fn(),
+          onRoomSync: vi.fn(),
+          onJoinAck: vi.fn(),
+          onKicked: vi.fn(),
+          onError: onErrorPostJoinSse,
+          onHostDisconnected: onHostDisconnectedPostJoinSse,
+        },
+        {
+          peerFactory: () => {
+            throw new Error("PeerJS disabled");
+          },
+          broadcastChannelFactory: () => null,
+          relayFetch: fetchPostJoinSse,
+          relayStreamEndpoint: "/api/room/stream",
+          relayPollIntervalMs: 500,
+          localProbeTimeoutMs: 5,
+          maxReconnectAttempts: 3,
+        },
+      );
+
+      clientPostJoinSse.connect("SP410", "p_post_sse", "Gal");
+      await flushAsync();
+      await vi.advanceTimersByTimeAsync(20);
+      await flushAsync();
+      expect(clientPostJoinSse.status).toBe("ready");
+
+      controllerHolder.current?.enqueue(
+        encoder.encode('event: room_closed\ndata: {"reason":"closed"}\n\n'),
+      );
+      await flushAsync();
+
+      expect(clientPostJoinSse.status).toBe("offline");
+      expect(clientPostJoinSse.reconnectState).toEqual({
+        state: "offline",
+        attempt: 0,
+        maxAttempts: 3,
+        reason: "room_closed",
+      });
+      expect(onHostDisconnectedPostJoinSse).toHaveBeenCalledTimes(1);
+      expect(onErrorPostJoinSse).not.toHaveBeenCalled();
+      clientPostJoinSse.dispose();
+    });
   });
 });

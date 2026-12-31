@@ -113,6 +113,7 @@ export const deferredMetaEn = {
   "we.PEER_UNAVAILABLE":
     "Room not found or host is offline. Make sure the room is open and the code is correct.",
   "we.ROOM_FULL": "The room is full and cannot be joined right now",
+  "we.ROOM_CLOSED": "This room was closed by the host",
   "we.ROOM_NOT_FOUND": "Room not found or the host closed the room",
   "we.INVALID_ROOM_CODE": "Invalid room code",
   "we.UNAUTHORIZED": "Unauthenticated connection — please rejoin the room",

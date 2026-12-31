@@ -18,7 +18,7 @@ import {
   handleHostSend,
   handleHostTransfer,
 } from "./room/hostActions.js";
-import { resolveStore } from "./room/memoryStore.js";
+import { getActiveStoreModeForContext, resolveStore } from "./room/memoryStore.js";
 import { authenticateRoomStreamBody, type RoomStreamAuthResult } from "./room/streamActions.js";
 import {
   jsonResponse,
@@ -34,6 +34,7 @@ import {
 
 export {
   checkRoomStoreHealthMetadata,
+  closeRelayStore,
   getMemoryStoreSetCountForTests,
   getRelayOperationalCounters,
   getRoomStoreHealthMetadata,
@@ -286,7 +287,7 @@ export function handleRoomBufferRequest(
   const requestContext: ActiveRelayRequestContext = {
     requestId,
     casRetries: 0,
-    storeMode: resolveStore().storeMode,
+    storeMode: getActiveStoreModeForContext(),
     errorCode: null,
   };
 
@@ -315,7 +316,7 @@ export default function handler(req: Request, context?: RoomRequestContext): Pro
   const requestContext: ActiveRelayRequestContext = {
     requestId,
     casRetries: 0,
-    storeMode: resolveStore().storeMode,
+    storeMode: getActiveStoreModeForContext(),
     errorCode: null,
   };
 
@@ -390,11 +391,12 @@ async function executeRoomRequest<T>(
           if (!code) {
             response = jsonResponse({ ok: false, error: "INVALID_ROOM_CODE" }, 400);
           } else {
-            const { store, storeMode } = resolveStore();
+            const { store, storeMode, isExternal } = resolveStore();
             requestContext.storeMode = storeMode;
 
             const actionContext: RoomActionContext = {
               store,
+              isExternal,
               code,
               body,
               byteLength,
@@ -472,7 +474,7 @@ export async function authenticateRoomStreamRequest(
   const requestContext: ActiveRelayRequestContext = {
     requestId,
     casRetries: 0,
-    storeMode: resolveStore().storeMode,
+    storeMode: getActiveStoreModeForContext(),
     errorCode: null,
   };
 

@@ -756,5 +756,25 @@ describe("server/socialPreview", () => {
       expect(heHtml).not.toContain("manifest.en.webmanifest");
       expect(extractMetaContent(heHtml, "property", "og:locale")).toBe("he_IL");
     });
+
+    it("resolves canonical origin safely when globalThis.process is undefined (edge runtime)", () => {
+      const descriptor = Object.getOwnPropertyDescriptor(globalThis, "process");
+      Object.defineProperty(globalThis, "process", {
+        value: undefined,
+        configurable: true,
+        writable: true,
+      });
+
+      try {
+        expect(resolveCanonicalOrigin(INDEX_HTML)).toBe(DEFAULT_CANONICAL_ORIGIN);
+        expect(resolveCanonicalOrigin(undefined, "https://edge.namesis.example")).toBe(
+          "https://edge.namesis.example",
+        );
+      } finally {
+        if (descriptor) {
+          Object.defineProperty(globalThis, "process", descriptor);
+        }
+      }
+    });
   });
 });

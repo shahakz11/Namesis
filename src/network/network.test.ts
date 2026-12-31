@@ -7038,6 +7038,36 @@ describe("network module", () => {
       expect(String(onError.mock.calls[0]?.[1] ?? "")).not.toMatch(/[\u0590-\u05FF]/);
 
       client.dispose();
+
+      // Pre-join HTTP 410 ROOM_CLOSED emits typed ROOM_CLOSED with zero Hebrew
+      const onClosedError = vi.fn();
+      const closedClient = createClientTransport(
+        {
+          onStatusChange: vi.fn(),
+          onRoomSync: vi.fn(),
+          onJoinAck: vi.fn(),
+          onKicked: vi.fn(),
+          onError: onClosedError,
+          onHostDisconnected: vi.fn(),
+        },
+        {
+          peerFactory: new MockPeerNetwork().createPeer,
+          broadcastChannelFactory: () => null,
+          relayFetch: async () =>
+            new Response(JSON.stringify({ ok: false, error: "ROOM_CLOSED" }), {
+              status: 410,
+              headers: { "Content-Type": "application/json" },
+            }),
+          localProbeTimeoutMs: 5,
+        },
+      );
+      closedClient.connect("CL410", "p_2", "Maya");
+      await vi.advanceTimersByTimeAsync(20);
+      await flushMicrotasks();
+      expect(onClosedError).toHaveBeenCalledWith("ROOM_CLOSED", expect.any(String));
+      expect(String(onClosedError.mock.calls[0]?.[1] ?? "")).not.toMatch(/[\u0590-\u05FF]/);
+
+      closedClient.dispose();
     });
 
     it("storage saveHostSession/loadHostSession does not inject hardcoded Hebrew fallback nickname", () => {
