@@ -203,6 +203,8 @@ jobs:
             "public/robots.txt",
             "scripts/",
             "scripts/sync-branch-protection.mjs",
+            "monitoring/",
+            "monitoring/config.json",
             "biome-plugins/",
             "biome-plugins/no-untagged-bare-catch.grit",
             ".husky/",
