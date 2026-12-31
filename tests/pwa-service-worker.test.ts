@@ -103,6 +103,7 @@ describe("PWA service worker build output and precache manifest", () => {
       { label: "assets/storageKeys-*.js", pattern: /^assets\/storageKeys-[^/]+\.js$/ },
       { label: "assets/storage-*.js", pattern: /^assets\/storage-[^/]+\.js$/ },
       { label: "assets/i18n-*.js", pattern: /^assets\/i18n-[^/]+\.js$/ },
+      { label: "assets/en-*.js", pattern: /^assets\/en-[^/]+\.js$/ },
       { label: "assets/dom-*.js", pattern: /^assets\/dom-[^/]+\.js$/ },
       { label: "assets/announcer-*.js", pattern: /^assets\/announcer-[^/]+\.js$/ },
       { label: "assets/hostStatusBanner-*.js", pattern: /^assets\/hostStatusBanner-[^/]+\.js$/ },
@@ -135,8 +136,8 @@ describe("PWA service worker build output and precache manifest", () => {
     expect(viteConfigSource).not.toContain('"assets/*.{js,css}"');
     expect(
       precacheUrls.length,
-      `Expected scoped precache manifest to stay <= 15 entries, got ${precacheUrls.length}`,
-    ).toBeLessThanOrEqual(15);
+      `Expected scoped precache manifest to stay <= 16 entries, got ${precacheUrls.length}`,
+    ).toBeLessThanOrEqual(16);
 
     const totalPrecacheGzipBytes = precacheUrls.reduce((sum, url) => {
       const content = readFileSync(join(buildDir, url));
@@ -147,7 +148,7 @@ describe("PWA service worker build output and precache manifest", () => {
       `Expected total gzipped precache size to stay under 110 KiB, got ${(totalPrecacheGzipBytes / 1024).toFixed(2)} KiB`,
     ).toBeLessThan(110 * 1024);
 
-    // Strictly exclude PNG icons, Israeli & US name datasets, locale catalogs, and lazy feature chunks
+    // Strictly exclude PNG icons, Israeli & US name datasets, deferred locale catalogs, and lazy feature chunks
     for (const excludedIcon of ["icon-192.png", "icon-512.png", "apple-touch-icon.png"]) {
       expect(precacheUrls).not.toContain(excludedIcon);
     }
@@ -160,7 +161,6 @@ describe("PWA service worker build output and precache manifest", () => {
       "assets/names-db-us-",
       "assets/deferredHe-",
       "assets/deferredEn-",
-      "assets/en-",
       "assets/lobby-",
       "assets/countdown-",
       "assets/input-",

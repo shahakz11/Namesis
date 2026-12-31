@@ -577,4 +577,77 @@ test.describe("Offline PWA reload E2E", () => {
       }
     }
   });
+
+  test("launches English PWA (/?lang=en) offline in LTR English after a single online visit", async ({
+    browser,
+  }) => {
+    const context = await browser.newContext({
+      serviceWorkers: "allow",
+      locale: "en-US",
+    });
+    const page = await context.newPage();
+
+    const pageErrors: string[] = [];
+    const consoleErrors: string[] = [];
+    let isOffline = false;
+
+    page.on("pageerror", (error) => {
+      pageErrors.push(error.message);
+    });
+    page.on("console", (message) => {
+      if (message.type() !== "error") return;
+      const text = message.text();
+      const locationUrl = message.location().url;
+      if (text.startsWith("Failed to load resource:")) {
+        if (isOffline && /^https:\/\/fonts\.(?:googleapis|gstatic)\.com\//i.test(locationUrl)) {
+          return;
+        }
+        if (isOffline && /\/api\/telemetry(?:[?#]|$)/.test(locationUrl)) {
+          return;
+        }
+      }
+      consoleErrors.push(locationUrl ? `${text} (${locationUrl})` : text);
+    });
+
+    try {
+      // 1. Visit /?lang=en online and wait for sw.js activation without a controlled reload
+      await page.goto(`${server.baseUrl}/?lang=en`, { waitUntil: "load" });
+      await expect(page.locator("#btn-solo-quick-play")).toBeVisible();
+      await waitForActivatedControllingServiceWorker(page);
+
+      // 2. Confirm assets/en-*.js is present in Workbox precache immediately on activation
+      const precacheUrls = await page.evaluate(async () => {
+        const names = await caches.keys();
+        const precacheName = names.find((name) => name.startsWith("workbox-precache-"));
+        if (!precacheName) return [];
+        const cache = await caches.open(precacheName);
+        const requests = await cache.keys();
+        return requests.map((req) => new URL(req.url).pathname);
+      });
+      expect(precacheUrls.some((pathname) => /\/assets\/en-[^/]+\.js$/i.test(pathname))).toBe(true);
+
+      // 3. Go offline and navigate to /?lang=en (English PWA start_url)
+      isOffline = true;
+      await context.setOffline(true);
+      await page.goto(`${server.baseUrl}/?lang=en`, { waitUntil: "load" });
+      await expect(page.locator("#btn-solo-quick-play")).toBeVisible();
+      await expect(page.locator("#btn-daily-challenge")).toBeVisible();
+
+      // 4. Verify LTR English locale, English home copy, and zero console/page errors
+      const docLocale = await page.evaluate(() => ({
+        lang: document.documentElement.lang,
+        dir: document.documentElement.dir,
+      }));
+      expect(docLocale).toEqual({ lang: "en", dir: "ltr" });
+      await expect(page.locator("#btn-solo-quick-play")).toContainText("Play Solo vs. Bots");
+      await expect(page.locator("#btn-daily-challenge")).toContainText("Play Daily Challenge");
+      await expect(page.locator("#header-offline-pill")).toBeVisible();
+      await expect(page.locator("#header-offline-pill")).toHaveAttribute("data-offline", "true");
+
+      expect(pageErrors).toEqual([]);
+      expect(consoleErrors).toEqual([]);
+    } finally {
+      await context.close();
+    }
+  });
 });
