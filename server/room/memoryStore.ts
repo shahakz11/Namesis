@@ -1,6 +1,7 @@
 import { hashRelayIdentifier, logRelayDiagnostic, type RelayStoreMode } from "../relayLogger.js";
 import {
   getRateLimitBucketEvictionCount,
+  recordIpLookupFailure,
   resetInProcessRuntimeCaches,
   resetRuntimeStateForTests,
   shouldEmitThrottledWarning,
@@ -15,13 +16,20 @@ import {
   CapacityExceededError,
   CLIENT_REGISTER_IP_RATE_LIMIT_KEY_PREFIX,
   CLIENT_REGISTER_RATE_WINDOW_MS,
+  CLOSED_ROOM_KEY_PREFIX,
+  CLOSED_ROOM_TOMBSTONE_TTL_MS,
+  type ClosedRoomTombstone,
+  closedRoomKey,
   DEFAULT_MAX_MEMORY_ROOMS,
   HOST_OPEN_RATE_LIMIT_WINDOW_MS,
   IDLE_ROOM_TTL_MS,
   isPlainObject,
+  jsonResponse,
+  MAX_MEMORY_CLOSED_TOMBSTONES,
   MAX_MEMORY_RATE_LIMIT_KEYS,
   MAX_OUTBOX_PER_ROOM,
   MAX_OUTBOX_PER_SENDER,
+  MEMORY_CLOSED_TOMBSTONE_EVICT_BATCH,
   MEMORY_RATE_LIMIT_EVICT_BATCH,
   MEMORY_SWEEP_MIN_INTERVAL_MS,
   metaKey,
@@ -30,7 +38,10 @@ import {
   type RateLimitBucket,
   ROOM_KEY_PREFIX,
   ROOM_TTL_MS,
+  type RoomApiResult,
   type RoomMeta,
+  storeGetObject,
+  storeSetObject,
 } from "./types.js";
 
 interface MemoryBlobEntry {
@@ -57,11 +68,13 @@ const memoryStoreMap = new Map<string, MemoryBlobEntry>();
 const roomKeyIndexes = new Map<string, RoomKeyIndex>();
 const roomMetaCodes = new Set<string>();
 const rateLimitKeys = new Set<string>();
+const closedRoomKeys = new Set<string>();
 let memoryEtagCounter = 0;
 let maxMemoryRooms = DEFAULT_MAX_MEMORY_ROOMS;
 let memoryStoreSetCount = 0;
 let lastRoomMetaSweepAt = -Infinity;
 let lastRateLimitKeySweepAt = -Infinity;
+let lastClosedTombstoneSweepAt = -Infinity;
 let storeOverrideForTests: BlobStoreLike | null = null;
 
 let outboxSenderDropCount = 0;
@@ -95,6 +108,10 @@ function createRoomKeyIndex(): RoomKeyIndex {
 function indexMemoryKey(key: string): void {
   if (key.startsWith(RATE_LIMIT_GLOBAL_PREFIX)) {
     rateLimitKeys.add(key);
+    return;
+  }
+  if (key.startsWith(CLOSED_ROOM_KEY_PREFIX)) {
+    closedRoomKeys.add(key);
     return;
   }
   if (!key.startsWith(ROOM_KEY_PREFIX)) {
@@ -141,6 +158,10 @@ function indexMemoryKey(key: string): void {
 function unindexMemoryKey(key: string): void {
   if (key.startsWith(RATE_LIMIT_GLOBAL_PREFIX)) {
     rateLimitKeys.delete(key);
+    return;
+  }
+  if (key.startsWith(CLOSED_ROOM_KEY_PREFIX)) {
+    closedRoomKeys.delete(key);
     return;
   }
   if (!key.startsWith(ROOM_KEY_PREFIX)) {
@@ -240,11 +261,25 @@ function computeRateLimitBucketExpiresAt(key: string, entry: MemoryBlobEntry): n
   return maxTs === -Infinity ? undefined : maxTs + windowMs;
 }
 
+function computeClosedRoomTombstoneExpiresAt(entry: MemoryBlobEntry): number | undefined {
+  const parsed = entry.hasObjectValue
+    ? isPlainObject(entry.objectValue)
+      ? (entry.objectValue as Partial<ClosedRoomTombstone>)
+      : null
+    : parseJson<Partial<ClosedRoomTombstone>>(entry.value ?? null);
+  if (!parsed || typeof parsed.closedAt !== "number" || !Number.isFinite(parsed.closedAt)) {
+    return undefined;
+  }
+  return parsed.closedAt + CLOSED_ROOM_TOMBSTONE_TTL_MS;
+}
+
 function setMemoryEntry(key: string, entry: MemoryBlobEntry): void {
   if (extractRoomCodeFromMetaKey(key) !== null) {
     entry.updatedAt = computeMemoryRoomUpdatedAt(entry);
   } else if (key.startsWith(RATE_LIMIT_GLOBAL_PREFIX)) {
     entry.expiresAt = computeRateLimitBucketExpiresAt(key, entry);
+  } else if (key.startsWith(CLOSED_ROOM_KEY_PREFIX)) {
+    entry.expiresAt = computeClosedRoomTombstoneExpiresAt(entry);
   }
   const isNew = !memoryStoreMap.has(key);
   memoryStoreMap.set(key, entry);
@@ -281,6 +316,12 @@ function listMemoryKeys(prefix: string): string[] {
       return Array.from(rateLimitKeys).sort();
     }
     return filterSetByPrefix(rateLimitKeys, prefix);
+  }
+  if (prefix.startsWith(CLOSED_ROOM_KEY_PREFIX)) {
+    if (prefix === CLOSED_ROOM_KEY_PREFIX) {
+      return Array.from(closedRoomKeys).sort();
+    }
+    return filterSetByPrefix(closedRoomKeys, prefix);
   }
   if (prefix.startsWith(ROOM_KEY_PREFIX)) {
     const codeEnd = prefix.indexOf(":", ROOM_KEY_PREFIX.length);
@@ -499,6 +540,26 @@ function pruneExpiredMemoryRateLimitKeys(now: number): void {
   }
 }
 
+function pruneExpiredMemoryClosedTombstones(now: number): void {
+  if (
+    now >= lastClosedTombstoneSweepAt &&
+    now - lastClosedTombstoneSweepAt < MEMORY_SWEEP_MIN_INTERVAL_MS
+  ) {
+    return;
+  }
+  lastClosedTombstoneSweepAt = now;
+  const expiredClosedKeys: string[] = [];
+  for (const key of closedRoomKeys) {
+    const entry = memoryStoreMap.get(key);
+    if (!entry || entry.expiresAt === undefined || now >= entry.expiresAt) {
+      expiredClosedKeys.push(key);
+    }
+  }
+  for (const key of expiredClosedKeys) {
+    deleteMemoryEntry(key);
+  }
+}
+
 function serializeMemoryEntryValue(entry: MemoryBlobEntry): string {
   if (entry.value !== undefined) {
     return entry.value;
@@ -592,6 +653,27 @@ function writeMemoryBlobEntry(
       }
     }
   }
+  if (
+    key.startsWith(CLOSED_ROOM_KEY_PREFIX) &&
+    !memoryStoreMap.has(key) &&
+    closedRoomKeys.size >= MAX_MEMORY_CLOSED_TOMBSTONES
+  ) {
+    pruneExpiredMemoryClosedTombstones(now);
+    if (closedRoomKeys.size >= MAX_MEMORY_CLOSED_TOMBSTONES) {
+      const evictCount = Math.max(
+        MEMORY_CLOSED_TOMBSTONE_EVICT_BATCH,
+        closedRoomKeys.size - MAX_MEMORY_CLOSED_TOMBSTONES + 1,
+      );
+      let evicted = 0;
+      for (const oldestKey of closedRoomKeys) {
+        deleteMemoryEntry(oldestKey);
+        evicted += 1;
+        if (evicted >= evictCount) {
+          break;
+        }
+      }
+    }
+  }
   memoryStoreSetCount += 1;
   setMemoryEntry(key, { ...entryData, etag: nextMemoryEtag() });
   const outboxInfo = extractRoomOutboxKeyInfo(key);
@@ -653,16 +735,79 @@ export function isMemoryStore(store: BlobStoreLike): boolean {
   return store === memoryStore;
 }
 
+export async function writeClosedRoomTombstone(
+  store: BlobStoreLike,
+  code: string,
+  now = Date.now(),
+): Promise<void> {
+  await storeSetObject<ClosedRoomTombstone>(store, closedRoomKey(code), { closedAt: now });
+}
+
+export function clearClosedRoomTombstone(
+  store: BlobStoreLike,
+  code: string,
+): Promise<void> | undefined {
+  const key = closedRoomKey(code);
+  if (store === memoryStore) {
+    if (!memoryStoreMap.has(key)) {
+      return undefined;
+    }
+    return store.delete(key);
+  }
+  return storeGetObject<ClosedRoomTombstone>(store, key).then((existing) =>
+    existing ? store.delete(key) : undefined,
+  );
+}
+
+async function isRoomClosedTombstoneActive(
+  store: BlobStoreLike,
+  code: string,
+  now = Date.now(),
+): Promise<boolean> {
+  const key = closedRoomKey(code);
+  const tombstone = await storeGetObject<ClosedRoomTombstone>(store, key);
+  if (
+    !tombstone ||
+    typeof tombstone.closedAt !== "number" ||
+    !Number.isFinite(tombstone.closedAt)
+  ) {
+    return false;
+  }
+  if (now - tombstone.closedAt >= CLOSED_ROOM_TOMBSTONE_TTL_MS) {
+    await store.delete(key);
+    return false;
+  }
+  return true;
+}
+
+export async function buildMissingRoomResponse(
+  store: BlobStoreLike,
+  code: string,
+  clientIp: string,
+  recordFailure = true,
+): Promise<RoomApiResult> {
+  const now = Date.now();
+  if (await isRoomClosedTombstoneActive(store, code, now)) {
+    return jsonResponse({ ok: false, error: "ROOM_CLOSED" }, 410);
+  }
+  if (recordFailure) {
+    recordIpLookupFailure(clientIp, now);
+  }
+  return jsonResponse({ ok: false, error: "ROOM_NOT_FOUND" }, 404);
+}
+
 export function resetMemoryStoreForTests(): void {
   memoryStoreMap.clear();
   roomKeyIndexes.clear();
   roomMetaCodes.clear();
   rateLimitKeys.clear();
+  closedRoomKeys.clear();
   memoryEtagCounter = 0;
   maxMemoryRooms = DEFAULT_MAX_MEMORY_ROOMS;
   memoryStoreSetCount = 0;
   lastRoomMetaSweepAt = -Infinity;
   lastRateLimitKeySweepAt = -Infinity;
+  lastClosedTombstoneSweepAt = -Infinity;
   storeOverrideForTests = null;
   outboxSenderDropCount = 0;
   outboxRoomDropCount = 0;

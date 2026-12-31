@@ -38,6 +38,7 @@ export const PENDING_PROMOTION_CLAIM_GRACE_MS = 10_000; // 10 seconds before re-
 export const MAX_PREVIOUS_HOST_TOKENS = 8;
 export const ROOM_TTL_MS = 2 * 60 * 60 * 1000; // 2 hours
 export const IDLE_ROOM_TTL_MS = 15 * 60 * 1000; // 15 minutes for rooms with zero joined clients
+export const CLOSED_ROOM_TOMBSTONE_TTL_MS = 90_000; // 90 seconds for explicit host_close tombstones
 export const META_TTL_REFRESH_MS = 60_000; // 1 minute
 export const PRESENCE_WRITE_THROTTLE_MS = 3_000; // 3 seconds
 export const MAX_INBOX_SIZE = 200;
@@ -83,9 +84,15 @@ export const MEMORY_RATE_LIMIT_EVICT_BATCH = Math.max(
   1,
   Math.floor(MAX_MEMORY_RATE_LIMIT_KEYS * 0.1),
 );
+export const MAX_MEMORY_CLOSED_TOMBSTONES = 1_000;
+export const MEMORY_CLOSED_TOMBSTONE_EVICT_BATCH = Math.max(
+  1,
+  Math.floor(MAX_MEMORY_CLOSED_TOMBSTONES * 0.1),
+);
 export const MEMORY_SWEEP_MIN_INTERVAL_MS = 1_000;
 export const DIAGNOSTIC_WARN_COOLDOWN_MS = 60_000;
 export const ROOM_KEY_PREFIX = "room:";
+export const CLOSED_ROOM_KEY_PREFIX = "closed:";
 export const RATE_LIMIT_GLOBAL_PREFIX = "ratelimit:";
 const RATE_LIMIT_KEY_PREFIX = "ratelimit:host_open:";
 export const CLIENT_REGISTER_IP_RATE_LIMIT_KEY_PREFIX = "ratelimit:client_register:";
@@ -181,6 +188,10 @@ export interface ClientTokenEntry {
 
 export interface SenderIndexEntry {
   senders: Record<string, number>;
+}
+
+export interface ClosedRoomTombstone {
+  closedAt: number;
 }
 
 export interface CachedPresenceState {
@@ -554,6 +565,10 @@ export function decrementInboxQuota(
 
 export function roomPrefix(code: string): string {
   return `${ROOM_KEY_PREFIX}${code}:`;
+}
+
+export function closedRoomKey(code: string): string {
+  return `${CLOSED_ROOM_KEY_PREFIX}${code}`;
 }
 
 export function broadcastKey(code: string): string {

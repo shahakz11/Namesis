@@ -8,7 +8,7 @@ import {
   isPendingPromotionActive,
   rotateRoomHostMeta,
 } from "./hostFailover.js";
-import { isMemoryStore } from "./memoryStore.js";
+import { buildMissingRoomResponse, isMemoryStore } from "./memoryStore.js";
 import {
   buildPresenceWriteOps,
   bumpInProcessRoomQuotaEpoch,
@@ -195,8 +195,7 @@ export async function handleClientSend(ctx: RoomActionContext): Promise<RoomApiR
         : Promise.resolve(null),
     ]);
     if (!meta) {
-      recordIpLookupFailure(clientIp, Date.now());
-      return jsonResponse({ ok: false, error: "ROOM_NOT_FOUND" }, 404);
+      return buildMissingRoomResponse(store, code, clientIp, true);
     }
 
     const isNewSender = !existingTokenEntry || !isNonEmptyString(existingTokenEntry.token);
@@ -650,8 +649,7 @@ export async function handleClientPoll(ctx: RoomActionContext): Promise<RoomApiR
   ]);
   const meta = loadedMeta?.meta ?? null;
   if (!meta) {
-    recordIpLookupFailure(clientIp, Date.now());
-    return jsonResponse({ ok: false, error: "ROOM_NOT_FOUND" }, 404);
+    return buildMissingRoomResponse(store, code, clientIp, true);
   }
 
   if (

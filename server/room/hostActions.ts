@@ -10,7 +10,11 @@ import {
   runAuthorizedHostMetaCas,
   shouldTouchHostLastSeen,
 } from "./hostFailover.js";
-import { isMemoryStore } from "./memoryStore.js";
+import {
+  clearClosedRoomTombstone,
+  isMemoryStore,
+  writeClosedRoomTombstone,
+} from "./memoryStore.js";
 import {
   bumpInProcessRoomQuotaEpoch,
   checkIpLookupFailureRateLimit,
@@ -216,6 +220,10 @@ export function handleHostOpen(ctx: RoomActionContext): Promise<RoomApiResult> |
       };
     }
 
+    const clearTombstonePromise = clearClosedRoomTombstone(store, code);
+    if (clearTombstonePromise) {
+      await clearTombstonePromise;
+    }
     return { committed: true, response: jsonResponse({ ok: true }) };
   });
 }
@@ -987,6 +995,7 @@ export async function handleHostLeaveOrClose(
 
   if (eligible.length === 0) {
     await deleteRoomKeys(store, code);
+    await writeClosedRoomTombstone(store, code, now);
     setLoggedHostEpoch(resolveRoomHostEpoch(auth.meta));
     setLoggedHandoffOutcome("closed");
     return jsonResponse({ ok: true, closed: true });
@@ -995,6 +1004,7 @@ export async function handleHostLeaveOrClose(
   const elected = eligible[0];
   if (!elected) {
     await deleteRoomKeys(store, code);
+    await writeClosedRoomTombstone(store, code, now);
     setLoggedHostEpoch(resolveRoomHostEpoch(auth.meta));
     setLoggedHandoffOutcome("closed");
     return jsonResponse({ ok: true, closed: true });

@@ -1,4 +1,5 @@
 import { randomBytes } from "node:crypto";
+import { buildMissingRoomResponse } from "./memoryStore.js";
 import { loadRoomMetaWithEtag, recordIpLookupFailure, runWithCasRetry } from "./runtimeState.js";
 import {
   type BlobStoreLike,
@@ -242,10 +243,9 @@ export async function loadAuthorizedHostRoom(
         response: missingResponse(),
       };
     }
-    recordIpLookupFailure(clientIp, Date.now());
     return {
       ok: false,
-      response: jsonResponse({ ok: false, error: "ROOM_NOT_FOUND" }, 404),
+      response: await buildMissingRoomResponse(store, code, clientIp, true),
     };
   }
   if (!tokensMatch(hostToken, loaded.meta.hostToken)) {
@@ -309,12 +309,9 @@ export function runAuthorizedHostMetaCas(
             response: onMissingMeta(),
           };
         }
-        if (recordFailureOnReload) {
-          recordIpLookupFailure(clientIp, Date.now());
-        }
         return {
           committed: true,
-          response: jsonResponse({ ok: false, error: "ROOM_NOT_FOUND" }, 404),
+          response: await buildMissingRoomResponse(store, code, clientIp, recordFailureOnReload),
         };
       }
       if (!tokensMatch(hostToken, reloaded.meta.hostToken)) {
