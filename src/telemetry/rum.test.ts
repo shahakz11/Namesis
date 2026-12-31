@@ -1372,4 +1372,86 @@ describe("src/telemetry/rum client collector", () => {
       }
     }
   });
+
+  it("accepts relay_poll, relay_write, relay_error, and legacy relay transport_rtt metrics while dropping unknown metrics", () => {
+    const sanitized = sanitizeRumPayload({
+      sessionId: "sess_rtt_split_1",
+      deviceClass: "desktop",
+      connectionType: "4g",
+      events: [
+        {
+          kind: "transport_rtt",
+          role: "client",
+          mode: "relay",
+          metric: "relay_poll",
+          count: 5,
+          minMs: 20,
+          maxMs: 80,
+          avgMs: 45,
+          p95Ms: 75,
+          phase: "room:input",
+          ts: 100,
+        },
+        {
+          kind: "transport_rtt",
+          role: "host",
+          mode: "relay",
+          metric: "relay_write",
+          count: 3,
+          minMs: 50,
+          maxMs: 140,
+          avgMs: 90,
+          p95Ms: 140,
+          phase: "room:input",
+          ts: 110,
+        },
+        {
+          kind: "transport_rtt",
+          role: "client",
+          mode: "relay",
+          metric: "relay_error",
+          count: 2,
+          minMs: 10,
+          maxMs: 25,
+          avgMs: 17.5,
+          p95Ms: 25,
+          phase: "room:input",
+          ts: 120,
+        },
+        {
+          kind: "transport_rtt",
+          role: "host",
+          mode: "relay",
+          metric: "relay",
+          count: 1,
+          minMs: 30,
+          maxMs: 30,
+          avgMs: 30,
+          p95Ms: 30,
+          phase: "room:input",
+          ts: 130,
+        },
+        {
+          kind: "transport_rtt",
+          role: "client",
+          mode: "relay",
+          metric: "relay_unknown",
+          count: 1,
+          minMs: 10,
+          maxMs: 10,
+          avgMs: 10,
+          p95Ms: 10,
+          phase: "room:input",
+          ts: 140,
+        },
+      ],
+    });
+
+    expect(sanitized?.events.map((e) => (e.kind === "transport_rtt" ? e.metric : ""))).toEqual([
+      "relay_poll",
+      "relay_write",
+      "relay_error",
+      "relay",
+    ]);
+  });
 });

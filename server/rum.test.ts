@@ -904,6 +904,98 @@ describe("server/rum ingestion handler", () => {
       ts: 5000,
     });
   });
+
+  it("validates relay_poll, relay_write, relay_error, and legacy relay transport_rtt metrics and rejects unknown metrics", () => {
+    const valid = validateRumPayload({
+      v: 1,
+      sessionId: "sess_rtt_srv_123",
+      deviceClass: "desktop",
+      connectionType: "4g",
+      events: [
+        {
+          kind: "transport_rtt",
+          role: "client",
+          mode: "relay",
+          metric: "relay_poll",
+          count: 10,
+          minMs: 15,
+          maxMs: 60,
+          avgMs: 32,
+          p95Ms: 55,
+          phase: "room:input",
+          ts: 1000,
+        },
+        {
+          kind: "transport_rtt",
+          role: "host",
+          mode: "relay",
+          metric: "relay_write",
+          count: 4,
+          minMs: 40,
+          maxMs: 150,
+          avgMs: 85,
+          p95Ms: 150,
+          phase: "room:input",
+          ts: 1100,
+        },
+        {
+          kind: "transport_rtt",
+          role: "client",
+          mode: "relay",
+          metric: "relay_error",
+          count: 2,
+          minMs: 5,
+          maxMs: 20,
+          avgMs: 12.5,
+          p95Ms: 20,
+          phase: "room:input",
+          ts: 1200,
+        },
+        {
+          kind: "transport_rtt",
+          role: "host",
+          mode: "relay",
+          metric: "relay",
+          count: 1,
+          minMs: 25,
+          maxMs: 25,
+          avgMs: 25,
+          p95Ms: 25,
+          phase: "room:input",
+          ts: 1300,
+        },
+      ],
+    });
+    expect(valid.ok).toBe(true);
+    if (valid.ok) {
+      expect(valid.payload.events.map((e) => (e.kind === "transport_rtt" ? e.metric : ""))).toEqual(
+        ["relay_poll", "relay_write", "relay_error", "relay"],
+      );
+    }
+
+    const invalid = validateRumPayload({
+      v: 1,
+      sessionId: "sess_rtt_srv_123",
+      deviceClass: "desktop",
+      connectionType: "4g",
+      events: [
+        {
+          kind: "transport_rtt",
+          role: "client",
+          mode: "relay",
+          metric: "relay_unknown",
+          count: 1,
+          minMs: 10,
+          maxMs: 10,
+          avgMs: 10,
+          p95Ms: 10,
+          phase: "room:input",
+          ts: 1400,
+        },
+      ],
+    });
+    expect(invalid).toEqual({ ok: false, error: "INVALID_TRANSPORT_METRIC" });
+  });
 });
 
 describe("server/index HTTP routing for /api/rum", () => {

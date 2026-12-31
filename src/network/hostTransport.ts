@@ -12,7 +12,7 @@
  *   and leak-free `dispose()`.
  */
 
-import { classifyErrorKind, reportDiagnostic } from "@/telemetry/diagnostics";
+import { classifyErrorKind } from "@/telemetry/diagnostics";
 import type {
   AppRole,
   AvatarColor,
@@ -728,17 +728,18 @@ export function createHostTransport(
         const acquired = await acquireRelaySendSlot(sessionId);
         if (!acquired) return;
         try {
-          const { response, rttMs, httpStatus, requestId } = await postRelayJsonWithTiming(
-            transportOptions.relayFetch,
-            transportOptions.relayEndpoint,
-            {
-              action: "host_send",
-              code,
-              hostToken,
-              targetSenderId,
-              payload,
-            },
-          );
+          const { response, rttMs, httpStatus, requestId, errorCode } =
+            await postRelayJsonWithTiming(
+              transportOptions.relayFetch,
+              transportOptions.relayEndpoint,
+              {
+                action: "host_send",
+                code,
+                hostToken,
+                targetSenderId,
+                payload,
+              },
+            );
           if (disposed || sessionId !== relaySessionId) return;
           if (response) {
             emitDiagnostic({
@@ -765,6 +766,7 @@ export function createHostTransport(
               mode: "relay",
               action: "host_send",
               httpStatus,
+              ...(errorCode ? { errorCode } : {}),
               rttMs,
               requestId,
             });
@@ -1099,6 +1101,7 @@ export function createHostTransport(
           rttMs,
           httpStatus,
           requestId,
+          errorCode,
         } = await postRelayJsonWithTiming(
           transportOptions.relayFetch,
           transportOptions.relayEndpoint,
@@ -1156,12 +1159,13 @@ export function createHostTransport(
           } catch {
             // benign-catch: ignore non-JSON 403 body on host_broadcast
           }
+          const resolvedErrorCode = errCode ?? errorCode;
           emitDiagnostic({
             kind: "relay_write_failed",
             mode: "relay",
             action: "host_broadcast",
             httpStatus: 403,
-            ...(errCode ? { errorCode: errCode } : {}),
+            ...(resolvedErrorCode ? { errorCode: resolvedErrorCode } : {}),
             rttMs,
             requestId,
           });
@@ -1171,6 +1175,7 @@ export function createHostTransport(
             mode: "relay",
             action: "host_broadcast",
             httpStatus,
+            ...(errorCode ? { errorCode } : {}),
             rttMs,
             requestId,
           });
@@ -1231,6 +1236,7 @@ export function createHostTransport(
           rttMs,
           httpStatus,
           requestId,
+          errorCode,
         } = await postRelayJsonWithTiming(
           transportOptions.relayFetch,
           transportOptions.relayEndpoint,
@@ -1269,6 +1275,7 @@ export function createHostTransport(
             mode: "relay",
             action: "host_broadcast_reaction",
             httpStatus,
+            ...(errorCode ? { errorCode } : {}),
             rttMs,
             requestId,
           });
@@ -1505,6 +1512,7 @@ export function createHostTransport(
           rttMs,
           httpStatus,
           requestId,
+          errorCode,
         } = await postRelayJsonWithTiming(
           transportOptions.relayFetch,
           transportOptions.relayEndpoint,
@@ -1558,7 +1566,7 @@ export function createHostTransport(
           return;
         }
         if (!res.ok) {
-          handleRelayPollFailure(undefined, { httpStatus, rttMs, requestId });
+          handleRelayPollFailure(undefined, { httpStatus, errorCode, rttMs, requestId });
           return;
         }
         const data = (await res.json()) as {
@@ -1598,14 +1606,8 @@ export function createHostTransport(
           processRelayPresence(data.presence, now);
           sweepExpiredRelaySenders();
         }
-      } catch (err) {
-        reportDiagnostic("network.host_transport", err, {
-          failureStage: "relay_poll",
-          transportMode: "relay",
-          errorKind: classifyErrorKind(err),
-          errorCode: "POLL_EXCEPTION",
-          ...(pollRequestId ? { requestId: pollRequestId } : {}),
-        });
+      } catch {
+        // benign-catch: surfaced via typed relay_poll_failed diagnostic
         if (!disposed && pollCode === currentCode && pollToken === relayHostToken && relayActive) {
           handleRelayPollFailure(undefined, {
             errorCode: "POLL_EXCEPTION",
@@ -1824,16 +1826,8 @@ export function createHostTransport(
           let pollData: RelayPollResponse | null = null;
           try {
             pollData = (await pollRes.json()) as RelayPollResponse;
-          } catch (err) {
-            reportDiagnostic("network.host_transport", err, {
-              failureStage: "relay_poll_json",
-              transportMode: "relay",
-              httpStatus: pollHttpStatus,
-              rttMs: pollRttMs,
-              errorKind: classifyErrorKind(err),
-              errorCode: "INVALID_JSON",
-              ...(pollRequestId ? { requestId: pollRequestId } : {}),
-            });
+          } catch {
+            // benign-catch: surfaced via typed relay_open_failed diagnostic
             reportRelayOpenFailure(pollRes.status === 403 ? "error" : "offline", {
               httpStatus: pollHttpStatus,
               rttMs: pollRttMs,
@@ -2031,16 +2025,8 @@ export function createHostTransport(
             });
             return;
           }
-        } catch (err) {
-          reportDiagnostic("network.host_transport", err, {
-            failureStage: "relay_open_json",
-            transportMode: "relay",
-            httpStatus,
-            rttMs,
-            errorKind: classifyErrorKind(err),
-            errorCode: "INVALID_JSON",
-            ...(requestId ? { requestId } : {}),
-          });
+        } catch {
+          // benign-catch: surfaced via typed fallback_to_peer or relay_open_failed diagnostic
           if (canFallbackToPeer()) {
             fallbackToPeer("relay_non_json", { httpStatus, rttMs, requestId });
           } else {
@@ -2964,9 +2950,10 @@ export function createHostTransport(
             initPeerForCurrentCode();
           }
         } catch (err) {
-          reportDiagnostic("network.host_transport", err, {
+          emitDiagnostic({
+            kind: "transport_error",
+            mode: "peer",
             failureStage: "peer_signaling_reconnect",
-            transportMode: "peer",
             errorKind: classifyErrorKind(err),
           });
           scheduleHostSignalingReconnect(targetPeer);
@@ -3108,9 +3095,10 @@ export function createHostTransport(
         ? transportOptions.peerFactory(peerId)
         : createDefaultPeer(peerId);
     } catch (err) {
-      reportDiagnostic("network.host_transport", err, {
+      emitDiagnostic({
+        kind: "transport_error",
+        mode: "peer",
         failureStage: "peer_init",
-        transportMode: "peer",
         errorKind: classifyErrorKind(err),
       });
       handlePeerInitFailure(initialStatus);
@@ -3131,9 +3119,10 @@ export function createHostTransport(
           attachPeerListeners(peer);
         })
         .catch((err) => {
-          reportDiagnostic("network.host_transport", err, {
+          emitDiagnostic({
+            kind: "transport_error",
+            mode: "peer",
             failureStage: "peer_init",
-            transportMode: "peer",
             errorKind: classifyErrorKind(err),
           });
           if (disposed || initSeq !== peerInitSeq) return;
@@ -3369,6 +3358,7 @@ export function createHostTransport(
         rttMs,
         httpStatus,
         requestId,
+        errorCode,
       } = await postRelayJsonWithTiming(
         transportOptions.relayFetch,
         transportOptions.relayEndpoint,
@@ -3408,6 +3398,7 @@ export function createHostTransport(
           action: "host_transfer",
           ok: false,
           httpStatus,
+          ...(errorCode ? { errorCode } : {}),
           rttMs,
           requestId,
         });
@@ -3472,6 +3463,7 @@ export function createHostTransport(
         rttMs,
         httpStatus,
         requestId,
+        errorCode,
       } = await postRelayJsonWithTiming(
         transportOptions.relayFetch,
         transportOptions.relayEndpoint,
@@ -3510,6 +3502,7 @@ export function createHostTransport(
           action: "host_leave",
           ok: false,
           httpStatus,
+          ...(errorCode ? { errorCode } : {}),
           rttMs,
           requestId,
         });

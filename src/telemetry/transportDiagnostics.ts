@@ -19,7 +19,7 @@ import type {
 } from "@/network/protocol";
 import { type DiagnosticContext, reportDiagnostic } from "@/telemetry/diagnostics";
 import { flushRumQueue, type RumTransportRttSummary, recordTransportRtt } from "@/telemetry/rum";
-import { MAX_RUM_DURATION_MS } from "../../shared/rum.js";
+import { MAX_RUM_DURATION_MS, type RumTransportRttMetric } from "../../shared/rum.js";
 import { SAFE_REQUEST_ID_REGEX, SAFE_ROOM_ID_HASH_REGEX } from "../../shared/telemetry.js";
 
 const DEFAULT_TRANSPORT_DIAGNOSTIC_THROTTLE_MS = 10_000;
@@ -47,8 +47,20 @@ interface TransportDiagnosticBridge {
 interface RttBucket {
   readonly role: TransportRole;
   readonly mode: TransportMode;
-  readonly metric: "heartbeat" | "relay";
+  readonly metric: RumTransportRttMetric;
   samples: number[];
+}
+
+function classifyRelayRttMetric(
+  event: Extract<TransportDiagnosticEvent, { kind: "relay_rtt" }>,
+): RumTransportRttMetric {
+  if (!event.ok) {
+    return "relay_error";
+  }
+  if (event.action === "client_poll" || event.action === "host_poll") {
+    return "relay_poll";
+  }
+  return "relay_write";
 }
 
 function roundMs(value: number): number {
@@ -385,6 +397,27 @@ function mapFailureEventToDiagnostic(event: TransportDiagnosticEvent): MappedDia
       };
     }
 
+    case "transport_error": {
+      const level = event.level ?? "warn";
+      const errorKind = event.errorKind || "unknown";
+      return {
+        scope,
+        error: {
+          name: "TransportError",
+          message: `Transport error (${event.failureStage}: ${errorKind})`,
+        },
+        context: {
+          level,
+          failureStage: event.failureStage,
+          transportMode: event.mode,
+          errorKind,
+          ...correlationMeta,
+          recoverable: level !== "error",
+        },
+        burstKey: `${event.role}|${event.mode}|transport_error|${event.failureStage}|${errorKind}|${roomIdHash ?? ""}`,
+      };
+    }
+
     default:
       return null;
   }
@@ -451,7 +484,7 @@ export function createTransportDiagnosticBridge(
   const recordRttSample = (
     role: TransportRole,
     mode: TransportMode,
-    metric: "heartbeat" | "relay",
+    metric: RumTransportRttMetric,
     rawRttMs: number,
   ): void => {
     const rttMs = sanitizeRttMs(rawRttMs);
@@ -516,7 +549,7 @@ export function createTransportDiagnosticBridge(
       }
 
       if (event.kind === "relay_rtt") {
-        recordRttSample(event.role, event.mode, "relay", event.rttMs);
+        recordRttSample(event.role, event.mode, classifyRelayRttMetric(event), event.rttMs);
         return;
       }
 
