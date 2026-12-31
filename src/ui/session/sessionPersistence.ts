@@ -1,0 +1,301 @@
+/**
+ * Host session debounced persistence, solo/daily checkpoints, host broadcast batching,
+ * and guest player session patching.
+ */
+
+import { getDailyDateKey } from "@/engine/dailyDate";
+import type { DailyRoundOutcome } from "@/engine/dailyRarity";
+import {
+  clearDailyCheckpoint,
+  clearHostSession,
+  clearSoloCheckpoint,
+  loadPlayerSession,
+  saveDailyCheckpoint,
+  savePlayerSession,
+  saveSoloCheckpoint,
+} from "@/network/storage";
+import { type RoomState, resolveGameCountry, sanitizeRoomCode } from "@/types";
+import { roomEngineLoader, scoringLoader } from "../loaders/engineLoaders";
+import { HOST_STORAGE_DEBOUNCE_MS, type SessionServices, type SessionState } from "./types";
+
+interface SessionPersistenceDeps {
+  state: Pick<
+    SessionState,
+    | "room"
+    | "role"
+    | "isSoloSession"
+    | "hostTransport"
+    | "hostNickname"
+    | "localPlayerId"
+    | "activeDailyChallenge"
+    | "hasPersistedSoloDailyCheckpoint"
+    | "restoredCheckpointOutcomes"
+  >;
+  services: Pick<SessionServices, "isDisposed">;
+  computeCurrentRemainingMs: () => number;
+}
+
+export function createSessionPersistence(deps: SessionPersistenceDeps) {
+  const { state, services, computeCurrentRemainingMs } = deps;
+
+  let hostStorageDebounceTimer: number | null = null;
+  let pendingHostStorageSave = false;
+  let hostBatchDepth = 0;
+  let hostBatchPendingImmediateStorage = false;
+  let hostBatchPendingScheduledStorage = false;
+  let hostBatchPendingViewPatch = false;
+
+  const cancelPendingHostStorageSave = (): void => {
+    if (hostStorageDebounceTimer !== null) {
+      window.clearTimeout(hostStorageDebounceTimer);
+      hostStorageDebounceTimer = null;
+    }
+    pendingHostStorageSave = false;
+  };
+
+  const persistHostSessionNow = (): void => {
+    cancelPendingHostStorageSave();
+    if (services.isDisposed() || !state.room || state.role !== "host" || state.isSoloSession) {
+      return;
+    }
+    roomEngineLoader.get()?.saveHostSession({
+      roomCode: state.room.code,
+      relayHostToken: state.hostTransport?.relayHostToken ?? "",
+      relayPlayerSenders: state.hostTransport?.relayPlayerSenders,
+      playerReconnectTokens: state.hostTransport?.playerReconnectTokens,
+      hostNickname: state.hostNickname,
+      localPlayerId: state.localPlayerId,
+      isSolo: false,
+      room: state.room,
+      savedAt: state.room.updatedAt,
+    });
+  };
+
+  const scheduleHostStorageSave = (): void => {
+    if (services.isDisposed() || !state.room || state.role !== "host" || state.isSoloSession) {
+      return;
+    }
+    pendingHostStorageSave = true;
+    if (hostStorageDebounceTimer !== null) {
+      window.clearTimeout(hostStorageDebounceTimer);
+    }
+    hostStorageDebounceTimer = window.setTimeout(() => {
+      hostStorageDebounceTimer = null;
+      if (!pendingHostStorageSave) return;
+      persistHostSessionNow();
+    }, HOST_STORAGE_DEBOUNCE_MS);
+  };
+
+  const flushPendingHostStorageSave = (): void => {
+    if (!pendingHostStorageSave) return;
+    persistHostSessionNow();
+  };
+
+  const clearHostSessionAndCancel = (): void => {
+    cancelPendingHostStorageSave();
+    clearHostSession();
+  };
+
+  const computeCompletedCheckpointOutcomes = (
+    targetRoom: RoomState,
+    playerId: string,
+  ): DailyRoundOutcome[] => {
+    let completedCount = 0;
+    for (let r = 1; r <= targetRoom.settings.roundsCount; r += 1) {
+      if (Object.hasOwn(targetRoom.roundResults, r)) {
+        completedCount = r;
+      } else {
+        break;
+      }
+    }
+    if (completedCount === 0) {
+      return [];
+    }
+    const scoringMod = scoringLoader.get();
+    if (scoringMod) {
+      return scoringMod.extractDailyRoundOutcomes(targetRoom, playerId, completedCount);
+    }
+    if (state.restoredCheckpointOutcomes.length >= completedCount) {
+      return state.restoredCheckpointOutcomes.slice(0, completedCount);
+    }
+    return [...state.restoredCheckpointOutcomes];
+  };
+
+  const persistSoloDailyCheckpointNow = (): boolean => {
+    if (
+      services.isDisposed() ||
+      !state.room ||
+      state.role !== "host" ||
+      !state.isSoloSession ||
+      !state.localPlayerId
+    ) {
+      return false;
+    }
+    if (
+      state.room.phase !== "countdown" &&
+      state.room.phase !== "input" &&
+      state.room.phase !== "finalizing" &&
+      state.room.phase !== "results"
+    ) {
+      return false;
+    }
+    const country = resolveGameCountry(state.room.settings.country);
+    const remainingMs =
+      state.room.phase === "input" && state.room.isPaused
+        ? Math.max(0, Math.round(state.room.roundRemainingMs))
+        : computeCurrentRemainingMs();
+    const savedAt = Date.now();
+    const completedRoundOutcomes = computeCompletedCheckpointOutcomes(
+      state.room,
+      state.localPlayerId,
+    );
+    state.restoredCheckpointOutcomes = completedRoundOutcomes;
+
+    const saved = state.activeDailyChallenge
+      ? saveDailyCheckpoint({
+          version: 1,
+          kind: "daily",
+          country,
+          hostNickname: state.hostNickname,
+          localPlayerId: state.localPlayerId,
+          room: state.room,
+          roundRemainingMs: remainingMs,
+          completedRoundOutcomes,
+          dailyChallenge: {
+            dateKey: state.activeDailyChallenge.dateKey,
+            puzzleNumber: state.activeDailyChallenge.puzzleNumber,
+            country,
+            constraints: [...state.activeDailyChallenge.constraints],
+            isArchive:
+              state.activeDailyChallenge.dateKey !== getDailyDateKey(new Date(savedAt), country),
+            ...(state.activeDailyChallenge.challenger
+              ? { challenger: state.activeDailyChallenge.challenger }
+              : {}),
+          },
+          savedAt,
+        })
+      : saveSoloCheckpoint({
+          version: 1,
+          kind: "solo",
+          country,
+          hostNickname: state.hostNickname,
+          localPlayerId: state.localPlayerId,
+          room: state.room,
+          roundRemainingMs: remainingMs,
+          completedRoundOutcomes,
+          savedAt,
+        });
+    state.hasPersistedSoloDailyCheckpoint = saved;
+    return saved;
+  };
+
+  const clearActiveSoloDailyCheckpoint = (): void => {
+    if (state.activeDailyChallenge) {
+      clearDailyCheckpoint(resolveGameCountry(state.room?.settings.country));
+    } else if (state.isSoloSession) {
+      clearSoloCheckpoint();
+    }
+    state.hasPersistedSoloDailyCheckpoint = false;
+    state.restoredCheckpointOutcomes = [];
+  };
+
+  const resetHostBatchPending = (): void => {
+    hostBatchPendingImmediateStorage = false;
+    hostBatchPendingScheduledStorage = false;
+    hostBatchPendingViewPatch = false;
+  };
+
+  const getHostBatchDepth = (): number => hostBatchDepth;
+
+  const setHostBatchDepth = (depth: number): void => {
+    hostBatchDepth = depth;
+  };
+
+  const isInHostBatch = (): boolean => hostBatchDepth > 0;
+
+  const markHostBatchViewPatch = (): void => {
+    hostBatchPendingViewPatch = true;
+  };
+
+  const consumeHostBatchFlags = () => {
+    const flags = {
+      shouldPersistImmediately: hostBatchPendingImmediateStorage,
+      shouldScheduleStorage: hostBatchPendingScheduledStorage,
+      shouldPatchView: hostBatchPendingViewPatch,
+    };
+    resetHostBatchPending();
+    return flags;
+  };
+
+  const broadcastHostRoom = (options?: { immediateStorage?: boolean }): void => {
+    if (!state.room || state.role !== "host") return;
+    state.room.roundRemainingMs = computeCurrentRemainingMs();
+    state.room.version += 1;
+    state.room.updatedAt = Date.now();
+    if (state.isSoloSession) {
+      if (
+        state.room.phase === "countdown" ||
+        state.room.phase === "input" ||
+        state.room.phase === "finalizing" ||
+        state.room.phase === "results"
+      ) {
+        persistSoloDailyCheckpointNow();
+      }
+      return;
+    }
+    const roomEngine = roomEngineLoader.get();
+    if (roomEngine) {
+      state.hostTransport?.broadcast(state.room, roomEngine.sanitizeRoomForPeer);
+    }
+    if (hostBatchDepth > 0) {
+      if (options?.immediateStorage) {
+        hostBatchPendingImmediateStorage = true;
+      } else {
+        hostBatchPendingScheduledStorage = true;
+      }
+      return;
+    }
+    if (options?.immediateStorage) {
+      persistHostSessionNow();
+    } else {
+      scheduleHostStorageSave();
+    }
+  };
+
+  const patchCurrentPlayerSession = (
+    patch: Partial<
+      Pick<
+        NonNullable<ReturnType<typeof loadPlayerSession>>,
+        "avatarEmoji" | "avatarColor" | "nickname"
+      >
+    >,
+  ): void => {
+    if (!state.room) return;
+    const currentSession = loadPlayerSession();
+    if (currentSession && sanitizeRoomCode(currentSession.roomCode) === state.room.code) {
+      savePlayerSession({
+        ...currentSession,
+        ...patch,
+        savedAt: Date.now(),
+      });
+    }
+  };
+
+  return {
+    cancelPendingHostStorageSave,
+    persistHostSessionNow,
+    scheduleHostStorageSave,
+    flushPendingHostStorageSave,
+    clearHostSessionAndCancel,
+    persistSoloDailyCheckpointNow,
+    clearActiveSoloDailyCheckpoint,
+    resetHostBatchPending,
+    getHostBatchDepth,
+    setHostBatchDepth,
+    isInHostBatch,
+    markHostBatchViewPatch,
+    consumeHostBatchFlags,
+    broadcastHostRoom,
+    patchCurrentPlayerSession,
+  };
+}
