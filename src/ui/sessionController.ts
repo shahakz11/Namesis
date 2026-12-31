@@ -13,6 +13,7 @@ import { CANONICAL_ORIGIN } from "@/config/site";
 import { getCountryMeta } from "@/data/countryMeta";
 import { loadCountryNamesDataset } from "@/data/namesLoader";
 import { getLoadedNamesDb, getLoadedNamesTable } from "@/data/namesMeta";
+import { findNextUnplayedDailyDateKey } from "@/engine/dailyArchive";
 import {
   DAILY_ROUNDS_COUNT,
   getDailyDateKey,
@@ -2557,6 +2558,11 @@ export function createSessionController(shell: AppShellContext): SessionControll
               rounds: recorded.result.rounds,
               challenger: activeDailyChallenge.challenger ?? null,
               isArchive,
+              nextUnplayedDateKey: isArchive
+                ? findNextUnplayedDailyDateKey(todayDateKey, recorded.state.history, {
+                    excludeDateKey: activeDailyChallenge.dateKey,
+                  })
+                : null,
             };
           } else {
             const existingState = loadDailyChallengeState(undefined, activeCountry);
@@ -2569,6 +2575,11 @@ export function createSessionController(shell: AppShellContext): SessionControll
               rounds,
               challenger: activeDailyChallenge.challenger ?? null,
               isArchive: true,
+              nextUnplayedDateKey: findNextUnplayedDailyDateKey(
+                todayDateKey,
+                existingState.history,
+                { excludeDateKey: activeDailyChallenge.dateKey },
+              ),
             };
           }
         }
@@ -5591,6 +5602,18 @@ export function createSessionController(shell: AppShellContext): SessionControll
         const soloCareerStats = isSoloSession
           ? (lastSoloPodiumRecord?.stats ?? loadSoloCareerStats(podiumCountry))
           : null;
+        const resolvedDailyPodiumInfo: PodiumDailyChallengeInfo | null = lastDailyPodiumInfo
+          ? lastDailyPodiumInfo.isArchive
+            ? {
+                ...lastDailyPodiumInfo,
+                nextUnplayedDateKey: findNextUnplayedDailyDateKey(
+                  getDailyDateKey(undefined, podiumCountry),
+                  loadDailyChallengeState(undefined, podiumCountry).history,
+                  { excludeDateKey: lastDailyPodiumInfo.dateKey },
+                ),
+              }
+            : lastDailyPodiumInfo
+          : null;
         const podiumView = mod.createPodiumScreen(
           room,
           role,
@@ -5617,6 +5640,9 @@ export function createSessionController(shell: AppShellContext): SessionControll
               : undefined,
             onPlayTodayDaily: activeDailyChallenge
               ? () => startDailyChallengeSession(podiumCountry)
+              : undefined,
+            onPlayNextUnplayed: activeDailyChallenge
+              ? (dateKey) => startDailyChallengeSession(podiumCountry, dateKey)
               : undefined,
             onNotify: showToast,
             onPlayCue: (cue) => playCue(cue),
@@ -5651,7 +5677,7 @@ export function createSessionController(shell: AppShellContext): SessionControll
                 : false,
             soloMatchRarestName:
               isSoloSession && !activeDailyChallenge ? lastSoloMatchRarest : undefined,
-            dailyChallenge: lastDailyPodiumInfo,
+            dailyChallenge: resolvedDailyPodiumInfo,
             suppressCelebration: shell.isLocaleRerender(),
             installMode: pwaInstall.getState().mode,
             showInstallPrompt: pwaInstall.getState().canShowPodiumPrompt,

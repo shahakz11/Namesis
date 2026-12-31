@@ -23,6 +23,7 @@ import {
   Copy,
   Download,
   Eye,
+  Filter,
   Flame,
   Keyboard,
   LoaderCircle,
@@ -44,6 +45,8 @@ import { type CountryCalibrationInput, getCountryCalibration } from "@/engine/ca
 import { getConstraintById } from "@/engine/constraints";
 import {
   buildDailyArchiveMonthGrid,
+  findNearestMonthWithUnplayedDaily,
+  findNextUnplayedDailyDateKey,
   getDailyArchiveMonthBounds,
   getDailyArchiveMonthKeys,
   getMonthKeyFromDateKey,
@@ -1969,6 +1972,100 @@ export function openDailyHubModal(
   } else {
     let displayedMonthKey = todayMonthKey;
     let selectedDateKey = todayDateKey;
+    let unplayedOnly = false;
+    let nearestUnplayedMonth: { monthKey: string; dateKey: string } | null = null;
+    const nextUnplayedDateKey = findNextUnplayedDailyDateKey(todayDateKey, storage.history);
+    const isAllCaughtUp = nextUnplayedDateKey === null;
+
+    const getUnplayedToggleClass = (pressed: boolean): string =>
+      pressed
+        ? "min-h-[44px] px-3 py-1.5 rounded-xl bg-amber-400/20 hover:bg-amber-400/30 border border-amber-400/60 text-amber-200 text-xs font-bold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap"
+        : "min-h-[44px] px-3 py-1.5 rounded-xl bg-white/[0.05] hover:bg-white/[0.1] border border-white/10 text-slate-200 hover:text-white text-xs font-bold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap";
+
+    const unplayedToggleBtn = el(
+      "button",
+      {
+        id: "daily-archive-unplayed-toggle",
+        className: getUnplayedToggleClass(false),
+        attrs: {
+          type: "button",
+          "aria-pressed": "false",
+        },
+      },
+      icon(Filter, "w-3.5 h-3.5 shrink-0"),
+      el("span", { text: t("modals.daily.unplayedOnlyFilter") }),
+    );
+
+    const playNextUnplayedBtn = el(
+      "button",
+      {
+        id: "daily-archive-play-next",
+        className:
+          "min-h-[44px] px-3.5 py-1.5 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 font-bold text-xs inline-flex items-center gap-1.5 transition-colors shadow-sm whitespace-nowrap",
+        attrs: {
+          type: "button",
+          hidden: isAllCaughtUp,
+        },
+        dataset: nextUnplayedDateKey ? { nextUnplayedDateKey } : {},
+        on: {
+          click: () => {
+            if (!nextUnplayedDateKey) return;
+            dialogHandle?.close();
+            onPlayDate(nextUnplayedDateKey);
+          },
+        },
+      },
+      icon(Play, "w-3.5 h-3.5 fill-current shrink-0"),
+      el("span", { text: t("modals.daily.playNextUnplayed") }),
+    );
+
+    const allCaughtUpStatusEl = el(
+      "div",
+      {
+        id: "daily-archive-all-caught-up",
+        className:
+          "inline-flex items-center gap-1.5 rounded-xl bg-emerald-500/15 border border-emerald-400/35 px-3 py-2 text-xs font-bold text-emerald-200",
+        attrs: {
+          role: "status",
+          hidden: !isAllCaughtUp,
+        },
+      },
+      icon(Check, "w-3.5 h-3.5 text-emerald-400 shrink-0"),
+      el("span", { text: t("modals.daily.allCaughtUp") }),
+    );
+
+    const monthEmptyJumpBtn = el("button", {
+      id: "daily-archive-jump-unplayed-month",
+      className:
+        "min-h-[44px] px-3 py-1.5 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 font-bold text-xs inline-flex items-center gap-1.5 transition-colors shadow-sm whitespace-nowrap shrink-0",
+      attrs: { type: "button" },
+      on: {
+        click: () => {
+          if (!nearestUnplayedMonth) return;
+          displayedMonthKey = nearestUnplayedMonth.monthKey;
+          selectedDateKey = nearestUnplayedMonth.dateKey;
+          renderMonth({ announceMonth: true, focusSelected: true });
+        },
+      },
+    });
+
+    const monthEmptyBannerEl = el(
+      "div",
+      {
+        id: "daily-archive-month-empty-banner",
+        className:
+          "rounded-xl bg-slate-900/80 border border-amber-400/30 px-3 py-2 flex items-center justify-between gap-2 flex-wrap",
+        attrs: {
+          role: "status",
+          hidden: true,
+        },
+      },
+      el("span", {
+        className: "text-xs font-medium text-slate-200",
+        text: t("modals.daily.noUnplayedInMonth"),
+      }),
+      monthEmptyJumpBtn,
+    );
 
     const prevMonthBtn = el(
       "button",
@@ -2152,23 +2249,29 @@ export function openDailyHubModal(
       isCompleted: boolean,
       isToday: boolean,
       isSelected: boolean,
+      isDimmed: boolean,
     ): string => {
       const base =
         "min-h-11 sm:min-h-12 py-1 w-full rounded-xl flex flex-col items-center justify-center transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400";
+      const dimSuffix = isDimmed ? " opacity-35 hover:opacity-55" : "";
       if (isSelected) {
         return isCompleted
-          ? `${base} bg-emerald-500/25 border-2 border-amber-400 shadow-[0_0_14px_rgba(251,191,36,0.28)] gap-0.5`
+          ? `${base} bg-emerald-500/25 border-2 border-amber-400 shadow-[0_0_14px_rgba(251,191,36,0.28)] gap-0.5${dimSuffix}`
           : `${base} bg-amber-400/15 border-2 border-amber-400 shadow-[0_0_14px_rgba(251,191,36,0.28)]`;
       }
       if (isCompleted) {
         return isToday
-          ? `${base} bg-emerald-500/15 border-2 border-amber-400/75 hover:bg-emerald-500/20 gap-0.5`
-          : `${base} bg-emerald-500/15 border border-emerald-500/40 hover:bg-emerald-500/20 gap-0.5`;
+          ? `${base} bg-emerald-500/15 border-2 border-amber-400/75 hover:bg-emerald-500/20 gap-0.5${dimSuffix}`
+          : `${base} bg-emerald-500/15 border border-emerald-500/40 hover:bg-emerald-500/20 gap-0.5${dimSuffix}`;
       }
       if (isToday) {
-        return `${base} bg-amber-400/[0.06] border-2 border-amber-400/75 hover:bg-amber-400/15`;
+        return unplayedOnly
+          ? `${base} bg-amber-400/15 border-2 border-amber-400/85 hover:bg-amber-400/20`
+          : `${base} bg-amber-400/[0.06] border-2 border-amber-400/75 hover:bg-amber-400/15`;
       }
-      return `${base} bg-white/[0.04] border border-white/[0.07] hover:bg-white/[0.09]`;
+      return unplayedOnly
+        ? `${base} bg-amber-400/[0.08] border border-amber-300/35 hover:bg-amber-400/15`
+        : `${base} bg-white/[0.04] border border-white/[0.07] hover:bg-white/[0.09]`;
     };
 
     const getDayNumberClass = (
@@ -2176,7 +2279,7 @@ export function openDailyHubModal(
       isToday: boolean,
       isSelected: boolean,
     ): string =>
-      isCompleted || isSelected || isToday
+      isCompleted || isSelected || isToday || unplayedOnly
         ? "text-sm font-bold text-white leading-none tabular-nums"
         : "text-sm font-medium text-slate-200 leading-none tabular-nums";
 
@@ -2190,9 +2293,16 @@ export function openDailyHubModal(
     const renderedDayEntries = new Map<string, RenderedDayEntry>();
 
     const applyDaySelectionState = (entry: RenderedDayEntry, isSelected: boolean): void => {
+      const isDimmed = unplayedOnly && entry.isCompleted;
       entry.button.setAttribute("aria-pressed", isSelected ? "true" : "false");
       entry.button.setAttribute("tabindex", isSelected ? "0" : "-1");
-      entry.button.className = getDayButtonClass(entry.isCompleted, entry.isToday, isSelected);
+      entry.button.dataset["archiveDimmed"] = isDimmed ? "true" : "false";
+      entry.button.className = getDayButtonClass(
+        entry.isCompleted,
+        entry.isToday,
+        isSelected,
+        isDimmed,
+      );
       entry.dayNumberEl.className = getDayNumberClass(entry.isCompleted, entry.isToday, isSelected);
     };
 
@@ -2254,12 +2364,51 @@ export function openDailyHubModal(
 
       jumpTodayBtn.hidden = grid.monthKey === todayMonthKey;
 
+      const unplayedInMonth = grid.validDateKeys.filter(
+        (key) => getDailyResultForDate(storage, key) === null,
+      );
+
       if (!grid.validDateKeys.includes(selectedDateKey)) {
         selectedDateKey =
-          grid.monthKey === todayMonthKey
-            ? todayDateKey
-            : (grid.validDateKeys[grid.validDateKeys.length - 1] ?? todayDateKey);
+          unplayedOnly && unplayedInMonth.length > 0
+            ? (unplayedInMonth[unplayedInMonth.length - 1] ?? todayDateKey)
+            : grid.monthKey === todayMonthKey
+              ? todayDateKey
+              : (grid.validDateKeys[grid.validDateKeys.length - 1] ?? todayDateKey);
+      } else if (
+        unplayedOnly &&
+        unplayedInMonth.length > 0 &&
+        getDailyResultForDate(storage, selectedDateKey) !== null
+      ) {
+        selectedDateKey = unplayedInMonth[unplayedInMonth.length - 1] ?? selectedDateKey;
       }
+
+      if (unplayedOnly && unplayedInMonth.length === 0 && !isAllCaughtUp) {
+        nearestUnplayedMonth = findNearestMonthWithUnplayedDaily(
+          grid.monthKey,
+          todayDateKey,
+          storage.history,
+        );
+        if (nearestUnplayedMonth) {
+          const parsedNearest = parseArchiveMonthKey(nearestUnplayedMonth.monthKey);
+          const nearestLabel = parsedNearest
+            ? formatArchiveMonthLabel(parsedNearest.year, parsedNearest.month, locale)
+            : nearestUnplayedMonth.monthKey;
+          monthEmptyJumpBtn.textContent = t("modals.daily.jumpToUnplayedMonth", {
+            monthLabel: nearestLabel,
+          });
+          monthEmptyJumpBtn.dataset["targetMonthKey"] = nearestUnplayedMonth.monthKey;
+          monthEmptyJumpBtn.dataset["targetDateKey"] = nearestUnplayedMonth.dateKey;
+          monthEmptyBannerEl.hidden = false;
+        } else {
+          monthEmptyBannerEl.hidden = true;
+        }
+      } else {
+        nearestUnplayedMonth = null;
+        monthEmptyBannerEl.hidden = true;
+      }
+
+      calendarGridEl.dataset["unplayedFilter"] = unplayedOnly ? "true" : "false";
 
       const monthLabel = formatArchiveMonthLabel(grid.year, grid.month, locale);
       const monthCompleted = grid.validDateKeys.filter(
@@ -2359,10 +2508,11 @@ export function openDailyHubModal(
           status: statusText,
         });
 
+        const isDimmed = unplayedOnly && isCompleted;
         const dayBtn = el(
           "button",
           {
-            className: getDayButtonClass(isCompleted, day.isToday, isSelected),
+            className: getDayButtonClass(isCompleted, day.isToday, isSelected, isDimmed),
             attrs: {
               type: "button",
               "aria-current": day.isToday ? "date" : undefined,
@@ -2375,6 +2525,7 @@ export function openDailyHubModal(
               calendarDate: day.dateKey,
               puzzleNumber: String(day.puzzleNumber ?? 1),
               archiveStatus: isCompleted ? "completed" : "unplayed",
+              archiveDimmed: isDimmed ? "true" : "false",
             },
             on: {
               click: () => {
@@ -2469,6 +2620,27 @@ export function openDailyHubModal(
       renderMonth({ announceMonth: true, focusSelected: true });
     });
 
+    unplayedToggleBtn.addEventListener("click", () => {
+      unplayedOnly = !unplayedOnly;
+      unplayedToggleBtn.setAttribute("aria-pressed", unplayedOnly ? "true" : "false");
+      unplayedToggleBtn.className = getUnplayedToggleClass(unplayedOnly);
+      renderMonth();
+      announcePolite(
+        t(unplayedOnly ? "modals.daily.filterEnabledSr" : "modals.daily.filterDisabledSr"),
+      );
+    });
+
+    const findAdjacentUnplayedDateKey = (startKey: string, step: 1 | -1): string | null => {
+      let cursor = shiftDateKeyByDays(startKey, step);
+      while (cursor >= DAILY_LAUNCH_DATE_KEY && cursor <= todayDateKey) {
+        if (getDailyResultForDate(storage, cursor) === null) {
+          return cursor;
+        }
+        cursor = shiftDateKeyByDays(cursor, step);
+      }
+      return null;
+    };
+
     calendarGridEl.addEventListener("keydown", (ev) => {
       const target =
         ev.target instanceof HTMLElement
@@ -2485,17 +2657,64 @@ export function openDailyHubModal(
       let nextKey: string | null = null;
 
       if (ev.key === "ArrowRight") {
-        nextKey = shiftDateKeyByDays(currentKey, isRtl ? -1 : 1);
+        const delta: 1 | -1 = isRtl ? -1 : 1;
+        nextKey = unplayedOnly
+          ? findAdjacentUnplayedDateKey(currentKey, delta)
+          : shiftDateKeyByDays(currentKey, delta);
       } else if (ev.key === "ArrowLeft") {
-        nextKey = shiftDateKeyByDays(currentKey, isRtl ? 1 : -1);
+        const delta: 1 | -1 = isRtl ? 1 : -1;
+        nextKey = unplayedOnly
+          ? findAdjacentUnplayedDateKey(currentKey, delta)
+          : shiftDateKeyByDays(currentKey, delta);
       } else if (ev.key === "ArrowDown") {
-        nextKey = shiftDateKeyByDays(currentKey, 7);
+        if (unplayedOnly) {
+          let candidate = shiftDateKeyByDays(currentKey, 7);
+          if (candidate > todayDateKey) candidate = todayDateKey;
+          if (
+            candidate >= DAILY_LAUNCH_DATE_KEY &&
+            getDailyResultForDate(storage, candidate) === null
+          ) {
+            nextKey = candidate;
+          } else {
+            nextKey =
+              findAdjacentUnplayedDateKey(candidate, 1) ??
+              findAdjacentUnplayedDateKey(currentKey, 1);
+          }
+        } else {
+          nextKey = shiftDateKeyByDays(currentKey, 7);
+        }
       } else if (ev.key === "ArrowUp") {
-        nextKey = shiftDateKeyByDays(currentKey, -7);
+        if (unplayedOnly) {
+          let candidate = shiftDateKeyByDays(currentKey, -7);
+          if (candidate < DAILY_LAUNCH_DATE_KEY) candidate = DAILY_LAUNCH_DATE_KEY;
+          if (candidate <= todayDateKey && getDailyResultForDate(storage, candidate) === null) {
+            nextKey = candidate;
+          } else {
+            nextKey =
+              findAdjacentUnplayedDateKey(candidate, -1) ??
+              findAdjacentUnplayedDateKey(currentKey, -1);
+          }
+        } else {
+          nextKey = shiftDateKeyByDays(currentKey, -7);
+        }
       } else if (ev.key === "Home") {
-        nextKey = grid.validDateKeys[0] ?? currentKey;
+        if (unplayedOnly) {
+          const firstUnplayed = grid.validDateKeys.find(
+            (key) => getDailyResultForDate(storage, key) === null,
+          );
+          nextKey = firstUnplayed ?? currentKey;
+        } else {
+          nextKey = grid.validDateKeys[0] ?? currentKey;
+        }
       } else if (ev.key === "End") {
-        nextKey = grid.validDateKeys[grid.validDateKeys.length - 1] ?? currentKey;
+        if (unplayedOnly) {
+          const unplayedKeys = grid.validDateKeys.filter(
+            (key) => getDailyResultForDate(storage, key) === null,
+          );
+          nextKey = unplayedKeys[unplayedKeys.length - 1] ?? currentKey;
+        } else {
+          nextKey = grid.validDateKeys[grid.validDateKeys.length - 1] ?? currentKey;
+        }
       } else if (ev.key === "PageUp") {
         if (grid.prevMonthKey) {
           ev.preventDefault();
@@ -2549,6 +2768,21 @@ export function openDailyHubModal(
       el("div", { className: "flex items-center gap-2 ms-auto" }, jumpTodayBtn, monthCounterBadge),
     );
 
+    const filterBar = el(
+      "div",
+      {
+        id: "daily-archive-filter-bar",
+        className: "flex items-center justify-between gap-2 flex-wrap",
+      },
+      unplayedToggleBtn,
+      el(
+        "div",
+        { className: "flex items-center gap-2 ms-auto" },
+        playNextUnplayedBtn,
+        allCaughtUpStatusEl,
+      ),
+    );
+
     const streakCaptionEl = el("p", {
       id: "daily-archive-streak-caption",
       className: "text-center text-[11px] leading-snug text-slate-400 pt-0.5",
@@ -2563,6 +2797,8 @@ export function openDailyHubModal(
           attrs: { "aria-label": t("modals.daily.calendarRegionAria") },
         },
         navBar,
+        filterBar,
+        monthEmptyBannerEl,
         weekdayHeaderRow,
         calendarGridEl,
         streakCaptionEl,

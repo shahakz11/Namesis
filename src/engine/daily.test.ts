@@ -3,6 +3,9 @@ import { generateDailyConstraints, hashDailySeed } from "@/engine/daily";
 import {
   buildDailyArchiveMonthGrid,
   clampArchiveMonthKey,
+  findNearestMonthWithUnplayedDaily,
+  findNextUnplayedDailyDateKey,
+  findRandomUnplayedDailyDateKey,
   getDailyArchiveMonthBounds,
   getDailyArchiveMonthKeys,
   shiftArchiveMonthKey,
@@ -823,5 +826,83 @@ describe("daily challenge persistence & calendar streaks", () => {
         ),
       ).toBe(1);
     }
+  });
+});
+
+describe("daily archive unplayed lookup helpers", () => {
+  it("scans [DAILY_LAUNCH_DATE_KEY, todayDateKey] in reverse chronological order and respects excluded date", () => {
+    const completed = new Set(["2026-01-05", "2026-01-04"]);
+    expect(findNextUnplayedDailyDateKey("2026-01-05", completed)).toBe("2026-01-03");
+    expect(
+      findNextUnplayedDailyDateKey("2026-01-05", completed, { excludeDateKey: "2026-01-03" }),
+    ).toBe("2026-01-02");
+
+    // Also accepts Record<string, unknown> history objects
+    expect(
+      findNextUnplayedDailyDateKey("2026-01-03", {
+        "2026-01-03": { score: 300 },
+        "2026-01-02": { score: 250 },
+      }),
+    ).toBe("2026-01-01");
+  });
+
+  it("returns null when all archive days in the window are completed or date is invalid/pre-launch", () => {
+    const allThree = new Set(["2026-01-01", "2026-01-02", "2026-01-03"]);
+    expect(findNextUnplayedDailyDateKey("2026-01-03", allThree)).toBeNull();
+    expect(
+      findNextUnplayedDailyDateKey("2026-01-01", new Set(), { excludeDateKey: "2026-01-01" }),
+    ).toBeNull();
+    expect(findNextUnplayedDailyDateKey("2025-12-31", new Set())).toBeNull();
+    expect(findNextUnplayedDailyDateKey("invalid", new Set())).toBeNull();
+  });
+
+  it("selects a random unplayed archive date deterministically with a custom RNG and returns null when all completed", () => {
+    const completed = new Set(["2026-01-04", "2026-01-02"]);
+    // Remaining in reverse chronological order: ["2026-01-05", "2026-01-03", "2026-01-01"]
+    expect(findRandomUnplayedDailyDateKey("2026-01-05", completed, { random: () => 0 })).toBe(
+      "2026-01-05",
+    );
+    expect(findRandomUnplayedDailyDateKey("2026-01-05", completed, { random: () => 0.5 })).toBe(
+      "2026-01-03",
+    );
+    expect(findRandomUnplayedDailyDateKey("2026-01-05", completed, { random: () => 0.99 })).toBe(
+      "2026-01-01",
+    );
+    expect(
+      findRandomUnplayedDailyDateKey("2026-01-05", completed, {
+        excludeDateKey: "2026-01-05",
+        random: () => 0,
+      }),
+    ).toBe("2026-01-03");
+
+    const allCompleted = new Set(["2026-01-01", "2026-01-02", "2026-01-03"]);
+    expect(findRandomUnplayedDailyDateKey("2026-01-03", allCompleted)).toBeNull();
+  });
+
+  it("finds the nearest month with an unplayed puzzle, preferring the newer month on distance ties", () => {
+    // Complete all of Feb 2026 (28 days) while leaving Jan 2026 and Mar 2026 unplayed
+    const febCompleted = new Set<string>();
+    for (let d = 1; d <= 28; d += 1) {
+      febCompleted.add(`2026-02-${String(d).padStart(2, "0")}`);
+    }
+    // Distance tie from 2026-02: 2026-03 (+1) vs 2026-01 (-1) -> prefers newer 2026-03
+    expect(findNearestMonthWithUnplayedDaily("2026-02", "2026-03-10", febCompleted)).toEqual({
+      monthKey: "2026-03",
+      dateKey: "2026-03-10",
+    });
+
+    // Complete all of Mar 2026 (1..10) as well -> only 2026-01 remains
+    const febAndMar = new Set(febCompleted);
+    for (let d = 1; d <= 10; d += 1) {
+      febAndMar.add(`2026-03-${String(d).padStart(2, "0")}`);
+    }
+    expect(findNearestMonthWithUnplayedDaily("2026-02", "2026-03-10", febAndMar)).toEqual({
+      monthKey: "2026-01",
+      dateKey: "2026-01-31",
+    });
+
+    // All caught up -> null
+    const allCompleted = new Set(["2026-01-01", "2026-01-02"]);
+    expect(findNearestMonthWithUnplayedDaily("2026-01", "2026-01-02", allCompleted)).toBeNull();
   });
 });

@@ -20,6 +20,7 @@ import {
   Flame,
   Gem,
   House,
+  Play,
   RotateCcw,
   Sparkles,
   Target,
@@ -130,6 +131,7 @@ export interface PodiumCallbacks {
   onPlayCue: (cue: AudioCue) => void;
   onOpenDailyHub?: (initialTab: DailyHubTab) => void;
   onPlayTodayDaily?: () => void;
+  onPlayNextUnplayed?: (dateKey: string) => void;
   onKickPlayer?: (playerId: string) => void;
   onToggleReady?: (ready: boolean) => void;
   onSendReaction?: (emoji: ReactionEmoji) => void;
@@ -148,6 +150,7 @@ export interface PodiumDailyChallengeInfo {
   rounds: readonly DailyRoundOutcome[];
   challenger?: DailyChallengeDeepLink | null;
   isArchive?: boolean;
+  nextUnplayedDateKey?: string | null;
 }
 
 export interface PodiumOptions {
@@ -1850,6 +1853,7 @@ export function createPodiumScreen(
         fallbacks: [
           playAgainOrWaiting,
           ...(shareRow ? [shareRow.primaryButton ?? shareRow.whatsappButton] : []),
+          ...(playNextUnplayedBtn ? [playNextUnplayedBtn] : []),
           ...(dailyHubBtn ? [dailyHubBtn] : []),
           homeBtn,
         ],
@@ -1891,6 +1895,32 @@ export function createPodiumScreen(
           primary: "btn-share-summary",
         },
       });
+
+  const nextUnplayedDateKey =
+    isArchiveDaily && dailyChallenge?.nextUnplayedDateKey
+      ? dailyChallenge.nextUnplayedDateKey
+      : null;
+
+  const playNextUnplayedBtn =
+    nextUnplayedDateKey && callbacks.onPlayNextUnplayed
+      ? el(
+          "button",
+          {
+            id: "btn-podium-play-next-unplayed",
+            className:
+              "w-full min-h-[52px] rounded-2xl bg-amber-400 hover:bg-amber-300 text-slate-950 font-black text-base px-5 inline-flex items-center justify-center gap-2 transition shadow-[0_0_24px_rgba(251,191,36,0.28)]",
+            attrs: { type: "button" },
+            dataset: { nextUnplayedDateKey },
+            on: {
+              click: () => {
+                callbacks.onPlayNextUnplayed?.(nextUnplayedDateKey);
+              },
+            },
+          },
+          icon(Play, "w-5 h-5 fill-current shrink-0"),
+          el("span", { text: t("podium.playNextUnplayed") }),
+        )
+      : null;
 
   const dailyHubBtn =
     dailyChallenge && callbacks.onOpenDailyHub
@@ -2061,6 +2091,7 @@ export function createPodiumScreen(
         reactionTray?.element ?? null,
         shareImageBtn?.wrapper ?? null,
         shareRow?.element ?? null,
+        playNextUnplayedBtn,
         dailyHubBtn,
         el(
           "div",
@@ -2075,6 +2106,7 @@ export function createPodiumScreen(
         { className: "space-y-3 pt-1" },
         shareImageBtn?.wrapper ?? null,
         shareRow?.element ?? null,
+        playNextUnplayedBtn,
         dailyHubBtn,
         reactionTray?.element ?? null,
         guestReadyBtn
