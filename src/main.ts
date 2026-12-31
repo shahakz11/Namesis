@@ -622,7 +622,6 @@ export function initAppBootstrap(options: BootstrapOptions = {}): () => void {
   let cancelPostPaintHydration: (() => void) | null = null;
   let cancelSwRegistration: (() => void) | null = null;
   let preloadGuardClearTimer: number | null = null;
-  let swRegistration: ServiceWorkerRegistration | null = null;
 
   const schedulePostPaint = (cb: () => void): (() => void) => {
     if (isVitest) {
@@ -785,12 +784,11 @@ export function initAppBootstrap(options: BootstrapOptions = {}): () => void {
       }
       return;
     }
-    try {
-      swRegistration?.waiting?.postMessage({ type: "SKIP_WAITING" });
-    } catch {
-      // benign-catch: ignore postMessage failures on detached service workers
+    if (deferredSwUpdate) {
+      deferredSwUpdate.applyPreloadUpdate();
+    } else {
+      swUpdate.applyUpdate();
     }
-    reload();
   };
 
   window.addEventListener("error", onWindowError);
@@ -834,7 +832,6 @@ export function initAppBootstrap(options: BootstrapOptions = {}): () => void {
           void registerSw()
             .then((registration) => {
               if (!isDisposed) {
-                swRegistration = registration;
                 swUpdate.attachRegistration(registration);
               }
             })
@@ -899,7 +896,6 @@ export function initAppBootstrap(options: BootstrapOptions = {}): () => void {
     cancelPostPaintHydration = null;
     cancelSwRegistration?.();
     cancelSwRegistration = null;
-    swRegistration = null;
     if (ownsSwUpdate) {
       swUpdate.dispose();
     }

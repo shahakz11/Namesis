@@ -182,4 +182,179 @@ describe("Daily Archive modal pinned footer & compact dialog chrome", () => {
     );
     expect(css).toContain("max-width: 48rem");
   });
+
+  it("uses flexible min-height classes on active, blank, and disabled cells and scalable rem sizing on Today labels", async () => {
+    await setLocale("en");
+    // Use 2026-12-30 so Dec 2026 has leading blank slots (Dec 1 is Tuesday) AND a disabled future day (Dec 31)
+    const storage = loadDailyChallengeState(Date.parse("2026-12-30T12:00:00Z"), "IL");
+    const handle = openDailyHubModal(root, {
+      country: "IL",
+      todayDateKey: "2026-12-30",
+      storage,
+      initialTab: "archive",
+      onPlayDate: vi.fn(),
+      onViewResult: vi.fn(),
+    });
+
+    const grid = handle.element.querySelector<HTMLElement>("#daily-hub-archive-grid");
+    expect(grid).not.toBeNull();
+
+    const blankCells = Array.from(
+      grid!.querySelectorAll<HTMLDivElement>('div[aria-hidden="true"]'),
+    );
+    const disabledBtns = Array.from(
+      grid!.querySelectorAll<HTMLButtonElement>('button[data-archive-status="disabled"]'),
+    );
+    const activeBtns = Array.from(
+      grid!.querySelectorAll<HTMLButtonElement>("button[data-date-key]"),
+    );
+
+    expect(blankCells.length).toBeGreaterThan(0);
+    expect(disabledBtns.length).toBeGreaterThan(0);
+    expect(activeBtns.length).toBeGreaterThan(0);
+
+    for (const cell of [...blankCells, ...disabledBtns, ...activeBtns]) {
+      const tokens = cell.className.split(/\s+/);
+      expect(tokens).toContain("min-h-11");
+      expect(tokens).toContain("sm:min-h-12");
+      expect(tokens).not.toContain("h-11");
+      expect(tokens).not.toContain("sm:h-12");
+    }
+
+    for (const btn of [...disabledBtns, ...activeBtns]) {
+      expect(btn.className.split(/\s+/)).toContain("py-1");
+    }
+
+    const todayBtn = grid!.querySelector<HTMLButtonElement>('button[data-date-key="2026-12-30"]')!;
+    const todayLabelSpan = Array.from(todayBtn.querySelectorAll("span")).find(
+      (span) => span.textContent === "Today",
+    );
+    expect(todayLabelSpan).toBeDefined();
+    expect(todayLabelSpan!.className).toContain("text-[0.625rem]");
+    expect(todayLabelSpan!.className).not.toContain("text-[9px]");
+
+    handle.close();
+  });
+
+  it("keeps the checkmark icon, scalable Today label, and SC 2.5.3 aria-label prefix on completed Today cells in en and he", async () => {
+    for (const { locale, expectedToday } of [
+      { locale: "en" as const, expectedToday: "Today" },
+      { locale: "he" as const, expectedToday: "היום" },
+    ]) {
+      localStorage.clear();
+      await setLocale(locale);
+      recordDailyChallengeResult(
+        {
+          dateKey: "2026-12-30",
+          puzzleNumber: 364,
+          score: 410,
+          rank: 1,
+          rounds: ["legendary", "very_rare", "rare", "familiar", "rare"],
+        },
+        Date.parse("2026-12-30T18:00:00Z"),
+        "IL",
+      );
+      const storage = loadDailyChallengeState(Date.parse("2026-12-30T18:30:00Z"), "IL");
+
+      const handle = openDailyHubModal(root, {
+        country: "IL",
+        todayDateKey: "2026-12-30",
+        storage,
+        initialTab: "archive",
+        onPlayDate: vi.fn(),
+        onViewResult: vi.fn(),
+      });
+
+      const grid = handle.element.querySelector<HTMLElement>("#daily-hub-archive-grid")!;
+      const todayBtn = grid.querySelector<HTMLButtonElement>('button[data-date-key="2026-12-30"]')!;
+      expect(todayBtn).not.toBeNull();
+      expect(todayBtn.dataset["archiveStatus"]).toBe("completed");
+      expect(todayBtn.querySelector("svg")).not.toBeNull();
+
+      const todayLabelSpan = Array.from(todayBtn.querySelectorAll("span")).find(
+        (span) => span.children.length === 0 && span.textContent === expectedToday,
+      );
+      expect(todayLabelSpan).toBeDefined();
+      expect(todayLabelSpan!.className).toContain("text-[0.625rem]");
+      expect(todayLabelSpan!.className).not.toContain("text-[9px]");
+
+      // Preserve PR #397 SC 2.5.3 visible label prefix in aria-label
+      expect(todayBtn.textContent?.replace(/\s+/g, " ").trim()).toBe(`30 ${expectedToday}`);
+      expect(todayBtn.getAttribute("aria-label")?.startsWith(`30 ${expectedToday} — `)).toBe(true);
+      expect(todayBtn.getAttribute("aria-current")).toBe("date");
+
+      handle.close();
+    }
+  });
+
+  it('sets aria-current="date" exclusively on Today across unplayed/completed states, selection changes, past months, and Jump to Today', async () => {
+    for (const completed of [false, true]) {
+      localStorage.clear();
+      await setLocale("en");
+      if (completed) {
+        recordDailyChallengeResult(
+          {
+            dateKey: "2026-12-30",
+            puzzleNumber: 364,
+            score: 380,
+            rank: 1,
+            rounds: ["legendary", "rare", "rare", "familiar", "very_rare"],
+          },
+          Date.parse("2026-12-30T15:00:00Z"),
+          "IL",
+        );
+      }
+      const storage = loadDailyChallengeState(Date.parse("2026-12-30T16:00:00Z"), "IL");
+
+      const handle = openDailyHubModal(root, {
+        country: "IL",
+        todayDateKey: "2026-12-30",
+        storage,
+        initialTab: "archive",
+        onPlayDate: vi.fn(),
+        onViewResult: vi.fn(),
+      });
+
+      const dialog = handle.element;
+      const grid = dialog.querySelector<HTMLElement>("#daily-hub-archive-grid")!;
+
+      // Only Today has aria-current="date"
+      const currentBtns = Array.from(grid.querySelectorAll<HTMLButtonElement>("[aria-current]"));
+      expect(currentBtns).toHaveLength(1);
+      expect(currentBtns[0]?.dataset["dateKey"]).toBe("2026-12-30");
+      expect(currentBtns[0]?.getAttribute("aria-current")).toBe("date");
+      expect(currentBtns[0]?.getAttribute("aria-pressed")).toBe("true");
+
+      // Moving selection to another day updates aria-pressed only and keeps aria-current="date" on Today
+      const prevDayBtn = grid.querySelector<HTMLButtonElement>(
+        'button[data-date-key="2026-12-29"]',
+      )!;
+      prevDayBtn.click();
+      expect(prevDayBtn.getAttribute("aria-pressed")).toBe("true");
+      expect(prevDayBtn.getAttribute("aria-current")).toBeNull();
+      const todayBtn = grid.querySelector<HTMLButtonElement>('button[data-date-key="2026-12-30"]')!;
+      expect(todayBtn.getAttribute("aria-pressed")).toBe("false");
+      expect(todayBtn.getAttribute("aria-current")).toBe("date");
+
+      // Switching to a past month without Today must not set aria-current="date" on any button
+      const monthSelect = dialog.querySelector<HTMLSelectElement>("#daily-archive-month-select")!;
+      monthSelect.value = "2026-11";
+      monthSelect.dispatchEvent(new Event("change", { bubbles: true }));
+      expect(grid.querySelectorAll("[aria-current]")).toHaveLength(0);
+
+      // Clicking Jump to Today restores aria-current="date" on Today and selects it
+      const jumpTodayBtn = dialog.querySelector<HTMLButtonElement>("#daily-archive-jump-today")!;
+      expect(jumpTodayBtn.hidden).toBe(false);
+      jumpTodayBtn.click();
+      const restoredCurrentBtns = Array.from(
+        grid.querySelectorAll<HTMLButtonElement>("[aria-current]"),
+      );
+      expect(restoredCurrentBtns).toHaveLength(1);
+      expect(restoredCurrentBtns[0]?.dataset["dateKey"]).toBe("2026-12-30");
+      expect(restoredCurrentBtns[0]?.getAttribute("aria-current")).toBe("date");
+      expect(restoredCurrentBtns[0]?.getAttribute("aria-pressed")).toBe("true");
+
+      handle.close();
+    }
+  });
 });

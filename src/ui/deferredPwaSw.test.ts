@@ -351,4 +351,81 @@ describe("deferred PWA install and SW update boot stubs", () => {
       swUpdate.dispose();
     }
   });
+
+  it("buffers checkForUpdate() before hydration and executes registration.update() once hydrated without eager chunk load", async () => {
+    swUpdateLoader.reset();
+    const loadSpy = vi.spyOn(swUpdateLoader, "load");
+
+    const updateSpy = vi.fn().mockResolvedValue(undefined);
+    const fakeRegistration = {
+      waiting: null,
+      installing: null,
+      update: updateSpy,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+    } as unknown as ServiceWorkerRegistration;
+
+    const swUpdate = createDeferredSwUpdateCoordinator({ reload: vi.fn() });
+    try {
+      swUpdate.attachRegistration(fakeRegistration);
+      swUpdate.checkForUpdate();
+
+      // Buffering checkForUpdate must not eagerly import swUpdate.ts or call update() yet
+      expect(loadSpy).not.toHaveBeenCalled();
+      expect(updateSpy).not.toHaveBeenCalled();
+
+      await swUpdate.hydrate();
+
+      expect(updateSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      swUpdate.dispose();
+    }
+  });
+
+  it("delegates applyPreloadUpdate() without loading swUpdate chunk when unhydrated and reloads on controllerchange", () => {
+    swUpdateLoader.reset();
+    const loadSpy = vi.spyOn(swUpdateLoader, "load");
+    const controllerListeners = new Set<() => void>();
+    const swContainer = {
+      controller: {},
+      addEventListener: (event: string, fn: () => void) => {
+        if (event === "controllerchange") controllerListeners.add(fn);
+      },
+      removeEventListener: (event: string, fn: () => void) => {
+        if (event === "controllerchange") controllerListeners.delete(fn);
+      },
+    } as unknown as ServiceWorkerContainer;
+
+    const postMessageSpy = vi.fn();
+    const reloadSpy = vi.fn();
+    const fakeRegistration = {
+      waiting: {
+        state: "installed",
+        postMessage: postMessageSpy,
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+      },
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+    } as unknown as ServiceWorkerRegistration;
+
+    const swUpdate = createDeferredSwUpdateCoordinator({
+      serviceWorker: swContainer,
+      reload: reloadSpy,
+    });
+    try {
+      swUpdate.attachRegistration(fakeRegistration);
+      swUpdate.applyPreloadUpdate();
+
+      expect(loadSpy).not.toHaveBeenCalled();
+      expect(postMessageSpy).toHaveBeenCalledWith({ type: "SKIP_WAITING" });
+      expect(reloadSpy).not.toHaveBeenCalled();
+
+      for (const fn of controllerListeners) fn();
+      for (const fn of controllerListeners) fn();
+      expect(reloadSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      swUpdate.dispose();
+    }
+  });
 });

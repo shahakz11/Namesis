@@ -749,9 +749,11 @@ dialog::backdrop {
   font-size: 1rem;
   line-height: 1.25;
   font-weight: 800;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  white-space: normal;
+  overflow: visible;
+  text-overflow: clip;
+  overflow-wrap: break-word;
+  text-align: center;
 }
 
 .input-screen[data-compact-mobile="true"] #timer-pill {
@@ -941,9 +943,11 @@ dialog::backdrop {
     font-size: 1rem;
     line-height: 1.25;
     font-weight: 800;
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
+    white-space: normal;
+    overflow: visible;
+    text-overflow: clip;
+    overflow-wrap: break-word;
+    text-align: center;
   }
 
   .input-screen #timer-pill {
