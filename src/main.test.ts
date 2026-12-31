@@ -1618,6 +1618,141 @@ describe("src/main.ts startup & runtime error recovery", () => {
     }
   });
 
+  it("delivers scrubbed mount_error and pre-mount phase:boot beacons synchronously before recovery reload when errorReporter is not hydrated yet", async () => {
+    const readBlob = (blob: Blob): Promise<string> =>
+      new Promise((resolveBlob, rejectBlob) => {
+        const reader = new FileReader();
+        reader.onload = () => resolveBlob(String(reader.result ?? ""));
+        reader.onerror = () => rejectBlob(reader.error ?? new Error("FileReader failed"));
+        reader.readAsText(blob);
+      });
+
+    const originalSendBeacon = Object.getOwnPropertyDescriptor(navigator, "sendBeacon");
+    const readyStateDescriptor = Object.getOwnPropertyDescriptor(document, "readyState");
+    const beaconCalls: Array<{ url: string; blob: Blob }> = [];
+    Object.defineProperty(navigator, "sendBeacon", {
+      configurable: true,
+      value: vi.fn((url: string, data: BodyInit | null | undefined) => {
+        if (data instanceof Blob) {
+          beaconCalls.push({ url, blob: data });
+        }
+        return true;
+      }),
+    });
+
+    try {
+      __resetTelemetryBridgeForTests();
+      window.localStorage.setItem("namesis_solo_nickname_v1", "BootSecretNick");
+      window.localStorage.setItem(
+        "namesis_player_session_v1",
+        JSON.stringify({
+          playerId: "p1",
+          roomCode: "BOOT9",
+          nickname: "BootPlayerNick",
+          reconnectToken: "rtok_boot_secret_123",
+        }),
+      );
+      window.localStorage.setItem(
+        "namesis_host_session_v1",
+        JSON.stringify({
+          roomCode: "HOST8",
+          hostNickname: "BootHostNick",
+          relayHostToken: "htok_boot_secret_456",
+          playerReconnectTokens: { p2: "rtok_peer_boot_789" },
+        }),
+      );
+
+      // 1. mount() throws before errorReporter is hydrated -> beacon dispatched synchronously before reload click
+      const reloadSpy = vi.fn();
+      cleanup = initAppBootstrap({
+        mount: vi.fn(() => {
+          throw new Error(
+            "Mount crashed for BootSecretNick BootPlayerNick in BOOT9 rtok_boot_secret_123 htok_boot_secret_456 rtok_peer_boot_789",
+          );
+        }),
+        reload: reloadSpy,
+      });
+
+      expect(beaconCalls).toHaveLength(1);
+      expect(document.getElementById("namesis-recovery-reload-btn")).not.toBeNull();
+      document.getElementById("namesis-recovery-reload-btn")?.click();
+      expect(reloadSpy).toHaveBeenCalledTimes(1);
+
+      const mountRaw = await readBlob(beaconCalls[0]!.blob);
+      const mountPayload = JSON.parse(mountRaw) as Record<string, unknown>;
+      expect(mountPayload["kind"]).toBe("mount_error");
+      expect(mountPayload["phase"]).toBe("boot");
+      for (const secret of [
+        "BootSecretNick",
+        "BootPlayerNick",
+        "BOOT9",
+        "rtok_boot_secret_123",
+        "htok_boot_secret_456",
+        "rtok_peer_boot_789",
+      ]) {
+        expect(mountRaw).not.toContain(secret);
+      }
+
+      // 2. Pre-mount unhandledrejection before errorReporter is hydrated -> beacon dispatched synchronously before reload click
+      cleanup();
+      cleanup = null;
+      root.innerHTML = '<div id="namesis-boot-shell">טוען את המשחק...</div>';
+      Object.defineProperty(document, "readyState", {
+        configurable: true,
+        get: () => "loading",
+      });
+
+      const preMountReloadSpy = vi.fn();
+      cleanup = initAppBootstrap({
+        mount: vi.fn(() => () => {}),
+        reload: preMountReloadSpy,
+      });
+
+      const rejectionEvent = new Event("unhandledrejection") as PromiseRejectionEvent;
+      Object.defineProperty(rejectionEvent, "reason", {
+        value: new Error("Pre-mount crash for BootHostNick in HOST8 htok_boot_secret_456"),
+      });
+      window.dispatchEvent(rejectionEvent);
+
+      expect(beaconCalls).toHaveLength(2);
+      expect(document.getElementById("namesis-recovery-reload-btn")).not.toBeNull();
+      document.getElementById("namesis-recovery-reload-btn")?.click();
+      expect(preMountReloadSpy).toHaveBeenCalledTimes(1);
+
+      const rejectionRaw = await readBlob(beaconCalls[1]!.blob);
+      const rejectionPayload = JSON.parse(rejectionRaw) as Record<string, unknown>;
+      expect(rejectionPayload["kind"]).toBe("unhandledrejection");
+      expect(rejectionPayload["phase"]).toBe("boot");
+      expect(rejectionRaw).not.toContain("BootHostNick");
+      expect(rejectionRaw).not.toContain("HOST8");
+      expect(rejectionRaw).not.toContain("htok_boot_secret_456");
+
+      // Attaching errorReporter afterwards must not replay duplicates
+      attachErrorReporterModule(reportClientErrorDirect);
+      expect(beaconCalls).toHaveLength(2);
+    } finally {
+      if (readyStateDescriptor) {
+        Object.defineProperty(document, "readyState", readyStateDescriptor);
+      } else {
+        Object.defineProperty(document, "readyState", {
+          configurable: true,
+          get: () => "complete",
+        });
+      }
+      __resetTelemetryBridgeForTests();
+      attachDiagnosticsModule({
+        reportDiagnostic,
+        initDiagnosticTelemetry,
+      });
+      attachErrorReporterModule(reportClientErrorDirect);
+      if (originalSendBeacon) {
+        Object.defineProperty(navigator, "sendBeacon", originalSendBeacon);
+      } else {
+        delete (navigator as { sendBeacon?: unknown }).sendBeacon;
+      }
+    }
+  });
+
   it("flushes buffered early diagnostics when mount(root) throws without delaying the startup recovery card", async () => {
     const records: DiagnosticRecord[] = [];
     let unsubscribe: (() => void) | null = null;
