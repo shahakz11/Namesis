@@ -47,6 +47,16 @@ export const deferredComponentsEn = {
   iErrA: "Could not load {source} insights for {name}",
   iEmp: "No {source} data available for {name}",
   iEmpH: "Select another name above to view insights",
+  iShL: "Share this name fact",
+  iShA: "Share name fact",
+  iShOk: "Name fact copied! Ready to paste anywhere",
+  iShErr: "Could not copy name fact automatically",
+  iShTi: "Namesis — {name}",
+  iShIl: "Did you know? {count} people in Israel are named {name} (CBS {range}).",
+  iShUs: "Did you know? {count} U.S. births were named {name} (SSA {range}).",
+  iShPk: "Peak year: {year} ({count})",
+  iShPkY: "Peak year: {year}",
+  iShCta: "Discover more rare names on Namesis:",
 
   // Invite panel (deferred with lobby & modals chunks)
   vH: "Room Code to Join",
