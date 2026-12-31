@@ -175,7 +175,11 @@ export const deferredModalsEn = {
   "modals.backup.cancelPreviewBtn": "Cancel",
   "modals.backup.restoreSuccess": "Stats restored successfully!",
   "modals.backup.restoreQuotaWarning":
-    "Stats restored, though browser storage was nearly full so older entries may have been trimmed.",
+    "Some stats were saved, but browser storage is full so part of the backup could not be stored. Free up space and try again.",
+  "modals.backup.errStorageUnavailable":
+    "Browser storage is unavailable in this window (for example, private browsing or blocked storage). Stats could not be saved.",
+  "modals.backup.errStorageWriteFailed":
+    "Could not save stats because browser storage is full or blocked. Free up space and try again.",
   "modals.backup.errEmpty": "Paste a transfer code or pick a backup file first.",
   "modals.backup.errInvalidPrefix": "Unrecognized transfer code. Codes start with NMS1-.",
   "modals.backup.errInvalidCode":

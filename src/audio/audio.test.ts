@@ -9,6 +9,7 @@ import {
   DEFAULT_MUSIC_VOLUME,
   DEFAULT_SFX_VOLUME,
 } from "@/audio";
+import { resolveAudioContextCtor } from "@/audio/contextCtor";
 
 interface MockOscillator {
   type: OscillatorType;
@@ -122,6 +123,7 @@ class MockAudioContext {
 }
 
 const originalAudioContext = (globalThis as Record<string, unknown>)["AudioContext"];
+const originalWebkitAudioContext = (globalThis as Record<string, unknown>)["webkitAudioContext"];
 const originalMatchMedia = typeof window !== "undefined" ? window.matchMedia : undefined;
 const originalVisibilityDescriptor =
   typeof document !== "undefined"
@@ -171,6 +173,11 @@ describe("SoundController (Web Audio synthesizer & dual-channel ambient music)",
       delete (globalThis as Record<string, unknown>)["AudioContext"];
     } else {
       (globalThis as Record<string, unknown>)["AudioContext"] = originalAudioContext;
+    }
+    if (originalWebkitAudioContext === undefined) {
+      delete (globalThis as Record<string, unknown>)["webkitAudioContext"];
+    } else {
+      (globalThis as Record<string, unknown>)["webkitAudioContext"] = originalWebkitAudioContext;
     }
     if (typeof window !== "undefined") {
       Object.defineProperty(window, "matchMedia", {
@@ -550,6 +557,103 @@ describe("SoundController (Web Audio synthesizer & dual-channel ambient music)",
 
     expect(() => ctrl.unlock()).not.toThrow();
     expect(() => ctrl.play("submit")).not.toThrow();
+    ctrl.dispose();
+  });
+
+  it("resolveAudioContextCtor falls back to webkitAudioContext when AudioContext is absent", () => {
+    const WebkitMock = class extends MockAudioContext {};
+    (globalThis as Record<string, unknown>)["webkitAudioContext"] = WebkitMock;
+
+    // Prefers standard AudioContext when both exist
+    expect(resolveAudioContextCtor()).toBe(MockAudioContext);
+
+    // Falls back to webkitAudioContext when standard AudioContext is absent
+    delete (globalThis as Record<string, unknown>)["AudioContext"];
+    expect(resolveAudioContextCtor()).toBe(WebkitMock);
+
+    const ctrl = createSoundController();
+    ctrl.unlock();
+    expect(MockAudioContext.instances).toHaveLength(1);
+    expect(MockAudioContext.instances[0]).toBeInstanceOf(WebkitMock);
+    ctrl.dispose();
+
+    // Returns null when neither exists
+    delete (globalThis as Record<string, unknown>)["webkitAudioContext"];
+    expect(resolveAudioContextCtor()).toBeNull();
+  });
+
+  it("adopts a pre-created AudioContext without constructing a second one and wires gain buses and statechange", () => {
+    const preCreated = new MockAudioContext();
+    preCreated.state = "running";
+    expect(MockAudioContext.instances).toHaveLength(1);
+
+    const ctrl = createSoundController({
+      audioContext: preCreated as unknown as AudioContext,
+    });
+    expect(MockAudioContext.instances).toHaveLength(1);
+    expect(ctrl.getState()).toBe("running");
+    expect(preCreated.addEventListener).toHaveBeenCalledWith("statechange", expect.any(Function));
+
+    // Bus topology attached to adopted context
+    const [masterGain, sfxGain, musicGain] = preCreated.gains;
+    expect(masterGain?.connect).toHaveBeenCalledWith(preCreated.destination);
+    expect(sfxGain?.connect).toHaveBeenCalledWith(masterGain);
+    expect(musicGain?.connect).toHaveBeenCalledWith(masterGain);
+
+    // Calling unlock() and play() reuses the adopted context without creating another
+    ctrl.setMusicTrack("lobby");
+    ctrl.unlock();
+    ctrl.play("join");
+    expect(MockAudioContext.instances).toHaveLength(1);
+    expect(preCreated.oscillators.length).toBeGreaterThan(0);
+
+    // dispose() cleans up and closes the adopted context
+    ctrl.dispose();
+    expect(preCreated.removeEventListener).toHaveBeenCalledWith(
+      "statechange",
+      expect.any(Function),
+    );
+    expect(preCreated.close).toHaveBeenCalledTimes(1);
+  });
+
+  it("resumes an interrupted or suspended AudioContext on visibilitychange to visible and notifies subscribers", () => {
+    const ctrl = createSoundController();
+    ctrl.setMusicTrack("lobby");
+    ctrl.unlock();
+    const ctx = MockAudioContext.instances[0]!;
+    expect(ctx.resume).toHaveBeenCalledTimes(1);
+
+    const seen: string[] = [];
+    ctrl.onStateChange((state) => {
+      seen.push(state);
+    });
+
+    // Background tab and enter iOS Safari "interrupted" state
+    setDocumentVisibilityState("hidden");
+    document.dispatchEvent(new Event("visibilitychange"));
+    ctx.dispatchStateChange("interrupted");
+    expect(seen).toEqual(["interrupted"]);
+
+    // Case 1: resume() succeeds when returning to visible -> reaches "running" and notifies subscribers
+    setDocumentVisibilityState("visible");
+    document.dispatchEvent(new Event("visibilitychange"));
+    expect(ctx.resume).toHaveBeenCalledTimes(2);
+    expect(ctrl.getState()).toBe("running");
+    expect(seen).toEqual(["interrupted", "running"]);
+
+    // Case 2: resume() fails to reach "running" (stays "interrupted") -> still notifies subscribers so gesture listeners re-arm
+    setDocumentVisibilityState("hidden");
+    document.dispatchEvent(new Event("visibilitychange"));
+    ctx.dispatchStateChange("interrupted");
+    seen.length = 0;
+
+    ctx.resume.mockImplementationOnce(() => Promise.resolve());
+    setDocumentVisibilityState("visible");
+    document.dispatchEvent(new Event("visibilitychange"));
+    expect(ctx.resume).toHaveBeenCalledTimes(3);
+    expect(ctrl.getState()).toBe("interrupted");
+    expect(seen).toEqual(["interrupted"]);
+
     ctrl.dispose();
   });
 });

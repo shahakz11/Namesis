@@ -1,0 +1,235 @@
+/**
+ * Input screen live player submission chips (`#submission-status-chips`)
+ * with keyed DOM reconciliation and inline host kick confirmation.
+ */
+
+import { Check } from "lucide";
+import { t } from "@/i18n";
+import type { Player, RoomState } from "@/types";
+import { createPlayerAvatarBadge } from "../../components/avatarBadge";
+import {
+  createKickConfirmationController,
+  createKickPlayerControls,
+  requiresKickConfirmation,
+} from "../../components/kickPlayerButton";
+import { el, icon, mutateContainerPreservingFocus } from "../../dom";
+
+function getPlayerChipItemSignature(
+  player: Player,
+  done: boolean,
+  isHostView: boolean,
+  confirmingKickPlayerId: string | null,
+): string {
+  const canKick = isHostView && !player.isHost;
+  const isConfirmingKick =
+    canKick && requiresKickConfirmation(player) && confirmingKickPlayerId === player.id;
+  return `${player.id}|${player.nickname}|${player.isHost ? 1 : 0}|${player.isBot ? 1 : 0}|${player.avatarEmoji ?? ""}|${player.avatarColor ?? ""}|${player.botEmoji ?? ""}|${player.connected ? 1 : 0}|${done ? 1 : 0}|${canKick ? 1 : 0}|${isConfirmingKick ? 1 : 0}`;
+}
+
+function getPlayerChipSignature(
+  activePlayers: readonly Player[],
+  submittedSet: ReadonlySet<string>,
+  isHostView: boolean,
+  confirmingKickPlayerId: string | null,
+): string {
+  return activePlayers
+    .map((p) =>
+      getPlayerChipItemSignature(p, submittedSet.has(p.id), isHostView, confirmingKickPlayerId),
+    )
+    .join("\n");
+}
+
+interface PlayerChipsControllerOptions {
+  isSoloMode: boolean;
+  canHostKick: boolean;
+  onKickPlayer: (playerId: string) => void;
+  getLatestRoom: () => RoomState;
+  getFocusFallbacks: () => ReadonlyArray<HTMLElement | null | undefined>;
+}
+
+interface PlayerChipsController {
+  chipsGrid: HTMLElement;
+  render: (room: RoomState, focusConfirmForId?: string, focusKickForId?: string) => void;
+  dispose: () => void;
+}
+
+export function createPlayerChipsController(
+  options: PlayerChipsControllerOptions,
+): PlayerChipsController {
+  const { isSoloMode, canHostKick, onKickPlayer, getLatestRoom, getFocusFallbacks } = options;
+
+  const chipsGrid = el("div", {
+    id: "submission-status-chips",
+    className: "flex flex-wrap items-center justify-center gap-2",
+  });
+
+  let lastChipsSignature = "";
+  const chipEntries = new Map<string, { node: HTMLElement; signature: string }>();
+
+  const kickConfirmController = createKickConfirmationController({
+    enabled: canHostKick,
+    container: chipsGrid,
+    getArmedRow: (playerId) => chipEntries.get(playerId)?.node ?? null,
+    onStateChange: (change) => {
+      render(getLatestRoom(), change.focusConfirmForId, change.focusKickForId);
+    },
+  });
+
+  const buildPlayerChip = (player: Player, done: boolean): HTMLElement => {
+    const disconnected = !player.connected && !player.isBot;
+    const isConfirmingKick =
+      canHostKick && requiresKickConfirmation(player) && kickConfirmController.isArmed(player.id);
+
+    const chipTone = isConfirmingKick
+      ? "border-rose-400/70 bg-rose-500/15 text-rose-100"
+      : done
+        ? "border-emerald-400/45 bg-emerald-500/15 text-emerald-100"
+        : disconnected
+          ? "border-rose-400/40 bg-rose-500/10 text-rose-200"
+          : "border-slate-700/80 bg-slate-900/70 text-slate-200";
+
+    const kickMidRoundBtn =
+      canHostKick && !player.isHost
+        ? createKickPlayerControls({
+            player,
+            controller: kickConfirmController,
+            onKick: (id) => onKickPlayer(id),
+            buttonExtraClassName: "-my-2 -me-2",
+            armedGroupExtraClassName: "-my-2 -me-1",
+            title: t("input.kickPlayerTitle"),
+            disconnectedAriaLabel: t("input.kickDisconnectedAria", { nickname: player.nickname }),
+            disconnectedTitle: t("input.kickDisconnectedTitle"),
+            disconnectedExtraClassName: "-my-2 -me-2",
+          })
+        : null;
+
+    return el(
+      "div",
+      {
+        className: `inline-flex items-center gap-2 px-3 py-1.5 rounded-2xl border text-sm font-bold ${chipTone}`,
+        dataset: { playerChipId: player.id },
+      },
+      createPlayerAvatarBadge(player, { size: "xs" }),
+      done
+        ? icon(Check, "w-4 h-4 text-emerald-300 shrink-0")
+        : el("span", {
+            className: `w-2 h-2 rounded-full shrink-0 ${disconnected ? "bg-rose-400" : "bg-amber-400 animate-pulse"}`,
+            attrs: { "aria-hidden": "true" },
+          }),
+      el("span", {
+        className: "truncate max-w-[140px]",
+        text: player.nickname,
+      }),
+      done || disconnected
+        ? el("span", {
+            className: "text-xs opacity-80",
+            text: done ? t("input.statusSubmitted") : t("input.statusDisconnected"),
+          })
+        : el(
+            "span",
+            { className: "text-xs opacity-80" },
+            el("span", {
+              attrs: { "aria-hidden": "true" },
+              text: "...",
+            }),
+            el("span", {
+              className: "sr-only",
+              text: t("input.statusWaitingSr"),
+            }),
+          ),
+      kickMidRoundBtn,
+    );
+  };
+
+  const render = (room: RoomState, focusConfirmForId?: string, focusKickForId?: string): void => {
+    const activePlayers: Player[] = Object.values(room.players).filter((p) => !p.joinedMidRound);
+    const displayPlayers = isSoloMode ? activePlayers.filter((p) => p.isBot) : activePlayers;
+    const submittedSet = new Set(room.submittedPlayerIds);
+
+    kickConfirmController.reconcile(displayPlayers);
+    const armedKickPlayerId = kickConfirmController.getArmedPlayerId();
+
+    const nextChipsSignature = getPlayerChipSignature(
+      displayPlayers,
+      submittedSet,
+      canHostKick,
+      armedKickPlayerId,
+    );
+    if (nextChipsSignature !== lastChipsSignature) {
+      lastChipsSignature = nextChipsSignature;
+
+      mutateContainerPreservingFocus(
+        chipsGrid,
+        () => {
+          if (chipEntries.size === 0 && displayPlayers.length > 0) {
+            const frag = document.createDocumentFragment();
+            for (const player of displayPlayers) {
+              const done = submittedSet.has(player.id);
+              const itemSig = getPlayerChipItemSignature(
+                player,
+                done,
+                canHostKick,
+                armedKickPlayerId,
+              );
+              const node = buildPlayerChip(player, done);
+              chipEntries.set(player.id, { node, signature: itemSig });
+              frag.appendChild(node);
+            }
+            chipsGrid.appendChild(frag);
+          } else {
+            const displayIds = new Set(displayPlayers.map((p) => p.id));
+            for (const [id, entry] of chipEntries) {
+              if (!displayIds.has(id)) {
+                entry.node.remove();
+                chipEntries.delete(id);
+              }
+            }
+
+            for (let i = 0; i < displayPlayers.length; i += 1) {
+              const player = displayPlayers[i];
+              if (!player) continue;
+              const done = submittedSet.has(player.id);
+              const itemSig = getPlayerChipItemSignature(
+                player,
+                done,
+                canHostKick,
+                armedKickPlayerId,
+              );
+              const existing = chipEntries.get(player.id);
+
+              if (!existing) {
+                const node = buildPlayerChip(player, done);
+                chipEntries.set(player.id, { node, signature: itemSig });
+                chipsGrid.insertBefore(node, chipsGrid.children[i] ?? null);
+              } else if (existing.signature !== itemSig) {
+                const node = buildPlayerChip(player, done);
+                existing.node.replaceWith(node);
+                existing.node = node;
+                existing.signature = itemSig;
+                if (chipsGrid.children[i] !== node) {
+                  chipsGrid.insertBefore(node, chipsGrid.children[i] ?? null);
+                }
+              } else if (chipsGrid.children[i] !== existing.node) {
+                chipsGrid.insertBefore(existing.node, chipsGrid.children[i] ?? null);
+              }
+            }
+          }
+        },
+        {
+          itemSelector: 'button[data-kick-btn="true"]',
+          fallbacks: getFocusFallbacks(),
+        },
+      );
+    }
+
+    kickConfirmController.applyFocus(chipsGrid, focusConfirmForId, focusKickForId);
+  };
+
+  return {
+    chipsGrid,
+    render,
+    dispose: () => {
+      kickConfirmController.dispose();
+    },
+  };
+}

@@ -1,11 +1,34 @@
-import { defineConfig, devices } from "@playwright/test";
+import { existsSync } from "node:fs";
+import { chromium, defineConfig, devices } from "@playwright/test";
 
 const parsedPort = Number(process.env["E2E_PORT"]);
 const e2ePort =
   Number.isInteger(parsedPort) && parsedPort > 0 && parsedPort <= 65535 ? parsedPort : 4173;
 const baseURL = `http://127.0.0.1:${e2ePort}`;
 const isCi = Boolean(process.env["CI"]);
-const executablePath = process.env["PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH"];
+
+function resolveChromiumExecutablePath(): string | undefined {
+  const configured = process.env["PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH"];
+  if (configured && existsSync(configured)) {
+    return configured;
+  }
+
+  const playwrightBundled = chromium.executablePath();
+  if (existsSync(playwrightBundled)) {
+    return undefined;
+  }
+
+  const fallbacks = ["/usr/bin/google-chrome", "/usr/bin/chromium", "/usr/bin/chromium-browser"];
+  for (const candidate of fallbacks) {
+    if (existsSync(candidate)) {
+      return candidate;
+    }
+  }
+
+  return undefined;
+}
+
+const executablePath = resolveChromiumExecutablePath();
 
 export default defineConfig({
   testDir: "./e2e",
@@ -27,14 +50,15 @@ export default defineConfig({
   },
   use: {
     baseURL,
+    serviceWorkers: "block",
     reducedMotion: "reduce",
     locale: "he-IL",
     timezoneId: "UTC",
     trace: "retain-on-failure",
     screenshot: "only-on-failure",
     launchOptions: {
-      args: ["--no-sandbox"],
       ...(executablePath ? { executablePath } : {}),
+      args: ["--no-sandbox"],
     },
   },
   projects: [

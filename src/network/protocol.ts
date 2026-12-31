@@ -36,7 +36,10 @@ export {
 const PEER_ID_PREFIX = "namesis-";
 export const BROADCAST_CHANNEL_NAME = "namesis_channel_v2";
 export const RELAY_API_ENDPOINT = "/api/room";
+export const RELAY_STREAM_API_ENDPOINT = "/api/room/stream";
 export const DEFAULT_RELAY_POLL_INTERVAL_MS = 750;
+export const DEFAULT_RELAY_STREAM_HEARTBEAT_POLL_INTERVAL_MS = 10_000;
+export const DEFAULT_RELAY_STREAM_INACTIVITY_TIMEOUT_MS = 45_000;
 export const DEFAULT_RELAY_LOBBY_POLL_INTERVAL_MS = 500;
 export const DEFAULT_RELAY_LOBBY_GRACE_MS = 120_000;
 export const DEFAULT_RELAY_HANDSHAKE_POLL_INTERVAL_MS = 200;

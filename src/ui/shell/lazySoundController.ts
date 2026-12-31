@@ -13,6 +13,7 @@ import type {
   SoundController,
   SoundStateChangeListener,
 } from "@/audio";
+import { resolveAudioContextCtor } from "@/audio/contextCtor";
 import type { AudioCue } from "@/types";
 import { audioLoader } from "../loaders/engineLoaders";
 
@@ -22,14 +23,43 @@ interface LazySoundShellHandle {
   dispose: () => void;
 }
 
-function createDeferredSoundController(): SoundController {
+interface DeferredSoundInternals {
+  sound: SoundController;
+  resumeBootstrappedOnVisible: () => void;
+}
+
+interface PendingCue {
+  cue: AudioCue;
+  options?: PlayCueOptions;
+}
+
+const MAX_PENDING_CUES = 8;
+
+function readContextState(ctx: AudioContext | null): SoundContextState {
+  if (!ctx) return "uninitialized";
+  try {
+    return (ctx.state as SoundContextState) ?? "uninitialized";
+  } catch {
+    // benign-catch: reading AudioContext.state may fail on detached or restricted contexts
+    return "uninitialized";
+  }
+}
+
+function createDeferredSoundController(): DeferredSoundInternals {
   const preloaded = audioLoader.get();
   if (preloaded) {
-    return preloaded.createSoundController();
+    return {
+      sound: preloaded.createSoundController(),
+      resumeBootstrappedOnVisible: () => {},
+    };
   }
   let controller: SoundController | null = null;
+  let bootstrappedCtx: AudioContext | null = null;
+  let loadInFlight = false;
   let soundDisposed = false;
   let unsubscribeInnerState: (() => void) | null = null;
+  let lastNotifiedState: SoundContextState = "uninitialized";
+  const pendingCues: PendingCue[] = [];
   const stateListeners = new Set<SoundStateChangeListener>();
   const clampVol = (value: number, fallback: number): number =>
     Number.isFinite(value) ? Math.max(0, Math.min(1, value)) : fallback;
@@ -85,6 +115,119 @@ function createDeferredSoundController(): SoundController {
       // benign-catch: ignore storage quota or private-browsing errors
     }
   };
+
+  const emitState = (state: SoundContextState): void => {
+    if (soundDisposed) return;
+    lastNotifiedState = state;
+    for (const listener of [...stateListeners]) {
+      try {
+        listener(state);
+      } catch {
+        // benign-catch: never let audio state subscriber errors disrupt UI lifecycle
+      }
+    }
+  };
+
+  const emitStateIfChanged = (state: SoundContextState): void => {
+    if (soundDisposed || state === lastNotifiedState) return;
+    emitState(state);
+  };
+
+  const handleBootstrapStateChange = (): void => {
+    if (soundDisposed || controller || !bootstrappedCtx) return;
+    emitState(readContextState(bootstrappedCtx));
+  };
+
+  const attachBootstrapStateListener = (ctx: AudioContext): void => {
+    try {
+      if (typeof ctx.addEventListener === "function") {
+        ctx.addEventListener("statechange", handleBootstrapStateChange);
+      } else if ("onstatechange" in ctx) {
+        ctx.onstatechange = handleBootstrapStateChange;
+      }
+    } catch {
+      // benign-catch: ignore listener registration errors on partial AudioContext implementations
+    }
+  };
+
+  const detachBootstrapStateListener = (ctx: AudioContext): void => {
+    try {
+      if (typeof ctx.removeEventListener === "function") {
+        ctx.removeEventListener("statechange", handleBootstrapStateChange);
+      } else if ("onstatechange" in ctx && ctx.onstatechange === handleBootstrapStateChange) {
+        ctx.onstatechange = null;
+      }
+    } catch {
+      // benign-catch: ignore listener removal errors during context handoff or teardown
+    }
+  };
+
+  const closeBootstrappedContext = (): void => {
+    if (!bootstrappedCtx) return;
+    const ctx = bootstrappedCtx;
+    bootstrappedCtx = null;
+    detachBootstrapStateListener(ctx);
+    try {
+      if (typeof ctx.close === "function" && readContextState(ctx) !== "closed") {
+        const res = ctx.close();
+        if (res && typeof res.catch === "function") {
+          res.catch(() => {
+            // benign-catch: ignore AudioContext close errors during disposal
+          });
+        }
+      }
+    } catch {
+      // benign-catch: ignore AudioContext close errors during disposal
+    }
+  };
+
+  const resumeBootstrappedContext = (ctx: AudioContext): void => {
+    const state = readContextState(ctx);
+    if ((state === "suspended" || state === "interrupted") && typeof ctx.resume === "function") {
+      try {
+        const res = ctx.resume();
+        emitStateIfChanged(readContextState(ctx));
+        if (res && typeof res.then === "function") {
+          res.then(
+            () => {
+              if (!soundDisposed && !controller && bootstrappedCtx === ctx) {
+                emitStateIfChanged(readContextState(ctx));
+              }
+            },
+            () => {
+              // benign-catch: autoplay blocked until next user gesture
+            },
+          );
+        }
+      } catch {
+        // benign-catch: ignore AudioContext resume errors before user gesture
+      }
+    }
+  };
+
+  const bootstrapContextInGesture = (): AudioContext | null => {
+    if (soundDisposed || controller) return null;
+    if (bootstrappedCtx && readContextState(bootstrappedCtx) === "closed") {
+      detachBootstrapStateListener(bootstrappedCtx);
+      bootstrappedCtx = null;
+    }
+    if (!bootstrappedCtx) {
+      const Ctor = resolveAudioContextCtor();
+      if (!Ctor) return null;
+      try {
+        bootstrappedCtx = new Ctor();
+        lastNotifiedState = readContextState(bootstrappedCtx);
+        attachBootstrapStateListener(bootstrappedCtx);
+      } catch {
+        // benign-catch: Web Audio API may be blocked or unavailable
+        bootstrappedCtx = null;
+        return null;
+      }
+    }
+    resumeBootstrappedContext(bootstrappedCtx);
+    return bootstrappedCtx;
+  };
+
   const bindInnerController = (created: SoundController): SoundController => {
     controller = created;
     controller.setMuted(muted);
@@ -94,16 +237,34 @@ function createDeferredSoundController(): SoundController {
       controller.setMusicTrack(desiredTrack);
     }
     unsubscribeInnerState = controller.onStateChange((state) => {
-      for (const listener of [...stateListeners]) {
-        try {
-          listener(state);
-        } catch {
-          // benign-catch: never let audio state subscriber errors disrupt UI lifecycle
+      emitState(state);
+    });
+    emitStateIfChanged(controller.getState());
+    if (pendingCues.length > 0) {
+      const queued = pendingCues.splice(0, pendingCues.length);
+      if (!muted && sfxVolume > 0) {
+        for (const item of queued) {
+          controller.play(item.cue, item.options);
         }
       }
-    });
+    }
     return controller;
   };
+
+  const handoffToModule = (
+    mod: NonNullable<ReturnType<typeof audioLoader.get>>,
+  ): SoundController => {
+    const handedOffCtx = bootstrappedCtx;
+    bootstrappedCtx = null;
+    if (handedOffCtx) {
+      detachBootstrapStateListener(handedOffCtx);
+    }
+    const created = handedOffCtx
+      ? mod.createSoundController({ audioContext: handedOffCtx })
+      : mod.createSoundController();
+    return bindInnerController(created);
+  };
+
   const ensureController = (onReady?: (ctrl: SoundController) => void): void => {
     if (soundDisposed) return;
     if (controller) {
@@ -112,16 +273,24 @@ function createDeferredSoundController(): SoundController {
     }
     const loaded = audioLoader.get();
     if (loaded) {
-      const created = bindInnerController(loaded.createSoundController());
+      const created = handoffToModule(loaded);
       onReady?.(created);
       return;
     }
+    if (loadInFlight) {
+      return;
+    }
+    loadInFlight = true;
     void audioLoader
       .load()
       .then((mod) => {
-        if (soundDisposed) return;
+        loadInFlight = false;
+        if (soundDisposed) {
+          closeBootstrappedContext();
+          return;
+        }
         if (!controller) {
-          bindInnerController(mod.createSoundController());
+          handoffToModule(mod);
         }
         if (controller) {
           onReady?.(controller);
@@ -129,9 +298,12 @@ function createDeferredSoundController(): SoundController {
       })
       .catch(() => {
         // benign-catch: best-effort audio module load
+        loadInFlight = false;
+        pendingCues.length = 0;
       });
   };
-  return {
+
+  const sound: SoundController = {
     isMuted: () => (controller ? controller.isMuted() : muted),
     setMuted: (next: boolean) => {
       muted = next;
@@ -180,7 +352,7 @@ function createDeferredSoundController(): SoundController {
         controller.stopMusic();
       }
     },
-    getState: () => (controller ? controller.getState() : "uninitialized"),
+    getState: () => (controller ? controller.getState() : readContextState(bootstrappedCtx)),
     onStateChange: (listener: SoundStateChangeListener) => {
       if (soundDisposed) return () => {};
       stateListeners.add(listener);
@@ -189,15 +361,46 @@ function createDeferredSoundController(): SoundController {
       };
     },
     unlock: () => {
-      ensureController((ctrl) => ctrl.unlock());
+      if (soundDisposed) return;
+      if (controller) {
+        controller.unlock();
+        return;
+      }
+      // Synchronously create and resume AudioContext inside the active gesture stack
+      // before awaiting the async audio chunk (required by Safari / iOS Safari).
+      bootstrapContextInGesture();
+      ensureController((ctrl) => {
+        const state = ctrl.getState();
+        if (state === "suspended" || state === "interrupted" || state === "uninitialized") {
+          ctrl.unlock();
+        }
+      });
     },
     play: (cue: AudioCue, options?: PlayCueOptions) => {
-      if (muted || sfxVolume <= 0) return;
-      ensureController((ctrl) => ctrl.play(cue, options));
+      if (soundDisposed || muted || sfxVolume <= 0) return;
+      if (controller) {
+        controller.play(cue, options);
+        return;
+      }
+      // Synchronously create and resume AudioContext inside the active gesture stack
+      // before awaiting the async audio chunk, and queue the cue for immediate replay.
+      bootstrapContextInGesture();
+      const loaded = audioLoader.get();
+      if (loaded) {
+        const created = handoffToModule(loaded);
+        created.play(cue, options);
+        return;
+      }
+      if (pendingCues.length < MAX_PENDING_CUES) {
+        pendingCues.push({ cue, options });
+      }
+      ensureController();
     },
     dispose: () => {
       soundDisposed = true;
       desiredTrack = null;
+      pendingCues.length = 0;
+      closeBootstrappedContext();
       unsubscribeInnerState?.();
       unsubscribeInnerState = null;
       stateListeners.clear();
@@ -205,10 +408,18 @@ function createDeferredSoundController(): SoundController {
       controller = null;
     },
   };
+
+  return {
+    sound,
+    resumeBootstrappedOnVisible: () => {
+      if (soundDisposed || controller || !bootstrappedCtx) return;
+      resumeBootstrappedContext(bootstrappedCtx);
+    },
+  };
 }
 
 export function createLazySoundController(): LazySoundShellHandle {
-  const sound = createDeferredSoundController();
+  const { sound, resumeBootstrappedOnVisible } = createDeferredSoundController();
   let disposed = false;
   let audioUnlockListenersArmed = false;
 
@@ -255,7 +466,7 @@ export function createLazySoundController(): LazySoundShellHandle {
 
   const handleVisibilityVisible = (): void => {
     if (disposed) return;
-    sound.unlock();
+    resumeBootstrappedOnVisible();
     syncAudioUnlockListeners();
   };
 

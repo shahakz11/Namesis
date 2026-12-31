@@ -119,14 +119,16 @@ export function writeStorageItem(storage: Storage | null, key: string, value: st
   }
 }
 
-export function removeStorageItem(storage: Storage | null, key: string): void {
+export function removeStorageItem(storage: Storage | null, key: string): boolean {
   if (!storage) {
-    return;
+    return false;
   }
   try {
     storage.removeItem(key);
+    return true;
   } catch {
     // benign-catch: ignore storage removal errors in restricted environments
+    return false;
   }
 }
 
@@ -503,9 +505,13 @@ export function loadPlayerProfile(): PlayerProfile {
 /**
  * Merges and persists the player's unified profile (preferred nickname and/or avatar)
  * in `localStorage`, keeping legacy `SOLO_NICKNAME_STORAGE_KEY` and
- * `PLAYER_AVATAR_STORAGE_KEY` synchronized for backward compatibility.
+ * `PLAYER_AVATAR_STORAGE_KEY` synchronized for backward compatibility, and reports
+ * whether all storage writes succeeded.
  */
-export function savePlayerProfile(patch: PlayerProfilePatch): PlayerProfile {
+export function savePlayerProfileWithStatus(patch: PlayerProfilePatch): {
+  profile: PlayerProfile;
+  persisted: boolean;
+} {
   const local = getBrowserStorage("localStorage");
   const current = loadPlayerProfile();
 
@@ -528,41 +534,54 @@ export function savePlayerProfile(patch: PlayerProfilePatch): PlayerProfile {
     avatar: nextAvatar,
   };
 
+  let persisted = Boolean(local);
+
   if (nextNickname === null && nextAvatar === null) {
-    removeStorageItem(local, PLAYER_PROFILE_STORAGE_KEY);
+    persisted = removeStorageItem(local, PLAYER_PROFILE_STORAGE_KEY) && persisted;
   } else {
-    writeStorageItem(
-      local,
-      PLAYER_PROFILE_STORAGE_KEY,
-      JSON.stringify({
-        version: 1,
-        nickname: nextNickname,
-        avatar: nextAvatar,
-      }),
-    );
+    persisted =
+      writeStorageItem(
+        local,
+        PLAYER_PROFILE_STORAGE_KEY,
+        JSON.stringify({
+          version: 1,
+          nickname: nextNickname,
+          avatar: nextAvatar,
+        }),
+      ) && persisted;
   }
 
   if (patch.nickname !== undefined) {
     if (nextNickname) {
-      writeStorageItem(local, SOLO_NICKNAME_STORAGE_KEY, nextNickname);
+      persisted = writeStorageItem(local, SOLO_NICKNAME_STORAGE_KEY, nextNickname) && persisted;
     } else {
-      removeStorageItem(local, SOLO_NICKNAME_STORAGE_KEY);
+      persisted = removeStorageItem(local, SOLO_NICKNAME_STORAGE_KEY) && persisted;
     }
   }
 
   if (patch.avatar !== undefined) {
     if (nextAvatar) {
-      writeStorageItem(
-        local,
-        PLAYER_AVATAR_STORAGE_KEY,
-        JSON.stringify({ emoji: nextAvatar.emoji, color: nextAvatar.color }),
-      );
+      persisted =
+        writeStorageItem(
+          local,
+          PLAYER_AVATAR_STORAGE_KEY,
+          JSON.stringify({ emoji: nextAvatar.emoji, color: nextAvatar.color }),
+        ) && persisted;
     } else {
-      removeStorageItem(local, PLAYER_AVATAR_STORAGE_KEY);
+      persisted = removeStorageItem(local, PLAYER_AVATAR_STORAGE_KEY) && persisted;
     }
   }
 
-  return nextProfile;
+  return { profile: nextProfile, persisted };
+}
+
+/**
+ * Merges and persists the player's unified profile (preferred nickname and/or avatar)
+ * in `localStorage`, keeping legacy `SOLO_NICKNAME_STORAGE_KEY` and
+ * `PLAYER_AVATAR_STORAGE_KEY` synchronized for backward compatibility.
+ */
+export function savePlayerProfile(patch: PlayerProfilePatch): PlayerProfile {
+  return savePlayerProfileWithStatus(patch).profile;
 }
 
 /**
