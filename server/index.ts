@@ -22,7 +22,12 @@ import {
   parseCloudTraceContext,
   runWithTraceContext,
 } from "./logger.js";
-import { mapResponseLogLevel, resolveRequestId, sanitizeErrorMessage } from "./relayLogger.js";
+import {
+  checkRelayHashSaltConfiguration,
+  mapResponseLogLevel,
+  resolveRequestId,
+  sanitizeErrorMessage,
+} from "./relayLogger.js";
 import { handleRoomBufferRequest, MAX_REQUEST_BODY_BYTES, type RoomApiResult } from "./room.js";
 import handleRumRequest, { MAX_RUM_BODY_BYTES } from "./rum.js";
 import {
@@ -1526,6 +1531,7 @@ export function logServerStartup(port: number, host = "0.0.0.0"): void {
     host,
     port,
   });
+  checkRelayHashSaltConfiguration();
 }
 
 export function registerServerLifecycle(

@@ -331,3 +331,96 @@ describe("server/logger", () => {
     expect(records[5]?.["logging.googleapis.com/trace"]).toBeUndefined();
   });
 });
+
+describe("server/relayLogger RELAY_LOG_HASH_SALT consistency and production startup warning", () => {
+  const trackedEnvKeys = ["RELAY_LOG_HASH_SALT", "NODE_ENV", "K_SERVICE"] as const;
+  const savedEnv = new Map<string, string | undefined>();
+
+  for (const key of trackedEnvKeys) {
+    savedEnv.set(key, process.env[key]);
+  }
+
+  afterEach(async () => {
+    vi.restoreAllMocks();
+    for (const key of trackedEnvKeys) {
+      const original = savedEnv.get(key);
+      if (original === undefined) {
+        delete process.env[key];
+      } else {
+        process.env[key] = original;
+      }
+    }
+    const relayLogger = await import("./relayLogger.js");
+    relayLogger.setRelayLogSinkForTests(null);
+    relayLogger.setRelayLogLevelForTests(null);
+    relayLogger.resetFallbackHashSaltWarningForTests();
+  });
+
+  it("produces identical 12-character room and IP hashes across separate process contexts when RELAY_LOG_HASH_SALT is set", async () => {
+    process.env["RELAY_LOG_HASH_SALT"] = "shared-cloud-run-secret-salt-value";
+
+    vi.resetModules();
+    const processA = await import("./relayLogger.js");
+    vi.resetModules();
+    const processB = await import("./relayLogger.js");
+    expect(processA).not.toBe(processB);
+
+    const roomHashA = processA.hashRelayIdentifier("room", "ABCD1");
+    const roomHashB = processB.hashRelayIdentifier("room", "ABCD1");
+    const ipHashA = processA.hashRelayIdentifier("ip", "198.51.100.42");
+    const ipHashB = processB.hashRelayIdentifier("ip", "198.51.100.42");
+
+    expect(roomHashA).toMatch(/^[0-9a-f]{12}$/);
+    expect(roomHashA).toBe(roomHashB);
+    expect(ipHashA).toMatch(/^[0-9a-f]{12}$/);
+    expect(ipHashA).toBe(ipHashB);
+    expect(roomHashA).not.toBe(ipHashA);
+
+    // Without RELAY_LOG_HASH_SALT, separate process contexts diverge due to random processHashSalt
+    delete process.env["RELAY_LOG_HASH_SALT"];
+    const fallbackHashA = processA.hashRelayIdentifier("room", "ABCD1");
+    const fallbackHashB = processB.hashRelayIdentifier("room", "ABCD1");
+    expect(fallbackHashA).not.toBe(fallbackHashB);
+  });
+
+  it("logs a single production warning when RELAY_LOG_HASH_SALT is unset without leaking salt, room codes, or IPs", async () => {
+    delete process.env["RELAY_LOG_HASH_SALT"];
+    process.env["NODE_ENV"] = "production";
+
+    const relayLogger = await import("./relayLogger.js");
+    relayLogger.resetFallbackHashSaltWarningForTests();
+
+    const records: Array<{ line: string; record: unknown }> = [];
+    relayLogger.setRelayLogLevelForTests("warn");
+    relayLogger.setRelayLogSinkForTests((line, record) => {
+      records.push({ line, record });
+    });
+
+    expect(relayLogger.checkRelayHashSaltConfiguration()).toBe(false);
+    // Repeated checks or hashing emit the warning only once per process
+    expect(relayLogger.checkRelayHashSaltConfiguration()).toBe(false);
+    relayLogger.hashRelayIdentifier("room", "SECRET_ROOM");
+    relayLogger.hashRelayIdentifier("ip", "203.0.113.77");
+
+    expect(records).toHaveLength(1);
+    const entry = records[0];
+    expect(entry?.record).toMatchObject({
+      level: "warn",
+      event: "relay.diagnostic",
+      scope: "server.relay_logger.hash_salt",
+      metadata: {
+        subsystem: "relay_logger",
+        reason: "fallback_process_hash_salt",
+      },
+    });
+    expect(entry?.line).not.toContain("SECRET_ROOM");
+    expect(entry?.line).not.toContain("203.0.113.77");
+
+    // When RELAY_LOG_HASH_SALT is configured, no warning is emitted
+    records.length = 0;
+    relayLogger.resetFallbackHashSaltWarningForTests();
+    process.env["RELAY_LOG_HASH_SALT"] = "super-secret-salt-should-never-log";
+    expect(relayLogger.checkRelayHashSaltConfiguration()).toBe(true);
+    expect(records).toHaveLength(0);
+  });
+});

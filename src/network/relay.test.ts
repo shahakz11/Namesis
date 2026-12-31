@@ -1054,7 +1054,7 @@ describe("Netlify HTTPS Relay (/api/room)", () => {
     expect(firstPoll.status).toBe(200);
     expect(
       ops
-        .filter((o) => o.op === "set")
+        .filter((o) => o.op === "set" && !o.key.includes(":ratelimit:"))
         .map((o) => o.key)
         .sort(),
     ).toEqual([tokenKey, `room:XINST:presence:s_1:${joinTs}`]);
@@ -1085,7 +1085,7 @@ describe("Netlify HTTPS Relay (/api/room)", () => {
         afterSeq: 0,
       });
       expect(throttled.status).toBe(200);
-      expect(ops.filter((o) => o.op === "set")).toHaveLength(0);
+      expect(ops.filter((o) => o.op === "set" && !o.key.includes(":ratelimit:"))).toHaveLength(0);
       expect(ops.filter((o) => o.op === "delete")).toHaveLength(0);
     }
 
@@ -1105,7 +1105,7 @@ describe("Netlify HTTPS Relay (/api/room)", () => {
     expect(poll1.status).toBe(200);
     expect(
       ops
-        .filter((o) => o.op === "set")
+        .filter((o) => o.op === "set" && !o.key.includes(":ratelimit:"))
         .map((o) => o.key)
         .sort(),
     ).toEqual([tokenKey, `room:XINST:presence:s_1:${poll1Ts}`]);
@@ -1132,7 +1132,7 @@ describe("Netlify HTTPS Relay (/api/room)", () => {
         afterSeq: 0,
       });
       expect(throttled.status).toBe(200);
-      expect(ops.filter((o) => o.op === "set")).toHaveLength(0);
+      expect(ops.filter((o) => o.op === "set" && !o.key.includes(":ratelimit:"))).toHaveLength(0);
       expect(ops.filter((o) => o.op === "delete")).toHaveLength(0);
     }
 
@@ -1152,7 +1152,7 @@ describe("Netlify HTTPS Relay (/api/room)", () => {
     expect(poll2.status).toBe(200);
     expect(
       ops
-        .filter((o) => o.op === "set")
+        .filter((o) => o.op === "set" && !o.key.includes(":ratelimit:"))
         .map((o) => o.key)
         .sort(),
     ).toEqual([tokenKey, `room:XINST:presence:s_1:${poll2Ts}`]);
@@ -1286,7 +1286,7 @@ describe("Netlify HTTPS Relay (/api/room)", () => {
       afterSeq: 0,
     });
     expect(warmPoll.status).toBe(200);
-    expect(ops.filter((o) => o.op === "set")).toHaveLength(0);
+    expect(ops.filter((o) => o.op === "set" && !o.key.includes(":ratelimit:"))).toHaveLength(0);
     expect(ops.filter((o) => o.op === "delete")).toHaveLength(0);
 
     // After 3s from T2, Instance A writes T3 and deletes T2 (NOT stale cached T1)
@@ -1304,7 +1304,7 @@ describe("Netlify HTTPS Relay (/api/room)", () => {
     expect(afterWindowPoll.status).toBe(200);
     expect(
       ops
-        .filter((o) => o.op === "set")
+        .filter((o) => o.op === "set" && !o.key.includes(":ratelimit:"))
         .map((o) => o.key)
         .sort(),
     ).toEqual([tokenKey, `room:WARM1:presence:s_1:${t3}`]);
@@ -4546,12 +4546,16 @@ describe("Visibility-aware relay polling backoff", () => {
       expect(unchangedPoll.data["roomSync"]).toBeNull();
       expect(unchangedPoll.data["messages"]).toEqual([]);
       expect(counting.counts.get.filter((k) => k === "room:SKP01:broadcast")).toHaveLength(0);
-      expect(counting.counts.getWithMetadata).toEqual(["room:SKP01:meta"]);
-      expect(counting.counts.get).toEqual(["room:SKP01:client:s_alice"]);
+      expect(counting.counts.getWithMetadata.filter((k) => !k.includes(":ratelimit:"))).toEqual([
+        "room:SKP01:meta",
+      ]);
+      expect(counting.counts.get.filter((k) => !k.startsWith("ratelimit:"))).toEqual([
+        "room:SKP01:client:s_alice",
+      ]);
       expect(counting.counts.list).toEqual(["room:SKP01:outbox:s_alice:"]);
-      expect(counting.counts.set).toHaveLength(0);
+      expect(counting.counts.set.filter((k) => !k.includes(":ratelimit:"))).toHaveLength(0);
       expect(counting.counts.delete).toHaveLength(0);
-      expect(counting.totalOps()).toBe(3);
+      expect(counting.totalOps()).toBe(6);
 
       // 4. Unread outbox messages are still delivered during skipped-broadcast polls with 0 broadcast reads
       await postRelay({
@@ -6285,9 +6289,9 @@ describe("Host poll/sweep batch broadcast coalescing", () => {
       expect(broadcastCalls).toBe(1);
       expect(lastBroadcastVersion).toBe(versionBeforeGuesses + k);
       expect(room.submittedPlayerIds).toHaveLength(k);
-      expect(broadcastBlobReads).toBe(2);
+      expect(broadcastBlobReads).toBe(3);
       expect(broadcastBlobWrites).toBe(2);
-      expect(broadcastBlobTotal).toBe(4);
+      expect(broadcastBlobTotal).toBe(5);
       expect(onBatchStart).toHaveBeenCalledTimes(1);
       expect(onBatchEnd).toHaveBeenCalledTimes(1);
 

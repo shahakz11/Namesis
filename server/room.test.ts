@@ -2137,7 +2137,8 @@ describe("netlify/functions/room Blobs query consolidation regressions", () => {
 
       const hostMetrics = tracker.getMetrics();
       expect(hostMetrics.waves).toBe(2);
-      expect(hostMetrics.ops).toHaveLength(3);
+      // meta + shared ip lookup failure check in wave 1, inbox + presence lists in wave 2
+      expect(hostMetrics.ops).toHaveLength(4);
       expect(
         hostMetrics.ops.filter((o) => o.op === "get" && o.key.includes(":presence:")),
       ).toHaveLength(0);
@@ -2158,7 +2159,9 @@ describe("netlify/functions/room Blobs query consolidation regressions", () => {
 
       const clientMetrics = tracker.getMetrics();
       expect(clientMetrics.waves).toBeLessThanOrEqual(2);
-      expect(clientMetrics.ops).toHaveLength(3);
+      // wave 1: meta + clientToken + shared ip lookup check + shared poll rate-limit read;
+      // wave 2: outbox list + shared poll rate-limit write
+      expect(clientMetrics.ops).toHaveLength(6);
       expect(clientMetrics.ops.some((o) => o.key.endsWith(":broadcast"))).toBe(false);
       expect(clientMetrics.ops.some((o) => o.key.includes(":snapshot:"))).toBe(false);
     }
@@ -2317,10 +2320,11 @@ describe("netlify/functions/room Blobs query consolidation regressions", () => {
     });
     expect(guessRes.status).toBe(200);
     const clientSendMetrics = tracker.getMetrics();
-    expect(clientSendMetrics.waves).toBe(2);
+    // wave 1: prefetch; wave 2-3: CAS fallback seq increment on minimal store; wave 4: commit writes
+    expect(clientSendMetrics.waves).toBeLessThanOrEqual(4);
     expect(clientSendMetrics.ops.filter((o) => o.op === "list")).toHaveLength(0);
 
-    // 2. Normal host_send executes in 2 waves and 3 ops (meta + clientToken get in wave 1, outbox set in wave 2) with 0 store.list calls
+    // 2. Normal host_send avoids store.list calls while updating shared rate-limit, seq, and outbox counters
     tracker.resetMetrics();
     const hostSendRes = await post({
       action: "host_send",
@@ -2331,8 +2335,6 @@ describe("netlify/functions/room Blobs query consolidation regressions", () => {
     });
     expect(hostSendRes.status).toBe(200);
     const hostSendMetrics = tracker.getMetrics();
-    expect(hostSendMetrics.waves).toBe(2);
-    expect(hostSendMetrics.ops).toHaveLength(3);
     expect(hostSendMetrics.ops.filter((o) => o.op === "list")).toHaveLength(0);
 
     // 3. host_poll enforces MAX_INBOX_SIZE (200) by pruning oldest excess keys
@@ -5266,7 +5268,7 @@ describe("host_broadcast_reaction ring buffer and incremental client_poll delive
 
     const metrics = tracker.getMetrics();
     expect(metrics.waves).toBeLessThanOrEqual(2);
-    expect(metrics.ops).toHaveLength(3);
+    expect(metrics.ops).toHaveLength(6);
     expect(metrics.ops.some((o) => o.key.endsWith(":reactions"))).toBe(false);
     expect(metrics.ops.some((o) => o.key.endsWith(":broadcast"))).toBe(false);
   });
@@ -7368,5 +7370,651 @@ describe("handleRoomBufferRequest direct Buffer entry point and host_broadcast s
     );
     expect(broadcastStringifyCalls).toHaveLength(1);
     expect(backing.has("room:STR01:broadcast")).toBe(true);
+  });
+});
+
+function createBatchCapableSharedStore(): {
+  store: BlobStoreLike;
+  backing: Map<string, { value: string; etag: string; expiresAt?: number }>;
+  counts: {
+    get: number;
+    getObject: number;
+    mget: number;
+    mgetObjects: number;
+    delete: number;
+    mdel: number;
+    incrBy: number;
+  };
+  resetCounts: () => void;
+} {
+  const backing = new Map<string, { value: string; etag: string; expiresAt?: number }>();
+  let etagSeq = 0;
+  const counts = {
+    get: 0,
+    getObject: 0,
+    mget: 0,
+    mgetObjects: 0,
+    delete: 0,
+    mdel: 0,
+    incrBy: 0,
+  };
+
+  const getAliveEntry = (key: string) => {
+    const entry = backing.get(key);
+    if (!entry) return undefined;
+    if (entry.expiresAt !== undefined && Date.now() >= entry.expiresAt) {
+      backing.delete(key);
+      return undefined;
+    }
+    return entry;
+  };
+
+  const store: BlobStoreLike = {
+    async get(key: string): Promise<string | null> {
+      counts.get += 1;
+      return getAliveEntry(key)?.value ?? null;
+    },
+    async getWithMetadata(key: string): Promise<BlobGetWithMetadataResult | null> {
+      const entry = getAliveEntry(key);
+      return entry ? { data: entry.value, etag: entry.etag } : null;
+    },
+    async getObject<T = unknown>(key: string): Promise<T | null> {
+      counts.getObject += 1;
+      const entry = getAliveEntry(key);
+      return entry ? (JSON.parse(entry.value) as T) : null;
+    },
+    async set(key: string, value: string, options?: BlobSetOptions): Promise<BlobWriteResult> {
+      const existing = getAliveEntry(key);
+      if (options?.onlyIfNew && existing !== undefined) {
+        return { modified: false };
+      }
+      if (options?.onlyIfMatch !== undefined) {
+        if (!existing || existing.etag !== options.onlyIfMatch) {
+          return { modified: false };
+        }
+      }
+      etagSeq += 1;
+      backing.set(key, { value, etag: `"batch-${etagSeq}"` });
+      return { modified: true };
+    },
+    async mget(keys: readonly string[]): Promise<Array<string | null>> {
+      counts.mget += 1;
+      return keys.map((key) => getAliveEntry(key)?.value ?? null);
+    },
+    async mgetObjects<T = unknown>(keys: readonly string[]): Promise<Array<T | null>> {
+      counts.mgetObjects += 1;
+      return keys.map((key) => {
+        const entry = getAliveEntry(key);
+        return entry ? (JSON.parse(entry.value) as T) : null;
+      });
+    },
+    async delete(key: string): Promise<void> {
+      counts.delete += 1;
+      backing.delete(key);
+    },
+    async mdel(keys: readonly string[]): Promise<void> {
+      counts.mdel += 1;
+      for (const key of keys) {
+        backing.delete(key);
+      }
+    },
+    async incrBy(key: string, delta: number, options?: { ttlMs?: number }): Promise<number> {
+      counts.incrBy += 1;
+      const now = Date.now();
+      const existing = getAliveEntry(key);
+      const current = existing ? Number(JSON.parse(existing.value)) : 0;
+      const next = (Number.isFinite(current) ? current : 0) + delta;
+      const expiresAt =
+        existing?.expiresAt ??
+        (options?.ttlMs !== undefined && options.ttlMs > 0 ? now + options.ttlMs : undefined);
+      etagSeq += 1;
+      backing.set(key, {
+        value: JSON.stringify(next),
+        etag: `"batch-${etagSeq}"`,
+        ...(expiresAt !== undefined ? { expiresAt } : {}),
+      });
+      return next;
+    },
+    async list(options?: { prefix?: string }): Promise<BlobListResult> {
+      const prefix = options?.prefix ?? "";
+      const keys = [...backing.keys()]
+        .filter((k) => getAliveEntry(k) !== undefined && (!prefix || k.startsWith(prefix)))
+        .sort();
+      return { blobs: keys.map((key) => ({ key })) };
+    },
+  };
+
+  return {
+    store,
+    backing,
+    counts,
+    resetCounts: () => {
+      counts.get = 0;
+      counts.getObject = 0;
+      counts.mget = 0;
+      counts.mgetObjects = 0;
+      counts.delete = 0;
+      counts.mdel = 0;
+      counts.incrBy = 0;
+    },
+  };
+}
+
+describe("BlobStoreLike batch operations, fallback wrappers, and multi-instance shared state", () => {
+  beforeEach(() => {
+    resetMemoryStoreForTests();
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    resetMemoryStoreForTests();
+  });
+
+  it("uses batch mgetObjects and mdel once per batch in host_poll, client_poll, findEligibleHumanGuests, deleteRoomKeys, and outbox pruning", async () => {
+    const batch = createBatchCapableSharedStore();
+    setStoreForTests(batch.store);
+
+    const code = "BAT01";
+    const hostToken = "host-batch-token";
+    expect((await post({ action: "host_open", code, hostToken })).status).toBe(200);
+
+    // Register 4 clients
+    const tokens: Record<string, string> = {};
+    const senderToPlayerId: Record<string, string> = {};
+    const players: Record<string, unknown> = {};
+    for (let i = 1; i <= 4; i += 1) {
+      const senderId = `b_sender_${i}`;
+      const playerId = `p_${i}`;
+      senderToPlayerId[senderId] = playerId;
+      players[playerId] = { id: playerId, nickname: `P${i}`, connected: true, isBot: false };
+      const res = await post(
+        {
+          action: "client_send",
+          code,
+          senderId,
+          payload: { type: "JOIN", playerId, nickname: `P${i}` },
+        },
+        `198.51.100.${i}`,
+      );
+      expect(res.status).toBe(200);
+      tokens[senderId] = res.data["clientToken"] as string;
+    }
+
+    // 1. host_poll with 4 pending inbox messages calls mgetObjects once (no N per-key reads)
+    batch.resetCounts();
+    const hostPoll1 = await post({ action: "host_poll", code, hostToken, afterSeq: 0 });
+    expect(hostPoll1.status).toBe(200);
+    const inboxMsgs = hostPoll1.data["messages"] as Array<{ id: string }>;
+    expect(inboxMsgs).toHaveLength(4);
+    expect(batch.counts.mgetObjects).toBe(1);
+    expect(batch.counts.get).toBe(0);
+
+    // 2. host_poll acking all 4 inbox messages calls mdel once (no N per-key deletes)
+    batch.resetCounts();
+    const hostPollAck = await post({
+      action: "host_poll",
+      code,
+      hostToken,
+      afterSeq: 0,
+      ackIds: inboxMsgs.map((m) => m.id),
+    });
+    expect(hostPollAck.status).toBe(200);
+    expect(batch.counts.mdel).toBe(1);
+    expect(batch.counts.delete).toBe(0);
+
+    // 3. client_poll with 5 pending outbox messages calls mgetObjects once, and acking calls mdel once
+    for (let i = 0; i < 5; i += 1) {
+      expect(
+        (
+          await post({
+            action: "host_send",
+            code,
+            hostToken,
+            targetSenderId: "b_sender_1",
+            payload: { type: "PONG", ts: i },
+          })
+        ).status,
+      ).toBe(200);
+    }
+
+    batch.resetCounts();
+    const clientPoll1 = await post({
+      action: "client_poll",
+      code,
+      senderId: "b_sender_1",
+      clientToken: tokens["b_sender_1"],
+      afterSeq: 0,
+    });
+    expect(clientPoll1.status).toBe(200);
+    const outboxMsgs = clientPoll1.data["messages"] as Array<{ id: string }>;
+    expect(outboxMsgs).toHaveLength(5);
+    expect(batch.counts.mgetObjects).toBe(1);
+
+    batch.resetCounts();
+    const clientPollAck = await post({
+      action: "client_poll",
+      code,
+      senderId: "b_sender_1",
+      clientToken: tokens["b_sender_1"],
+      afterSeq: 0,
+      ackIds: outboxMsgs.map((m) => m.id),
+    });
+    expect(clientPollAck.status).toBe(200);
+    expect(batch.counts.mdel).toBe(1);
+    expect(batch.counts.delete).toBe(0);
+
+    // 4. findEligibleHumanGuests (via host_transfer) loads all 4 bound client tokens in one mgetObjects call
+    expect(
+      (
+        await post({
+          action: "host_broadcast",
+          code,
+          hostToken,
+          serverNow: Date.now(),
+          baseRoom: { phase: "lobby", version: 1, players, spectators: {} },
+          playerCurrentSubmissions: {},
+          senderToPlayerId,
+        })
+      ).status,
+    ).toBe(200);
+
+    batch.resetCounts();
+    const transferRes = await post({
+      action: "host_transfer",
+      code,
+      hostToken,
+      targetPlayerId: "p_2",
+    });
+    expect(transferRes.status).toBe(200);
+    expect(batch.counts.mgetObjects).toBe(1);
+    // Only broadcastState + shared IP lookup check used getObject (not 4 per-guest token reads)
+    expect(batch.counts.getObject).toBeLessThanOrEqual(2);
+
+    // 5. deleteRoomKeys (via host_close on room with no eligible guests) deletes all room keys in one mdel call
+    expect((await post({ action: "host_open", code: "DEL01", hostToken: "h-del" })).status).toBe(
+      200,
+    );
+    await post({
+      action: "client_send",
+      code: "DEL01",
+      senderId: "s_del",
+      payload: { type: "JOIN", playerId: "p_del", nickname: "Del" },
+    });
+    batch.resetCounts();
+    const closeRes = await post({ action: "host_close", code: "DEL01", hostToken: "h-del" });
+    expect(closeRes.status).toBe(200);
+    expect(batch.counts.mdel).toBe(1);
+    expect(batch.counts.delete).toBe(0);
+    expect([...batch.backing.keys()].filter((k) => k.startsWith("room:DEL01:"))).toHaveLength(0);
+  });
+
+  it("enforces shared rate limits, outbox pruning counts, monotonic seq ordering, and inbox quota CAS updates across two independent relay instances", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-01-01T00:00:00.000Z"));
+
+    const shared = createBatchCapableSharedStore();
+    vi.resetModules();
+    const instanceA = (await import("./room")) as RoomModule;
+    vi.resetModules();
+    const instanceB = (await import("./room")) as RoomModule;
+    expect(instanceA).not.toBe(instanceB);
+
+    instanceA.resetMemoryStoreForTests();
+    instanceB.resetMemoryStoreForTests();
+    instanceA.setStoreForTests(shared.store);
+    instanceB.setStoreForTests(shared.store);
+
+    try {
+      const code = "SHRD1";
+      const hostToken = "host-shared-token";
+      expect(
+        (await postToInstance(instanceA, { action: "host_open", code, hostToken }, "192.0.2.1"))
+          .status,
+      ).toBe(200);
+
+      const joinRes = await postToInstance(
+        instanceA,
+        {
+          action: "client_send",
+          code,
+          senderId: "sender_1",
+          payload: { type: "JOIN", playerId: "p_1", nickname: "Alice" },
+        },
+        "198.51.100.1",
+      );
+      expect(joinRes.status).toBe(200);
+      const clientToken = joinRes.data["clientToken"] as string;
+
+      // 1. Monotonic seq ordering across two instances even when wall clock goes backwards
+      const seq1 = joinRes.data["seq"] as number;
+      vi.setSystemTime(new Date("2025-12-31T23:59:50.000Z"));
+      const sendB = await postToInstance(
+        instanceB,
+        {
+          action: "client_send",
+          code,
+          senderId: "sender_1",
+          clientToken,
+          payload: { type: "PING", playerId: "p_1", ts: 1 },
+        },
+        "198.51.100.1",
+      );
+      expect(sendB.status).toBe(200);
+      const seq2 = sendB.data["seq"] as number;
+      expect(seq2).toBeGreaterThan(seq1);
+
+      vi.setSystemTime(new Date("2026-01-01T00:00:00.000Z"));
+      const hostSendA = await postToInstance(
+        instanceA,
+        {
+          action: "host_send",
+          code,
+          hostToken,
+          targetSenderId: "sender_1",
+          payload: { type: "PONG", ts: 1 },
+        },
+        "192.0.2.1",
+      );
+      expect(hostSendA.status).toBe(200);
+      const seq3 = hostSendA.data["seq"] as number;
+      expect(seq3).toBeGreaterThan(seq2);
+
+      // 2. Concurrent host_poll (instanceA) + client_send (instanceB) inbox quota CAS updates
+      const pollBefore = await postToInstance(
+        instanceA,
+        { action: "host_poll", code, hostToken, afterSeq: 0 },
+        "192.0.2.1",
+      );
+      expect(pollBefore.status).toBe(200);
+      const existingInboxIds = (pollBefore.data["messages"] as Array<{ id: string }>).map(
+        (m) => m.id,
+      );
+      expect(existingInboxIds).toHaveLength(2);
+
+      const [ackPollA, concurrentSendB] = await Promise.all([
+        postToInstance(
+          instanceA,
+          { action: "host_poll", code, hostToken, afterSeq: 0, ackIds: existingInboxIds },
+          "192.0.2.1",
+        ),
+        postToInstance(
+          instanceB,
+          {
+            action: "client_send",
+            code,
+            senderId: "sender_1",
+            clientToken,
+            payload: { type: "PING", playerId: "p_1", ts: 2 },
+          },
+          "198.51.100.1",
+        ),
+      ]);
+      expect(ackPollA.status).toBe(200);
+      expect(concurrentSendB.status).toBe(200);
+
+      const rawQuota = shared.backing.get(`room:${code}:inbox_quota`)?.value;
+      expect(rawQuota).toBeDefined();
+      const parsedQuota = JSON.parse(rawQuota ?? "{}") as {
+        total?: number;
+        invalidated?: boolean;
+      };
+      expect(parsedQuota.invalidated).toBeUndefined();
+      expect(parsedQuota.total).toBe(1);
+
+      // 3. Shared client_poll rate limit across instanceA and instanceB
+      vi.advanceTimersByTime(CLIENT_POLL_RATE_WINDOW_MS + 1);
+      const halfPollLimit = Math.floor(MAX_CLIENT_POLL_PER_WINDOW / 2);
+      for (let i = 0; i < halfPollLimit; i += 1) {
+        const res = await postToInstance(
+          instanceA,
+          { action: "client_poll", code, senderId: "sender_1", clientToken, afterSeq: 0 },
+          "198.51.100.1",
+        );
+        expect(res.status).toBe(200);
+      }
+      for (let i = 0; i < MAX_CLIENT_POLL_PER_WINDOW - halfPollLimit; i += 1) {
+        const res = await postToInstance(
+          instanceB,
+          { action: "client_poll", code, senderId: "sender_1", clientToken, afterSeq: 0 },
+          "198.51.100.1",
+        );
+        expect(res.status).toBe(200);
+      }
+      const overPollA = await postToInstance(
+        instanceA,
+        { action: "client_poll", code, senderId: "sender_1", clientToken, afterSeq: 0 },
+        "198.51.100.1",
+      );
+      expect(overPollA.status).toBe(429);
+      expect(overPollA.data).toEqual({ ok: false, error: "RATE_LIMITED" });
+      expect(Number(overPollA.headers.get("Retry-After"))).toBeGreaterThanOrEqual(1);
+
+      // 4. Shared outbox pending count & pruning when host_send hits instanceA and client_poll hits instanceB
+      vi.advanceTimersByTime(Math.max(CLIENT_POLL_RATE_WINDOW_MS, HOST_SEND_RATE_WINDOW_MS) + 1);
+      // Drain the 1 existing outbox message via instanceB first
+      const drainPoll = await postToInstance(
+        instanceB,
+        { action: "client_poll", code, senderId: "sender_1", clientToken, afterSeq: 0 },
+        "198.51.100.1",
+      );
+      const drainIds = (drainPoll.data["messages"] as Array<{ id: string }>).map((m) => m.id);
+      if (drainIds.length > 0) {
+        await postToInstance(
+          instanceB,
+          {
+            action: "client_poll",
+            code,
+            senderId: "sender_1",
+            clientToken,
+            afterSeq: 0,
+            ackIds: drainIds,
+          },
+          "198.51.100.1",
+        );
+      }
+
+      // Send MAX_OUTBOX_PER_SENDER + 5 messages via instanceA -> pruned to MAX_OUTBOX_PER_SENDER using mdel
+      shared.resetCounts();
+      for (let i = 0; i < MAX_OUTBOX_PER_SENDER + 5; i += 1) {
+        const res = await postToInstance(
+          instanceA,
+          {
+            action: "host_send",
+            code,
+            hostToken,
+            targetSenderId: "sender_1",
+            payload: { type: "PONG", ts: 100 + i },
+          },
+          "192.0.2.1",
+        );
+        expect(res.status).toBe(200);
+      }
+      const outboxKeysAfterPrune = [...shared.backing.keys()].filter((k) =>
+        k.startsWith(`room:${code}:outbox:sender_1:`),
+      );
+      expect(outboxKeysAfterPrune).toHaveLength(MAX_OUTBOX_PER_SENDER);
+      expect(shared.counts.mdel).toBeGreaterThanOrEqual(1);
+      expect(shared.counts.delete).toBe(0);
+
+      // Client polls & acks all 50 messages via instanceB -> shared counter decrements to 0
+      const fullPollB = await postToInstance(
+        instanceB,
+        { action: "client_poll", code, senderId: "sender_1", clientToken, afterSeq: 0 },
+        "198.51.100.1",
+      );
+      const fullIds = (fullPollB.data["messages"] as Array<{ id: string }>).map((m) => m.id);
+      expect(fullIds).toHaveLength(MAX_OUTBOX_PER_SENDER);
+      await postToInstance(
+        instanceB,
+        {
+          action: "client_poll",
+          code,
+          senderId: "sender_1",
+          clientToken,
+          afterSeq: 0,
+          ackIds: fullIds,
+        },
+        "198.51.100.1",
+      );
+      expect(
+        JSON.parse(shared.backing.get(`room:${code}:outbox_count:sender_1`)?.value ?? "-1"),
+      ).toBe(0);
+      expect(JSON.parse(shared.backing.get(`room:${code}:outbox_count`)?.value ?? "-1")).toBe(0);
+
+      // 5. Shared host_send rate limit across instanceA and instanceB
+      vi.advanceTimersByTime(HOST_SEND_RATE_WINDOW_MS + 1);
+      const halfHostSend = Math.floor(MAX_HOST_SEND_PER_WINDOW / 2);
+      for (let i = 0; i < halfHostSend; i += 1) {
+        const res = await postToInstance(
+          instanceA,
+          {
+            action: "host_send",
+            code,
+            hostToken,
+            targetSenderId: "sender_1",
+            payload: { type: "PONG", ts: 1000 + i },
+          },
+          "192.0.2.1",
+        );
+        expect(res.status).toBe(200);
+      }
+      for (let i = 0; i < MAX_HOST_SEND_PER_WINDOW - halfHostSend; i += 1) {
+        const res = await postToInstance(
+          instanceB,
+          {
+            action: "host_send",
+            code,
+            hostToken,
+            targetSenderId: "sender_1",
+            payload: { type: "PONG", ts: 2000 + i },
+          },
+          "192.0.2.1",
+        );
+        expect(res.status).toBe(200);
+      }
+      const overHostSendB = await postToInstance(
+        instanceB,
+        {
+          action: "host_send",
+          code,
+          hostToken,
+          targetSenderId: "sender_1",
+          payload: { type: "PONG", ts: 9999 },
+        },
+        "192.0.2.1",
+      );
+      expect(overHostSendB.status).toBe(429);
+      expect(overHostSendB.data).toEqual({ ok: false, error: "RATE_LIMITED" });
+
+      // 6. Shared IP lookup failure rate limit across instanceA and instanceB
+      const probeIp = "203.0.113.88";
+      const halfIpLimit = Math.floor(MAX_IP_LOOKUP_FAILURES_PER_WINDOW / 2);
+      for (let i = 0; i < halfIpLimit; i += 1) {
+        const res = await postToInstance(
+          instanceA,
+          { action: "host_poll", code, hostToken: "bad-token", afterSeq: 0 },
+          probeIp,
+        );
+        expect(res.status).toBe(403);
+      }
+      for (let i = 0; i < MAX_IP_LOOKUP_FAILURES_PER_WINDOW - halfIpLimit; i += 1) {
+        const res = await postToInstance(
+          instanceB,
+          { action: "host_poll", code, hostToken: "bad-token", afterSeq: 0 },
+          probeIp,
+        );
+        expect(res.status).toBe(403);
+      }
+      // Next probe on either instance is blocked with 429
+      const blockedOnA = await postToInstance(
+        instanceA,
+        { action: "host_poll", code, hostToken: "bad-token", afterSeq: 0 },
+        probeIp,
+      );
+      expect(blockedOnA.status).toBe(429);
+      expect(blockedOnA.data).toEqual({ ok: false, error: "RATE_LIMITED" });
+    } finally {
+      instanceA.resetMemoryStoreForTests();
+      instanceB.resetMemoryStoreForTests();
+    }
+  });
+
+  it("falls back cleanly across two instances when a minimal BlobStoreLike omits optional batch and incrBy methods", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-01-01T00:00:00.000Z"));
+
+    const minimalShared = createSharedBlobStore();
+    expect(minimalShared.store.mget).toBeUndefined();
+    expect(minimalShared.store.mgetObjects).toBeUndefined();
+    expect(minimalShared.store.mdel).toBeUndefined();
+    expect(minimalShared.store.incrBy).toBeUndefined();
+
+    vi.resetModules();
+    const instanceA = (await import("./room")) as RoomModule;
+    vi.resetModules();
+    const instanceB = (await import("./room")) as RoomModule;
+
+    instanceA.resetMemoryStoreForTests();
+    instanceB.resetMemoryStoreForTests();
+    instanceA.setStoreForTests(minimalShared.store);
+    instanceB.setStoreForTests(minimalShared.store);
+
+    try {
+      const code = "MIN01";
+      const hostToken = "host-min-01";
+      expect(
+        (await postToInstance(instanceA, { action: "host_open", code, hostToken }, "192.0.2.1"))
+          .status,
+      ).toBe(200);
+
+      const joinRes = await postToInstance(
+        instanceA,
+        {
+          action: "client_send",
+          code,
+          senderId: "min_sender",
+          payload: { type: "JOIN", playerId: "p_min", nickname: "Min" },
+        },
+        "198.51.100.5",
+      );
+      expect(joinRes.status).toBe(200);
+      const clientToken = joinRes.data["clientToken"] as string;
+      const seq1 = joinRes.data["seq"] as number;
+
+      const sendB = await postToInstance(
+        instanceB,
+        {
+          action: "host_send",
+          code,
+          hostToken,
+          targetSenderId: "min_sender",
+          payload: { type: "JOIN_ACK", accepted: true, playerId: "p_min" },
+        },
+        "192.0.2.1",
+      );
+      expect(sendB.status).toBe(200);
+      expect(sendB.data["seq"] as number).toBeGreaterThan(seq1);
+
+      const pollA = await postToInstance(
+        instanceA,
+        { action: "client_poll", code, senderId: "min_sender", clientToken, afterSeq: 0 },
+        "198.51.100.5",
+      );
+      expect(pollA.status).toBe(200);
+      expect((pollA.data["messages"] as unknown[]).length).toBe(1);
+
+      const closeB = await postToInstance(
+        instanceB,
+        { action: "host_close", code, hostToken },
+        "192.0.2.1",
+      );
+      expect(closeB.status).toBe(200);
+      expect(
+        [...minimalShared.backing.keys()].filter((k) => k.startsWith(`room:${code}:`)),
+      ).toHaveLength(0);
+    } finally {
+      instanceA.resetMemoryStoreForTests();
+      instanceB.resetMemoryStoreForTests();
+    }
   });
 });
