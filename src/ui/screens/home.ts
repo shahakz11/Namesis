@@ -31,6 +31,7 @@ import {
 } from "lucide";
 import { NAMES_DB_COUNT, US_NAMES_DB_COUNT } from "@/data/namesMeta";
 import { formatDailyCountdown, getMsUntilNextDailyReset } from "@/engine/dailyDate";
+import type { DailyRoundOutcome } from "@/engine/dailyRarity";
 import {
   getLocale,
   getLocaleDir,
@@ -99,6 +100,21 @@ export interface HomeJoinStatusOptions {
   spectatorCount?: number;
 }
 
+export interface HomeDailyInProgressInfo {
+  round: number;
+  roundsCount: number;
+  score: number;
+  completedOutcomes: readonly DailyRoundOutcome[];
+  roundRemainingMs: number;
+}
+
+export interface HomeSoloCheckpointInfo {
+  round: number;
+  roundsCount: number;
+  score: number;
+  roundRemainingMs: number;
+}
+
 export interface HomeDailyChallengeState {
   country?: CountryCode;
   dateKey: string;
@@ -106,11 +122,16 @@ export interface HomeDailyChallengeState {
   currentStreak: number;
   bestStreak: number;
   todayResult: DailyChallengeResult | null;
+  inProgress?: HomeDailyInProgressInfo | null;
 }
 
 export interface HomeScreenCallbacks {
   onSoloQuickPlay: (nickname?: string) => void;
+  onResumeSoloCheckpoint?: () => void;
+  onDiscardSoloCheckpoint?: () => void;
   onStartDailyChallenge?: () => void;
+  onResumeDailyChallenge?: () => void;
+  onDiscardDailyCheckpoint?: () => void;
   onAcceptDailyChallenge?: (challenge: DailyChallengeDeepLink) => void;
   onDismissDailyChallenge?: () => void;
   onHostImportedPreset?: (preset: RulePresetDeepLink) => void;
@@ -152,6 +173,7 @@ export interface HomeScreenState {
   spectatorCount?: number;
   resumeSession?: ResumeSessionInfo | null;
   resumeHostSession?: ResumeHostSessionInfo | null;
+  soloCheckpoint?: HomeSoloCheckpointInfo | null;
   soloCareerStats?: SoloCareerStats | null;
   dailyChallenge?: HomeDailyChallengeState | null;
   pendingDailyChallenge?: DailyChallengeDeepLink | null;
@@ -831,6 +853,96 @@ export function createHomeScreen(
     }
   }
 
+  const soloCheckpointInfo = !deepLinked ? (initial.soloCheckpoint ?? null) : null;
+  const soloResumeStrip = soloCheckpointInfo
+    ? el(
+        "div",
+        {
+          id: "home-solo-resume-strip",
+          className:
+            "rounded-2xl bg-slate-950/55 border border-fuchsia-400/35 px-3.5 py-3 flex flex-col gap-2.5",
+        },
+        el(
+          "div",
+          { className: "flex flex-wrap items-center justify-between gap-2" },
+          el(
+            "div",
+            { className: "flex items-center gap-2 min-w-0" },
+            el("span", {
+              className: "text-xs font-extrabold text-fuchsia-200",
+              text: t("home.soloResumeHeading"),
+            }),
+            el("span", {
+              id: "home-solo-resume-round",
+              className:
+                "inline-flex items-center px-2 py-0.5 rounded-full bg-fuchsia-500/15 border border-fuchsia-400/35 text-fuchsia-200 text-[11px] font-bold tabular-nums shrink-0",
+              text: t("home.dailyRoundBadge", {
+                round: soloCheckpointInfo.round,
+                total: soloCheckpointInfo.roundsCount,
+              }),
+            }),
+          ),
+          el(
+            "div",
+            { className: "flex items-center gap-1.5 text-xs shrink-0" },
+            el("span", {
+              id: "home-solo-resume-score",
+              className: "font-black text-amber-300 tabular-nums",
+              text: t("count.points", { score: formatNumber(soloCheckpointInfo.score) }),
+            }),
+            decorativeSeparator(""),
+            el(
+              "span",
+              {
+                className: "inline-flex items-center gap-1 text-[11px] font-medium text-slate-300",
+              },
+              icon(Clock, "w-3 h-3 text-slate-400 shrink-0"),
+              el("span", { text: t("home.dailyTimerPaused") }),
+            ),
+          ),
+        ),
+        el(
+          "div",
+          { className: "flex items-center gap-2" },
+          el(
+            "button",
+            {
+              id: "btn-resume-solo",
+              className:
+                "flex-1 min-h-[44px] rounded-xl bg-emerald-400 hover:bg-emerald-300 text-slate-950 font-black text-xs sm:text-sm px-3.5 inline-flex items-center justify-center gap-1.5 transition",
+              attrs: { type: "button" },
+              on: {
+                click: () => {
+                  callbacks.onResumeSoloCheckpoint?.();
+                },
+              },
+            },
+            icon(RotateCcw, "w-4 h-4 shrink-0"),
+            el("span", { text: t("home.soloResumeBtn") }),
+          ),
+          el(
+            "button",
+            {
+              id: "btn-discard-solo-checkpoint",
+              className:
+                "min-h-[44px] px-3.5 rounded-xl bg-slate-900/80 hover:bg-slate-800 border border-white/15 text-slate-200 hover:text-white text-xs font-bold inline-flex items-center justify-center transition",
+              attrs: {
+                type: "button",
+                "aria-label": t("home.soloDiscardAria"),
+              },
+              on: {
+                click: () => {
+                  transferFocusIfContained(soloResumeStrip, soloBtn, roomInput, nickInput);
+                  callbacks.onDiscardSoloCheckpoint?.();
+                },
+              },
+            },
+            el("span", { text: t("home.soloDiscardBtn") }),
+          ),
+        ),
+      )
+    : null;
+
   const startCard = el(
     "section",
     {
@@ -852,6 +964,7 @@ export function createHomeScreen(
         }),
       ),
       soloStatsStrip,
+      soloResumeStrip,
     ),
     el("div", { className: "flex flex-col gap-3.5" }, soloBtn, createHostBtn, partyOfflineNotice),
   );
@@ -1148,6 +1261,8 @@ export function createHomeScreen(
   } else if (dailyState) {
     const todayResult = dailyState.todayResult;
     const isCompleted = todayResult !== null;
+    const inProgress = !isCompleted ? (dailyState.inProgress ?? null) : null;
+    const isInProgress = inProgress !== null;
     const streakLabel =
       dailyState.currentStreak === 1
         ? t("home.dailyStreakOne")
@@ -1167,6 +1282,18 @@ export function createHomeScreen(
           )
         : null;
 
+    const roundProgressBadge = inProgress
+      ? el("span", {
+          id: "home-daily-round-badge",
+          className:
+            "inline-flex items-center px-2.5 py-0.5 rounded-full bg-amber-500/15 border border-amber-400/40 text-amber-300 text-xs font-bold tabular-nums shrink-0",
+          text: t("home.dailyRoundBadge", {
+            round: inProgress.round,
+            total: inProgress.roundsCount,
+          }),
+        })
+      : null;
+
     const completedBadge = isCompleted
       ? el(
           "span",
@@ -1179,6 +1306,15 @@ export function createHomeScreen(
           el("span", { text: t("home.dailyCompleted") }),
         )
       : null;
+
+    const OUTCOME_SQUARE_CLASS: Record<DailyRoundOutcome, string> = {
+      legendary: "bg-violet-400 shadow-[0_0_8px_rgba(167,139,250,0.45)]",
+      very_rare: "bg-amber-400 shadow-[0_0_8px_rgba(251,191,36,0.45)]",
+      rare: "bg-emerald-400 shadow-[0_0_8px_rgba(52,211,153,0.45)]",
+      familiar: "bg-sky-400 shadow-[0_0_8px_rgba(56,189,248,0.45)]",
+      mainstream: "bg-slate-200 shadow-[0_0_8px_rgba(226,232,240,0.35)]",
+      miss: "bg-slate-700 border border-slate-500/60",
+    };
 
     let dailyMiddleContent: HTMLElement;
     if (todayResult) {
@@ -1230,6 +1366,62 @@ export function createHomeScreen(
           countdownEl,
         ),
       );
+    } else if (inProgress) {
+      const progressSquares = Array.from({ length: inProgress.roundsCount }, (_, idx) => {
+        const outcome = inProgress.completedOutcomes[idx];
+        return el("span", {
+          className: outcome
+            ? `w-3 h-3 rounded-[4px] ${OUTCOME_SQUARE_CLASS[outcome]}`
+            : "w-3 h-3 rounded-[4px] border border-white/25 bg-white/5",
+          dataset: { roundSquareState: outcome ?? "remaining" },
+        });
+      });
+
+      dailyMiddleContent = el(
+        "div",
+        {
+          id: "home-daily-progress-strip",
+          className:
+            "flex flex-wrap items-center justify-between gap-2 rounded-2xl bg-slate-950/55 border border-white/10 px-3.5 py-2.5",
+        },
+        el(
+          "div",
+          { className: "flex items-center gap-2.5" },
+          el(
+            "div",
+            {
+              id: "home-daily-progress-squares",
+              className: "flex items-center gap-1.5",
+              attrs: {
+                role: "img",
+                dir: "ltr",
+                "aria-label": t("home.dailyProgressAria", {
+                  completed: inProgress.completedOutcomes.length,
+                  total: inProgress.roundsCount,
+                }),
+              },
+            },
+            ...progressSquares,
+          ),
+          el("span", {
+            id: "home-daily-progress-score",
+            className: "text-xs sm:text-sm font-black text-amber-300 tabular-nums",
+            text: t("count.points", { score: formatNumber(inProgress.score) }),
+          }),
+        ),
+        el(
+          "div",
+          {
+            className:
+              "inline-flex items-center gap-1.5 text-xs font-medium text-slate-300 shrink-0",
+          },
+          icon(Clock, "w-3.5 h-3.5 text-slate-400 shrink-0"),
+          el("span", {
+            id: "home-daily-paused-label",
+            text: t("home.dailyTimerPaused"),
+          }),
+        ),
+      );
     } else {
       dailyMiddleContent = el("p", {
         className: "text-xs sm:text-sm text-slate-300/90 leading-snug text-start",
@@ -1245,20 +1437,28 @@ export function createHomeScreen(
           ? "w-full min-h-[48px] rounded-2xl bg-emerald-700 hover:bg-emerald-800 border border-emerald-300/40 text-white font-black text-sm sm:text-base px-5 inline-flex items-center justify-center gap-2 transition"
           : "w-full min-h-[48px] rounded-2xl btn-daily-glow text-slate-950 font-black text-sm sm:text-base px-5 inline-flex items-center justify-center gap-2",
         attrs: { type: "button" },
-        dataset: { dailyState: isCompleted ? "completed" : "unplayed" },
+        dataset: {
+          dailyState: isCompleted ? "completed" : isInProgress ? "in_progress" : "unplayed",
+        },
         on: {
           click: () => {
             if (isCompleted) {
               callbacks.onViewDailySummary?.();
+            } else if (isInProgress) {
+              (callbacks.onResumeDailyChallenge ?? callbacks.onStartDailyChallenge)?.();
             } else {
               callbacks.onStartDailyChallenge?.();
             }
           },
         },
       },
-      icon(isCompleted ? Share2 : Play, "w-4 h-4 shrink-0"),
+      icon(isCompleted ? Share2 : isInProgress ? RotateCcw : Play, "w-4 h-4 shrink-0"),
       el("span", {
-        text: isCompleted ? t("home.dailySummaryBtn") : t("home.dailyPlayBtn"),
+        text: isCompleted
+          ? t("home.dailySummaryBtn")
+          : isInProgress
+            ? t("home.dailyResumeBtn")
+            : t("home.dailyPlayBtn"),
       }),
     );
 
@@ -1279,13 +1479,46 @@ export function createHomeScreen(
       el("span", { text: t("home.dailyArchiveBtn") }),
     );
 
+    const discardDailyBtn = isInProgress
+      ? el(
+          "button",
+          {
+            id: "btn-discard-daily-checkpoint",
+            className:
+              "self-center min-h-[44px] px-3 py-1.5 text-xs font-medium text-slate-300 hover:text-white underline underline-offset-4 decoration-slate-500 hover:decoration-slate-300 transition",
+            attrs: { type: "button" },
+            on: {
+              click: () => {
+                transferFocusIfContained(discardDailyBtn, dailyCtaBtn, soloBtn, roomInput);
+                callbacks.onDiscardDailyCheckpoint?.();
+              },
+            },
+          },
+          el("span", { text: t("home.dailyDiscardBtn") }),
+        )
+      : null;
+
+    const headerBadges =
+      roundProgressBadge || streakPill
+        ? el(
+            "div",
+            { className: "flex items-center gap-1.5 shrink-0" },
+            roundProgressBadge,
+            streakPill,
+          )
+        : null;
+
     dailyCard = el(
       "section",
       {
         id: "home-daily-card",
         className: "glass-card-daily rounded-3xl p-4 sm:p-5 flex flex-col gap-3",
         attrs: { "aria-label": t("home.dailyAria", { number: dailyState.puzzleNumber }) },
-        dataset: { dailyDateKey: dailyState.dateKey, dailyCompleted: String(isCompleted) },
+        dataset: {
+          dailyDateKey: dailyState.dateKey,
+          dailyCompleted: String(isCompleted),
+          dailyInProgress: String(isInProgress),
+        },
       },
       el(
         "div",
@@ -1310,10 +1543,10 @@ export function createHomeScreen(
           ),
           completedBadge,
         ),
-        streakPill,
+        headerBadges,
       ),
       dailyMiddleContent,
-      el("div", { className: "flex flex-col gap-2" }, dailyCtaBtn, dailyHubBtn),
+      el("div", { className: "flex flex-col gap-2" }, dailyCtaBtn, dailyHubBtn, discardDailyBtn),
     );
   }
 

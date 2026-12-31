@@ -20,6 +20,7 @@ import {
   isValidDailyDateKey,
   validateDailyDateKey,
 } from "@/engine/dailyDate";
+import type { DailyRoundOutcome } from "@/engine/dailyRarity";
 import type { NameDatabase } from "@/engine/database";
 import {
   getLocale,
@@ -39,24 +40,30 @@ import type { HostTransport } from "@/network/hostTransport";
 import { type HostPromotionPayload, prefetchPeerConstructor } from "@/network/protocol";
 import type { RulePresetDeepLink } from "@/network/rulePresets";
 import {
+  clearDailyCheckpoint,
   clearHostSession,
   clearPlayerSession,
+  clearSoloCheckpoint,
   getDailyResultForDate,
   getEffectiveDailyStreak,
   loadDailyChallengeState,
+  loadDailyCheckpoint,
   loadHostSettings,
   loadPlayerAvatar,
   loadPlayerProfile,
   loadPlayerSession,
   loadSoloCareerStats,
   type SavedHostSession,
+  type SavedSoloDailyCheckpoint,
   type SoloMatchRecordResult,
   type SoloRarestNameRecord,
+  saveDailyCheckpoint,
   saveHomeCountry,
   saveHostSettings,
   savePlayerAvatar,
   savePlayerProfile,
   savePlayerSession,
+  saveSoloCheckpoint,
 } from "@/network/storage";
 import { INVALID_REJOIN_REASON } from "@/network/storageKeys";
 import { type DailyChallengeDeepLink, sanitizeBaseUrl } from "@/network/url";
@@ -273,6 +280,7 @@ export interface AppShellContext {
 export interface SessionController {
   createHostSession: (options: CreateHostSessionOptions) => void;
   resumeHostSession: (saved: SavedHostSession) => void;
+  resumeSoloDailyCheckpoint: (saved: SavedSoloDailyCheckpoint) => void;
   joinExistingRoom: (
     rawCode: string,
     rawNickname: string,
@@ -547,6 +555,8 @@ export function createSessionController(shell: AppShellContext): SessionControll
     constraints: readonly ConstraintId[];
     challenger?: DailyChallengeDeepLink | null;
   } | null = null;
+  let hasPersistedSoloDailyCheckpoint = false;
+  let restoredCheckpointOutcomes: DailyRoundOutcome[] = [];
   let lastDailyPodiumInfo: PodiumDailyChallengeInfo | null = null;
   let soloNicknameInputValue = "";
   let lastSoloPodiumRecord: SoloMatchRecordResult | null = null;
@@ -1355,6 +1365,99 @@ export function createSessionController(shell: AppShellContext): SessionControll
     clearHostSession();
   };
 
+  const computeCompletedCheckpointOutcomes = (
+    targetRoom: RoomState,
+    playerId: string,
+  ): DailyRoundOutcome[] => {
+    let completedCount = 0;
+    for (let r = 1; r <= targetRoom.settings.roundsCount; r += 1) {
+      if (Object.hasOwn(targetRoom.roundResults, r)) {
+        completedCount = r;
+      } else {
+        break;
+      }
+    }
+    if (completedCount === 0) {
+      return [];
+    }
+    const scoringMod = scoringLoader.get();
+    if (scoringMod) {
+      return scoringMod.extractDailyRoundOutcomes(targetRoom, playerId, completedCount);
+    }
+    if (restoredCheckpointOutcomes.length >= completedCount) {
+      return restoredCheckpointOutcomes.slice(0, completedCount);
+    }
+    return [...restoredCheckpointOutcomes];
+  };
+
+  const persistSoloDailyCheckpointNow = (): boolean => {
+    if (isDisposed() || !room || role !== "host" || !isSoloSession || !localPlayerId) {
+      return false;
+    }
+    if (
+      room.phase !== "countdown" &&
+      room.phase !== "input" &&
+      room.phase !== "finalizing" &&
+      room.phase !== "results"
+    ) {
+      return false;
+    }
+    const country = resolveGameCountry(room.settings.country);
+    const remainingMs =
+      room.phase === "input" && room.isPaused
+        ? Math.max(0, Math.round(room.roundRemainingMs))
+        : computeCurrentRemainingMs();
+    const savedAt = Date.now();
+    const completedRoundOutcomes = computeCompletedCheckpointOutcomes(room, localPlayerId);
+    restoredCheckpointOutcomes = completedRoundOutcomes;
+
+    const saved = activeDailyChallenge
+      ? saveDailyCheckpoint({
+          version: 1,
+          kind: "daily",
+          country,
+          hostNickname,
+          localPlayerId,
+          room,
+          roundRemainingMs: remainingMs,
+          completedRoundOutcomes,
+          dailyChallenge: {
+            dateKey: activeDailyChallenge.dateKey,
+            puzzleNumber: activeDailyChallenge.puzzleNumber,
+            country,
+            constraints: [...activeDailyChallenge.constraints],
+            isArchive: activeDailyChallenge.dateKey !== getDailyDateKey(new Date(savedAt), country),
+            ...(activeDailyChallenge.challenger
+              ? { challenger: activeDailyChallenge.challenger }
+              : {}),
+          },
+          savedAt,
+        })
+      : saveSoloCheckpoint({
+          version: 1,
+          kind: "solo",
+          country,
+          hostNickname,
+          localPlayerId,
+          room,
+          roundRemainingMs: remainingMs,
+          completedRoundOutcomes,
+          savedAt,
+        });
+    hasPersistedSoloDailyCheckpoint = saved;
+    return saved;
+  };
+
+  const clearActiveSoloDailyCheckpoint = (): void => {
+    if (activeDailyChallenge) {
+      clearDailyCheckpoint(resolveGameCountry(room?.settings.country));
+    } else if (isSoloSession) {
+      clearSoloCheckpoint();
+    }
+    hasPersistedSoloDailyCheckpoint = false;
+    restoredCheckpointOutcomes = [];
+  };
+
   let hostBatchDepth = 0;
   let hostBatchPendingImmediateStorage = false;
   let hostBatchPendingScheduledStorage = false;
@@ -1371,7 +1474,17 @@ export function createSessionController(shell: AppShellContext): SessionControll
     room.roundRemainingMs = computeCurrentRemainingMs();
     room.version += 1;
     room.updatedAt = Date.now();
-    if (isSoloSession) return;
+    if (isSoloSession) {
+      if (
+        room.phase === "countdown" ||
+        room.phase === "input" ||
+        room.phase === "finalizing" ||
+        room.phase === "results"
+      ) {
+        persistSoloDailyCheckpointNow();
+      }
+      return;
+    }
     const roomEngine = roomEngineLoader.get();
     if (roomEngine) {
       hostTransport?.broadcast(room, roomEngine.sanitizeRoomForPeer);
@@ -1943,10 +2056,10 @@ export function createSessionController(shell: AppShellContext): SessionControll
   };
 
   const togglePauseRound = (): void => {
-    if (!room || role !== "host" || activeDailyChallenge) return;
+    if (!room || role !== "host") return;
     if (room.isPaused) {
       resumeRound();
-    } else {
+    } else if (!activeDailyChallenge) {
       pauseRound();
     }
   };
@@ -2456,6 +2569,15 @@ export function createSessionController(shell: AppShellContext): SessionControll
             activeCountry,
           );
         }
+      }
+      if (activeDailyChallenge) {
+        clearDailyCheckpoint(activeCountry);
+        hasPersistedSoloDailyCheckpoint = false;
+        restoredCheckpointOutcomes = [];
+      } else if (isSoloSession) {
+        clearSoloCheckpoint();
+        hasPersistedSoloDailyCheckpoint = false;
+        restoredCheckpointOutcomes = [];
       }
       room.phase = "podium";
       room.roundRemainingMs = 0;
@@ -3355,6 +3477,8 @@ export function createSessionController(shell: AppShellContext): SessionControll
               challenger: options.dailyChallenge.challenger ?? null,
             }
           : null;
+      hasPersistedSoloDailyCheckpoint = false;
+      restoredCheckpointOutcomes = [];
       resetHostSessionTransientState();
       peerStatus = options.soloMode ? "offline" : "connecting";
       previousRanks = new Map();
@@ -3568,6 +3692,8 @@ export function createSessionController(shell: AppShellContext): SessionControll
       screen = "room";
       isSoloSession = false;
       activeDailyChallenge = null;
+      hasPersistedSoloDailyCheckpoint = false;
+      restoredCheckpointOutcomes = [];
       resetHostSessionTransientState();
       peerStatus = "connecting";
       hostNickname = saved.hostNickname || getDefaultHostNickname();
@@ -3701,6 +3827,185 @@ export function createSessionController(shell: AppShellContext): SessionControll
         });
       },
     );
+  };
+
+  const resumeSoloDailyCheckpoint = (saved: SavedSoloDailyCheckpoint): void => {
+    sound.unlock();
+    teardownTransports();
+    clearKickBlocklist();
+    shell.prefetchDeferredEnglishIfNeeded();
+
+    const finishResumeSoloDaily = (): void => {
+      const roomEngine = roomEngineLoader.get();
+      if (!roomEngine) return;
+
+      const restoredRoom = roomEngine.cloneSavedHostRoomForResume(saved.room);
+      const sessionCountry = resolveGameCountry(restoredRoom.settings.country);
+      void ensureHostDb(sessionCountry).catch((err) => {
+        reportDiagnostic("ui.db_preload", err, {
+          failureStage: "session_restore",
+          country: sessionCountry,
+          errorKind: classifyErrorKind(err),
+        });
+        if (!isDisposed() && screen === "room" && role === "host") {
+          showToast(getNamesDbLoadErrToast());
+        }
+      });
+
+      role = "host";
+      room = restoredRoom;
+      screen = "room";
+      isSoloSession = true;
+      activeDailyChallenge =
+        saved.kind === "daily" && saved.dailyChallenge
+          ? {
+              dateKey: saved.dailyChallenge.dateKey,
+              puzzleNumber: saved.dailyChallenge.puzzleNumber,
+              constraints: [...saved.dailyChallenge.constraints],
+              challenger: saved.dailyChallenge.challenger ?? null,
+            }
+          : null;
+      restoredCheckpointOutcomes = [...saved.completedRoundOutcomes];
+      hasPersistedSoloDailyCheckpoint = true;
+      resetHostSessionTransientState();
+      peerStatus = "offline";
+      hostNickname = saved.hostNickname || t("app.defaultPlayerNick");
+      const defaultHostId = hostPlayerIdFor(restoredRoom.code);
+      if (getOwnRecordValue(restoredRoom.players, saved.localPlayerId)) {
+        localPlayerId = saved.localPlayerId;
+      } else if (getOwnRecordValue(restoredRoom.players, defaultHostId)) {
+        localPlayerId = defaultHostId;
+      } else {
+        localPlayerId = Object.values(restoredRoom.players).find((p) => !p.isBot)?.id ?? null;
+      }
+
+      scoringLoader.prefetch();
+      botsLoader.prefetch();
+      previousRanks = restoredRoom.round <= 1 ? new Map() : buildRankMap(restoredRoom);
+
+      if (restoredRoom.phase === "finalizing") {
+        restoredRoom.isFinalizingRound = false;
+        restoredRoom.scoringError = null;
+        restoredRoom.isPaused = false;
+        restoredRoom.roundRemainingMs = 0;
+        roundExtensionsUsed = 0;
+        pendingFlushBotsOnRetry = false;
+        persistSoloDailyCheckpointNow();
+        syncScreenView();
+        void finalizeRound({ allowRetry: true });
+        return;
+      }
+
+      if (restoredRoom.phase === "countdown") {
+        const totalMs = Math.max(1, restoredRoom.settings.countdownSec) * 1000;
+        const remainingMs = Math.max(
+          1000,
+          Math.min(totalMs, saved.roundRemainingMs > 0 ? saved.roundRemainingMs : totalMs),
+        );
+        restoredRoom.isPaused = false;
+        restoredRoom.roundRemainingMs = remainingMs;
+        restoredRoom.roundTotalDurationMs = totalMs;
+        restoredRoom.roundEndsAt = Date.now() + remainingMs;
+        roundExtensionsUsed = 0;
+        persistSoloDailyCheckpointNow();
+        syncScreenView();
+        startSyncedPhaseTimer("countdown", remainingMs, totalMs, restoredRoom.roundToken);
+        return;
+      }
+
+      if (restoredRoom.phase === "input") {
+        const baseDurationMs = restoredRoom.settings.roundDurationSec * 1000;
+        const totalMs = Math.max(baseDurationMs, restoredRoom.roundTotalDurationMs);
+        restoredRoom.roundTotalDurationMs = totalMs;
+        roundExtensionsUsed = Math.max(
+          0,
+          Math.min(
+            MAX_ROUND_EXTENSIONS,
+            Math.round(Math.max(0, totalMs - baseDurationMs) / ROUND_EXTENSION_MS),
+          ),
+        );
+        const savedRemaining =
+          saved.roundRemainingMs > 0
+            ? saved.roundRemainingMs
+            : restoredRoom.roundRemainingMs > 0
+              ? restoredRoom.roundRemainingMs
+              : totalMs;
+        const remainingMs = Math.max(1000, Math.min(totalMs, savedRemaining));
+        // Freeze the round timer on checkpoint restore so background/eviction time never expires the round
+        restoredRoom.isPaused = true;
+        restoredRoom.roundRemainingMs = remainingMs;
+        restoredRoom.roundEndsAt = null;
+        persistSoloDailyCheckpointNow();
+        syncScreenView();
+        mountedView?.input?.updateTimer(remainingMs, totalMs);
+        const botWindowSec = Math.min(
+          Math.ceil(totalMs / 1000),
+          Math.max(2, Math.ceil(remainingMs / 1000)),
+        );
+        scheduleBotSubmissions(restoredRoom.roundToken, botWindowSec);
+        return;
+      }
+
+      // results phase
+      restoredRoom.isPaused = false;
+      restoredRoom.roundRemainingMs = 0;
+      restoredRoom.roundEndsAt = null;
+      roundExtensionsUsed = 0;
+      persistSoloDailyCheckpointNow();
+      syncScreenView();
+    };
+
+    const proceedResumeSoloDaily = (): void => {
+      if (roomEngineLoader.get() && constraintsLoader.get()) {
+        finishResumeSoloDaily();
+        return;
+      }
+      const sessionGen = ++hostSessionGeneration;
+      scoringLoader.prefetch();
+      botsLoader.prefetch();
+      void ensureHostDb(saved.country).catch(() => {
+        // benign-catch: best-effort DB preload; finishResumeSoloDaily attaches diagnostics & toast
+      });
+      void Promise.all([roomEngineLoader.load(), constraintsLoader.load()]).then(
+        () => {
+          if (isDisposed() || sessionGen !== hostSessionGeneration) return;
+          finishResumeSoloDaily();
+        },
+        () => {
+          if (isDisposed() || sessionGen !== hostSessionGeneration) return;
+          showSessionLoadRecovery("recovery:session:resume", () => {
+            resumeSoloDailyCheckpoint(saved);
+          });
+        },
+      );
+    };
+
+    if (connectivity.isOffline() && getSyncDb(saved.country) === null) {
+      const sessionGen = ++hostSessionGeneration;
+      void ensureHostDb(saved.country).then(
+        () => {
+          if (isDisposed() || sessionGen !== hostSessionGeneration) return;
+          proceedResumeSoloDaily();
+        },
+        (err) => {
+          if (isDisposed() || sessionGen !== hostSessionGeneration) return;
+          reportDiagnostic("ui.db_preload", err, {
+            failureStage: "offline_startup_guard",
+            country: saved.country,
+            errorKind: classifyErrorKind(err),
+          });
+          if (screen !== "home" || room !== null) {
+            leaveToHome();
+          }
+          const msg = getNamesDbLoadErrToast();
+          showToast(msg);
+          announcePolite(msg);
+        },
+      );
+      return;
+    }
+
+    proceedResumeSoloDaily();
   };
 
   /* ------------------------------------------------------------------------ */
@@ -4422,6 +4727,8 @@ export function createSessionController(shell: AppShellContext): SessionControll
     hasRoomHistoryGuard = false;
     isSoloSession = false;
     activeDailyChallenge = null;
+    hasPersistedSoloDailyCheckpoint = false;
+    restoredCheckpointOutcomes = [];
     clearPodiumRecords();
     peerStatus = "idle";
     hostHadConnectionDrop = false;
@@ -4441,7 +4748,9 @@ export function createSessionController(shell: AppShellContext): SessionControll
     if (role === "player" || role === "spectator") {
       clearPlayerSession();
     }
-    if (role === "host" && !isSoloSession) {
+    if (role === "host" && isSoloSession) {
+      clearActiveSoloDailyCheckpoint();
+    } else if (role === "host" && !isSoloSession) {
       if (isRelayFailoverActive() && hasConnectedHumanGuests()) {
         const leavePromise = hostTransport?.leaveRoom?.({ handoff: true });
         if (leavePromise) {
@@ -4554,6 +4863,17 @@ export function createSessionController(shell: AppShellContext): SessionControll
     }
     shell.clearPendingDailyChallenge();
     clearUrlDailyParams();
+    const savedDaily = loadDailyCheckpoint(challenge.country);
+    if (savedDaily && savedDaily.dailyChallenge?.dateKey === challenge.dateKey) {
+      resumeSoloDailyCheckpoint({
+        ...savedDaily,
+        dailyChallenge: {
+          ...savedDaily.dailyChallenge,
+          challenger: savedDaily.dailyChallenge.challenger ?? challenge,
+        },
+      });
+      return;
+    }
     createHostSession({
       soloMode: true,
       dailyChallenge: {
@@ -4580,6 +4900,11 @@ export function createSessionController(shell: AppShellContext): SessionControll
     const dailyStorage = loadDailyChallengeState(undefined, country);
     if (getDailyResultForDate(dailyStorage, dateKey)) {
       openTodayDailySummaryModal(country, dateKey);
+      return;
+    }
+    const savedDaily = loadDailyCheckpoint(country);
+    if (savedDaily && savedDaily.dailyChallenge?.dateKey === dateKey) {
+      resumeSoloDailyCheckpoint(savedDaily);
       return;
     }
     createHostSession({
@@ -5519,6 +5844,9 @@ export function createSessionController(shell: AppShellContext): SessionControll
 
   const handleBeforeUnload = (ev: BeforeUnloadEvent): void => {
     flushPendingHostStorageSave();
+    if (isSoloSession) {
+      persistSoloDailyCheckpointNow();
+    }
     if (screen === "room" && room !== null && room.phase !== "lobby" && room.phase !== "podium") {
       ev.preventDefault();
     }
@@ -5526,6 +5854,9 @@ export function createSessionController(shell: AppShellContext): SessionControll
 
   const handlePageHide = (): void => {
     flushPendingHostStorageSave();
+    if (isSoloSession) {
+      persistSoloDailyCheckpointNow();
+    }
   };
 
   const handlePopState = (): void => {
@@ -5682,7 +6013,8 @@ export function createSessionController(shell: AppShellContext): SessionControll
     !isDisposed() &&
     screen === "room" &&
     room !== null &&
-    (isSoloSession || activeDailyChallenge !== null);
+    (isSoloSession || activeDailyChallenge !== null) &&
+    !hasPersistedSoloDailyCheckpoint;
 
   const hasActiveRoomSession = (): boolean => !isDisposed() && screen === "room" && room !== null;
 
@@ -5708,6 +6040,7 @@ export function createSessionController(shell: AppShellContext): SessionControll
   return {
     createHostSession,
     resumeHostSession,
+    resumeSoloDailyCheckpoint,
     joinExistingRoom,
     startDailyChallengeSession,
     acceptDailyChallenge,

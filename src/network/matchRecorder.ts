@@ -27,8 +27,10 @@ import {
   loadDailyChallengeState,
   loadSoloCareerStats,
   parseSoloCareerStats,
+  parseSoloDailyCheckpoint,
   pruneDailyHistory,
   type SavedHostSession,
+  type SavedSoloDailyCheckpoint,
   type SoloCareerStats,
   type SoloMatchRecordInput,
   type SoloMatchRecordResult,
@@ -41,8 +43,10 @@ import {
 } from "./storage";
 import {
   getDailyChallengeStorageKey,
+  getDailyCheckpointStorageKey,
   getSoloCareerStatsStorageKey,
   HOST_SESSION_STORAGE_KEY,
+  SOLO_CHECKPOINT_STORAGE_KEY,
 } from "./storageKeys";
 
 /**
@@ -353,4 +357,68 @@ export function saveHostSession(session: SavedHostSession): void {
       );
     }
   }
+}
+
+function writeSoloDailyCheckpoint(
+  storageKey: string,
+  checkpoint: SavedSoloDailyCheckpoint,
+): boolean {
+  const prunedRoom = pruneRoomForHostStorage(checkpoint.room, true);
+  const candidate: SavedSoloDailyCheckpoint = {
+    ...checkpoint,
+    version: 1,
+    room: prunedRoom,
+    savedAt: Number.isFinite(checkpoint.savedAt) ? Math.floor(checkpoint.savedAt) : Date.now(),
+  };
+
+  const validated = parseSoloDailyCheckpoint(JSON.stringify(candidate), checkpoint.kind, {
+    country: checkpoint.country,
+    now: candidate.savedAt,
+  });
+  if (!validated) {
+    return false;
+  }
+
+  const storage = getBrowserStorage("localStorage");
+  const fullWritten = writeStorageItem(storage, storageKey, JSON.stringify(validated));
+  if (fullWritten) {
+    return true;
+  }
+
+  if (storage) {
+    const fallbackRoom = pruneRoomForHostStorage(checkpoint.room, false);
+    if (
+      Object.keys(fallbackRoom.roundResults).length <
+      Object.keys(validated.room.roundResults).length
+    ) {
+      return writeStorageItem(
+        storage,
+        storageKey,
+        JSON.stringify({ ...validated, room: fallbackRoom }),
+      );
+    }
+  }
+  return false;
+}
+
+/**
+ * Persists a validated mid-game Solo vs. Bots checkpoint in `localStorage`,
+ * completely isolated from `HOST_SESSION_STORAGE_KEY`.
+ */
+export function saveSoloCheckpoint(checkpoint: SavedSoloDailyCheckpoint): boolean {
+  if (checkpoint.kind !== "solo") {
+    return false;
+  }
+  return writeSoloDailyCheckpoint(SOLO_CHECKPOINT_STORAGE_KEY, checkpoint);
+}
+
+/**
+ * Persists a validated country-scoped mid-game Daily Challenge checkpoint in `localStorage`,
+ * completely isolated from `HOST_SESSION_STORAGE_KEY` and completed `DAILY_CHALLENGE_STORAGE_KEY`.
+ */
+export function saveDailyCheckpoint(checkpoint: SavedSoloDailyCheckpoint): boolean {
+  if (checkpoint.kind !== "daily" || !checkpoint.dailyChallenge) {
+    return false;
+  }
+  return writeSoloDailyCheckpoint(getDailyCheckpointStorageKey(checkpoint.country), checkpoint);
 }
