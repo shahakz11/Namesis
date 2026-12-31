@@ -123,25 +123,46 @@ function createAccessibleDialog(container: HTMLElement, config: DialogConfig): M
   let scrollWrapper: HTMLElement | null = null;
   let scrollBody: HTMLElement | null = null;
   let fadeRafId: number | null = null;
+  let lastHasOverflow = false;
+  let lastShowFade = false;
   const releaseBackgroundInert = applyBackgroundInert(container);
 
   const updateScrollFade = (): void => {
     if (closed || !scrollBody || !scrollWrapper) return;
-    const hasOverflow = scrollBody.scrollHeight > scrollBody.clientHeight;
-    if (hasOverflow) {
-      scrollBody.setAttribute("tabindex", "0");
-    } else {
-      const hadFocus = document.activeElement === scrollBody;
-      scrollBody.removeAttribute("tabindex");
-      if (hadFocus) {
-        const fallbackTarget = getFocusableElements(dialog)[0] ?? closeBtn ?? dialog;
-        fallbackTarget.focus();
+    const { scrollHeight, clientHeight, scrollTop } = scrollBody;
+    const hasOverflow = scrollHeight > clientHeight;
+    const showFade = hasOverflow && scrollHeight - scrollTop - clientHeight > 2;
+
+    if (hasOverflow !== lastHasOverflow) {
+      lastHasOverflow = hasOverflow;
+      if (hasOverflow) {
+        scrollBody.setAttribute("tabindex", "0");
+      } else {
+        const hadFocus = document.activeElement === scrollBody;
+        scrollBody.removeAttribute("tabindex");
+        if (hadFocus) {
+          const fallbackTarget = getFocusableElements(dialog)[0] ?? closeBtn ?? dialog;
+          fallbackTarget.focus();
+        }
       }
     }
-    const remainingScroll =
-      scrollBody.scrollHeight - scrollBody.scrollTop - scrollBody.clientHeight;
-    const showFade = hasOverflow && remainingScroll > 2;
-    scrollWrapper.dataset.scrollFade = showFade ? "true" : "false";
+
+    if (showFade !== lastShowFade) {
+      lastShowFade = showFade;
+      scrollWrapper.dataset.scrollFade = showFade ? "true" : "false";
+    }
+  };
+
+  const scheduleScrollFadeUpdate = (): void => {
+    if (closed || fadeRafId !== null) return;
+    if (typeof window !== "undefined" && typeof window.requestAnimationFrame === "function") {
+      fadeRafId = window.requestAnimationFrame(() => {
+        fadeRafId = null;
+        updateScrollFade();
+      });
+    } else {
+      updateScrollFade();
+    }
   };
 
   const close = (): void => {
@@ -152,11 +173,13 @@ function createAccessibleDialog(container: HTMLElement, config: DialogConfig): M
     dialog.removeEventListener("click", onDialogClick);
     document.removeEventListener("keydown", onDocumentKeyDown);
     if (scrollBody) {
-      scrollBody.removeEventListener("scroll", updateScrollFade);
+      scrollBody.removeEventListener("scroll", scheduleScrollFadeUpdate);
       if (typeof window !== "undefined") {
-        window.removeEventListener("resize", updateScrollFade);
-        if (fadeRafId !== null && typeof window.cancelAnimationFrame === "function") {
-          window.cancelAnimationFrame(fadeRafId);
+        window.removeEventListener("resize", scheduleScrollFadeUpdate);
+        if (fadeRafId !== null) {
+          if (typeof window.cancelAnimationFrame === "function") {
+            window.cancelAnimationFrame(fadeRafId);
+          }
           fadeRafId = null;
         }
       }
@@ -334,17 +357,12 @@ function createAccessibleDialog(container: HTMLElement, config: DialogConfig): M
   }
 
   if (scrollBody) {
-    scrollBody.addEventListener("scroll", updateScrollFade, { passive: true });
+    scrollBody.addEventListener("scroll", scheduleScrollFadeUpdate, { passive: true });
     if (typeof window !== "undefined") {
-      window.addEventListener("resize", updateScrollFade, { passive: true });
+      window.addEventListener("resize", scheduleScrollFadeUpdate, { passive: true });
     }
     updateScrollFade();
-    if (typeof window !== "undefined" && typeof window.requestAnimationFrame === "function") {
-      fadeRafId = window.requestAnimationFrame(() => {
-        fadeRafId = null;
-        updateScrollFade();
-      });
-    }
+    scheduleScrollFadeUpdate();
   }
 
   // Move focus cleanly to the intended initial control

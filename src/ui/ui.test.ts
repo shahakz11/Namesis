@@ -938,82 +938,102 @@ describe("XSS-Safe Rendering, Focus Stability & Accessibility", () => {
   });
 
   it("toggles the non-interactive dialog scroll fade only during vertical overflow and cleans up listeners on close", () => {
+    const rafQueue: FrameRequestCallback[] = [];
+    const rafSpy = vi.spyOn(window, "requestAnimationFrame").mockImplementation((cb) => {
+      rafQueue.push(cb);
+      return rafQueue.length;
+    });
+    const flushRaf = (): void => {
+      while (rafQueue.length > 0) {
+        rafQueue.shift()?.(16);
+      }
+    };
     const addWindowListenerSpy = vi.spyOn(window, "addEventListener");
     const removeWindowListenerSpy = vi.spyOn(window, "removeEventListener");
 
-    const modal = openHowToPlayModal(root);
-    const dialog = root.querySelector<HTMLDialogElement>("dialog#modal-how-to-play")!;
-    const scrollBody = dialog.querySelector<HTMLElement>('[role="region"]')!;
-    const scrollWrapper = scrollBody.parentElement as HTMLElement;
-    const scrollFade = scrollWrapper.querySelector<HTMLElement>(".namesis-dialog-scroll-fade");
+    try {
+      const modal = openHowToPlayModal(root);
+      flushRaf();
+      const dialog = root.querySelector<HTMLDialogElement>("dialog#modal-how-to-play")!;
+      const scrollBody = dialog.querySelector<HTMLElement>('[role="region"]')!;
+      const scrollWrapper = scrollBody.parentElement as HTMLElement;
+      const scrollFade = scrollWrapper.querySelector<HTMLElement>(".namesis-dialog-scroll-fade");
 
-    expect(scrollWrapper).not.toBeNull();
-    expect(scrollWrapper.classList.contains("relative")).toBe(true);
-    expect(scrollFade).not.toBeNull();
-    expect(scrollFade?.getAttribute("aria-hidden")).toBe("true");
+      expect(scrollWrapper).not.toBeNull();
+      expect(scrollWrapper.classList.contains("relative")).toBe(true);
+      expect(scrollFade).not.toBeNull();
+      expect(scrollFade?.getAttribute("aria-hidden")).toBe("true");
 
-    // Default jsdom layout (scrollHeight === 0, clientHeight === 0) keeps fade hidden
-    expect(scrollWrapper.dataset.scrollFade).toBe("false");
+      // Default jsdom layout (scrollHeight === 0, clientHeight === 0) keeps fade hidden
+      expect(scrollWrapper.dataset.scrollFade).toBe("false");
 
-    // Simulate vertical overflow via configurable layout getters
-    const mockScrollHeight = 600;
-    let mockClientHeight = 320;
-    let mockScrollTop = 0;
-    Object.defineProperties(scrollBody, {
-      scrollHeight: { configurable: true, get: () => mockScrollHeight },
-      clientHeight: { configurable: true, get: () => mockClientHeight },
-      scrollTop: {
-        configurable: true,
-        get: () => mockScrollTop,
-        set: (value: number) => {
-          mockScrollTop = value;
+      // Simulate vertical overflow via configurable layout getters
+      const mockScrollHeight = 600;
+      let mockClientHeight = 320;
+      let mockScrollTop = 0;
+      Object.defineProperties(scrollBody, {
+        scrollHeight: { configurable: true, get: () => mockScrollHeight },
+        clientHeight: { configurable: true, get: () => mockClientHeight },
+        scrollTop: {
+          configurable: true,
+          get: () => mockScrollTop,
+          set: (value: number) => {
+            mockScrollTop = value;
+          },
         },
-      },
-    });
+      });
 
-    // Resize triggers recomputation -> remaining = 280px > 2px -> fade visible
-    window.dispatchEvent(new Event("resize"));
-    expect(scrollWrapper.dataset.scrollFade).toBe("true");
+      // Resize triggers recomputation -> remaining = 280px > 2px -> fade visible
+      window.dispatchEvent(new Event("resize"));
+      flushRaf();
+      expect(scrollWrapper.dataset.scrollFade).toBe("true");
 
-    // Scrolling near bottom (remaining = 3px > 2px) keeps fade visible
-    mockScrollTop = 277;
-    scrollBody.dispatchEvent(new Event("scroll"));
-    expect(scrollWrapper.dataset.scrollFade).toBe("true");
+      // Scrolling near bottom (remaining = 3px > 2px) keeps fade visible
+      mockScrollTop = 277;
+      scrollBody.dispatchEvent(new Event("scroll"));
+      flushRaf();
+      expect(scrollWrapper.dataset.scrollFade).toBe("true");
 
-    // Scrolling within 2px of bottom (remaining = 2px) hides fade
-    mockScrollTop = 278;
-    scrollBody.dispatchEvent(new Event("scroll"));
-    expect(scrollWrapper.dataset.scrollFade).toBe("false");
+      // Scrolling within 2px of bottom (remaining = 2px) hides fade
+      mockScrollTop = 278;
+      scrollBody.dispatchEvent(new Event("scroll"));
+      flushRaf();
+      expect(scrollWrapper.dataset.scrollFade).toBe("false");
 
-    // Scrolling back up reveals fade again
-    mockScrollTop = 100;
-    scrollBody.dispatchEvent(new Event("scroll"));
-    expect(scrollWrapper.dataset.scrollFade).toBe("true");
+      // Scrolling back up reveals fade again
+      mockScrollTop = 100;
+      scrollBody.dispatchEvent(new Event("scroll"));
+      flushRaf();
+      expect(scrollWrapper.dataset.scrollFade).toBe("true");
 
-    // Viewport resize where content fits (clientHeight >= scrollHeight) hides fade
-    mockScrollTop = 0;
-    mockClientHeight = 600;
-    window.dispatchEvent(new Event("resize"));
-    expect(scrollWrapper.dataset.scrollFade).toBe("false");
+      // Viewport resize where content fits (clientHeight >= scrollHeight) hides fade
+      mockScrollTop = 0;
+      mockClientHeight = 600;
+      window.dispatchEvent(new Event("resize"));
+      flushRaf();
+      expect(scrollWrapper.dataset.scrollFade).toBe("false");
 
-    const resizeAddCall = addWindowListenerSpy.mock.calls.find(([type]) => type === "resize");
-    expect(resizeAddCall).toBeDefined();
-    const resizeHandler = resizeAddCall?.[1];
+      const resizeAddCall = addWindowListenerSpy.mock.calls.find(([type]) => type === "resize");
+      expect(resizeAddCall).toBeDefined();
+      const resizeHandler = resizeAddCall?.[1];
 
-    const removeScrollListenerSpy = vi.spyOn(scrollBody, "removeEventListener");
-    modal.close();
+      const removeScrollListenerSpy = vi.spyOn(scrollBody, "removeEventListener");
+      modal.close();
 
-    expect(removeScrollListenerSpy).toHaveBeenCalledWith("scroll", resizeHandler);
-    expect(removeWindowListenerSpy).toHaveBeenCalledWith("resize", resizeHandler);
+      expect(removeScrollListenerSpy).toHaveBeenCalledWith("scroll", resizeHandler);
+      expect(removeWindowListenerSpy).toHaveBeenCalledWith("resize", resizeHandler);
 
-    // Events dispatched after close must not mutate data-scroll-fade
-    mockClientHeight = 200;
-    window.dispatchEvent(new Event("resize"));
-    scrollBody.dispatchEvent(new Event("scroll"));
-    expect(scrollWrapper.dataset.scrollFade).toBe("false");
-
-    addWindowListenerSpy.mockRestore();
-    removeWindowListenerSpy.mockRestore();
+      // Events dispatched after close must not mutate data-scroll-fade
+      mockClientHeight = 200;
+      window.dispatchEvent(new Event("resize"));
+      scrollBody.dispatchEvent(new Event("scroll"));
+      flushRaf();
+      expect(scrollWrapper.dataset.scrollFade).toBe("false");
+    } finally {
+      rafSpy.mockRestore();
+      addWindowListenerSpy.mockRestore();
+      removeWindowListenerSpy.mockRestore();
+    }
   });
 
   it("applies bottom safe-area clearance classes to #main-content and Home container", () => {
@@ -1152,102 +1172,118 @@ describe("XSS-Safe Rendering, Focus Stability & Accessibility", () => {
   });
 
   it("wraps Tab and Shift+Tab focus strictly inside open native <dialog>", () => {
+    const rafQueue: FrameRequestCallback[] = [];
+    const rafSpy = vi.spyOn(window, "requestAnimationFrame").mockImplementation((cb) => {
+      rafQueue.push(cb);
+      return rafQueue.length;
+    });
+    const flushRaf = (): void => {
+      while (rafQueue.length > 0) {
+        rafQueue.shift()?.(16);
+      }
+    };
     const modal = openHowToPlayModal(root);
-    const dialog = root.querySelector<HTMLDialogElement>("dialog#modal-how-to-play")!;
-    const buttons = Array.from(dialog.querySelectorAll<HTMLButtonElement>("button"));
-    expect(buttons.length).toBe(2);
-    const [closeBtn, okBtn] = buttons;
+    try {
+      flushRaf();
+      const dialog = root.querySelector<HTMLDialogElement>("dialog#modal-how-to-play")!;
+      const buttons = Array.from(dialog.querySelectorAll<HTMLButtonElement>("button"));
+      expect(buttons.length).toBe(2);
+      const [closeBtn, okBtn] = buttons;
 
-    const bodyWrapper = dialog.querySelector<HTMLElement>('[role="region"]');
-    expect(bodyWrapper).not.toBeNull();
-    expect(bodyWrapper?.hasAttribute("tabindex")).toBe(false);
-    expect(bodyWrapper?.getAttribute("aria-labelledby")).toBe("modal-how-to-play-title");
+      const bodyWrapper = dialog.querySelector<HTMLElement>('[role="region"]');
+      expect(bodyWrapper).not.toBeNull();
+      expect(bodyWrapper?.hasAttribute("tabindex")).toBe(false);
+      expect(bodyWrapper?.getAttribute("aria-labelledby")).toBe("modal-how-to-play-title");
 
-    const focusableSelector =
-      'a[href], button:not([disabled]), input:not([disabled]):not([type="hidden"]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
+      const focusableSelector =
+        'a[href], button:not([disabled]), input:not([disabled]):not([type="hidden"]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
 
-    // Without vertical overflow, bodyWrapper is omitted from the Tab order
-    expect(Array.from(dialog.querySelectorAll<HTMLElement>(focusableSelector))).toEqual([
-      closeBtn,
-      okBtn,
-    ]);
+      // Without vertical overflow, bodyWrapper is omitted from the Tab order
+      expect(Array.from(dialog.querySelectorAll<HTMLElement>(focusableSelector))).toEqual([
+        closeBtn,
+        okBtn,
+      ]);
 
-    // Initial focus is on closeBtn; Shift+Tab wraps to okBtn
-    expect(document.activeElement).toBe(closeBtn);
-    const shiftTab = new KeyboardEvent("keydown", {
-      key: "Tab",
-      shiftKey: true,
-      bubbles: true,
-      cancelable: true,
-    });
-    dialog.dispatchEvent(shiftTab);
-    expect(shiftTab.defaultPrevented).toBe(true);
-    expect(document.activeElement).toBe(okBtn);
+      // Initial focus is on closeBtn; Shift+Tab wraps to okBtn
+      expect(document.activeElement).toBe(closeBtn);
+      const shiftTab = new KeyboardEvent("keydown", {
+        key: "Tab",
+        shiftKey: true,
+        bubbles: true,
+        cancelable: true,
+      });
+      dialog.dispatchEvent(shiftTab);
+      expect(shiftTab.defaultPrevented).toBe(true);
+      expect(document.activeElement).toBe(okBtn);
 
-    // Tab from okBtn wraps back to closeBtn
-    const forwardTab = new KeyboardEvent("keydown", {
-      key: "Tab",
-      bubbles: true,
-      cancelable: true,
-    });
-    dialog.dispatchEvent(forwardTab);
-    expect(forwardTab.defaultPrevented).toBe(true);
-    expect(document.activeElement).toBe(closeBtn);
+      // Tab from okBtn wraps back to closeBtn
+      const forwardTab = new KeyboardEvent("keydown", {
+        key: "Tab",
+        bubbles: true,
+        cancelable: true,
+      });
+      dialog.dispatchEvent(forwardTab);
+      expect(forwardTab.defaultPrevented).toBe(true);
+      expect(document.activeElement).toBe(closeBtn);
 
-    // Tab from closeBtn defers to native Tab order
-    const tabFromClose = new KeyboardEvent("keydown", {
-      key: "Tab",
-      bubbles: true,
-      cancelable: true,
-    });
-    dialog.dispatchEvent(tabFromClose);
-    expect(tabFromClose.defaultPrevented).toBe(false);
+      // Tab from closeBtn defers to native Tab order
+      const tabFromClose = new KeyboardEvent("keydown", {
+        key: "Tab",
+        bubbles: true,
+        cancelable: true,
+      });
+      dialog.dispatchEvent(tabFromClose);
+      expect(tabFromClose.defaultPrevented).toBe(false);
 
-    // When content overflows vertically, bodyWrapper becomes keyboard-scrollable (tabindex="0")
-    let mockClientHeight = 320;
-    Object.defineProperties(bodyWrapper!, {
-      scrollHeight: { configurable: true, get: () => 600 },
-      clientHeight: { configurable: true, get: () => mockClientHeight },
-    });
-    window.dispatchEvent(new Event("resize"));
-    expect(bodyWrapper?.getAttribute("tabindex")).toBe("0");
-    expect(Array.from(dialog.querySelectorAll<HTMLElement>(focusableSelector))).toEqual([
-      closeBtn,
-      bodyWrapper,
-      okBtn,
-    ]);
+      // When content overflows vertically, bodyWrapper becomes keyboard-scrollable (tabindex="0")
+      let mockClientHeight = 320;
+      Object.defineProperties(bodyWrapper!, {
+        scrollHeight: { configurable: true, get: () => 600 },
+        clientHeight: { configurable: true, get: () => mockClientHeight },
+      });
+      window.dispatchEvent(new Event("resize"));
+      flushRaf();
+      expect(bodyWrapper?.getAttribute("tabindex")).toBe("0");
+      expect(Array.from(dialog.querySelectorAll<HTMLElement>(focusableSelector))).toEqual([
+        closeBtn,
+        bodyWrapper,
+        okBtn,
+      ]);
 
-    bodyWrapper!.focus();
-    expect(document.activeElement).toBe(bodyWrapper);
+      bodyWrapper!.focus();
+      expect(document.activeElement).toBe(bodyWrapper);
 
-    const tabFromBody = new KeyboardEvent("keydown", {
-      key: "Tab",
-      bubbles: true,
-      cancelable: true,
-    });
-    dialog.dispatchEvent(tabFromBody);
-    expect(tabFromBody.defaultPrevented).toBe(false);
+      const tabFromBody = new KeyboardEvent("keydown", {
+        key: "Tab",
+        bubbles: true,
+        cancelable: true,
+      });
+      dialog.dispatchEvent(tabFromBody);
+      expect(tabFromBody.defaultPrevented).toBe(false);
 
-    const shiftTabFromBody = new KeyboardEvent("keydown", {
-      key: "Tab",
-      shiftKey: true,
-      bubbles: true,
-      cancelable: true,
-    });
-    dialog.dispatchEvent(shiftTabFromBody);
-    expect(shiftTabFromBody.defaultPrevented).toBe(false);
+      const shiftTabFromBody = new KeyboardEvent("keydown", {
+        key: "Tab",
+        shiftKey: true,
+        bubbles: true,
+        cancelable: true,
+      });
+      dialog.dispatchEvent(shiftTabFromBody);
+      expect(shiftTabFromBody.defaultPrevented).toBe(false);
 
-    // When overflow disappears while bodyWrapper holds focus, tabindex is removed and focus stays inside dialog
-    mockClientHeight = 600;
-    window.dispatchEvent(new Event("resize"));
-    expect(bodyWrapper?.hasAttribute("tabindex")).toBe(false);
-    expect(Array.from(dialog.querySelectorAll<HTMLElement>(focusableSelector))).toEqual([
-      closeBtn,
-      okBtn,
-    ]);
-    expect(document.activeElement).toBe(closeBtn);
-
-    modal.close();
+      // When overflow disappears while bodyWrapper holds focus, tabindex is removed and focus stays inside dialog
+      mockClientHeight = 600;
+      window.dispatchEvent(new Event("resize"));
+      flushRaf();
+      expect(bodyWrapper?.hasAttribute("tabindex")).toBe(false);
+      expect(Array.from(dialog.querySelectorAll<HTMLElement>(focusableSelector))).toEqual([
+        closeBtn,
+        okBtn,
+      ]);
+      expect(document.activeElement).toBe(closeBtn);
+    } finally {
+      rafSpy.mockRestore();
+      modal.close();
+    }
   });
 
   it("opens Host Reconnecting alertdialog with aria-describedby, blocks Escape, and restores focus on close", () => {
@@ -9234,54 +9270,67 @@ describe("Mobile Modal, Desktop Home Layout & Control Polish", () => {
   });
 
   it("pins modal header and footer with scrollable body and isolates Namesis title without truncation", () => {
-    const howTo = openHowToPlayModal(root);
-    const dialog = howTo.element;
-
-    expect(dialog.classList.contains("flex")).toBe(true);
-    expect(dialog.classList.contains("flex-col")).toBe(true);
-    expect(dialog.classList.contains("namesis-dialog-max-h")).toBe(true);
-    expect(dialog.classList.contains("overflow-hidden")).toBe(true);
-    expect(dialog.classList.contains("overflow-y-auto")).toBe(false);
-
-    const children = Array.from(dialog.children) as HTMLElement[];
-    expect(children.length).toBe(3);
-    const [header, scrollContainer, footerWrapper] = children;
-    expect(header?.classList.contains("shrink-0")).toBe(true);
-    expect(scrollContainer?.classList.contains("relative")).toBe(true);
-    expect(scrollContainer?.classList.contains("flex-1")).toBe(true);
-    expect(scrollContainer?.classList.contains("min-h-0")).toBe(true);
-    const bodyWrapper = scrollContainer?.querySelector<HTMLElement>('[role="region"]');
-    expect(bodyWrapper?.classList.contains("flex-1")).toBe(true);
-    expect(bodyWrapper?.classList.contains("min-h-0")).toBe(true);
-    expect(bodyWrapper?.classList.contains("overflow-y-auto")).toBe(true);
-    expect(bodyWrapper?.classList.contains("rounded-xl")).toBe(true);
-    expect(bodyWrapper?.classList.contains("focus-visible:outline-2")).toBe(true);
-    expect(bodyWrapper?.classList.contains("focus-visible:outline-amber-400")).toBe(true);
-    expect(bodyWrapper?.classList.contains("focus-visible:-outline-offset-2")).toBe(true);
-    expect(bodyWrapper?.hasAttribute("tabindex")).toBe(false);
-    expect(bodyWrapper?.getAttribute("role")).toBe("region");
-    expect(bodyWrapper?.getAttribute("aria-labelledby")).toBe("modal-how-to-play-title");
-    Object.defineProperties(bodyWrapper!, {
-      scrollHeight: { configurable: true, get: () => 500 },
-      clientHeight: { configurable: true, get: () => 250 },
+    const rafQueue: FrameRequestCallback[] = [];
+    const rafSpy = vi.spyOn(window, "requestAnimationFrame").mockImplementation((cb) => {
+      rafQueue.push(cb);
+      return rafQueue.length;
     });
-    window.dispatchEvent(new Event("resize"));
-    expect(bodyWrapper?.getAttribute("tabindex")).toBe("0");
-    const scrollFade = scrollContainer?.querySelector<HTMLElement>(".namesis-dialog-scroll-fade");
-    expect(scrollFade?.getAttribute("aria-hidden")).toBe("true");
-    expect(footerWrapper?.classList.contains("shrink-0")).toBe(true);
+    const flushRaf = (): void => {
+      while (rafQueue.length > 0) rafQueue.shift()?.(16);
+    };
+    const howTo = openHowToPlayModal(root);
+    try {
+      flushRaf();
+      const dialog = howTo.element;
 
-    const heading = dialog.querySelector<HTMLHeadingElement>("#modal-how-to-play-title");
-    expect(heading).not.toBeNull();
-    expect(heading?.classList.contains("truncate")).toBe(false);
-    expect(heading?.textContent).toBe("איך משחקים ב-Namesis?");
+      expect(dialog.classList.contains("flex")).toBe(true);
+      expect(dialog.classList.contains("flex-col")).toBe(true);
+      expect(dialog.classList.contains("namesis-dialog-max-h")).toBe(true);
+      expect(dialog.classList.contains("overflow-hidden")).toBe(true);
+      expect(dialog.classList.contains("overflow-y-auto")).toBe(false);
 
-    const bdi = heading?.querySelector("bdi");
-    expect(bdi).not.toBeNull();
-    expect(bdi?.textContent).toBe("Namesis");
-    expect(bdi?.getAttribute("dir")).toBe("ltr");
+      const children = Array.from(dialog.children) as HTMLElement[];
+      expect(children.length).toBe(3);
+      const [header, scrollContainer, footerWrapper] = children;
+      expect(header?.classList.contains("shrink-0")).toBe(true);
+      expect(scrollContainer?.classList.contains("relative")).toBe(true);
+      expect(scrollContainer?.classList.contains("flex-1")).toBe(true);
+      expect(scrollContainer?.classList.contains("min-h-0")).toBe(true);
+      const bodyWrapper = scrollContainer?.querySelector<HTMLElement>('[role="region"]');
+      expect(bodyWrapper?.classList.contains("flex-1")).toBe(true);
+      expect(bodyWrapper?.classList.contains("min-h-0")).toBe(true);
+      expect(bodyWrapper?.classList.contains("overflow-y-auto")).toBe(true);
+      expect(bodyWrapper?.classList.contains("rounded-xl")).toBe(true);
+      expect(bodyWrapper?.classList.contains("focus-visible:outline-2")).toBe(true);
+      expect(bodyWrapper?.classList.contains("focus-visible:outline-amber-400")).toBe(true);
+      expect(bodyWrapper?.classList.contains("focus-visible:-outline-offset-2")).toBe(true);
+      expect(bodyWrapper?.hasAttribute("tabindex")).toBe(false);
+      expect(bodyWrapper?.getAttribute("role")).toBe("region");
+      expect(bodyWrapper?.getAttribute("aria-labelledby")).toBe("modal-how-to-play-title");
+      Object.defineProperties(bodyWrapper!, {
+        scrollHeight: { configurable: true, get: () => 500 },
+        clientHeight: { configurable: true, get: () => 250 },
+      });
+      window.dispatchEvent(new Event("resize"));
+      flushRaf();
+      expect(bodyWrapper?.getAttribute("tabindex")).toBe("0");
+      const scrollFade = scrollContainer?.querySelector<HTMLElement>(".namesis-dialog-scroll-fade");
+      expect(scrollFade?.getAttribute("aria-hidden")).toBe("true");
+      expect(footerWrapper?.classList.contains("shrink-0")).toBe(true);
 
-    howTo.close();
+      const heading = dialog.querySelector<HTMLHeadingElement>("#modal-how-to-play-title");
+      expect(heading).not.toBeNull();
+      expect(heading?.classList.contains("truncate")).toBe(false);
+      expect(heading?.textContent).toBe("איך משחקים ב-Namesis?");
+
+      const bdi = heading?.querySelector("bdi");
+      expect(bdi).not.toBeNull();
+      expect(bdi?.textContent).toBe("Namesis");
+      expect(bdi?.getAttribute("dir")).toBe("ltr");
+    } finally {
+      rafSpy.mockRestore();
+      howTo.close();
+    }
 
     // Short exit-confirm dialog uses the same sticky flex structure without truncation
     const exitModal = openExitConfirmModal(root, { isHost: true, onConfirm: vi.fn() });
