@@ -8,7 +8,7 @@
 
 import { classifyErrorKind, reportDiagnostic } from "@/telemetry/bootBridge";
 import type { AppScreen, RoundPhase } from "@/types";
-import { swUpdateLoader } from "./lazyModules";
+import { swUpdateLoader } from "./loaders/componentLoaders";
 import type {
   SwUpdateCoordinator,
   SwUpdateCoordinatorOptions,

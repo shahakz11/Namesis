@@ -4,7 +4,7 @@ import { resetI18nForTests, setLocale, t } from "@/i18n";
 import type { ClientTransport, createClientTransport } from "@/network/clientTransport";
 import type { Player, RoomState } from "@/types";
 import { mountNamesisApp } from "./app";
-import { clientTransportLoader } from "./lazyModules";
+import { clientTransportLoader } from "./loaders/screenLoaders";
 
 vi.mock("qrcode", () => ({
   default: {

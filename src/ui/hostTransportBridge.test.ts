@@ -18,7 +18,7 @@ import {
   type AppHostTransportContext,
   createAppHostTransportWithBridge,
 } from "./hostTransportBridge";
-import { roomEngineLoader } from "./lazyModules";
+import { roomEngineLoader } from "./loaders/engineLoaders";
 
 type HostCallbacks = Parameters<typeof createHostTransport>[0];
 
