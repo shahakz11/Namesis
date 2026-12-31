@@ -186,6 +186,17 @@ async function waitForActivatedControllingServiceWorker(page: Page): Promise<str
         onStateChange();
       });
     }
+    if (!navigator.serviceWorker.controller) {
+      await new Promise<void>((resolveCtrl) => {
+        const timer = window.setTimeout(resolveCtrl, 5_000);
+        const onControllerChange = (): void => {
+          window.clearTimeout(timer);
+          navigator.serviceWorker.removeEventListener("controllerchange", onControllerChange);
+          resolveCtrl();
+        };
+        navigator.serviceWorker.addEventListener("controllerchange", onControllerChange);
+      });
+    }
     return {
       activeState: registration.active?.state ?? null,
       activeScriptUrl: registration.active?.scriptURL ?? null,
@@ -195,23 +206,37 @@ async function waitForActivatedControllingServiceWorker(page: Page): Promise<str
 
   expect(readyState.activeState).toBe("activated");
   expect(readyState.activeScriptUrl).toMatch(/\/sw\.js$/);
+  // Workbox is configured with clientsClaim: true, so the first visit becomes
+  // controlled immediately on activation without a manual reload.
+  expect(readyState.controllerScriptUrl).toMatch(/\/sw\.js$/);
+  return readyState.controllerScriptUrl ?? "";
+}
 
-  if (!readyState.controllerScriptUrl) {
-    // Workbox is configured with clientsClaim: false, so the first visit becomes
-    // controlled after a navigation once the service worker has activated.
-    await page.reload({ waitUntil: "load" });
-  }
+async function waitForOfflinePackWarmed(page: Page): Promise<string[]> {
+  await expect
+    .poll(
+      async () =>
+        await page.evaluate(async () => {
+          const cacheNames = await caches.keys();
+          if (!cacheNames.includes("namesis-offline-pack-v1")) return false;
+          const cache = await caches.open("namesis-offline-pack-v1");
+          const manifestRes = await cache.match("/offline-pack.json");
+          if (!manifestRes?.ok) return false;
+          const manifest = (await manifestRes.json()) as { urls?: string[] };
+          if (!Array.isArray(manifest.urls) || manifest.urls.length === 0) return false;
+          const keys = await cache.keys();
+          const paths = new Set(keys.map((req) => new URL(req.url).pathname));
+          return manifest.urls.every((url) => paths.has(url));
+        }),
+      { timeout: 30_000, intervals: [250, 500, 1_000] },
+    )
+    .toBe(true);
 
-  const controllerUrl = await page.evaluate(async () => {
-    const registration = await navigator.serviceWorker.ready;
-    if (registration.active?.state !== "activated") {
-      return null;
-    }
-    return navigator.serviceWorker.controller?.scriptURL ?? null;
+  return await page.evaluate(async () => {
+    const cache = await caches.open("namesis-offline-pack-v1");
+    const keys = await cache.keys();
+    return keys.map((req) => new URL(req.url).pathname);
   });
-
-  expect(controllerUrl).toMatch(/\/sw\.js$/);
-  return controllerUrl ?? "";
 }
 
 async function exitGameToHome(page: Page): Promise<void> {
@@ -312,6 +337,12 @@ test.describe("Offline PWA reload E2E", () => {
         if (/\/assets\/name-insights-[a-z]+-shard-\d+/i.test(locationUrl)) {
           return;
         }
+        if (isOffline && /\/assets\/nameInsights(?:Card)?-[^/]+\.js$/i.test(locationUrl)) {
+          return;
+        }
+        if (isOffline && /^https:\/\/fonts\.(?:googleapis|gstatic)\.com\//i.test(locationUrl)) {
+          return;
+        }
         if (isOffline && /\/assets\/canvas-confetti-[^/]+\.js$/i.test(locationUrl)) {
           return;
         }
@@ -338,21 +369,19 @@ test.describe("Offline PWA reload E2E", () => {
       expect(onlineHealth.body["ok"]).toBe(true);
       expect(onlineHealth.body["status"]).toBe("ok");
 
-      // 2. Wait explicitly for deferred SW registration, activation, and page control
+      // 2. Wait explicitly for deferred SW registration, activation, and immediate first-visit control (clientsClaim: true)
       await waitForActivatedControllingServiceWorker(page);
       await expect(page.locator("#header-offline-pill")).toBeHidden();
       await expect(page.locator("#header-offline-pill")).toHaveAttribute("data-offline", "false");
 
-      // 3. Warm CacheFirst runtime caches online by exercising Solo and Daily gameplay
-      await playAndCompleteSoloRound(page, "דניאל");
-      await exitGameToHome(page);
-
-      // Start Daily online to warm daily engine + banner chunks, then exit before submitting
-      // so Round 1 (which is always the "none" constraint warm-up) can be completed offline.
-      await page.locator("#btn-daily-challenge").click();
-      await expect(page.locator("#inp-guess")).toBeVisible();
-      await expect(page.locator("#input-daily-badge")).toBeVisible();
-      await exitGameToHome(page);
+      // 3. Wait for idle background warming of the Solo + Daily offline pack WITHOUT prior online play
+      const warmedPackUrls = await waitForOfflinePackWarmed(page);
+      expect(
+        warmedPackUrls.some((pathname) => /\/assets\/names-db-(?!us-)[^/]+\.js$/i.test(pathname)),
+      ).toBe(true);
+      expect(
+        warmedPackUrls.some((pathname) => /\/assets\/sessionController-[^/]+\.js$/i.test(pathname)),
+      ).toBe(true);
 
       // 4. Inspect real CacheStorage before going offline
       const cacheSnapshot = await page.evaluate(async () => {
@@ -389,7 +418,7 @@ test.describe("Offline PWA reload E2E", () => {
       await context.setOffline(true);
       await page.reload({ waitUntil: "load" });
 
-      // 6. Verify clean offline boot, controlling SW, and offline status UI
+      // 6. Verify clean offline boot, controlling SW, and ready offline status UI
       await expect(page.locator("#btn-solo-quick-play")).toBeVisible();
       await expect(page.locator("#btn-daily-challenge")).toBeVisible();
 
@@ -402,13 +431,28 @@ test.describe("Offline PWA reload E2E", () => {
       await expect(page.locator("#header-offline-pill")).toHaveAttribute("data-offline", "true");
       await expect(page.locator("#home-join-offline-notice")).toBeVisible();
       await expect(page.locator("#home-party-offline-notice")).toBeVisible();
+      await expect(page.locator("#home-party-offline-notice")).toHaveAttribute(
+        "data-offline-pack-ready",
+        "true",
+      );
 
-      // 7. Play and score a Solo round completely offline
+      // 7. Play and score a Solo round completely offline (zero prior online play)
       await playAndCompleteSoloRound(page, "דניאל");
       await exitGameToHome(page);
 
-      // 8. Play and score a Daily round completely offline
+      // 8. Play and score a Daily round completely offline (zero prior online play)
       await playAndCompleteDailyRound(page, "נועה");
+      await exitGameToHome(page);
+
+      // 8b. Verify PWA shortcut launches /?mode=solo and /?mode=daily work completely offline
+      await page.goto(`${server.baseUrl}/?mode=solo`, { waitUntil: "load" });
+      await expect(page.locator("#btn-start-game")).toBeVisible({ timeout: 25_000 });
+      await page.locator("#btn-exit-room").click();
+      await expect(page.locator("#btn-solo-quick-play")).toBeVisible();
+
+      await page.goto(`${server.baseUrl}/?mode=daily`, { waitUntil: "load" });
+      await expect(page.locator("#inp-guess")).toBeVisible({ timeout: 25_000 });
+      await expect(page.locator("#input-daily-badge")).toBeVisible();
       await exitGameToHome(page);
 
       expect(pageErrors).toEqual([]);
@@ -473,6 +517,64 @@ test.describe("Offline PWA reload E2E", () => {
       expect(consoleErrors).toEqual([]);
     } finally {
       await context.close();
+    }
+  });
+
+  test("suppresses automatic offline pack warming when saveData is true and shows incomplete banner copy in Hebrew and English", async ({
+    browser,
+  }) => {
+    for (const { lang, locale, expectedFragment } of [
+      {
+        lang: "he",
+        locale: "he-IL",
+        expectedFragment: "ביקור קצר אונליין כדי להשלים הורדה",
+      },
+      {
+        lang: "en",
+        locale: "en-US",
+        expectedFragment: "need a brief online visit to finish downloading",
+      },
+    ]) {
+      const context = await browser.newContext({
+        serviceWorkers: "allow",
+        locale,
+      });
+      await context.addInitScript(() => {
+        Object.defineProperty(navigator, "connection", {
+          configurable: true,
+          value: { saveData: true },
+        });
+      });
+      const page = await context.newPage();
+      const offlinePackRequests: string[] = [];
+      page.on("request", (req) => {
+        if (new URL(req.url()).pathname === "/offline-pack.json") {
+          offlinePackRequests.push(req.url());
+        }
+      });
+
+      try {
+        await page.goto(`${server.baseUrl}/?lang=${lang}`, { waitUntil: "load" });
+        await expect(page.locator("#btn-solo-quick-play")).toBeVisible();
+        await waitForActivatedControllingServiceWorker(page);
+        // Wait past the idle callback window to ensure Save-Data prevents warming
+        await delay(3_500);
+
+        expect(offlinePackRequests).toEqual([]);
+        const hasOfflinePackCache = await page.evaluate(async () => {
+          const keys = await caches.keys();
+          return keys.includes("namesis-offline-pack-v1");
+        });
+        expect(hasOfflinePackCache).toBe(false);
+
+        await context.setOffline(true);
+        const notice = page.locator("#home-party-offline-notice");
+        await expect(notice).toBeVisible();
+        await expect(notice).toHaveAttribute("data-offline-pack-ready", "false");
+        await expect(notice).toContainText(expectedFragment);
+      } finally {
+        await context.close();
+      }
     }
   });
 });

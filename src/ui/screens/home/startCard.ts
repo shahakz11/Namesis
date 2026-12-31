@@ -32,6 +32,7 @@ export interface HomeSoloCheckpointInfo {
 interface HomeStartCardOptions {
   activeCountry: GameCountry;
   deepLinked: boolean;
+  initialOfflinePackReady?: boolean;
   soloCareerStats?: SoloCareerStats | null;
   soloCheckpoint?: HomeSoloCheckpointInfo | null;
   getTrimmedNickname: () => string;
@@ -47,6 +48,7 @@ interface HomeStartCardView {
   soloBtn: HTMLButtonElement;
   createHostBtn: HTMLButtonElement;
   setOffline: (offline: boolean) => void;
+  setOfflinePackReady: (ready: boolean) => void;
 }
 
 export function createHomeStartCard(options: HomeStartCardOptions): HomeStartCardView {
@@ -81,6 +83,11 @@ export function createHomeStartCard(options: HomeStartCardOptions): HomeStartCar
     el("span", { text: t("home.createRoomBtn") }),
   );
 
+  let offlinePackReady = Boolean(options.initialOfflinePackReady);
+  const partyOfflineNoticeText = el("span", {
+    text: t(offlinePackReady ? "offP" : "offPInc"),
+  });
+
   const partyOfflineNotice = el(
     "div",
     {
@@ -88,10 +95,13 @@ export function createHomeStartCard(options: HomeStartCardOptions): HomeStartCar
       className:
         "rounded-2xl border border-amber-400/40 bg-amber-500/12 px-3.5 py-2.5 text-xs sm:text-sm font-semibold text-amber-200 flex items-start gap-2 leading-relaxed",
       attrs: { hidden: true },
-      dataset: { homeOfflineNotice: "party" },
+      dataset: {
+        homeOfflineNotice: "party",
+        offlinePackReady: String(offlinePackReady),
+      },
     },
     icon(WifiOff, "w-4 h-4 text-amber-300 shrink-0 mt-0.5"),
-    el("span", { text: t("offP") }),
+    partyOfflineNoticeText,
   );
 
   let soloStatsStrip: HTMLElement | null = null;
@@ -250,6 +260,11 @@ export function createHomeStartCard(options: HomeStartCardOptions): HomeStartCar
         createHostBtn.removeAttribute("aria-disabled");
       }
       partyOfflineNotice.hidden = !offline;
+    },
+    setOfflinePackReady: (ready: boolean) => {
+      offlinePackReady = ready;
+      partyOfflineNotice.dataset.offlinePackReady = String(ready);
+      partyOfflineNoticeText.textContent = t(ready ? "offP" : "offPInc");
     },
   };
 }
