@@ -1088,6 +1088,21 @@ dialog::backdrop {
   inset-inline-end: 0;
   z-index: 60;
   width: min(18.5rem, calc(100vw - 1.5rem));
+  max-height: calc(
+    100vh -
+    var(--audio-popover-top, calc(4rem + env(safe-area-inset-top, 0px))) -
+    1rem -
+    env(safe-area-inset-bottom, 0px)
+  );
+  /* biome-ignore lint/suspicious/noDuplicateProperties: 100vh fallback before 100dvh */
+  max-height: calc(
+    100dvh -
+    var(--audio-popover-top, calc(4rem + env(safe-area-inset-top, 0px))) -
+    1rem -
+    env(safe-area-inset-bottom, 0px)
+  );
+  overflow-y: auto;
+  overscroll-behavior: contain;
   background: rgba(15, 23, 42, 0.94);
   backdrop-filter: blur(20px);
   -webkit-backdrop-filter: blur(20px);
@@ -1095,6 +1110,16 @@ dialog::backdrop {
   box-shadow:
     0 20px 45px -12px rgba(0, 0, 0, 0.72),
     inset 0 1px 0 0 rgba(255, 255, 255, 0.08);
+}
+
+@media (max-width: 639px) {
+  .namesis-audio-popover {
+    position: fixed;
+    top: var(--audio-popover-top, calc(4rem + env(safe-area-inset-top, 0px)));
+    inset-inline: 0.75rem;
+    width: min(22.5rem, calc(100vw - 1.5rem));
+    margin-inline: auto;
+  }
 }
 
 .namesis-audio-slider {

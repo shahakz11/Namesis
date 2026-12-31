@@ -6,7 +6,8 @@
 import { Music, Volume2, VolumeX, X } from "lucide";
 import type { SoundController } from "@/audio";
 import { t } from "@/i18n";
-import { el, icon, syncActionButton, syncToggleButton } from "../dom";
+import { el, icon, shortcutKeycap, syncActionButton, syncToggleButton } from "../dom";
+import { trapFocusOnTab } from "../focusTrap";
 
 interface AudioPopoverDeps {
   sound: SoundController;
@@ -197,12 +198,7 @@ export function createAudioPopover(deps: AudioPopoverDeps): AudioPopoverControll
         ),
         el("span", { text: muteAllLabel }),
       ),
-      el("kbd", {
-        className:
-          "px-1.5 py-0.5 rounded-md bg-slate-950/70 border border-slate-600/60 text-[11px] font-semibold text-slate-300",
-        attrs: { dir: "ltr" },
-        text: "Alt+M",
-      }),
+      shortcutKeycap("Alt+M", "subtle", { singleKey: false }),
     );
 
     audioMusicLabel.replaceChildren(
@@ -223,6 +219,14 @@ export function createAudioPopover(deps: AudioPopoverDeps): AudioPopoverControll
     audioSfxSlider.setAttribute("aria-valuetext", `${sfxPct}%`);
   };
 
+  const syncPopoverPosition = (): void => {
+    const rect = muteBtn.getBoundingClientRect();
+    if (rect.height > 0) {
+      const topPx = Math.max(12, Math.round(rect.bottom + 8));
+      audioPopover.style.setProperty("--audio-popover-top", `${topPx}px`);
+    }
+  };
+
   const close = (opts: { restoreFocus?: boolean } = {}): void => {
     if (!audioPopoverOpen) return;
     audioPopoverOpen = false;
@@ -237,6 +241,7 @@ export function createAudioPopover(deps: AudioPopoverDeps): AudioPopoverControll
     if (isClosedOut()) return;
     audioPopoverOpen = true;
     sync();
+    syncPopoverPosition();
     audioPopover.hidden = false;
     muteBtn.setAttribute("aria-expanded", "true");
     audioMuteAllBtn.focus({ preventScroll: true });
@@ -288,7 +293,31 @@ export function createAudioPopover(deps: AudioPopoverDeps): AudioPopoverControll
     }
     close();
   };
+
+  const onDocumentKeyDown = (ev: KeyboardEvent): void => {
+    if (!audioPopoverOpen || isClosedOut() || ev.defaultPrevented) return;
+    if (ev.key !== "Tab") return;
+    if (document.querySelector("dialog[open]")) return;
+    trapFocusOnTab(ev, audioPopover);
+  };
+
+  const onAnchorFocusOut = (ev: FocusEvent): void => {
+    if (!audioPopoverOpen || isClosedOut()) return;
+    const nextTarget = ev.relatedTarget;
+    if (nextTarget instanceof Node && !audioAnchor.contains(nextTarget)) {
+      close();
+    }
+  };
+
+  const onWindowResize = (): void => {
+    if (!audioPopoverOpen || isClosedOut()) return;
+    syncPopoverPosition();
+  };
+
   document.addEventListener("pointerdown", onAudioPopoverOutsidePointerDown);
+  document.addEventListener("keydown", onDocumentKeyDown);
+  audioAnchor.addEventListener("focusout", onAnchorFocusOut);
+  window.addEventListener("resize", onWindowResize);
 
   sync();
 
@@ -297,6 +326,9 @@ export function createAudioPopover(deps: AudioPopoverDeps): AudioPopoverControll
     localDisposed = true;
     close();
     document.removeEventListener("pointerdown", onAudioPopoverOutsidePointerDown);
+    document.removeEventListener("keydown", onDocumentKeyDown);
+    audioAnchor.removeEventListener("focusout", onAnchorFocusOut);
+    window.removeEventListener("resize", onWindowResize);
   };
 
   return {
