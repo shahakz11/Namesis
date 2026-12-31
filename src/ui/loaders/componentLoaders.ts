@@ -5,7 +5,7 @@
 import { createLazyModuleLoader, DEFERRED_I18N, type LazyModuleLoader } from "../lazyLoader";
 
 type AvatarPickerModule = typeof import("../components/avatarPicker");
-type NameInsightsCardModule = typeof import("../components/nameInsightsCard");
+type NameInsightsCardModule = typeof import("../components/nameInsights/nameInsightsCard");
 type ReactionsModule = typeof import("../components/reactions");
 type HostStatusBannerModule = typeof import("../components/hostStatusBanner");
 type DailyChallengeBannerModule = typeof import("../components/dailyChallengeBanner");
@@ -25,7 +25,7 @@ export const avatarPickerLoader: LazyModuleLoader<AvatarPickerModule> =
 export const nameInsightsCardLoader: LazyModuleLoader<NameInsightsCardModule> =
   createLazyModuleLoader<NameInsightsCardModule>(
     "nameInsightsCard",
-    () => import("../components/nameInsightsCard"),
+    () => import("../components/nameInsights/nameInsightsCard"),
     DEFERRED_I18N,
   );
 

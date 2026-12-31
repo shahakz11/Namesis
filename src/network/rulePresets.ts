@@ -6,6 +6,7 @@
  * inflating the initial landing bundle.
  */
 
+import { IL_ACTIVE_CONSTRAINT_IDS, US_ACTIVE_CONSTRAINT_IDS } from "@/engine/activeConstraintIds";
 import { classifyErrorKind, reportDiagnostic } from "@/telemetry/diagnostics";
 import {
   type ConstraintId,
@@ -62,54 +63,6 @@ interface DeleteRulePresetResult {
   ok: boolean;
   reason?: "not_found" | "storage_failed";
 }
-
-/**
- * Canonical ordered list of the 17 active (non-`none`) Israel constraints.
- * Used for compact stateless bitmask encoding in `?preset=` URLs and localStorage validation
- * without importing the full `src/engine/constraints` module into the entry bundle.
- */
-const IL_ACTIVE_CONSTRAINT_IDS: readonly ConstraintId[] = Object.freeze([
-  "starts_alef",
-  "starts_yod",
-  "starts_shin",
-  "starts_mem",
-  "starts_ayin",
-  "short_3",
-  "long_5",
-  "ends_he",
-  "ends_vowel",
-  "unisex",
-  "ends_final_letter",
-  "no_repeated_letters",
-  "has_repeated_letter",
-  "no_yod_vav",
-  "contains_het_or_tet",
-  "contains_el_or_yah",
-  "starts_rare_letter",
-]);
-
-/**
- * Canonical ordered list of the 17 active (non-`none`) US constraints.
- */
-const US_ACTIVE_CONSTRAINT_IDS: readonly ConstraintId[] = Object.freeze([
-  "starts_a",
-  "starts_j",
-  "starts_m",
-  "starts_s",
-  "starts_c",
-  "short_4",
-  "long_7",
-  "ends_a",
-  "ends_vowel",
-  "unisex",
-  "ends_consonant",
-  "no_repeated_letters",
-  "has_double_letter",
-  "no_e_or_a",
-  "contains_rare_letter",
-  "ends_y",
-  "starts_rare_letter",
-]);
 
 export function getActiveConstraintIdsForCountry(
   country: CountryCode = "IL",
