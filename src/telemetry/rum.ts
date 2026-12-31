@@ -676,8 +676,38 @@ export function initRumTelemetry(options: RumInitOptions = {}): () => void {
     (() => import("web-vitals") as unknown as Promise<WebVitalsModuleLike>);
   const scheduleIdle = options.scheduleIdle ?? defaultScheduleIdle;
 
-  const cancelIdle = scheduleIdle(() => {
-    if (state.disposed) return;
+  let cancelIdle: (() => void) | null = null;
+  let onOnline: (() => void) | null = null;
+  let webVitalsRequested = false;
+
+  const isOffline = (): boolean => typeof navigator !== "undefined" && navigator.onLine === false;
+
+  const removeOnlineListener = (): void => {
+    if (onOnline && typeof window !== "undefined") {
+      window.removeEventListener("online", onOnline);
+    }
+    onOnline = null;
+  };
+
+  const attachOnlineRetry = (): void => {
+    if (state.disposed || webVitalsRequested || onOnline || typeof window === "undefined") {
+      return;
+    }
+    onOnline = () => {
+      removeOnlineListener();
+      if (state.disposed || webVitalsRequested) return;
+      scheduleWebVitalsLoad();
+    };
+    window.addEventListener("online", onOnline, { once: true });
+  };
+
+  const runWebVitalsLoad = (): void => {
+    if (state.disposed || webVitalsRequested) return;
+    if (isOffline()) {
+      attachOnlineRetry();
+      return;
+    }
+    webVitalsRequested = true;
     void loadWebVitals()
       .then((mod) => {
         if (state.disposed || !mod) return;
@@ -694,12 +724,29 @@ export function initRumTelemetry(options: RumInitOptions = {}): () => void {
       .catch(() => {
         // benign-catch: silently ignore dynamic web-vitals import failures
       });
-  });
+  };
+
+  const scheduleWebVitalsLoad = (): void => {
+    if (state.disposed || webVitalsRequested) return;
+    if (isOffline()) {
+      attachOnlineRetry();
+      return;
+    }
+    cancelIdle?.();
+    cancelIdle = scheduleIdle(() => {
+      cancelIdle = null;
+      runWebVitalsLoad();
+    });
+  };
+
+  scheduleWebVitalsLoad();
 
   const dispose = (): void => {
     if (state.disposed) return;
     state.disposed = true;
-    cancelIdle();
+    cancelIdle?.();
+    cancelIdle = null;
+    removeOnlineListener();
     if (typeof document !== "undefined") {
       document.removeEventListener("visibilitychange", onVisibilityChange);
     }

@@ -108,6 +108,7 @@ describe("PWA service worker build output and precache manifest", () => {
       "assets/invitePanel-",
       "assets/reactions-",
       "assets/kickPlayerButton-",
+      "assets/hostStatusBanner-",
     ];
     for (const substring of requiredSubstrings) {
       expect(
@@ -128,7 +129,6 @@ describe("PWA service worker build output and precache manifest", () => {
       "assets/qrcode-",
       "assets/clientTransport-",
       "assets/transportHelpers-",
-      "assets/hostStatusBanner-",
       "assets/web-vitals-",
     ];
     for (const substring of excludedOptionalSubstrings) {
