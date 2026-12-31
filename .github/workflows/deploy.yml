@@ -203,6 +203,8 @@ jobs:
             "public/robots.txt",
             "scripts/",
             "scripts/sync-branch-protection.mjs",
+            "monitoring/",
+            "monitoring/config.json",
             "biome-plugins/",
             "biome-plugins/no-untagged-bare-catch.grit",
             ".husky/",
@@ -330,18 +332,40 @@ jobs:
       - name: Archive hidden sourcemaps as private CI artifact
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: sourcemaps-${{ github.sha }}
+          name: sourcemaps-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
           path: dist/**/*.map
           retention-days: 30
           if-no-files-found: error
 
-      - name: Strip sourcemaps from deployed dist bundle
+      - name: Verify hidden sourcemaps and strip from deployed dist bundle
         run: |
-          find dist -type f -name '*.map' -delete
-          if [ -n "$(find dist -type f -name '*.map' -print -quit)" ]; then
-            echo "::error::Found leftover .map files in dist/ before Cloud Run deploy."
-            exit 1
-          fi
+          python3 - <<'PY'
+          import pathlib
+          import sys
+
+          dist = pathlib.Path("dist")
+          maps = list(dist.rglob("*.map"))
+          if not maps:
+            sys.exit("Expected hidden sourcemap .map files in dist/ after build")
+
+          js_files = list((dist / "assets").glob("*.js"))
+          if not js_files:
+            sys.exit("Expected compiled JS assets in dist/assets/ after build")
+
+          for js_file in js_files:
+            content = js_file.read_text(encoding="utf-8", errors="ignore")
+            if "sourceMappingURL=" in content:
+              sys.exit(f"Hidden sourcemap violation: {js_file} contains sourceMappingURL=")
+
+          for map_file in maps:
+            map_file.unlink()
+
+          remaining = list(dist.rglob("*.map"))
+          if remaining:
+            sys.exit(f"Expected zero .map files in dist/ after stripping, found {len(remaining)}")
+
+          print(f"Verified {len(maps)} hidden sourcemaps generated and stripped cleanly from dist/")
+          PY
 
       - name: Generate SHA-256 release checksum manifest
         env:
@@ -372,7 +396,7 @@ jobs:
       - name: Upload SHA-256 release checksum manifest
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: release-checksums-${{ github.sha }}
+          name: release-checksums-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/release-checksums.sha256
           retention-days: 30
           if-no-files-found: error
@@ -385,6 +409,9 @@ jobs:
       - name: Prune devDependencies
         run: npm prune --omit=dev
 
+      - name: Smoke check compiled server
+        run: npm run smoke:server
+
       - name: Authenticate to Google Cloud
         uses: google-github-actions/auth@9f7340860df7cdfaba9f643d21e26ff0024a5e77 # v3.1.0
         with:
@@ -396,10 +423,12 @@ jobs:
         with:
           install_components: alpha
 
-      - name: Deploy to Cloud Run
+      - name: Deploy staged Cloud Run revision (--no-traffic)
+        id: deploy_canary
         env:
           CLOUDSDK_CORE_INTERACTIVE_UX_STYLE: OFF
         run: |
+          set -euo pipefail
           gcloud alpha run deploy "${CLOUD_RUN_SERVICE}" \
             --project="${GCP_PROJECT_ID}" \
             --source . \
@@ -412,6 +441,8 @@ jobs:
             --concurrency=250 \
             --timeout=3600s \
             --no-cpu-boost \
+            --no-traffic \
+            --tag="canary-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" \
             --update-env-vars="GOOGLE_CLOUD_PROJECT=${GCP_PROJECT_ID}" \
             --update-secrets="RELAY_LOG_HASH_SALT=RELAY_LOG_HASH_SALT:latest" \
             --startup-probe=httpGet.path=/api/ready,initialDelaySeconds=0,timeoutSeconds=3,periodSeconds=10,failureThreshold=3 \
@@ -419,20 +450,59 @@ jobs:
             --labels=managed-by=antigravity \
             --quiet
 
-      - name: Smoke check deployed Cloud Run service
+      - name: Resolve staged Cloud Run revision and tagged URL
+        id: resolve_canary
         env:
           CLOUDSDK_CORE_INTERACTIVE_UX_STYLE: OFF
         run: |
-          SERVICE_URL="$(gcloud run services describe "${CLOUD_RUN_SERVICE}" \
+          set -euo pipefail
+          CANARY_TAG="canary-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          SERVICE_JSON="$(gcloud run services describe "${CLOUD_RUN_SERVICE}" \
             --project="${GCP_PROJECT_ID}" \
             --region="${GCP_REGION}" \
-            --format='value(status.url)')"
-          if [ -z "${SERVICE_URL}" ]; then
-            echo "::error::Failed to resolve Cloud Run service URL for ${CLOUD_RUN_SERVICE}."
+            --format=json)"
+          NEW_REVISION="$(printf '%s' "${SERVICE_JSON}" | jq -r --arg tag "${CANARY_TAG}" 'first(.status.traffic[]? | select(.tag == $tag) | .revisionName) // empty')"
+          TAGGED_URL="$(printf '%s' "${SERVICE_JSON}" | jq -r --arg tag "${CANARY_TAG}" 'first(.status.traffic[]? | select(.tag == $tag) | .url) // empty')"
+          if [ -z "${NEW_REVISION}" ] || [ -z "${TAGGED_URL}" ]; then
+            echo "::error::Failed to resolve staged Cloud Run revision or tagged URL for tag ${CANARY_TAG} on ${CLOUD_RUN_SERVICE}."
             exit 1
           fi
+          {
+            echo "new_revision=${NEW_REVISION}"
+            echo "tagged_url=${TAGGED_URL}"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Smoke check staged Cloud Run revision
+        env:
+          TAGGED_URL: ${{ steps.resolve_canary.outputs.tagged_url }}
+        run: |
+          set -euo pipefail
           node scripts/smoke-check-server.mjs \
-            --url "${SERVICE_URL}" \
+            --url "${TAGGED_URL}" \
             --retries 10 \
             --retry-delay-ms 3000 \
             --timeout-ms 10000
+
+      - name: Promote verified Cloud Run revision to 100% traffic
+        env:
+          CLOUDSDK_CORE_INTERACTIVE_UX_STYLE: OFF
+          NEW_REVISION: ${{ steps.resolve_canary.outputs.new_revision }}
+        run: |
+          set -euo pipefail
+          gcloud run services update-traffic "${CLOUD_RUN_SERVICE}" \
+            --project="${GCP_PROJECT_ID}" \
+            --region="${GCP_REGION}" \
+            --to-revisions="${NEW_REVISION}=100" \
+            --quiet
+
+      - name: Remove temporary canary tag
+        if: always() && steps.deploy_canary.outcome == 'success'
+        env:
+          CLOUDSDK_CORE_INTERACTIVE_UX_STYLE: OFF
+        run: |
+          set -euo pipefail
+          gcloud run services update-traffic "${CLOUD_RUN_SERVICE}" \
+            --project="${GCP_PROJECT_ID}" \
+            --region="${GCP_REGION}" \
+            --remove-tags="canary-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" \
+            --quiet

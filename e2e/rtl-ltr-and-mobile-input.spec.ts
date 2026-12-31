@@ -1,0 +1,383 @@
+import { expect, type Page, test } from "@playwright/test";
+
+type UiLocale = "he" | "en";
+type GameCountry = "IL" | "US";
+
+interface LocaleCountryCase {
+  readonly locale: UiLocale;
+  readonly expectedUiDir: "rtl" | "ltr";
+  readonly country: GameCountry;
+  readonly expectedCountryDir: "rtl" | "ltr";
+  readonly expectedCountryLang: "he" | "en";
+  readonly sampleName: string;
+}
+
+const LOCALE_COUNTRY_CASES: readonly LocaleCountryCase[] = [
+  {
+    locale: "he",
+    expectedUiDir: "rtl",
+    country: "IL",
+    expectedCountryDir: "rtl",
+    expectedCountryLang: "he",
+    sampleName: "דנה",
+  },
+  {
+    locale: "he",
+    expectedUiDir: "rtl",
+    country: "US",
+    expectedCountryDir: "ltr",
+    expectedCountryLang: "en",
+    sampleName: "Emma",
+  },
+  {
+    locale: "en",
+    expectedUiDir: "ltr",
+    country: "US",
+    expectedCountryDir: "ltr",
+    expectedCountryLang: "en",
+    sampleName: "Emma",
+  },
+  {
+    locale: "en",
+    expectedUiDir: "ltr",
+    country: "IL",
+    expectedCountryDir: "rtl",
+    expectedCountryLang: "he",
+    sampleName: "דנה",
+  },
+];
+
+const MIN_TOUCH_TARGET_PX = 44;
+
+async function blockExternalNetwork(page: Page): Promise<void> {
+  await page.route("**/*", (route) => {
+    const url = route.request().url();
+    if (
+      url.startsWith("http://127.0.0.1") ||
+      url.startsWith("http://localhost") ||
+      url.startsWith("data:") ||
+      url.startsWith("blob:")
+    ) {
+      return route.continue();
+    }
+    return route.abort();
+  });
+}
+
+async function assertNoHorizontalOverflow(page: Page): Promise<void> {
+  const metrics = await page.evaluate(() => ({
+    scrollWidth: document.documentElement.scrollWidth,
+    clientWidth: document.documentElement.clientWidth,
+  }));
+  expect(metrics.scrollWidth).toBeLessThanOrEqual(metrics.clientWidth);
+}
+
+async function assertTouchTargetSize(page: Page, selector: string): Promise<void> {
+  const locator = page.locator(selector);
+  await expect(locator).toBeVisible();
+  const rect = await locator.evaluate((el) => {
+    const r = el.getBoundingClientRect();
+    return { width: r.width, height: r.height };
+  });
+  expect(
+    rect.width,
+    `${selector} width should be >= ${MIN_TOUCH_TARGET_PX}px`,
+  ).toBeGreaterThanOrEqual(MIN_TOUCH_TARGET_PX);
+  expect(
+    rect.height,
+    `${selector} height should be >= ${MIN_TOUCH_TARGET_PX}px`,
+  ).toBeGreaterThanOrEqual(MIN_TOUCH_TARGET_PX);
+}
+
+async function enterOfflineInputRound(page: Page): Promise<void> {
+  const soloBtn = page.locator("#btn-solo-quick-play");
+  await expect(soloBtn).toBeVisible();
+  await soloBtn.click();
+
+  const guessInput = page.locator("#inp-guess");
+  const startGameBtn = page.locator("#btn-start-game");
+
+  await Promise.race([
+    guessInput.waitFor({ state: "visible", timeout: 15_000 }),
+    startGameBtn.waitFor({ state: "visible", timeout: 15_000 }),
+  ]);
+
+  if (await startGameBtn.isVisible()) {
+    await startGameBtn.click();
+  }
+
+  await expect(guessInput).toBeVisible({ timeout: 15_000 });
+}
+
+test.beforeEach(async ({ page }) => {
+  await blockExternalNetwork(page);
+});
+
+test.describe("RTL/LTR switching and cross-locale input direction", () => {
+  test("live-switches between he/en and IL/US on home screen with aligned layout and zero overflow", async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await page.goto("/?lang=he&country=IL");
+
+    const langSwitcher = page.locator("#btn-lang-switcher");
+    const countrySelector = page.locator("#home-country-selector");
+    const ilBtn = page.locator("#btn-home-country-IL");
+    const usBtn = page.locator("#btn-home-country-US");
+
+    await expect(langSwitcher).toBeVisible();
+    await expect(countrySelector).toBeVisible();
+
+    const verifyHomeLocaleState = async (
+      expectedLocale: UiLocale,
+      expectedDir: "rtl" | "ltr",
+      expectedCountry: GameCountry,
+    ): Promise<void> => {
+      await expect(page.locator("html")).toHaveAttribute("lang", expectedLocale);
+      await expect(page.locator("html")).toHaveAttribute("dir", expectedDir);
+      await expect(langSwitcher).toHaveAttribute("data-ui-locale", expectedLocale);
+      await expect(page.locator(`#btn-home-country-${expectedCountry}`)).toHaveAttribute(
+        "aria-pressed",
+        "true",
+      );
+
+      const directions = await page.evaluate(() => {
+        const htmlDir = getComputedStyle(document.documentElement).direction;
+        const appEl = document.querySelector("#app");
+        const selectorEl = document.querySelector("#home-country-selector");
+        return {
+          htmlDir,
+          appDir: appEl ? getComputedStyle(appEl).direction : null,
+          selectorDir: selectorEl ? getComputedStyle(selectorEl).direction : null,
+        };
+      });
+
+      expect(directions.htmlDir).toBe(expectedDir);
+      expect(directions.appDir).toBe(expectedDir);
+      expect(directions.selectorDir).toBe(expectedDir);
+
+      // Verify real horizontal alignment in the country selector reflects RTL vs LTR
+      const [ilRect, usRect] = await Promise.all([
+        ilBtn.evaluate((el) => {
+          const r = el.getBoundingClientRect();
+          return { left: r.left, right: r.right };
+        }),
+        usBtn.evaluate((el) => {
+          const r = el.getBoundingClientRect();
+          return { left: r.left, right: r.right };
+        }),
+      ]);
+
+      if (expectedDir === "rtl") {
+        expect(ilRect.left).toBeGreaterThanOrEqual(usRect.right - 1);
+      } else {
+        expect(usRect.left).toBeGreaterThanOrEqual(ilRect.right - 1);
+      }
+
+      await assertNoHorizontalOverflow(page);
+    };
+
+    // 1. Initial: he + IL
+    await verifyHomeLocaleState("he", "rtl", "IL");
+
+    // 2. Switch country to US -> he + US
+    await usBtn.click();
+    await verifyHomeLocaleState("he", "rtl", "US");
+
+    // 3. Switch language to en -> en + US
+    await langSwitcher.click();
+    await verifyHomeLocaleState("en", "ltr", "US");
+
+    // 4. Switch country to IL -> en + IL
+    await ilBtn.click();
+    await verifyHomeLocaleState("en", "ltr", "IL");
+
+    // 5. Switch language back to he -> he + IL
+    await langSwitcher.click();
+    await verifyHomeLocaleState("he", "rtl", "IL");
+  });
+
+  for (const scenario of LOCALE_COUNTRY_CASES) {
+    test(`switches #inp-guess dir and lang on typing for ${scenario.locale}+${scenario.country}`, async ({
+      page,
+    }) => {
+      await page.setViewportSize({ width: 1280, height: 800 });
+      await page.goto(`/?lang=${scenario.locale}&country=${scenario.country}`);
+
+      await expect(page.locator("html")).toHaveAttribute("lang", scenario.locale);
+      await expect(page.locator("html")).toHaveAttribute("dir", scenario.expectedUiDir);
+      await expect(page.locator(`#btn-home-country-${scenario.country}`)).toHaveAttribute(
+        "aria-pressed",
+        "true",
+      );
+
+      await enterOfflineInputRound(page);
+
+      const inputScreen = page.locator(".input-screen");
+      const guessInput = page.locator("#inp-guess");
+      await expect(inputScreen).toBeVisible();
+      await assertNoHorizontalOverflow(page);
+
+      const screenDirection = await inputScreen.evaluate((el) => getComputedStyle(el).direction);
+      expect(screenDirection).toBe(scenario.expectedUiDir);
+
+      // Empty input uses active UI locale dir and lang
+      await expect(guessInput).toHaveValue("");
+      await expect(guessInput).toHaveAttribute("dir", scenario.expectedUiDir);
+      await expect(guessInput).toHaveAttribute("lang", scenario.locale);
+      expect(await guessInput.evaluate((el) => getComputedStyle(el).direction)).toBe(
+        scenario.expectedUiDir,
+      );
+
+      // Typing switches #inp-guess to dataset country script dir and lang
+      await guessInput.fill(scenario.sampleName);
+      await expect(guessInput).toHaveAttribute("dir", scenario.expectedCountryDir);
+      await expect(guessInput).toHaveAttribute("lang", scenario.expectedCountryLang);
+      expect(await guessInput.evaluate((el) => getComputedStyle(el).direction)).toBe(
+        scenario.expectedCountryDir,
+      );
+
+      // Clearing input reverts #inp-guess to active UI locale dir and lang
+      await guessInput.fill("");
+      await expect(guessInput).toHaveAttribute("dir", scenario.expectedUiDir);
+      await expect(guessInput).toHaveAttribute("lang", scenario.locale);
+      expect(await guessInput.evaluate((el) => getComputedStyle(el).direction)).toBe(
+        scenario.expectedUiDir,
+      );
+
+      await assertNoHorizontalOverflow(page);
+    });
+  }
+});
+
+test.describe("Mobile portrait and compact landscape input layout", () => {
+  test("portrait (390x844) preserves non-compact layout, 44x44px touch targets, and zero overflow", async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.goto("/?lang=he&country=IL");
+
+    await assertNoHorizontalOverflow(page);
+    await assertTouchTargetSize(page, "#btn-lang-switcher");
+    await assertTouchTargetSize(page, "#btn-home-country-IL");
+    await assertTouchTargetSize(page, "#btn-home-country-US");
+
+    await enterOfflineInputRound(page);
+
+    const inputScreen = page.locator(".input-screen");
+    await expect(inputScreen).toHaveAttribute("data-compact-mobile", "false");
+    await assertNoHorizontalOverflow(page);
+
+    await assertTouchTargetSize(page, "#inp-guess");
+    await assertTouchTargetSize(page, "#btn-submit-guess");
+    await assertTouchTargetSize(page, "#btn-lang-switcher");
+  });
+
+  test("compact landscape (667x375) activates compact mode, clears sticky header on focus, and meets 44x44px touch targets", async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 667, height: 375 });
+    await page.goto("/?lang=he&country=IL");
+
+    await assertNoHorizontalOverflow(page);
+    await assertTouchTargetSize(page, "#btn-lang-switcher");
+    await assertTouchTargetSize(page, "#btn-home-country-IL");
+    await assertTouchTargetSize(page, "#btn-home-country-US");
+
+    await enterOfflineInputRound(page);
+
+    const inputScreen = page.locator(".input-screen");
+    const stickyHeader = page.locator(".input-sticky-header");
+    const guessInput = page.locator("#inp-guess");
+
+    await expect(inputScreen).toHaveAttribute("data-compact-mobile", "true");
+    await expect(stickyHeader).toBeVisible();
+    await assertNoHorizontalOverflow(page);
+
+    await assertTouchTargetSize(page, "#inp-guess");
+    await assertTouchTargetSize(page, "#btn-submit-guess");
+    await assertTouchTargetSize(page, "#btn-lang-switcher");
+
+    // Focus #inp-guess and verify real bounding-box clearance below .input-sticky-header
+    await guessInput.scrollIntoViewIfNeeded();
+    await guessInput.focus();
+    await guessInput.fill("דנה");
+
+    // Allow rAF-scheduled sticky header offset sync to settle
+    await page.evaluate(
+      () =>
+        new Promise<void>((resolve) => {
+          requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
+        }),
+    );
+
+    const geometry = await page.evaluate(() => {
+      const header = document.querySelector(".input-sticky-header");
+      const input = document.querySelector("#inp-guess");
+      if (!header || !input) {
+        return null;
+      }
+      const headerRect = header.getBoundingClientRect();
+      const inputRect = input.getBoundingClientRect();
+      return {
+        headerTop: headerRect.top,
+        headerBottom: headerRect.bottom,
+        headerHeight: headerRect.height,
+        inputTop: inputRect.top,
+        inputBottom: inputRect.bottom,
+        viewportHeight: window.innerHeight,
+      };
+    });
+
+    expect(geometry).not.toBeNull();
+    if (geometry) {
+      expect(geometry.headerHeight).toBeGreaterThan(0);
+      expect(geometry.inputTop).toBeGreaterThanOrEqual(geometry.headerBottom);
+      expect(geometry.inputBottom).toBeLessThanOrEqual(geometry.viewportHeight);
+    }
+  });
+
+  test("overflowing modal in short mobile viewport (667x375) toggles scroll fade before and after scrolling to bottom", async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 667, height: 375 });
+    await page.goto("/?lang=he&country=IL");
+
+    const helpBtn = page.locator("#btn-how-to-play");
+    await expect(helpBtn).toBeVisible();
+    await helpBtn.click();
+
+    const dialog = page.locator("dialog.namesis-dialog[open]");
+    const scrollWrapper = dialog.locator(".namesis-dialog-scroll-wrapper");
+    const scrollBody = dialog.locator(".namesis-dialog-scroll-body");
+    const scrollFade = dialog.locator(".namesis-dialog-scroll-fade");
+
+    await expect(dialog).toBeVisible();
+    await expect(scrollBody).toBeVisible();
+
+    // Confirm the modal body actually overflows in this short viewport
+    const overflowMetrics = await scrollBody.evaluate((el) => ({
+      scrollHeight: el.scrollHeight,
+      clientHeight: el.clientHeight,
+    }));
+    expect(overflowMetrics.scrollHeight).toBeGreaterThan(overflowMetrics.clientHeight);
+
+    // Before scrolling: scroll fade should be active and visible
+    await expect(scrollWrapper).toHaveAttribute("data-scroll-fade", "true");
+    await expect
+      .poll(async () => scrollFade.evaluate((el) => getComputedStyle(el).opacity))
+      .toBe("1");
+
+    // Scroll to the bottom of the dialog body
+    await scrollBody.evaluate((el) => {
+      el.scrollTop = el.scrollHeight;
+      el.dispatchEvent(new Event("scroll"));
+    });
+
+    // After scrolling to the bottom: scroll fade should deactivate and hide
+    await expect(scrollWrapper).toHaveAttribute("data-scroll-fade", "false");
+    await expect
+      .poll(async () => scrollFade.evaluate((el) => getComputedStyle(el).opacity))
+      .toBe("0");
+  });
+});

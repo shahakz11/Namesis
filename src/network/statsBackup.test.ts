@@ -416,5 +416,82 @@ describe("statsBackup", () => {
     const result = applyStatsBackup(envelope, "replace");
     expect(result.ok).toBe(false);
     expect(result.quotaWarning).toBe(true);
+    expect(result.status).toBe("failed");
+    expect(result.failureReason).toBe("quota_exceeded");
+    expect(result.attemptedWrites).toBe(2);
+    expect(result.persistedWrites).toBe(0);
+  });
+
+  it("reports failed with storage_unavailable when localStorage is unavailable", () => {
+    const envelope = collectLocalStatsBackup(1_775_500_000_000);
+    envelope.countries.IL.daily = makeDailyStorage([makeDailyResult("2026-04-01", 300)]);
+
+    const localStorageDesc = Object.getOwnPropertyDescriptor(window, "localStorage");
+    Object.defineProperty(window, "localStorage", {
+      configurable: true,
+      get() {
+        throw new DOMException("Blocked", "SecurityError");
+      },
+    });
+
+    try {
+      const result = applyStatsBackup(envelope, "merge");
+      expect(result.ok).toBe(false);
+      expect(result.status).toBe("failed");
+      expect(result.failureReason).toBe("storage_unavailable");
+      expect(result.quotaWarning).toBe(false);
+      expect(result.attemptedWrites).toBe(0);
+      expect(result.persistedWrites).toBe(0);
+    } finally {
+      if (localStorageDesc) {
+        Object.defineProperty(window, "localStorage", localStorageDesc);
+      }
+    }
+  });
+
+  it("reports partial when some keys persist and another fails due to quota", () => {
+    const envelope = collectLocalStatsBackup(1_775_500_000_000);
+    envelope.countries.IL.daily = makeDailyStorage([makeDailyResult("2026-04-01", 300)]);
+    envelope.countries.IL.solo = makeSoloStats();
+
+    const origSetItem = Storage.prototype.setItem;
+    const quotaErr = new DOMException("Quota exceeded", "QuotaExceededError");
+    vi.spyOn(Storage.prototype, "setItem").mockImplementation(function (
+      this: Storage,
+      key: string,
+      value: string,
+    ) {
+      if (key.includes("solo_career_stats")) {
+        throw quotaErr;
+      }
+      origSetItem.call(this, key, value);
+    });
+
+    const result = applyStatsBackup(envelope, "merge");
+    expect(result.ok).toBe(false);
+    expect(result.status).toBe("partial");
+    expect(result.failureReason).toBe("quota_exceeded");
+    expect(result.quotaWarning).toBe(true);
+    expect(result.attemptedWrites).toBe(2);
+    expect(result.persistedWrites).toBe(1);
+    expect(Object.keys(loadDailyChallengeState(undefined, "IL").history)).toEqual(["2026-04-01"]);
+    expect(loadSoloCareerStats("IL")).toBeNull();
+  });
+
+  it("tracks profile persistence failures instead of falsely reporting restored", () => {
+    const envelope = collectLocalStatsBackup(1_775_500_000_000);
+    envelope.profile = { nickname: "Tamar", avatar: { emoji: "🦊", color: "indigo" } };
+
+    const quotaErr = new DOMException("Quota exceeded", "QuotaExceededError");
+    vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
+      throw quotaErr;
+    });
+
+    const result = applyStatsBackup(envelope, "merge");
+    expect(result.ok).toBe(false);
+    expect(result.status).toBe("failed");
+    expect(result.failureReason).toBe("quota_exceeded");
+    expect(result.attemptedWrites).toBe(1);
+    expect(result.persistedWrites).toBe(0);
   });
 });

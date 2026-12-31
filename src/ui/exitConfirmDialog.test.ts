@@ -27,7 +27,7 @@ import { mountNamesisApp } from "./app";
 import * as avatarPicker from "./components/avatarPicker";
 import * as dailyChallengeBanner from "./components/dailyChallengeBanner";
 import * as hostStatusBanner from "./components/hostStatusBanner";
-import * as nameInsightsCard from "./components/nameInsightsCard";
+import * as nameInsightsCard from "./components/nameInsights/nameInsightsCard";
 import * as reactions from "./components/reactions";
 import * as soloCareerStrip from "./components/soloCareerStrip";
 import { openExitConfirmModal } from "./exitConfirmDialog";

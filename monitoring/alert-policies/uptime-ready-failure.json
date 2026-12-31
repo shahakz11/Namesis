@@ -1,0 +1,40 @@
+{
+  "displayName": "[Namesis] Uptime Check Failure (/api/ready)",
+  "documentation": {
+    "content": "The HTTPS uptime check for `/api/ready` on Cloud Run service `namesis` (`europe-west3`, project `famous-continuum-5c43l`) failed across multiple probe regions for at least 2 minutes.\n\nInspect Cloud Logging: https://console.cloud.google.com/logs/query;query=resource.type%3D%22cloud_run_revision%22%0Aresource.labels.service_name%3D%22namesis%22%0Aresource.labels.location%3D%22europe-west3%22?project=famous-continuum-5c43l",
+    "mimeType": "text/markdown"
+  },
+  "userLabels": {
+    "managed_by": "namesis-monitoring-sync",
+    "service": "namesis",
+    "severity": "critical"
+  },
+  "combiner": "OR",
+  "enabled": true,
+  "notificationChannels": [],
+  "conditions": [
+    {
+      "displayName": "Multi-region /api/ready uptime check failures > 1",
+      "conditionThreshold": {
+        "filter": "metric.type=\"monitoring.googleapis.com/uptime_check/check_passed\" AND resource.type=\"uptime_url\" AND metric.labels.check_id=\"${UPTIME_CHECK_ID:ready-https}\"",
+        "aggregations": [
+          {
+            "alignmentPeriod": "60s",
+            "perSeriesAligner": "ALIGN_NEXT_OLDER",
+            "crossSeriesReducer": "REDUCE_COUNT_FALSE",
+            "groupByFields": ["resource.label.host"]
+          }
+        ],
+        "comparison": "COMPARISON_GT",
+        "thresholdValue": 1,
+        "duration": "120s",
+        "trigger": {
+          "count": 1
+        }
+      }
+    }
+  ],
+  "alertStrategy": {
+    "autoClose": "1800s"
+  }
+}

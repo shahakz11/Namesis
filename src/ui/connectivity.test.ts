@@ -12,7 +12,7 @@ import { resetI18nForTests, setLocale, t } from "@/i18n";
 import type { ClientReconnectState, createClientTransport } from "@/network/clientTransport";
 import { getActiveAnnouncerElement } from "./announcer";
 import { mountNamesisApp } from "./app";
-import { createNameInsightsCard } from "./components/nameInsightsCard";
+import { createNameInsightsCard } from "./components/nameInsights/nameInsightsCard";
 import { createConnectivityController, isBrowserOffline } from "./connectivity";
 import { createHomeScreen } from "./screens/home";
 

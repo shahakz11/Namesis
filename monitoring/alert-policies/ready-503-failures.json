@@ -1,0 +1,39 @@
+{
+  "displayName": "[Namesis] Readiness Check HTTP 503 Failures",
+  "documentation": {
+    "content": "The `/api/ready` endpoint on Cloud Run service `namesis` (`europe-west3`, project `famous-continuum-5c43l`) logged HTTP 503 `SERVICE_UNAVAILABLE` readiness failures.\n\nInspect Cloud Logging: https://console.cloud.google.com/logs/query;query=resource.type%3D%22cloud_run_revision%22%0Aresource.labels.service_name%3D%22namesis%22%0AjsonPayload.event%3D%22ready.check%22%0AjsonPayload.status%3D503?project=famous-continuum-5c43l",
+    "mimeType": "text/markdown"
+  },
+  "userLabels": {
+    "managed_by": "namesis-monitoring-sync",
+    "service": "namesis",
+    "severity": "critical"
+  },
+  "combiner": "OR",
+  "enabled": true,
+  "notificationChannels": [],
+  "conditions": [
+    {
+      "displayName": "Readiness HTTP 503 log count > 0 for 2m",
+      "conditionThreshold": {
+        "filter": "metric.type=\"logging.googleapis.com/user/namesis_ready_503_errors\" AND resource.type=\"cloud_run_revision\" AND resource.labels.service_name=\"namesis\" AND resource.labels.location=\"europe-west3\"",
+        "aggregations": [
+          {
+            "alignmentPeriod": "60s",
+            "perSeriesAligner": "ALIGN_SUM",
+            "crossSeriesReducer": "REDUCE_SUM"
+          }
+        ],
+        "comparison": "COMPARISON_GT",
+        "thresholdValue": 0,
+        "duration": "120s",
+        "trigger": {
+          "count": 1
+        }
+      }
+    }
+  ],
+  "alertStrategy": {
+    "autoClose": "1800s"
+  }
+}

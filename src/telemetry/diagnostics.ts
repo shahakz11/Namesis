@@ -21,7 +21,7 @@ import {
   type TelemetryAppPhase,
 } from "@/telemetry/errorReporter";
 import { getRumScreenPhase, getTelemetrySessionId } from "@/telemetry/rumState";
-import { nowRelativeMs, sendTelemetryPayload } from "@/telemetry/transport";
+import { isBrowserOffline, nowRelativeMs, sendTelemetryPayload } from "@/telemetry/transport";
 import {
   ALLOWED_DIAGNOSTIC_METADATA_KEY_SET,
   ALLOWED_DIAGNOSTIC_METADATA_KEYS,
@@ -413,12 +413,16 @@ export function createDiagnosticTelemetrySink(
         return;
       }
 
+      if (isBrowserOffline()) {
+        return;
+      }
+
       if (record.level === "error" && bufferedWarnings.length > 0) {
         // Reserve at least 1 slot for the triggering terminal error event.
         const availableForWarnings = Math.max(0, maxEvents - sessionEventCount - 1);
         const toFlush =
           availableForWarnings > 0 ? bufferedWarnings.slice(-availableForWarnings) : [];
-        bufferedWarnings.length = 0;
+        const unsentWarnings: typeof bufferedWarnings = [];
         for (const entry of toFlush) {
           if (sessionEventCount >= maxEvents - 1) {
             break;
@@ -426,17 +430,24 @@ export function createDiagnosticTelemetrySink(
           if (sentFingerprints.has(entry.fingerprint)) {
             continue;
           }
-          sentFingerprints.add(entry.fingerprint);
-          sessionEventCount += 1;
-          sendTelemetryPayload(endpoint, entry.payload);
+          if (sendTelemetryPayload(endpoint, entry.payload)) {
+            sentFingerprints.add(entry.fingerprint);
+            sessionEventCount += 1;
+          } else {
+            unsentWarnings.push(entry);
+          }
+        }
+        bufferedWarnings.length = 0;
+        if (unsentWarnings.length > 0) {
+          bufferedWarnings.push(...unsentWarnings);
         }
       }
 
-      sentFingerprints.add(fingerprint);
-      sessionEventCount += 1;
-
       const payload = buildPayload(record, record.level, phase);
-      sendTelemetryPayload(endpoint, payload);
+      if (sendTelemetryPayload(endpoint, payload)) {
+        sentFingerprints.add(fingerprint);
+        sessionEventCount += 1;
+      }
     } catch {
       // benign-catch: diagnostic telemetry sink must never throw or disrupt callers
     }

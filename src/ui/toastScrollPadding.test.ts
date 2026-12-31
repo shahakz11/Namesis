@@ -7,7 +7,7 @@ import { createRoomState } from "@/engine/room";
 import type { Player } from "@/types";
 import { openHowToPlayModal } from "./modals";
 import { createLobbyScreen } from "./screens/lobby";
-import { createToastController } from "./toastController";
+import { createToastController } from "./shell/toastController";
 
 function makePlayer(overrides: Partial<Player> & { id: string; nickname: string }): Player {
   return {

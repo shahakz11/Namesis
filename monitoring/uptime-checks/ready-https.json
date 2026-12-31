@@ -1,0 +1,33 @@
+{
+  "id": "ready-https",
+  "displayName": "[Namesis] Cloud Run /api/ready HTTPS Uptime",
+  "monitoredResource": {
+    "type": "uptime_url",
+    "labels": {
+      "project_id": "famous-continuum-5c43l",
+      "host": "${SERVICE_HOST}"
+    }
+  },
+  "httpCheck": {
+    "requestMethod": "GET",
+    "path": "/api/ready",
+    "port": 443,
+    "useSsl": true,
+    "validateSsl": true,
+    "acceptedResponseStatusCodes": [
+      {
+        "statusValue": 200
+      }
+    ]
+  },
+  "contentMatchers": [
+    {
+      "content": "\"ok\":true",
+      "matcher": "CONTAINS_STRING"
+    }
+  ],
+  "period": "60s",
+  "timeout": "10s",
+  "checkerType": "STATIC_IP_CHECKERS",
+  "selectedRegions": ["ASIA_PACIFIC", "EUROPE", "USA_OREGON", "USA_VIRGINIA"]
+}

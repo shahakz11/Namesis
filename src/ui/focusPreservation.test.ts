@@ -101,7 +101,7 @@ describe("Focus preservation across retry, claim, and offline flows", () => {
 
   it("preserves focus across Podium insights retry loading, repeated error, and success without stealing focus on tab-away", async () => {
     nameInsightsCardLoader.reset();
-    type NameInsightsCardModule = typeof import("./components/nameInsightsCard");
+    type NameInsightsCardModule = typeof import("./components/nameInsights/nameInsightsCard");
     let settleSecond!: (action: "resolve" | "reject", mod?: NameInsightsCardModule) => void;
     let settleThird!: (action: "resolve" | "reject", mod?: NameInsightsCardModule) => void;
     let settleFourth!: (action: "resolve" | "reject", mod?: NameInsightsCardModule) => void;
@@ -205,7 +205,7 @@ describe("Focus preservation across retry, claim, and offline flows", () => {
       thirdRetryBtn.click();
       expect(document.activeElement).toBe(rarestBtn);
 
-      const actualMod = await import("./components/nameInsightsCard");
+      const actualMod = await import("./components/nameInsights/nameInsightsCard");
       settleFourth("resolve", actualMod);
       await Promise.resolve();
       await Promise.resolve();

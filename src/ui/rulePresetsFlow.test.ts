@@ -28,7 +28,7 @@ import { mountNamesisApp } from "./app";
 import { createImportedPresetBanner } from "./components/importedPresetBanner";
 import { importedPresetBannerLoader } from "./loaders/componentLoaders";
 import { createLobbyScreen } from "./screens/lobby";
-import type { ToastOptions } from "./toastController";
+import type { ToastOptions } from "./shell/toastController";
 
 function makeCustomHostRoom(
   country: "IL" | "US" = "US",

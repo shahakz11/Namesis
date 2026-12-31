@@ -1,0 +1,130 @@
+name: Sync Cloud Monitoring
+
+on:
+  schedule:
+    - cron: "15 6 * * *"
+  pull_request:
+    branches:
+      - main
+    paths:
+      - "monitoring/**"
+      - "scripts/sync-monitoring.mjs"
+      - ".github/workflows/sync_monitoring.yml"
+  push:
+    branches:
+      - main
+    paths:
+      - "monitoring/**"
+      - "scripts/sync-monitoring.mjs"
+      - ".github/workflows/sync_monitoring.yml"
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Audit drift only without modifying live Cloud Monitoring resources"
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: sync-monitoring-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  GCP_PROJECT_ID: famous-continuum-5c43l
+  GCP_REGION: europe-west3
+  CLOUD_RUN_SERVICE: namesis
+
+jobs:
+  sync-monitoring:
+    name: Sync & Audit Cloud Monitoring
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+
+      - name: Validate declarative monitoring definitions
+        run: node scripts/sync-monitoring.mjs --validate-only
+
+      - name: Check Google Cloud Workload Identity Federation secrets
+        id: check-gcp-secrets
+        env:
+          GCP_WORKLOAD_IDENTITY_PROVIDER: ${{ secrets.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          GCP_SERVICE_ACCOUNT: ${{ secrets.GCP_SERVICE_ACCOUNT }}
+          GITHUB_EVENT_NAME: ${{ github.event_name }}
+        run: |
+          if [ -n "${GCP_WORKLOAD_IDENTITY_PROVIDER}" ] && [ -n "${GCP_SERVICE_ACCOUNT}" ]; then
+            echo "configured=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          if [ "${GITHUB_EVENT_NAME}" = "pull_request" ]; then
+            echo "::notice::GCP Workload Identity Federation secrets are unavailable in this pull request context; offline validation passed and live drift audit is skipped."
+            echo "configured=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          echo "::error::Missing required GCP_WORKLOAD_IDENTITY_PROVIDER or GCP_SERVICE_ACCOUNT secret for Cloud Monitoring sync."
+          exit 1
+
+      - name: Authenticate to Google Cloud
+        if: steps.check-gcp-secrets.outputs.configured == 'true'
+        uses: google-github-actions/auth@9f7340860df7cdfaba9f643d21e26ff0024a5e77 # v3.1.0
+        with:
+          workload_identity_provider: ${{ secrets.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ secrets.GCP_SERVICE_ACCOUNT }}
+
+      - name: Set up Cloud SDK
+        if: steps.check-gcp-secrets.outputs.configured == 'true'
+        uses: google-github-actions/setup-gcloud@aa5489c8933f4cc7a4f7d45035b3b1440c9c10db # v3.0.1
+
+      - name: Audit or apply declarative Cloud Monitoring resources
+        if: steps.check-gcp-secrets.outputs.configured == 'true'
+        env:
+          CLOUDSDK_CORE_INTERACTIVE_UX_STYLE: OFF
+          GITHUB_EVENT_NAME: ${{ github.event_name }}
+          INPUT_DRY_RUN: ${{ inputs.dry_run }}
+          MONITORING_DIR: monitoring
+          MONITORING_SERVICE_HOST_VAR: ${{ vars.MONITORING_SERVICE_HOST }}
+          MONITORING_NOTIFICATION_CHANNELS_SECRET: ${{ secrets.MONITORING_NOTIFICATION_CHANNELS }}
+          MONITORING_NOTIFICATION_CHANNELS_VAR: ${{ vars.MONITORING_NOTIFICATION_CHANNELS }}
+        run: |
+          set -euo pipefail
+
+          is_dry_run="false"
+          if [ "${GITHUB_EVENT_NAME}" = "pull_request" ] || [ "${GITHUB_EVENT_NAME}" = "schedule" ] || [ "${INPUT_DRY_RUN}" = "true" ]; then
+            is_dry_run="true"
+          fi
+
+          service_host="${MONITORING_SERVICE_HOST_VAR}"
+          if [ -z "${service_host}" ]; then
+            service_host="$(gcloud run services describe "${CLOUD_RUN_SERVICE}" \
+              --project="${GCP_PROJECT_ID}" \
+              --region="${GCP_REGION}" \
+              --format='value(status.url)')"
+          fi
+          if [ -z "${service_host}" ]; then
+            echo "::error::Failed to resolve Cloud Run service URL or MONITORING_SERVICE_HOST for ${CLOUD_RUN_SERVICE}."
+            exit 1
+          fi
+
+          notification_channels="${MONITORING_NOTIFICATION_CHANNELS_SECRET}"
+          if [ -z "${notification_channels}" ]; then
+            notification_channels="${MONITORING_NOTIFICATION_CHANNELS_VAR}"
+          fi
+
+          DRY_RUN="${is_dry_run}" \
+          MONITORING_SERVICE_HOST="${service_host}" \
+          MONITORING_NOTIFICATION_CHANNELS="${notification_channels}" \
+          node scripts/sync-monitoring.mjs
