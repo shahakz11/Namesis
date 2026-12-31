@@ -25,7 +25,20 @@ export function nowRelativeMs(): number {
   return 0;
 }
 
+export function isBrowserOffline(): boolean {
+  try {
+    return typeof navigator !== "undefined" && navigator.onLine === false;
+  } catch {
+    // benign-catch: treat restricted navigator environments as online
+    return false;
+  }
+}
+
 export function sendTelemetryPayload(endpoint: string, payload: unknown): boolean {
+  if (isBrowserOffline()) {
+    return false;
+  }
+
   let body: string | undefined;
   try {
     body = JSON.stringify(payload);
