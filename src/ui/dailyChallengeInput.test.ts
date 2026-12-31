@@ -102,6 +102,7 @@ describe("Daily Challenge input badge and locked timer controls", () => {
 
     const badge = view.element.querySelector<HTMLElement>("#input-daily-badge");
     expect(badge).not.toBeNull();
+    expect(badge?.hasAttribute("aria-label")).toBe(false);
     expect(badge?.textContent).toContain("Daily Challenge");
     expect(badge?.textContent).toContain("#42");
     expect(badge?.textContent).toContain("Dec 30");
@@ -139,8 +140,7 @@ describe("Daily Challenge input badge and locked timer controls", () => {
     expect(badge?.textContent).toContain("#37");
     expect(badge?.textContent).toContain("ארכיון");
     expect(badge?.dataset.dailyArchive).toBe("true");
-    expect(badge?.getAttribute("aria-label")).toContain("#37");
-    expect(badge?.getAttribute("aria-label")).toContain("ארכיון");
+    expect(badge?.hasAttribute("aria-label")).toBe(false);
 
     const bdi = badge?.querySelector("bdi");
     expect(bdi?.getAttribute("dir")).toBe("ltr");

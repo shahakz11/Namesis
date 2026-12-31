@@ -73,7 +73,7 @@ export default defineConfig({
     env: {
       PORT: String(e2ePort),
     },
-    reuseExistingServer: !isCi,
+    reuseExistingServer: false,
     timeout: 30_000,
   },
 });

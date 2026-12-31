@@ -210,8 +210,6 @@ export const deferredGameplayEn = {
   "input.roundCounter": "Round {round} / {roundsCount}",
   "input.dailyBadgePrefix": "Daily Challenge ",
   "input.dailyArchiveTag": "Archive",
-  "input.dailyBadgeAria": "Daily Challenge #{number}, {date}",
-  "input.dailyArchiveBadgeAria": "Daily Challenge #{number}, {date} (Archive)",
   "input.constraintBadge": "Round Rule",
   "input.finalRoundDoublePrefix": "FINAL ROUND · ",
   "input.finalRoundDoubleSuffix": " POINTS",

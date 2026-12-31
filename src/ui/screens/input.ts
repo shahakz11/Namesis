@@ -231,17 +231,6 @@ export function createInputScreen(
             id: "input-daily-badge",
             className:
               "input-daily-badge inline-flex items-center justify-center gap-1.5 px-3 sm:px-3.5 py-1.5 rounded-full bg-amber-400/15 border border-amber-400/45 text-xs sm:text-sm font-bold text-amber-200 shadow-[0_0_18px_-6px_rgba(251,191,36,0.35)] max-w-full",
-            attrs: {
-              "aria-label": dailyChallengeInfo.isArchive
-                ? t("input.dailyArchiveBadgeAria", {
-                    number: dailyChallengeInfo.puzzleNumber,
-                    date: dailyBadgeDateLabel,
-                  })
-                : t("input.dailyBadgeAria", {
-                    number: dailyChallengeInfo.puzzleNumber,
-                    date: dailyBadgeDateLabel,
-                  }),
-            },
             dataset: {
               dailyPuzzleNumber: String(dailyChallengeInfo.puzzleNumber),
               dailyDateKey: dailyChallengeInfo.dateKey,
