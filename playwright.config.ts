@@ -5,6 +5,7 @@ const e2ePort =
   Number.isInteger(parsedPort) && parsedPort > 0 && parsedPort <= 65535 ? parsedPort : 4173;
 const baseURL = `http://127.0.0.1:${e2ePort}`;
 const isCi = Boolean(process.env["CI"]);
+const executablePath = process.env["PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH"];
 
 export default defineConfig({
   testDir: "./e2e",
@@ -18,6 +19,7 @@ export default defineConfig({
     baseURL,
     trace: "on-first-retry",
     screenshot: "only-on-failure",
+    ...(executablePath ? { launchOptions: { executablePath } } : {}),
   },
   projects: [
     {
