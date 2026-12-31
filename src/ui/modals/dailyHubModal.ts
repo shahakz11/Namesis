@@ -745,16 +745,23 @@ function renderDailyHubArchivePanel(params: {
     ): string => {
       const base =
         "min-h-11 sm:min-h-12 py-1 w-full rounded-xl flex flex-col items-center justify-center transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400";
-      const dimSuffix = isDimmed ? " opacity-35 hover:opacity-55" : "";
+      if (isDimmed) {
+        if (isSelected) {
+          return `${base} namesis-muted-tile border-2 border-amber-400 shadow-[0_0_14px_rgba(251,191,36,0.28)] gap-0.5`;
+        }
+        return isToday
+          ? `${base} namesis-muted-tile border-2 border-amber-400/60 gap-0.5`
+          : `${base} namesis-muted-tile border gap-0.5`;
+      }
       if (isSelected) {
         return isCompleted
-          ? `${base} bg-emerald-500/25 border-2 border-amber-400 shadow-[0_0_14px_rgba(251,191,36,0.28)] gap-0.5${dimSuffix}`
+          ? `${base} bg-emerald-500/25 border-2 border-amber-400 shadow-[0_0_14px_rgba(251,191,36,0.28)] gap-0.5`
           : `${base} bg-amber-400/15 border-2 border-amber-400 shadow-[0_0_14px_rgba(251,191,36,0.28)]`;
       }
       if (isCompleted) {
         return isToday
-          ? `${base} bg-emerald-500/15 border-2 border-amber-400/75 hover:bg-emerald-500/20 gap-0.5${dimSuffix}`
-          : `${base} bg-emerald-500/15 border border-emerald-500/40 hover:bg-emerald-500/20 gap-0.5${dimSuffix}`;
+          ? `${base} bg-emerald-500/15 border-2 border-amber-400/75 hover:bg-emerald-500/20 gap-0.5`
+          : `${base} bg-emerald-500/15 border border-emerald-500/40 hover:bg-emerald-500/20 gap-0.5`;
       }
       if (isToday) {
         return unplayedOnly
@@ -770,10 +777,15 @@ function renderDailyHubArchivePanel(params: {
       isCompleted: boolean,
       isToday: boolean,
       isSelected: boolean,
-    ): string =>
-      isCompleted || isSelected || isToday || unplayedOnly
+      isDimmed: boolean,
+    ): string => {
+      if (isDimmed) {
+        return "text-sm font-bold namesis-muted-tile-number leading-none tabular-nums";
+      }
+      return isCompleted || isSelected || isToday || unplayedOnly
         ? "text-sm font-bold text-white leading-none tabular-nums"
         : "text-sm font-medium text-slate-200 leading-none tabular-nums";
+    };
 
     const renderedDayEntries = new Map<string, RenderedDayEntry>();
 
@@ -788,7 +800,12 @@ function renderDailyHubArchivePanel(params: {
         isSelected,
         isDimmed,
       );
-      entry.dayNumberEl.className = getDayNumberClass(entry.isCompleted, entry.isToday, isSelected);
+      entry.dayNumberEl.className = getDayNumberClass(
+        entry.isCompleted,
+        entry.isToday,
+        isSelected,
+        isDimmed,
+      );
     };
 
     const announceSelectedDay = (dateKey: string): void => {
@@ -943,6 +960,7 @@ function renderDailyHubArchivePanel(params: {
         const existingResult = getDailyResultForDate(storage, day.dateKey);
         const isCompleted = existingResult !== null;
         const isSelected = day.dateKey === selectedDateKey;
+        const isDimmed = unplayedOnly && isCompleted;
         const dateLabel = formatArchiveDateLabel(day.dateKey, locale);
         const statusText = isCompleted
           ? t("modals.daily.dayCompletedStatus", { score: formatNumber(existingResult.score) })
@@ -951,7 +969,7 @@ function renderDailyHubArchivePanel(params: {
             : t("modals.daily.missed");
 
         const dayNumberEl = el("span", {
-          className: getDayNumberClass(isCompleted, day.isToday, isSelected),
+          className: getDayNumberClass(isCompleted, day.isToday, isSelected, isDimmed),
           text: String(day.dayOfMonth),
         });
         const content: DomChild[] = [dayNumberEl];
@@ -967,7 +985,7 @@ function renderDailyHubArchivePanel(params: {
               },
               icon(Check, "w-2.5 h-2.5 sm:w-3 sm:h-3 text-emerald-400 shrink-0"),
               el("span", {
-                className: "text-[0.625rem] font-bold text-amber-400 leading-none",
+                className: "text-[0.625rem] font-bold namesis-muted-tile-today-label leading-none",
                 text: t("modals.daily.today"),
               }),
             ),
@@ -993,7 +1011,6 @@ function renderDailyHubArchivePanel(params: {
           status: statusText,
         });
 
-        const isDimmed = unplayedOnly && isCompleted;
         const dayBtn = el(
           "button",
           {

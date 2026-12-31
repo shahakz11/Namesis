@@ -137,6 +137,7 @@ export type TransportDiagnosticEvent =
       readonly rttMs?: number;
       readonly requestId?: string;
       readonly consecutiveErrors: number;
+      readonly terminalStatus?: "offline" | "error";
     })
   | (TransportDiagnosticBase & {
       readonly kind: "relay_write_failed";
@@ -161,6 +162,12 @@ export type TransportDiagnosticEvent =
       readonly source: "peer" | "connection";
       readonly peerErrorType: string;
       readonly reconnectCount?: number;
+      readonly terminal?: boolean;
+    })
+  | (TransportDiagnosticBase & {
+      readonly kind: "join_rejected";
+      readonly errorCode?: string;
+      readonly reason?: string;
     })
   | (TransportDiagnosticBase & {
       readonly kind: "peer_unavailable_retry";
