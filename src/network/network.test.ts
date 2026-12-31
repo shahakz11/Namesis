@@ -6685,19 +6685,52 @@ describe("network module", () => {
       });
       expect(connSpec.closed).toBe(false);
 
-      // Non-lobby phase rejects with CLAIM_SEAT_LOBBY_ONLY
+      // Transitional phases (countdown, finalizing) reject with CLAIM_SEAT_REJECTED
       allowClaim = true;
-      const inputRoom = makeTestRoom({ code: "CLM01", phase: "input" });
-      host.broadcast(inputRoom, (r) => r);
-      connSpec.simulateData({
-        type: "CLAIM_SEAT",
-        playerId: "spec_dana",
-        nickname: "דנה",
-      });
-      expect(connSpec.sent.at(-1)).toMatchObject({
-        type: "ERROR",
-        code: "CLAIM_SEAT_LOBBY_ONLY",
-      });
+      for (const blockedPhase of ["countdown", "finalizing"] as const) {
+        host.broadcast(makeTestRoom({ code: "CLM01", phase: blockedPhase }), (r) => r);
+        connSpec.simulateData({
+          type: "CLAIM_SEAT",
+          playerId: "spec_dana",
+          nickname: "דנה",
+        });
+        expect(connSpec.sent.at(-1)).toMatchObject({
+          type: "ERROR",
+          code: "CLAIM_SEAT_REJECTED",
+        });
+      }
+
+      // Mid-match phases (input, results, podium) allow valid CLAIM_SEAT
+      for (const allowedPhase of ["input", "results", "podium"] as const) {
+        const specId = `spec_${allowedPhase}`;
+        const connMid = new MockDataConnection(`peer_${specId}`);
+        hostPeer.emit("connection", connMid);
+        connMid.simulateOpen();
+        connMid.simulateData({
+          type: "JOIN",
+          playerId: specId,
+          nickname: "צופה",
+          asSpectator: true,
+        });
+        const midAck = connMid.sent.at(-1) as Extract<HostToClientMessage, { type: "JOIN_ACK" }>;
+        expect(midAck.accepted).toBe(true);
+        expect(midAck.role).toBe("spectator");
+
+        host.broadcast(makeTestRoom({ code: "CLM01", phase: allowedPhase }), (r) => r);
+        connMid.simulateData({
+          type: "CLAIM_SEAT",
+          playerId: specId,
+          nickname: `דנה_${allowedPhase}`,
+        });
+        expect(connMid.sent.at(-1)).toMatchObject({
+          type: "JOIN_ACK",
+          playerId: specId,
+          accepted: true,
+          role: "player",
+          assignedNickname: `דנה_${allowedPhase}`,
+          reconnectToken: midAck.reconnectToken,
+        });
+      }
 
       // Back to lobby -> valid CLAIM_SEAT promotes spectator and preserves reconnectToken
       const lobbyRoom = makeTestRoom({ code: "CLM01", phase: "lobby" });

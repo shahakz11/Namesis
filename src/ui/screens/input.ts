@@ -59,6 +59,7 @@ import {
   requiresKickConfirmation,
 } from "../components/kickPlayerButton";
 import { createRecoveryActionButton, createRecoveryBanner } from "../components/recoveryBanner";
+import { createSpectatorSeatBanner } from "../components/spectatorSeatBanner";
 import { isBrowserOffline } from "../connectivity";
 import {
   decorativeIcon,
@@ -150,6 +151,7 @@ export interface InputCallbacks {
   onExtendTimer?: () => void;
   onRetryScoring?: () => void;
   onSkipRound?: () => void;
+  onClaimSeat?: () => boolean | undefined;
 }
 
 export interface InputDailyChallengeInfo {
@@ -192,6 +194,7 @@ export interface InputView {
   element: HTMLElement;
   updateTimer: (remainingMs: number, totalMs: number) => void;
   patchRoom: (room: RoomState) => void;
+  resetClaimPending?: () => void;
   focusInput: () => void;
   dispose: () => void;
 }
@@ -1972,6 +1975,20 @@ export function createInputScreen(
   });
   const scoringErrorBanner = scoringErrorBannerView.element;
 
+  const spectatorSeatBanner =
+    isSpectator && callbacks.onClaimSeat
+      ? createSpectatorSeatBanner(initialRoom, {
+          layout: "stacked",
+          onClaimSeat: callbacks.onClaimSeat,
+          getFocusFallback: () =>
+            shadowInput ??
+            guessCardSlot.querySelector<HTMLElement>(
+              "button:not([disabled]), input:not([disabled])",
+            ) ??
+            progressHeading,
+        })
+      : null;
+
   const main = el(
     "div",
     {
@@ -1983,6 +2000,7 @@ export function createInputScreen(
     pausedBanner,
     finalizingBanner,
     scoringErrorBanner,
+    spectatorSeatBanner?.element ?? null,
     isSpectator || localCanPlay || localJoinedMidRound ? guessCardSlot : null,
     progressCard,
   );
@@ -2445,6 +2463,7 @@ export function createInputScreen(
     finalizingBanner.hidden = !isFinalizing || hasScoringError;
     scoringErrorBannerView.setVisible(hasScoringError);
     pausedBanner.hidden = !isPaused;
+    spectatorSeatBanner?.sync(room);
 
     if (hasScoringError && room.scoringError) {
       const submittedCount = activePlayers.filter((p) => submittedSet.has(p.id)).length;
@@ -2623,6 +2642,9 @@ export function createInputScreen(
     element: main,
     updateTimer,
     patchRoom,
+    resetClaimPending: () => {
+      spectatorSeatBanner?.resetPending();
+    },
     focusInput: () => {
       if (guessInput && !guessInput.disabled) {
         guessInput.focus();

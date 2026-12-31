@@ -1046,11 +1046,79 @@ export function createSessionController(shell: AppShellContext): SessionControll
     }
   };
 
+  const CLAIMABLE_SEAT_PHASES = new Set<RoomState["phase"]>([
+    "lobby",
+    "input",
+    "results",
+    "podium",
+  ]);
+
   const clearSeatClaimTimeout = (): void => {
     if (seatClaimTimeoutHandle !== null) {
       window.clearTimeout(seatClaimTimeoutHandle);
       seatClaimTimeoutHandle = null;
     }
+  };
+
+  const resetActiveClaimPending = (): void => {
+    mountedView?.lobby?.resetClaimPending?.();
+    mountedView?.input?.resetClaimPending?.();
+    mountedView?.results?.resetClaimPending?.();
+    mountedView?.podium?.resetClaimPending?.();
+  };
+
+  const claimOpenSeat = (nextNickname?: string, nextAvatar?: PlayerAvatar): boolean => {
+    if (!room || !CLAIMABLE_SEAT_PHASES.has(room.phase)) return false;
+    if (role !== "spectator" || !localPlayerId || !clientTransport?.claimSeat) {
+      return false;
+    }
+    if (room.isLocked || Object.keys(room.players).length >= MAX_PLAYERS_PER_ROOM) {
+      return false;
+    }
+    const friendlyMode = room.settings.friendlyNicknames === true;
+    const hasExplicitNickname = nextNickname !== undefined;
+    const candidateNickname = hasExplicitNickname
+      ? nextNickname
+      : (getOwnRecordValue(room.spectators, localPlayerId)?.nickname ??
+        shell.getPreferredNickname());
+    const trimmed = friendlyMode ? "" : candidateNickname.trim().slice(0, 18);
+    if (!friendlyMode && hasExplicitNickname && trimmed.length < 2) {
+      return false;
+    }
+    const chosenAvatar: PlayerAvatar =
+      nextAvatar && isValidAvatarEmoji(nextAvatar.emoji) && isValidAvatarColor(nextAvatar.color)
+        ? { ...nextAvatar }
+        : { ...shell.getPreferredAvatar() };
+    if (!friendlyMode && hasExplicitNickname) {
+      shell.setPreferredNickname(trimmed);
+      savePlayerProfile({ nickname: trimmed });
+    }
+    shell.setPreferredAvatar({ ...chosenAvatar });
+    savePlayerAvatar(shell.getPreferredAvatar());
+    clearSeatClaimTimeout();
+    const sent = clientTransport.claimSeat(
+      friendlyMode || trimmed.length < 2 ? undefined : trimmed,
+      chosenAvatar,
+    );
+    if (!sent) {
+      showToast(t("app.seatClaimRetry"));
+      return false;
+    }
+    seatClaimTimeoutHandle = window.setTimeout(() => {
+      seatClaimTimeoutHandle = null;
+      if (
+        isDisposed() ||
+        screen !== "room" ||
+        role !== "spectator" ||
+        !room ||
+        !CLAIMABLE_SEAT_PHASES.has(room.phase)
+      ) {
+        return;
+      }
+      resetActiveClaimPending();
+      showToast(t("app.seatClaimRetry"));
+    }, SEAT_CLAIM_TIMEOUT_MS);
+    return true;
   };
 
   const setReconnectOverlayVisible = (visible: boolean, state?: ClientReconnectState): void => {
@@ -3659,6 +3727,7 @@ export function createSessionController(shell: AppShellContext): SessionControll
   };
 
   const localizeJoinRejectCode = (code: JoinRejectReasonCode, canSpectate: boolean): string => {
+    if (code === "CLAIM_SEAT_REJECTED") return t("we.CLAIM_SEAT_REJECTED");
     if (code === "ROOM_LOCKED") return t(canSpectate ? "wj.ROOM_LOCKED_SPEC" : "wj.ROOM_LOCKED");
     if (code === "ROOM_FULL") {
       return t(canSpectate ? "wj.ROOM_FULL_SPEC" : "wj.ROOM_FULL", { max: MAX_PLAYERS_PER_ROOM });
@@ -3862,7 +3931,7 @@ export function createSessionController(shell: AppShellContext): SessionControll
           mountedView?.lobby?.patch(activeRoom, getEffectiveRoomPeerStatus());
         },
         resetLobbyClaimPending: () => {
-          mountedView?.lobby?.resetClaimPending?.();
+          resetActiveClaimPending();
         },
         clearHomeResumeSession: () => {
           shell.clearHomeResumeSession();
@@ -4162,7 +4231,11 @@ export function createSessionController(shell: AppShellContext): SessionControll
           savedAt: Date.now(),
         });
         syncHeaderChrome();
-        showToast(t("app.seatClaimed"));
+        showToast(
+          incoming.phase === "input" || promotedSelf.joinedMidRound
+            ? t("app.seatClaimedNextRound")
+            : t("app.seatClaimed"),
+        );
       }
     }
 
@@ -4205,11 +4278,12 @@ export function createSessionController(shell: AppShellContext): SessionControll
 
     if (
       role === "spectator" &&
-      (incoming.phase !== "lobby" ||
+      (!CLAIMABLE_SEAT_PHASES.has(incoming.phase) ||
         Boolean(incoming.isLocked) ||
         Object.keys(incoming.players).length >= MAX_PLAYERS_PER_ROOM)
     ) {
       clearSeatClaimTimeout();
+      resetActiveClaimPending();
     }
 
     const phaseChanged = prevPhase !== incoming.phase || prevRound !== incoming.round;
@@ -4902,52 +4976,7 @@ export function createSessionController(shell: AppShellContext): SessionControll
               toggleLocalPlayerReady("lobby", ready, (nextRoom) =>
                 lobbyView.patch(nextRoom, getEffectiveRoomPeerStatus()),
               ),
-            onClaimSeat: (nextNickname, nextAvatar) => {
-              if (room?.phase !== "lobby") return false;
-              if (role !== "spectator" || !localPlayerId || !clientTransport?.claimSeat) {
-                return false;
-              }
-              const friendlyMode = room.settings.friendlyNicknames === true;
-              const trimmed = friendlyMode ? "" : nextNickname.trim().slice(0, 18);
-              if (!friendlyMode && trimmed.length < 2) {
-                return false;
-              }
-              const chosenAvatar: PlayerAvatar =
-                nextAvatar &&
-                isValidAvatarEmoji(nextAvatar.emoji) &&
-                isValidAvatarColor(nextAvatar.color)
-                  ? { ...nextAvatar }
-                  : { ...shell.getPreferredAvatar() };
-              if (!friendlyMode) {
-                shell.setPreferredNickname(trimmed);
-                savePlayerProfile({ nickname: trimmed });
-              }
-              shell.setPreferredAvatar({ ...chosenAvatar });
-              savePlayerAvatar(shell.getPreferredAvatar());
-              clearSeatClaimTimeout();
-              const sent = clientTransport.claimSeat(
-                friendlyMode ? undefined : trimmed,
-                chosenAvatar,
-              );
-              if (!sent) {
-                showToast(t("app.seatClaimRetry"));
-                return false;
-              }
-              seatClaimTimeoutHandle = window.setTimeout(() => {
-                seatClaimTimeoutHandle = null;
-                if (
-                  isDisposed() ||
-                  screen !== "room" ||
-                  role !== "spectator" ||
-                  room?.phase !== "lobby"
-                ) {
-                  return;
-                }
-                mountedView?.lobby?.resetClaimPending?.();
-                showToast(t("app.seatClaimRetry"));
-              }, SEAT_CLAIM_TIMEOUT_MS);
-              return true;
-            },
+            onClaimSeat: (nextNickname, nextAvatar) => claimOpenSeat(nextNickname, nextAvatar),
             onAddBot: (count) => addBotsToRoom(count),
             onKickPlayer: (pid) => kickPlayerFromRoom(pid),
             onTransferHost: (pid) => handleManualHostTransfer(pid),
@@ -5086,6 +5115,7 @@ export function createSessionController(shell: AppShellContext): SessionControll
             onSkipRound: () => {
               skipFailedRound();
             },
+            onClaimSeat: () => claimOpenSeat(),
             onKickPlayer: (pid) => kickPlayerFromRoom(pid),
           },
           {
@@ -5155,6 +5185,7 @@ export function createSessionController(shell: AppShellContext): SessionControll
             onExtendAutoAdvance: () => extendResultsAutoAdvance(),
             onSmartPauseAutoAdvance: (reason) => pauseResultsAutoAdvance(reason),
             onClearAutoAdvanceKickPause: () => clearResultsAutoAdvanceKickPauseReason(),
+            onClaimSeat: () => claimOpenSeat(),
           },
           {
             soloMode: isSoloSession,
@@ -5244,6 +5275,7 @@ export function createSessionController(shell: AppShellContext): SessionControll
                   openStatsBackupModal();
                 }
               : undefined,
+            onClaimSeat: () => claimOpenSeat(),
           },
           {
             soloMode: isSoloSession,

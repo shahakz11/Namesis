@@ -63,6 +63,7 @@ import {
   renderStatusBadgeContent,
   type StatusBadge,
 } from "../components/roundBadges";
+import { createSpectatorSeatBanner } from "../components/spectatorSeatBanner";
 import { triggerConfetti } from "../confetti";
 import {
   decorativeIcon,
@@ -90,6 +91,7 @@ export interface ResultsCallbacks {
   onExtendAutoAdvance?: () => void;
   onSmartPauseAutoAdvance?: (reason: ResultsAutoAdvancePauseReason) => void;
   onClearAutoAdvanceKickPause?: () => void;
+  onClaimSeat?: () => boolean | undefined;
 }
 
 export interface ResultsOptions {
@@ -103,6 +105,7 @@ export interface ResultsOptions {
 export interface ResultsView {
   element: HTMLElement;
   patch: (room: RoomState) => void;
+  resetClaimPending?: () => void;
   updateAutoAdvanceTimer: (remainingMs: number, totalMs: number) => void;
   skipReveal: () => boolean;
   dispose: () => void;
@@ -1785,12 +1788,22 @@ export function createResultsScreen(
     if (!revealComplete) revealAllNow();
   });
 
+  const spectatorSeatBanner =
+    role === "spectator" && callbacks.onClaimSeat
+      ? createSpectatorSeatBanner(room, {
+          layout: "compact",
+          onClaimSeat: callbacks.onClaimSeat,
+          getFocusFallback: () => leaderboardCard,
+        })
+      : null;
+
   const main = el(
     "div",
     {
       className: "relative z-10 flex-1 w-full max-w-3xl mx-auto px-4 pb-10 pt-2 space-y-5",
     },
     headerRow,
+    spectatorSeatBanner?.element ?? null,
     duplicateBanner,
     cardsList,
     revealPendingHint,
@@ -1801,9 +1814,13 @@ export function createResultsScreen(
     element: main,
     patch: (nextRoom: RoomState) => {
       latestRoom = nextRoom;
+      spectatorSeatBanner?.sync(nextRoom);
       syncNextRoundAvailability(nextRoom);
       syncAutoAdvanceUI(nextRoom);
       renderLeaderboard(nextRoom);
+    },
+    resetClaimPending: () => {
+      spectatorSeatBanner?.resetPending();
     },
     updateAutoAdvanceTimer: (remainingMs: number, totalMs: number) => {
       lastTimerRemainingMs = Math.max(0, remainingMs);

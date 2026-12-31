@@ -94,6 +94,7 @@ import {
 } from "../components/roundBadges";
 import { createScorecardShareButton } from "../components/scorecardShareButton";
 import { createSoloCareerStrip } from "../components/soloCareerStrip";
+import { createSpectatorSeatBanner } from "../components/spectatorSeatBanner";
 import { triggerConfetti } from "../confetti";
 import { isBrowserOffline } from "../connectivity";
 import { createDailyRolloverController, type DailyRolloverController } from "../dailyRollover";
@@ -135,6 +136,7 @@ export interface PodiumCallbacks {
   onInstallClick?: () => void;
   onDismissInstallPrompt?: () => void;
   onOpenBackup?: () => void;
+  onClaimSeat?: () => boolean | undefined;
 }
 
 export interface PodiumDailyChallengeInfo {
@@ -165,6 +167,7 @@ export interface PodiumOptions {
 export interface PodiumView {
   element: HTMLElement;
   patch: (room: RoomState) => void;
+  resetClaimPending?: () => void;
   setInstallPromptState: (mode: PwaInstallMode, show: boolean) => void;
   dispose?: () => void;
 }
@@ -2227,12 +2230,22 @@ export function createPodiumScreen(
     podiumIosBackupBtn.hidden = !isIos || !callbacks.onOpenBackup;
   };
 
+  const spectatorSeatBanner =
+    role === "spectator" && !soloMode && !dailyChallenge && callbacks.onClaimSeat
+      ? createSpectatorSeatBanner(room, {
+          layout: "compact",
+          onClaimSeat: callbacks.onClaimSeat,
+          getFocusFallback: () => homeBtn,
+        })
+      : null;
+
   const main = el(
     "div",
     {
       className: "relative z-10 flex-1 w-full max-w-4xl mx-auto px-4 pb-10 pt-2 space-y-6",
     },
     header,
+    spectatorSeatBanner?.element ?? null,
     dailySummaryCard,
     podiumGrid,
     highlightsGrid,
@@ -2247,8 +2260,12 @@ export function createPodiumScreen(
   return {
     element: main,
     patch: (nextRoom: RoomState) => {
+      spectatorSeatBanner?.sync(nextRoom);
       renderStandings(nextRoom);
       syncReadyState(nextRoom);
+    },
+    resetClaimPending: () => {
+      spectatorSeatBanner?.resetPending();
     },
     setInstallPromptState,
     dispose: () => {

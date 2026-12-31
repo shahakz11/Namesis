@@ -2261,11 +2261,17 @@ export function createHostTransport(
           });
           return;
         }
-        if (latestRoom && latestRoom.phase !== "lobby") {
+        const CLAIMABLE_SEAT_PHASES = new Set<RoomState["phase"]>([
+          "lobby",
+          "input",
+          "results",
+          "podium",
+        ]);
+        if (latestRoom && !CLAIMABLE_SEAT_PHASES.has(latestRoom.phase)) {
           sendReply({
             type: "ERROR",
-            code: "CLAIM_SEAT_LOBBY_ONLY" satisfies HostErrorCode,
-            message: "Seats can only be claimed in the lobby",
+            code: "CLAIM_SEAT_REJECTED" satisfies HostErrorCode,
+            message: "Cannot claim a seat right now",
           });
           return;
         }
