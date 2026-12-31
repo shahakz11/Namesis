@@ -1,5 +1,5 @@
 import { logRelayDiagnostic, recordRelayCasRetry } from "../relayLogger.js";
-import { isMemoryStore } from "./memoryStore.js";
+import { isExternalRelayStore, isMemoryStore } from "./memoryStore.js";
 import {
   bumpInProcessSenderIndexEpoch,
   inProcessSenderIndexEpoch,
@@ -161,8 +161,11 @@ export async function removeSenderSlot(
   prelisted?: PrelistedSenderKeys,
   options?: { skipSenderIndexUpdate?: boolean },
 ): Promise<void> {
-  senderPresenceCache.delete(`${code}:${senderId}`);
-  if (!isMemoryStore(store)) {
+  const isExternal = isExternalRelayStore(store);
+  if (!isExternal) {
+    senderPresenceCache.delete(`${code}:${senderId}`);
+  }
+  if (!isMemoryStore(store) && !isExternal) {
     const senderOutboxKey = `${code}:${senderId}`;
     const prevSenderCount = senderOutboxPendingCounts.get(senderOutboxKey) ?? 0;
     senderOutboxPendingCounts.delete(senderOutboxKey);

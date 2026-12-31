@@ -4,9 +4,25 @@ import {
   getActiveRelayRequestContext,
   logRelayDiagnostic,
   type RelayHandoffOutcome,
-  type RelayStoreMode,
   recordRelayErrorCode,
 } from "../relayLogger.js";
+import type {
+  BlobGetObjectWithMetadataResult,
+  BlobGetWithMetadataResult,
+  BlobListResult,
+  BlobSetOptions,
+  BlobStoreLike,
+  BlobWriteResult,
+} from "../store.js";
+
+export type {
+  BlobGetObjectWithMetadataResult,
+  BlobGetWithMetadataResult,
+  BlobListResult,
+  BlobSetOptions,
+  BlobStoreLike,
+  BlobWriteResult,
+};
 
 export interface RoomRequestContext {
   ip?: string;
@@ -199,48 +215,6 @@ export interface CachedPresenceState {
   lastPolledAt?: number;
 }
 
-export interface BlobGetWithMetadataResult {
-  data: string;
-  etag?: string;
-}
-
-export interface BlobGetObjectWithMetadataResult<T = unknown> {
-  data: T | null;
-  etag?: string;
-}
-
-export interface BlobSetOptions {
-  onlyIfNew?: boolean;
-  onlyIfMatch?: string;
-}
-
-export interface BlobWriteResult {
-  modified: boolean;
-}
-
-export interface BlobListResult {
-  blobs: Array<{ key: string }>;
-}
-
-export interface BlobStoreLike {
-  readonly storeType?: RelayStoreMode;
-  get(key: string): Promise<string | null>;
-  getWithMetadata(key: string): Promise<BlobGetWithMetadataResult | null>;
-  set(key: string, value: string, options?: BlobSetOptions): Promise<BlobWriteResult>;
-  getObject?<T = unknown>(key: string): Promise<T | null>;
-  getObjectWithMetadata?<T = unknown>(
-    key: string,
-  ): Promise<BlobGetObjectWithMetadataResult<T> | null>;
-  setObject?<T = unknown>(
-    key: string,
-    value: T,
-    options?: BlobSetOptions,
-  ): Promise<BlobWriteResult>;
-  delete(key: string): Promise<void>;
-  list(options?: { prefix?: string }): Promise<BlobListResult>;
-  checkHealth?(): Promise<boolean>;
-}
-
 export interface RateLimitBucket {
   timestamps: number[];
 }
@@ -257,6 +231,7 @@ export interface LoadedRoomMeta {
 
 export interface RoomActionContext {
   readonly store: BlobStoreLike;
+  readonly isExternal: boolean;
   readonly code: string;
   readonly body: Record<string, unknown>;
   readonly byteLength: number;
