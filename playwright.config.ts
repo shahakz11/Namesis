@@ -1,36 +1,39 @@
-import { defineConfig } from "@playwright/test";
+import { defineConfig, devices } from "@playwright/test";
 
+const parsedPort = Number(process.env["E2E_PORT"]);
+const e2ePort =
+  Number.isInteger(parsedPort) && parsedPort > 0 && parsedPort <= 65535 ? parsedPort : 4173;
+const baseURL = `http://127.0.0.1:${e2ePort}`;
+const isCi = Boolean(process.env["CI"]);
 const executablePath = process.env["PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH"];
 
 export default defineConfig({
   testDir: "./e2e",
+  outputDir: "test-results",
   fullyParallel: true,
-  forbidOnly: Boolean(process.env["CI"]),
-  retries: process.env["CI"] ? 1 : 0,
-  workers: process.env["CI"] ? 2 : undefined,
-  reporter: process.env["CI"] ? [["github"], ["list"]] : "list",
-  timeout: 45_000,
-  expect: {
-    timeout: 10_000,
-  },
+  forbidOnly: isCi,
+  retries: isCi ? 2 : 0,
+  workers: isCi ? 2 : undefined,
+  reporter: [["list"], ["html", { outputFolder: "playwright-report", open: "never" }]],
   use: {
-    baseURL: "http://127.0.0.1:4173",
-    headless: true,
+    baseURL,
     trace: "on-first-retry",
+    screenshot: "only-on-failure",
     ...(executablePath ? { launchOptions: { executablePath } } : {}),
   },
   projects: [
     {
       name: "chromium",
-      use: {
-        browserName: "chromium",
-      },
+      use: { ...devices["Desktop Chrome"] },
     },
   ],
   webServer: {
-    command: "npm run dev -- --host 127.0.0.1 --port 4173 --strictPort --bypass-lock",
-    url: "http://127.0.0.1:4173",
-    reuseExistingServer: !process.env["CI"],
-    timeout: 60_000,
+    command: "node dist-server/server/index.js",
+    url: `${baseURL}/api/ready`,
+    env: {
+      PORT: String(e2ePort),
+    },
+    reuseExistingServer: !isCi,
+    timeout: 30_000,
   },
 });
