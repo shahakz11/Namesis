@@ -19,6 +19,7 @@ import {
   handleHostTransfer,
 } from "./room/hostActions.js";
 import { getActiveStoreModeForContext, resolveStore } from "./room/memoryStore.js";
+import { authenticateRoomStreamBody, type RoomStreamAuthResult } from "./room/streamActions.js";
 import {
   jsonResponse,
   KNOWN_RELAY_ACTIONS,
@@ -43,6 +44,14 @@ export {
   setStoreForTests,
 } from "./room/memoryStore.js";
 export { clearPresenceCacheForTests } from "./room/runtimeState.js";
+export {
+  type AuthenticatedClientStreamSession,
+  type AuthenticatedHostStreamSession,
+  claimHostPromotionForStream,
+  loadClientStreamCatchUp,
+  loadHostStreamCatchUp,
+  projectBroadcastEventForClient,
+} from "./room/streamActions.js";
 export {
   type BlobGetWithMetadataResult,
   type BlobListResult,
@@ -450,4 +459,30 @@ async function executeRoomRequest<T>(
     logOutcome(500, "INTERNAL_ERROR", "error");
     throw err;
   }
+}
+
+export async function authenticateRoomStreamRequest(
+  headers: IncomingHttpHeaders,
+  bodyBuffer?: Buffer,
+  context?: RoomRequestContext,
+): Promise<RoomStreamAuthResult> {
+  const requestId = resolveRequestId(
+    context?.requestId,
+    getIncomingHeaderValue(headers, "x-request-id"),
+  );
+  const clientIp = extractClientIpFromHeaders(headers, context);
+  const requestContext: ActiveRelayRequestContext = {
+    requestId,
+    casRetries: 0,
+    storeMode: getActiveStoreModeForContext(),
+    errorCode: null,
+  };
+
+  return runWithRelayRequestContext(requestContext, async () => {
+    const bodyResult = readBoundedJsonBuffer(headers, bodyBuffer, MAX_STANDARD_REQUEST_BYTES);
+    if (!bodyResult.ok) {
+      return { ok: false, response: bodyResult.response };
+    }
+    return authenticateRoomStreamBody(bodyResult.body, clientIp, requestContext);
+  });
 }

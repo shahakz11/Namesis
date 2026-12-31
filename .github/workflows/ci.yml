@@ -36,28 +36,8 @@ jobs:
       - name: Run unit tests
         run: npm test
 
-  build:
-    name: Production Build (Vite)
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - name: Setup Node.js 22
-        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version-file: .nvmrc
-          cache: npm
-
-      - name: Install dependencies
-        run: npm ci
-
-      - name: Build production bundle
-        run: npm run build
-
   e2e:
-    name: E2E Tests (Playwright Chromium)
+    name: Build & E2E Tests (Playwright Chromium)
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -72,6 +52,9 @@ jobs:
 
       - name: Install dependencies
         run: npm ci
+
+      - name: Build production bundle & server
+        run: npm run build
 
       - name: Resolve Playwright version
         id: playwright-version
@@ -94,9 +77,6 @@ jobs:
         if: steps.playwright-cache.outputs.cache-hit == 'true'
         run: npx playwright install-deps chromium
 
-      - name: Build production bundle & server
-        run: npm run build
-
       - name: Run Playwright E2E tests
         run: npm run test:e2e
 
@@ -117,7 +97,6 @@ jobs:
     timeout-minutes: 5
     needs:
       - test
-      - build
       - e2e
     if: always()
     steps:
