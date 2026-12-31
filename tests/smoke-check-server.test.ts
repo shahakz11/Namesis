@@ -47,6 +47,19 @@ function makeHealthyFetch(): typeof fetch {
       });
     }
 
+    if (url.endsWith("/api/room") && method === "POST") {
+      const payload = JSON.parse(String(init?.body ?? "{}")) as { action?: string };
+      if (payload.action === "host_open") {
+        return makeJsonResponse({ ok: true });
+      }
+      if (payload.action === "host_poll") {
+        return makeJsonResponse({ ok: true, messages: [], presence: {} });
+      }
+      if (payload.action === "host_close") {
+        return makeJsonResponse({ ok: true, closed: true });
+      }
+    }
+
     return new Response("Not Found", { status: 404 });
   }) as unknown as typeof fetch;
 }
@@ -90,14 +103,38 @@ describe("scripts/smoke-check-server.mjs", () => {
   });
 
   describe("verifyServerEndpoints", () => {
-    it("passes when /api/health, /api/ready, and HEAD / satisfy all assertions", async () => {
-      const fetchImpl = makeHealthyFetch();
+    it("passes when /api/health, /api/ready, HEAD /, and POST /api/room satisfy all assertions", async () => {
+      const roomRequests: Array<{ action: string; code: string; hostToken: string }> = [];
+      const baseHealthyFetch = makeHealthyFetch();
+      const fetchImpl = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+        const url =
+          typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+        if (url.endsWith("/api/room")) {
+          roomRequests.push(
+            JSON.parse(String(init?.body ?? "{}")) as {
+              action: string;
+              code: string;
+              hostToken: string;
+            },
+          );
+        }
+        return await baseHealthyFetch(input, init);
+      }) as unknown as typeof fetch;
+
       const result = await verifyServerEndpoints("https://namesis.example.run.app", { fetchImpl });
 
       expect(result.health.ok).toBe(true);
       expect(result.ready.store?.ready).toBe(true);
       expect(result.root.status).toBe(200);
       expect(result.root.contentType).toContain("text/html");
+      expect(result.room).toEqual({ ok: true, closed: true });
+      expect(roomRequests.map((r) => r.action)).toEqual(["host_open", "host_poll", "host_close"]);
+      expect(roomRequests[0]?.code).toMatch(/^[A-Z0-9]{8}$/);
+      expect(roomRequests[1]?.code).toBe(roomRequests[0]?.code);
+      expect(roomRequests[2]?.code).toBe(roomRequests[0]?.code);
+      expect(roomRequests[0]?.hostToken).toBeTruthy();
+      expect(roomRequests[1]?.hostToken).toBe(roomRequests[0]?.hostToken);
+      expect(roomRequests[2]?.hostToken).toBe(roomRequests[0]?.hostToken);
     });
 
     it("fails when /api/health returns store.ready: false", async () => {
@@ -139,6 +176,67 @@ describe("scripts/smoke-check-server.mjs", () => {
       await expect(
         verifyServerEndpoints("https://namesis.example.run.app", { fetchImpl }),
       ).rejects.toThrow(/HEAD \/ expected text\/html content-type/);
+    });
+
+    it("fails when POST /api/room host_open fails without calling host_close", async () => {
+      const roomActions: string[] = [];
+      const baseHealthyFetch = makeHealthyFetch();
+      const fetchImpl = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+        const url = String(input);
+        if (url.endsWith("/api/room")) {
+          const payload = JSON.parse(String(init?.body ?? "{}")) as { action: string };
+          roomActions.push(payload.action);
+          return makeJsonResponse({ ok: false, error: "STORAGE_UNAVAILABLE" }, 503);
+        }
+        return await baseHealthyFetch(input, init);
+      }) as unknown as typeof fetch;
+
+      await expect(
+        verifyServerEndpoints("https://namesis.example.run.app", { fetchImpl }),
+      ).rejects.toThrow(/POST \/api\/room \(host_open\) returned HTTP 503/);
+      expect(roomActions).toEqual(["host_open"]);
+    });
+
+    it("attempts host_close cleanup in finally when host_poll fails and propagates the poll error", async () => {
+      const roomActions: string[] = [];
+      const baseHealthyFetch = makeHealthyFetch();
+      const fetchImpl = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+        const url = String(input);
+        if (url.endsWith("/api/room")) {
+          const payload = JSON.parse(String(init?.body ?? "{}")) as { action: string };
+          roomActions.push(payload.action);
+          if (payload.action === "host_poll") {
+            return makeJsonResponse({ ok: false, error: "ROOM_NOT_FOUND" }, 404);
+          }
+        }
+        return await baseHealthyFetch(input, init);
+      }) as unknown as typeof fetch;
+
+      await expect(
+        verifyServerEndpoints("https://namesis.example.run.app", { fetchImpl }),
+      ).rejects.toThrow(/POST \/api\/room \(host_poll\) returned HTTP 404/);
+      expect(roomActions).toEqual(["host_open", "host_poll", "host_close"]);
+    });
+
+    it("propagates host_close failure when host_open and host_poll succeed", async () => {
+      const roomActions: string[] = [];
+      const baseHealthyFetch = makeHealthyFetch();
+      const fetchImpl = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+        const url = String(input);
+        if (url.endsWith("/api/room")) {
+          const payload = JSON.parse(String(init?.body ?? "{}")) as { action: string };
+          roomActions.push(payload.action);
+          if (payload.action === "host_close") {
+            return makeJsonResponse({ ok: false, error: "STORAGE_ERROR" }, 500);
+          }
+        }
+        return await baseHealthyFetch(input, init);
+      }) as unknown as typeof fetch;
+
+      await expect(
+        verifyServerEndpoints("https://namesis.example.run.app", { fetchImpl }),
+      ).rejects.toThrow(/POST \/api\/room \(host_close\) returned HTTP 500/);
+      expect(roomActions).toEqual(["host_open", "host_poll", "host_close"]);
     });
   });
 
@@ -241,6 +339,26 @@ const server = createServer((req, res) => {
     res.end();
     return;
   }
+  if (req.url === "/api/room" && req.method === "POST") {
+    let rawBody = "";
+    req.on("data", (chunk) => {
+      rawBody += chunk;
+    });
+    req.on("end", () => {
+      const payload = JSON.parse(rawBody || "{}");
+      res.writeHead(200, { "content-type": "application/json; charset=utf-8" });
+      if (payload.action === "host_open") {
+        res.end(JSON.stringify({ ok: true }));
+      } else if (payload.action === "host_poll") {
+        res.end(JSON.stringify({ ok: true, messages: [], presence: {} }));
+      } else if (payload.action === "host_close") {
+        res.end(JSON.stringify({ ok: true, closed: true }));
+      } else {
+        res.end(JSON.stringify({ ok: false }));
+      }
+    });
+    return;
+  }
   res.writeHead(404);
   res.end();
 });
@@ -259,6 +377,7 @@ server.listen(port, "127.0.0.1");
         expect(result.health.ok).toBe(true);
         expect(result.ready.store?.ready).toBe(true);
         expect(result.root.contentType).toContain("text/html");
+        expect(result.room).toEqual({ ok: true, closed: true });
       } finally {
         rmSync(tempDir, { recursive: true, force: true });
       }

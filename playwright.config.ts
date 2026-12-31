@@ -1,0 +1,37 @@
+import { defineConfig, devices } from "@playwright/test";
+
+const parsedPort = Number(process.env["E2E_PORT"]);
+const e2ePort =
+  Number.isInteger(parsedPort) && parsedPort > 0 && parsedPort <= 65535 ? parsedPort : 4173;
+const baseURL = `http://127.0.0.1:${e2ePort}`;
+const isCi = Boolean(process.env["CI"]);
+
+export default defineConfig({
+  testDir: "./e2e",
+  outputDir: "test-results",
+  fullyParallel: true,
+  forbidOnly: isCi,
+  retries: isCi ? 2 : 0,
+  workers: isCi ? 2 : undefined,
+  reporter: [["list"], ["html", { outputFolder: "playwright-report", open: "never" }]],
+  use: {
+    baseURL,
+    trace: "on-first-retry",
+    screenshot: "only-on-failure",
+  },
+  projects: [
+    {
+      name: "chromium",
+      use: { ...devices["Desktop Chrome"] },
+    },
+  ],
+  webServer: {
+    command: "node dist-server/server/index.js",
+    url: `${baseURL}/api/ready`,
+    env: {
+      PORT: String(e2ePort),
+    },
+    reuseExistingServer: !isCi,
+    timeout: 30_000,
+  },
+});

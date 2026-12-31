@@ -18,7 +18,7 @@ import {
   handleHostSend,
   handleHostTransfer,
 } from "./room/hostActions.js";
-import { getInitialStoreMode, resolveStore } from "./room/memoryStore.js";
+import { resolveStore } from "./room/memoryStore.js";
 import {
   jsonResponse,
   KNOWN_RELAY_ACTIONS,
@@ -32,6 +32,7 @@ import {
 } from "./room/types.js";
 
 export {
+  checkRoomStoreHealthMetadata,
   getMemoryStoreSetCountForTests,
   getRelayOperationalCounters,
   getRoomStoreHealthMetadata,
@@ -275,7 +276,7 @@ export function handleRoomBufferRequest(
   const requestContext: ActiveRelayRequestContext = {
     requestId,
     casRetries: 0,
-    storeMode: getInitialStoreMode(),
+    storeMode: resolveStore().storeMode,
     errorCode: null,
   };
 
@@ -304,7 +305,7 @@ export default function handler(req: Request, context?: RoomRequestContext): Pro
   const requestContext: ActiveRelayRequestContext = {
     requestId,
     casRetries: 0,
-    storeMode: getInitialStoreMode(),
+    storeMode: resolveStore().storeMode,
     errorCode: null,
   };
 
