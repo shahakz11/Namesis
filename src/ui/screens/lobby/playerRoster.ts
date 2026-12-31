@@ -1,0 +1,1084 @@
+import { Crown, Pencil, Sparkles, Users, X } from "lucide";
+import { getCountryCalibration, stripBotSuffix } from "@/engine/calibration";
+import { getLocale, getLocaleDir, t, type UiLocale } from "@/i18n";
+import { MAX_NICKNAME_REROLLS } from "@/i18n/friendlyNicknames";
+import {
+  getFallbackAvatar,
+  getOwnRecordValue,
+  getRandomAvatar,
+  isValidAvatarColor,
+  isValidAvatarEmoji,
+  MAX_PLAYERS_PER_ROOM,
+  type PeerStatus,
+  type Player,
+  type PlayerAvatar,
+  type RoomState,
+} from "@/types";
+import { announceAssertive, announcePolite } from "../../announcer";
+import {
+  createPlayerAvatarBadge,
+  describeAvatar,
+  formatAvatarTriggerLabel,
+} from "../../components/avatarBadge";
+import { getAvatarPickerLoadErrorMessage } from "../../components/avatarControlGroup";
+import type { AvatarPickerView } from "../../components/avatarPicker";
+import {
+  type BlockedPlayerInfo,
+  createBlockedPlayersListController,
+} from "../../components/blockedPlayersList";
+import {
+  createKickConfirmationController,
+  createKickPlayerControls,
+  KICK_ARMED_ROW_CLASS,
+} from "../../components/kickPlayerButton";
+import {
+  decorativeIcon,
+  el,
+  icon,
+  replaceChildrenPreservingFocus,
+  setFieldError,
+  transferFocusIfContained,
+} from "../../dom";
+import { avatarPickerLoader } from "../../loaders/componentLoaders";
+import type { ToastOptions } from "../../toastController";
+
+const TRANSFER_ARMED_ROW_CLASS =
+  "bg-amber-950/20 border-amber-400/50 shadow-[0_0_16px_rgba(245,158,11,0.12)]";
+
+function formatPlayersHeading(count: number, maxPlayers?: number): string {
+  return maxPlayers != null
+    ? t("lobby.playersHeadingWithMax", { count, max: maxPlayers })
+    : t("lobby.playersHeading", { count });
+}
+
+function getPlayerListSignature(room: RoomState): string {
+  return Object.values(room.players)
+    .map(
+      (p) =>
+        `${p.id}|${p.nickname}|${p.isHost ? 1 : 0}|${p.isBot ? 1 : 0}|${p.avatarEmoji ?? ""}|${p.avatarColor ?? ""}|${p.botEmoji ?? ""}|${p.botTag ?? ""}|${p.connected ? 1 : 0}|${p.ready ? 1 : 0}|${p.nicknameRerollsRemaining ?? ""}`,
+    )
+    .join("\n");
+}
+
+export function resolveEditableAvatar(player: Player): PlayerAvatar {
+  const fallback = getFallbackAvatar(player.id);
+  return {
+    emoji: isValidAvatarEmoji(player.avatarEmoji) ? player.avatarEmoji : fallback.emoji,
+    color: isValidAvatarColor(player.avatarColor) ? player.avatarColor : fallback.color,
+  };
+}
+
+interface PlayerRosterOptions {
+  initialRoom: RoomState;
+  isHost: boolean;
+  isSpectator: boolean;
+  soloMode: boolean;
+  localPlayerId: string | null;
+  initialPeerStatus: PeerStatus;
+  uiLocale?: UiLocale;
+  blockedPlayers?: readonly BlockedPlayerInfo[];
+  relayFailoverActive?: boolean;
+  hostPlayerTools?: HTMLElement | null;
+  getFocusFallbacks: () => Array<HTMLElement | null>;
+  onUpdateAvatar?: (avatar: PlayerAvatar) => void;
+  onUpdateNickname?: (nickname: string) => void;
+  onRerollNickname?: () => void;
+  onKickPlayer: (playerId: string) => void;
+  onTransferHost?: (playerId: string) => void;
+  onUnblockPlayer?: (playerId: string) => void;
+  onUnblockAllPlayers?: () => void;
+  onNotify: (message: string, options?: ToastOptions) => void;
+}
+
+interface PlayerRosterHandle {
+  playersCard: HTMLElement | null;
+  playerList: HTMLUListElement;
+  soloBotsCountHint: HTMLElement | null;
+  sync: (
+    room: RoomState,
+    peerStatus: PeerStatus,
+    blockedPlayers?: readonly BlockedPlayerInfo[],
+    relayFailoverActive?: boolean,
+  ) => void;
+  dispose: () => void;
+}
+
+export function createPlayerRoster(options: PlayerRosterOptions): PlayerRosterHandle {
+  const {
+    initialRoom,
+    isHost,
+    isSpectator,
+    soloMode,
+    localPlayerId,
+    initialPeerStatus,
+    uiLocale,
+    hostPlayerTools,
+    getFocusFallbacks,
+    onUpdateAvatar,
+    onUpdateNickname,
+    onRerollNickname,
+    onKickPlayer,
+    onTransferHost,
+    onUnblockPlayer,
+    onUnblockAllPlayers,
+    onNotify,
+  } = options;
+
+  let currentRoom = initialRoom;
+  let currentPeerStatus: PeerStatus = initialPeerStatus;
+  let disposed = false;
+  let relayFailoverActive = Boolean(options.relayFailoverActive);
+  let transferArmedPlayerId: string | null = null;
+  let isLobbyPickerOpen = false;
+  let lobbyAvatarPicker: AvatarPickerView | null = null;
+  let isEditingGuestNick = false;
+  let guestNickDraft = "";
+  let guestNickError: string | null = null;
+  let lastPlayerListSignature: string | null = null;
+  let lastFriendlySelfNickname: string | null =
+    initialRoom.settings.friendlyNicknames === true && localPlayerId
+      ? (initialRoom.players[localPlayerId]?.nickname ?? null)
+      : null;
+
+  const LOBBY_AVATAR_BADGE_BASE_LABEL = t("lobby.avatarChange");
+
+  const playerCountHeading = el("h2", {
+    className: "text-lg font-black text-white",
+    text: formatPlayersHeading(Object.keys(initialRoom.players).length),
+    attrs: { tabindex: "-1" },
+  });
+
+  const playerList = el("ul", {
+    id: "player-list",
+    className: soloMode ? "contents" : "space-y-2",
+  });
+
+  const soloBotsCountHint = soloMode
+    ? el("span", {
+        className: "text-xs font-semibold text-slate-400",
+      })
+    : null;
+
+  const blockedPlayersBanner = el("div", {
+    id: "lobby-blocked-players-banner",
+    className: "rounded-2xl bg-amber-500/10 border border-amber-400/30 p-3 space-y-2.5",
+    attrs: {
+      hidden: true,
+      role: "region",
+      "aria-label": t("lobby.blocked.regionAria"),
+    },
+  });
+
+  const blockedPlayersController = createBlockedPlayersListController({
+    initialBlockedPlayers: options.blockedPlayers ?? [],
+    variant: "banner",
+    unblockAllButtonId: "btn-unblock-all-players",
+    maxRefreshMs: 15_000,
+    minRefreshMs: 0,
+    onEmpty: () => {
+      if (!blockedPlayersBanner.hidden) {
+        transferFocusIfContained(blockedPlayersBanner, playerCountHeading);
+      }
+      blockedPlayersBanner.hidden = true;
+      blockedPlayersBanner.replaceChildren();
+    },
+    onRender: (headerRow, rowsList) => {
+      blockedPlayersBanner.hidden = false;
+      replaceChildrenPreservingFocus(
+        blockedPlayersBanner,
+        el("div", { className: "space-y-2" }, headerRow, rowsList),
+        {
+          itemSelector: "button[data-unblock-player-id]",
+          fallbacks: [playerCountHeading],
+        },
+      );
+    },
+    onUnblockPlayer,
+    onUnblockAllPlayers,
+  });
+
+  const renderBlockedPlayersBanner = (blockedPlayers?: readonly BlockedPlayerInfo[]): void => {
+    if (!isHost || soloMode) {
+      blockedPlayersController.dispose();
+      blockedPlayersBanner.hidden = true;
+      blockedPlayersBanner.replaceChildren();
+      return;
+    }
+    if (disposed) {
+      return;
+    }
+    if (blockedPlayers !== undefined) {
+      blockedPlayersController.update(blockedPlayers);
+    } else {
+      blockedPlayersController.render();
+    }
+  };
+
+  const isTransferEligiblePlayer = (player: Player): boolean =>
+    Boolean(
+      isHost &&
+        !soloMode &&
+        relayFailoverActive &&
+        onTransferHost &&
+        !player.isHost &&
+        !player.isBot &&
+        player.connected,
+    );
+
+  const isFocusInsideTransferArmedRow = (playerId: string): boolean => {
+    if (typeof document === "undefined" || !(document.activeElement instanceof Node)) {
+      return false;
+    }
+    const armedRow = playerList.querySelector(`[data-lobby-player-id="${playerId}"]`);
+    return Boolean(armedRow?.contains(document.activeElement));
+  };
+
+  const cancelTransferArm = (cancelOptions?: { restoreFocus?: boolean }): void => {
+    if (transferArmedPlayerId === null) return;
+    const prevId = transferArmedPlayerId;
+    transferArmedPlayerId = null;
+    renderPlayerList(currentRoom);
+    if (cancelOptions?.restoreFocus) {
+      playerList
+        .querySelector<HTMLButtonElement>(`[data-transfer-host-player-id="${prevId}"]`)
+        ?.focus();
+    }
+  };
+
+  const armTransferHost = (playerId: string): void => {
+    kickConfirmController.reset();
+    transferArmedPlayerId = playerId;
+    renderPlayerList(currentRoom);
+    playerList
+      .querySelector<HTMLButtonElement>(`[data-confirm-transfer-host-id="${playerId}"]`)
+      ?.focus();
+  };
+
+  const handleTransferDocumentPointerDown = (ev: Event): void => {
+    if (transferArmedPlayerId === null) return;
+    const armedRow = playerList.querySelector(`[data-lobby-player-id="${transferArmedPlayerId}"]`);
+    if (armedRow && ev.target instanceof Node && armedRow.contains(ev.target)) {
+      return;
+    }
+    cancelTransferArm({ restoreFocus: false });
+  };
+
+  const handleTransferDocumentKeyDown = (ev: KeyboardEvent): void => {
+    if (ev.key !== "Escape" || transferArmedPlayerId === null) return;
+    if (typeof document !== "undefined" && document.querySelector("dialog[open]")) {
+      return;
+    }
+    const focusInsideRow = isFocusInsideTransferArmedRow(transferArmedPlayerId);
+    const activeTag =
+      typeof document !== "undefined" && document.activeElement instanceof HTMLElement
+        ? document.activeElement.tagName
+        : "";
+    if (!focusInsideRow && (activeTag === "INPUT" || activeTag === "TEXTAREA")) {
+      return;
+    }
+    ev.preventDefault();
+    ev.stopPropagation();
+    cancelTransferArm({ restoreFocus: focusInsideRow });
+  };
+
+  if (isHost && !soloMode && typeof document !== "undefined") {
+    document.addEventListener("pointerdown", handleTransferDocumentPointerDown);
+    document.addEventListener("keydown", handleTransferDocumentKeyDown);
+  }
+
+  const kickConfirmController = createKickConfirmationController({
+    enabled: isHost && !soloMode,
+    container: playerList,
+    getArmedRow: (playerId) => playerList.querySelector(`[data-lobby-player-id="${playerId}"]`),
+    onStateChange: (change) => {
+      if (change.reason === "arm") {
+        transferArmedPlayerId = null;
+      }
+      renderPlayerList(currentRoom, change.focusConfirmForId, change.focusKickForId);
+    },
+  });
+
+  const isEditableSelf = (player: Player): boolean =>
+    !isSpectator && (player.id === localPlayerId || (isHost && player.isHost));
+
+  const renderPlayerList = (
+    room: RoomState,
+    focusConfirmForId?: string,
+    focusKickForId?: string,
+  ): void => {
+    const players: Player[] = Object.values(room.players);
+    kickConfirmController.reconcile(players);
+    if (transferArmedPlayerId !== null) {
+      const target = players.find((p) => p.id === transferArmedPlayerId);
+      if (!target || !isTransferEligiblePlayer(target)) {
+        transferArmedPlayerId = null;
+      }
+    }
+
+    if (soloMode) {
+      const calibration = getCountryCalibration(room.settings.country);
+      const bots = players.filter((p) => p.isBot);
+      if (soloBotsCountHint) {
+        soloBotsCountHint.textContent = t("lobby.solo.botsCount", { count: bots.length });
+      }
+      const fragment = document.createDocumentFragment();
+      for (const bot of bots) {
+        const removeBtn = el(
+          "button",
+          {
+            className:
+              "min-h-[44px] min-w-[44px] -me-1 rounded-full text-slate-400 hover:text-rose-200 hover:bg-rose-500/20 inline-flex items-center justify-center transition",
+            attrs: {
+              type: "button",
+              "aria-label": t("lobby.solo.removeBotAria", { nickname: bot.nickname }),
+            },
+            dataset: { kickBtn: "true" },
+            on: { click: () => onKickPlayer(bot.id) },
+          },
+          icon(X, "w-3.5 h-3.5"),
+        );
+
+        fragment.appendChild(
+          el(
+            "li",
+            {
+              className:
+                "inline-flex items-center gap-1.5 min-h-[44px] bg-slate-900/85 border border-slate-700/75 rounded-full ps-2 pe-1 text-xs font-bold text-slate-100",
+            },
+            createPlayerAvatarBadge(bot, { size: "xs", className: "rounded-full" }),
+            el("span", {
+              className: "text-xs font-bold text-slate-100 max-w-[110px] truncate",
+              text: uiLocale
+                ? stripBotSuffix(bot.nickname, uiLocale)
+                : bot.nickname.replace(calibration.botSuffixPattern, ""),
+            }),
+            removeBtn,
+          ),
+        );
+      }
+      replaceChildrenPreservingFocus(playerList, fragment, {
+        itemSelector: 'button[data-kick-btn="true"]',
+        fallbacks: getFocusFallbacks(),
+      });
+      return;
+    }
+
+    playerCountHeading.textContent = formatPlayersHeading(
+      players.length,
+      isSpectator ? MAX_PLAYERS_PER_ROOM : undefined,
+    );
+
+    const activeGuestNickInput =
+      typeof document !== "undefined" &&
+      document.activeElement instanceof HTMLInputElement &&
+      document.activeElement.id === "inp-guest-nick"
+        ? document.activeElement
+        : null;
+    const savedGuestNickSelection = activeGuestNickInput
+      ? {
+          start: activeGuestNickInput.selectionStart,
+          end: activeGuestNickInput.selectionEnd,
+          direction: activeGuestNickInput.selectionDirection ?? undefined,
+        }
+      : null;
+
+    const fragment = document.createDocumentFragment();
+
+    if (players.length === 0) {
+      isLobbyPickerOpen = false;
+      isEditingGuestNick = false;
+      guestNickDraft = "";
+      guestNickError = null;
+      fragment.appendChild(
+        el("li", {
+          className:
+            "rounded-2xl border border-dashed border-slate-700/80 bg-slate-900/40 px-4 py-5 text-center text-sm text-slate-300",
+          text: t("lobby.emptyPlayers"),
+        }),
+      );
+    } else {
+      let hasEditableSelf = false;
+      for (const player of players) {
+        const isMe = isEditableSelf(player);
+        if (isMe) hasEditableSelf = true;
+
+        const badges: HTMLElement[] = [];
+        if (isMe) {
+          badges.push(
+            el("span", {
+              className:
+                "px-2 py-0.5 rounded-full bg-indigo-500/25 border border-indigo-400/40 text-indigo-200 text-[11px] font-bold",
+              text: t("lobby.badge.you"),
+            }),
+          );
+        }
+        if (player.isHost) {
+          badges.push(
+            el("span", {
+              className:
+                "px-2 py-0.5 rounded-full bg-amber-400/20 border border-amber-400/40 text-amber-200 text-[11px] font-bold",
+              text: t("lobby.badge.host"),
+            }),
+          );
+        }
+        if (player.isBot) {
+          badges.push(
+            el("span", {
+              className:
+                "px-2 py-0.5 rounded-full bg-violet-500/20 border border-violet-400/40 text-violet-200 text-[11px] font-bold",
+              text: t("lobby.badge.bot"),
+            }),
+          );
+        }
+        if (!player.connected && !player.isBot) {
+          badges.push(
+            el("span", {
+              className:
+                "px-2 py-0.5 rounded-full bg-rose-500/20 border border-rose-400/40 text-rose-200 text-[11px] font-bold",
+              text: t("lobby.badge.disconnected"),
+            }),
+          );
+        }
+        if (player.ready && player.connected && !player.isHost && !player.isBot) {
+          badges.push(
+            el(
+              "span",
+              {
+                className:
+                  "inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-emerald-500/20 border border-emerald-500/35 text-emerald-300 text-[11px] font-bold",
+                dataset: { readyBadge: "true" },
+              },
+              decorativeIcon("✓"),
+              " ",
+              el("span", { text: t("lobby.badge.ready") }),
+            ),
+          );
+        }
+
+        const closeLobbyPicker = (): void => {
+          if (!isLobbyPickerOpen) return;
+          isLobbyPickerOpen = false;
+          renderPlayerList(currentRoom);
+          playerList.querySelector<HTMLButtonElement>("#btn-lobby-avatar-badge")?.focus();
+        };
+
+        const toggleLobbyPicker = (): void => {
+          isLobbyPickerOpen = !isLobbyPickerOpen;
+          renderPlayerList(currentRoom);
+          if (isLobbyPickerOpen) {
+            if (lobbyAvatarPicker) {
+              lobbyAvatarPicker.focusSelected();
+            } else if (!avatarPickerLoader.get()) {
+              void avatarPickerLoader
+                .load()
+                .then(() => {
+                  if (disposed || !isLobbyPickerOpen) return;
+                  renderPlayerList(currentRoom);
+                  lobbyAvatarPicker?.focusSelected();
+                })
+                .catch(() => {
+                  // benign-catch: avatar picker chunk failure handled via user notification
+                  if (!disposed && isLobbyPickerOpen) {
+                    isLobbyPickerOpen = false;
+                    renderPlayerList(currentRoom);
+                    const errMsg = getAvatarPickerLoadErrorMessage();
+                    if (onNotify) {
+                      onNotify(errMsg);
+                    } else {
+                      announcePolite(errMsg);
+                    }
+                  }
+                });
+            }
+          }
+        };
+
+        const editableAvatar = isMe ? resolveEditableAvatar(player) : null;
+        const avatarBadge = createPlayerAvatarBadge(player, { size: "md" });
+        const avatarNode =
+          isMe && editableAvatar
+            ? el(
+                "button",
+                {
+                  id: "btn-lobby-avatar-badge",
+                  className:
+                    "min-h-[44px] min-w-[44px] rounded-xl inline-flex items-center justify-center shrink-0 hover:scale-[1.04] transition",
+                  attrs: {
+                    type: "button",
+                    "aria-label": formatAvatarTriggerLabel(
+                      editableAvatar,
+                      LOBBY_AVATAR_BADGE_BASE_LABEL,
+                    ),
+                    "aria-expanded": String(isLobbyPickerOpen),
+                    "aria-controls": "lobby-avatar-picker",
+                    title: t("lobby.avatarChange"),
+                  },
+                  on: {
+                    click: () => toggleLobbyPicker(),
+                    keydown: (ev) => {
+                      if (ev.key === "Escape" && isLobbyPickerOpen) {
+                        ev.preventDefault();
+                        closeLobbyPicker();
+                      }
+                    },
+                  },
+                },
+                avatarBadge,
+              )
+            : avatarBadge;
+
+        const friendlyNicknamesActive = room.settings.friendlyNicknames === true;
+        const canEditGuestNickname = isMe && !player.isHost && !friendlyNicknamesActive;
+        const canRerollGuestNickname = isMe && !player.isHost && friendlyNicknamesActive;
+        if (friendlyNicknamesActive && isEditingGuestNick) {
+          isEditingGuestNick = false;
+          guestNickDraft = "";
+          guestNickError = null;
+        }
+        const isEditingThisRow = canEditGuestNickname && isEditingGuestNick;
+
+        const startGuestNickEdit = (): void => {
+          isEditingGuestNick = true;
+          guestNickDraft = player.nickname;
+          guestNickError = null;
+          renderPlayerList(currentRoom);
+          const nextInput = playerList.querySelector<HTMLInputElement>("#inp-guest-nick");
+          if (nextInput) {
+            nextInput.focus();
+            nextInput.setSelectionRange(nextInput.value.length, nextInput.value.length);
+          }
+        };
+
+        const cancelGuestNickEdit = (): void => {
+          isEditingGuestNick = false;
+          guestNickDraft = "";
+          guestNickError = null;
+          renderPlayerList(currentRoom);
+          playerList.querySelector<HTMLButtonElement>("#btn-edit-guest-nickname")?.focus();
+        };
+
+        const commitGuestNickEdit = (): void => {
+          const trimmed = guestNickDraft.trim().slice(0, 18);
+          if (trimmed.length < 2) {
+            guestNickError = t("lobby.guestNickMinError");
+            announceAssertive(guestNickError);
+            renderPlayerList(currentRoom);
+            playerList.querySelector<HTMLInputElement>("#inp-guest-nick")?.focus();
+            return;
+          }
+          isEditingGuestNick = false;
+          guestNickDraft = "";
+          guestNickError = null;
+          onUpdateNickname?.(trimmed);
+          renderPlayerList(currentRoom);
+          playerList.querySelector<HTMLButtonElement>("#btn-edit-guest-nickname")?.focus();
+        };
+
+        const remainingRerolls = Math.max(
+          0,
+          typeof player.nicknameRerollsRemaining === "number"
+            ? player.nicknameRerollsRemaining
+            : MAX_NICKNAME_REROLLS,
+        );
+        const rerollDisabled = remainingRerolls <= 0 || currentPeerStatus !== "ready";
+        const rerollVisibleLabel = t("lobby.rerollNickname", { remaining: remainingRerolls });
+        const rerollAriaLabel =
+          remainingRerolls > 1
+            ? t("lobby.rerollNicknameAria", { remaining: remainingRerolls })
+            : remainingRerolls === 1
+              ? t("lobby.rerollNicknameOneAria")
+              : t("lobby.rerollNicknameEmptyAria");
+
+        const editNicknameBtn = canRerollGuestNickname
+          ? el(
+              "button",
+              {
+                id: "btn-reroll-guest-nickname",
+                className:
+                  "min-h-[44px] min-w-[44px] inline-flex items-center gap-1.5 bg-amber-500/15 hover:bg-amber-500/25 border border-amber-400/40 text-amber-200 hover:text-amber-100 disabled:opacity-45 disabled:cursor-not-allowed text-xs font-bold px-3 rounded-xl transition-colors active:scale-95",
+                attrs: {
+                  type: "button",
+                  disabled: rerollDisabled,
+                  "aria-label": rerollAriaLabel,
+                },
+                dataset: {
+                  rerollsRemaining: String(remainingRerolls),
+                },
+                on: {
+                  click: () => {
+                    if (remainingRerolls <= 0 || currentPeerStatus !== "ready") return;
+                    onRerollNickname?.();
+                  },
+                },
+              },
+              icon(Sparkles, "w-3.5 h-3.5 shrink-0"),
+              el("span", { text: rerollVisibleLabel }),
+            )
+          : canEditGuestNickname && !isEditingThisRow
+            ? el(
+                "button",
+                {
+                  id: "btn-edit-guest-nickname",
+                  className:
+                    "min-h-[44px] inline-flex items-center gap-1.5 bg-white/5 hover:bg-white/10 border border-white/15 text-slate-200 hover:text-white text-xs font-bold px-3 rounded-xl transition-colors",
+                  attrs: {
+                    type: "button",
+                  },
+                  on: { click: startGuestNickEdit },
+                },
+                icon(Pencil, "w-3.5 h-3.5"),
+                el("span", { text: t("lobby.editNickname") }),
+              )
+            : null;
+
+        const randomAvatarBtn =
+          isMe && editableAvatar
+            ? el(
+                "button",
+                {
+                  id: "btn-lobby-avatar-random",
+                  className: `${isEditingThisRow ? "self-start " : ""}min-h-[44px] min-w-[44px] rounded-xl bg-indigo-500/20 hover:bg-indigo-500/30 border border-indigo-400/35 text-lg inline-flex items-center justify-center shrink-0 active:scale-95 transition`,
+                  attrs: {
+                    type: "button",
+                    "aria-label": t("lobby.randomAvatar"),
+                    title: t("lobby.randomAvatar"),
+                  },
+                  on: {
+                    click: () => {
+                      const next = getRandomAvatar(resolveEditableAvatar(player));
+                      onUpdateAvatar?.(next);
+                      lobbyAvatarPicker?.setValue(next);
+                      announcePolite(t("lobby.randomAvatarSr", { desc: describeAvatar(next) }));
+                    },
+                  },
+                },
+                decorativeIcon("🎲"),
+              )
+            : null;
+
+        let guestEditContent: HTMLElement | null = null;
+        if (isEditingThisRow) {
+          const guestNickErrorEl = el("p", {
+            id: "guest-nick-error",
+            className: "text-xs font-semibold text-rose-300",
+            text: guestNickError ?? "",
+            attrs: {
+              hidden: !guestNickError,
+            },
+          });
+
+          const guestNickInput = el("input", {
+            id: "inp-guest-nick",
+            className:
+              "namesis-input min-h-[44px] w-36 sm:w-44 max-w-full rounded-xl bg-slate-950/85 border border-amber-400/90 focus:border-amber-400 focus:ring-2 focus:ring-amber-400/30 px-3 text-base sm:text-sm font-bold text-white text-start placeholder:text-slate-400",
+            attrs: {
+              type: "text",
+              lang: getLocale(),
+              dir: getLocaleDir(),
+              autocomplete: "nickname",
+              enterkeyhint: "done",
+              maxlength: "18",
+              "aria-label": t("lobby.guestNickAria"),
+              placeholder: t("lobby.guestNickPlaceholder"),
+            },
+            on: {
+              input: (ev) => {
+                const target = ev.currentTarget as HTMLInputElement;
+                guestNickDraft = target.value;
+                if (guestNickError && guestNickDraft.trim().length >= 2) {
+                  guestNickError = null;
+                  guestNickErrorEl.hidden = true;
+                  guestNickErrorEl.textContent = "";
+                  setFieldError(target, "guest-nick-error", false);
+                }
+              },
+              keydown: (ev) => {
+                if (ev.key === "Enter") {
+                  ev.preventDefault();
+                  commitGuestNickEdit();
+                } else if (ev.key === "Escape") {
+                  ev.preventDefault();
+                  cancelGuestNickEdit();
+                }
+              },
+            },
+          });
+          guestNickInput.value = guestNickDraft;
+          setFieldError(guestNickInput, "guest-nick-error", Boolean(guestNickError));
+
+          const saveNickBtn = el("button", {
+            id: "btn-save-guest-nickname",
+            className:
+              "min-h-[44px] px-4 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-bold inline-flex items-center justify-center transition-colors",
+            text: t("lobby.save"),
+            attrs: { type: "button" },
+            on: { click: commitGuestNickEdit },
+          });
+
+          const cancelNickBtn = el("button", {
+            id: "btn-cancel-guest-nickname",
+            className:
+              "min-h-[44px] px-4 rounded-xl bg-white/5 hover:bg-white/10 border border-white/15 text-slate-200 hover:text-white text-xs font-bold inline-flex items-center justify-center transition-colors",
+            text: t("lobby.cancel"),
+            attrs: { type: "button" },
+            on: { click: cancelGuestNickEdit },
+          });
+
+          guestEditContent = el(
+            "div",
+            { className: "flex flex-col gap-2 min-w-0 flex-1" },
+            el(
+              "div",
+              { className: "flex items-center gap-2 flex-wrap" },
+              guestNickInput,
+              ...badges,
+            ),
+            guestNickErrorEl,
+            el("div", { className: "flex items-center gap-2" }, saveNickBtn, cancelNickBtn),
+            randomAvatarBtn,
+          );
+        }
+
+        const isArmed = isHost && !player.isHost && kickConfirmController.isArmed(player.id);
+        const canTransferToPlayer = isTransferEligiblePlayer(player);
+        const isTransferArmed = canTransferToPlayer && transferArmedPlayerId === player.id;
+        const kickControls =
+          isHost && !player.isHost && !isTransferArmed
+            ? createKickPlayerControls({
+                player,
+                controller: kickConfirmController,
+                onKick: (id) => onKickPlayer(id),
+              })
+            : null;
+
+        const transferControls =
+          canTransferToPlayer && !isArmed
+            ? isTransferArmed
+              ? el(
+                  "div",
+                  {
+                    className: "inline-flex items-center gap-1.5 shrink-0",
+                    dataset: { transferConfirmGroup: "true" },
+                  },
+                  el(
+                    "button",
+                    {
+                      className:
+                        "min-h-[44px] px-3 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-extrabold inline-flex items-center justify-center transition-colors whitespace-nowrap",
+                      attrs: {
+                        type: "button",
+                        "aria-label": t("lobby.transferConfirmAria", {
+                          nickname: player.nickname,
+                        }),
+                      },
+                      dataset: { confirmTransferHostId: player.id },
+                      on: {
+                        click: () => {
+                          transferArmedPlayerId = null;
+                          onTransferHost?.(player.id);
+                        },
+                      },
+                    },
+                    t("lobby.transferConfirmBtn"),
+                  ),
+                  el(
+                    "button",
+                    {
+                      className:
+                        "min-h-[44px] px-3 rounded-xl bg-slate-700/80 hover:bg-slate-600 text-slate-100 text-xs font-bold inline-flex items-center justify-center transition-colors whitespace-nowrap",
+                      attrs: {
+                        type: "button",
+                        "aria-label": t("lobby.transferCancelAria", {
+                          nickname: player.nickname,
+                        }),
+                      },
+                      dataset: { cancelTransferHostId: player.id },
+                      on: {
+                        click: () => cancelTransferArm({ restoreFocus: true }),
+                      },
+                    },
+                    t("lobby.transferCancelBtn"),
+                  ),
+                )
+              : el(
+                  "button",
+                  {
+                    className:
+                      "min-h-[44px] inline-flex items-center gap-1.5 px-3 rounded-xl bg-amber-500/15 hover:bg-amber-500/25 border border-amber-400/35 text-amber-200 text-xs font-bold transition-colors shrink-0 whitespace-nowrap",
+                    attrs: {
+                      type: "button",
+                      "aria-label": t("lobby.makeHostAria", { nickname: player.nickname }),
+                    },
+                    dataset: {
+                      transferHostBtn: "true",
+                      transferHostPlayerId: player.id,
+                    },
+                    on: {
+                      click: () => armTransferHost(player.id),
+                    },
+                  },
+                  icon(Crown, "w-3.5 h-3.5 text-amber-300 shrink-0"),
+                  el("span", { text: t("lobby.makeHost") }),
+                )
+            : null;
+
+        const transferPromptParts = isTransferArmed
+          ? t("lobby.transferConfirmPrompt", { nickname: "\u0000" }).split("\u0000")
+          : null;
+
+        fragment.appendChild(
+          el(
+            "li",
+            {
+              className: isArmed
+                ? `flex items-center justify-between gap-2 rounded-2xl border px-3.5 py-2 transition ${KICK_ARMED_ROW_CLASS}`
+                : isTransferArmed
+                  ? `flex items-center justify-between gap-2 rounded-2xl border px-3.5 py-2 transition ${TRANSFER_ARMED_ROW_CLASS}`
+                  : "flex items-center justify-between gap-3 rounded-2xl bg-slate-900/65 border border-slate-700/60 px-3.5 py-2 transition",
+              dataset: {
+                lobbyPlayerId: player.id,
+                ...(isArmed ? { kickArmed: "true" } : {}),
+                ...(isTransferArmed ? { transferArmed: "true" } : {}),
+              },
+            },
+            el(
+              "div",
+              {
+                className: `flex ${isEditingThisRow ? "items-start" : "items-center"} gap-3 min-w-0 flex-1`,
+              },
+              avatarNode,
+              guestEditContent ??
+                el(
+                  "div",
+                  { className: "min-w-0" },
+                  el(
+                    "div",
+                    { className: "flex items-center gap-1.5 flex-wrap" },
+                    el("bdi", {
+                      className: "font-bold text-white truncate max-w-[160px] sm:max-w-[220px]",
+                      text: player.nickname,
+                    }),
+                    ...badges,
+                    editNicknameBtn,
+                    randomAvatarBtn,
+                  ),
+                  isArmed
+                    ? el("div", {
+                        className: "text-[11px] font-medium text-rose-300/90",
+                        text: t("lobby.kickConfirmPrompt"),
+                      })
+                    : isTransferArmed && transferPromptParts
+                      ? el(
+                          "div",
+                          {
+                            className: "text-xs font-medium text-amber-300/90",
+                            dataset: { transferConfirmPrompt: "true" },
+                          },
+                          transferPromptParts[0] ?? "",
+                          el("bdi", { className: "font-bold", text: player.nickname }),
+                          transferPromptParts[1] ?? "",
+                        )
+                      : player.isBot && player.botTag
+                        ? el("div", {
+                            className: "text-xs text-slate-400 truncate",
+                            text: player.botTag,
+                          })
+                        : null,
+                ),
+            ),
+            el(
+              "div",
+              { className: "flex items-center gap-1.5 shrink-0" },
+              !isArmed && !isTransferArmed
+                ? el("span", {
+                    className: `w-2.5 h-2.5 rounded-full ${player.connected || player.isBot ? "bg-emerald-400" : "bg-rose-400"}`,
+                    attrs: {
+                      title:
+                        player.connected || player.isBot
+                          ? t("lobby.statusConnected")
+                          : t("lobby.badge.disconnected"),
+                      "aria-hidden": "true",
+                    },
+                  })
+                : null,
+              !isArmed && !isTransferArmed && (player.connected || player.isBot)
+                ? el("span", {
+                    className: "sr-only",
+                    text: t("lobby.statusConnected"),
+                  })
+                : null,
+              transferControls,
+              kickControls,
+            ),
+          ),
+        );
+
+        if (isMe && isLobbyPickerOpen) {
+          const currentAvatar = resolveEditableAvatar(player);
+          const loadedPicker = avatarPickerLoader.get();
+          if (!lobbyAvatarPicker && loadedPicker) {
+            lobbyAvatarPicker = loadedPicker.createAvatarPicker({
+              id: "lobby-avatar-picker",
+              value: currentAvatar,
+              onChange: (next) => {
+                onUpdateAvatar?.(next);
+              },
+              onClose: () => {
+                closeLobbyPicker();
+              },
+            });
+          } else if (lobbyAvatarPicker) {
+            lobbyAvatarPicker.setValue(currentAvatar);
+          }
+
+          if (lobbyAvatarPicker) {
+            fragment.appendChild(
+              el(
+                "li",
+                {
+                  className: "list-none",
+                  dataset: { lobbyAvatarDrawerRow: "true" },
+                },
+                lobbyAvatarPicker.element,
+              ),
+            );
+          }
+        }
+      }
+
+      if (!hasEditableSelf) {
+        isLobbyPickerOpen = false;
+        isEditingGuestNick = false;
+        guestNickDraft = "";
+        guestNickError = null;
+      }
+    }
+
+    replaceChildrenPreservingFocus(playerList, fragment, {
+      itemSelector: 'button[data-kick-btn="true"]',
+      fallbacks: [...getFocusFallbacks(), playerCountHeading],
+    });
+    kickConfirmController.applyFocus(playerList, focusConfirmForId, focusKickForId);
+
+    if (savedGuestNickSelection) {
+      const restoredInput = playerList.querySelector<HTMLInputElement>("#inp-guest-nick");
+      if (restoredInput && document.activeElement === restoredInput) {
+        try {
+          restoredInput.setSelectionRange(
+            savedGuestNickSelection.start,
+            savedGuestNickSelection.end,
+            savedGuestNickSelection.direction,
+          );
+        } catch {
+          // benign-catch: ignore selection restoration errors on unsupported input types
+        }
+      }
+    }
+  };
+
+  let autoFailoverPill: HTMLElement | null = null;
+  let playersCard: HTMLElement | null = null;
+
+  if (!soloMode) {
+    autoFailoverPill = el(
+      "span",
+      {
+        id: "lobby-auto-failover-pill",
+        className:
+          "inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-emerald-950/60 border border-emerald-500/30 text-emerald-300 text-xs font-medium shrink-0",
+        attrs: { hidden: !relayFailoverActive },
+      },
+      el("span", {
+        className: "w-1.5 h-1.5 rounded-full bg-emerald-400",
+        attrs: { "aria-hidden": "true" },
+      }),
+      el("span", { text: t("lobby.autoFailoverActive") }),
+    );
+
+    playersCard = el(
+      "section",
+      { className: "glass-card rounded-3xl p-5 space-y-3.5" },
+      el(
+        "div",
+        { className: "flex items-center justify-between gap-2 flex-wrap" },
+        el(
+          "div",
+          { className: "flex items-center gap-2" },
+          icon(Users, "w-5 h-5 text-indigo-300"),
+          playerCountHeading,
+        ),
+        autoFailoverPill,
+      ),
+      playerList,
+      isHost ? blockedPlayersBanner : null,
+      isHost ? (hostPlayerTools ?? null) : null,
+    );
+  }
+
+  const sync = (
+    room: RoomState,
+    peerStatus: PeerStatus,
+    blockedPlayers?: readonly BlockedPlayerInfo[],
+    nextRelayFailoverActive?: boolean,
+  ): void => {
+    currentRoom = room;
+    currentPeerStatus = peerStatus;
+    if (nextRelayFailoverActive !== undefined) {
+      relayFailoverActive = nextRelayFailoverActive;
+      if (autoFailoverPill) {
+        autoFailoverPill.hidden = !relayFailoverActive;
+      }
+    }
+    renderBlockedPlayersBanner(blockedPlayers);
+
+    const nextPlayerListSignature = `${getPlayerListSignature(room)}|failover:${relayFailoverActive ? 1 : 0}|fn:${room.settings.friendlyNicknames === true ? 1 : 0}|peer:${peerStatus === "ready" ? 1 : 0}`;
+    if (nextPlayerListSignature !== lastPlayerListSignature) {
+      lastPlayerListSignature = nextPlayerListSignature;
+      renderPlayerList(room);
+    }
+
+    if (!isHost && localPlayerId) {
+      const selfPlayer = getOwnRecordValue(room.players, localPlayerId);
+      if (room.settings.friendlyNicknames === true && selfPlayer) {
+        if (lastFriendlySelfNickname !== null && lastFriendlySelfNickname !== selfPlayer.nickname) {
+          const remaining = Math.max(
+            0,
+            typeof selfPlayer.nicknameRerollsRemaining === "number"
+              ? selfPlayer.nicknameRerollsRemaining
+              : MAX_NICKNAME_REROLLS,
+          );
+          announcePolite(
+            remaining === 0
+              ? t("lobby.rerollNicknameEmptySr", { nickname: selfPlayer.nickname })
+              : remaining === 1
+                ? t("lobby.rerollNicknameOneSr", { nickname: selfPlayer.nickname })
+                : t("lobby.rerollNicknameSr", {
+                    nickname: selfPlayer.nickname,
+                    remaining,
+                  }),
+          );
+        }
+        lastFriendlySelfNickname = selfPlayer.nickname;
+      } else {
+        lastFriendlySelfNickname = null;
+      }
+    }
+  };
+
+  return {
+    playersCard,
+    playerList,
+    soloBotsCountHint,
+    sync,
+    dispose: () => {
+      disposed = true;
+      blockedPlayersController.dispose();
+      kickConfirmController.dispose();
+      transferArmedPlayerId = null;
+      if (isHost && !soloMode && typeof document !== "undefined") {
+        document.removeEventListener("pointerdown", handleTransferDocumentPointerDown);
+        document.removeEventListener("keydown", handleTransferDocumentKeyDown);
+      }
+    },
+  };
+}
