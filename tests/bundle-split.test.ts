@@ -44,6 +44,8 @@ const FORBIDDEN_INITIAL_PRELOAD_SUBSTRINGS = [
 
 const FORBIDDEN_INITIAL_MODULE_SUBSTRINGS = [
   "namesDbData.json",
+  "namesDbData.bin",
+  "virtual:usa-names-db",
   "src/data/loadIlNamesDb",
   "src/data/usa/",
   "src/data/unisexNames",
@@ -81,6 +83,9 @@ const FORBIDDEN_INITIAL_MODULE_SUBSTRINGS = [
 
 const MAX_INITIAL_JS_GZIP_BYTES = 70 * 1024;
 const MAX_IL_NAMES_DB_GZIP_BYTES = 100 * 1024;
+const MAX_US_LOADER_RAW_BYTES = 10 * 1024;
+const MAX_US_BINARY_RAW_BYTES = 560 * 1024;
+const MAX_US_BINARY_GZIP_BYTES = 285 * 1024;
 
 describe("production bundle split regression guard", () => {
   it("keeps initial JS <= 70 KB gzip and excludes deferred screens, transports, modals, and heavy UI from the initial entry graph", async () => {
@@ -281,18 +286,36 @@ describe("production bundle split regression guard", () => {
     expect(israelGzipBytes).toBeGreaterThan(50 * 1024);
     expect(israelGzipBytes).toBeLessThanOrEqual(MAX_IL_NAMES_DB_GZIP_BYTES);
 
-    // USA names-db-us chunk must stay isolated and near 294.8 KB gzip
+    // USA names-db-us JS loader chunk must stay isolated and tiny (< 10 KiB raw)
+    // while the dataset payload is emitted as a hashed static .bin asset
     const usaDbChunk = jsChunks.find((c) => !c.isEntry && c.name === "names-db-us");
     expect(usaDbChunk).toBeDefined();
     expect(
       usaDbChunk?.imports.some((imp) => imp.includes("names-db") && !imp.includes("names-db-us")),
     ).toBe(false);
-    const usaGzipBytes = gzipSync(usaDbChunk?.code ?? "", { level: 9 }).byteLength;
-    expect(usaGzipBytes).toBeGreaterThan(250 * 1024);
-    expect(usaGzipBytes).toBeLessThanOrEqual(320 * 1024);
+    expect(
+      Object.keys(usaDbChunk?.modules ?? {}).some((id) =>
+        id.replace(/\\/g, "/").includes("namesDbData.json"),
+      ),
+    ).toBe(false);
+    const usaLoaderRawBytes = Buffer.byteLength(usaDbChunk?.code ?? "", "utf8");
+    expect(usaLoaderRawBytes).toBeLessThan(MAX_US_LOADER_RAW_BYTES);
 
-    // Per-country name insights shards: 64 IL shards + 256 US shards emitted as static JSON assets
+    // Per-country name insights shards + static US binary dataset asset
     const emittedAssets = outputs.filter((item) => item.type === "asset");
+    const usaBinAssets = emittedAssets.filter((asset) =>
+      /^assets\/names-db-us-[^/]+\.bin$/.test(asset.fileName),
+    );
+    expect(usaBinAssets).toHaveLength(1);
+    const usaBinSource = usaBinAssets[0]?.source;
+    const usaBinBytes =
+      usaBinSource instanceof Uint8Array
+        ? usaBinSource
+        : Buffer.from(String(usaBinSource ?? ""), "utf8");
+    expect(usaBinBytes.byteLength).toBeGreaterThan(400 * 1024);
+    expect(usaBinBytes.byteLength).toBeLessThan(MAX_US_BINARY_RAW_BYTES);
+    const usaBinGzipBytes = gzipSync(usaBinBytes, { level: 6 }).byteLength;
+    expect(usaBinGzipBytes).toBeLessThan(MAX_US_BINARY_GZIP_BYTES);
     const ilInsightShards = emittedAssets.filter((asset) =>
       /name-insights-il-shard-\d{2}(?:-[^./]+)?\.json$/.test(asset.fileName),
     );

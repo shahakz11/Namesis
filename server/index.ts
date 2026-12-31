@@ -59,6 +59,7 @@ const MIME_TYPES: Record<string, string> = {
   ".woff": "font/woff",
   ".woff2": "font/woff2",
   ".txt": "text/plain; charset=utf-8",
+  ".bin": "application/octet-stream",
 };
 
 const COMPRESSIBLE_EXTENSIONS: ReadonlySet<string> = new Set([
@@ -71,6 +72,7 @@ const COMPRESSIBLE_EXTENSIONS: ReadonlySet<string> = new Set([
   ".xml",
   ".svg",
   ".txt",
+  ".bin",
 ]);
 
 const EXPLICIT_CRAWL_CONTENT_TYPES: Readonly<Record<string, string>> = {

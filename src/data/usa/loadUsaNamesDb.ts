@@ -1,22 +1,34 @@
 /**
- * Lazy chunk entry point for the front-coded U.S. SSA names dataset.
+ * Lazy chunk entry point for the compact binary U.S. SSA names dataset.
  *
  * Isolated into the dedicated `names-db-us` Vite async chunk so Israel sessions
  * and the initial entry bundle never download or parse U.S. SSA data.
  */
 
+import { loadUsaNamesDbBinaryInTest, USA_NAMES_DB_URL } from "virtual:usa-names-db";
 import {
-  decodeFrontCodedNames,
-  decodeFrontCodedNamesTable,
-  type FrontCodedNamesPayload,
+  decodeFrontCodedBinaryNames,
+  decodeFrontCodedBinaryTable,
   type SortedNamesTable,
 } from "./frontCode";
-import rawUsaNamesPayload from "./namesDbData.json";
 
-export function loadUsaNamesDbData(): Readonly<Record<string, number>> {
-  return decodeFrontCodedNames(rawUsaNamesPayload as FrontCodedNamesPayload);
+async function fetchUsaNamesDbBinary(): Promise<Uint8Array> {
+  if (loadUsaNamesDbBinaryInTest) {
+    return loadUsaNamesDbBinaryInTest();
+  }
+  const response = await fetch(USA_NAMES_DB_URL);
+  if (!response.ok) {
+    throw new Error(`Failed to fetch U.S. names database: HTTP ${response.status}`);
+  }
+  return new Uint8Array(await response.arrayBuffer());
 }
 
-export function loadUsaNamesDbTable(): SortedNamesTable {
-  return decodeFrontCodedNamesTable(rawUsaNamesPayload as FrontCodedNamesPayload);
+export async function loadUsaNamesDbData(): Promise<Readonly<Record<string, number>>> {
+  const bytes = await fetchUsaNamesDbBinary();
+  return decodeFrontCodedBinaryNames(bytes);
+}
+
+export async function loadUsaNamesDbTable(): Promise<SortedNamesTable> {
+  const bytes = await fetchUsaNamesDbBinary();
+  return decodeFrontCodedBinaryTable(bytes);
 }
