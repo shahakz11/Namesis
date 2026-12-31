@@ -477,6 +477,16 @@ function loadPeerConstructor(): Promise<PeerConstructor> {
   return peerConstructorPromise;
 }
 
+/**
+ * Warms up the deferred `peerjs` chunk in parallel with host/party startup so
+ * `createDefaultPeer` resolves without an extra serial network hop.
+ */
+export function prefetchPeerConstructor(): void {
+  void loadPeerConstructor().catch(() => {
+    // benign-catch: best-effort peerjs prefetch; createDefaultPeer surfaces real load errors
+  });
+}
+
 export async function createDefaultPeer(id?: string): Promise<PeerLike> {
   const PeerCtor = await loadPeerConstructor();
   const isSecure =

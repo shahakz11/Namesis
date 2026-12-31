@@ -112,7 +112,7 @@ import {
   transferFocusIfContained,
 } from "../dom";
 import { mutateContainerPreservingFocus } from "../domFocus";
-import { nameInsightsCardLoader } from "../lazyModules";
+import { nameInsightsCardLoader, nameInsightsDataLoader } from "../lazyModules";
 import type { DailyHubTab } from "../modals";
 import { isIosInstallMode, type PwaInstallMode } from "../pwaInstall";
 import {
@@ -1403,6 +1403,29 @@ export function createPodiumScreen(
     podiumInsightsSlot.hidden = false;
     syncHighlightInspectButtons();
     scrollPodiumInsightsIntoView();
+
+    // Start shard preloading concurrently with the insights card chunk on uncached clicks
+    const preloadTargetShard = (dataMod: typeof import("../../data/nameInsights")): void => {
+      if (country === DEFAULT_COUNTRY_CODE) {
+        dataMod.preloadNameInsights(name);
+      } else {
+        dataMod.preloadNameInsights(name, country);
+      }
+    };
+    const loadedInsightsData = nameInsightsDataLoader.get();
+    if (loadedInsightsData) {
+      preloadTargetShard(loadedInsightsData);
+    } else {
+      void nameInsightsDataLoader
+        .load()
+        .then((dataMod) => {
+          if (podiumDisposed || requestToken !== insightsLoadToken) return;
+          preloadTargetShard(dataMod);
+        })
+        .catch(() => {
+          // benign-catch: best-effort shard preload; insights card handles explicit loadNameInsights errors
+        });
+    }
 
     void nameInsightsCardLoader
       .load()

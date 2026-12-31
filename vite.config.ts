@@ -615,6 +615,47 @@ export function resolveBuildReleaseSha(
   return "dev";
 }
 
+export const EN_BOOT_CHUNK_PLACEHOLDER = "__NAMESIS_EN_BOOT_CHUNK__";
+
+export function transformEnglishBootPreloadHtml(html: string, enChunkHref?: string | null): string {
+  const safeHref =
+    typeof enChunkHref === "string" && /^\/?[A-Za-z0-9._/-]+\.js$/.test(enChunkHref)
+      ? enChunkHref
+      : "";
+  return html.replaceAll(EN_BOOT_CHUNK_PLACEHOLDER, safeHref);
+}
+
+function englishBootPreloadHtmlPlugin(): Plugin {
+  let normalizedBase = "/";
+  return {
+    name: "namesis-english-boot-preload-html",
+    configResolved(config) {
+      normalizedBase = config.base.endsWith("/") ? config.base : `${config.base}/`;
+    },
+    transformIndexHtml: {
+      order: "post",
+      handler(html, ctx) {
+        let enChunkHref = "";
+        if (ctx.bundle) {
+          for (const item of Object.values(ctx.bundle)) {
+            if (
+              item.type === "chunk" &&
+              !item.isEntry &&
+              Object.keys(item.modules).some((id) =>
+                id.replace(/\\/g, "/").endsWith("src/i18n/en.ts"),
+              )
+            ) {
+              enChunkHref = `${normalizedBase}${item.fileName}`;
+              break;
+            }
+          }
+        }
+        return transformEnglishBootPreloadHtml(html, enChunkHref);
+      },
+    },
+  };
+}
+
 function releaseShaHtmlPlugin(releaseSha: string): Plugin {
   return {
     name: "namesis-release-sha-html",
@@ -637,6 +678,7 @@ export default defineConfig({
   plugins: [
     tailwindcss(),
     canonicalOriginHtmlPlugin(),
+    englishBootPreloadHtmlPlugin(),
     releaseShaHtmlPlugin(BUILD_RELEASE_SHA),
     nameInsightsShardsPlugin(),
     usaNamesDbAssetPlugin(),
