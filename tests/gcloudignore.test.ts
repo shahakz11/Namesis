@@ -125,6 +125,7 @@ describe(".gcloudignore Cloud Run packaging rules", () => {
 
   const requiredDirectoryRules = [
     "/server/",
+    "/netlify/",
     "/public/",
     "/scripts/",
     "/biome-plugins/",
@@ -135,6 +136,7 @@ describe(".gcloudignore Cloud Run packaging rules", () => {
     "/index.html",
     "/vite.config.ts",
     "/vercel.json",
+    "/netlify.toml",
     "/biome.json",
     "/tsconfig.json",
     "/tsconfig.server.json",
@@ -161,6 +163,8 @@ describe(".gcloudignore Cloud Run packaging rules", () => {
       "server/index.ts",
       "server/room.ts",
       "server/room.test.ts",
+      "netlify/",
+      "netlify/edge-functions/social-preview.ts",
       "public/",
       "public/robots.txt",
       "public/sitemap.xml",
@@ -174,6 +178,7 @@ describe(".gcloudignore Cloud Run packaging rules", () => {
       "index.html",
       "vite.config.ts",
       "vercel.json",
+      "netlify.toml",
       "biome.json",
       "tsconfig.json",
       "tsconfig.server.json",

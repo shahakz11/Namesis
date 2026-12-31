@@ -230,7 +230,7 @@ export function handleHostOpen(ctx: RoomActionContext): Promise<RoomApiResult> |
 }
 
 export async function handleHostPoll(ctx: RoomActionContext): Promise<RoomApiResult> {
-  const { store, code, body, clientIp } = ctx;
+  const { store, isExternal, code, body, clientIp } = ctx;
   const hostToken = body["hostToken"];
   const afterSeq =
     typeof body["afterSeq"] === "number" && Number.isFinite(body["afterSeq"])
@@ -294,18 +294,20 @@ export async function handleHostPoll(ctx: RoomActionContext): Promise<RoomApiRes
   const deletedInboxKeysInWave3 = deletedInboxKeys.length > 0;
 
   // Sync in-memory pending inbox counters with the post-poll inbox state
-  if (messages.length === 0) {
-    roomInboxPendingCounts.delete(code);
-    clearRoomSenderInboxPendingCounts(code);
-  } else {
-    setBoundedMapEntry(roomInboxPendingCounts, code, messages.length, MAX_INBOX_COUNT_ENTRIES);
-    const senderCounts = new Map<string, number>();
-    for (const msg of messages) {
-      senderCounts.set(msg.senderId, (senderCounts.get(msg.senderId) ?? 0) + 1);
-    }
-    clearRoomSenderInboxPendingCounts(code);
-    for (const [sid, count] of senderCounts) {
-      setSenderInboxPendingCount(code, `${code}:${sid}`, count);
+  if (!isExternal) {
+    if (messages.length === 0) {
+      roomInboxPendingCounts.delete(code);
+      clearRoomSenderInboxPendingCounts(code);
+    } else {
+      setBoundedMapEntry(roomInboxPendingCounts, code, messages.length, MAX_INBOX_COUNT_ENTRIES);
+      const senderCounts = new Map<string, number>();
+      for (const msg of messages) {
+        senderCounts.set(msg.senderId, (senderCounts.get(msg.senderId) ?? 0) + 1);
+      }
+      clearRoomSenderInboxPendingCounts(code);
+      for (const [sid, count] of senderCounts) {
+        setSenderInboxPendingCount(code, `${code}:${sid}`, count);
+      }
     }
   }
 
@@ -416,7 +418,7 @@ export async function handleHostPoll(ctx: RoomActionContext): Promise<RoomApiRes
 }
 
 export async function handleHostSend(ctx: RoomActionContext): Promise<RoomApiResult> {
-  const { store, code, body, clientIp } = ctx;
+  const { store, isExternal, code, body, clientIp } = ctx;
   const hostToken = body["hostToken"];
   const targetSenderId = body["targetSenderId"];
   const payload = body["payload"];
@@ -492,7 +494,12 @@ export async function handleHostSend(ctx: RoomActionContext): Promise<RoomApiRes
         ]
       : []),
   ]);
-  if (!isMemoryStore(store)) {
+  if (isExternal) {
+    await Promise.all([
+      pruneExcessKeys(store, outboxPrefix(code, targetSenderId), MAX_OUTBOX_PER_SENDER),
+      pruneExcessRoomOutboxKeys(store, code, MAX_OUTBOX_PER_ROOM),
+    ]);
+  } else if (!isMemoryStore(store)) {
     const senderOutboxKey = `${code}:${targetSenderId}`;
     const nextSenderCount = (senderOutboxPendingCounts.get(senderOutboxKey) ?? 0) + 1;
     let nextRoomCount = (roomOutboxPendingCounts.get(code) ?? 0) + 1;

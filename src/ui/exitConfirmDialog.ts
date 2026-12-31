@@ -240,7 +240,7 @@ function createMinimalAlertDialog(
     {
       id: config.id,
       className:
-        "namesis-dialog namesis-dialog-max-h glass-card-highlight w-[calc(100%-0.5rem)] sm:w-[calc(100%-2rem)] max-w-md rounded-3xl px-2.5 py-5 sm:p-6 shadow-2xl flex flex-col overflow-hidden text-slate-50",
+        "namesis-dialog namesis-dialog-max-h namesis-dialog-surface w-[calc(100%-0.5rem)] sm:w-[calc(100%-2rem)] max-w-md rounded-3xl px-2.5 py-5 sm:p-6 shadow-2xl flex flex-col overflow-hidden text-slate-50",
       attrs: {
         role: "alertdialog",
         "aria-modal": "true",

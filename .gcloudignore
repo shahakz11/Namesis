@@ -22,6 +22,7 @@ coverage/
 /playwright-report/
 /test-results/
 /server/
+/netlify/
 /public/
 /scripts/
 /monitoring/
@@ -31,6 +32,7 @@ coverage/
 /vite.config.ts
 /playwright.config.ts
 /vercel.json
+/netlify.toml
 /biome.json
 /tsconfig.json
 /tsconfig.server.json

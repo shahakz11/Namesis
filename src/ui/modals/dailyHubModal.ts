@@ -436,7 +436,12 @@ function renderDailyHubArchivePanel(params: {
   onPlayDate: (dateKey: string) => void;
   onViewResult: (dateKey: string) => void;
   closeDialog: () => void;
-}): { archivePanel: HTMLElement; selectedDayBar: HTMLElement | null } {
+}): {
+  archivePanel: HTMLElement;
+  archiveNavBar: HTMLElement | null;
+  archiveFilterBar: HTMLElement | null;
+  selectedDayBar: HTMLElement | null;
+} {
   const { todayDateKey, storage, locale, onPlayDate, onViewResult, closeDialog } = params;
   const monthBounds = getDailyArchiveMonthBounds(todayDateKey);
   const availableMonthKeys = getDailyArchiveMonthKeys(todayDateKey);
@@ -444,6 +449,8 @@ function renderDailyHubArchivePanel(params: {
 
   let archivePanelChildren: DomChild[];
   let selectedDayBar: HTMLElement | null = null;
+  let archiveNavBar: HTMLElement | null = null;
+  let archiveFilterBar: HTMLElement | null = null;
 
   if (!monthBounds || !todayMonthKey || availableMonthKeys.length === 0) {
     archivePanelChildren = [
@@ -462,8 +469,8 @@ function renderDailyHubArchivePanel(params: {
 
     const getUnplayedToggleClass = (pressed: boolean): string =>
       pressed
-        ? "min-h-[44px] px-3 py-1.5 rounded-xl bg-amber-400/20 hover:bg-amber-400/30 border border-amber-400/60 text-amber-200 text-xs font-bold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap"
-        : "min-h-[44px] px-3 py-1.5 rounded-xl bg-white/[0.05] hover:bg-white/[0.1] border border-white/10 text-slate-200 hover:text-white text-xs font-bold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap";
+        ? "min-h-[44px] px-2.5 sm:px-3 py-1.5 rounded-xl bg-amber-400/20 hover:bg-amber-400/30 border border-amber-400/60 text-amber-200 text-[11px] sm:text-xs font-bold inline-flex items-center justify-center gap-1 sm:gap-1.5 transition-colors whitespace-nowrap"
+        : "min-h-[44px] px-2.5 sm:px-3 py-1.5 rounded-xl bg-white/[0.05] hover:bg-white/[0.1] border border-white/10 text-slate-200 hover:text-white text-[11px] sm:text-xs font-bold inline-flex items-center justify-center gap-1 sm:gap-1.5 transition-colors whitespace-nowrap";
 
     const unplayedToggleBtn = el(
       "button",
@@ -484,7 +491,7 @@ function renderDailyHubArchivePanel(params: {
       {
         id: "daily-archive-play-next",
         className:
-          "min-h-[44px] px-3.5 py-1.5 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 font-bold text-xs inline-flex items-center gap-1.5 transition-colors shadow-sm whitespace-nowrap",
+          "min-h-[44px] px-2.5 sm:px-3.5 py-1.5 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 font-bold text-[11px] sm:text-xs inline-flex items-center justify-center gap-1 sm:gap-1.5 transition-colors shadow-sm whitespace-nowrap",
         attrs: {
           type: "button",
           hidden: isAllCaughtUp,
@@ -583,7 +590,7 @@ function renderDailyHubArchivePanel(params: {
       {
         id: "daily-archive-month-select",
         className:
-          "min-h-[44px] rounded-xl bg-white/[0.05] hover:bg-white/[0.09] border border-white/10 px-2 sm:px-3 py-1.5 text-xs sm:text-sm font-bold text-white cursor-pointer transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400",
+          "min-h-[44px] min-w-0 flex-1 max-w-[11.5rem] rounded-xl bg-white/[0.05] hover:bg-white/[0.09] border border-white/10 px-1.5 sm:px-3 py-1.5 text-[11px] sm:text-sm font-bold text-white cursor-pointer transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400",
         attrs: {
           "aria-label": t("modals.daily.monthSelectAria"),
         },
@@ -604,7 +611,7 @@ function renderDailyHubArchivePanel(params: {
     const jumpTodayBtn = el("button", {
       id: "daily-archive-jump-today",
       className:
-        "min-h-[44px] px-3 py-1.5 rounded-xl bg-amber-400/15 hover:bg-amber-400/25 border border-amber-400/35 text-amber-200 text-xs font-bold transition-colors whitespace-nowrap",
+        "min-h-[44px] px-2.5 sm:px-3 py-1.5 rounded-xl bg-amber-400/15 hover:bg-amber-400/25 border border-amber-400/35 text-amber-200 text-[11px] sm:text-xs font-bold transition-colors whitespace-nowrap",
       attrs: { type: "button" },
       text: t("modals.daily.jumpToToday"),
     });
@@ -612,13 +619,15 @@ function renderDailyHubArchivePanel(params: {
     const monthCounterBadge = el("span", {
       id: "daily-archive-month-counter",
       className:
-        "px-2 sm:px-2.5 py-1 rounded-full bg-amber-400/15 border border-amber-400/30 text-amber-300 text-[11px] sm:text-xs font-bold tracking-tight tabular-nums whitespace-nowrap",
+        "px-1.5 sm:px-2.5 py-0.5 sm:py-1 rounded-full bg-amber-400/15 border border-amber-400/30 text-amber-300 text-[10px] sm:text-xs font-bold tracking-tight tabular-nums whitespace-nowrap shrink-0",
     });
 
     const weekdayHeaderRow = el(
       "div",
       {
-        className: "grid grid-cols-7 gap-1 sm:gap-1.5 text-center pt-0.5",
+        id: "daily-archive-weekdays",
+        className:
+          "daily-archive-weekday-header grid grid-cols-7 gap-1 sm:gap-1.5 text-center py-1.5",
         attrs: { "aria-hidden": "true" },
       },
       ...ARCHIVE_WEEKDAY_KEYS.map((key) =>
@@ -1233,31 +1242,44 @@ function renderDailyHubArchivePanel(params: {
 
     const navBar = el(
       "div",
-      { className: "flex items-center justify-between gap-1.5 sm:gap-2 flex-wrap" },
+      {
+        id: "daily-archive-nav-bar",
+        className:
+          "shrink-0 flex items-center justify-between gap-1 sm:gap-2 flex-wrap pt-2 sm:pt-3",
+      },
       el(
         "div",
-        { className: "flex items-center gap-1 sm:gap-1.5" },
+        { className: "flex items-center gap-1 sm:gap-1.5 min-w-0 flex-1" },
         prevMonthBtn,
         monthSelect,
         nextMonthBtn,
       ),
-      el("div", { className: "flex items-center gap-2 ms-auto" }, jumpTodayBtn, monthCounterBadge),
+      el(
+        "div",
+        { className: "flex items-center gap-1.5 sm:gap-2 ms-auto shrink-0" },
+        jumpTodayBtn,
+        monthCounterBadge,
+      ),
     );
 
     const filterBar = el(
       "div",
       {
         id: "daily-archive-filter-bar",
-        className: "flex items-center justify-between gap-2 flex-wrap",
+        className:
+          "shrink-0 flex items-center justify-between gap-1.5 sm:gap-2 flex-wrap pt-1.5 sm:pt-2 pb-1",
       },
       unplayedToggleBtn,
       el(
         "div",
-        { className: "flex items-center gap-2 ms-auto" },
+        { className: "daily-archive-filter-cta flex items-center gap-1.5 sm:gap-2 ms-auto" },
         playNextUnplayedBtn,
         allCaughtUpStatusEl,
       ),
     );
+
+    archiveNavBar = navBar;
+    archiveFilterBar = filterBar;
 
     const streakCaptionEl = el("p", {
       id: "daily-archive-streak-caption",
@@ -1269,11 +1291,9 @@ function renderDailyHubArchivePanel(params: {
       el(
         "section",
         {
-          className: "flex flex-col gap-2.5 sm:gap-3",
+          className: "flex flex-col gap-1.5 sm:gap-2",
           attrs: { "aria-label": t("modals.daily.calendarRegionAria") },
         },
-        navBar,
-        filterBar,
         monthEmptyBannerEl,
         weekdayHeaderRow,
         calendarGridEl,
@@ -1286,7 +1306,7 @@ function renderDailyHubArchivePanel(params: {
     "div",
     {
       id: "daily-hub-panel-archive",
-      className: "flex flex-col gap-3",
+      className: "flex flex-col gap-2",
       attrs: {
         role: "tabpanel",
         "aria-labelledby": "daily-hub-tab-archive",
@@ -1295,7 +1315,7 @@ function renderDailyHubArchivePanel(params: {
     ...archivePanelChildren,
   );
 
-  return { archivePanel, selectedDayBar };
+  return { archivePanel, archiveNavBar, archiveFilterBar, selectedDayBar };
 }
 
 /**
@@ -1355,14 +1375,15 @@ export function openDailyHubModal(
     onOpenBackup: openBackupFromHub,
   });
 
-  const { archivePanel, selectedDayBar } = renderDailyHubArchivePanel({
-    todayDateKey,
-    storage,
-    locale,
-    onPlayDate,
-    onViewResult,
-    closeDialog: () => dialogHandle?.close(),
-  });
+  const { archivePanel, archiveNavBar, archiveFilterBar, selectedDayBar } =
+    renderDailyHubArchivePanel({
+      todayDateKey,
+      storage,
+      locale,
+      onPlayDate,
+      onViewResult,
+      closeDialog: () => dialogHandle?.close(),
+    });
 
   // --- Segmented Tab Bar ---
   const statsTabBtn = el(
@@ -1405,8 +1426,7 @@ export function openDailyHubModal(
     "div",
     {
       id: "daily-hub-tablist",
-      className:
-        "grid grid-cols-2 gap-1.5 p-1 rounded-2xl bg-slate-900/80 border border-white/10 mb-4",
+      className: "grid grid-cols-2 gap-1.5 p-1 rounded-2xl bg-slate-900/85 border border-white/10",
       attrs: {
         role: "tablist",
         "aria-label": t("modals.daily.tabListAria"),
@@ -1493,6 +1513,12 @@ export function openDailyHubModal(
 
     statsPanel.hidden = !isStats;
     archivePanel.hidden = isStats;
+    if (archiveNavBar) {
+      archiveNavBar.hidden = isStats;
+    }
+    if (archiveFilterBar) {
+      archiveFilterBar.hidden = isStats;
+    }
 
     if (isStats) {
       statsFooterStrip.hidden = false;
@@ -1529,7 +1555,10 @@ export function openDailyHubModal(
 
   setActiveTab(initialTab, false);
 
-  const body = el("div", { className: "flex flex-col" }, tabList, statsPanel, archivePanel);
+  const body = el("div", { className: "flex flex-col" }, statsPanel, archivePanel);
+  const pinnedControls = [archiveNavBar, archiveFilterBar].filter(
+    (node): node is HTMLElement => node !== null,
+  );
 
   dialogHandle = createAccessibleDialog(container, {
     id: "daily-hub-modal",
@@ -1540,7 +1569,7 @@ export function openDailyHubModal(
         "span",
         {
           className:
-            "inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-white/5 border border-white/10 text-xs font-bold text-slate-200 align-middle",
+            "inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-white/5 border border-white/10 text-[11px] sm:text-xs font-bold text-slate-200 align-middle",
         },
         renderCountryLabel(countryMeta),
       ),
@@ -1549,10 +1578,12 @@ export function openDailyHubModal(
       "span",
       {
         className:
-          "w-10 h-10 rounded-xl bg-amber-500/15 border border-amber-500/35 text-amber-400 flex items-center justify-center shrink-0",
+          "w-9 h-9 sm:w-10 sm:h-10 rounded-xl bg-amber-500/15 border border-amber-500/35 text-amber-400 flex items-center justify-center shrink-0",
       },
-      icon(Calendar, "w-5 h-5"),
+      icon(Calendar, "w-4 h-4 sm:w-5 sm:h-5"),
     ),
+    headerSubbar: tabList,
+    pinnedControls,
     body,
     footer,
     closeLabel: t("modals.daily.closeHubAria"),

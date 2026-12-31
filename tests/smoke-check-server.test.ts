@@ -19,12 +19,62 @@ function makeJsonResponse(body: unknown, status = 200): Response {
   });
 }
 
+const SAMPLE_ROBOTS_TXT = [
+  "User-agent: *",
+  "Allow: /",
+  "Disallow: /api/",
+  "",
+  "Sitemap: https://namesis.netlify.app/sitemap.xml",
+  "",
+].join("\n");
+
+const SAMPLE_SITEMAP_XML = [
+  '<?xml version="1.0" encoding="UTF-8"?>',
+  '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9" xmlns:xhtml="http://www.w3.org/1999/xhtml">',
+  "  <url>",
+  "    <loc>https://namesis.netlify.app/</loc>",
+  '    <xhtml:link rel="alternate" hreflang="he-IL" href="https://namesis.netlify.app/" />',
+  '    <xhtml:link rel="alternate" hreflang="en" href="https://namesis.netlify.app/?lang=en" />',
+  "  </url>",
+  "  <url>",
+  "    <loc>https://namesis.netlify.app/?lang=en</loc>",
+  '    <xhtml:link rel="alternate" hreflang="he-IL" href="https://namesis.netlify.app/" />',
+  '    <xhtml:link rel="alternate" hreflang="en" href="https://namesis.netlify.app/?lang=en" />',
+  "  </url>",
+  "</urlset>",
+].join("\n");
+
+const SAMPLE_ENGLISH_HTML = [
+  "<!DOCTYPE html>",
+  '<html lang="en" dir="ltr">',
+  "<head>",
+  '<link rel="canonical" href="https://namesis.netlify.app/?lang=en" />',
+  '<meta property="og:image" content="https://namesis.netlify.app/og-image-en.jpg" />',
+  "</head>",
+  "<body>Namesis</body>",
+  "</html>",
+].join("");
+
+const SAMPLE_DAILY_HTML = [
+  "<!DOCTYPE html>",
+  '<html lang="en" dir="ltr">',
+  "<head>",
+  "<title>Namesis Daily (2026-12-31) — Beat Maya&#39;s 420 pts!</title>",
+  '<meta property="og:description" content="Maya scored 420 points in the U.S. Daily Challenge (2026-12-31)." />',
+  '<meta property="og:url" content="https://namesis.netlify.app/?daily=2026-12-31&amp;c=US&amp;target=420&amp;by=Maya" />',
+  '<meta property="og:image" content="https://namesis.netlify.app/og-image-en.jpg" />',
+  "</head>",
+  "<body>Namesis</body>",
+  "</html>",
+].join("");
+
 function makeHealthyFetch(): typeof fetch {
   return vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
     const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
     const method = (init?.method ?? "GET").toUpperCase();
+    const parsed = new URL(url);
 
-    if (url.endsWith("/api/health") && method === "GET") {
+    if (parsed.pathname === "/api/health" && method === "GET") {
       return makeJsonResponse({
         ok: true,
         status: "ok",
@@ -32,7 +82,7 @@ function makeHealthyFetch(): typeof fetch {
       });
     }
 
-    if (url.endsWith("/api/ready") && method === "GET") {
+    if (parsed.pathname === "/api/ready" && method === "GET") {
       return makeJsonResponse({
         ok: true,
         status: "ok",
@@ -40,14 +90,14 @@ function makeHealthyFetch(): typeof fetch {
       });
     }
 
-    if (url.endsWith("/") && method === "HEAD") {
+    if (parsed.pathname === "/" && parsed.search === "" && method === "HEAD") {
       return new Response(null, {
         status: 200,
         headers: { "content-type": "text/html; charset=utf-8" },
       });
     }
 
-    if (url.endsWith("/api/room") && method === "POST") {
+    if (parsed.pathname === "/api/room" && method === "POST") {
       const payload = JSON.parse(String(init?.body ?? "{}")) as { action?: string };
       if (payload.action === "host_open") {
         return makeJsonResponse({ ok: true });
@@ -58,6 +108,38 @@ function makeHealthyFetch(): typeof fetch {
       if (payload.action === "host_close") {
         return makeJsonResponse({ ok: true, closed: true });
       }
+    }
+
+    if (parsed.pathname === "/robots.txt" && method === "GET") {
+      return new Response(SAMPLE_ROBOTS_TXT, {
+        status: 200,
+        headers: { "content-type": "text/plain; charset=utf-8" },
+      });
+    }
+
+    if (parsed.pathname === "/sitemap.xml" && method === "GET") {
+      return new Response(SAMPLE_SITEMAP_XML, {
+        status: 200,
+        headers: { "content-type": "application/xml; charset=utf-8" },
+      });
+    }
+
+    if (parsed.pathname === "/" && parsed.search === "?lang=en" && method === "GET") {
+      return new Response(SAMPLE_ENGLISH_HTML, {
+        status: 200,
+        headers: { "content-type": "text/html; charset=utf-8" },
+      });
+    }
+
+    if (
+      parsed.pathname === "/" &&
+      parsed.search === "?daily=2026-12-31&c=US&target=420&by=Maya" &&
+      method === "GET"
+    ) {
+      return new Response(SAMPLE_DAILY_HTML, {
+        status: 200,
+        headers: { "content-type": "text/html; charset=utf-8" },
+      });
     }
 
     return new Response("Not Found", { status: 404 });
@@ -73,9 +155,10 @@ describe("scripts/smoke-check-server.mjs", () => {
       expect(() => normalizeBaseUrl("not-a-url")).toThrow(/Invalid --url value/);
     });
 
-    it("parses default local mode and remote mode CLI arguments", () => {
+    it("parses default local mode, remote mode, and --seo-only CLI arguments", () => {
       const localOpts = parseCliArgs([]);
       expect(localOpts.url).toBeNull();
+      expect(localOpts.seoOnly).toBe(false);
       expect(localOpts.retries).toBeGreaterThan(0);
       expect(localOpts.retryDelayMs).toBeGreaterThan(0);
       expect(localOpts.timeoutMs).toBeGreaterThan(0);
@@ -88,8 +171,10 @@ describe("scripts/smoke-check-server.mjs", () => {
         "--retry-delay-ms=1000",
         "--timeout-ms",
         "4000",
+        "--seo-only",
       ]);
       expect(remoteOpts.url).toBe("https://namesis.example.run.app");
+      expect(remoteOpts.seoOnly).toBe(true);
       expect(remoteOpts.retries).toBe(5);
       expect(remoteOpts.retryDelayMs).toBe(1000);
       expect(remoteOpts.timeoutMs).toBe(4000);
@@ -123,11 +208,15 @@ describe("scripts/smoke-check-server.mjs", () => {
 
       const result = await verifyServerEndpoints("https://namesis.example.run.app", { fetchImpl });
 
-      expect(result.health.ok).toBe(true);
-      expect(result.ready.store?.ready).toBe(true);
+      expect(result.health?.ok).toBe(true);
+      expect(result.ready?.store?.ready).toBe(true);
       expect(result.root.status).toBe(200);
       expect(result.root.contentType).toContain("text/html");
       expect(result.room).toEqual({ ok: true, closed: true });
+      expect(result.seo.robots.status).toBe(200);
+      expect(result.seo.sitemap.status).toBe(200);
+      expect(result.seo.englishHtml.status).toBe(200);
+      expect(result.seo.dailyPreview.status).toBe(200);
       expect(roomRequests.map((r) => r.action)).toEqual(["host_open", "host_poll", "host_close"]);
       expect(roomRequests[0]?.code).toMatch(/^[A-Z0-9]{8}$/);
       expect(roomRequests[1]?.code).toBe(roomRequests[0]?.code);
@@ -237,6 +326,107 @@ describe("scripts/smoke-check-server.mjs", () => {
         verifyServerEndpoints("https://namesis.example.run.app", { fetchImpl }),
       ).rejects.toThrow(/POST \/api\/room \(host_close\) returned HTTP 500/);
       expect(roomActions).toEqual(["host_open", "host_poll", "host_close"]);
+    });
+
+    it("supports seoOnly mode by skipping /api/* endpoints while validating crawl and social preview routes", async () => {
+      const requestedUrls: string[] = [];
+      const baseHealthyFetch = makeHealthyFetch();
+      const fetchImpl = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+        const url =
+          typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+        requestedUrls.push(url);
+        return await baseHealthyFetch(input, init);
+      }) as unknown as typeof fetch;
+
+      const result = await verifyServerEndpoints("https://namesis.netlify.app", {
+        fetchImpl,
+        seoOnly: true,
+      });
+
+      expect(result.health).toBeNull();
+      expect(result.ready).toBeNull();
+      expect(result.room).toBeNull();
+      expect(result.root.status).toBe(200);
+      expect(result.seo.robots.status).toBe(200);
+      expect(result.seo.sitemap.status).toBe(200);
+      expect(result.seo.englishHtml.status).toBe(200);
+      expect(result.seo.dailyPreview.status).toBe(200);
+      expect(requestedUrls.some((u) => u.includes("/api/"))).toBe(false);
+    });
+
+    it("fails when /robots.txt is missing the canonical Sitemap directive", async () => {
+      const baseHealthyFetch = makeHealthyFetch();
+      const fetchImpl = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+        const url = String(input);
+        if (url.endsWith("/robots.txt")) {
+          return new Response("User-agent: *\nAllow: /\nDisallow: /api/\n", {
+            status: 200,
+            headers: { "content-type": "text/plain; charset=utf-8" },
+          });
+        }
+        return await baseHealthyFetch(input, init);
+      }) as unknown as typeof fetch;
+
+      await expect(
+        verifyServerEndpoints("https://namesis.netlify.app", { fetchImpl, seoOnly: true }),
+      ).rejects.toThrow(/GET \/robots\.txt missing canonical "Sitemap:/);
+    });
+
+    it("fails when /sitemap.xml returns HTML instead of XML", async () => {
+      const baseHealthyFetch = makeHealthyFetch();
+      const fetchImpl = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+        const url = String(input);
+        if (url.endsWith("/sitemap.xml")) {
+          return new Response("<!DOCTYPE html><html></html>", {
+            status: 200,
+            headers: { "content-type": "text/html; charset=utf-8" },
+          });
+        }
+        return await baseHealthyFetch(input, init);
+      }) as unknown as typeof fetch;
+
+      await expect(
+        verifyServerEndpoints("https://namesis.netlify.app", { fetchImpl, seoOnly: true }),
+      ).rejects.toThrow(/GET \/sitemap\.xml expected application\/xml content-type/);
+    });
+
+    it("fails when /?lang=en returns static Hebrew HTML instead of localized English metadata", async () => {
+      const baseHealthyFetch = makeHealthyFetch();
+      const fetchImpl = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+        const url = String(input);
+        if (url.endsWith("/?lang=en")) {
+          return new Response('<html lang="he" dir="rtl"><head></head></html>', {
+            status: 200,
+            headers: { "content-type": "text/html; charset=utf-8" },
+          });
+        }
+        return await baseHealthyFetch(input, init);
+      }) as unknown as typeof fetch;
+
+      await expect(
+        verifyServerEndpoints("https://namesis.netlify.app", { fetchImpl, seoOnly: true }),
+      ).rejects.toThrow(/GET \/\?lang=en expected <html lang="en" dir="ltr">/);
+    });
+
+    it("fails when /?daily=... does not rewrite social preview metadata", async () => {
+      const baseHealthyFetch = makeHealthyFetch();
+      const fetchImpl = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+        const url = String(input);
+        if (url.includes("?daily=")) {
+          return new Response(
+            '<html lang="he" dir="rtl"><head><title>Namesis</title></head></html>',
+            {
+              status: 200,
+              headers: { "content-type": "text/html; charset=utf-8" },
+            },
+          );
+        }
+        return await baseHealthyFetch(input, init);
+      }) as unknown as typeof fetch;
+
+      await expect(
+        verifyServerEndpoints("https://namesis.netlify.app", { fetchImpl, seoOnly: true }),
+      ).rejects.toThrow(/expected rewritten <title> referencing Maya and 420/);
     });
   });
 
@@ -359,6 +549,26 @@ const server = createServer((req, res) => {
     });
     return;
   }
+  if (req.url === "/robots.txt" && req.method === "GET") {
+    res.writeHead(200, { "content-type": "text/plain; charset=utf-8" });
+    res.end("User-agent: *\\nAllow: /\\nDisallow: /api/\\nSitemap: https://namesis.netlify.app/sitemap.xml\\n");
+    return;
+  }
+  if (req.url === "/sitemap.xml" && req.method === "GET") {
+    res.writeHead(200, { "content-type": "application/xml; charset=utf-8" });
+    res.end('<urlset><url><loc>https://namesis.netlify.app/</loc><xhtml:link rel="alternate" hreflang="he-IL" href="https://namesis.netlify.app/" /><xhtml:link rel="alternate" hreflang="en" href="https://namesis.netlify.app/?lang=en" /></url></urlset>');
+    return;
+  }
+  if (req.url === "/?lang=en" && req.method === "GET") {
+    res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
+    res.end('<!DOCTYPE html><html lang="en" dir="ltr"><head><link rel="canonical" href="https://namesis.netlify.app/?lang=en" /><meta property="og:image" content="https://namesis.netlify.app/og-image-en.jpg" /></head></html>');
+    return;
+  }
+  if (req.url === "/?daily=2026-12-31&c=US&target=420&by=Maya" && req.method === "GET") {
+    res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
+    res.end('<!DOCTYPE html><html lang="en" dir="ltr"><head><title>Namesis Daily — Beat Maya 420</title><meta property="og:description" content="Maya scored 420 points" /><meta property="og:url" content="https://namesis.netlify.app/?daily=2026-12-31&amp;c=US&amp;target=420&amp;by=Maya" /><meta property="og:image" content="https://namesis.netlify.app/og-image-en.jpg" /></head></html>');
+    return;
+  }
   res.writeHead(404);
   res.end();
 });
@@ -374,10 +584,14 @@ server.listen(port, "127.0.0.1");
           logger: { log: vi.fn() },
         });
         expect(result.mode).toBe("local");
-        expect(result.health.ok).toBe(true);
-        expect(result.ready.store?.ready).toBe(true);
+        expect(result.health?.ok).toBe(true);
+        expect(result.ready?.store?.ready).toBe(true);
         expect(result.root.contentType).toContain("text/html");
         expect(result.room).toEqual({ ok: true, closed: true });
+        expect(result.seo.robots.status).toBe(200);
+        expect(result.seo.sitemap.status).toBe(200);
+        expect(result.seo.englishHtml.status).toBe(200);
+        expect(result.seo.dailyPreview.status).toBe(200);
       } finally {
         rmSync(tempDir, { recursive: true, force: true });
       }
