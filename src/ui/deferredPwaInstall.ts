@@ -79,6 +79,7 @@ export function createDeferredPwaInstallController(
   let pendingDismiss = false;
   let realController: PwaInstallController | null = null;
   let hydratePromise: Promise<void> | null = null;
+  let hydrateFailed = false;
 
   const stateListeners = new Map<PwaInstallStateListener, () => void>();
   const installedListeners = new Map<PwaInstalledListener, () => void>();
@@ -96,6 +97,9 @@ export function createDeferredPwaInstallController(
     if (!isBeforeInstallPromptEvent(event)) return;
     event.preventDefault();
     earlyPromptEvent = event;
+    if (hydrateFailed) {
+      void hydrate();
+    }
   };
 
   const onEarlyAppInstalled = (): void => {
@@ -131,6 +135,7 @@ export function createDeferredPwaInstallController(
         .load()
         .then((mod) => {
           if (disposed || realController) return;
+          hydrateFailed = false;
           const prevState = getFallbackState();
           const capturedPrompt = earlyPromptEvent;
           const capturedInstalled = earlyInstalled;
@@ -164,6 +169,7 @@ export function createDeferredPwaInstallController(
           }
         })
         .catch((err) => {
+          hydrateFailed = true;
           reportDiagnostic("ui.pwa_install", err, {
             failureStage: "chunk_load",
             errorKind: classifyErrorKind(err),

@@ -428,4 +428,271 @@ describe("deferred PWA install and SW update boot stubs", () => {
       swUpdate.dispose();
     }
   });
+
+  it("retries injected deferred swUpdate hydration on online recovery, checks for updates, and surfaces updatefound/waiting toast", async () => {
+    swUpdateLoader.reset();
+    const onLineSpy = vi.spyOn(navigator, "onLine", "get").mockReturnValue(false);
+    const loadSpy = vi
+      .spyOn(swUpdateLoader, "load")
+      .mockRejectedValueOnce(new TypeError("Offline: failed to fetch swUpdate chunk"))
+      .mockResolvedValueOnce(swUpdateMod);
+
+    const regListeners = new Map<string, Set<() => void>>();
+    const workerListeners = new Map<string, Set<() => void>>();
+    const installingWorker = {
+      state: "installing" as ServiceWorkerState,
+      postMessage: vi.fn(),
+      addEventListener: (event: string, fn: () => void) => {
+        const set = workerListeners.get(event) ?? new Set<() => void>();
+        set.add(fn);
+        workerListeners.set(event, set);
+      },
+      removeEventListener: (event: string, fn: () => void) => {
+        workerListeners.get(event)?.delete(fn);
+      },
+    };
+
+    const fakeRegistration = {
+      waiting: null as ServiceWorker | null,
+      installing: null as ServiceWorker | null,
+      update: vi.fn().mockImplementation(async () => {
+        fakeRegistration.installing = installingWorker as unknown as ServiceWorker;
+        for (const fn of regListeners.get("updatefound") ?? []) fn();
+      }),
+      addEventListener: (event: string, fn: () => void) => {
+        const set = regListeners.get(event) ?? new Set<() => void>();
+        set.add(fn);
+        regListeners.set(event, set);
+      },
+      removeEventListener: (event: string, fn: () => void) => {
+        regListeners.get(event)?.delete(fn);
+      },
+    };
+
+    const swContainer = {
+      controller: { state: "activated" },
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+    } as unknown as ServiceWorkerContainer;
+
+    const reloadSpy = vi.fn();
+    const swUpdate = createDeferredSwUpdateCoordinator({
+      serviceWorker: swContainer,
+      reload: reloadSpy,
+    });
+    const disposeApp = mountNamesisApp(root, { reloadPage: reloadSpy, swUpdate });
+
+    try {
+      // Simulate offline boot: registration attaches and initial hydration fails
+      swUpdate.attachRegistration(fakeRegistration as unknown as ServiceWorkerRegistration);
+      await swUpdate.hydrate();
+      expect(loadSpy).toHaveBeenCalledTimes(1);
+      expect(fakeRegistration.update).not.toHaveBeenCalled();
+      expect(swUpdate.getState().updateAvailable).toBe(false);
+
+      // Reconnect: online event retries hydration on injected swUpdate and replays checkForUpdate
+      onLineSpy.mockReturnValue(true);
+      window.dispatchEvent(new Event("online"));
+
+      await vi.waitFor(() => {
+        expect(loadSpy).toHaveBeenCalledTimes(2);
+        expect(fakeRegistration.update).toHaveBeenCalledTimes(1);
+      });
+
+      // Transition installing worker to installed -> waiting prompt surfaces
+      installingWorker.state = "installed";
+      fakeRegistration.waiting = installingWorker as unknown as ServiceWorker;
+      fakeRegistration.installing = null;
+      for (const fn of workerListeners.get("statechange") ?? []) fn();
+
+      await vi.waitFor(() => {
+        expect(swUpdate.getState().updateAvailable).toBe(true);
+        expect(swUpdate.getState().shouldShowPrompt).toBe(true);
+        const toastBanner = root.querySelector<HTMLElement>("#toast-banner");
+        expect(toastBanner?.dataset.toastTag).toBe("sw-update");
+        expect(toastBanner?.classList.contains("opacity-100")).toBe(true);
+      });
+    } finally {
+      disposeApp();
+      swUpdate.dispose();
+    }
+  });
+
+  it("retries swUpdate hydration across flaky online transitions and surfaces a waiting worker on recovery", async () => {
+    swUpdateLoader.reset();
+    const onLineSpy = vi.spyOn(navigator, "onLine", "get").mockReturnValue(false);
+    const loadSpy = vi
+      .spyOn(swUpdateLoader, "load")
+      .mockRejectedValueOnce(new TypeError("Offline boot"))
+      .mockRejectedValueOnce(new TypeError("Flaky reconnect"))
+      .mockResolvedValueOnce(swUpdateMod);
+
+    const fakeRegistration = {
+      waiting: {
+        state: "installed",
+        postMessage: vi.fn(),
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+      },
+      installing: null,
+      update: vi.fn().mockResolvedValue(undefined),
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+    } as unknown as ServiceWorkerRegistration;
+
+    const swUpdate = createDeferredSwUpdateCoordinator({ reload: vi.fn() });
+    const disposeApp = mountNamesisApp(root, { swUpdate });
+
+    try {
+      swUpdate.attachRegistration(fakeRegistration);
+      await swUpdate.hydrate();
+      expect(loadSpy).toHaveBeenCalledTimes(1);
+      expect(swUpdate.getState().updateAvailable).toBe(false);
+
+      // First online transition still fails due to flaky network
+      onLineSpy.mockReturnValue(true);
+      window.dispatchEvent(new Event("online"));
+      expect(loadSpy).toHaveBeenCalledTimes(2);
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(swUpdate.getState().updateAvailable).toBe(false);
+
+      // Go offline and come back online -> retry succeeds and surfaces waiting worker
+      onLineSpy.mockReturnValue(false);
+      window.dispatchEvent(new Event("offline"));
+      onLineSpy.mockReturnValue(true);
+      window.dispatchEvent(new Event("online"));
+
+      await vi.waitFor(() => {
+        expect(loadSpy).toHaveBeenCalledTimes(3);
+        expect(swUpdate.getState().updateAvailable).toBe(true);
+        expect(swUpdate.getState().shouldShowPrompt).toBe(true);
+        expect(root.querySelector<HTMLElement>("#toast-banner")?.dataset.toastTag).toBe(
+          "sw-update",
+        );
+      });
+    } finally {
+      disposeApp();
+      swUpdate.dispose();
+    }
+  });
+
+  it("retries injected deferred pwaInstall hydration on online recovery and surfaces Home install CTA", async () => {
+    pwaInstallLoader.reset();
+    const onLineSpy = vi.spyOn(navigator, "onLine", "get").mockReturnValue(false);
+    const loadSpy = vi
+      .spyOn(pwaInstallLoader, "load")
+      .mockRejectedValueOnce(new TypeError("Offline: failed to fetch pwaInstall chunk"))
+      .mockResolvedValueOnce(pwaInstallMod);
+
+    const pwaInstall = createDeferredPwaInstallController();
+    const disposeApp = mountNamesisApp(root, { pwaInstall });
+
+    try {
+      // Early beforeinstallprompt fires before initial offline hydration (lazy buffering stays intact)
+      const { event, promptSpy } = createMockBeforeInstallPromptEvent();
+      window.dispatchEvent(event);
+      expect(event.defaultPrevented).toBe(true);
+      expect(loadSpy).not.toHaveBeenCalled();
+
+      // Initial offline hydration fails
+      await pwaInstall.hydrate();
+      expect(loadSpy).toHaveBeenCalledTimes(1);
+      expect(pwaInstall.getState().canInstallOnHome).toBe(false);
+      const installBar = root.querySelector<HTMLElement>("#home-install-bar");
+      expect(installBar?.hidden).toBe(true);
+
+      // Online recovery retries hydration and surfaces the Home install button
+      onLineSpy.mockReturnValue(true);
+      window.dispatchEvent(new Event("online"));
+
+      await vi.waitFor(() => {
+        expect(loadSpy).toHaveBeenCalledTimes(2);
+        expect(pwaInstall.getState().mode).toBe("native");
+        expect(pwaInstall.getState().canInstallOnHome).toBe(true);
+        expect(installBar?.hidden).toBe(false);
+      });
+
+      root.querySelector<HTMLButtonElement>("#btn-home-install")?.click();
+      await vi.waitFor(() => {
+        expect(promptSpy).toHaveBeenCalledTimes(1);
+      });
+    } finally {
+      disposeApp();
+      pwaInstall.dispose();
+    }
+  });
+
+  it("retries deferred pwaInstall hydration when beforeinstallprompt fires after a failed load without breaking pre-hydration lazy buffering", async () => {
+    pwaInstallLoader.reset();
+    const loadSpy = vi
+      .spyOn(pwaInstallLoader, "load")
+      .mockRejectedValueOnce(new TypeError("Offline: failed to fetch pwaInstall chunk"))
+      .mockResolvedValueOnce(pwaInstallMod);
+
+    const pwaInstall = createDeferredPwaInstallController();
+    const disposeApp = mountNamesisApp(root, { pwaInstall });
+
+    try {
+      // Before any hydration attempt (hydrateFailed === false), beforeinstallprompt stays lazy
+      const early = createMockBeforeInstallPromptEvent();
+      window.dispatchEvent(early.event);
+      expect(loadSpy).not.toHaveBeenCalled();
+
+      // Initial hydration fails -> sets hydrateFailed = true
+      await pwaInstall.hydrate();
+      expect(loadSpy).toHaveBeenCalledTimes(1);
+      expect(pwaInstall.getState().canInstallOnHome).toBe(false);
+
+      // Later beforeinstallprompt after failed load triggers hydrate() and enables install bar
+      const later = createMockBeforeInstallPromptEvent();
+      window.dispatchEvent(later.event);
+      expect(later.event.defaultPrevented).toBe(true);
+
+      await vi.waitFor(() => {
+        expect(loadSpy).toHaveBeenCalledTimes(2);
+        expect(pwaInstall.getState().mode).toBe("native");
+        expect(pwaInstall.getState().canInstallOnHome).toBe(true);
+        expect(root.querySelector<HTMLElement>("#home-install-bar")?.hidden).toBe(false);
+      });
+    } finally {
+      disposeApp();
+      pwaInstall.dispose();
+    }
+  });
+
+  it("ignores online and beforeinstallprompt hydration retries on disposed stubs", async () => {
+    pwaInstallLoader.reset();
+    swUpdateLoader.reset();
+    const onLineSpy = vi.spyOn(navigator, "onLine", "get").mockReturnValue(false);
+    const pwaLoadSpy = vi
+      .spyOn(pwaInstallLoader, "load")
+      .mockRejectedValueOnce(new TypeError("Offline pwaInstall"));
+    const swLoadSpy = vi
+      .spyOn(swUpdateLoader, "load")
+      .mockRejectedValueOnce(new TypeError("Offline swUpdate"));
+
+    const pwaInstall = createDeferredPwaInstallController();
+    const swUpdate = createDeferredSwUpdateCoordinator({ reload: vi.fn() });
+    const disposeApp = mountNamesisApp(root, { pwaInstall, swUpdate });
+
+    await Promise.all([pwaInstall.hydrate(), swUpdate.hydrate()]);
+    expect(pwaLoadSpy).toHaveBeenCalledTimes(1);
+    expect(swLoadSpy).toHaveBeenCalledTimes(1);
+
+    disposeApp();
+    pwaInstall.dispose();
+    swUpdate.dispose();
+
+    onLineSpy.mockReturnValue(true);
+    window.dispatchEvent(new Event("online"));
+
+    const { event } = createMockBeforeInstallPromptEvent();
+    window.dispatchEvent(event);
+    expect(event.defaultPrevented).toBe(false);
+
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(pwaLoadSpy).toHaveBeenCalledTimes(1);
+    expect(swLoadSpy).toHaveBeenCalledTimes(1);
+  });
 });

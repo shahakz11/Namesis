@@ -205,6 +205,7 @@ export function createDeferredSwUpdateCoordinator(
         .load()
         .then((mod) => {
           if (disposed || realCoordinator) return;
+          hydrateFailed = false;
           const coordinator = mod.createSwUpdateCoordinator(options);
           realCoordinator = coordinator;
 
