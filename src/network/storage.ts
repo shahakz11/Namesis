@@ -643,7 +643,7 @@ export function parseSoloCareerStats(raw: string): SoloCareerStats | null {
   } catch (err) {
     reportDiagnostic("network.storage", err, {
       level: "debug",
-      failureStage: "parse_daily_challenge",
+      failureStage: "parse_solo_career_stats",
       errorKind: classifyErrorKind(err),
     });
     return null;
@@ -858,7 +858,7 @@ function parseDailyChallengeStorage(raw: string): DailyChallengeStorage | null {
   } catch (err) {
     reportDiagnostic("network.storage", err, {
       level: "debug",
-      failureStage: "parse_solo_career_stats",
+      failureStage: "parse_daily_challenge",
       errorKind: classifyErrorKind(err),
     });
     return null;

@@ -8,6 +8,7 @@
   html {
     color-scheme: dark;
     overflow-x: clip;
+    overscroll-behavior-y: none;
     --namesis-scroll-padding-bottom: calc(
       var(--namesis-sticky-bar-offset, 0px) +
       var(--namesis-toast-offset, 0px)
@@ -24,6 +25,7 @@
     min-height: 100dvh;
     margin: 0;
     overflow-x: clip;
+    overscroll-behavior-y: none;
   }
 
   body::before {
@@ -123,6 +125,7 @@
 }
 
 .namesis-dialog-scroll-body {
+  overscroll-behavior-y: contain;
   scroll-padding-bottom: var(--namesis-toast-offset, 0px);
 }
 

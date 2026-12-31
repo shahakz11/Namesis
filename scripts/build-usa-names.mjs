@@ -302,6 +302,159 @@ export function encodeFrontCoded(sortedNames, countsMap) {
   };
 }
 
+export const BINARY_NAMES_MAGIC = Object.freeze([0x4e, 0x46, 0x43, 0x42]);
+export const BINARY_NAMES_VERSION = 1;
+export const BINARY_NAMES_HEADER_BYTES = 9;
+export const BINARY_NAMES_SEPARATOR = 0x00;
+
+/**
+ * Encodes a front-coded `{ n, c }` payload into the versioned compact binary format:
+ * - Bytes 0..3: Magic `"NFCB"` (`0x4e, 0x46, 0x43, 0x42`)
+ * - Byte  4:    Version (`0x01`)
+ * - Bytes 5..8: Unsigned 32-bit little-endian entry count
+ * - Names:      Raw UTF-8 front-coded names string
+ * - Separator:  Single `0x00` byte
+ * - Counts:     Unsigned LEB128 varint counts
+ */
+export function encodeFrontCodedBinary(payload) {
+  const encodedNames = payload.n;
+  const counts = payload.c;
+  const entryCount = counts.length;
+
+  if (entryCount > 0xffffffff) {
+    throw new Error(`Too many entries for binary format: ${entryCount}`);
+  }
+  if (encodedNames.includes("\0")) {
+    throw new Error("Front-coded names payload must not contain NUL bytes");
+  }
+
+  const namesBytes = Buffer.from(encodedNames, "utf8");
+  const maxByteLength = BINARY_NAMES_HEADER_BYTES + namesBytes.byteLength + 1 + entryCount * 5;
+  const output = new Uint8Array(maxByteLength);
+
+  output[0] = BINARY_NAMES_MAGIC[0];
+  output[1] = BINARY_NAMES_MAGIC[1];
+  output[2] = BINARY_NAMES_MAGIC[2];
+  output[3] = BINARY_NAMES_MAGIC[3];
+  output[4] = BINARY_NAMES_VERSION;
+  new DataView(output.buffer).setUint32(5, entryCount, true);
+
+  let pos = BINARY_NAMES_HEADER_BYTES;
+  output.set(namesBytes, pos);
+  pos += namesBytes.byteLength;
+  output[pos] = BINARY_NAMES_SEPARATOR;
+  pos += 1;
+
+  for (let i = 0; i < entryCount; i += 1) {
+    const count = counts[i];
+    if (!Number.isInteger(count) || count < 1 || count > 0xffffffff) {
+      throw new Error(`Missing or invalid count at index ${i}`);
+    }
+    let remaining = count >>> 0;
+    while (remaining >= 0x80) {
+      output[pos] = (remaining & 0x7f) | 0x80;
+      pos += 1;
+      remaining >>>= 7;
+    }
+    output[pos] = remaining;
+    pos += 1;
+  }
+
+  return output.slice(0, pos);
+}
+
+/**
+ * Deterministically verifies a compact binary payload by decoding it back and
+ * asserting exact equivalence with `sortedNames` and `countsMap`.
+ */
+export function verifyFrontCodedBinary(bytes, sortedNames, countsMap) {
+  if (bytes.byteLength < BINARY_NAMES_HEADER_BYTES + 1) {
+    throw new Error("Binary dataset verification failed: truncated header");
+  }
+  for (let i = 0; i < BINARY_NAMES_MAGIC.length; i += 1) {
+    if (bytes[i] !== BINARY_NAMES_MAGIC[i]) {
+      throw new Error("Binary dataset verification failed: invalid magic header");
+    }
+  }
+  if (bytes[4] !== BINARY_NAMES_VERSION) {
+    throw new Error(`Binary dataset verification failed: unexpected version ${bytes[4]}`);
+  }
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const entryCount = view.getUint32(5, true);
+  if (entryCount !== sortedNames.length) {
+    throw new Error(
+      `Binary dataset verification failed: entry count ${entryCount} !== ${sortedNames.length}`,
+    );
+  }
+  const separatorIndex = bytes.indexOf(BINARY_NAMES_SEPARATOR, BINARY_NAMES_HEADER_BYTES);
+  if (separatorIndex === -1) {
+    throw new Error("Binary dataset verification failed: missing separator byte");
+  }
+
+  const encodedNames = Buffer.from(
+    bytes.buffer,
+    bytes.byteOffset + BINARY_NAMES_HEADER_BYTES,
+    separatorIndex - BINARY_NAMES_HEADER_BYTES,
+  ).toString("utf8");
+
+  let pos = 0;
+  let countPos = separatorIndex + 1;
+  let index = 0;
+  let prev = "";
+
+  while (pos < encodedNames.length) {
+    let prefixLen = 0;
+    let digits = 0;
+    while (pos < encodedNames.length) {
+      const code = encodedNames.charCodeAt(pos);
+      if (code < 48 || code > 57) break;
+      prefixLen = prefixLen * 10 + (code - 48);
+      digits += 1;
+      pos += 1;
+    }
+    if (digits === 0 || prefixLen > prev.length) {
+      throw new Error(`Binary dataset verification failed: invalid prefix at index ${index}`);
+    }
+    let newlinePos = encodedNames.indexOf("\n", pos);
+    if (newlinePos === -1) newlinePos = encodedNames.length;
+    const suffix = encodedNames.slice(pos, newlinePos);
+    const name = prefixLen === 0 ? suffix : prev.slice(0, prefixLen) + suffix;
+
+    let count = 0;
+    let shift = 0;
+    while (true) {
+      if (countPos >= bytes.byteLength) {
+        throw new Error(`Binary dataset verification failed: truncated varint at index ${index}`);
+      }
+      const byte = bytes[countPos];
+      countPos += 1;
+      if (shift === 28 && (byte & 0xf0) !== 0) {
+        throw new Error(`Binary dataset verification failed: varint overflow at index ${index}`);
+      }
+      count |= (byte & 0x7f) << shift;
+      if ((byte & 0x80) === 0) break;
+      shift += 7;
+    }
+    const unsignedCount = count >>> 0;
+    const expectedName = sortedNames[index];
+    const expectedCount = countsMap.get(expectedName);
+    if (name !== expectedName || unsignedCount !== expectedCount) {
+      throw new Error(
+        `Binary dataset verification mismatch at index ${index}: got (${name}, ${unsignedCount}) expected (${expectedName}, ${expectedCount})`,
+      );
+    }
+    prev = name;
+    index += 1;
+    pos = newlinePos + 1;
+  }
+
+  if (index !== entryCount || countPos !== bytes.byteLength) {
+    throw new Error(
+      `Binary dataset verification failed: decoded ${index}/${entryCount} entries, cursor ${countPos}/${bytes.byteLength}`,
+    );
+  }
+}
+
 /**
  * Generates deterministic TypeScript source for `src/data/usaUnisexNames.ts`.
  * Kept outside `src/data/usa/` so constraints can evaluate US unisex rules
@@ -479,6 +632,8 @@ function runCli() {
   const { sortedNames, filteredCounts, unisexNames, excludedPlaceholders, stats } =
     aggregateSsaRecords(yobEntries);
   const payload = encodeFrontCoded(sortedNames, filteredCounts);
+  const binaryPayload = encodeFrontCodedBinary(payload);
+  verifyFrontCodedBinary(binaryPayload, sortedNames, filteredCounts);
   const jsonText = JSON.stringify(payload);
   const unisexTs = renderUsaUnisexNamesTs(stats, unisexNames);
   const metaTs = renderUsaNamesMetaTs(stats, unisexNames);
@@ -490,16 +645,20 @@ function runCli() {
 
   mkdirSync(targetDir, { recursive: true });
   const dataPath = join(targetDir, "namesDbData.json");
+  const binPath = join(targetDir, "namesDbData.bin");
   const metaPath = join(targetDir, "namesMeta.ts");
   const unisexPath = resolve(targetDir, "..", "usaUnisexNames.ts");
   const insightsPath = join(targetDir, "nameInsightsData.json.br");
   writeFileSync(dataPath, jsonText, "utf8");
+  writeFileSync(binPath, binaryPayload);
   writeFileSync(unisexPath, unisexTs, "utf8");
   writeFileSync(metaPath, metaTs, "utf8");
   writeFileSync(insightsPath, insightsBrotli);
 
   const rawBytes = Buffer.byteLength(jsonText, "utf8");
   const gzipBytes = gzipSync(Buffer.from(jsonText, "utf8"), { level: 9 }).byteLength;
+  const binRawBytes = binaryPayload.byteLength;
+  const binGzipBytes = gzipSync(binaryPayload, { level: 6 }).byteLength;
 
   console.log(
     [
@@ -510,8 +669,10 @@ function runCli() {
       `  Derived unisex names:  ${stats.unisexCount.toLocaleString()}`,
       `  Count range:           ${stats.minCount} – ${stats.maxCount.toLocaleString()}`,
       `  Front-coded JSON:      ${(rawBytes / 1024).toFixed(1)} KB raw / ${(gzipBytes / 1024).toFixed(1)} KB gzip`,
+      `  Compact binary (.bin): ${(binRawBytes / 1024).toFixed(1)} KB raw / ${(binGzipBytes / 1024).toFixed(1)} KB gzip (L6)`,
       `  Insights Brotli:       ${(insightsBrotli.byteLength / 1024).toFixed(1)} KB (${Object.keys(insightsMap).length.toLocaleString()} names)`,
       `  Wrote: ${dataPath}`,
+      `  Wrote: ${binPath}`,
       `  Wrote: ${unisexPath}`,
       `  Wrote: ${metaPath}`,
       `  Wrote: ${insightsPath}`,

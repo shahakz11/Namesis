@@ -1612,6 +1612,19 @@ export function createSessionController(shell: AppShellContext): SessionControll
     }
   };
 
+  const isAllActiveSubmitted = (targetRoom: RoomState): boolean => {
+    const roomEngine = roomEngineLoader.get();
+    if (roomEngine) {
+      return roomEngine.areAllActiveSubmitted(targetRoom);
+    }
+    const active = Object.values(targetRoom.players).filter(
+      (p) => !p.joinedMidRound && p.connected,
+    );
+    if (active.length === 0) return false;
+    const subs = targetRoom.submissions[targetRoom.round] ?? {};
+    return active.every((p) => getOwnRecordValue(subs, p.id) !== undefined);
+  };
+
   const areAllActiveHumansSubmitted = (targetRoom: RoomState): boolean => {
     const activeHumans = Object.values(targetRoom.players).filter(
       (p) => !p.isBot && !p.joinedMidRound && p.connected,
@@ -2720,6 +2733,7 @@ export function createSessionController(shell: AppShellContext): SessionControll
       // benign-catch: best-effort dataset preload during automatic host failover
     });
 
+    roomEngineLoader.prefetch();
     constraintsLoader.prefetch();
     scoringLoader.prefetch();
     hostStatusBannerLoader.prefetch();
@@ -2784,6 +2798,8 @@ export function createSessionController(shell: AppShellContext): SessionControll
         syncScreenView();
         mountedView?.input?.updateTimer(remainingMs, totalMs);
         showToast(t("app.hostPromotedSelf"));
+        const botWindowSec = Math.max(2, Math.ceil(remainingMs / 1000));
+        scheduleBotSubmissions(promotedRoom.roundToken, botWindowSec);
         return;
       }
       const remainingMs = Math.max(0, Math.min(totalMs, computeSyncedRemainingMs(promotedRoom)));
@@ -2793,10 +2809,15 @@ export function createSessionController(shell: AppShellContext): SessionControll
       syncHeaderChrome();
       syncScreenView();
       showToast(t("app.hostPromotedSelf"));
-      if (remainingMs <= 0) {
+      if (remainingMs <= 0 || isAllActiveSubmitted(promotedRoom)) {
         void finalizeRound({ allowRetry: true });
       } else {
         startSyncedPhaseTimer("input", remainingMs, totalMs, promotedRoom.roundToken);
+        const botWindowSec = Math.min(
+          Math.ceil(totalMs / 1000),
+          Math.max(2, Math.ceil(remainingMs / 1000)),
+        );
+        scheduleBotSubmissions(promotedRoom.roundToken, botWindowSec);
       }
       return;
     }

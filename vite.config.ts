@@ -24,6 +24,11 @@ const VIRTUAL_SHARDS_ID = "virtual:name-insights-shards";
 const RESOLVED_VIRTUAL_SHARDS_ID = `\0${VIRTUAL_SHARDS_ID}`;
 const DEV_SHARD_PREFIX = "__name-insights-shards/";
 
+const VIRTUAL_USA_NAMES_DB_ID = "virtual:usa-names-db";
+const RESOLVED_VIRTUAL_USA_NAMES_DB_ID = `\0${VIRTUAL_USA_NAMES_DB_ID}`;
+const DEV_USA_NAMES_DB_PATH = "__usa-names-db/names-db-us.bin";
+const USA_NAMES_DB_BIN_PATH = resolve(import.meta.dirname, "src/data/usa/namesDbData.bin");
+
 interface CountryInsightsDatasetConfig {
   readonly country: CountryCode;
   readonly slug: string;
@@ -237,6 +242,111 @@ function nameInsightsShardsPlugin(): Plugin {
         if (resolvedFile === cfg.dataPath) {
           cachedShardStrings.delete(cfg.country);
         }
+      }
+    },
+  };
+}
+
+function usaNamesDbAssetPlugin(): Plugin {
+  let isBuild = false;
+  let isTest = false;
+  let normalizedBase = "/";
+  let cachedBinary: Uint8Array | null = null;
+
+  const getBinary = (): Uint8Array => {
+    if (!cachedBinary) {
+      const buf = readFileSync(USA_NAMES_DB_BIN_PATH);
+      cachedBinary = new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength);
+    }
+    return cachedBinary;
+  };
+
+  return {
+    name: "namesis-usa-names-db-asset",
+
+    configResolved(config) {
+      isBuild = config.command === "build";
+      isTest = Boolean(process.env.VITEST) || config.mode === "test";
+      normalizedBase = config.base.endsWith("/") ? config.base : `${config.base}/`;
+    },
+
+    resolveId(id) {
+      if (id === VIRTUAL_USA_NAMES_DB_ID) {
+        return RESOLVED_VIRTUAL_USA_NAMES_DB_ID;
+      }
+      return null;
+    },
+
+    load(id) {
+      if (id !== RESOLVED_VIRTUAL_USA_NAMES_DB_ID) {
+        return null;
+      }
+
+      if (isBuild) {
+        const refId = this.emitFile({
+          type: "asset",
+          name: "names-db-us.bin",
+          source: getBinary(),
+        });
+        return [
+          `export const USA_NAMES_DB_URL = import.meta.ROLLUP_FILE_URL_${refId};`,
+          "export const loadUsaNamesDbBinaryInTest = undefined;",
+        ].join("\n");
+      }
+
+      const devUrl = `${normalizedBase}${DEV_USA_NAMES_DB_PATH}`;
+
+      if (isTest) {
+        return [
+          'import { readFileSync } from "node:fs";',
+          `export const USA_NAMES_DB_URL = ${JSON.stringify(devUrl)};`,
+          `const USA_NAMES_DB_PATH = ${JSON.stringify(USA_NAMES_DB_BIN_PATH)};`,
+          "let cachedTestBinary;",
+          "export async function loadUsaNamesDbBinaryInTest() {",
+          "  if (!cachedTestBinary) {",
+          "    const buf = readFileSync(USA_NAMES_DB_PATH);",
+          "    cachedTestBinary = new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength);",
+          "  }",
+          "  return cachedTestBinary;",
+          "}",
+        ].join("\n");
+      }
+
+      return [
+        `export const USA_NAMES_DB_URL = ${JSON.stringify(devUrl)};`,
+        "export const loadUsaNamesDbBinaryInTest = undefined;",
+      ].join("\n");
+    },
+
+    configureServer(server) {
+      const routePath = `${normalizedBase}${DEV_USA_NAMES_DB_PATH}`;
+      server.middlewares.use((req, res, next) => {
+        const method = (req.method ?? "GET").toUpperCase();
+        if (method !== "GET" && method !== "HEAD") {
+          next();
+          return;
+        }
+        const reqPath = (req.url ?? "").split("?")[0] ?? "";
+        if (reqPath !== routePath) {
+          next();
+          return;
+        }
+        const data = getBinary();
+        res.statusCode = 200;
+        res.setHeader("Content-Type", "application/octet-stream");
+        res.setHeader("Content-Length", String(data.byteLength));
+        res.setHeader("Cache-Control", "no-cache");
+        if (method === "HEAD") {
+          res.end();
+          return;
+        }
+        res.end(Buffer.from(data.buffer, data.byteOffset, data.byteLength));
+      });
+    },
+
+    handleHotUpdate(ctx) {
+      if (resolve(ctx.file) === USA_NAMES_DB_BIN_PATH) {
+        cachedBinary = null;
       }
     },
   };
@@ -529,6 +639,7 @@ export default defineConfig({
     canonicalOriginHtmlPlugin(),
     releaseShaHtmlPlugin(BUILD_RELEASE_SHA),
     nameInsightsShardsPlugin(),
+    usaNamesDbAssetPlugin(),
     ...guardPwaForInMemoryBuild(
       VitePWA({
         strategies: "generateSW",
@@ -551,6 +662,7 @@ export default defineConfig({
             "**/*.map",
             "**/name-insights-*-shard-*.json",
             "**/names-db-us-*.js",
+            "**/names-db-us-*.bin",
             "**/peerjs-*.js",
             "**/hostTransport-*.js",
             "**/qrcode-*.js",
@@ -583,7 +695,7 @@ export default defineConfig({
               },
             },
             {
-              urlPattern: /\/assets\/names-db-us-[^/]+\.js$/i,
+              urlPattern: /\/assets\/names-db-us-[^/]+\.(?:js|bin)$/i,
               handler: "CacheFirst",
               options: {
                 cacheName: "namesis-names-db-us-v1",

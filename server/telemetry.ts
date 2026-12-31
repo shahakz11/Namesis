@@ -285,8 +285,20 @@ export function validateTelemetryPayload(
   };
 }
 
-export function mapTelemetryCrashLogLevel(kind: TelemetryErrorKind): "warn" | "error" {
-  if (kind === "mount_error" || kind === "boot_timeout") {
+export function mapTelemetryCrashLogLevel(
+  kind: TelemetryErrorKind,
+  diagnosticLevel?: TelemetryDiagnosticLevel,
+): "warn" | "error" {
+  if (kind === "diagnostic") {
+    return diagnosticLevel === "error" ? "error" : "warn";
+  }
+  if (
+    kind === "mount_error" ||
+    kind === "boot_timeout" ||
+    kind === "error" ||
+    kind === "unhandledrejection" ||
+    kind === "preload_error"
+  ) {
     return "error";
   }
   return "warn";
@@ -314,7 +326,7 @@ export default async function handleTelemetryRequest(
     buildLogRecord: ({ timestamp, requestId, ipHash, status, ok, errorCode, payload }) => {
       const level =
         status === 204 && payload
-          ? mapTelemetryCrashLogLevel(payload.kind)
+          ? mapTelemetryCrashLogLevel(payload.kind, payload.level)
           : mapResponseLogLevel(status);
       const message =
         payload?.message ?? `telemetry.error ${status}${errorCode ? ` ${errorCode}` : ""}`;

@@ -55,10 +55,17 @@ const STORAGE_KEYS_TO_SCRUB = {
 const sentFingerprints = new Set<string>();
 let sessionEventCount = 0;
 
-function addSensitiveValue(target: Set<string>, raw: unknown): void {
+const MIN_SENSITIVE_VALUE_LENGTH = 2;
+const MIN_SENSITIVE_NICKNAME_LENGTH = 3;
+
+function addSensitiveValue(
+  target: Set<string>,
+  raw: unknown,
+  minLength: number = MIN_SENSITIVE_VALUE_LENGTH,
+): void {
   if (typeof raw !== "string") return;
   const trimmed = raw.trim();
-  if (trimmed.length >= 2) {
+  if (trimmed.length >= minLength) {
     target.add(trimmed);
   }
 }
@@ -87,13 +94,17 @@ export function collectKnownSensitiveStrings(extraSensitiveValues?: readonly str
     }
   }
 
-  addSensitiveValue(values, readStorageSafely("localStorage", STORAGE_KEYS_TO_SCRUB.soloNickname));
+  addSensitiveValue(
+    values,
+    readStorageSafely("localStorage", STORAGE_KEYS_TO_SCRUB.soloNickname),
+    MIN_SENSITIVE_NICKNAME_LENGTH,
+  );
 
   const profileRaw = readStorageSafely("localStorage", STORAGE_KEYS_TO_SCRUB.playerProfile);
   if (profileRaw) {
     try {
       const parsed = JSON.parse(profileRaw) as Record<string, unknown>;
-      addSensitiveValue(values, parsed?.["nickname"]);
+      addSensitiveValue(values, parsed?.["nickname"], MIN_SENSITIVE_NICKNAME_LENGTH);
     } catch {
       // benign-catch: ignore corrupted storage entries while collecting secrets
     }
@@ -104,7 +115,7 @@ export function collectKnownSensitiveStrings(extraSensitiveValues?: readonly str
     if (playerRaw) {
       try {
         const parsed = JSON.parse(playerRaw) as Record<string, unknown>;
-        addSensitiveValue(values, parsed?.["nickname"]);
+        addSensitiveValue(values, parsed?.["nickname"], MIN_SENSITIVE_NICKNAME_LENGTH);
         addSensitiveValue(values, parsed?.["reconnectToken"]);
         addSensitiveValue(values, parsed?.["roomCode"]);
       } catch {
@@ -117,7 +128,7 @@ export function collectKnownSensitiveStrings(extraSensitiveValues?: readonly str
   if (hostRaw) {
     try {
       const parsed = JSON.parse(hostRaw) as Record<string, unknown>;
-      addSensitiveValue(values, parsed?.["hostNickname"]);
+      addSensitiveValue(values, parsed?.["hostNickname"], MIN_SENSITIVE_NICKNAME_LENGTH);
       addSensitiveValue(values, parsed?.["relayHostToken"]);
       addSensitiveValue(values, parsed?.["roomCode"]);
       const tokenMap = parsed?.["playerReconnectTokens"];

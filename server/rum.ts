@@ -1,6 +1,8 @@
 import {
+  MAX_RUM_TS_MS,
   type RumBatchPayloadBase,
   type RumConnectionType,
+  type RumCountryCode,
   type RumDeviceClass,
   type RumEventPayload,
   type RumNavigationType,
@@ -22,6 +24,7 @@ import {
   VALID_VITAL_NAMES,
   VALID_VITAL_RATINGS,
 } from "../shared/rum.js";
+import { SAFE_RELEASE_REGEX } from "../shared/telemetry.js";
 import {
   createSlidingWindowRateLimiter,
   hasOnlyAllowedKeys,
@@ -74,17 +77,70 @@ export interface RumIngestLogRecord {
   readonly errorCode: string | null;
   readonly ipHash: string | null;
   readonly sessionId: string | null;
+  readonly release: string | null;
   readonly deviceClass: RumDeviceClass | null;
   readonly connectionType: RumConnectionType | null;
   readonly acceptedCount: number;
-  readonly events?: readonly ValidatedRumEvent[];
 }
 
-export type RumLogSink = (line: string, record: RumIngestLogRecord) => void;
+interface RumEventLogRecordBase {
+  readonly timestamp: string;
+  readonly level: Exclude<RelayLogLevel, "silent">;
+  readonly severity: CloudLogSeverity;
+  readonly message: string;
+  readonly event: "rum.event";
+  readonly requestId: string;
+  readonly ipHash: string | null;
+  readonly sessionId: string;
+  readonly release: string | null;
+  readonly deviceClass: RumDeviceClass;
+  readonly connectionType: RumConnectionType;
+  readonly phase: RumScreenPhase;
+  readonly ts?: number;
+}
+
+export type RumEventLogRecord =
+  | (RumEventLogRecordBase & {
+      readonly kind: "vital";
+      readonly name: RumVitalName;
+      readonly value: number;
+      readonly rating: RumVitalRating;
+      readonly delta?: number;
+      readonly navigationType?: RumNavigationType;
+    })
+  | (RumEventLogRecordBase & {
+      readonly kind: "chunk";
+      readonly chunk: string;
+      readonly durationMs: number;
+      readonly outcome: "ok" | "error";
+    })
+  | (RumEventLogRecordBase & {
+      readonly kind: "shard";
+      readonly country: RumCountryCode;
+      readonly durationMs: number;
+      readonly outcome: "ok" | "http_error" | "network_error";
+      readonly httpStatus?: number;
+    })
+  | (RumEventLogRecordBase & {
+      readonly kind: "transport_rtt";
+      readonly role: RumTransportRole;
+      readonly mode: RumTransportMode;
+      readonly metric: RumTransportRttMetric;
+      readonly count: number;
+      readonly minMs: number;
+      readonly maxMs: number;
+      readonly avgMs: number;
+      readonly p95Ms: number;
+    });
+
+export type RumLogRecord = RumIngestLogRecord | RumEventLogRecord;
+
+export type RumLogSink = (line: string, record: RumLogRecord) => void;
 
 const ALLOWED_TOP_LEVEL_KEYS: ReadonlySet<string> = new Set([
   "v",
   "sessionId",
+  "release",
   "deviceClass",
   "connectionType",
   "events",
@@ -139,14 +195,14 @@ const MAX_TRANSPORT_RTT_COUNT = 10_000;
 const MAX_DURATION_MS = 300_000;
 const MAX_VITAL_MS = 600_000;
 const MAX_CLS_VALUE = 100;
-const MAX_TS_MS = 86_400_000; // 24 hours relative page session time
+const MAX_TS_MS = MAX_RUM_TS_MS;
 
 const rumRateLimiter = createSlidingWindowRateLimiter({
   windowMs: RUM_RATE_LIMIT_WINDOW_MS,
   maxRequests: RUM_RATE_LIMIT_MAX_REQUESTS,
   maxBuckets: MAX_RUM_RATE_LIMIT_BUCKETS,
 });
-const rumLogger = createStructuredLogger<RumIngestLogRecord>(["RUM_LOG_LEVEL", "RELAY_LOG_LEVEL"]);
+const rumLogger = createStructuredLogger<RumLogRecord>(["RUM_LOG_LEVEL", "RELAY_LOG_LEVEL"]);
 
 function parseTrustedProxyHops(raw: string | undefined): number | null {
   if (!raw) return null;
@@ -175,10 +231,10 @@ function resolveTrustedProxyHops(context?: RumRequestContext): number {
 
 function validateOptionalTs(raw: unknown): { ok: true; value?: number } | { ok: false } {
   if (raw === undefined) return { ok: true };
-  if (typeof raw !== "number" || !Number.isFinite(raw) || raw < 0 || raw > MAX_TS_MS) {
+  if (typeof raw !== "number" || !Number.isFinite(raw) || raw < 0) {
     return { ok: false };
   }
-  return { ok: true, value: Math.round(raw) };
+  return { ok: true, value: Math.min(Math.round(raw), MAX_TS_MS) };
 }
 
 function validateEvent(
@@ -413,6 +469,18 @@ export function validateRumPayload(
   ) {
     return { ok: false, error: "INVALID_SESSION_ID" };
   }
+  const rawRelease = raw["release"];
+  let release: string | undefined;
+  if (rawRelease !== undefined) {
+    if (typeof rawRelease !== "string") {
+      return { ok: false, error: "INVALID_RELEASE" };
+    }
+    const trimmedRelease = rawRelease.trim();
+    if (!SAFE_RELEASE_REGEX.test(trimmedRelease) || RESERVED_KEYS.has(trimmedRelease)) {
+      return { ok: false, error: "INVALID_RELEASE" };
+    }
+    release = trimmedRelease;
+  }
   const deviceClass = raw["deviceClass"];
   if (typeof deviceClass !== "string" || !VALID_DEVICE_CLASSES.has(deviceClass)) {
     return { ok: false, error: "INVALID_DEVICE_CLASS" };
@@ -443,6 +511,7 @@ export function validateRumPayload(
     payload: {
       v: 1,
       sessionId,
+      ...(release !== undefined ? { release } : {}),
       deviceClass: deviceClass as RumDeviceClass,
       connectionType: connectionType as RumConnectionType,
       events,
@@ -450,11 +519,95 @@ export function validateRumPayload(
   };
 }
 
+function buildEventLogMessage(ev: ValidatedRumEvent): string {
+  switch (ev.kind) {
+    case "vital":
+      return `rum.event vital ${ev.name}=${ev.value}`;
+    case "chunk":
+      return `rum.event chunk ${ev.chunk} ${ev.outcome} ${ev.durationMs}ms`;
+    case "shard":
+      return `rum.event shard ${ev.country} ${ev.outcome} ${ev.durationMs}ms`;
+    case "transport_rtt":
+      return `rum.event transport_rtt ${ev.mode}/${ev.metric} avg=${ev.avgMs}ms p95=${ev.p95Ms}ms`;
+  }
+}
+
+function buildEventLogRecords(params: {
+  timestamp: string;
+  level: Exclude<RelayLogLevel, "silent">;
+  severity: CloudLogSeverity;
+  requestId: string;
+  ipHash: string | null;
+  payload: ValidatedRumPayload;
+}): RumEventLogRecord[] {
+  const { timestamp, level, severity, requestId, ipHash, payload } = params;
+  const release = payload.release ?? null;
+  return payload.events.map((ev): RumEventLogRecord => {
+    const base: RumEventLogRecordBase = {
+      timestamp,
+      level,
+      severity,
+      message: buildEventLogMessage(ev),
+      event: "rum.event",
+      requestId,
+      ipHash,
+      sessionId: payload.sessionId,
+      release,
+      deviceClass: payload.deviceClass,
+      connectionType: payload.connectionType,
+      phase: ev.phase,
+      ...(ev.ts !== undefined ? { ts: ev.ts } : {}),
+    };
+    if (ev.kind === "vital") {
+      return {
+        ...base,
+        kind: "vital",
+        name: ev.name,
+        value: ev.value,
+        rating: ev.rating,
+        ...(ev.delta !== undefined ? { delta: ev.delta } : {}),
+        ...(ev.navigationType !== undefined ? { navigationType: ev.navigationType } : {}),
+      };
+    }
+    if (ev.kind === "chunk") {
+      return {
+        ...base,
+        kind: "chunk",
+        chunk: ev.chunk,
+        durationMs: ev.durationMs,
+        outcome: ev.outcome,
+      };
+    }
+    if (ev.kind === "shard") {
+      return {
+        ...base,
+        kind: "shard",
+        country: ev.country,
+        durationMs: ev.durationMs,
+        outcome: ev.outcome,
+        ...(ev.httpStatus !== undefined ? { httpStatus: ev.httpStatus } : {}),
+      };
+    }
+    return {
+      ...base,
+      kind: "transport_rtt",
+      role: ev.role,
+      mode: ev.mode,
+      metric: ev.metric,
+      count: ev.count,
+      minMs: ev.minMs,
+      maxMs: ev.maxMs,
+      avgMs: ev.avgMs,
+      p95Ms: ev.p95Ms,
+    };
+  });
+}
+
 export default async function handleRumRequest(
   req: Request,
   context?: RumRequestContext,
 ): Promise<Response> {
-  return runJsonIngestPipeline<ValidatedRumPayload, RumIngestLogRecord>(req, context, {
+  return runJsonIngestPipeline<ValidatedRumPayload, RumLogRecord>(req, context, {
     maxBodyBytes: MAX_RUM_BODY_BYTES,
     rateLimiter: rumRateLimiter,
     logger: rumLogger,
@@ -484,11 +637,23 @@ export default async function handleRumRequest(
         errorCode,
         ipHash,
         sessionId: payload?.sessionId ?? null,
+        release: payload?.release ?? null,
         deviceClass: payload?.deviceClass ?? null,
         connectionType: payload?.connectionType ?? null,
         acceptedCount,
-        ...(payload ? { events: payload.events } : {}),
       };
+    },
+    buildExtraLogRecords: ({ timestamp, requestId, ipHash, status, payload }) => {
+      if (!payload) return [];
+      const level = mapResponseLogLevel(status);
+      return buildEventLogRecords({
+        timestamp,
+        level,
+        severity: mapLogLevelToSeverity(level),
+        requestId,
+        ipHash,
+        payload,
+      });
     },
   });
 }

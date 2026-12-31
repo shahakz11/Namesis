@@ -1,6 +1,9 @@
 // @vitest-environment node
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import type { Server } from "node:http";
 import type { AddressInfo } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import handleHealthRequest, {
   type HealthLogRecord,
@@ -10,7 +13,12 @@ import handleHealthRequest, {
   setHealthLogLevelForTests,
   setHealthLogSinkForTests,
 } from "./health.js";
-import { createAppServer, setServerLogLevelForTests, setServerLogSinkForTests } from "./index.js";
+import {
+  type AppServerOptions,
+  createAppServer,
+  setServerLogLevelForTests,
+  setServerLogSinkForTests,
+} from "./index.js";
 import handleRoomRequest, {
   DEFAULT_MAX_MEMORY_ROOMS,
   getRoomStoreHealthMetadata,
@@ -18,8 +26,17 @@ import handleRoomRequest, {
   setMaxMemoryRoomsForTests,
 } from "./room.js";
 
-async function startTestServer(): Promise<{ server: Server; baseUrl: string }> {
-  const server = createAppServer();
+function createHealthyDistFixture(): string {
+  const dir = mkdtempSync(join(tmpdir(), "namesis-health-test-"));
+  writeFileSync(join(dir, "index.html"), "<!DOCTYPE html><html><body>Namesis</body></html>");
+  return dir;
+}
+
+async function startTestServer(
+  options?: AppServerOptions,
+): Promise<{ server: Server; baseUrl: string; distDir: string }> {
+  const distDir = options?.distDir ?? createHealthyDistFixture();
+  const server = createAppServer({ ...options, distDir });
   await new Promise<void>((resolve, reject) => {
     server.once("error", reject);
     server.listen(0, "127.0.0.1", () => {
@@ -28,7 +45,7 @@ async function startTestServer(): Promise<{ server: Server; baseUrl: string }> {
     });
   });
   const address = server.address() as AddressInfo;
-  return { server, baseUrl: `http://127.0.0.1:${address.port}` };
+  return { server, baseUrl: `http://127.0.0.1:${address.port}`, distDir };
 }
 
 async function stopTestServer(server: Server | null): Promise<void> {
@@ -413,11 +430,82 @@ describe("server/health liveness and readiness handlers", () => {
     });
     expect(errorLog.message).toBe("ready.check GET 503 degraded");
   });
+
+  it("returns 503 on /api/ready when draining or when dist/index.html is unreadable, while keeping /api/health at 200", async () => {
+    const logs: HealthLogRecord[] = [];
+    setHealthLogSinkForTests((_line, record) => logs.push(record));
+
+    const drainingRes = handleReadyRequest(
+      new Request("http://localhost:8080/api/ready", { method: "GET" }),
+      {
+        isDraining: () => true,
+        isIndexHtmlReadable: () => true,
+      },
+    );
+    expect(drainingRes.status).toBe(503);
+    const drainingBody = (await drainingRes.json()) as ReadyResponseBody;
+    expect(drainingBody.ok).toBe(false);
+    expect(drainingBody.status).toBe("degraded");
+    expect(drainingBody.store.ready).toBe(true);
+
+    const missingAssetsRes = handleReadyRequest(
+      new Request("http://localhost:8080/api/ready", { method: "GET" }),
+      {
+        isDraining: () => false,
+        isIndexHtmlReadable: () => false,
+      },
+    );
+    expect(missingAssetsRes.status).toBe(503);
+    const missingAssetsBody = (await missingAssetsRes.json()) as ReadyResponseBody;
+    expect(missingAssetsBody.ok).toBe(false);
+    expect(missingAssetsBody.status).toBe("degraded");
+
+    const healthyRes = handleReadyRequest(
+      new Request("http://localhost:8080/api/ready", { method: "GET" }),
+      {
+        isDraining: () => false,
+        isIndexHtmlReadable: () => true,
+      },
+    );
+    expect(healthyRes.status).toBe(200);
+    const healthyBody = (await healthyRes.json()) as ReadyResponseBody;
+    expect(healthyBody.ok).toBe(true);
+    expect(healthyBody.status).toBe("ok");
+
+    const livenessRes = handleHealthRequest(
+      new Request("http://localhost:8080/api/health", { method: "GET" }),
+      {
+        isDraining: () => true,
+        isIndexHtmlReadable: () => false,
+      },
+    );
+    expect(livenessRes.status).toBe(200);
+
+    expect(logs[0]).toMatchObject({
+      event: "ready.check",
+      status: 503,
+      draining: true,
+      indexHtmlReadable: true,
+    });
+    expect(logs[1]).toMatchObject({
+      event: "ready.check",
+      status: 503,
+      draining: false,
+      indexHtmlReadable: false,
+    });
+    expect(logs[2]).toMatchObject({
+      event: "ready.check",
+      status: 200,
+      draining: false,
+      indexHtmlReadable: true,
+    });
+  });
 });
 
 describe("server/index HTTP routing for /api/health, /api/ready, and unknown /api/* routes", () => {
   let server: Server | null = null;
   let baseUrl = "";
+  let distDir = "";
 
   beforeEach(async () => {
     resetMemoryStoreForTests();
@@ -428,6 +516,7 @@ describe("server/index HTTP routing for /api/health, /api/ready, and unknown /ap
     const started = await startTestServer();
     server = started.server;
     baseUrl = started.baseUrl;
+    distDir = started.distDir;
   });
 
   afterEach(async () => {
@@ -437,6 +526,10 @@ describe("server/index HTTP routing for /api/health, /api/ready, and unknown /ap
     setServerLogLevelForTests(null);
     await stopTestServer(server);
     server = null;
+    if (distDir) {
+      rmSync(distDir, { recursive: true, force: true });
+      distDir = "";
+    }
     resetMemoryStoreForTests();
   });
 
@@ -565,5 +658,20 @@ describe("server/index HTTP routing for /api/health, /api/ready, and unknown /ap
     expect(headRes.status).toBe(404);
     expect(headRes.headers.get("cache-control")).toBe("no-store");
     expect(await headRes.text()).toBe("");
+  });
+
+  it("returns 503 on /api/ready when dist/index.html is missing while keeping /api/health at 200", async () => {
+    rmSync(join(distDir, "index.html"), { force: true });
+
+    const readyRes = await fetch(`${baseUrl}/api/ready`);
+    expect(readyRes.status).toBe(503);
+    const readyBody = (await readyRes.json()) as ReadyResponseBody;
+    expect(readyBody.ok).toBe(false);
+    expect(readyBody.status).toBe("degraded");
+
+    const healthRes = await fetch(`${baseUrl}/api/health`);
+    expect(healthRes.status).toBe(200);
+    const healthBody = (await healthRes.json()) as HealthResponseBody;
+    expect(healthBody.ok).toBe(true);
   });
 });

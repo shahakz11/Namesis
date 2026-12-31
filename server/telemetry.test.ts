@@ -102,8 +102,8 @@ describe("server/telemetry ingestion handler", () => {
     expect(logs).toHaveLength(1);
     const entry = logs[0]!;
     expect(entry.record.event).toBe("telemetry.error");
-    expect(entry.record.level).toBe("warn");
-    expect(entry.record.severity).toBe("WARNING");
+    expect(entry.record.level).toBe("error");
+    expect(entry.record.severity).toBe("ERROR");
     expect(entry.record.message).toBe("Cannot read properties of undefined");
     expect(entry.record.status).toBe(204);
     expect(entry.record.ok).toBe(true);
@@ -284,6 +284,8 @@ describe("server/telemetry ingestion handler", () => {
 
     const entry = logs[0]!;
     expect(entry.record.event).toBe("telemetry.error");
+    expect(entry.record.level).toBe("warn");
+    expect(entry.record.severity).toBe("WARNING");
     expect(entry.record.kind).toBe("diagnostic");
     expect(entry.record.scope).toBe("network.relay_post");
     expect(entry.record.diagnosticLevel).toBe("warn");
@@ -402,6 +404,8 @@ describe("server/telemetry ingestion handler", () => {
     const res = await handleTelemetryRequest(makeTelemetryRequest(validDiag));
     expect(res.status).toBe(204);
     expect(logs).toHaveLength(1);
+    expect(logs[0]?.record.level).toBe("error");
+    expect(logs[0]?.record.severity).toBe("ERROR");
     expect(logs[0]?.record.sessionId).toBe("sess_corr_12345678");
     expect(logs[0]?.record.metadata).toEqual({
       failureStage: "offline",
@@ -470,7 +474,7 @@ describe("server/telemetry ingestion handler", () => {
     currentTime += 1;
   });
 
-  it("elevates accepted HTTP 204 client crashes to ERROR (mount_error/boot_timeout) or WARNING (error/unhandledrejection/preload_error) on stdout", async () => {
+  it("logs ERROR for all crash kinds and diagnostic errors, and WARNING for diagnostic warn or omitted level on stdout", async () => {
     const logSpy = vi.spyOn(console, "log").mockImplementation(() => {});
     const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
     const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
@@ -479,22 +483,50 @@ describe("server/telemetry ingestion handler", () => {
       setTelemetryLogLevelForTests("debug");
 
       const cases: ReadonlyArray<{
-        kind: "mount_error" | "boot_timeout" | "error" | "unhandledrejection" | "preload_error";
+        kind:
+          | "mount_error"
+          | "boot_timeout"
+          | "error"
+          | "unhandledrejection"
+          | "preload_error"
+          | "diagnostic";
+        diagnosticLevel?: "error" | "warn";
         expectedLevel: "error" | "warn";
         expectedSeverity: "ERROR" | "WARNING";
       }> = [
         { kind: "mount_error", expectedLevel: "error", expectedSeverity: "ERROR" },
         { kind: "boot_timeout", expectedLevel: "error", expectedSeverity: "ERROR" },
-        { kind: "error", expectedLevel: "warn", expectedSeverity: "WARNING" },
-        { kind: "unhandledrejection", expectedLevel: "warn", expectedSeverity: "WARNING" },
-        { kind: "preload_error", expectedLevel: "warn", expectedSeverity: "WARNING" },
+        { kind: "error", expectedLevel: "error", expectedSeverity: "ERROR" },
+        { kind: "unhandledrejection", expectedLevel: "error", expectedSeverity: "ERROR" },
+        { kind: "preload_error", expectedLevel: "error", expectedSeverity: "ERROR" },
+        {
+          kind: "diagnostic",
+          diagnosticLevel: "error",
+          expectedLevel: "error",
+          expectedSeverity: "ERROR",
+        },
+        {
+          kind: "diagnostic",
+          diagnosticLevel: "warn",
+          expectedLevel: "warn",
+          expectedSeverity: "WARNING",
+        },
+        {
+          kind: "diagnostic",
+          expectedLevel: "warn",
+          expectedSeverity: "WARNING",
+        },
       ];
 
-      for (const testCase of cases) {
-        const res = await handleTelemetryRequest(
-          makeTelemetryRequest(makeValidPayload({ kind: testCase.kind })),
-          { requestId: `req-${testCase.kind}` },
-        );
+      for (let i = 0; i < cases.length; i += 1) {
+        const testCase = cases[i]!;
+        const payload = makeValidPayload({
+          kind: testCase.kind,
+          ...(testCase.diagnosticLevel !== undefined ? { level: testCase.diagnosticLevel } : {}),
+        });
+        const res = await handleTelemetryRequest(makeTelemetryRequest(payload), {
+          requestId: `req-${testCase.kind}-${i}`,
+        });
         expect(res.status).toBe(204);
       }
 
@@ -508,6 +540,7 @@ describe("server/telemetry ingestion handler", () => {
         expect(parsed.level).toBe(testCase.expectedLevel);
         expect(parsed.severity).toBe(testCase.expectedSeverity);
         expect(parsed.kind).toBe(testCase.kind);
+        expect(parsed.diagnosticLevel).toBe(testCase.diagnosticLevel);
         expect(parsed.status).toBe(204);
         expect(parsed.message).toBe("Cannot read properties of undefined");
       }

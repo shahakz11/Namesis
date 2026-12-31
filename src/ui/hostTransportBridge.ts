@@ -752,13 +752,47 @@ export function hydratePromotedRoomState(
   const sourceRoom = (promotion.baseRoom?.room as unknown as RoomState | undefined) ?? fallbackRoom;
   if (!sourceRoom) return null;
 
+  const relayPlayerSenders: Record<string, string> = {};
+  const activeRelayPlayerIds = new Set<string>([promotion.promotedPlayerId]);
+  if (promotion.senderToPlayer && typeof promotion.senderToPlayer === "object") {
+    for (const [senderId, playerId] of Object.entries(promotion.senderToPlayer)) {
+      if (
+        typeof senderId === "string" &&
+        senderId.length > 0 &&
+        typeof playerId === "string" &&
+        playerId.length > 0
+      ) {
+        activeRelayPlayerIds.add(playerId);
+        if (playerId !== promotion.promotedPlayerId) {
+          relayPlayerSenders[playerId] = senderId;
+        }
+      }
+    }
+  }
+
+  const isLobbyPhase = sourceRoom.phase === "lobby";
+  const formerHostIds = new Set<string>();
   const clonedPlayers: Record<string, Player> = {};
   for (const [pid, player] of Object.entries(sourceRoom.players ?? {})) {
     if (!player) continue;
-    clonedPlayers[pid] = {
+    const isFormerHost = Boolean(player.isHost) && pid !== promotion.promotedPlayerId;
+    if (isLobbyPhase && isFormerHost) {
+      formerHostIds.add(pid);
+      continue;
+    }
+    const clonedPlayer: Player = {
       ...player,
       isHost: false,
     };
+    if (!isLobbyPhase) {
+      const isAbsentHuman =
+        !player.isBot && pid !== promotion.promotedPlayerId && !activeRelayPlayerIds.has(pid);
+      if (isFormerHost || isAbsentHuman) {
+        clonedPlayer.connected = false;
+        clonedPlayer.ready = false;
+      }
+    }
+    clonedPlayers[pid] = clonedPlayer;
   }
 
   const clonedSpectators: Record<string, Spectator> = {};
@@ -835,6 +869,12 @@ export function hydratePromotedRoomState(
     }
   }
 
+  if (isLobbyPhase && formerHostIds.size > 0) {
+    for (const formerHostId of formerHostIds) {
+      submittedIds.delete(formerHostId);
+    }
+  }
+
   const hydratedRoom: RoomState = {
     ...sourceRoom,
     settings: {
@@ -848,21 +888,6 @@ export function hydratePromotedRoomState(
     version: (typeof sourceRoom.version === "number" ? sourceRoom.version : 0) + 1,
     updatedAt: Date.now(),
   };
-
-  const relayPlayerSenders: Record<string, string> = {};
-  if (promotion.senderToPlayer && typeof promotion.senderToPlayer === "object") {
-    for (const [senderId, playerId] of Object.entries(promotion.senderToPlayer)) {
-      if (
-        typeof senderId === "string" &&
-        senderId.length > 0 &&
-        typeof playerId === "string" &&
-        playerId.length > 0 &&
-        playerId !== promotion.promotedPlayerId
-      ) {
-        relayPlayerSenders[playerId] = senderId;
-      }
-    }
-  }
 
   return {
     room: hydratedRoom,
