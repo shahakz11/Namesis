@@ -2,13 +2,12 @@ import { logRelayDiagnostic, recordRelayCasRetry } from "../relayLogger.js";
 import { isExternalRelayStore, isMemoryStore } from "./memoryStore.js";
 import {
   bumpInProcessSenderIndexEpoch,
+  decrementSharedCounter,
   inProcessSenderIndexEpoch,
   retryCasOperation,
-  roomOutboxPendingCounts,
-  senderOutboxPendingCounts,
   senderPresenceCache,
   sleepCasJitter,
-  withInProcessRoomLock,
+  withRoomContentionLock,
 } from "./runtimeState.js";
 import {
   type BlobGetObjectWithMetadataResult,
@@ -36,14 +35,17 @@ import {
   presencePrefix,
   presenceSenderPrefix,
   RECLAIM_BATCH_SIZE,
+  roomOutboxCountKey,
   roomOutboxPrefix,
   SENDER_SLOT_RESERVATION_GRACE_MS,
   type SenderIndexEntry,
   STALE_SENDER_IDLE_TTL_MS,
   senderIndexKey,
+  senderOutboxCountKey,
   snapshotKey,
   storeGetObject,
   storeGetObjectWithMetadata,
+  storeMdel,
   storeSetObject,
   UNPOLLED_SENDER_GRACE_MS,
 } from "./types.js";
@@ -165,20 +167,6 @@ export async function removeSenderSlot(
   if (!isExternal) {
     senderPresenceCache.delete(`${code}:${senderId}`);
   }
-  if (!isMemoryStore(store) && !isExternal) {
-    const senderOutboxKey = `${code}:${senderId}`;
-    const prevSenderCount = senderOutboxPendingCounts.get(senderOutboxKey) ?? 0;
-    senderOutboxPendingCounts.delete(senderOutboxKey);
-    if (prevSenderCount > 0) {
-      const prevRoomCount = roomOutboxPendingCounts.get(code) ?? 0;
-      const nextRoomCount = Math.max(0, prevRoomCount - prevSenderCount);
-      if (nextRoomCount === 0) {
-        roomOutboxPendingCounts.delete(code);
-      } else {
-        roomOutboxPendingCounts.set(code, nextRoomCount);
-      }
-    }
-  }
   let presenceKeys: string[];
   let outboxKeys: string[];
   if (prelisted) {
@@ -192,11 +180,18 @@ export async function removeSenderSlot(
     presenceKeys = presenceList.blobs.map((blob) => blob.key);
     outboxKeys = outboxList.blobs.map((blob) => blob.key);
   }
+  const keysToDelete = [
+    clientTokenKey(code, senderId),
+    snapshotKey(code, senderId),
+    ...presenceKeys,
+    ...outboxKeys,
+    ...(!isMemoryStore(store) ? [senderOutboxCountKey(code, senderId)] : []),
+  ];
   await Promise.all([
-    store.delete(clientTokenKey(code, senderId)),
-    store.delete(snapshotKey(code, senderId)),
-    ...presenceKeys.map((key) => store.delete(key)),
-    ...outboxKeys.map((key) => store.delete(key)),
+    storeMdel(store, keysToDelete),
+    ...(!isMemoryStore(store) && outboxKeys.length > 0
+      ? [decrementSharedCounter(store, roomOutboxCountKey(code), outboxKeys.length)]
+      : []),
     ...(options?.skipSenderIndexUpdate ? [] : [removeSenderFromIndex(store, code, senderId)]),
   ]);
 }
@@ -385,9 +380,9 @@ export async function reserveSenderSlot(
 ): Promise<SenderSlotReservation> {
   const indexKey = senderIndexKey(code);
   for (let attempt = 0; attempt < MAX_SENDER_SLOT_CAS_RETRIES; attempt += 1) {
-    const attemptResult = await withInProcessRoomLock<
+    const attemptResult = await withRoomContentionLock<
       { done: true; value: SenderSlotReservation } | { done: false }
-    >(code, async () => {
+    >(store, code, async () => {
       const canUsePrefetch =
         attempt === 0 &&
         prefetchedIndex !== undefined &&

@@ -454,11 +454,13 @@ jobs:
             --labels=managed-by=antigravity
             --quiet
           )
+          update_secrets="RELAY_LOG_HASH_SALT=RELAY_LOG_HASH_SALT:latest"
           if [ -n "${RELAY_STORE_SECRET:-}" ]; then
-            deploy_args+=(--update-secrets="RELAY_STORE_URL=${RELAY_STORE_SECRET}")
+            update_secrets="${update_secrets},RELAY_STORE_URL=${RELAY_STORE_SECRET}"
           elif [ -n "${RELAY_STORE_URL:-}" ]; then
             deploy_args+=(--update-env-vars="RELAY_STORE_URL=${RELAY_STORE_URL}")
           fi
+          deploy_args+=(--update-secrets="${update_secrets}")
           if [ -n "${GCP_VPC_NETWORK:-}" ] && [ -n "${GCP_VPC_SUBNET:-}" ]; then
             deploy_args+=(
               --network="${GCP_VPC_NETWORK}"

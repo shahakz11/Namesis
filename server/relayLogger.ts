@@ -109,8 +109,37 @@ const MAX_SAFE_ERROR_MESSAGE_LENGTH = 200;
 const MAX_SAFE_METADATA_VALUE_LENGTH = 120;
 
 const processHashSalt = randomBytes(32).toString("hex");
+let warnedFallbackHashSalt = false;
 const requestContextStorage = new AsyncLocalStorage<ActiveRelayRequestContext>();
 const relayLogger = createStructuredLogger<RelayLogRecord>(["RELAY_LOG_LEVEL"]);
+
+function isProductionRuntime(): boolean {
+  return process.env["NODE_ENV"] === "production" || Boolean(process.env["K_SERVICE"]);
+}
+
+export function checkRelayHashSaltConfiguration(): boolean {
+  const envSalt = process.env["RELAY_LOG_HASH_SALT"];
+  if (typeof envSalt === "string" && envSalt.length > 0) {
+    return true;
+  }
+  if (!warnedFallbackHashSalt && isProductionRuntime()) {
+    warnedFallbackHashSalt = true;
+    logRelayDiagnostic(
+      "server.relay_logger.hash_salt",
+      "RELAY_LOG_HASH_SALT is not configured; falling back to per-process random salt",
+      {
+        level: "warn",
+        subsystem: "relay_logger",
+        reason: "fallback_process_hash_salt",
+      },
+    );
+  }
+  return false;
+}
+
+export function resetFallbackHashSaltWarningForTests(): void {
+  warnedFallbackHashSalt = false;
+}
 
 function sanitizeRequestId(raw: string | null | undefined): string | null {
   if (typeof raw !== "string") return null;
@@ -153,7 +182,11 @@ export function recordRelayErrorCode(errorCode: string | null): void {
 
 export function hashRelayIdentifier(namespace: "room" | "ip", value: string): string {
   const envSalt = process.env["RELAY_LOG_HASH_SALT"];
-  const salt = typeof envSalt === "string" && envSalt.length > 0 ? envSalt : processHashSalt;
+  const hasEnvSalt = typeof envSalt === "string" && envSalt.length > 0;
+  if (!hasEnvSalt) {
+    checkRelayHashSaltConfiguration();
+  }
+  const salt = hasEnvSalt ? envSalt : processHashSalt;
   return crypto
     .createHash("sha256")
     .update(`${salt}:${namespace}:${value}`)

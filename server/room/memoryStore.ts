@@ -6,8 +6,13 @@ import {
   resolveConfiguredRelayStoreUrl,
 } from "../store.js";
 import {
+  checkLocalIpLookupFailureRateLimit,
+  extractActiveRateLimitTimestamps,
+  fixedWindowRateLimitKey,
+  fixedWindowRetryAfterSeconds,
   getRateLimitBucketEvictionCount,
-  recordIpLookupFailure,
+  recordLocalIpLookupFailure,
+  reserveRateLimitSlots,
   resetInProcessRuntimeCaches,
   resetRuntimeStateForTests,
   shouldEmitThrottledWarning,
@@ -30,8 +35,11 @@ import {
   DEFAULT_MAX_MEMORY_ROOMS,
   HOST_OPEN_RATE_LIMIT_WINDOW_MS,
   IDLE_ROOM_TTL_MS,
+  IP_LOOKUP_FAILURE_RATE_WINDOW_MS,
+  ipLookupFailureRateLimitKey,
   isPlainObject,
   jsonResponse,
+  MAX_IP_LOOKUP_FAILURES_PER_WINDOW,
   MAX_MEMORY_CLOSED_TOMBSTONES,
   MAX_MEMORY_RATE_LIMIT_KEYS,
   MAX_OUTBOX_PER_ROOM,
@@ -47,6 +55,7 @@ import {
   ROOM_TTL_MS,
   type RoomApiResult,
   type RoomMeta,
+  type SharedCounterEntry,
   storeGetObject,
   storeSetObject,
 } from "./types.js";
@@ -692,6 +701,51 @@ function writeMemoryBlobEntry(
   return { modified: true };
 }
 
+export function memoryStoreIncrBySync(
+  key: string,
+  delta: number,
+  options?: { ttlMs?: number },
+): number {
+  const now = Date.now();
+  const existing = memoryStoreMap.get(key);
+  const expired =
+    existing !== undefined && existing.expiresAt !== undefined && now >= existing.expiresAt;
+  let current = 0;
+  let expiresAt: number | undefined;
+  if (existing !== undefined && !expired) {
+    if (
+      existing.hasObjectValue &&
+      typeof existing.objectValue === "number" &&
+      Number.isFinite(existing.objectValue)
+    ) {
+      current = existing.objectValue;
+    } else if (existing.value !== undefined) {
+      const parsed = Number(existing.value);
+      if (Number.isFinite(parsed)) {
+        current = parsed;
+      }
+    }
+    expiresAt = existing.expiresAt;
+  }
+  if (expiresAt === undefined && options?.ttlMs !== undefined && options.ttlMs > 0) {
+    expiresAt = now + options.ttlMs;
+  }
+  const next = current + delta;
+  memoryStoreSetCount += 1;
+  const entry: MemoryBlobEntry = {
+    objectValue: next,
+    hasObjectValue: true,
+    etag: nextMemoryEtag(),
+    ...(expiresAt !== undefined ? { expiresAt } : {}),
+  };
+  const isNew = !memoryStoreMap.has(key);
+  memoryStoreMap.set(key, entry);
+  if (isNew) {
+    indexMemoryKey(key);
+  }
+  return next;
+}
+
 const memoryStore: RelayStoreAdapter = {
   mode: "memory",
   isExternal: false,
@@ -733,8 +787,32 @@ const memoryStore: RelayStoreAdapter = {
   ): Promise<BlobWriteResult> {
     return writeMemoryBlobEntry(key, { objectValue: value, hasObjectValue: true }, options);
   },
+  async mget(keys: readonly string[]): Promise<Array<string | null>> {
+    return keys.map((key) => {
+      const entry = memoryStoreMap.get(key);
+      return entry ? serializeMemoryEntryValue(entry) : null;
+    });
+  },
+  async mgetObjects<T = unknown>(keys: readonly string[]): Promise<Array<T | null>> {
+    return keys.map((key) => {
+      const entry = memoryStoreMap.get(key);
+      if (!entry) return null;
+      if (entry.hasObjectValue) {
+        return entry.objectValue as T;
+      }
+      return parseJson<T>(entry.value ?? null);
+    });
+  },
   async delete(key: string): Promise<void> {
     deleteMemoryEntry(key);
+  },
+  async mdel(keys: readonly string[]): Promise<void> {
+    for (const key of keys) {
+      deleteMemoryEntry(key);
+    }
+  },
+  async incrBy(key: string, delta: number, options?: { ttlMs?: number }): Promise<number> {
+    return memoryStoreIncrBySync(key, delta, options);
   },
   async list(options?: { prefix?: string }): Promise<BlobListResult> {
     const keys = listMemoryKeys(options?.prefix ?? "");
@@ -764,6 +842,82 @@ export function isMemoryStore(store: BlobStoreLike): boolean {
 
 export function isExternalRelayStore(store: BlobStoreLike): boolean {
   return isRelayStoreAdapter(store) && store.isExternal;
+}
+
+export async function readSharedIpLookupFailureRateLimit(
+  store: BlobStoreLike,
+  clientIp: string,
+  now: number,
+): Promise<RoomApiResult | null> {
+  if (store === memoryStore) return null;
+  const baseKey = ipLookupFailureRateLimitKey(clientIp);
+  if (typeof store.incrBy === "function") {
+    const windowKey = fixedWindowRateLimitKey(baseKey, now, IP_LOOKUP_FAILURE_RATE_WINDOW_MS);
+    const raw = await storeGetObject<number | SharedCounterEntry>(store, windowKey);
+    const count =
+      typeof raw === "number" && Number.isFinite(raw)
+        ? raw
+        : isPlainObject(raw) && typeof raw["value"] === "number" && Number.isFinite(raw["value"])
+          ? raw["value"]
+          : 0;
+    if (count >= MAX_IP_LOOKUP_FAILURES_PER_WINDOW) {
+      const retryAfterSeconds = fixedWindowRetryAfterSeconds(now, IP_LOOKUP_FAILURE_RATE_WINDOW_MS);
+      return jsonResponse({ ok: false, error: "RATE_LIMITED" }, 429, {
+        "Retry-After": String(retryAfterSeconds),
+      });
+    }
+    return null;
+  }
+  const bucket = await storeGetObject<RateLimitBucket>(store, baseKey);
+  const active = extractActiveRateLimitTimestamps(bucket, now, IP_LOOKUP_FAILURE_RATE_WINDOW_MS);
+  if (active.length >= MAX_IP_LOOKUP_FAILURES_PER_WINDOW) {
+    const oldest = active[0] ?? now;
+    const retryAfterSeconds = Math.max(
+      1,
+      Math.ceil((oldest + IP_LOOKUP_FAILURE_RATE_WINDOW_MS - now) / 1000),
+    );
+    return jsonResponse({ ok: false, error: "RATE_LIMITED" }, 429, {
+      "Retry-After": String(retryAfterSeconds),
+    });
+  }
+  return null;
+}
+
+export async function checkIpLookupFailureRateLimit(
+  store: BlobStoreLike,
+  clientIp: string,
+  now: number,
+): Promise<RoomApiResult | null> {
+  const localLimit = checkLocalIpLookupFailureRateLimit(clientIp, now);
+  if (localLimit) return localLimit;
+  return readSharedIpLookupFailureRateLimit(store, clientIp, now);
+}
+
+export async function recordIpLookupFailure(
+  store: BlobStoreLike,
+  clientIp: string,
+  now: number,
+): Promise<void> {
+  recordLocalIpLookupFailure(clientIp, now);
+  if (store !== memoryStore) {
+    const baseKey = ipLookupFailureRateLimitKey(clientIp);
+    if (typeof store.incrBy === "function") {
+      const windowKey = fixedWindowRateLimitKey(baseKey, now, IP_LOOKUP_FAILURE_RATE_WINDOW_MS);
+      await store.incrBy(windowKey, 1, { ttlMs: IP_LOOKUP_FAILURE_RATE_WINDOW_MS });
+    } else {
+      await reserveRateLimitSlots(
+        store,
+        [
+          {
+            key: baseKey,
+            maxRequests: MAX_IP_LOOKUP_FAILURES_PER_WINDOW,
+            windowMs: IP_LOOKUP_FAILURE_RATE_WINDOW_MS,
+          },
+        ],
+        now,
+      );
+    }
+  }
 }
 
 export async function writeClosedRoomTombstone(
@@ -822,7 +976,7 @@ export async function buildMissingRoomResponse(
     return jsonResponse({ ok: false, error: "ROOM_CLOSED" }, 410);
   }
   if (recordFailure) {
-    recordIpLookupFailure(clientIp, now);
+    await recordIpLookupFailure(store, clientIp, now);
   }
   return jsonResponse({ ok: false, error: "ROOM_NOT_FOUND" }, 404);
 }

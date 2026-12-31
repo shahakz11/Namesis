@@ -1,6 +1,6 @@
 import { randomBytes } from "node:crypto";
-import { buildMissingRoomResponse } from "./memoryStore.js";
-import { loadRoomMetaWithEtag, recordIpLookupFailure, runWithCasRetry } from "./runtimeState.js";
+import { buildMissingRoomResponse, recordIpLookupFailure } from "./memoryStore.js";
+import { loadRoomMetaWithEtag, runWithCasRetry } from "./runtimeState.js";
 import {
   type BlobStoreLike,
   type BroadcastState,
@@ -21,7 +21,7 @@ import {
   type RoomApiResult,
   type RoomMeta,
   STALE_SENDER_IDLE_TTL_MS,
-  storeGetObject,
+  storeMgetObjects,
   storeSetObject,
   tokensMatch,
 } from "./types.js";
@@ -123,10 +123,9 @@ export async function findEligibleHumanGuests(
     return [];
   }
 
-  const tokenEntries = await Promise.all(
-    boundEntries.map(({ senderId }) =>
-      storeGetObject<ClientTokenEntry>(store, clientTokenKey(code, senderId)),
-    ),
+  const tokenEntries = await storeMgetObjects<ClientTokenEntry>(
+    store,
+    boundEntries.map(({ senderId }) => clientTokenKey(code, senderId)),
   );
 
   const candidates: EligibleHostCandidate[] = [];
@@ -255,7 +254,7 @@ export async function loadAuthorizedHostRoom(
         response: buildSupersededHostResponse(loaded.meta),
       };
     }
-    recordIpLookupFailure(clientIp, Date.now());
+    await recordIpLookupFailure(store, clientIp, Date.now());
     return {
       ok: false,
       response: jsonResponse({ ok: false, error: "FORBIDDEN" }, 403),
@@ -322,7 +321,7 @@ export function runAuthorizedHostMetaCas(
           };
         }
         if (recordFailureOnReload) {
-          recordIpLookupFailure(clientIp, Date.now());
+          await recordIpLookupFailure(store, clientIp, Date.now());
         }
         return {
           committed: true,

@@ -423,8 +423,32 @@ export function clientSendRateLimitKey(code: string, senderId: string): string {
   return `room:${code}:ratelimit:send:${encodeSegment(senderId)}`;
 }
 
+export function clientPollRateLimitKey(code: string, senderId: string): string {
+  return `room:${code}:ratelimit:poll:${encodeSegment(senderId)}`;
+}
+
+export function hostSendRateLimitKey(code: string): string {
+  return `room:${code}:ratelimit:host_send`;
+}
+
+export function ipLookupFailureRateLimitKey(clientIp: string): string {
+  return `${RATE_LIMIT_GLOBAL_PREFIX}ip_lookup_fail:${clientIp}`;
+}
+
 export function inboxQuotaKey(code: string): string {
   return `room:${code}:inbox_quota`;
+}
+
+export function roomSeqKey(code: string): string {
+  return `room:${code}:seq`;
+}
+
+export function roomOutboxCountKey(code: string): string {
+  return `room:${code}:outbox_count`;
+}
+
+export function senderOutboxCountKey(code: string, senderId: string): string {
+  return `room:${code}:outbox_count:${encodeSegment(senderId)}`;
 }
 
 export function buildCasWriteOptions(
@@ -719,6 +743,11 @@ export function storeGetObjectWithMetadata<T>(
     .then((entry) => (entry ? { data: parseJson<T>(entry.data), etag: entry.etag } : null));
 }
 
+export interface SharedCounterEntry {
+  value: number;
+  expiresAt?: number;
+}
+
 export function storeSetObject<T>(
   store: BlobStoreLike,
   key: string,
@@ -730,4 +759,41 @@ export function storeSetObject<T>(
     return store.setObject(key, value, options);
   }
   return store.set(key, preSerialized ?? JSON.stringify(value), options);
+}
+
+function storeMget(store: BlobStoreLike, keys: readonly string[]): Promise<Array<string | null>> {
+  if (keys.length === 0) {
+    return Promise.resolve([]);
+  }
+  if (typeof store.mget === "function") {
+    return store.mget(keys);
+  }
+  return Promise.all(keys.map((key) => store.get(key)));
+}
+
+export function storeMgetObjects<T>(
+  store: BlobStoreLike,
+  keys: readonly string[],
+): Promise<Array<T | null>> {
+  if (keys.length === 0) {
+    return Promise.resolve([]);
+  }
+  if (typeof store.mgetObjects === "function") {
+    return store.mgetObjects<T>(keys);
+  }
+  if (typeof store.mget === "function") {
+    return storeMget(store, keys).then((values) => values.map((raw) => parseJson<T>(raw)));
+  }
+  return Promise.all(keys.map((key) => storeGetObject<T>(store, key)));
+}
+
+export async function storeMdel(store: BlobStoreLike, keys: readonly string[]): Promise<void> {
+  if (keys.length === 0) {
+    return;
+  }
+  if (typeof store.mdel === "function") {
+    await store.mdel(keys);
+    return;
+  }
+  await Promise.all(keys.map((key) => store.delete(key)));
 }
