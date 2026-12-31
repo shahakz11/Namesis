@@ -193,7 +193,6 @@ export const deferredEnCatalog: Record<DeferredTranslationKey, string> = {
   "podium.waitingHostRematch":
     "Waiting for host to start a new game — stay in the room for a rematch",
   "podium.readyForRematch": "Ready for Rematch!",
-  "podium.readyForRematchChecked": "Ready for Rematch ✓",
   "podium.readyCounter": "{ready}/{total} ready",
   "podium.badge.ready": "✓ Ready",
   "podium.returnHome": "Back to Home",
@@ -572,7 +571,6 @@ export const deferredEnCatalog: Record<DeferredTranslationKey, string> = {
   "lobby.spectator.friendlyNickNotice": "A friendly nickname will be assigned automatically",
   "lobby.finalRoundMultiplierPrefix": "Final Round ",
   "lobby.guest.ready": "Ready!",
-  "lobby.guest.readyChecked": "Ready ✓",
   "lobby.guest.readyConnecting": "Connecting to room...",
   "lobby.guest.readyReconnecting": "Reconnecting...",
   "lobby.guest.waitingHost": "Connected! Waiting for the host to start...",

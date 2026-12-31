@@ -99,6 +99,7 @@ import {
   isFocusWithin,
   isReducedMotion,
   shortcutKeycap,
+  syncToggleButton,
   transferFocusIfContained,
 } from "../dom";
 import { mutateContainerPreservingFocus } from "../domFocus";
@@ -1947,10 +1948,11 @@ export function createPodiumScreen(
         ? getOwnRecordValue(targetRoom.players, localPlayerId)
         : undefined;
       const isReady = Boolean(selfPlayer?.ready);
-      guestReadyBtn.setAttribute("aria-pressed", String(isReady));
-      guestReadyBtn.textContent = isReady
-        ? t("podium.readyForRematchChecked")
-        : t("podium.readyForRematch");
+      syncToggleButton(guestReadyBtn, { pressed: isReady });
+      guestReadyBtn.replaceChildren(
+        el("span", { text: t("podium.readyForRematch") }),
+        ...(isReady ? [icon(Check, "w-4 h-4 text-emerald-300 shrink-0")] : []),
+      );
       guestReadyBtn.className = isReady
         ? "flex-1 min-h-[52px] rounded-2xl border border-emerald-400/50 bg-emerald-500/20 hover:bg-emerald-500/25 text-emerald-200 font-black text-base px-5 inline-flex items-center justify-center gap-2 transition active:scale-[0.99] shadow-[0_0_20px_rgba(16,185,129,0.2)]"
         : "flex-1 min-h-[52px] rounded-2xl border border-emerald-500/35 bg-emerald-950/50 hover:bg-emerald-900/60 text-emerald-100 font-black text-base px-5 inline-flex items-center justify-center gap-2 transition active:scale-[0.99]";
