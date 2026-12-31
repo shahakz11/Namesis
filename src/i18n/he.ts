@@ -84,6 +84,8 @@ export const heCatalog = {
   "app.dailySummaryLoadErr": "שגיאה בטעינת סיכום האתגר היומי — נסו שוב",
   "app.dailyArchiveLoadErr": "שגיאה בטעינת הארכיון והסטטיסטיקה — נסו שוב",
   "app.screenLoadErr": "שגיאה בטעינת המסך — בדקו את החיבור ונסו שוב",
+  "app.presetInvalidLink": "קישור חבילת החוקים אינו תקין או שפג תוקפו",
+  "app.presetLoadErr": "שגיאה בטעינת חבילת החוקים המשותפת — בדקו את החיבור ונסו שוב",
 
   // Screen load recovery card (entry bundle)
   "recovery.title": "שגיאה בטעינת המסך",

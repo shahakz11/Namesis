@@ -88,6 +88,8 @@ export const enCatalog: Record<TranslationKey, string> = {
   "app.dailySummaryLoadErr": "Failed to load daily challenge summary — please try again",
   "app.dailyArchiveLoadErr": "Failed to load archive and stats — please try again",
   "app.screenLoadErr": "Failed to load screen — check your connection and try again",
+  "app.presetInvalidLink": "This shared rule pack link is invalid or incomplete",
+  "app.presetLoadErr": "Failed to load shared rule pack — check your connection and try again",
 
   // Screen load recovery card (entry bundle)
   "recovery.title": "Failed to load screen",

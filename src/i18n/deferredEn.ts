@@ -597,9 +597,20 @@ export const deferredEnCatalog: Record<DeferredTranslationKey, string> = {
   "lobby.custom.linkCopiedToast": "Preset link copied to clipboard",
   "lobby.custom.linkCopyError": "Could not copy preset link",
   "lobby.custom.savedToast": 'Saved preset "{name}" ({count} rules)',
-  "lobby.custom.invalidNameError": "Enter a valid preset name (1–24 characters, no HTML symbols)",
+  "lobby.custom.invalidNameError":
+    "Enter a preset name (1–24 characters, without angle brackets or special symbols)",
   "lobby.custom.limitReachedError":
     "Limit reached ({max} presets per country) — delete one to save a new preset",
+  "lobby.custom.storageError":
+    "Could not save to browser storage — private browsing or storage quota may be blocking writes",
+  "lobby.custom.nameCollisionPrompt":
+    'A preset named "{name}" already exists. Replace it or save as a new copy?',
+  "lobby.custom.replaceExistingBtn": "Replace existing",
+  "lobby.custom.saveCopyBtn": "Save as copy",
+  "lobby.custom.deletedToast": 'Deleted preset "{name}"',
+  "lobby.custom.undoDeleteBtn": "Undo",
+  "lobby.custom.undoDeleteAria": 'Restore deleted preset "{name}"',
+  "lobby.custom.restoredToast": 'Restored preset "{name}"',
   "lobby.custom.emptyState":
     "Save your favorite custom rule packs here or copy a link to share with friends",
   "lobby.custom.chipShareAria": "Share preset {name}",
@@ -618,6 +629,9 @@ export const deferredEnCatalog: Record<DeferredTranslationKey, string> = {
   "home.importedPreset.ruleCountOne": "1 active rule",
   "home.importedPreset.ruleCountOther": "{count} active rules",
   "home.importedPreset.subtitle": "{country} • {ruleCount} preloaded for Custom mode",
+  "home.importedPreset.rulesListAria": "Included rules in shared pack",
+  "home.importedPreset.showMoreRules": "+{count} more",
+  "home.importedPreset.showFewerRules": "Show fewer",
   "home.importedPreset.hostBtn": "Host Room with These Rules",
   "home.importedPreset.saveBtn": "Save to My Presets",
   "home.importedPreset.savedBtn": "Saved to My Presets",
@@ -625,6 +639,8 @@ export const deferredEnCatalog: Record<DeferredTranslationKey, string> = {
   "home.importedPreset.savedToast": 'Saved "{name}" to your presets',
   "home.importedPreset.limitToast":
     "Preset limit reached ({max}) — open a lobby to manage saved presets",
+  "home.importedPreset.storageErrorToast":
+    "Could not save preset — browser storage is blocked or full",
   "lobby.rounds.legend": "Number of Rounds",
   "lobby.rounds.3": "3 (Quick)",
   "lobby.rounds.5": "5 (Classic)",
