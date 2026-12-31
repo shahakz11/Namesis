@@ -11,7 +11,7 @@ import { resetI18nForTests, setLocale, t } from "@/i18n";
 import type { CountryCode, Player, RoomState } from "@/types";
 import { getActiveAnnouncerElement, mountAnnouncerScope } from "./announcer";
 import { createNameInsightsCard } from "./components/nameInsightsCard";
-import { nameInsightsCardLoader } from "./lazyModules";
+import { nameInsightsCardLoader } from "./loaders/componentLoaders";
 import { createPodiumScreen } from "./screens/podium";
 
 vi.mock("qrcode", () => ({

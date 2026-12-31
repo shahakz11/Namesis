@@ -1,24 +1,23 @@
 import { defineConfig, devices } from "@playwright/test";
 
-const DEFAULT_E2E_PORT = 4197;
-const parsedPort = Number.parseInt(process.env["E2E_PORT"] ?? "", 10);
+const parsedPort = Number(process.env["E2E_PORT"]);
 const e2ePort =
-  Number.isFinite(parsedPort) && parsedPort > 0 && parsedPort <= 65535
-    ? parsedPort
-    : DEFAULT_E2E_PORT;
+  Number.isInteger(parsedPort) && parsedPort > 0 && parsedPort <= 65535 ? parsedPort : 4173;
 const baseURL = `http://127.0.0.1:${e2ePort}`;
+const isCi = Boolean(process.env["CI"]);
 
 export default defineConfig({
   testDir: "./e2e",
+  outputDir: "test-results",
   fullyParallel: false,
   workers: 1,
-  forbidOnly: Boolean(process.env["CI"]),
-  retries: process.env["CI"] ? 1 : 0,
+  forbidOnly: isCi,
+  retries: isCi ? 2 : 0,
   timeout: 60_000,
   expect: {
     timeout: 15_000,
   },
-  reporter: process.env["CI"] ? [["list"], ["html", { open: "never" }]] : "list",
+  reporter: [["list"], ["html", { outputFolder: "playwright-report", open: "never" }]],
   use: {
     baseURL,
     trace: "retain-on-failure",
@@ -38,11 +37,10 @@ export default defineConfig({
   webServer: {
     command: "node dist-server/server/index.js",
     url: `${baseURL}/api/ready`,
-    reuseExistingServer: false,
-    timeout: 30_000,
     env: {
-      ...process.env,
       PORT: String(e2ePort),
     },
+    reuseExistingServer: false,
+    timeout: 30_000,
   },
 });

@@ -42,12 +42,12 @@ import * as avatarPickerModule from "@/ui/components/avatarPicker";
 import * as dailyChallengeBannerModule from "@/ui/components/dailyChallengeBanner";
 import * as soloCareerStripModule from "@/ui/components/soloCareerStrip";
 import { formatCount, formatNumber } from "@/ui/dom";
+import { registerLoadedDeferredModules } from "@/ui/lazyModules";
 import {
   avatarPickerLoader,
   dailyChallengeBannerLoader,
-  registerLoadedDeferredModules,
   soloCareerStripLoader,
-} from "@/ui/lazyModules";
+} from "@/ui/loaders/componentLoaders";
 import { createHomeScreen } from "@/ui/screens/home";
 import { createLobbyScreen, getLobbyModePresets } from "@/ui/screens/lobby";
 import { createPodiumScreen } from "@/ui/screens/podium";

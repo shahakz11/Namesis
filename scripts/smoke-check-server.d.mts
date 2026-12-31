@@ -23,6 +23,10 @@ export interface SmokeCheckVerificationResult {
     status: number;
     contentType: string;
   };
+  room: {
+    ok: boolean;
+    closed: boolean;
+  };
 }
 
 export interface SmokeCheckRetryResult extends SmokeCheckVerificationResult {
