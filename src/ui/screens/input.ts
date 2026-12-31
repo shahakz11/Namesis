@@ -164,7 +164,7 @@ export interface InputView {
 }
 
 const GUESS_SEND_TIMEOUT_MS = 8_000;
-const COMPACT_MOBILE_MAX_WIDTH = 640;
+const COMPACT_MOBILE_MAX_WIDTH = 960;
 const COMPACT_MOBILE_MAX_HEIGHT = 520;
 const COMPACT_MOBILE_KEYBOARD_DELTA = 150;
 
@@ -1821,7 +1821,7 @@ export function createInputScreen(
     if (typeof window === "undefined") return false;
     const vv = window.visualViewport;
     const viewportWidth = vv ? vv.width : window.innerWidth;
-    if (viewportWidth >= COMPACT_MOBILE_MAX_WIDTH) return false;
+    if (viewportWidth > COMPACT_MOBILE_MAX_WIDTH) return false;
     const viewportHeight = vv ? vv.height : window.innerHeight;
     const shrunkByKeyboard = vv
       ? window.innerHeight - vv.height > COMPACT_MOBILE_KEYBOARD_DELTA

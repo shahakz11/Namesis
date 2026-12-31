@@ -178,7 +178,7 @@ describe("createInputScreen compact mobile sticky timer and rule bar", () => {
     view.dispose();
   });
 
-  it("keeps compact mobile mode inactive on desktop widths (>= 640px)", () => {
+  it("keeps compact mobile mode inactive on desktop widths (> 960px)", () => {
     setViewport(1280, 400);
     const view = createInputScreen(makeInputRoom(), "player", "p1", {
       onSubmitGuess: vi.fn(() => true),
@@ -191,6 +191,95 @@ describe("createInputScreen compact mobile sticky timer and rule bar", () => {
     expect(desc?.tagName).toBe("BUTTON");
     expect(desc?.disabled).toBe(true);
     expect(desc?.getAttribute("aria-expanded")).toBe("false");
+    view.dispose();
+  });
+
+  it("activates compact mobile mode on landscape phones (844x390 and 667x375) in RTL and LTR", () => {
+    for (const [width, height] of [
+      [844, 390],
+      [667, 375],
+    ] as const) {
+      for (const locale of ["he", "en"] as const) {
+        setViewport(width, height);
+        const view = createInputScreen(
+          makeInputRoom(),
+          "player",
+          "p1",
+          {
+            onSubmitGuess: vi.fn(() => true),
+            onFinishRoundEarly: vi.fn(),
+            onKickPlayer: vi.fn(),
+          },
+          { locale },
+        );
+
+        expect(view.element.dataset.compactMobile).toBe("true");
+        const desc = view.element.querySelector<HTMLButtonElement>(".input-rule-desc");
+        expect(desc?.disabled).toBe(false);
+        expect(desc?.getAttribute("dir")).toBe(locale === "he" ? "rtl" : "ltr");
+        expect(desc?.getAttribute("lang")).toBe(locale);
+        expect(desc?.getAttribute("aria-expanded")).toBe("false");
+
+        desc?.click();
+        expect(desc?.dataset.ruleExpanded).toBe("true");
+        expect(desc?.getAttribute("aria-expanded")).toBe("true");
+
+        desc?.click();
+        expect(desc?.dataset.ruleExpanded).toBe("false");
+        expect(desc?.getAttribute("aria-expanded")).toBe("false");
+
+        view.dispose();
+      }
+    }
+  });
+
+  it("enforces the 960px width and 520px height boundaries for compact mobile mode", () => {
+    const cases: Array<{
+      width: number;
+      height: number;
+      vv?: MockVisualViewport | null;
+      expected: "true" | "false";
+    }> = [
+      { width: 960, height: 520, expected: "true" },
+      { width: 961, height: 520, expected: "false" },
+      { width: 844, height: 521, expected: "false" },
+      { width: 1280, height: 800, expected: "false" },
+      { width: 844, height: 390, vv: null, expected: "true" },
+    ];
+
+    for (const { width, height, vv, expected } of cases) {
+      setViewport(width, height, vv);
+      const view = createInputScreen(makeInputRoom(), "player", "p1", {
+        onSubmitGuess: vi.fn(() => true),
+        onFinishRoundEarly: vi.fn(),
+        onKickPlayer: vi.fn(),
+      });
+
+      expect(view.element.dataset.compactMobile).toBe(expected);
+      view.dispose();
+    }
+  });
+
+  it("activates compact mobile mode on a landscape phone when the soft keyboard shrinks visualViewport", () => {
+    const vv = createMockVisualViewport(844, 560);
+    setViewport(844, 560, vv);
+
+    const view = createInputScreen(makeInputRoom(), "player", "p1", {
+      onSubmitGuess: vi.fn(() => true),
+      onFinishRoundEarly: vi.fn(),
+      onKickPlayer: vi.fn(),
+    });
+
+    expect(view.element.dataset.compactMobile).toBe("false");
+
+    vv.height = 360;
+    vv.dispatchEvent(new Event("resize"));
+    expect(view.element.dataset.compactMobile).toBe("true");
+
+    vv.height = 560;
+    vv.dispatchEvent(new Event("resize"));
+    expect(view.element.dataset.compactMobile).toBe("false");
+
     view.dispose();
   });
 
