@@ -382,6 +382,105 @@ describe("scorecardImage payload mapping & canvas rendering", () => {
     expect(serialized).not.toMatch(/\bpodium\.\w+/);
     expect(serialized).not.toMatch(/\bmodals\.daily\.\w+/);
   });
+
+  it("renders archived Daily Challenge CTA and suppresses streak in English (fallback & loaded) and Hebrew", async () => {
+    const archiveInput = {
+      puzzleNumber: 19,
+      score: 430,
+      streak: 5,
+      rank: 1,
+      rounds: ["legendary", "very_rare", "rare", "familiar", "legendary"] as const,
+      shareUrl: "https://namesis.netlify.app/?daily=2026-12-20",
+      isArchive: true,
+    };
+
+    // 1. English fallback (deferredEn unloaded)
+    resetI18nForTests({ clearCatalogCache: true, clearExtraHeCatalog: true });
+    await setLocale("en", { persist: false, includeDeferred: false });
+    expect(isDeferredEnglishCatalogLoaded()).toBe(false);
+
+    const enFallback = buildDailyScorecardModel(archiveInput, "US", "en");
+    expect(enFallback.ctaText).toBe("Try to beat this archived Daily Challenge:");
+    expect(enFallback.streakLabel).toBeUndefined();
+    expect(enFallback.shareText).toContain("Try to beat this archived Daily Challenge:");
+    expect(enFallback.shareText).not.toContain("streak");
+
+    // 2. English with deferred catalog loaded
+    await setLocale("en", { persist: false, includeDeferred: true });
+    expect(isDeferredEnglishCatalogLoaded()).toBe(true);
+
+    const enLoaded = buildDailyScorecardModel(archiveInput, "US", "en");
+    expect(enLoaded.ctaText).toBe("Try to beat this archived Daily Challenge:");
+    expect(enLoaded.streakLabel).toBeUndefined();
+    expect(enLoaded.shareText).toContain("Try to beat this archived Daily Challenge:");
+    expect(enLoaded.shareText).not.toContain("streak");
+
+    const enRecorder = createMockCanvasContext();
+    drawScorecardToCanvas(enRecorder.ctx, enLoaded, SCORECARD_WIDTH, SCORECARD_HEIGHT);
+    expect(enRecorder.texts).toContain("Try to beat this archived Daily Challenge:");
+    expect(enRecorder.texts.join(" ")).not.toContain("streak");
+
+    // 3. Hebrew RTL
+    await setLocale("he", { persist: false, includeDeferred: true });
+    const heArchive = buildDailyScorecardModel(archiveInput, "IL", "he");
+    expect(heArchive.dir).toBe("rtl");
+    expect(heArchive.ctaText).toBe("נסו לנצח את אתגר הארכיון הזה:");
+    expect(heArchive.streakLabel).toBeUndefined();
+    expect(heArchive.shareText).toContain("נסו לנצח את אתגר הארכיון הזה:");
+    expect(heArchive.shareText).not.toContain("רצף");
+
+    const heRecorder = createMockCanvasContext();
+    drawScorecardToCanvas(heRecorder.ctx, heArchive, SCORECARD_WIDTH, SCORECARD_HEIGHT);
+    expect(heRecorder.texts).toContain("נסו לנצח את אתגר הארכיון הזה:");
+    expect(heRecorder.texts.join(" ")).not.toContain("רצף");
+
+    // 4. buildRoomScorecardModel forwards isArchive while leaving today's Daily unchanged
+    const room = createSamplePartyRoom();
+    const roomArchive = buildRoomScorecardModel(
+      room,
+      "https://namesis.netlify.app/?daily=2026-12-20",
+      {
+        soloMode: true,
+        soloPlayerId: "p1",
+        dailyChallenge: {
+          puzzleNumber: 19,
+          streak: 5,
+          rounds: ["legendary", "very_rare", "rare", "familiar", "legendary"],
+          score: 430,
+          rank: 1,
+          isArchive: true,
+        },
+        locale: "en",
+      },
+      "US",
+      "en",
+    );
+    expect(roomArchive.ctaText).toBe("Try to beat this archived Daily Challenge:");
+    expect(roomArchive.streakLabel).toBeUndefined();
+    expect(roomArchive.shareText).toContain("Try to beat this archived Daily Challenge:");
+
+    const roomToday = buildRoomScorecardModel(
+      room,
+      "https://namesis.netlify.app/?daily=2026-12-29",
+      {
+        soloMode: true,
+        soloPlayerId: "p1",
+        dailyChallenge: {
+          puzzleNumber: 42,
+          streak: 5,
+          rounds: ["legendary", "very_rare", "rare", "familiar", "legendary"],
+          score: 430,
+          rank: 1,
+          isArchive: false,
+        },
+        locale: "en",
+      },
+      "US",
+      "en",
+    );
+    expect(roomToday.ctaText).toBe("Try to beat today's Daily Challenge:");
+    expect(roomToday.streakLabel).toContain("5");
+  });
 });
 
 describe("shareOrDownloadScorecard Web Share and download fallback", () => {
@@ -573,6 +672,95 @@ describe("Podium & Daily Summary modal scorecard share UI", () => {
     expect(handle.element.querySelector("#btn-daily-modal-share")).not.toBeNull();
 
     handle.close();
+  });
+
+  it("forwards isArchive from both Podium and Daily Summary modal image share callers", async () => {
+    await setLocale("en", { persist: false, includeDeferred: true });
+
+    const recorder = createMockCanvasContext();
+    vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(recorder.ctx);
+    vi.spyOn(HTMLCanvasElement.prototype, "toBlob").mockImplementation((cb) => {
+      cb(new Blob(["fake-png"], { type: "image/png" }));
+    });
+
+    const shareSpy = vi.fn(async () => undefined);
+    const canShareSpy = vi.fn(() => true);
+    Object.defineProperty(navigator, "canShare", {
+      value: canShareSpy,
+      configurable: true,
+    });
+    Object.defineProperty(navigator, "share", {
+      value: shareSpy,
+      configurable: true,
+    });
+
+    const room = createSamplePartyRoom();
+    const podiumView = createPodiumScreen(
+      room,
+      "host",
+      "p1",
+      "https://namesis.netlify.app",
+      {
+        onPlayAgain: vi.fn(),
+        onReturnHome: vi.fn(),
+        onNotify: vi.fn(),
+        onPlayCue: vi.fn(),
+      },
+      {
+        soloMode: true,
+        locale: "en",
+        dailyChallenge: {
+          dateKey: "2026-12-20",
+          puzzleNumber: 19,
+          score: 420,
+          streak: 4,
+          bestStreak: 6,
+          rounds: ["legendary", "very_rare", "rare", "familiar", "legendary"],
+          isArchive: true,
+        },
+      },
+    );
+    root.appendChild(podiumView.element);
+
+    root.querySelector<HTMLButtonElement>("#btn-daily-podium-share-image")!.click();
+    await vi.waitFor(() => {
+      expect(shareSpy).toHaveBeenCalledTimes(1);
+    });
+    const podiumShareArg = (shareSpy.mock.calls as unknown as [ShareData][])[0]?.[0];
+    expect(podiumShareArg?.text).toContain("Try to beat this archived Daily Challenge:");
+    expect(podiumShareArg?.text).not.toContain("streak");
+
+    podiumView.dispose?.();
+    root.replaceChildren();
+    shareSpy.mockClear();
+
+    const modalHandle = openDailySummaryModal(root, {
+      result: {
+        dateKey: "2026-12-20",
+        puzzleNumber: 19,
+        score: 430,
+        rank: 1,
+        rounds: ["legendary", "very_rare", "rare", "familiar", "legendary"],
+        completedAt: Date.now(),
+      },
+      currentStreak: 5,
+      bestStreak: 7,
+      shareUrl: "https://namesis.netlify.app/?daily=2026-12-20",
+      country: "US",
+      locale: "en",
+      isArchive: true,
+      onNotify: vi.fn(),
+    });
+
+    modalHandle.element.querySelector<HTMLButtonElement>("#btn-daily-modal-share-image")!.click();
+    await vi.waitFor(() => {
+      expect(shareSpy).toHaveBeenCalledTimes(1);
+    });
+    const modalShareArg = (shareSpy.mock.calls as unknown as [ShareData][])[0]?.[0];
+    expect(modalShareArg?.text).toContain("Try to beat this archived Daily Challenge:");
+    expect(modalShareArg?.text).not.toContain("streak");
+
+    modalHandle.close();
   });
 
   it("prevents double-clicks while generating and restores button state after completion", async () => {

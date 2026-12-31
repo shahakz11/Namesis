@@ -755,6 +755,7 @@ export function createPodiumScreen(
           streak: isArchiveDaily ? 0 : dailyChallenge.streak,
           rounds: dailyChallenge.rounds,
           score: dailyChallenge.score,
+          isArchive: isArchiveDaily,
         }
       : null;
 
@@ -771,10 +772,7 @@ export function createPodiumScreen(
       ? {
           soloMode: true,
           soloPlayerId: localPlayerId,
-          dailyChallenge: {
-            ...baseDailyOptions,
-            isArchive: isArchiveDaily,
-          },
+          dailyChallenge: baseDailyOptions,
         }
       : soloOptions;
 

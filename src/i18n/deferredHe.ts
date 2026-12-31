@@ -180,6 +180,7 @@ export const deferredHeCatalog = {
   "scorecard.ctaParty": "חושבים שאתם מכירים שמות יותר נדירים?",
   "scorecard.ctaSolo": "חושבים שתצליחו לעקוף את השיא שלי?",
   "scorecard.ctaDaily": "נסו לנצח את האתגר היומי:",
+  "scorecard.ctaDailyArchive": "נסו לנצח את אתגר הארכיון הזה:",
   "scorecard.points": "{score} נק׳",
   "scorecard.newPersonalBest": "שיא אישי חדש!",
   "podium.freeSoloGame": "משחק סולו חופשי",

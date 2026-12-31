@@ -186,6 +186,7 @@ export const deferredEnCatalog: Record<DeferredTranslationKey, string> = {
   "scorecard.ctaParty": "Think you know rarer names?",
   "scorecard.ctaSolo": "Think you can beat my score?",
   "scorecard.ctaDaily": "Try to beat today's Daily Challenge:",
+  "scorecard.ctaDailyArchive": "Try to beat this archived Daily Challenge:",
   "scorecard.points": "{score} pts",
   "scorecard.newPersonalBest": "New Personal Best!",
   "podium.freeSoloGame": "Free Solo Game",

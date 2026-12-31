@@ -91,12 +91,14 @@ export interface DailyScorecardInput {
   readonly rounds: readonly DailyRoundOutcome[];
   readonly shareUrl: string;
   readonly rank?: number;
+  readonly isArchive?: boolean;
 }
 
 export interface BuildRoomScorecardOptions extends RoomSummaryOptionsBase {
   readonly dailyChallenge?:
     | (DailySummaryOptionsBase & {
         readonly rank?: number;
+        readonly isArchive?: boolean;
       })
     | null;
 }
@@ -118,6 +120,7 @@ const EN_FALLBACK_STRINGS: Readonly<Record<string, string>> = {
   "scorecard.ctaParty": "Think you know rarer names?",
   "scorecard.ctaSolo": "Think you can beat my score?",
   "scorecard.ctaDaily": "Try to beat today's Daily Challenge:",
+  "scorecard.ctaDailyArchive": "Try to beat this archived Daily Challenge:",
   "scorecard.points": "{score} pts",
   "scorecard.newPersonalBest": "New Personal Best!",
 };
@@ -184,6 +187,7 @@ export function buildDailyScorecardModel(
   });
   const rounds: DailyRoundOutcome[] =
     input.rounds.length > 0 ? Array.from(input.rounds) : ["miss", "miss", "miss", "miss", "miss"];
+  const isArchive = Boolean(input.isArchive);
 
   const shareText = formatDailyShareSummary(
     {
@@ -192,6 +196,7 @@ export function buildDailyScorecardModel(
       streak: input.streak,
       rounds,
       shareUrl: input.shareUrl,
+      isArchive,
     },
     cal,
     resolvedLocale,
@@ -215,9 +220,14 @@ export function buildDailyScorecardModel(
           })
         : undefined,
     streakLabel:
-      input.streak > 0 ? formatStreakLabel(input.streak, resolvedLocale, numberLocale) : undefined,
+      !isArchive && input.streak > 0
+        ? formatStreakLabel(input.streak, resolvedLocale, numberLocale)
+        : undefined,
     rarestHighlight: null,
-    ctaText: resolveCardText(resolvedLocale, "scorecard.ctaDaily"),
+    ctaText: resolveCardText(
+      resolvedLocale,
+      isArchive ? "scorecard.ctaDailyArchive" : "scorecard.ctaDaily",
+    ),
     displayUrl: formatDisplayHost(cleanBaseUrl),
     filename: `namesis-daily-${puzzleNumber}.png`,
     shareTitle: `Namesis #${puzzleNumber}`,
@@ -263,6 +273,7 @@ export function buildRoomScorecardModel(
         rounds,
         shareUrl,
         rank: options.dailyChallenge.rank ?? soloEntry?.rank,
+        isArchive: options.dailyChallenge.isArchive,
       },
       cal,
       resolvedLocale,
