@@ -1,5 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  MAX_RUM_CLS_VALUE,
+  MAX_RUM_DURATION_MS,
+  MAX_RUM_TRANSPORT_RTT_COUNT,
+  MAX_RUM_TS_MS,
+  MAX_RUM_VITAL_MS,
+} from "../../shared/rum.js";
+import { MAX_TELEMETRY_TS_MS } from "../../shared/telemetry.js";
+import {
   __getRumQueueSnapshotForTests,
   __resetRumForTests,
   DEFAULT_RUM_ENDPOINT,
@@ -21,6 +29,7 @@ import {
   recordShardFetch,
   setRumScreenPhase,
 } from "./rumState";
+import { nowRelativeMs } from "./transport";
 
 async function readBeaconBody(blobOrData: BodyInit | null | undefined): Promise<string> {
   if (typeof blobOrData === "string") {
@@ -897,7 +906,134 @@ describe("src/telemetry/rum client collector", () => {
       phase: "home",
       ts: 86_400_000 * 3 + 500,
     });
-    expect(clamped?.ts).toBe(86_400_000);
+    expect(clamped?.ts).toBe(MAX_RUM_TS_MS);
+  });
+
+  it("clamps oversized vital, chunk, shard, and transport_rtt metrics to shared bounds and rejects reserved chunk names", () => {
+    const oversizedLcp = sanitizeRumEvent({
+      kind: "vital",
+      name: "LCP",
+      value: MAX_RUM_VITAL_MS + 50_000,
+      delta: MAX_RUM_VITAL_MS + 25_000,
+      rating: "poor",
+      phase: "home",
+      ts: 1000,
+    });
+    expect(oversizedLcp).toMatchObject({
+      kind: "vital",
+      name: "LCP",
+      value: MAX_RUM_VITAL_MS,
+      delta: MAX_RUM_VITAL_MS,
+    });
+
+    const oversizedCls = sanitizeRumEvent({
+      kind: "vital",
+      name: "CLS",
+      value: MAX_RUM_CLS_VALUE + 42.1234,
+      delta: MAX_RUM_CLS_VALUE + 10.5,
+      rating: "poor",
+      phase: "home",
+      ts: 1000,
+    });
+    expect(oversizedCls).toMatchObject({
+      kind: "vital",
+      name: "CLS",
+      value: MAX_RUM_CLS_VALUE,
+      delta: MAX_RUM_CLS_VALUE,
+    });
+
+    const oversizedChunk = sanitizeRumEvent({
+      kind: "chunk",
+      chunk: "results",
+      durationMs: MAX_RUM_DURATION_MS + 99_999,
+      outcome: "ok",
+      phase: "room:results",
+      ts: 1000,
+    });
+    expect(oversizedChunk).toMatchObject({
+      kind: "chunk",
+      chunk: "results",
+      durationMs: MAX_RUM_DURATION_MS,
+    });
+
+    for (const reserved of ["__proto__", "constructor", "prototype"]) {
+      expect(
+        sanitizeRumEvent({
+          kind: "chunk",
+          chunk: reserved,
+          durationMs: 25,
+          outcome: "ok",
+          phase: "home",
+          ts: 1000,
+        }),
+      ).toBeNull();
+    }
+
+    const oversizedShard = sanitizeRumEvent({
+      kind: "shard",
+      country: "IL",
+      durationMs: MAX_RUM_DURATION_MS + 12_345,
+      outcome: "ok",
+      httpStatus: 200,
+      phase: "room:results",
+      ts: 1000,
+    });
+    expect(oversizedShard).toMatchObject({
+      kind: "shard",
+      country: "IL",
+      durationMs: MAX_RUM_DURATION_MS,
+    });
+
+    const oversizedRtt = sanitizeRumEvent({
+      kind: "transport_rtt",
+      role: "host",
+      mode: "relay",
+      metric: "relay",
+      count: 10,
+      minMs: MAX_RUM_DURATION_MS + 1_000,
+      maxMs: MAX_RUM_DURATION_MS + 50_000,
+      avgMs: MAX_RUM_DURATION_MS + 20_000,
+      p95Ms: MAX_RUM_DURATION_MS + 40_000,
+      phase: "room:input",
+      ts: 1000,
+    });
+    expect(oversizedRtt).toMatchObject({
+      kind: "transport_rtt",
+      minMs: MAX_RUM_DURATION_MS,
+      maxMs: MAX_RUM_DURATION_MS,
+      avgMs: MAX_RUM_DURATION_MS,
+      p95Ms: MAX_RUM_DURATION_MS,
+    });
+
+    // Count above shared upper bound is still rejected
+    expect(
+      sanitizeRumEvent({
+        kind: "transport_rtt",
+        role: "client",
+        mode: "peer",
+        metric: "heartbeat",
+        count: MAX_RUM_TRANSPORT_RTT_COUNT + 1,
+        minMs: 10,
+        maxMs: 20,
+        avgMs: 15,
+        p95Ms: 20,
+        phase: "home",
+      }),
+    ).toBeNull();
+  });
+
+  it("clamps nowRelativeMs to MAX_TELEMETRY_TS_MS while keeping RUM ts clamped to 24h MAX_RUM_TS_MS", () => {
+    vi.spyOn(performance, "now").mockReturnValue(MAX_TELEMETRY_TS_MS + 123_456);
+    expect(nowRelativeMs()).toBe(MAX_TELEMETRY_TS_MS);
+
+    const rumEvent = sanitizeRumEvent({
+      kind: "chunk",
+      chunk: "lobby",
+      durationMs: 15,
+      outcome: "ok",
+      phase: "home",
+    });
+    expect(rumEvent?.ts).toBe(MAX_RUM_TS_MS);
   });
 
   it("defers web-vitals loading while offline and loads once with all 5 listeners on online recovery", async () => {

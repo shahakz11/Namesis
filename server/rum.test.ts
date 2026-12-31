@@ -682,6 +682,88 @@ describe("server/rum ingestion handler", () => {
     expect(await negativeTsRes.json()).toEqual({ ok: false, error: "INVALID_TIMESTAMP" });
   });
 
+  it("skips invalid events in mixed RUM batches while accepting valid siblings, and returns 400 with first error when all events are invalid", async () => {
+    const logs: Array<{ line: string; record: RumLogRecord }> = [];
+    setRumLogSinkForTests((line, record) => {
+      logs.push({ line, record });
+    });
+
+    const mixedPayload = makeValidPayload({
+      events: [
+        {
+          kind: "vital",
+          name: "LCP",
+          value: 900_000, // exceeds MAX_RUM_VITAL_MS (600_000)
+          rating: "poor",
+          phase: "home",
+          ts: 1000,
+        },
+        {
+          kind: "chunk",
+          chunk: "results",
+          durationMs: 65,
+          outcome: "ok",
+          phase: "room:results",
+          ts: 2000,
+        },
+        {
+          kind: "chunk",
+          chunk: "__proto__", // reserved key
+          durationMs: 10,
+          outcome: "ok",
+          phase: "home",
+          ts: 2100,
+        },
+        {
+          kind: "shard",
+          country: "US",
+          durationMs: 42,
+          outcome: "ok",
+          httpStatus: 200,
+          phase: "room:results",
+          ts: 2200,
+        },
+      ],
+    });
+
+    const mixedRes = await handleRumRequest(makeRumRequest(mixedPayload), {
+      requestId: "req-mixed-batch",
+    });
+    expect(mixedRes.status).toBe(202);
+    expect(await mixedRes.json()).toEqual({ ok: true, accepted: 2 });
+
+    const eventLogs = logs.filter(
+      (entry): entry is { line: string; record: RumEventLogRecord } =>
+        entry.record.event === "rum.event",
+    );
+    expect(eventLogs).toHaveLength(2);
+    expect(eventLogs[0]!.record).toMatchObject({ kind: "chunk", chunk: "results" });
+    expect(eventLogs[1]!.record).toMatchObject({ kind: "shard", country: "US" });
+
+    // When zero valid events remain, return 400 with the first event's error code
+    const allInvalidPayload = makeValidPayload({
+      events: [
+        {
+          kind: "chunk",
+          chunk: "__proto__",
+          durationMs: 10,
+          outcome: "ok",
+          phase: "home",
+        },
+        {
+          kind: "vital",
+          name: "LCP",
+          value: 900_000,
+          rating: "poor",
+          phase: "home",
+        },
+      ],
+    });
+    const allInvalidRes = await handleRumRequest(makeRumRequest(allInvalidPayload));
+    expect(allInvalidRes.status).toBe(400);
+    expect(await allInvalidRes.json()).toEqual({ ok: false, error: "INVALID_CHUNK_NAME" });
+  });
+
   it("emits one flat rum.event log record per accepted event alongside a lightweight rum.ingest summary", async () => {
     const logs: Array<{ line: string; record: RumLogRecord }> = [];
     setRumLogSinkForTests((line, record) => {
