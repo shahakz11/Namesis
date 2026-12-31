@@ -297,7 +297,6 @@ export const deferredHeCatalog = {
   "modals.daily.footerStatsHint": "ארכיון מלא מינואר 2026 • משחק בארכיון לא משנה את הרצף",
   "modals.daily.footerArchiveHint": "משחק בארכיון מעדכן סטטיסטיקה • לא משנה את הרצף",
   "modals.daily.goToArchive": "מעבר לארכיון",
-  "modals.daily.backToStats": "חזרה לסטטיסטיקה",
   "modals.daily.hubTitlePrefix": "ארכיון וסטטיסטיקה ",
   "modals.daily.closeHubAria": "סגירת חלון ארכיון וסטטיסטיקה",
 

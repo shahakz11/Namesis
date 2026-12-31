@@ -304,7 +304,6 @@ export const deferredEnCatalog: Record<DeferredTranslationKey, string> = {
     "Full archive since Jan 2026 • Archive games do not affect your streak",
   "modals.daily.footerArchiveHint": "Archive games update stats • Do not affect your streak",
   "modals.daily.goToArchive": "Open Archive",
-  "modals.daily.backToStats": "Back to Stats",
   "modals.daily.hubTitlePrefix": "Archive & Stats ",
   "modals.daily.closeHubAria": "Close archive and stats dialog",
 
