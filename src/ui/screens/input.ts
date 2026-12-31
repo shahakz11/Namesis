@@ -31,6 +31,7 @@ import {
 import { getCountryMeta } from "@/data/countryMeta";
 import { getConstraintById, validateLiveInput } from "@/engine/constraints";
 import { t } from "@/i18n";
+import { loadSingleKeyShortcutsEnabled } from "@/network/storage";
 import { classifyErrorKind, reportDiagnostic } from "@/telemetry/diagnostics";
 import {
   type AppRole,
@@ -1383,6 +1384,7 @@ export function createInputScreen(
   });
 
   // Host Round Controls: Pause/Resume, +15s Extension, Early-Finish CTA & Inline Two-Tap Confirmation Strip
+  const initialSingleKeyShortcuts = loadSingleKeyShortcutsEnabled();
   pauseToggleBtn = isHost
     ? el(
         "button",
@@ -1390,12 +1392,16 @@ export function createInputScreen(
           id: "btn-toggle-pause",
           className:
             "min-h-[44px] px-4 rounded-xl bg-slate-800/90 hover:bg-slate-700 disabled:opacity-40 disabled:pointer-events-none border border-slate-600/80 text-slate-100 text-sm font-bold inline-flex items-center justify-center gap-2 transition",
-          attrs: { type: "button", "aria-keyshortcuts": "P" },
+          attrs: {
+            type: "button",
+            "aria-keyshortcuts": initialSingleKeyShortcuts ? "P" : undefined,
+          },
+          dataset: { keyshortcutsEnabled: "P", keyshortcutsDisabled: "" },
           on: { click: () => callbacks.onTogglePause?.() },
         },
         icon(Pause, "w-4 h-4 text-amber-300"),
         el("span", { text: t("input.pauseRound") }),
-        shortcutKeycap("P", "subtle"),
+        shortcutKeycap("P", "subtle", { hidden: !initialSingleKeyShortcuts }),
       )
     : null;
   let lastPauseButtonState = false;
@@ -1410,13 +1416,14 @@ export function createInputScreen(
           attrs: {
             type: "button",
             "aria-label": t("input.extend15sAria"),
-            "aria-keyshortcuts": "+ =",
+            "aria-keyshortcuts": initialSingleKeyShortcuts ? "+ =" : undefined,
           },
+          dataset: { keyshortcutsEnabled: "+ =", keyshortcutsDisabled: "" },
           on: { click: () => callbacks.onExtendTimer?.() },
         },
         icon(Plus, "w-4 h-4 text-amber-300"),
         el("span", { text: t("input.extend15s") }),
-        shortcutKeycap("+", "on-accent"),
+        shortcutKeycap("+", "on-accent", { hidden: !initialSingleKeyShortcuts }),
       )
     : null;
 
@@ -2365,13 +2372,14 @@ export function createInputScreen(
       if (isPaused !== lastPauseButtonState) {
         lastPauseButtonState = isPaused;
         syncActionButton(pauseToggleBtn);
+        const pauseKeycapHidden = !pauseToggleBtn.hasAttribute("aria-keyshortcuts");
         if (isPaused) {
           pauseToggleBtn.className =
             "min-h-[44px] px-4 rounded-xl btn-action-emerald disabled:opacity-40 disabled:pointer-events-none border border-emerald-400/70 text-white text-sm font-bold inline-flex items-center justify-center gap-2 transition";
           pauseToggleBtn.replaceChildren(
             icon(Play, "w-4 h-4 text-white"),
             el("span", { text: t("input.resumeRound") }),
-            shortcutKeycap("P", "on-accent"),
+            shortcutKeycap("P", "on-accent", { hidden: pauseKeycapHidden }),
           );
         } else {
           pauseToggleBtn.className =
@@ -2379,7 +2387,7 @@ export function createInputScreen(
           pauseToggleBtn.replaceChildren(
             icon(Pause, "w-4 h-4 text-amber-300"),
             el("span", { text: t("input.pauseRound") }),
-            shortcutKeycap("P", "subtle"),
+            shortcutKeycap("P", "subtle", { hidden: pauseKeycapHidden }),
           );
         }
       }

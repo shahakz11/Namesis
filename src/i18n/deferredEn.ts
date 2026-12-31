@@ -219,6 +219,17 @@ export const deferredEnCatalog: Record<DeferredTranslationKey, string> = {
   "modals.htp.closeAria": "Close How to Play dialog",
   "modals.shortcuts.title": "Host Shortcuts",
   "modals.shortcuts.closeAria": "Close host shortcuts dialog",
+  "modals.shortcuts.keyboardTitle": "Keyboard Shortcuts",
+  "modals.shortcuts.keyboardCloseAria": "Close keyboard shortcuts dialog",
+  "modals.shortcuts.singleKeyLabel": "Single-key shortcuts",
+  "modals.shortcuts.singleKeyDescOn":
+    "Unmodified keys (F, ?, P, +, Space) are active outside text inputs.",
+  "modals.shortcuts.singleKeyDescOff":
+    "Single-key shortcuts are off. Alt+M and Enter remain active.",
+  "modals.shortcuts.singleKeyNonHostDescOn":
+    "Unmodified keys (F, ?) are active outside text inputs.",
+  "modals.shortcuts.singleKeyNonHostDescOff": "Single-key shortcuts are off. Alt+M remains active.",
+  "modals.shortcuts.offBadge": "Off",
   "modals.shortcuts.advance": "Skip reveal or advance round",
   "modals.shortcuts.pause": "Pause or resume timer",
   "modals.shortcuts.extend": "Extend timer (+15s / +10s)",

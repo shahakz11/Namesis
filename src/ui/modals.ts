@@ -2941,58 +2941,230 @@ export function openIosInstallGuideModal(
 
 export interface HostShortcutsModalOptions {
   showFullscreenShortcut?: boolean;
+  isHost?: boolean;
+  isSoloSession?: boolean;
+  singleKeyShortcutsEnabled?: boolean;
+  onToggleSingleKeyShortcuts?: (enabled: boolean) => void;
   onClose?: () => void;
 }
 
+interface ShortcutRowSpec {
+  id: string;
+  keys: string;
+  disabledKeys?: string;
+  descKey: TranslationKey;
+  singleKeyOnly: boolean;
+}
+
 /**
- * Opens the Host Shortcuts reference dialog listing layout-independent
- * presentation keyboard shortcuts with LTR keycap badges.
+ * Opens the Keyboard / Host Shortcuts dialog with a persistent single-key shortcuts
+ * toggle (WCAG 2.2 SC 2.1.4) and layout-independent LTR keycap badges.
  */
 export function openHostShortcutsModal(
   container: HTMLElement,
   options: HostShortcutsModalOptions = {},
 ): ModalHandle {
-  const rows: Array<{ keys: string; descKey: TranslationKey }> = [
-    { keys: "Space / Enter", descKey: "modals.shortcuts.advance" },
-    { keys: "P", descKey: "modals.shortcuts.pause" },
-    { keys: "+ / =", descKey: "modals.shortcuts.extend" },
-    { keys: "Alt + M", descKey: "modals.shortcuts.mute" },
-  ];
+  const isHost = options.isHost ?? true;
+  const isMultiplayerHost = isHost && !options.isSoloSession;
+  let singleKeyEnabled = options.singleKeyShortcutsEnabled ?? true;
 
-  if (options.showFullscreenShortcut) {
-    rows.push({ keys: "F", descKey: "modals.shortcuts.fullscreen" });
+  const rows: ShortcutRowSpec[] = [];
+  if (isHost) {
+    rows.push(
+      {
+        id: "advance",
+        keys: "Space / Enter",
+        disabledKeys: "Enter",
+        descKey: "modals.shortcuts.advance",
+        singleKeyOnly: false,
+      },
+      {
+        id: "pause",
+        keys: "P",
+        descKey: "modals.shortcuts.pause",
+        singleKeyOnly: true,
+      },
+      {
+        id: "extend",
+        keys: "+ / =",
+        descKey: "modals.shortcuts.extend",
+        singleKeyOnly: true,
+      },
+    );
   }
 
-  rows.push({ keys: "?", descKey: "modals.shortcuts.toggle" });
+  rows.push({
+    id: "mute",
+    keys: "Alt + M",
+    descKey: "modals.shortcuts.mute",
+    singleKeyOnly: false,
+  });
+
+  if (options.showFullscreenShortcut) {
+    rows.push({
+      id: "fullscreen",
+      keys: "F",
+      descKey: "modals.shortcuts.fullscreen",
+      singleKeyOnly: true,
+    });
+  }
+
+  rows.push({
+    id: "toggle",
+    keys: "?",
+    descKey: "modals.shortcuts.toggle",
+    singleKeyOnly: true,
+  });
+
+  const switchLabelId = "single-key-shortcuts-label";
+  const switchDescId = "single-key-shortcuts-desc";
+
+  const getSwitchDesc = (enabled: boolean): string =>
+    isHost
+      ? t(enabled ? "modals.shortcuts.singleKeyDescOn" : "modals.shortcuts.singleKeyDescOff")
+      : t(
+          enabled
+            ? "modals.shortcuts.singleKeyNonHostDescOn"
+            : "modals.shortcuts.singleKeyNonHostDescOff",
+        );
+
+  const switchDescEl = el("p", {
+    id: switchDescId,
+    className: "text-xs text-slate-300 leading-relaxed mt-0.5",
+    text: getSwitchDesc(singleKeyEnabled),
+  });
+
+  const switchThumb = el("span", {
+    className: `inline-block w-5 h-5 rounded-full bg-white shadow transition-transform duration-200 ${singleKeyEnabled ? "rtl:-translate-x-5 ltr:translate-x-5" : "translate-x-0"}`,
+    attrs: { "aria-hidden": "true" },
+  });
+
+  const switchTrack = el(
+    "span",
+    {
+      className:
+        "namesis-switch-track w-11 h-6 rounded-full inline-flex items-center justify-start transition-colors shrink-0",
+      attrs: { "aria-hidden": "true" },
+      dataset: { switchTrack: "true", checked: String(singleKeyEnabled) },
+    },
+    switchThumb,
+  );
+
+  const switchBtn = el(
+    "button",
+    {
+      id: "btn-toggle-single-key-shortcuts",
+      className:
+        "min-h-[44px] min-w-[44px] -me-1 px-1 inline-flex items-center justify-center rounded-xl focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-300 shrink-0",
+      attrs: {
+        type: "button",
+        role: "switch",
+        "aria-checked": String(singleKeyEnabled),
+        "aria-labelledby": switchLabelId,
+        "aria-describedby": switchDescId,
+      },
+    },
+    switchTrack,
+  );
+
+  const rowRefs: Array<{
+    spec: ShortcutRowSpec;
+    li: HTMLLIElement;
+    kbd: HTMLElement;
+    offBadge: HTMLSpanElement;
+  }> = [];
 
   const list = el(
     "ul",
     { className: "space-y-2.5", id: "host-shortcuts-list" },
-    ...rows.map((row) =>
-      el(
+    ...rows.map((row) => {
+      const kbd = el("kbd", {
+        className:
+          "px-2 py-1 rounded-md bg-white/10 border border-white/15 font-mono text-xs font-semibold text-slate-100 whitespace-nowrap shrink-0",
+        text: !singleKeyEnabled && row.disabledKeys ? row.disabledKeys : row.keys,
+        attrs: { dir: "ltr", lang: "en" },
+      });
+      const offBadge = el("span", {
+        className:
+          "px-1.5 py-0.5 rounded-md bg-slate-800/90 border border-slate-600/70 text-[11px] font-semibold text-slate-300 whitespace-nowrap shrink-0",
+        text: t("modals.shortcuts.offBadge"),
+        attrs: { hidden: !row.singleKeyOnly || singleKeyEnabled },
+        dataset: { shortcutOffBadge: "true" },
+      });
+      const li = el(
         "li",
         {
           className:
-            "flex items-center justify-between gap-4 rounded-xl bg-slate-900/65 border border-slate-700/60 px-3.5 py-2.5",
+            "flex items-center justify-between gap-4 rounded-xl bg-slate-900/65 border border-slate-700/60 px-3.5 py-2.5 transition-opacity",
+          dataset: { shortcutRow: row.id },
         },
-        el("kbd", {
-          className:
-            "px-2 py-1 rounded-md bg-white/10 border border-white/15 font-mono text-xs font-semibold text-slate-100 whitespace-nowrap shrink-0",
-          text: row.keys,
-          attrs: { dir: "ltr", lang: "en" },
-        }),
+        el("div", { className: "flex items-center gap-2 shrink-0" }, kbd, offBadge),
         el("span", {
           className: "text-sm font-medium text-slate-200 text-end",
           text: t(row.descKey),
         }),
-      ),
-    ),
+      );
+      rowRefs.push({ spec: row, li, kbd, offBadge });
+      return li;
+    }),
   );
+
+  const syncModalState = (): void => {
+    switchBtn.setAttribute("aria-checked", String(singleKeyEnabled));
+    switchDescEl.textContent = getSwitchDesc(singleKeyEnabled);
+    switchTrack.dataset.checked = String(singleKeyEnabled);
+    switchThumb.className = `inline-block w-5 h-5 rounded-full bg-white shadow transition-transform duration-200 ${singleKeyEnabled ? "rtl:-translate-x-5 ltr:translate-x-5" : "translate-x-0"}`;
+
+    for (const { spec, li, kbd, offBadge } of rowRefs) {
+      const isRowDisabled = spec.singleKeyOnly && !singleKeyEnabled;
+      li.classList.toggle("opacity-50", isRowDisabled);
+      if (isRowDisabled) {
+        li.dataset.shortcutDisabled = "true";
+      } else {
+        delete li.dataset.shortcutDisabled;
+      }
+      offBadge.hidden = !isRowDisabled;
+      if (spec.disabledKeys) {
+        kbd.textContent = singleKeyEnabled ? spec.keys : spec.disabledKeys;
+      }
+    }
+  };
+
+  switchBtn.addEventListener("click", () => {
+    singleKeyEnabled = !singleKeyEnabled;
+    syncModalState();
+    options.onToggleSingleKeyShortcuts?.(singleKeyEnabled);
+  });
+
+  syncModalState();
+
+  const switchCard = el(
+    "div",
+    {
+      className:
+        "flex items-center justify-between gap-3 rounded-xl bg-slate-900/80 border border-indigo-400/25 px-3.5 py-3 mb-3.5",
+    },
+    el(
+      "div",
+      { className: "min-w-0" },
+      el("div", {
+        id: switchLabelId,
+        className: "text-sm font-bold text-slate-100",
+        text: t("modals.shortcuts.singleKeyLabel"),
+      }),
+      switchDescEl,
+    ),
+    switchBtn,
+  );
+
+  const body = el("div", {}, switchCard, list);
 
   return createAccessibleDialog(container, {
     id: "host-shortcuts-dialog",
     titleId: "host-shortcuts-title",
-    titleText: t("modals.shortcuts.title"),
+    titleText: isMultiplayerHost
+      ? t("modals.shortcuts.title")
+      : t("modals.shortcuts.keyboardTitle"),
     titleIcon: el(
       "span",
       {
@@ -3001,8 +3173,10 @@ export function openHostShortcutsModal(
       },
       icon(Keyboard, "w-5 h-5"),
     ),
-    body: list,
-    closeLabel: t("modals.shortcuts.closeAria"),
+    body,
+    closeLabel: isMultiplayerHost
+      ? t("modals.shortcuts.closeAria")
+      : t("modals.shortcuts.keyboardCloseAria"),
     maxWidthClass: "max-w-md",
     onClose: options.onClose,
   });

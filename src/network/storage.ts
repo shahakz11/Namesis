@@ -39,6 +39,7 @@ import {
   PLAYER_AVATAR_STORAGE_KEY,
   PLAYER_PROFILE_STORAGE_KEY,
   PLAYER_SESSION_STORAGE_KEY,
+  SINGLE_KEY_SHORTCUTS_STORAGE_KEY,
   SOLO_CAREER_STATS_STORAGE_KEY,
   SOLO_NICKNAME_STORAGE_KEY,
   UI_LANG_STORAGE_KEY,
@@ -1106,6 +1107,28 @@ export function saveHomeCountry(country: GameCountry): boolean {
   }
   const storage = getBrowserStorage("localStorage");
   return writeStorageItem(storage, HOME_COUNTRY_STORAGE_KEY, country);
+}
+
+/**
+ * Safely reads whether unmodified single-key keyboard shortcuts (`F`, `?`, `P`, `+`/`=`, `Space`)
+ * are enabled from `localStorage`. Defaults to `true` when unset, invalid, or storage is blocked.
+ */
+export function loadSingleKeyShortcutsEnabled(): boolean {
+  const storage = getBrowserStorage("localStorage");
+  const raw = readStorageItem(storage, SINGLE_KEY_SHORTCUTS_STORAGE_KEY);
+  if (raw === "false" || raw === "0") {
+    return false;
+  }
+  return true;
+}
+
+/**
+ * Safely persists the user's single-key keyboard shortcuts preference to `localStorage`,
+ * guarding against private-browsing and quota errors.
+ */
+export function saveSingleKeyShortcutsEnabled(enabled: boolean): boolean {
+  const storage = getBrowserStorage("localStorage");
+  return writeStorageItem(storage, SINGLE_KEY_SHORTCUTS_STORAGE_KEY, enabled ? "true" : "false");
 }
 
 export {

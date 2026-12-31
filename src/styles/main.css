@@ -1074,6 +1074,11 @@ dialog::backdrop {
   }
 }
 
+.single-key-shortcuts-disabled kbd[data-single-key-shortcut="true"] {
+  /* biome-ignore lint/complexity/noImportantStyles: override responsive sm:inline-flex when single-key shortcuts are disabled */
+  display: none !important;
+}
+
 /* Accessible reduced-motion safeguard */
 @media (prefers-reduced-motion: reduce) {
   .namesis-aurora::before,
