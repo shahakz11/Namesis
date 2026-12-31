@@ -8,9 +8,9 @@
 
 import { X } from "lucide";
 import { t } from "@/i18n";
-import { announcePolite } from "./announcer";
-import { el, icon } from "./dom";
-import { replaceChildrenPreservingFocus } from "./domFocus";
+import { announcePolite } from "../announcer";
+import { el, icon } from "../dom";
+import { replaceChildrenPreservingFocus } from "../domFocus";
 
 interface ToastAction {
   label: string;

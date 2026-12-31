@@ -515,6 +515,97 @@ describe("scoring", () => {
       expect(tieResults[0]!.rarityTier).toBe("legendary");
       expect(tieResults[1]!.rarityTier).toBe("legendary");
     });
+
+    it("sanitizes invisible BiDi and zero-width marks during IL and US round scoring", async () => {
+      const ilDb = createNameDatabase({
+        אברהם: 5000,
+        אלישבע: 42,
+        דוד: 94200,
+      });
+
+      const ilPlayers = [
+        makePlayer({ id: "p1", nickname: "יעל" }),
+        makePlayer({ id: "p2", nickname: "תומר" }),
+        makePlayer({ id: "p3", nickname: "דנה" }),
+        makePlayer({ id: "p4", nickname: "איתי" }),
+      ];
+
+      const ilSubs: Record<string, Submission> = {
+        p1: makeSub("p1", "\u200Fאלישבע\u200E", 100),
+        p2: makeSub("p2", "\u2067אב\u200Bרהם\u2069", 200),
+        p3: makeSub("p3", "\uFEFFאברהם", 250), // duplicate of p2 after stripping marks
+        p4: makeSub("p4", "\u200F\u200B\u2066\u2069", 300), // invisible-only -> no_submission
+      };
+
+      const ilResults = await scoreRound(ilPlayers, ilSubs, "starts_alef", ilDb);
+      const ilById = new Map(ilResults.map((r) => [r.playerId, r]));
+
+      expect(ilById.get("p1")).toMatchObject({
+        status: "valid",
+        rank: 1,
+        submittedName: "אלישבע",
+        canonicalName: "אלישבע",
+        count: 42,
+      });
+      expect(ilById.get("p2")).toMatchObject({
+        status: "duplicate",
+        submittedName: "אברהם",
+        canonicalName: "אברהם",
+      });
+      expect(ilById.get("p3")).toMatchObject({
+        status: "duplicate",
+        submittedName: "אברהם",
+        canonicalName: "אברהם",
+      });
+      expect(ilById.get("p4")).toMatchObject({
+        status: "no_submission",
+        submittedName: "",
+        canonicalName: "",
+      });
+
+      const usDb = createNameDatabase(
+        {
+          Alice: 1200,
+          Arthur: 450,
+        },
+        { country: "US" },
+      );
+
+      const usPlayers = [
+        makePlayer({ id: "u1", nickname: "Sam" }),
+        makePlayer({ id: "u2", nickname: "Alex" }),
+        makePlayer({ id: "u3", nickname: "Pat" }),
+      ];
+
+      const usSubs: Record<string, Submission> = {
+        u1: makeSub("u1", "\u2066Ar\u200Bthur\u2069", 100),
+        u2: makeSub("u2", "\uFEFF\u200EAlice\u200F", 200),
+        u3: makeSub("u3", "\u200E\u200F\u200B", 300),
+      };
+
+      const usResults = await scoreRound(usPlayers, usSubs, "starts_a", usDb, "US");
+      const usById = new Map(usResults.map((r) => [r.playerId, r]));
+
+      expect(usById.get("u1")).toMatchObject({
+        status: "valid",
+        rank: 1,
+        submittedName: "Arthur",
+        canonicalName: "Arthur",
+        count: 450,
+      });
+      expect(usById.get("u2")).toMatchObject({
+        status: "valid",
+        rank: 2,
+        submittedName: "Alice",
+        canonicalName: "Alice",
+        count: 1200,
+      });
+      expect(usById.get("u3")).toMatchObject({
+        status: "no_submission",
+        submittedName: "",
+        canonicalName: "",
+      });
+    });
   });
 
   describe("rankLeaderboard, computePodium & computeMostConsistent", () => {

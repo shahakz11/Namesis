@@ -1,0 +1,190 @@
+/**
+ * All 18 verified US (`US`) English round constraints:
+ * `none` + 10 Classic + 7 Spicy (every constraint matches >= 100 names in the SSA dataset).
+ */
+
+import type { ConstraintId } from "@/types";
+import { latinLettersOnly } from "../normalize";
+import {
+  containsRareLatinLetter,
+  countLatinLetters,
+  hasDoubleLatinLetter,
+  hasNoLatinEOrA,
+  hasNoRepeatedLatinLetters,
+  isLowerAsciiRareStart,
+  isLowerAsciiVowel,
+  lastLowerLatinCode,
+  makeConstraint,
+  matchesUsUnisex,
+  type RawConstraintDefinition,
+} from "./matchers";
+
+const makeUsStarts = (id: ConstraintId, ch: string): RawConstraintDefinition => {
+  const lower = ch.toLowerCase();
+  const lowerCode = lower.charCodeAt(0);
+  const upperCode = ch.toUpperCase().charCodeAt(0);
+  return makeConstraint(
+    id,
+    "classic",
+    `מתחיל באות ${ch}`,
+    `Starts with ${ch}`,
+    `השם חייב להתחיל באות ${ch}`,
+    `Name must start with the letter ${ch}`,
+    (norm: string) => {
+      if (norm.length === 0) return false;
+      const first = norm.charCodeAt(0);
+      if ((first >= 65 && first <= 90) || (first >= 97 && first <= 122)) {
+        return first === upperCode || first === lowerCode;
+      }
+      return latinLettersOnly(norm).startsWith(lower);
+    },
+  );
+};
+
+export const US_RAW_CONSTRAINTS: readonly RawConstraintDefinition[] = Object.freeze([
+  // 0. Open / Warm-up
+  makeConstraint(
+    "none",
+    "classic",
+    "ללא הגבלה",
+    "No Restriction",
+    "כל שם פרטי אמריקאי תקף",
+    "Any valid US first name",
+    () => true,
+  ),
+
+  // Classic (10)
+  makeUsStarts("starts_a", "A"),
+  makeUsStarts("starts_j", "J"),
+  makeUsStarts("starts_m", "M"),
+  makeUsStarts("starts_s", "S"),
+  makeUsStarts("starts_c", "C"),
+  makeConstraint(
+    "short_4",
+    "classic",
+    "שם קצר (2–4 אותיות)",
+    "Short Name (2–4 letters)",
+    "שם פרטי באורך של 2 עד 4 אותיות",
+    "First name with 2 to 4 letters",
+    (norm: string) => {
+      const len = countLatinLetters(norm);
+      return len >= 2 && len <= 4;
+    },
+  ),
+  makeConstraint(
+    "long_7",
+    "classic",
+    "שם ארוך (7 אותיות ומעלה)",
+    "Long Name (7+ letters)",
+    "שם פרטי עם 7 אותיות לפחות",
+    "First name with at least 7 letters",
+    (norm: string) => countLatinLetters(norm) >= 7,
+  ),
+  makeConstraint(
+    "ends_a",
+    "classic",
+    "נגמר באות A",
+    "Ends with A",
+    "השם חייב להסתיים באות A",
+    "Name must end with the letter A",
+    (norm: string) => lastLowerLatinCode(norm) === 97,
+  ),
+  makeConstraint(
+    "ends_vowel",
+    "classic",
+    "נגמר באות ניקוד",
+    "Ends with a Vowel",
+    "השם מסתיים באחת האותיות A, E, I, O או U",
+    "Name ends with A, E, I, O, or U",
+    (norm: string) => {
+      const last = lastLowerLatinCode(norm);
+      return last >= 0 && isLowerAsciiVowel(last);
+    },
+  ),
+  makeConstraint(
+    "unisex",
+    "classic",
+    "שם יוניסקס",
+    "Unisex Name",
+    "שם הנפוץ אצל בנים ובנות בארה״ב",
+    "Popular for both boys and girls in the US",
+    matchesUsUnisex,
+    false,
+  ),
+
+  // Spicy (7)
+  makeConstraint(
+    "ends_consonant",
+    "spicy",
+    "נגמר בעיצור",
+    "Ends with a Consonant",
+    "השם מסתיים בעיצור (לא A, E, I, O או U)",
+    "Name ends with a consonant (not A, E, I, O, or U)",
+    (norm: string) => {
+      const last = lastLowerLatinCode(norm);
+      return last >= 0 && !isLowerAsciiVowel(last);
+    },
+  ),
+  makeConstraint(
+    "no_repeated_letters",
+    "spicy",
+    "בלי אותיות חוזרות",
+    "All Unique Letters",
+    "5 אותיות לפחות, וכל אות מופיעה פעם אחת בלבד",
+    "At least 5 letters with no repeated letters",
+    hasNoRepeatedLatinLetters,
+  ),
+  makeConstraint(
+    "has_double_letter",
+    "spicy",
+    "אות כפולה ברצף",
+    "Double Letter",
+    "מכיל שתי אותיות זהות זו אחר זו",
+    "Contains two identical letters in a row (e.g. Emma, Aaron)",
+    hasDoubleLatinLetter,
+  ),
+  makeConstraint(
+    "no_e_or_a",
+    "spicy",
+    "בלי A ובלי E",
+    "No A or E",
+    "שם שלא מכיל את האותיות A או E בכלל",
+    "Name contains neither the letter A nor E",
+    hasNoLatinEOrA,
+  ),
+  makeConstraint(
+    "contains_rare_letter",
+    "spicy",
+    "מכיל Q, X, Z או V",
+    "Contains Q, X, Z, or V",
+    "השם כולל לפחות פעם אחת את האות Q, X, Z או V",
+    "Name includes at least one Q, X, Z, or V",
+    containsRareLatinLetter,
+  ),
+  makeConstraint(
+    "ends_y",
+    "spicy",
+    "נגמר באות Y",
+    "Ends with Y",
+    "השם חייב להסתיים באות Y",
+    "Name must end with the letter Y",
+    (norm: string) => lastLowerLatinCode(norm) === 121,
+  ),
+  makeConstraint(
+    "starts_rare_letter",
+    "spicy",
+    "אות פתיחה נדירה",
+    "Rare Starting Letter",
+    "השם מתחיל באחת האותיות: Q, U, V, X, Y או Z",
+    "Name starts with Q, U, V, X, Y, or Z",
+    (norm: string) => {
+      if (norm.length === 0) return false;
+      const first = norm.charCodeAt(0);
+      if ((first >= 65 && first <= 90) || (first >= 97 && first <= 122)) {
+        return isLowerAsciiRareStart(first | 32);
+      }
+      const s = latinLettersOnly(norm);
+      return s.length > 0 && isLowerAsciiRareStart(s.charCodeAt(0));
+    },
+  ),
+]);

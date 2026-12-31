@@ -1075,4 +1075,73 @@ describe("createShareActionRow and multi-channel surface integration", () => {
     lobby.dispose();
     localStorage.removeItem(getCustomRulePresetsStorageKey("US"));
   });
+
+  it("uses asymmetric narrow grid and compact mobile spacing for 3-button invite share rows in English and Hebrew without losing 44px touch targets", async () => {
+    for (const locale of ["en", "he"] as const) {
+      await setLocale(locale);
+
+      const row = createShareActionRow({
+        getPayload: () => ({ text: "Invite", url: "https://namesis.app/?room=FIT32" }),
+        includePrimaryAction: false,
+        compact: true,
+      });
+      root.replaceChildren(row.element);
+
+      // Asymmetric narrow track sizing gives WhatsApp/Telegram minmax(0,1fr) and X its auto 44px touch target
+      expect(row.element.className).toContain("grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto]");
+      expect(row.element.className).toContain("sm:grid-cols-3");
+      expect(row.element.className).toContain("gap-1.5");
+      expect(row.element.className).toContain("sm:gap-2");
+      expect(row.primaryButton).toBeNull();
+
+      for (const btn of [row.whatsappButton, row.telegramButton, row.xButton]) {
+        expect(btn.className).toContain("min-h-[44px]");
+        expect(btn.className).toContain("min-w-[44px]");
+        expect(btn.className).toContain("px-2");
+        expect(btn.className).toContain("sm:px-2.5");
+        expect(btn.className).toContain("gap-1");
+        expect(btn.className).toContain("sm:gap-1.5");
+        expect(btn.className).toContain("whitespace-nowrap");
+      }
+
+      row.dispose();
+
+      // Verify createInvitePanel inherits the narrow-safe grid in both LTR and RTL
+      const panel = createInvitePanel({
+        roomCode: "FIT32",
+        baseUrl: "https://namesis.app/",
+        onNotify: vi.fn(),
+        ids: {
+          whatsappBtn: `btn-fit-wa-${locale}`,
+          telegramBtn: `btn-fit-tg-${locale}`,
+          xBtn: `btn-fit-x-${locale}`,
+        },
+      });
+      root.replaceChildren(panel.element);
+      const shareGroup = root.querySelector<HTMLElement>('[data-share-action-row="true"]');
+      expect(shareGroup?.className).toContain("grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto]");
+      expect(shareGroup?.className).toContain("sm:grid-cols-3");
+      panel.dispose();
+    }
+
+    // Primary-action rows preserve their existing 2-column and 4-column grids
+    const fourColRow = createShareActionRow({
+      getPayload: () => ({ text: "Summary", url: "https://namesis.app/" }),
+      includePrimaryAction: true,
+      compact: false,
+    });
+    expect(fourColRow.element.className).toBe("w-full grid grid-cols-2 sm:grid-cols-4 gap-2.5");
+    expect(fourColRow.whatsappButton.className).toContain("gap-1.5");
+    expect(fourColRow.whatsappButton.className).toContain("px-3.5");
+    fourColRow.dispose();
+
+    const twoColRow = createShareActionRow({
+      getPayload: () => ({ text: "Daily", url: "https://namesis.app/" }),
+      includePrimaryAction: true,
+      compact: true,
+      columns: 2,
+    });
+    expect(twoColRow.element.className).toBe("w-full grid grid-cols-2 gap-2");
+    twoColRow.dispose();
+  });
 });

@@ -102,6 +102,7 @@ export const MAX_TELEMETRY_MESSAGE_LENGTH = 1000;
 export const MAX_TELEMETRY_STACK_LENGTH = 4000;
 export const MAX_TELEMETRY_PATH_LENGTH = 200;
 export const MAX_TELEMETRY_METADATA_VALUE_LENGTH = 120;
+export const MAX_TELEMETRY_TS_MS = 86_400_000 * 7; // 7 days relative page session time
 
 export const REDACTED = "[redacted]";
 
