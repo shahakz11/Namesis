@@ -328,6 +328,48 @@ export function createClientTransport(
     }
   }
 
+  function failPreJoinRelayError(
+    errorCode: Extract<ClientTransportErrorCode, "ROOM_CLOSED" | "ROOM_NOT_FOUND">,
+    meta: {
+      httpStatus: number;
+      rttMs?: number;
+      requestId?: string;
+    },
+  ): void {
+    emitDiagnostic({
+      kind: "relay_open_failed",
+      mode: "relay",
+      httpStatus: meta.httpStatus,
+      errorCode,
+      rttMs: meta.rttMs,
+      requestId: meta.requestId,
+      terminalStatus: "error",
+    });
+    clearAllTimers();
+    closePeerResources();
+    closeBroadcastChannel(false);
+    const shouldNotifyReconnectReset = currentReconnectState.state !== "idle";
+    resetConnectionState({
+      preserveLastTransportMode: false,
+      reconnectState: "idle",
+      attempt: 0,
+      reason: null,
+      status: "error",
+      notify: shouldNotifyReconnectReset,
+    });
+    if (!shouldNotifyReconnectReset) {
+      setStatus("error");
+    }
+    if (!disposed) {
+      callbacks.onError(
+        errorCode,
+        errorCode === "ROOM_CLOSED"
+          ? "The host closed the room"
+          : "Room not found or host closed the room",
+      );
+    }
+  }
+
   function clearTimer(handle: ReturnType<typeof setTimeout> | null): null {
     if (handle !== null) {
       clearTimeout(handle);
@@ -528,11 +570,15 @@ export function createClientTransport(
           return;
         }
         case "room_closed": {
-          enterTerminalOffline("room_closed", {
-            mode: "relay",
-            httpStatus: 410,
-            errorCode: "ROOM_CLOSED",
-          });
+          if (hasJoinedOnce) {
+            enterTerminalOffline("room_closed", {
+              mode: "relay",
+              httpStatus: 410,
+              errorCode: "ROOM_CLOSED",
+            });
+          } else {
+            failPreJoinRelayError("ROOM_CLOSED", { httpStatus: 410 });
+          }
           return;
         }
         default:
@@ -542,11 +588,15 @@ export function createClientTransport(
     onTerminalError: (err) => {
       if (disposed || kicked || leftIntentionally || !relayMode) return;
       if (err.status === 410 && (!err.error || err.error === "ROOM_CLOSED")) {
-        enterTerminalOffline("room_closed", {
-          mode: "relay",
-          httpStatus: 410,
-          errorCode: "ROOM_CLOSED",
-        });
+        if (hasJoinedOnce) {
+          enterTerminalOffline("room_closed", {
+            mode: "relay",
+            httpStatus: 410,
+            errorCode: "ROOM_CLOSED",
+          });
+        } else {
+          failPreJoinRelayError("ROOM_CLOSED", { httpStatus: 410 });
+        }
         return;
       }
       if (err.status === 404 && err.error === "ROOM_NOT_FOUND") {
@@ -558,11 +608,7 @@ export function createClientTransport(
           });
           return;
         }
-        enterTerminalOffline("room_closed", {
-          mode: "relay",
-          httpStatus: 404,
-          errorCode: "ROOM_NOT_FOUND",
-        });
+        failPreJoinRelayError("ROOM_NOT_FOUND", { httpStatus: 404 });
       }
     },
   });
@@ -1351,13 +1397,21 @@ export function createClientTransport(
             // benign-catch: non-JSON 410 body still terminates room_closed
           }
           if (parsedError === "ROOM_CLOSED") {
-            enterTerminalOffline("room_closed", {
-              mode: "relay",
-              httpStatus: 410,
-              errorCode: "ROOM_CLOSED",
-              rttMs,
-              requestId,
-            });
+            if (hasJoinedOnce) {
+              enterTerminalOffline("room_closed", {
+                mode: "relay",
+                httpStatus: 410,
+                errorCode: "ROOM_CLOSED",
+                rttMs,
+                requestId,
+              });
+            } else {
+              failPreJoinRelayError("ROOM_CLOSED", {
+                httpStatus: 410,
+                rttMs,
+                requestId,
+              });
+            }
             return;
           }
         }
@@ -1376,10 +1430,8 @@ export function createClientTransport(
                 });
                 return;
               }
-              enterTerminalOffline("room_closed", {
-                mode: "relay",
+              failPreJoinRelayError("ROOM_NOT_FOUND", {
                 httpStatus: 404,
-                errorCode: "ROOM_NOT_FOUND",
                 rttMs,
                 requestId,
               });
@@ -1674,13 +1726,21 @@ export function createClientTransport(
         try {
           const errBody = (await res.json()) as { ok?: boolean; error?: string };
           if (errBody?.ok === false && errBody?.error === "ROOM_CLOSED") {
-            enterTerminalOffline("room_closed", {
-              mode: "relay",
-              httpStatus: 410,
-              errorCode: "ROOM_CLOSED",
-              rttMs,
-              requestId,
-            });
+            if (hasJoinedOnce) {
+              enterTerminalOffline("room_closed", {
+                mode: "relay",
+                httpStatus: 410,
+                errorCode: "ROOM_CLOSED",
+                rttMs,
+                requestId,
+              });
+            } else {
+              failPreJoinRelayError("ROOM_CLOSED", {
+                httpStatus: 410,
+                rttMs,
+                requestId,
+              });
+            }
             return;
           }
         } catch {
@@ -1702,31 +1762,11 @@ export function createClientTransport(
               });
               return;
             }
-            if (relayOnly) {
-              enterTerminalOffline("room_closed", {
-                mode: "relay",
-                httpStatus: 404,
-                errorCode: "ROOM_NOT_FOUND",
-                rttMs,
-                requestId,
-              });
-              return;
-            }
-            emitDiagnostic({
-              kind: "relay_open_failed",
-              mode: "relay",
+            failPreJoinRelayError("ROOM_NOT_FOUND", {
               httpStatus: 404,
-              errorCode: "ROOM_NOT_FOUND",
               rttMs,
               requestId,
-              terminalStatus: "error",
             });
-            connectTimer = clearTimer(connectTimer);
-            setStatus("error");
-            callbacks.onError(
-              "ROOM_NOT_FOUND" satisfies ClientTransportErrorCode,
-              "Room not found or host closed the room",
-            );
             return;
           }
         } catch {
@@ -2144,14 +2184,22 @@ export function createClientTransport(
             // benign-catch: non-JSON 410 body still terminates room_closed
           }
           if (parsedError === "ROOM_CLOSED") {
-            if (isStillActiveRoom) {
-              enterTerminalOffline("room_closed", {
-                mode: "relay",
-                httpStatus: 410,
-                errorCode: "ROOM_CLOSED",
-                rttMs,
-                requestId,
-              });
+            if (isStillActiveRoom && relayMode) {
+              if (hasJoinedOnce) {
+                enterTerminalOffline("room_closed", {
+                  mode: "relay",
+                  httpStatus: 410,
+                  errorCode: "ROOM_CLOSED",
+                  rttMs,
+                  requestId,
+                });
+              } else {
+                failPreJoinRelayError("ROOM_CLOSED", {
+                  httpStatus: 410,
+                  rttMs,
+                  requestId,
+                });
+              }
             }
             return false;
           }
@@ -2160,7 +2208,7 @@ export function createClientTransport(
           try {
             const errBody = (await res.json()) as { ok?: boolean; error?: string };
             if (errBody?.error === "ROOM_NOT_FOUND") {
-              if (isStillActiveRoom) {
+              if (isStillActiveRoom && relayMode) {
                 if (hasJoinedOnce) {
                   handleUnexpectedDisconnect({
                     mode: "relay",
@@ -2170,10 +2218,8 @@ export function createClientTransport(
                     requestId,
                   });
                 } else {
-                  enterTerminalOffline("room_closed", {
-                    mode: "relay",
+                  failPreJoinRelayError("ROOM_NOT_FOUND", {
                     httpStatus: 404,
-                    errorCode: "ROOM_NOT_FOUND",
                     rttMs,
                     requestId,
                   });
