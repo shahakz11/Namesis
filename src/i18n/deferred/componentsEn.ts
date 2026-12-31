@@ -69,8 +69,6 @@ export const deferredComponentsEn = {
   vShE: "Unable to share right now",
   vLkH: "New joiners are blocked — existing players can still reconnect.",
   vSp: "Allow spectators",
-  vSp1: "Allow spectators is on — click to disable spectating",
-  vSp0: "Allow spectators is off — click to enable spectating",
   vHc: "Hide room code",
   vHcH: "Code, QR, header pill, and URL are masked. Copy buttons still work.",
   vHcMaskA: "Room code hidden",
