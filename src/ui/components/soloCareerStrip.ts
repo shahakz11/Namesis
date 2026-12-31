@@ -10,7 +10,7 @@ import { t } from "@/i18n";
 import type { SoloCareerStats } from "@/network/storage";
 import type { GameCountry } from "@/types";
 import { isolateCountryNameText } from "../bidi";
-import { el, formatNumber, icon } from "../dom";
+import { decorativeIcon, el, formatNumber, icon } from "../dom";
 
 export interface SoloCareerStripOptions {
   id: string;
@@ -27,13 +27,24 @@ export function createSoloCareerStrip(
   const winRate = stats.gamesPlayed > 0 ? Math.round((stats.wins / stats.gamesPlayed) * 100) : 0;
 
   const hasActiveStreak = stats.currentStreak > 0;
-  const streakPill = el("span", {
-    className: hasActiveStreak
-      ? "inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-amber-500/15 border border-amber-400/35 text-amber-300 text-[11px] font-bold shrink-0"
-      : "inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-slate-800/80 border border-slate-600/50 text-slate-300 text-[11px] font-semibold shrink-0",
-    text: hasActiveStreak ? t("sS1", { count: formatNumber(stats.currentStreak) }) : t("sS0"),
-    dataset: { stat: "current-streak" },
-  });
+  const streakPill = hasActiveStreak
+    ? el(
+        "span",
+        {
+          className:
+            "inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-amber-500/15 border border-amber-400/35 text-amber-300 text-[11px] font-bold shrink-0",
+          dataset: { stat: "current-streak" },
+        },
+        el("span", { text: t("sS1", { count: formatNumber(stats.currentStreak) }) }),
+        " ",
+        decorativeIcon("🔥"),
+      )
+    : el("span", {
+        className:
+          "inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-slate-800/80 border border-slate-600/50 text-slate-300 text-[11px] font-semibold shrink-0",
+        text: t("sS0"),
+        dataset: { stat: "current-streak" },
+      });
 
   const rarestLabel = stats.rarestName
     ? `${stats.rarestName.name} (${formatNumber(stats.rarestName.count)})`
@@ -67,7 +78,6 @@ export function createSoloCareerStrip(
     : "text-xs font-bold text-amber-300 tabular-nums";
 
   const headingText = t("sH");
-  const rarestHeaderText = options.isNewRarestName ? `${t("sRn")} ✨` : t("sRn");
 
   return el(
     "section",
@@ -144,10 +154,13 @@ export function createSoloCareerStrip(
       el(
         "div",
         { className: "px-1 min-w-0" },
-        el("div", {
-          className: "text-[10px] text-slate-400 mb-0.5",
-          text: rarestHeaderText,
-        }),
+        el(
+          "div",
+          { className: "text-[10px] text-slate-400 mb-0.5" },
+          t("sRn"),
+          options.isNewRarestName ? " " : null,
+          options.isNewRarestName ? decorativeIcon("✨") : null,
+        ),
         rarestValue,
       ),
     ),

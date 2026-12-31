@@ -82,7 +82,12 @@ import {
 } from "../components/kickPlayerButton";
 import type { NameInsightCandidate, NameInsightsCardHandle } from "../components/nameInsightsCard";
 import { createReactionTray } from "../components/reactions";
-import { getNonValidStatusBadge, getRarityTierBadge } from "../components/roundBadges";
+import {
+  getNonValidStatusBadge,
+  getRarityTierBadge,
+  renderStatusBadgeContent,
+  type StatusBadge,
+} from "../components/roundBadges";
 import { createScorecardShareButton } from "../components/scorecardShareButton";
 import { createSoloCareerStrip } from "../components/soloCareerStrip";
 import { triggerConfetti } from "../confetti";
@@ -158,7 +163,7 @@ export interface PodiumView {
   dispose?: () => void;
 }
 
-function getRecapStatusBadge(result: RoundResult): { text: string; className: string } | null {
+function getRecapStatusBadge(result: RoundResult): StatusBadge | null {
   if (result.status === "valid") {
     if (!result.rarityTier) return null;
     return getRarityTierBadge(result.rarityTier, {
@@ -169,6 +174,8 @@ function getRecapStatusBadge(result: RoundResult): { text: string; className: st
   return getNonValidStatusBadge(result.status, {
     duplicate: {
       text: t("podium.duplicate"),
+      glyph: "💥",
+      iconPosition: "trailing",
       className: "border-rose-400/45 bg-rose-500/20 text-rose-200",
     },
   });
@@ -248,10 +255,13 @@ function buildRecapPlayerRow(
       "div",
       { className: "flex items-center gap-2 shrink-0 ms-auto" },
       statusBadge
-        ? el("span", {
-            className: `px-2.5 py-0.5 rounded-full border text-xs font-bold whitespace-nowrap ${statusBadge.className}`,
-            text: statusBadge.text,
-          })
+        ? el(
+            "span",
+            {
+              className: `px-2.5 py-0.5 rounded-full border text-xs font-bold whitespace-nowrap ${statusBadge.className}`,
+            },
+            renderStatusBadgeContent(statusBadge),
+          )
         : null,
       result.points > 0
         ? el(
@@ -403,15 +413,19 @@ function buildRoundRecapAccordion(
 
     const collisionBadge =
       !isSkippedRound && collisionCount > 0
-        ? el("span", {
-            className:
-              "px-2.5 py-0.5 rounded-full bg-rose-500/20 border border-rose-400/40 text-rose-200 text-xs font-bold whitespace-nowrap",
-            text:
-              collisionCount === 1
-                ? t("podium.telepathySingle")
-                : t("podium.telepathyMany", { count: formatNumber(collisionCount) }),
-            dataset: { recapCollision: String(collisionCount) },
-          })
+        ? el(
+            "span",
+            {
+              className:
+                "px-2.5 py-0.5 rounded-full bg-rose-500/20 border border-rose-400/40 text-rose-200 text-xs font-bold whitespace-nowrap",
+              dataset: { recapCollision: String(collisionCount) },
+            },
+            decorativeIcon("💥"),
+            " ",
+            collisionCount === 1
+              ? t("podium.telepathySingle")
+              : t("podium.telepathyMany", { count: formatNumber(collisionCount) }),
+          )
         : null;
 
     const chevron = el(
@@ -862,6 +876,8 @@ export function createPodiumScreen(
               "inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-emerald-500/15 border border-emerald-400/40 text-emerald-300 text-xs font-bold",
           },
           el("span", { text: t("modals.daily.archiveCompleted") }),
+          " ",
+          decorativeIcon("✓"),
         )
       : dailyChallenge.streak > 0
         ? el(
@@ -939,10 +955,13 @@ export function createPodiumScreen(
         el(
           "div",
           { className: "flex flex-col items-center justify-center gap-1.5 text-xs sm:text-sm" },
-          el("span", {
-            className: "font-black text-amber-300 tabular-nums",
-            text: t("podium.trophyScore", { score: formatNumber(dailyChallenge.score) }),
-          }),
+          el(
+            "span",
+            { className: "font-black text-amber-300 tabular-nums" },
+            decorativeIcon("🏆"),
+            " ",
+            t("podium.trophyScore", { score: formatNumber(dailyChallenge.score) }),
+          ),
           countdownRow,
         ),
       ),
@@ -1738,12 +1757,17 @@ export function createPodiumScreen(
             createPlayerAvatarBadge(entry.player, { size: "xs" }),
             el("bdi", { className: "truncate", text: entry.player.nickname }),
             showReadyBadge
-              ? el("span", {
-                  className:
-                    "inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-emerald-500/20 border border-emerald-500/35 text-emerald-300 text-[11px] font-bold shrink-0",
-                  text: t("podium.badge.ready"),
-                  dataset: { readyBadge: "true" },
-                })
+              ? el(
+                  "span",
+                  {
+                    className:
+                      "inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-emerald-500/20 border border-emerald-500/35 text-emerald-300 text-[11px] font-bold shrink-0",
+                    dataset: { readyBadge: "true" },
+                  },
+                  decorativeIcon("✓"),
+                  " ",
+                  el("span", { text: t("podium.badge.ready") }),
+                )
               : null,
             showExtraNewBest ? buildNewPersonalBestBadge() : null,
           ),

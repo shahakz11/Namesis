@@ -260,7 +260,7 @@ describe("country-aware UI constraint packs (IL vs US)", () => {
     expect(lobby.element.querySelector("#btn-custom-preset-classic")?.textContent).toBe(
       "קלאסי (10)",
     );
-    expect(lobby.element.querySelector("#btn-custom-preset-spicy")?.textContent).toBe("חריף 🌶️ (7)");
+    expect(lobby.element.querySelector("#btn-custom-preset-spicy")?.textContent).toBe("חריף (7) 🌶️");
     expect(lobby.element.querySelector("#custom-pool-count-badge")?.textContent).toBe(
       "3 מתוך 17 נבחרו",
     );

@@ -92,11 +92,17 @@ import {
 import { createDailyChallengeComparisonCard } from "./components/dailyChallengeComparison";
 import { createDailyRarityGrid } from "./components/dailyRarityGrid";
 import { createInvitePanel } from "./components/invitePanel";
-import { getNonValidStatusBadge, getRarityTierBadge } from "./components/roundBadges";
+import {
+  getNonValidStatusBadge,
+  getRarityTierBadge,
+  renderStatusBadgeContent,
+  type StatusBadge,
+} from "./components/roundBadges";
 import { createScorecardShareButton } from "./components/scorecardShareButton";
 import {
   appendChildren,
   type DomChild,
+  decorativeIcon,
   decorativeSeparator,
   el,
   formatNumber,
@@ -413,7 +419,7 @@ export function openHowToPlayModal(
 ): ModalHandle {
   const cal = getCountryCalibration(calibration);
   const countryMeta = getCountryMeta(cal.country);
-  const steps: ReadonlyArray<{ num: string; title: string; desc: string }> = [
+  const steps: ReadonlyArray<{ num: string; title: string; titleGlyph?: string; desc: string }> = [
     {
       num: "1",
       title: t("modals.htp.step1Title"),
@@ -427,11 +433,13 @@ export function openHowToPlayModal(
     {
       num: "3",
       title: t("modals.htp.step3Title"),
+      titleGlyph: "💥",
       desc: t("modals.htp.step3Desc"),
     },
     {
       num: "4",
       title: t("modals.htp.step4Title"),
+      titleGlyph: "💎",
       desc: t("modals.htp.step4Desc", {
         threshold: cal.ultraRareThreshold,
         inCountryPhrase: countryMeta.inCountryPhrase,
@@ -458,7 +466,12 @@ export function openHowToPlayModal(
         el(
           "div",
           { className: "space-y-0.5 min-w-0" },
-          el("div", { className: "font-bold text-white text-base", text: step.title }),
+          el(
+            "div",
+            { className: "font-bold text-white text-base" },
+            step.title,
+            ...(step.titleGlyph ? [" ", decorativeIcon(step.titleGlyph)] : []),
+          ),
           el("p", { className: "text-sm text-slate-300 leading-snug", text: step.desc }),
         ),
       ),
@@ -471,6 +484,7 @@ export function openHowToPlayModal(
       count: formatNumber(getLoadedNameCount(countryMeta.code, ex.name) ?? ex.fallbackCount),
     }),
     badge: ex.badge,
+    badgeGlyph: ex.badgeGlyph,
     tone: ex.tone,
     dir: ex.dir,
   }));
@@ -497,7 +511,13 @@ export function openHowToPlayModal(
             attrs: { dir: ex.dir, lang: countryMeta.inputLang },
           }),
           el("div", { className: "text-xs opacity-90", text: ex.detail }),
-          el("div", { className: "text-xs font-bold", text: ex.badge }),
+          el(
+            "div",
+            { className: "text-xs font-bold" },
+            ex.badge,
+            " ",
+            decorativeIcon(ex.badgeGlyph),
+          ),
         ),
       ),
     ),
@@ -998,7 +1018,7 @@ function formatDailyReviewPopulation(
   return countryMeta.formatCountInCountry(formatNumber(count));
 }
 
-function getDailyReviewBadge(detail: DailyRoundDetail): { text: string; className: string } {
+function getDailyReviewBadge(detail: DailyRoundDetail): StatusBadge {
   if (detail.status === "valid" && detail.outcome !== "miss") {
     return getRarityTierBadge(detail.outcome, {
       legendaryBorderClass: "border-violet-400/50",
@@ -1103,10 +1123,13 @@ function createDailyRoundBreakdownSection(
             el(
               "div",
               { className: "flex items-center gap-2 shrink-0 ms-auto" },
-              el("span", {
-                className: `px-2 py-0.5 rounded-full border text-[11px] font-semibold whitespace-nowrap ${badge.className}`,
-                text: badge.text,
-              }),
+              el(
+                "span",
+                {
+                  className: `px-2 py-0.5 rounded-full border text-[11px] font-semibold whitespace-nowrap ${badge.className}`,
+                },
+                renderStatusBadgeContent(badge),
+              ),
               detail.points > 0
                 ? el(
                     "span",
@@ -1369,6 +1392,8 @@ export function openDailySummaryModal(
         el("span", {
           text: isArchive ? t("modals.daily.archiveCompleted") : t("modals.daily.todayCompleted"),
         }),
+        " ",
+        decorativeIcon("✓"),
       ),
       !isArchive && currentStreak > 0
         ? el(

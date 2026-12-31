@@ -7,14 +7,22 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createRoomState } from "@/engine/room";
 import { getRarityTier } from "@/engine/scoring";
 import { resetI18nForTests, setLocale } from "@/i18n";
+import { deferredEnCatalog } from "@/i18n/deferredEn";
+import { deferredHeCatalog } from "@/i18n/deferredHe";
+import { enCatalog } from "@/i18n/en";
+import { heCatalog } from "@/i18n/he";
 import { loadDailyChallengeState } from "@/network/storage";
 import type { RoundResult } from "@/types";
 import { mountNamesisApp } from "./app";
 import { createDailyChallengeComparisonCard } from "./components/dailyChallengeComparison";
+import { createImportedPresetBanner } from "./components/importedPresetBanner";
 import { createNameInsightsCard } from "./components/nameInsightsCard";
+import { createSoloCareerStrip } from "./components/soloCareerStrip";
 import { decorativeIcon, decorativeSeparator } from "./dom";
-import { openDailyHubModal } from "./modals";
+import { openDailyHubModal, openHowToPlayModal } from "./modals";
 import { createHomeScreen } from "./screens/home";
+import { createInputScreen } from "./screens/input";
+import { createLobbyScreen } from "./screens/lobby";
 import { createPodiumScreen } from "./screens/podium";
 import { createResultsScreen } from "./screens/results";
 
@@ -39,9 +47,16 @@ vi.mock("canvas-confetti", () => {
  * - Bullet separator (`•`)
  * - Pipe divider (`|`)
  * - Regional indicator flag pairs (e.g. `🇮🇱`, `🇺🇸`)
- * - Decorative emojis used in UI chrome (`💎`, `🥇`, `🥈`, `🥉`, `😅`)
+ * - Decorative emojis (`\p{Extended_Pictographic}`, e.g. `💎`, `🥇`, `🥈`, `🥉`, `😅`, `💥`, `🏆`, `🎯`, `🔒`, `🌶️`, `✨`, `🌟`, `👍`, `🔥`)
+ * - Decorative checkmarks (`✓`, `✔`)
  */
-const DECORATIVE_GLYPH_RE = /•|\||[\u{1F1E6}-\u{1F1FF}]{2}|💎|🥇|🥈|🥉|😅/u;
+const DECORATIVE_GLYPH_RE = /•|\||[\u{1F1E6}-\u{1F1FF}]{2}|\p{Extended_Pictographic}|✓|✔/u;
+
+/**
+ * Matches raw decorative emojis, flags, and checkmarks that must never appear in
+ * localized i18n string catalogs (WCAG 2.2 SC 1.1.1).
+ */
+const CATALOG_DECORATIVE_GLYPH_RE = /[\u{1F1E6}-\u{1F1FF}]{2}|\p{Extended_Pictographic}|✓|✔/u;
 
 interface UnhiddenDecorativeViolation {
   glyph: string;
@@ -64,14 +79,17 @@ function isHiddenFromAt(node: Node | null): boolean {
   return false;
 }
 
-function findUnhiddenDecorativeGlyphs(root: Element): UnhiddenDecorativeViolation[] {
+function findUnhiddenDecorativeGlyphs(
+  root: Element,
+  pattern: RegExp = DECORATIVE_GLYPH_RE,
+): UnhiddenDecorativeViolation[] {
   const violations: UnhiddenDecorativeViolation[] = [];
   const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
   let current = walker.nextNode();
   while (current) {
     const text = current.textContent ?? "";
     if (text && !isHiddenFromAt(current.parentNode)) {
-      const match = DECORATIVE_GLYPH_RE.exec(text);
+      const match = pattern.exec(text);
       if (match) {
         const parent = current.parentElement;
         violations.push({
@@ -143,6 +161,37 @@ describe("Decorative glyph accessibility DOM guard (WCAG 2.2 SC 1.1.1)", () => {
 
     sample.replaceChildren("You ", decorativeSeparator(""), " Alice");
     expect(findUnhiddenDecorativeGlyphs(sample)).toEqual([]);
+
+    sample.replaceChildren(document.createTextNode("✓ Ready"));
+    expect(findUnhiddenDecorativeGlyphs(sample)).toHaveLength(1);
+
+    sample.replaceChildren(document.createTextNode("Spicy 🌶️"));
+    expect(findUnhiddenDecorativeGlyphs(sample)).toHaveLength(1);
+
+    sample.replaceChildren("Spicy ", decorativeIcon("🌶️"));
+    expect(findUnhiddenDecorativeGlyphs(sample)).toEqual([]);
+  });
+
+  it("enforces zero raw decorative emojis or checkmarks across all four i18n catalogs", () => {
+    const catalogs: ReadonlyArray<readonly [string, Record<string, string>]> = [
+      ["src/i18n/en.ts", enCatalog],
+      ["src/i18n/he.ts", heCatalog],
+      ["src/i18n/deferredEn.ts", deferredEnCatalog],
+      ["src/i18n/deferredHe.ts", deferredHeCatalog],
+    ];
+
+    const violations: string[] = [];
+    for (const [catalogName, entries] of catalogs) {
+      for (const [key, value] of Object.entries(entries)) {
+        const match = CATALOG_DECORATIVE_GLYPH_RE.exec(value);
+        if (match) {
+          violations.push(
+            `${catalogName}["${key}"] contains "${match[0]}" in ${JSON.stringify(value)}`,
+          );
+        }
+      }
+    }
+    expect(violations).toEqual([]);
   });
 
   it("hides only the pipe divider inside #btn-lang-switcher while tagging segment languages and exposing sr-only action", async () => {
@@ -510,5 +559,344 @@ describe("Decorative glyph accessibility DOM guard (WCAG 2.2 SC 1.1.1)", () => {
     root.replaceChildren(card.element);
     expect(findUnhiddenDecorativeGlyphs(card.element)).toEqual([]);
     card.dispose();
+  });
+
+  it("hides decorative emojis in How to Play modal across Hebrew (RTL) and English (LTR)", async () => {
+    const heModal = openHowToPlayModal(root, undefined, "IL");
+    try {
+      expect(findUnhiddenDecorativeGlyphs(heModal.element)).toEqual([]);
+      expect(getAccessibleText(heModal.element)).toContain("נזהרים מכפילויות");
+      expect(getAccessibleText(heModal.element)).not.toContain("💥");
+      expect(getAccessibleText(heModal.element)).not.toContain("💎");
+      expect(getAccessibleText(heModal.element)).not.toContain("😅");
+      expect(getAccessibleText(heModal.element)).not.toContain("✨");
+    } finally {
+      heModal.close();
+    }
+
+    await setLocale("en");
+    const enModal = openHowToPlayModal(root, undefined, "US");
+    try {
+      expect(findUnhiddenDecorativeGlyphs(enModal.element)).toEqual([]);
+      expect(getAccessibleText(enModal.element)).toContain("Watch Out for Duplicates");
+      expect(getAccessibleText(enModal.element)).toContain("Earn Points & Diamonds");
+      expect(getAccessibleText(enModal.element)).not.toContain("💥");
+      expect(getAccessibleText(enModal.element)).not.toContain("💎");
+    } finally {
+      enModal.close();
+    }
+  });
+
+  it("hides decorative chili peppers and ready checkmarks in Lobby screen across HE and EN", async () => {
+    const buildRoom = () => {
+      const room = createRoomState("LOBA11", {
+        country: "IL",
+        hostPlays: true,
+        constraintMode: "spicy",
+      });
+      room.players["p1"] = {
+        id: "p1",
+        nickname: "אלון",
+        score: 0,
+        isBot: false,
+        isHost: true,
+        connected: true,
+        ready: true,
+        streak: 0,
+        validRounds: 0,
+        firstPlaceCount: 0,
+        bestRarityCount: null,
+        joinedMidRound: false,
+      };
+      room.players["p2"] = {
+        id: "p2",
+        nickname: "נועה",
+        score: 0,
+        isBot: false,
+        isHost: false,
+        connected: true,
+        ready: true,
+        streak: 0,
+        validRounds: 0,
+        firstPlaceCount: 0,
+        bestRarityCount: null,
+        joinedMidRound: false,
+      };
+      return room;
+    };
+
+    const lobbyCallbacks = {
+      onUpdateSettings: vi.fn(),
+      onStartGame: vi.fn(),
+      onAddBot: vi.fn(),
+      onRemoveBot: vi.fn(),
+      onKickPlayer: vi.fn(),
+      onNotify: vi.fn(),
+      onToggleHostPlays: vi.fn(),
+      onHostNicknameChange: vi.fn(),
+      onToggleReady: vi.fn(),
+    };
+
+    // Host view with Spicy mode & Custom drawer
+    const hostLobby = createLobbyScreen(
+      buildRoom(),
+      "host",
+      "p1",
+      "ready",
+      "https://namesis.app/",
+      "אלון",
+      lobbyCallbacks,
+    );
+    root.replaceChildren(hostLobby.element);
+    expect(findUnhiddenDecorativeGlyphs(hostLobby.element, CATALOG_DECORATIVE_GLYPH_RE)).toEqual(
+      [],
+    );
+    const spicyBtn = root.querySelector<HTMLButtonElement>("#btn-mode-spicy");
+    expect(spicyBtn?.textContent).toContain("🌶️");
+    expect(getAccessibleText(spicyBtn!)).toBe("חריף");
+    const readyBadge = root.querySelector<HTMLElement>('[data-ready-badge="true"]');
+    expect(readyBadge?.textContent).toBe("✓ מוכן");
+    expect(getAccessibleText(readyBadge!)).toBe("מוכן");
+    hostLobby.dispose?.();
+
+    // Guest view in English with Spicy mode badge
+    await setLocale("en");
+    const guestLobby = createLobbyScreen(
+      buildRoom(),
+      "player",
+      "p2",
+      "ready",
+      "https://namesis.app/",
+      "אלון",
+      lobbyCallbacks,
+    );
+    root.replaceChildren(guestLobby.element);
+    expect(findUnhiddenDecorativeGlyphs(guestLobby.element, CATALOG_DECORATIVE_GLYPH_RE)).toEqual(
+      [],
+    );
+    const guestModeBadge = root.querySelector<HTMLElement>("#guest-mode-badge");
+    expect(guestModeBadge?.textContent).toContain("🌶️");
+    expect(getAccessibleText(guestModeBadge!)).toBe("Spicy Mode");
+    guestLobby.dispose?.();
+  });
+
+  it("hides decorative lock icon in Input screen locked guess heading", () => {
+    const room = createRoomState("INPA11", { country: "IL", hostPlays: true });
+    room.phase = "input";
+    room.round = 1;
+    room.players["p1"] = {
+      id: "p1",
+      nickname: "אלון",
+      score: 0,
+      isBot: false,
+      isHost: true,
+      connected: true,
+      streak: 0,
+      validRounds: 0,
+      firstPlaceCount: 0,
+      bestRarityCount: null,
+      joinedMidRound: false,
+    };
+    room.submittedPlayerIds = ["p1"];
+    const inputView = createInputScreen(room, "host", "p1", {
+      onSubmitGuess: vi.fn(),
+      onFinishRoundEarly: vi.fn(),
+      onKickPlayer: vi.fn(),
+    });
+    root.replaceChildren(inputView.element);
+    expect(findUnhiddenDecorativeGlyphs(inputView.element, CATALOG_DECORATIVE_GLYPH_RE)).toEqual(
+      [],
+    );
+    const heading = root.querySelector<HTMLElement>("h2");
+    expect(heading?.textContent).toContain("🔒");
+    expect(getAccessibleText(heading!)).toBe("הניחוש נשלח!");
+    inputView.dispose();
+  });
+
+  it("renders a single hidden Check icon without duplicate checkmark in ImportedPresetBanner and hides SoloCareerStrip glyphs", async () => {
+    const banner = createImportedPresetBanner({
+      preset: {
+        name: "חבילה שיתופית",
+        country: "IL",
+        ruleIds: ["starts_aleph", "unisex"],
+      },
+      alreadySaved: true,
+      onHost: vi.fn(),
+      onDismiss: vi.fn(),
+    });
+    root.replaceChildren(banner);
+    expect(findUnhiddenDecorativeGlyphs(banner, CATALOG_DECORATIVE_GLYPH_RE)).toEqual([]);
+    const savedBtn = root.querySelector<HTMLButtonElement>("#btn-save-imported-preset");
+    expect(savedBtn).not.toBeNull();
+    expect(savedBtn!.querySelectorAll("svg[aria-hidden='true']")).toHaveLength(1);
+    expect(savedBtn!.textContent).not.toContain("✓");
+    expect(getAccessibleText(savedBtn!)).toBe("נשמר בפריסטים שלי");
+
+    await setLocale("en");
+    const strip = createSoloCareerStrip(
+      {
+        version: 1,
+        gamesPlayed: 5,
+        wins: 4,
+        bestScore: 520,
+        currentStreak: 3,
+        bestStreak: 3,
+        rarestName: { name: "Atalya", count: 6 },
+        updatedAt: Date.now(),
+      },
+      {
+        id: "solo-a11y-strip",
+        country: "IL",
+        isNewBestScore: true,
+        isNewRarestName: true,
+      },
+    );
+    root.replaceChildren(strip);
+    expect(findUnhiddenDecorativeGlyphs(strip)).toEqual([]);
+    const streakPill = strip.querySelector<HTMLElement>('[data-stat="current-streak"]');
+    expect(streakPill?.textContent).toBe("3 Streak 🔥");
+    expect(getAccessibleText(streakPill!)).toBe("3 Streak");
+  });
+
+  it("renders clean Podium highlight card headers with a single hidden Lucide icon each and zero unhidden glyphs on Results/Podium", async () => {
+    await setLocale("en");
+    const room = createRoomState("FULA11", { country: "IL", hostPlays: true, roundsCount: 3 });
+    room.phase = "results";
+    room.round = 3;
+    room.players["p1"] = {
+      id: "p1",
+      nickname: "Alex",
+      score: 120,
+      isBot: false,
+      isHost: true,
+      connected: true,
+      streak: 2,
+      validRounds: 1,
+      firstPlaceCount: 1,
+      bestRarityCount: 6,
+      joinedMidRound: false,
+    };
+    room.players["p2"] = {
+      id: "p2",
+      nickname: "Sam",
+      score: 0,
+      isBot: false,
+      isHost: false,
+      connected: true,
+      ready: true,
+      streak: 0,
+      validRounds: 0,
+      firstPlaceCount: 0,
+      bestRarityCount: null,
+      joinedMidRound: false,
+    };
+    room.players["p3"] = {
+      id: "p3",
+      nickname: "Jordan",
+      score: 0,
+      isBot: false,
+      isHost: false,
+      connected: true,
+      streak: 0,
+      validRounds: 0,
+      firstPlaceCount: 0,
+      bestRarityCount: null,
+      joinedMidRound: false,
+    };
+    room.roundResults[3] = [
+      {
+        playerId: "p1",
+        nickname: "Alex",
+        submittedName: "עתליה",
+        canonicalName: "עתליה",
+        count: 6,
+        source: "local_db",
+        status: "valid",
+        rank: 1,
+        basePoints: 100,
+        rarityBonus: 20,
+        points: 120,
+        rarityPct: 99,
+        rarityTier: getRarityTier(6),
+      },
+      {
+        playerId: "p2",
+        nickname: "Sam",
+        submittedName: "דוד",
+        canonicalName: "דוד",
+        count: 0,
+        source: "local_db",
+        status: "duplicate",
+        rank: null,
+        basePoints: 0,
+        rarityBonus: 0,
+        points: 0,
+        rarityPct: 0,
+        rarityTier: null,
+      },
+      {
+        playerId: "p3",
+        nickname: "Jordan",
+        submittedName: "דוד",
+        canonicalName: "דוד",
+        count: 0,
+        source: "local_db",
+        status: "duplicate",
+        rank: null,
+        basePoints: 0,
+        rarityBonus: 0,
+        points: 0,
+        rarityPct: 0,
+        rarityTier: null,
+      },
+    ];
+
+    const resultsView = createResultsScreen(room, "host", "p1", new Map(), {
+      onNextRound: vi.fn(),
+      onPlayCue: vi.fn(),
+    });
+    root.replaceChildren(resultsView.element);
+    expect(findUnhiddenDecorativeGlyphs(resultsView.element, CATALOG_DECORATIVE_GLYPH_RE)).toEqual(
+      [],
+    );
+    const rankBadge = root.querySelector<HTMLElement>('[data-rank-badge="true"]');
+    expect(rankBadge?.textContent).toBe("🥇 1st Place");
+    expect(getAccessibleText(rankBadge!)).toBe("1st Place");
+    const nextBtn = root.querySelector<HTMLButtonElement>("#btn-next-round");
+    expect(nextBtn?.textContent).not.toContain("🏆");
+    expect(nextBtn?.querySelectorAll("svg[aria-hidden='true']")).toHaveLength(1);
+    resultsView.dispose();
+
+    room.phase = "podium";
+    room.rarestOverall = { name: "עתליה", count: 6, playerId: "p1", nickname: "Alex", round: 1 };
+    room.mostCommonOverall = null;
+    room.totalDuplicateCollisions = 1;
+    room.mostConsistentPlayer = {
+      playerId: "p1",
+      nickname: "Alex",
+      validRounds: 1,
+      firstPlaceCount: 1,
+      bestRarityCount: 6,
+    };
+
+    const podiumView = createPodiumScreen(room, "host", "p1", "https://namesis.app/", {
+      onPlayAgain: vi.fn(),
+      onReturnHome: vi.fn(),
+      onNotify: vi.fn(),
+      onPlayCue: vi.fn(),
+    });
+    root.replaceChildren(podiumView.element);
+    expect(findUnhiddenDecorativeGlyphs(podiumView.element, CATALOG_DECORATIVE_GLYPH_RE)).toEqual(
+      [],
+    );
+    const highlightArticles = Array.from(root.querySelectorAll<HTMLElement>("article")).slice(-3);
+    expect(highlightArticles).toHaveLength(3);
+    expect(getAccessibleText(highlightArticles[0]!)).toContain("Rarest Name");
+    expect(highlightArticles[0]!.textContent).not.toContain("💎");
+    expect(getAccessibleText(highlightArticles[1]!)).toContain("Game Telepathy");
+    expect(highlightArticles[1]!.textContent).not.toContain("💥");
+    expect(getAccessibleText(highlightArticles[2]!)).toContain("Most Consistent");
+    expect(highlightArticles[2]!.textContent).not.toContain("🎯");
+    podiumView.dispose?.();
   });
 });
