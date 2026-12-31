@@ -12,7 +12,7 @@
  * - Clean `dispose()` that clears every timer/interval, closes sockets/channels, and destroys Peer.
  */
 
-import { classifyErrorKind, reportDiagnostic } from "@/telemetry/diagnostics";
+import { classifyErrorKind } from "@/telemetry/diagnostics";
 import type {
   AvatarColor,
   AvatarEmoji,
@@ -740,9 +740,10 @@ export function createClientTransport(
         broadcastChannel.postMessage(env);
         return true;
       } catch (err) {
-        reportDiagnostic("network.client_transport", err, {
+        emitDiagnostic({
+          kind: "transport_error",
+          mode: "local",
           failureStage: "broadcast_send",
-          transportMode: "broadcast",
           errorKind: classifyErrorKind(err),
         });
         return false;
@@ -758,7 +759,7 @@ export function createClientTransport(
         senderId: tabSenderId,
         clientToken: relayClientToken,
         payload: msg,
-      }).then(({ response, rttMs, httpStatus, requestId }) => {
+      }).then(({ response, rttMs, httpStatus, requestId, errorCode }) => {
         if (disposed || kicked || leftIntentionally || targetCode !== roomCode) return;
         if (response) {
           emitDiagnostic({
@@ -785,6 +786,7 @@ export function createClientTransport(
             mode: "relay",
             action: "client_send",
             httpStatus,
+            ...(errorCode ? { errorCode } : {}),
             rttMs,
             requestId,
           });
@@ -798,9 +800,10 @@ export function createClientTransport(
       activeConn.send(msg);
       return true;
     } catch (err) {
-      reportDiagnostic("network.client_transport", err, {
+      emitDiagnostic({
+        kind: "transport_error",
+        mode: "peer",
         failureStage: "peer_send",
-        transportMode: "peer",
         errorKind: classifyErrorKind(err),
       });
       return false;
@@ -1148,9 +1151,10 @@ export function createClientTransport(
           serialization: "json",
         });
       } catch (err) {
-        reportDiagnostic("network.client_transport", err, {
+        emitDiagnostic({
+          kind: "transport_error",
+          mode: "peer",
           failureStage: "peer_connect",
-          transportMode: "peer",
           errorKind: classifyErrorKind(err),
         });
         handleUnexpectedDisconnect();
@@ -1296,9 +1300,10 @@ export function createClientTransport(
         ? transportOptions.peerFactory()
         : createDefaultPeer();
     } catch (err) {
-      reportDiagnostic("network.client_transport", err, {
+      emitDiagnostic({
+        kind: "transport_error",
+        mode: "peer",
         failureStage: "peer_init",
-        transportMode: "peer",
         errorKind: classifyErrorKind(err),
       });
       connectTimer = clearTimer(connectTimer);
@@ -1320,9 +1325,10 @@ export function createClientTransport(
           attachPeerListeners(peer, useRejoin);
         })
         .catch((err) => {
-          reportDiagnostic("network.client_transport", err, {
+          emitDiagnostic({
+            kind: "transport_error",
+            mode: "peer",
             failureStage: "peer_init",
-            transportMode: "peer",
             errorKind: classifyErrorKind(err),
           });
           if (disposed || kicked || leftIntentionally || initSeq !== peerInitSeq) return;
@@ -1376,6 +1382,7 @@ export function createClientTransport(
           rttMs,
           httpStatus,
           requestId,
+          errorCode,
         } = await postRelayJsonWithTiming(
           transportOptions.relayFetch,
           transportOptions.relayEndpoint,
@@ -1467,7 +1474,7 @@ export function createClientTransport(
         }
 
         if (!res.ok) {
-          recordRelayPollFailure({ httpStatus, rttMs, requestId });
+          recordRelayPollFailure({ httpStatus, errorCode, rttMs, requestId });
           return;
         }
 
@@ -1614,14 +1621,8 @@ export function createClientTransport(
             serverNow: data.roomSync.serverNow,
           });
         }
-      } catch (err) {
-        reportDiagnostic("network.client_transport", err, {
-          failureStage: "relay_poll",
-          transportMode: "relay",
-          errorKind: classifyErrorKind(err),
-          errorCode: "POLL_EXCEPTION",
-          ...(pollRequestId ? { requestId: pollRequestId } : {}),
-        });
+      } catch {
+        // benign-catch: surfaced via typed relay_poll_failed diagnostic
         recordRelayPollFailure({ errorCode: "POLL_EXCEPTION", requestId: pollRequestId });
       }
     });
@@ -1886,11 +1887,12 @@ export function createClientTransport(
     try {
       channel.postMessage(probeEnv);
     } catch (err) {
-      reportDiagnostic("network.client_transport", err, {
-        level: "debug",
+      emitDiagnostic({
+        kind: "transport_error",
+        mode: "local",
         failureStage: "broadcast_probe",
-        transportMode: "broadcast",
         errorKind: classifyErrorKind(err),
+        level: "debug",
       });
       closeBroadcastChannel(false);
       tryRelayOrFallbackToPeer(useRejoin);
@@ -2161,6 +2163,7 @@ export function createClientTransport(
           rttMs,
           httpStatus,
           requestId,
+          errorCode,
         } = await postRelayJsonWithTiming(
           transportOptions.relayFetch,
           transportOptions.relayEndpoint,
@@ -2262,6 +2265,7 @@ export function createClientTransport(
               mode: "relay",
               action: "client_send",
               httpStatus,
+              ...(errorCode ? { errorCode } : {}),
               rttMs,
               requestId,
             });

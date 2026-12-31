@@ -197,7 +197,7 @@ describe("src/telemetry/diagnostics", () => {
     expect(consoleLogSpy).not.toHaveBeenCalled();
   });
 
-  it("emits verified diagnostic records from postRelayJson / postRelayJsonWithTiming on abort and network failures", async () => {
+  it("returns errorKind and requestId from postRelayJsonWithTiming on abort and network failures without emitting network.relay_post", async () => {
     const captured: DiagnosticRecord[] = [];
     registerDiagnosticSink((record) => {
       captured.push(record);
@@ -214,35 +214,28 @@ describe("src/telemetry/diagnostics", () => {
       hostToken: "htok_secret_abc",
     });
     expect(abortResult.response).toBeNull();
+    expect(abortResult.errorKind).toBe("abort");
+    expect(abortResult.requestId).toMatch(/^req_/);
 
     const networkFetch = vi.fn(async () => {
       throw new TypeError("Failed to fetch");
     });
-    const networkResponse = await postRelayJson(networkFetch, "/api/room", {
+    const networkResult = await postRelayJsonWithTiming(networkFetch, "/api/room", {
       action: "client_poll",
       clientToken: "ctok_secret_xyz",
     });
-    expect(networkResponse).toBeNull();
+    expect(networkResult.response).toBeNull();
+    expect(networkResult.errorKind).toBe("network");
+    expect(networkResult.requestId).toMatch(/^req_/);
 
-    expect(captured).toHaveLength(2);
-    expect(captured[0]).toMatchObject({
-      scope: "network.relay_post",
-      errorName: "AbortError",
-      metadata: {
-        failureStage: "fetch",
-        transportMode: "relay",
-        errorKind: "abort",
-      },
+    const fireAndForgetResponse = await postRelayJson(abortFetch, "/api/room", {
+      action: "host_close",
+      hostToken: "htok_secret_abc",
     });
-    expect(captured[1]).toMatchObject({
-      scope: "network.relay_post",
-      errorName: "TypeError",
-      metadata: {
-        failureStage: "fetch",
-        transportMode: "relay",
-        errorKind: "network",
-      },
-    });
+    expect(fireAndForgetResponse).toBeNull();
+
+    // Callers emit a single typed transport diagnostic; helper itself stays silent
+    expect(captured).toHaveLength(0);
   });
 
   it("emits verified diagnostic records from remote data.gov.il lookup failure in src/engine/database.ts", async () => {
