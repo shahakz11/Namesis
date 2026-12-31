@@ -15,7 +15,7 @@ import type {
   SoundStateChangeListener,
 } from "@/audio";
 import { CANONICAL_ORIGIN } from "@/config/site";
-import { NAMES_DB_COUNT } from "@/data/namesMeta";
+import { getLoadedNamesDb, getLoadedNamesTable, NAMES_DB_COUNT } from "@/data/namesMeta";
 import { getDailyDateKey, getDailyPuzzleNumber, isValidDailyDateKey } from "@/engine/dailyDate";
 import {
   applyDocumentLocale,
@@ -84,6 +84,7 @@ import type { ModalHandle } from "./exitConfirmDialog";
 import {
   audioLoader,
   dailyChallengeBannerLoader,
+  databaseLoader,
   importedPresetBannerLoader,
   modalsLoader,
   runDeferredModule,
@@ -1817,6 +1818,83 @@ export function mountNamesisApp(
     };
   };
 
+  let usDatasetIdleCancel: (() => void) | null = null;
+
+  const isSaveDataEnabled = (): boolean => {
+    try {
+      return (
+        typeof navigator !== "undefined" &&
+        (navigator as Navigator & { connection?: { saveData?: boolean } }).connection?.saveData ===
+          true
+      );
+    } catch {
+      // benign-catch: ignore unsupported navigator.connection
+      return false;
+    }
+  };
+
+  const isUsDatasetLoaded = (): boolean =>
+    Boolean(
+      getLoadedNamesDb("US") ||
+        getLoadedNamesTable("US") ||
+        databaseLoader.get()?.getLoadedNameDatabase("US"),
+    );
+
+  const cancelUsDatasetIdlePrefetch = (): void => {
+    usDatasetIdleCancel?.();
+    usDatasetIdleCancel = null;
+  };
+
+  const prefetchUsDatasetIfNeeded = (): void => {
+    if (
+      disposed ||
+      selectedHomeCountry !== "US" ||
+      !connectivity.isOnline() ||
+      isSaveDataEnabled() ||
+      isUsDatasetLoaded()
+    ) {
+      return;
+    }
+    const cachedDbMod = databaseLoader.get();
+    const loadPromise = cachedDbMod
+      ? cachedDbMod.loadNameDatabaseForCountry("US")
+      : databaseLoader.load().then((dbMod) => dbMod.loadNameDatabaseForCountry("US"));
+    void loadPromise.catch(() => {
+      // benign-catch: best-effort idle US dataset prefetch; failed promises clear only "US" for later retries
+    });
+  };
+
+  const scheduleUsDatasetIdlePrefetch = (): void => {
+    if (
+      disposed ||
+      usDatasetIdleCancel ||
+      selectedHomeCountry !== "US" ||
+      !connectivity.isOnline() ||
+      isSaveDataEnabled() ||
+      isUsDatasetLoaded()
+    ) {
+      return;
+    }
+    const run = (): void => {
+      usDatasetIdleCancel = null;
+      if (disposed) return;
+      prefetchUsDatasetIfNeeded();
+    };
+    const ric = window.requestIdleCallback;
+    const cic = window.cancelIdleCallback;
+    if (typeof ric === "function" && typeof cic === "function") {
+      const idleId = ric(run, { timeout: 2500 });
+      usDatasetIdleCancel = () => {
+        cic(idleId);
+      };
+      return;
+    }
+    const timerId = window.setTimeout(run, 1500);
+    usDatasetIdleCancel = () => {
+      window.clearTimeout(timerId);
+    };
+  };
+
   const openTodayDailySummaryModal = (
     country: GameCountry = DEFAULT_COUNTRY_CODE,
     dateKeyOrOptions?: string | { dateKey?: string; challenger?: DailyChallengeDeepLink | null },
@@ -2252,6 +2330,11 @@ export function mountNamesisApp(
           saveHomeCountry(nextCountry);
           saveHostSettings({ country: nextCountry });
           updateUrlCountryParam(nextCountry);
+          if (nextCountry === "US") {
+            scheduleUsDatasetIdlePrefetch();
+          } else {
+            cancelUsDatasetIdlePrefetch();
+          }
           if (!(sessionController?.isInRoom() ?? false)) {
             unmountHomeView();
             syncHomeScreenView();
@@ -2412,6 +2495,7 @@ export function mountNamesisApp(
   void deferredPwaInstall?.hydrate();
   void deferredSwUpdate?.hydrate();
   scheduleDeferredEnglishIdlePrefetch();
+  scheduleUsDatasetIdlePrefetch();
 
   // Lazily parse ?preset= deep links in production so preset storage & bitmask logic stay out of the initial entry bundle
   if (hasPresetQuery && !cachedPresetBannerMod) {
@@ -2423,6 +2507,11 @@ export function mountNamesisApp(
         if (!parsedPreset) return;
         pendingRulePreset = parsedPreset;
         selectedHomeCountry = parsedPreset.country;
+        if (selectedHomeCountry === "US") {
+          scheduleUsDatasetIdlePrefetch();
+        } else {
+          cancelUsDatasetIdlePrefetch();
+        }
         clearUrlPresetParams();
         unmountHomeView();
         syncHomeScreenView();
@@ -2477,6 +2566,11 @@ export function mountNamesisApp(
     sessionController?.handleConnectivityChange(online);
     if (online) {
       swUpdate.checkForUpdate();
+      if (!(sessionController?.isInRoom() ?? false) && selectedHomeCountry === "US") {
+        scheduleUsDatasetIdlePrefetch();
+      }
+    } else {
+      cancelUsDatasetIdlePrefetch();
     }
   });
 
@@ -2530,6 +2624,7 @@ export function mountNamesisApp(
     disposed = true;
     sessionControllerLoadGeneration += 1;
     cancelDeferredEnglishIdlePrefetch();
+    cancelUsDatasetIdlePrefetch();
     unsubscribeLocale();
     unsubscribeSwUpdate();
     unsubscribeConnectivity();
