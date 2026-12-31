@@ -430,10 +430,10 @@ describe("src/main.ts service worker registration guards", () => {
     await expect(registerAppServiceWorker({ allowInTest: true })).resolves.toBeNull();
   });
 
-  it("registers /sw.js with updateViaCache: none and coordinates SKIP_WAITING on preload error without forcing mid-game reloads", () => {
+  it("registers /sw.js with updateViaCache: none and delegates preload error activation without direct controllerchange listeners in main.ts", () => {
     const mainSource = readFileSync(MAIN_TS_PATH, "utf8");
     expect(mainSource).toContain('updateViaCache: "none"');
-    expect(mainSource).toContain('postMessage({ type: "SKIP_WAITING" })');
+    expect(mainSource).toContain("swUpdate.applyUpdate()");
     expect(mainSource).not.toContain("controllerchange");
   });
 });

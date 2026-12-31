@@ -1648,6 +1648,7 @@ export function mountNamesisApp(
     if (disposed || document.visibilityState !== "visible") return;
     sound.unlock();
     syncAudioUnlockListeners();
+    swUpdate.checkForUpdate();
   };
 
   armAudioUnlockListeners();
@@ -2433,6 +2434,9 @@ export function mountNamesisApp(
       mountedHomeView?.updateJoinStatus(isJoining, "", null);
     }
     sessionController?.handleConnectivityChange(online);
+    if (online) {
+      swUpdate.checkForUpdate();
+    }
   });
 
   // React to PWA installability / standalone / appinstalled transitions in-place

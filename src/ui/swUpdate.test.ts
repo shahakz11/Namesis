@@ -1,7 +1,17 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { setLocale } from "@/i18n";
+import {
+  __resetDiagnosticsForTests,
+  type DiagnosticRecord,
+  registerDiagnosticSink,
+} from "@/telemetry/diagnostics";
 import { createToastController, mountNamesisApp } from "./app";
-import { createSwUpdateCoordinator, isResurfaceUpdatePhase, isSafeUpdatePhase } from "./swUpdate";
+import {
+  createSwUpdateCoordinator,
+  DEFAULT_UPDATE_CHECK_COOLDOWN_MS,
+  isResurfaceUpdatePhase,
+  isSafeUpdatePhase,
+} from "./swUpdate";
 
 vi.mock("canvas-confetti", () => {
   const confettiFn = Object.assign(
@@ -83,6 +93,7 @@ function createMockSwContainer(hasController = true): MockSwContainer {
 interface MockRegistration {
   waiting: ServiceWorker | null;
   installing: ServiceWorker | null;
+  update: ReturnType<typeof vi.fn>;
   addEventListener: ReturnType<typeof vi.fn>;
   removeEventListener: ReturnType<typeof vi.fn>;
   emitUpdateFound: (worker: MockWorker) => void;
@@ -91,11 +102,13 @@ interface MockRegistration {
 function createMockRegistration(opts?: {
   waiting?: MockWorker | null;
   installing?: MockWorker | null;
+  update?: ReturnType<typeof vi.fn>;
 }): MockRegistration {
   const listeners = new Map<string, Set<Listener>>();
   const reg: MockRegistration = {
     waiting: (opts?.waiting ?? null) as unknown as ServiceWorker | null,
     installing: (opts?.installing ?? null) as unknown as ServiceWorker | null,
+    update: opts?.update ?? vi.fn().mockResolvedValue(undefined),
     addEventListener: vi.fn((event: string, fn: Listener) => {
       let set = listeners.get(event);
       if (!set) {
@@ -488,6 +501,146 @@ describe("createSwUpdateCoordinator", () => {
       vi.useRealTimers();
     }
   });
+
+  it("throttles checkForUpdate() to once per cooldown window and allows a new check after cooldown expires", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-06-01T12:00:00Z"));
+    try {
+      const registration = createMockRegistration();
+      const coordinator = createSwUpdateCoordinator({
+        serviceWorker: createMockSwContainer(true) as unknown as ServiceWorkerContainer,
+        reload: vi.fn(),
+      });
+      coordinator.attachRegistration(registration as unknown as ServiceWorkerRegistration);
+
+      coordinator.checkForUpdate();
+      expect(registration.update).toHaveBeenCalledTimes(1);
+      await Promise.resolve();
+      await Promise.resolve();
+
+      // Within the 15-minute default cooldown window -> skipped
+      vi.advanceTimersByTime(DEFAULT_UPDATE_CHECK_COOLDOWN_MS - 1);
+      coordinator.checkForUpdate();
+      expect(registration.update).toHaveBeenCalledTimes(1);
+
+      // Once cooldown elapses -> checks again
+      vi.advanceTimersByTime(1);
+      coordinator.checkForUpdate();
+      expect(registration.update).toHaveBeenCalledTimes(2);
+
+      coordinator.dispose();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("skips checkForUpdate() when unattached, offline, update is already available, or a check is in flight", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-06-01T12:00:00Z"));
+    const originalOnLine = Object.getOwnPropertyDescriptor(navigator, "onLine");
+    let online = false;
+    Object.defineProperty(navigator, "onLine", {
+      configurable: true,
+      get: () => online,
+    });
+
+    try {
+      let resolveUpdate!: () => void;
+      const updateSpy = vi.fn(
+        () =>
+          new Promise<void>((resolve) => {
+            resolveUpdate = resolve;
+          }),
+      );
+      const registration = createMockRegistration({ update: updateSpy });
+      const coordinator = createSwUpdateCoordinator({
+        serviceWorker: createMockSwContainer(true) as unknown as ServiceWorkerContainer,
+        reload: vi.fn(),
+        updateCheckCooldownMs: 0,
+      });
+
+      // Unattached registration -> no-op
+      coordinator.checkForUpdate();
+      expect(updateSpy).not.toHaveBeenCalled();
+
+      // Attached while offline -> skipped
+      coordinator.attachRegistration(registration as unknown as ServiceWorkerRegistration);
+      coordinator.checkForUpdate();
+      expect(updateSpy).not.toHaveBeenCalled();
+
+      // Online -> starts check; second call while in-flight -> skipped
+      online = true;
+      coordinator.checkForUpdate();
+      coordinator.checkForUpdate();
+      expect(updateSpy).toHaveBeenCalledTimes(1);
+
+      // Once resolved, another check is allowed (cooldown is 0ms)
+      resolveUpdate();
+      await Promise.resolve();
+      await Promise.resolve();
+
+      // Once an update is already available -> skipped
+      coordinator.notifyUpdateAvailable();
+      coordinator.checkForUpdate();
+      expect(updateSpy).toHaveBeenCalledTimes(1);
+
+      coordinator.dispose();
+    } finally {
+      if (originalOnLine) {
+        Object.defineProperty(navigator, "onLine", originalOnLine);
+      } else {
+        delete (navigator as { onLine?: unknown }).onLine;
+      }
+      vi.useRealTimers();
+    }
+  });
+
+  it("catches registration.update() rejections and reports diagnostics without surfacing error banners", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-06-01T12:00:00Z"));
+    __resetDiagnosticsForTests();
+    const records: DiagnosticRecord[] = [];
+    const unsubscribeSink = registerDiagnosticSink((record) => {
+      records.push(record);
+    });
+
+    try {
+      const updateError = new TypeError("Failed to fetch /sw.js");
+      const updateSpy = vi.fn().mockRejectedValue(updateError);
+      const registration = createMockRegistration({ update: updateSpy });
+      const coordinator = createSwUpdateCoordinator({
+        serviceWorker: createMockSwContainer(true) as unknown as ServiceWorkerContainer,
+        reload: vi.fn(),
+        updateCheckCooldownMs: 1_000,
+      });
+      coordinator.attachRegistration(registration as unknown as ServiceWorkerRegistration);
+
+      expect(() => coordinator.checkForUpdate()).not.toThrow();
+      await Promise.resolve();
+      await Promise.resolve();
+
+      expect(updateSpy).toHaveBeenCalledTimes(1);
+      expect(records).toHaveLength(1);
+      expect(records[0]).toMatchObject({
+        scope: "ui.sw_update",
+        metadata: expect.objectContaining({
+          failureStage: "update_check",
+        }),
+      });
+      expect(document.getElementById("namesis-runtime-error-banner")).toBeNull();
+
+      // After cooldown, a subsequent check can still run cleanly
+      vi.advanceTimersByTime(1_000);
+      coordinator.checkForUpdate();
+      expect(updateSpy).toHaveBeenCalledTimes(2);
+
+      coordinator.dispose();
+    } finally {
+      unsubscribeSink();
+      __resetDiagnosticsForTests();
+      vi.useRealTimers();
+    }
+  });
 });
 
 describe("SW update toast UI integration", () => {
@@ -854,5 +1007,58 @@ describe("SW update toast UI integration", () => {
     expect(onIdle).toHaveBeenCalledWith(null);
 
     controller.dispose();
+  });
+
+  it("invokes swUpdate.checkForUpdate() on visibilitychange to visible and online connectivity transitions", () => {
+    const swUpdate = createSwUpdateCoordinator({ serviceWorker: null, reload: vi.fn() });
+    const checkSpy = vi.spyOn(swUpdate, "checkForUpdate");
+    const originalVisibility = Object.getOwnPropertyDescriptor(document, "visibilityState");
+    const originalOnLine = Object.getOwnPropertyDescriptor(navigator, "onLine");
+
+    let visibilityState: DocumentVisibilityState = "hidden";
+    let online = false;
+    Object.defineProperty(document, "visibilityState", {
+      configurable: true,
+      get: () => visibilityState,
+    });
+    Object.defineProperty(navigator, "onLine", {
+      configurable: true,
+      get: () => online,
+    });
+
+    const dispose = mountNamesisApp(root, { swUpdate });
+    try {
+      // Hidden visibilitychange must not trigger checkForUpdate
+      document.dispatchEvent(new Event("visibilitychange"));
+      expect(checkSpy).not.toHaveBeenCalled();
+
+      // Returning visible triggers checkForUpdate
+      visibilityState = "visible";
+      document.dispatchEvent(new Event("visibilitychange"));
+      expect(checkSpy).toHaveBeenCalledTimes(1);
+
+      // Offline event must not trigger checkForUpdate
+      online = false;
+      window.dispatchEvent(new Event("offline"));
+      expect(checkSpy).toHaveBeenCalledTimes(1);
+
+      // Reconnecting online triggers checkForUpdate
+      online = true;
+      window.dispatchEvent(new Event("online"));
+      expect(checkSpy).toHaveBeenCalledTimes(2);
+    } finally {
+      dispose();
+      swUpdate.dispose();
+      if (originalVisibility) {
+        Object.defineProperty(document, "visibilityState", originalVisibility);
+      } else {
+        delete (document as { visibilityState?: unknown }).visibilityState;
+      }
+      if (originalOnLine) {
+        Object.defineProperty(navigator, "onLine", originalOnLine);
+      } else {
+        delete (navigator as { onLine?: unknown }).onLine;
+      }
+    }
   });
 });
