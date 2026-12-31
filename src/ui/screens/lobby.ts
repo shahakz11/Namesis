@@ -23,6 +23,8 @@ import {
   RefreshCw,
   Settings,
   Share2,
+  ShieldCheck,
+  Sparkles,
   UserPlus,
   Users,
   Wifi,
@@ -42,6 +44,7 @@ import {
   normalizeCustomConstraintPool,
 } from "@/engine/constraints";
 import { getLocale, getLocaleDir, t, tLocale, type UiLocale } from "@/i18n";
+import { MAX_NICKNAME_REROLLS } from "@/i18n/friendlyNicknames";
 import {
   buildRulePresetUrl,
   deleteRulePreset,
@@ -184,6 +187,7 @@ export interface LobbyCallbacks {
   onHostNicknameChange: (nickname: string) => void;
   onUpdateAvatar?: (avatar: PlayerAvatar) => void;
   onUpdateNickname?: (nickname: string) => void;
+  onRerollNickname?: () => void;
   onToggleReady?: (ready: boolean) => void;
   onClaimSeat?: (nickname: string, avatar?: PlayerAvatar) => boolean | undefined;
   onAddBot: (count: number) => void;
@@ -307,7 +311,7 @@ function getPlayerListSignature(room: RoomState): string {
   return Object.values(room.players)
     .map(
       (p) =>
-        `${p.id}|${p.nickname}|${p.isHost ? 1 : 0}|${p.isBot ? 1 : 0}|${p.avatarEmoji ?? ""}|${p.avatarColor ?? ""}|${p.botEmoji ?? ""}|${p.botTag ?? ""}|${p.connected ? 1 : 0}|${p.ready ? 1 : 0}`,
+        `${p.id}|${p.nickname}|${p.isHost ? 1 : 0}|${p.isBot ? 1 : 0}|${p.avatarEmoji ?? ""}|${p.avatarColor ?? ""}|${p.botEmoji ?? ""}|${p.botTag ?? ""}|${p.connected ? 1 : 0}|${p.ready ? 1 : 0}|${p.nicknameRerollsRemaining ?? ""}`,
     )
     .join("\n");
 }
@@ -509,6 +513,10 @@ export function createLobbyScreen(
   let isEditingGuestNick = false;
   let guestNickDraft = "";
   let guestNickError: string | null = null;
+  let lastFriendlySelfNickname: string | null =
+    initialRoom.settings.friendlyNicknames === true && localPlayerId
+      ? (initialRoom.players[localPlayerId]?.nickname ?? null)
+      : null;
 
   const blockedPlayersBanner = el("div", {
     id: "lobby-blocked-players-banner",
@@ -880,7 +888,14 @@ export function createLobbyScreen(
               )
             : avatarBadge;
 
-        const canEditGuestNickname = isMe && !player.isHost;
+        const friendlyNicknamesActive = room.settings.friendlyNicknames === true;
+        const canEditGuestNickname = isMe && !player.isHost && !friendlyNicknamesActive;
+        const canRerollGuestNickname = isMe && !player.isHost && friendlyNicknamesActive;
+        if (friendlyNicknamesActive && isEditingGuestNick) {
+          isEditingGuestNick = false;
+          guestNickDraft = "";
+          guestNickError = null;
+        }
         const isEditingThisRow = canEditGuestNickname && isEditingGuestNick;
 
         const startGuestNickEdit = (): void => {
@@ -920,8 +935,45 @@ export function createLobbyScreen(
           playerList.querySelector<HTMLButtonElement>("#btn-edit-guest-nickname")?.focus();
         };
 
-        const editNicknameBtn =
-          canEditGuestNickname && !isEditingThisRow
+        const remainingRerolls = Math.max(
+          0,
+          typeof player.nicknameRerollsRemaining === "number"
+            ? player.nicknameRerollsRemaining
+            : MAX_NICKNAME_REROLLS,
+        );
+        const rerollDisabled = remainingRerolls <= 0 || currentPeerStatusForClaim !== "ready";
+        const rerollVisibleLabel = t("lobby.rerollNickname", { remaining: remainingRerolls });
+        const rerollAriaLabel =
+          remainingRerolls > 0
+            ? t("lobby.rerollNicknameAria", { remaining: remainingRerolls })
+            : t("lobby.rerollNicknameEmptyAria");
+
+        const editNicknameBtn = canRerollGuestNickname
+          ? el(
+              "button",
+              {
+                id: "btn-reroll-guest-nickname",
+                className:
+                  "min-h-[44px] min-w-[44px] inline-flex items-center gap-1.5 bg-amber-500/15 hover:bg-amber-500/25 border border-amber-400/40 text-amber-200 hover:text-amber-100 disabled:opacity-45 disabled:cursor-not-allowed text-xs font-bold px-3 rounded-xl transition-colors active:scale-95",
+                attrs: {
+                  type: "button",
+                  disabled: rerollDisabled,
+                  "aria-label": rerollAriaLabel,
+                },
+                dataset: {
+                  rerollsRemaining: String(remainingRerolls),
+                },
+                on: {
+                  click: () => {
+                    if (remainingRerolls <= 0 || currentPeerStatusForClaim !== "ready") return;
+                    callbacks.onRerollNickname?.();
+                  },
+                },
+              },
+              icon(Sparkles, "w-3.5 h-3.5 shrink-0"),
+              el("span", { text: rerollVisibleLabel }),
+            )
+          : canEditGuestNickname && !isEditingThisRow
             ? el(
                 "button",
                 {
@@ -1505,6 +1557,7 @@ export function createLobbyScreen(
     total: number;
   } | null = null;
   let allowSpectatorsSwitch: HTMLButtonElement | null = null;
+  let friendlyNicknamesSwitch: HTMLButtonElement | null = null;
   let finalRoundMultiplierSwitch: HTMLButtonElement | null = null;
   const spectatorSwitchBase =
     "min-h-[44px] px-3.5 rounded-2xl border flex items-center justify-between gap-3 w-full transition";
@@ -1516,6 +1569,7 @@ export function createLobbyScreen(
   let spectatorSeatCapacity: HTMLElement | null = null;
   let spectatorAvatarBtn: HTMLButtonElement | null = null;
   let spectatorClaimNickInput: HTMLInputElement | null = null;
+  let spectatorClaimFriendlyNotice: HTMLElement | null = null;
   let spectatorClaimNickError: HTMLElement | null = null;
   let spectatorClaimBtn: HTMLButtonElement | null = null;
   let spectatorClaimBtnIconSlot: HTMLElement | null = null;
@@ -1591,8 +1645,26 @@ export function createLobbyScreen(
     } else {
       spectatorClaimHeading.removeAttribute("aria-busy");
     }
+    const friendlyMode = room.settings.friendlyNicknames === true;
+    if (spectatorClaimNickInput) {
+      spectatorClaimNickInput.hidden = friendlyMode;
+    }
+    if (spectatorClaimFriendlyNotice) {
+      spectatorClaimFriendlyNotice.hidden = !friendlyMode;
+    }
+    if (friendlyMode && spectatorClaimNickError && !spectatorClaimNickError.hidden) {
+      spectatorClaimNickError.textContent = "";
+      spectatorClaimNickError.hidden = true;
+      if (spectatorClaimNickInput) {
+        setFieldError(spectatorClaimNickInput, "spectator-claim-nick-error", false);
+      }
+    }
     setDisabledPreservingFocus(spectatorClaimBtn, !canClaim, spectatorClaimHeading);
-    setDisabledPreservingFocus(spectatorClaimNickInput, isClaimingSeat, spectatorClaimHeading);
+    setDisabledPreservingFocus(
+      spectatorClaimNickInput,
+      isClaimingSeat || friendlyMode,
+      spectatorClaimHeading,
+    );
     setDisabledPreservingFocus(spectatorAvatarBtn, isClaimingSeat, spectatorClaimHeading);
     if (spectatorClaimBtnIconSlot) {
       spectatorClaimBtnIconSlot.replaceChildren(icon(isLocked ? Lock : UserPlus, "w-5 h-5"));
@@ -2734,6 +2806,48 @@ export function createLobbyScreen(
           specKnob,
         ),
       );
+
+      const initialFriendlyNicknames = initialRoom.settings.friendlyNicknames === true;
+      const friendlyNickKnob = el("span", {
+        className: `${spectatorKnobBase} translate-x-0`,
+      });
+      friendlyNicknamesSwitch = el(
+        "button",
+        {
+          id: "btn-toggle-friendly-nicknames",
+          className: spectatorSwitchBase,
+          attrs: {
+            type: "button",
+            role: "switch",
+            "aria-checked": String(initialFriendlyNicknames),
+            "aria-label": t("lobby.friendlyNicknames"),
+          },
+          on: {
+            click: () => {
+              const next = currentRoom.settings.friendlyNicknames !== true;
+              callbacks.onUpdateSettings({ friendlyNicknames: next });
+            },
+          },
+        },
+        el(
+          "span",
+          { className: "flex items-center gap-2 text-sm font-bold text-white" },
+          icon(ShieldCheck, "w-4 h-4 text-emerald-300"),
+          el("span", { text: t("lobby.friendlyNicknames") }),
+        ),
+        el(
+          "span",
+          {
+            className:
+              "namesis-switch-track w-11 h-6 rounded-full inline-flex items-center justify-start transition-colors",
+            dataset: {
+              switchTrack: "true",
+              checked: String(initialFriendlyNicknames),
+            },
+          },
+          friendlyNickKnob,
+        ),
+      );
     }
 
     settingsCard.append(
@@ -2774,6 +2888,7 @@ export function createLobbyScreen(
       diffGroup.element,
       ...(finalRoundMultiplierSwitch ? [finalRoundMultiplierSwitch] : []),
       ...(allowSpectatorsSwitch ? [allowSpectatorsSwitch] : []),
+      ...(friendlyNicknamesSwitch ? [friendlyNicknamesSwitch] : []),
     );
   } else {
     playerSettingsSummary = el("div", {
@@ -2863,8 +2978,9 @@ export function createLobbyScreen(
 
       const triggerClaimSeat = (): void => {
         if (isClaimingSeat || !spectatorClaimNickInput || !spectatorClaimNickError) return;
-        const trimmed = spectatorClaimNickInput.value.trim().slice(0, 18);
-        if (trimmed.length < 2) {
+        const friendlyMode = currentRoom.settings.friendlyNicknames === true;
+        const trimmed = friendlyMode ? "" : spectatorClaimNickInput.value.trim().slice(0, 18);
+        if (!friendlyMode && trimmed.length < 2) {
           const errorMessage = t("lobby.guestNickMinError");
           spectatorClaimNickError.textContent = errorMessage;
           spectatorClaimNickError.hidden = false;
@@ -2942,6 +3058,18 @@ export function createLobbyScreen(
         spectatorClaimBtnLabel,
       );
 
+      spectatorClaimFriendlyNotice = el(
+        "div",
+        {
+          id: "spectator-claim-friendly-notice",
+          className:
+            "flex-1 min-w-0 min-h-[48px] rounded-2xl border border-emerald-400/35 bg-emerald-500/10 px-3.5 py-2 flex items-center gap-2 text-xs font-bold text-emerald-200",
+          attrs: { hidden: initialRoom.settings.friendlyNicknames !== true },
+        },
+        icon(ShieldCheck, "w-4 h-4 text-emerald-300 shrink-0"),
+        el("span", { text: t("lobby.spectator.friendlyNickNotice") }),
+      );
+
       settingsCard.append(
         el(
           "div",
@@ -2962,6 +3090,7 @@ export function createLobbyScreen(
           { id: "spectator-claim-form-row", className: "w-full flex items-center gap-2.5 pt-1" },
           spectatorAvatarBtn,
           spectatorClaimNickInput,
+          spectatorClaimFriendlyNotice,
         ),
         spectatorClaimNickError,
         spectatorClaimBtn,
@@ -3438,10 +3567,33 @@ export function createLobbyScreen(
       }
     }
 
-    const nextPlayerListSignature = `${getPlayerListSignature(room)}|failover:${relayFailoverActive ? 1 : 0}`;
+    currentPeerStatusForClaim = peerStatus;
+    const nextPlayerListSignature = `${getPlayerListSignature(room)}|failover:${relayFailoverActive ? 1 : 0}|fn:${room.settings.friendlyNicknames === true ? 1 : 0}|peer:${peerStatus === "ready" ? 1 : 0}`;
     if (nextPlayerListSignature !== lastPlayerListSignature) {
       lastPlayerListSignature = nextPlayerListSignature;
       renderPlayerList(room);
+    }
+    if (!isHost && localPlayerId) {
+      const selfPlayer = getOwnRecordValue(room.players, localPlayerId);
+      if (room.settings.friendlyNicknames === true && selfPlayer) {
+        if (lastFriendlySelfNickname !== null && lastFriendlySelfNickname !== selfPlayer.nickname) {
+          const remaining = Math.max(
+            0,
+            typeof selfPlayer.nicknameRerollsRemaining === "number"
+              ? selfPlayer.nicknameRerollsRemaining
+              : MAX_NICKNAME_REROLLS,
+          );
+          announcePolite(
+            t("lobby.rerollNicknameSr", {
+              nickname: selfPlayer.nickname,
+              remaining,
+            }),
+          );
+        }
+        lastFriendlySelfNickname = selfPlayer.nickname;
+      } else {
+        lastFriendlySelfNickname = null;
+      }
     }
     const membershipAnnounced = announceMembershipDelta(room);
 
@@ -3536,6 +3688,22 @@ export function createLobbyScreen(
         if (track && knob) {
           track.dataset["checked"] = String(allowSpectators);
           knob.className = `${spectatorKnobBase} ${allowSpectators ? "rtl:-translate-x-5 ltr:translate-x-5" : "translate-x-0"}`;
+        }
+      }
+
+      if (friendlyNicknamesSwitch) {
+        const friendlyNicknames = room.settings.friendlyNicknames === true;
+        friendlyNicknamesSwitch.setAttribute("aria-checked", String(friendlyNicknames));
+        friendlyNicknamesSwitch.className = `${spectatorSwitchBase} ${
+          friendlyNicknames
+            ? "border-emerald-400/50 bg-emerald-500/15"
+            : "border-slate-500/70 bg-slate-900/65"
+        }`;
+        const track = friendlyNicknamesSwitch.querySelector<HTMLElement>("[data-switch-track]");
+        const knob = track?.firstElementChild as HTMLElement | null;
+        if (track && knob) {
+          track.dataset["checked"] = String(friendlyNicknames);
+          knob.className = `${spectatorKnobBase} ${friendlyNicknames ? "rtl:-translate-x-5 ltr:translate-x-5" : "translate-x-0"}`;
         }
       }
 
@@ -3639,7 +3807,8 @@ export function createLobbyScreen(
           : [];
       const autoAdvanceSec = resolveResultsAutoAdvanceSec(room.settings, { soloMode });
       const finalRoundDouble = room.settings.finalRoundMultiplier !== false;
-      const nextSettingsSummarySignature = `${activeCountry}|${activeMode}|${room.settings.roundsCount}|${room.settings.roundDurationSec}|${autoAdvanceSec}|${finalRoundDouble ? 1 : 0}|${customPool.join(",")}`;
+      const friendlyNicknamesOn = room.settings.friendlyNicknames === true;
+      const nextSettingsSummarySignature = `${activeCountry}|${activeMode}|${room.settings.roundsCount}|${room.settings.roundDurationSec}|${autoAdvanceSec}|${finalRoundDouble ? 1 : 0}|${friendlyNicknamesOn ? 1 : 0}|${customPool.join(",")}`;
       if (nextSettingsSummarySignature !== lastSettingsSummarySignature) {
         lastSettingsSummarySignature = nextSettingsSummarySignature;
         const countryMeta = getCountryMeta(activeCountry);
@@ -3727,6 +3896,21 @@ export function createLobbyScreen(
                     t("lobby.summary.finalRoundMultiplierPrefix"),
                     el("bdi", { attrs: { dir: "ltr" }, text: "2×" }),
                   ),
+                ),
+              ]
+            : []),
+          ...(friendlyNicknamesOn
+            ? [
+                el(
+                  "span",
+                  {
+                    id: "guest-friendly-nicknames-badge",
+                    className:
+                      "inline-flex items-center gap-1 px-3 py-1 rounded-full border border-emerald-400/50 bg-emerald-500/15 text-emerald-200 text-xs font-bold",
+                    dataset: { friendlyNicknames: "true" },
+                  },
+                  icon(ShieldCheck, "w-3.5 h-3.5 text-emerald-300 shrink-0"),
+                  el("span", { text: t("lobby.friendlyNicknamesBadge") }),
                 ),
               ]
             : []),

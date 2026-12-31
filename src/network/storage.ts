@@ -1100,6 +1100,10 @@ function sanitizeHostSettings(
       "allowSpectators",
       base.allowSpectators ?? DEFAULT_GAME_SETTINGS.allowSpectators ?? true,
     ),
+    friendlyNicknames: bool(
+      "friendlyNicknames",
+      base.friendlyNicknames ?? DEFAULT_GAME_SETTINGS.friendlyNicknames ?? false,
+    ),
     finalRoundMultiplier: bool(
       "finalRoundMultiplier",
       base.finalRoundMultiplier ?? DEFAULT_GAME_SETTINGS.finalRoundMultiplier ?? true,

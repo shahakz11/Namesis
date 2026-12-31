@@ -27,6 +27,11 @@ import {
   t,
   tLocale,
 } from "@/i18n";
+import {
+  isCuratedFriendlyNickname,
+  MAX_NICKNAME_REROLLS,
+  pickUniqueFriendlyNickname,
+} from "@/i18n/friendlyNicknames";
 import type { ClientReconnectState, ClientTransport } from "@/network/clientTransport";
 import type { HostTransport } from "@/network/hostTransport";
 import type { HostPromotionPayload } from "@/network/protocol";
@@ -4003,6 +4008,16 @@ export function createSessionController(shell: AppShellContext): SessionControll
     room = incoming;
     screen = "room";
 
+    if (role === "player" && localPlayerId) {
+      const prevSelfNick = prevRoom
+        ? getOwnRecordValue(prevRoom.players, localPlayerId)?.nickname
+        : undefined;
+      const syncedSelf = getOwnRecordValue(incoming.players, localPlayerId);
+      if (syncedSelf && prevSelfNick && syncedSelf.nickname !== prevSelfNick) {
+        patchCurrentPlayerSession({ nickname: syncedSelf.nickname });
+      }
+    }
+
     let promotedInSync = false;
     if (role === "spectator" && localPlayerId) {
       const promotedSelf = getOwnRecordValue(incoming.players, localPlayerId);
@@ -4606,6 +4621,51 @@ export function createSessionController(shell: AppShellContext): SessionControll
                     : t("app.spectatorsDisabled"),
                 );
               }
+              if (patch.friendlyNicknames !== undefined) {
+                const enabled = patch.friendlyNicknames === true;
+                if (enabled) {
+                  const roomLocale = getActiveUiLocale();
+                  const roomEngine = roomEngineLoader.get();
+                  for (const p of Object.values(room.players)) {
+                    if (p.isHost || p.isBot) continue;
+                    if (typeof p.nicknameRerollsRemaining !== "number") {
+                      p.nicknameRerollsRemaining = MAX_NICKNAME_REROLLS;
+                    }
+                    if (!isCuratedFriendlyNickname(p.nickname, roomLocale)) {
+                      const candidate = pickUniqueFriendlyNickname(room.players, roomLocale, {
+                        excludePlayerId: p.id,
+                      });
+                      p.nickname = roomEngine
+                        ? roomEngine.disambiguateNickname(candidate, room.players, p.id, roomLocale)
+                        : candidate;
+                    }
+                  }
+                  if (room.spectators) {
+                    const specNames: string[] = [];
+                    for (const spec of Object.values(room.spectators)) {
+                      if (!isCuratedFriendlyNickname(spec.nickname, roomLocale)) {
+                        const candidate = pickUniqueFriendlyNickname(room.players, roomLocale, {
+                          excludeNicknames: specNames,
+                        });
+                        spec.nickname = roomEngine
+                          ? roomEngine.disambiguateNickname(
+                              candidate,
+                              room.players,
+                              undefined,
+                              roomLocale,
+                            )
+                          : candidate;
+                      }
+                      specNames.push(spec.nickname);
+                    }
+                  }
+                }
+                const friendlyNotice = enabled
+                  ? t("app.friendlyNicknamesEnabled")
+                  : t("app.friendlyNicknamesDisabled");
+                showToast(friendlyNotice);
+                announcePolite(friendlyNotice);
+              }
               if (patch.finalRoundMultiplier !== undefined) {
                 showToast(
                   patch.finalRoundMultiplier !== false
@@ -4689,6 +4749,7 @@ export function createSessionController(shell: AppShellContext): SessionControll
             },
             onUpdateNickname: (nextNickname) => {
               if (room?.phase !== "lobby") return;
+              if (room.settings.friendlyNicknames === true) return;
               if (role !== "player" || !localPlayerId || !clientTransport) return;
               const trimmed = nextNickname.trim().slice(0, 18);
               if (trimmed.length < 2) return;
@@ -4701,6 +4762,18 @@ export function createSessionController(shell: AppShellContext): SessionControll
               }
               patchCurrentPlayerSession({ nickname: trimmed });
             },
+            onRerollNickname: () => {
+              if (room?.phase !== "lobby") return;
+              if (room.settings.friendlyNicknames !== true) return;
+              if (role !== "player" || !localPlayerId || !clientTransport) return;
+              const selfPlayer = getOwnRecordValue(room.players, localPlayerId);
+              const remaining =
+                typeof selfPlayer?.nicknameRerollsRemaining === "number"
+                  ? selfPlayer.nicknameRerollsRemaining
+                  : MAX_NICKNAME_REROLLS;
+              if (remaining <= 0) return;
+              clientTransport.rerollNickname?.();
+            },
             onToggleReady: (ready) =>
               toggleLocalPlayerReady("lobby", ready, (nextRoom) =>
                 lobbyView.patch(nextRoom, getEffectiveRoomPeerStatus()),
@@ -4710,8 +4783,9 @@ export function createSessionController(shell: AppShellContext): SessionControll
               if (role !== "spectator" || !localPlayerId || !clientTransport?.claimSeat) {
                 return false;
               }
-              const trimmed = nextNickname.trim().slice(0, 18);
-              if (trimmed.length < 2) {
+              const friendlyMode = room.settings.friendlyNicknames === true;
+              const trimmed = friendlyMode ? "" : nextNickname.trim().slice(0, 18);
+              if (!friendlyMode && trimmed.length < 2) {
                 return false;
               }
               const chosenAvatar: PlayerAvatar =
@@ -4720,12 +4794,17 @@ export function createSessionController(shell: AppShellContext): SessionControll
                 isValidAvatarColor(nextAvatar.color)
                   ? { ...nextAvatar }
                   : { ...shell.getPreferredAvatar() };
-              shell.setPreferredNickname(trimmed);
-              savePlayerProfile({ nickname: trimmed });
+              if (!friendlyMode) {
+                shell.setPreferredNickname(trimmed);
+                savePlayerProfile({ nickname: trimmed });
+              }
               shell.setPreferredAvatar({ ...chosenAvatar });
               savePlayerAvatar(shell.getPreferredAvatar());
               clearSeatClaimTimeout();
-              const sent = clientTransport.claimSeat(trimmed, chosenAvatar);
+              const sent = clientTransport.claimSeat(
+                friendlyMode ? undefined : trimmed,
+                chosenAvatar,
+              );
               if (!sent) {
                 showToast(t("app.seatClaimRetry"));
                 return false;

@@ -7587,6 +7587,7 @@ describe("network module", () => {
         hostPlays: true,
         resultsAutoAdvanceSec: 10,
         allowSpectators: false,
+        friendlyNicknames: false,
         finalRoundMultiplier: false,
         countdownSec: 5,
       });

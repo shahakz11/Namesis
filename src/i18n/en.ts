@@ -146,6 +146,8 @@ export const enCatalog: Record<TranslationKey, string> = {
   "home.nicknameLabel": "Nickname ",
   "home.nicknameHint": "(2–18 chars)",
   "home.nicknamePlaceholder": "Your nickname",
+  "home.randomNickname": "Roll random nickname",
+  "home.randomNicknameSr": "New nickname rolled: {nickname}",
   "home.joinBtn": "Join Game",
   "home.joiningBtn": "Connecting to host...",
   "home.spectateBtn": "Join as Spectator",

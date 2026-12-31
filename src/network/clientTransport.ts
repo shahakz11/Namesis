@@ -119,6 +119,7 @@ export interface ClientTransport {
   updateAvatar?(avatarEmoji: AvatarEmoji, avatarColor: AvatarColor): boolean;
   sendReaction?(emoji: ReactionEmoji): boolean;
   updateNickname?(nickname: string): boolean;
+  rerollNickname?(): boolean;
   setReady?(ready: boolean): boolean;
   claimSeat?(nickname?: string, avatar?: PlayerAvatar): boolean;
   submitGuess(round: number, guess: string): Promise<boolean>;
@@ -1707,6 +1708,20 @@ export function createClientTransport(
         return false;
       }
       nickname = trimmed;
+      return sendClientMessage(msg);
+    },
+
+    rerollNickname(): boolean {
+      if (disposed || kicked || leftIntentionally || currentStatus !== "ready" || !playerId) {
+        return false;
+      }
+      const msg: ClientToHostMessage = {
+        type: "REROLL_NICKNAME",
+        playerId,
+      };
+      if (!isValidClientMessage(msg)) {
+        return false;
+      }
       return sendClientMessage(msg);
     },
 

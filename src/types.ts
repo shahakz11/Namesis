@@ -200,6 +200,7 @@ export interface GameSettings {
   hostPlays: boolean;
   resultsAutoAdvanceSec?: ResultsAutoAdvanceSec;
   allowSpectators?: boolean;
+  friendlyNicknames?: boolean;
   finalRoundMultiplier?: boolean;
   countdownSec: number;
 }
@@ -300,6 +301,7 @@ export const DEFAULT_GAME_SETTINGS: Readonly<GameSettings> = Object.freeze({
   botDifficulty: "medium",
   hostPlays: false,
   allowSpectators: true,
+  friendlyNicknames: false,
   finalRoundMultiplier: true,
   countdownSec: 3,
 });
@@ -325,6 +327,8 @@ export interface Player {
   connected: boolean;
   joinedMidRound: boolean;
   ready?: boolean;
+  /** Remaining host-authoritative curated nickname rerolls while Friendly Nicknames mode is active */
+  nicknameRerollsRemaining?: number;
   /** Consecutive Rank-1 wins (cosmetic streak badge) */
   streak: number;
   /** Total valid rounds scored across this game */
@@ -525,6 +529,8 @@ export type HostErrorCode =
   | "INVALID_PHASE"
   | "AVATAR_LOBBY_ONLY"
   | "NICKNAME_LOBBY_ONLY"
+  | "FRIENDLY_NICKNAMES_ENFORCED"
+  | "NICKNAME_REROLLS_EXHAUSTED"
   | "READY_LOBBY_ONLY"
   | "CLAIM_SEAT_LOBBY_ONLY"
   | "INVALID_ROLE"
@@ -705,6 +711,12 @@ export function isValidRoomState(value: unknown): value is SanitizedRoomState {
   if (
     value["settings"]["allowSpectators"] !== undefined &&
     typeof value["settings"]["allowSpectators"] !== "boolean"
+  ) {
+    return false;
+  }
+  if (
+    value["settings"]["friendlyNicknames"] !== undefined &&
+    typeof value["settings"]["friendlyNicknames"] !== "boolean"
   ) {
     return false;
   }
