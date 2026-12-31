@@ -1,12 +1,24 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { createRoomState } from "@/engine/room";
+import * as botsEngine from "@/engine/bots";
+import { loadNameDatabaseForCountry } from "@/engine/database";
+import { areAllActiveSubmitted, createRoomState, disambiguateNickname } from "@/engine/room";
 import { setLocale, t } from "@/i18n";
+import * as clientTransportMod from "@/network/clientTransport";
+import * as hostTransportMod from "@/network/hostTransport";
 import { createHostTransport } from "@/network/hostTransport";
 import type { HostPromotionPayload } from "@/network/protocol";
 import type { RoomState } from "@/types";
+import { mountNamesisApp } from "./app";
 import { hydratePromotedRoomState } from "./hostTransportBridge";
+import { botsLoader, clientTransportLoader, hostTransportLoader } from "./lazyModules";
 import { createHostReconnectingOverlay, openExitConfirmModal } from "./modals";
 import { createLobbyScreen } from "./screens/lobby";
+
+vi.mock("canvas-confetti", () => ({ default: vi.fn() }));
+vi.mock("qrcode", () => ({
+  default: { toCanvas: vi.fn(async () => {}) },
+  toCanvas: vi.fn(async () => {}),
+}));
 
 function buildLobbyRoom(): RoomState {
   const room = createRoomState("ABCD2", {
@@ -84,12 +96,18 @@ function buildLobbyRoom(): RoomState {
 
 describe("host migration, manual transfer UI, and failover overlays", () => {
   beforeEach(async () => {
+    history.replaceState({}, "", "/");
+    localStorage.clear();
+    sessionStorage.clear();
     await setLocale("en", { includeDeferred: true });
     document.body.innerHTML = "";
   });
 
   afterEach(() => {
+    vi.useRealTimers();
     document.body.innerHTML = "";
+    localStorage.clear();
+    sessionStorage.clear();
     vi.restoreAllMocks();
   });
 
@@ -326,5 +344,433 @@ describe("host migration, manual transfer UI, and failover overlays", () => {
 
     expect(postedActions).toContain("host_leave");
     expect(postedActions).not.toContain("host_close");
+  });
+
+  it("removes former host in lobby phase, strips its ID from submittedPlayerIds, and avoids nickname suffix on rejoin", () => {
+    const base = buildLobbyRoom();
+    base.phase = "lobby";
+    base.submittedPlayerIds = ["host_ABCD2", "p-maya"];
+
+    const promotion: HostPromotionPayload = {
+      hostToken: "rotated-lobby-token",
+      hostEpoch: 2,
+      promotedPlayerId: "p-maya",
+      baseRoom: {
+        room: base as unknown as Record<string, unknown>,
+        serverNow: Date.now(),
+      },
+      playerSubmissions: {},
+      senderToPlayer: {
+        "sender-maya": "p-maya",
+      },
+    };
+
+    const hydrated = hydratePromotedRoomState(promotion, null);
+    expect(hydrated).not.toBeNull();
+    expect(hydrated?.room.players["host_ABCD2"]).toBeUndefined();
+    expect(hydrated?.room.submittedPlayerIds).not.toContain("host_ABCD2");
+    expect(hydrated?.room.submittedPlayerIds).toContain("p-maya");
+    expect(hydrated?.room.players["p-maya"]?.isHost).toBe(true);
+    expect(hydrated?.room.players["p-maya"]?.connected).toBe(true);
+    expect(hydrated?.room.players["p-maya"]?.ready).toBe(true);
+    expect(hydrated?.room.players["bot-1"]?.connected).toBe(true);
+    expect(hydrated?.room.players["bot-1"]?.ready).toBe(true);
+
+    // Transferring former host rejoins with a fresh player ID and keeps exact original nickname
+    const rejoinedNickname = disambiguateNickname(
+      "Noam",
+      hydrated?.room.players ?? {},
+      undefined,
+      "en",
+    );
+    expect(rejoinedNickname).toBe("Noam");
+  });
+
+  it("marks former host and absent non-bot humans disconnected in input phase while preserving history and enabling early completion", () => {
+    const base = buildLobbyRoom();
+    base.phase = "input";
+    base.round = 2;
+    base.players["p-absent-human"] = {
+      id: "p-absent-human",
+      nickname: "Yael",
+      avatarEmoji: "🐙",
+      avatarColor: "pink",
+      score: 85,
+      streak: 3,
+      isHost: false,
+      isBot: false,
+      connected: true,
+      ready: true,
+      joinedMidRound: false,
+      validRounds: 2,
+      firstPlaceCount: 1,
+      bestRarityCount: 15,
+    };
+    base.submissions[1] = {
+      host_ABCD2: {
+        playerId: "host_ABCD2",
+        rawName: "Ariel",
+        normalizedName: "ariel",
+        submittedAt: 1000,
+      },
+      "p-absent-human": {
+        playerId: "p-absent-human",
+        rawName: "Lior",
+        normalizedName: "lior",
+        submittedAt: 1005,
+      },
+    };
+    base.submissions[2] = {
+      "bot-1": {
+        playerId: "bot-1",
+        rawName: "Shira",
+        normalizedName: "shira",
+        submittedAt: 2000,
+      },
+    };
+    base.submittedPlayerIds = ["bot-1"];
+
+    const promotion: HostPromotionPayload = {
+      hostToken: "rotated-input-token",
+      hostEpoch: 2,
+      promotedPlayerId: "p-maya",
+      baseRoom: {
+        room: base as unknown as Record<string, unknown>,
+        serverNow: Date.now(),
+      },
+      playerSubmissions: {
+        "p-maya": {
+          playerId: "p-maya",
+          rawName: "Tamar",
+          normalizedName: "tamar",
+          submittedAt: 2010,
+        },
+      },
+      senderToPlayer: {
+        "sender-maya": "p-maya",
+      },
+    };
+
+    const hydrated = hydratePromotedRoomState(promotion, null);
+    expect(hydrated).not.toBeNull();
+    const room = hydrated?.room;
+    expect(room).toBeDefined();
+    if (!room) return;
+
+    // Former host and absent non-bot human are marked disconnected + not ready, with stats & history preserved
+    expect(room.players["host_ABCD2"]?.connected).toBe(false);
+    expect(room.players["host_ABCD2"]?.ready).toBe(false);
+    expect(room.players["host_ABCD2"]?.isHost).toBe(false);
+    expect(room.players["host_ABCD2"]?.score).toBe(120);
+    expect(room.players["host_ABCD2"]?.streak).toBe(1);
+    expect(room.submissions[1]?.["host_ABCD2"]?.rawName).toBe("Ariel");
+
+    expect(room.players["p-absent-human"]?.connected).toBe(false);
+    expect(room.players["p-absent-human"]?.ready).toBe(false);
+    expect(room.players["p-absent-human"]?.score).toBe(85);
+    expect(room.players["p-absent-human"]?.streak).toBe(3);
+    expect(room.submissions[1]?.["p-absent-human"]?.rawName).toBe("Lior");
+
+    // Newly promoted host and bots remain untouched
+    expect(room.players["p-maya"]?.isHost).toBe(true);
+    expect(room.players["p-maya"]?.connected).toBe(true);
+    expect(room.players["p-maya"]?.ready).toBe(true);
+    expect(room.players["bot-1"]?.connected).toBe(true);
+    expect(room.players["bot-1"]?.ready).toBe(true);
+
+    // Early completion triggers even though departed former host and absent human did not submit
+    expect(areAllActiveSubmitted(room)).toBe(true);
+  });
+
+  async function mountAndPromoteInputRound(options: {
+    baseRoom: RoomState;
+    playerSubmissions?: Record<string, Record<string, unknown>>;
+    senderToPlayer?: Record<string, string>;
+  }): Promise<{
+    root: HTMLDivElement;
+    dispose: () => void;
+    getLastBroadcastRoom: () => RoomState | null;
+    broadcasts: RoomState[];
+  }> {
+    await loadNameDatabaseForCountry("IL");
+    const root = document.createElement("div");
+    document.body.appendChild(root);
+
+    type ClientCallbacks = Parameters<typeof clientTransportMod.createClientTransport>[0];
+    const clientHolder: { callbacks: ClientCallbacks | null } = { callbacks: null };
+    const broadcasts: RoomState[] = [];
+
+    const mockClientMod = {
+      ...clientTransportMod,
+      createClientTransport: ((callbacks: ClientCallbacks) => {
+        clientHolder.callbacks = callbacks;
+        return {
+          status: "connected" as const,
+          isLocalTab: false,
+          reconnectState: {
+            status: "connected" as const,
+            attempt: 0,
+            maxAttempts: 3,
+            reason: null,
+          },
+          connect: vi.fn(),
+          reconnect: vi.fn(),
+          submitGuess: vi.fn(async () => true),
+          leave: vi.fn(),
+          dispose: vi.fn(),
+        };
+      }) as unknown as typeof clientTransportMod.createClientTransport,
+    };
+
+    const mockHostMod = {
+      ...hostTransportMod,
+      createHostTransport: (() => ({
+        status: "ready" as const,
+        isRelayActive: true,
+        roomCode: options.baseRoom.code,
+        relayHostToken: "rotated-host-token",
+        relayPlayerSenders: {},
+        playerReconnectTokens: {},
+        start: vi.fn(),
+        reconnect: vi.fn(),
+        broadcast: vi.fn((nextRoom: RoomState) => {
+          broadcasts.push(structuredClone(nextRoom));
+        }),
+        kickPeer: vi.fn(),
+        dispose: vi.fn(),
+      })) as typeof hostTransportMod.createHostTransport,
+    };
+
+    vi.spyOn(clientTransportLoader, "get").mockReturnValue(mockClientMod);
+    vi.spyOn(clientTransportLoader, "load").mockResolvedValue(mockClientMod);
+    vi.spyOn(hostTransportLoader, "get").mockReturnValue(mockHostMod);
+    vi.spyOn(hostTransportLoader, "load").mockResolvedValue(mockHostMod);
+
+    const dispose = mountNamesisApp(root);
+
+    const roomInput = root.querySelector<HTMLInputElement>("#inp-room");
+    const nickInput = root.querySelector<HTMLInputElement>("#inp-nick");
+    const joinBtn = root.querySelector<HTMLButtonElement>("#btn-join-room");
+    if (roomInput) {
+      roomInput.value = options.baseRoom.code;
+      roomInput.dispatchEvent(new Event("input", { bubbles: true }));
+    }
+    if (nickInput) {
+      nickInput.value = "Maya";
+      nickInput.dispatchEvent(new Event("input", { bubbles: true }));
+    }
+    joinBtn?.click();
+
+    await vi.waitFor(() => {
+      expect(clientHolder.callbacks).not.toBeNull();
+    });
+
+    clientHolder.callbacks?.onJoinAck({
+      type: "JOIN_ACK",
+      accepted: true,
+      playerId: "p-maya",
+      reconnectToken: "tok-maya",
+    });
+    clientHolder.callbacks?.onRoomSync(options.baseRoom, Date.now());
+
+    const promotion: HostPromotionPayload = {
+      hostToken: "rotated-host-token",
+      hostEpoch: 2,
+      promotedPlayerId: "p-maya",
+      baseRoom: {
+        room: options.baseRoom as unknown as Record<string, unknown>,
+        serverNow: Date.now(),
+      },
+      playerSubmissions: options.playerSubmissions ?? {},
+      senderToPlayer: options.senderToPlayer ?? {
+        "sender-maya": "p-maya",
+      },
+    };
+
+    clientHolder.callbacks?.onHostPromotion?.(promotion);
+
+    return {
+      root,
+      dispose,
+      getLastBroadcastRoom: () => broadcasts[broadcasts.length - 1] ?? null,
+      broadcasts,
+    };
+  }
+
+  it("finalizes input round immediately on host promotion when all remaining connected players already submitted", async () => {
+    const base = buildLobbyRoom();
+    base.phase = "input";
+    base.round = 1;
+    base.roundToken = 3;
+    base.constraint = "none";
+    base.roundTotalDurationMs = 45_000;
+    base.roundRemainingMs = 30_000;
+    base.roundEndsAt = Date.now() + 30_000;
+    base.submissions[1] = {
+      "bot-1": {
+        playerId: "bot-1",
+        rawName: "Tamar",
+        normalizedName: "tamar",
+        submittedAt: Date.now() - 2000,
+      },
+    };
+    base.submittedPlayerIds = ["bot-1"];
+
+    const { dispose, broadcasts } = await mountAndPromoteInputRound({
+      baseRoom: base,
+      playerSubmissions: {
+        "p-maya": {
+          playerId: "p-maya",
+          rawName: "Noa",
+          normalizedName: "noa",
+          submittedAt: Date.now() - 1000,
+        },
+      },
+    });
+
+    await vi.waitFor(() => {
+      expect(broadcasts.some((r) => r.phase === "finalizing" || r.phase === "results")).toBe(true);
+    });
+
+    dispose();
+  });
+
+  it("reschedules only unsubmitted bots within remaining window on active input failover", async () => {
+    vi.useFakeTimers();
+    const base = buildLobbyRoom();
+    base.phase = "input";
+    base.round = 1;
+    base.roundToken = 4;
+    base.constraint = "none";
+    base.roundTotalDurationMs = 45_000;
+    base.roundRemainingMs = 12_000;
+    base.roundEndsAt = Date.now() + 12_000;
+    base.players["bot-2"] = {
+      id: "bot-2",
+      nickname: "BotLuna",
+      avatarEmoji: "🦉",
+      avatarColor: "sky",
+      score: 0,
+      streak: 0,
+      isHost: false,
+      isBot: true,
+      connected: true,
+      ready: true,
+      joinedMidRound: false,
+      validRounds: 0,
+      firstPlaceCount: 0,
+      bestRarityCount: null,
+    };
+    // bot-1 already submitted; bot-2 and p-maya have not
+    base.submissions[1] = {
+      "bot-1": {
+        playerId: "bot-1",
+        rawName: "Tamar",
+        normalizedName: "tamar",
+        submittedAt: Date.now() - 3000,
+      },
+    };
+    base.submittedPlayerIds = ["bot-1"];
+
+    const computeDelaySpy = vi.fn(() => 2500);
+    const pickGuessSpy = vi.fn(() => "נועה");
+    const mockBots = {
+      ...botsEngine,
+      computeBotDelayMs: computeDelaySpy,
+      pickBotGuess: pickGuessSpy,
+    };
+    vi.spyOn(botsLoader, "get").mockReturnValue(mockBots);
+    vi.spyOn(botsLoader, "load").mockResolvedValue(mockBots);
+
+    const { dispose, getLastBroadcastRoom } = await mountAndPromoteInputRound({
+      baseRoom: base,
+    });
+
+    // Only the unsubmitted bot (bot-2) was scheduled with the ~12s remaining window
+    expect(pickGuessSpy).toHaveBeenCalledTimes(1);
+    expect(computeDelaySpy).toHaveBeenCalledTimes(1);
+    expect(computeDelaySpy).toHaveBeenCalledWith(12, 0, 1);
+
+    // Advance fake timers past 2500ms so bot-2 submits
+    await vi.advanceTimersByTimeAsync(2600);
+
+    const latest = getLastBroadcastRoom();
+    expect(latest?.submissions[1]?.["bot-1"]?.rawName).toBe("Tamar");
+    expect(latest?.submissions[1]?.["bot-2"]?.rawName).toBe("נועה");
+    expect(latest?.submittedPlayerIds).toContain("bot-1");
+    expect(latest?.submittedPlayerIds).toContain("bot-2");
+
+    dispose();
+  });
+
+  it("queues unsubmitted bots in paused input failover and submits them after the new host resumes", async () => {
+    vi.useFakeTimers();
+    const base = buildLobbyRoom();
+    base.phase = "input";
+    base.round = 1;
+    base.roundToken = 5;
+    base.constraint = "none";
+    base.isPaused = true;
+    base.roundTotalDurationMs = 45_000;
+    base.roundRemainingMs = 15_000;
+    base.roundEndsAt = null;
+    base.players["bot-2"] = {
+      id: "bot-2",
+      nickname: "BotLuna",
+      avatarEmoji: "🦉",
+      avatarColor: "sky",
+      score: 0,
+      streak: 0,
+      isHost: false,
+      isBot: true,
+      connected: true,
+      ready: true,
+      joinedMidRound: false,
+      validRounds: 0,
+      firstPlaceCount: 0,
+      bestRarityCount: null,
+    };
+    base.submissions[1] = {
+      "bot-1": {
+        playerId: "bot-1",
+        rawName: "Tamar",
+        normalizedName: "tamar",
+        submittedAt: Date.now() - 4000,
+      },
+    };
+    base.submittedPlayerIds = ["bot-1"];
+
+    const computeDelaySpy = vi.fn(() => 2000);
+    const pickGuessSpy = vi.fn(() => "עומר");
+    const mockBots = {
+      ...botsEngine,
+      computeBotDelayMs: computeDelaySpy,
+      pickBotGuess: pickGuessSpy,
+    };
+    vi.spyOn(botsLoader, "get").mockReturnValue(mockBots);
+    vi.spyOn(botsLoader, "load").mockResolvedValue(mockBots);
+
+    const { root, dispose, getLastBroadcastRoom } = await mountAndPromoteInputRound({
+      baseRoom: base,
+    });
+
+    // Only unsubmitted bot-2 is queued with 15s window
+    expect(pickGuessSpy).toHaveBeenCalledTimes(1);
+    expect(computeDelaySpy).toHaveBeenCalledWith(15, 0, 1);
+
+    // While paused, advancing time must NOT fire bot-2's submission
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(getLastBroadcastRoom()?.submissions[1]?.["bot-2"]).toBeUndefined();
+
+    // Unpause via host pause/resume button -> queued bot-2 fires after its 2000ms delay
+    const pauseResumeBtn = root.querySelector<HTMLButtonElement>("#btn-toggle-pause");
+    expect(pauseResumeBtn).not.toBeNull();
+    pauseResumeBtn?.click();
+
+    await vi.advanceTimersByTimeAsync(2100);
+    expect(getLastBroadcastRoom()?.submissions[1]?.["bot-2"]?.rawName).toBe("עומר");
+    expect(getLastBroadcastRoom()?.submissions[1]?.["bot-1"]?.rawName).toBe("Tamar");
+
+    dispose();
   });
 });
