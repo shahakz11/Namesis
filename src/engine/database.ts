@@ -691,8 +691,19 @@ type DefaultNamesDbLoader = (country: CountryCode) => Promise<NameDatabaseSource
 type UsNamesDbLoader = () => Promise<NameDatabaseSource>;
 
 const defaultDbPromises = new Map<CountryCode, Promise<NameDatabase>>();
+const loadedDbByCountry = new Map<CountryCode, NameDatabase>();
 let customDefaultDbLoader: DefaultNamesDbLoader | null = null;
 let customUsDbLoader: UsNamesDbLoader | null = null;
+
+/**
+ * Returns the already-loaded `NameDatabase` instance for `country` if one has
+ * resolved in this runtime, or `null` otherwise.
+ */
+export function getLoadedNameDatabase(
+  country: CountryCode = DEFAULT_COUNTRY_CODE,
+): NameDatabase | null {
+  return loadedDbByCountry.get(country) ?? null;
+}
 
 function loadCachedNameDatabase(
   country: CountryCode,
@@ -704,7 +715,11 @@ function loadCachedNameDatabase(
     return existing;
   }
   const pending = rawLoader()
-    .then((raw) => createNameDatabase(raw, { preNormalized, country }))
+    .then((raw) => {
+      const db = createNameDatabase(raw, { preNormalized, country });
+      loadedDbByCountry.set(country, db);
+      return db;
+    })
     .catch((err) => {
       if (defaultDbPromises.get(country) === pending) {
         defaultDbPromises.delete(country);
@@ -750,6 +765,7 @@ export function loadNameDatabaseForCountry(country: GameCountry = "IL"): Promise
  */
 export function __resetDefaultNameDatabaseForTests(loader?: DefaultNamesDbLoader | null): void {
   defaultDbPromises.clear();
+  loadedDbByCountry.clear();
   if (loader !== undefined) {
     customDefaultDbLoader = loader;
   }
@@ -761,6 +777,7 @@ export function __resetDefaultNameDatabaseForTests(loader?: DefaultNamesDbLoader
  */
 export function __resetUsNameDatabaseForTests(loader?: UsNamesDbLoader | null): void {
   defaultDbPromises.delete("US");
+  loadedDbByCountry.delete("US");
   if (loader !== undefined) {
     customUsDbLoader = loader;
   }

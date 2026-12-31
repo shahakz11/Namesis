@@ -10,7 +10,7 @@
 import { Eye, Lock, LockOpen, QrCode, TriangleAlert } from "lucide";
 import type { SoundController } from "@/audio";
 import { CANONICAL_ORIGIN } from "@/config/site";
-import { getLoadedNamesDb } from "@/data/namesMeta";
+import { getLoadedNamesDb, getLoadedNamesTable } from "@/data/namesMeta";
 import {
   DAILY_LAUNCH_DATE_KEY,
   DAILY_ROUNDS_COUNT,
@@ -417,8 +417,13 @@ export function createSessionController(shell: AppShellContext): SessionControll
     if (existing) {
       return existing;
     }
-    const loadedRaw = getLoadedNamesDb(country);
     const dbMod = databaseLoader.get();
+    const cachedLoadedDb = dbMod?.getLoadedNameDatabase(country) ?? null;
+    if (cachedLoadedDb) {
+      dbByCountry.set(country, cachedLoadedDb);
+      return cachedLoadedDb;
+    }
+    const loadedRaw = getLoadedNamesDb(country) ?? getLoadedNamesTable(country);
     if (loadedRaw && dbMod) {
       const created = dbMod.createNameDatabase(loadedRaw, { preNormalized: true, country });
       dbByCountry.set(country, created);
@@ -588,6 +593,7 @@ export function createSessionController(shell: AppShellContext): SessionControll
   let joinTimeoutHandle: number | null = null;
   let seatClaimTimeoutHandle: number | null = null;
   let hostStorageDebounceTimer: number | null = null;
+  let roundStartGuardGeneration = 0;
   let pendingHostStorageSave = false;
   let activeInviteModal: RoomInviteModalHandle | null = null;
   let activeHostShortcutsModal: ModalHandle | null = null;
@@ -1480,6 +1486,55 @@ export function createSessionController(shell: AppShellContext): SessionControll
         showToast(t("app.customRuleRequired"));
         return;
       }
+    }
+
+    const guardCountry = resolveGameCountry(room.settings.country);
+    if (connectivity.isOffline() && getSyncDb(guardCountry) === null) {
+      const targetRoomCode = room.code;
+      const targetPhase = room.phase;
+      const targetRoundSnapshot = room.round;
+      const startGen = ++roundStartGuardGeneration;
+      void ensureHostDb(guardCountry).then(
+        () => {
+          if (
+            isDisposed() ||
+            startGen !== roundStartGuardGeneration ||
+            !room ||
+            role !== "host" ||
+            room.code !== targetRoomCode ||
+            room.phase !== targetPhase ||
+            room.round !== targetRoundSnapshot ||
+            resolveGameCountry(room.settings.country) !== guardCountry
+          ) {
+            return;
+          }
+          startRound(targetRound);
+        },
+        (err) => {
+          if (
+            isDisposed() ||
+            startGen !== roundStartGuardGeneration ||
+            !room ||
+            role !== "host" ||
+            room.code !== targetRoomCode ||
+            resolveGameCountry(room.settings.country) !== guardCountry
+          ) {
+            return;
+          }
+          reportDiagnostic("ui.db_preload", err, {
+            failureStage: "offline_round_start_guard",
+            country: guardCountry,
+            errorKind: classifyErrorKind(err),
+          });
+          if (activeDailyChallenge) {
+            leaveToHome();
+          }
+          const msg = getNamesDbLoadErrToast();
+          showToast(msg);
+          announcePolite(msg);
+        },
+      );
+      return;
     }
 
     clearBotTimeouts();
@@ -3348,33 +3403,84 @@ export function createSessionController(shell: AppShellContext): SessionControll
       }
     };
 
-    const syncRoomEngine = roomEngineLoader.get();
-    const syncConstraints = constraintsLoader.get();
-    const syncDailyEngine = options.dailyChallenge ? dailyEngineLoader.get() : null;
-    if (syncRoomEngine && syncConstraints && (!options.dailyChallenge || syncDailyEngine)) {
-      finishCreateHostSession(syncRoomEngine, syncDailyEngine);
+    const resolveInitialSessionCountry = (): GameCountry => {
+      const preserved = !options.soloMode ? options.preserveFromSolo : undefined;
+      const currentPendingPreset = shell.getPendingRulePreset();
+      const presetToApply =
+        options.initialCustomPreset ??
+        (!options.soloMode &&
+        !options.dailyChallenge &&
+        !preserved &&
+        currentPendingPreset &&
+        currentPendingPreset.country === shell.getSelectedHomeCountry()
+          ? currentPendingPreset
+          : null);
+      return preserved
+        ? resolveGameCountry(preserved.settings.country)
+        : resolveGameCountry(
+            options.dailyChallenge?.country ??
+              presetToApply?.country ??
+              shell.getSelectedHomeCountry(),
+          );
+    };
+
+    const proceedCreateHostSession = (): void => {
+      const syncRoomEngine = roomEngineLoader.get();
+      const syncConstraints = constraintsLoader.get();
+      const syncDailyEngine = options.dailyChallenge ? dailyEngineLoader.get() : null;
+      if (syncRoomEngine && syncConstraints && (!options.dailyChallenge || syncDailyEngine)) {
+        finishCreateHostSession(syncRoomEngine, syncDailyEngine);
+        return;
+      }
+
+      const sessionGen = ++hostSessionGeneration;
+      scoringLoader.prefetch();
+      botsLoader.prefetch();
+      void Promise.all([
+        roomEngineLoader.load(),
+        constraintsLoader.load(),
+        options.dailyChallenge ? dailyEngineLoader.load() : Promise.resolve(null),
+      ]).then(
+        ([roomEngineMod, _constraintsMod, dailyEngineMod]) => {
+          if (isDisposed() || sessionGen !== hostSessionGeneration) return;
+          finishCreateHostSession(roomEngineMod, dailyEngineMod);
+        },
+        () => {
+          if (isDisposed() || sessionGen !== hostSessionGeneration) return;
+          showSessionLoadRecovery("recovery:session:create", () => {
+            createHostSession(options);
+          });
+        },
+      );
+    };
+
+    const initialSessionCountry = resolveInitialSessionCountry();
+    if (options.soloMode && connectivity.isOffline() && getSyncDb(initialSessionCountry) === null) {
+      const sessionGen = ++hostSessionGeneration;
+      void ensureHostDb(initialSessionCountry).then(
+        () => {
+          if (isDisposed() || sessionGen !== hostSessionGeneration) return;
+          proceedCreateHostSession();
+        },
+        (err) => {
+          if (isDisposed() || sessionGen !== hostSessionGeneration) return;
+          reportDiagnostic("ui.db_preload", err, {
+            failureStage: "offline_startup_guard",
+            country: initialSessionCountry,
+            errorKind: classifyErrorKind(err),
+          });
+          if (screen !== "home" || room !== null) {
+            leaveToHome();
+          }
+          const msg = getNamesDbLoadErrToast();
+          showToast(msg);
+          announcePolite(msg);
+        },
+      );
       return;
     }
 
-    const sessionGen = ++hostSessionGeneration;
-    scoringLoader.prefetch();
-    botsLoader.prefetch();
-    void Promise.all([
-      roomEngineLoader.load(),
-      constraintsLoader.load(),
-      options.dailyChallenge ? dailyEngineLoader.load() : Promise.resolve(null),
-    ]).then(
-      ([roomEngineMod, _constraintsMod, dailyEngineMod]) => {
-        if (isDisposed() || sessionGen !== hostSessionGeneration) return;
-        finishCreateHostSession(roomEngineMod, dailyEngineMod);
-      },
-      () => {
-        if (isDisposed() || sessionGen !== hostSessionGeneration) return;
-        showSessionLoadRecovery("recovery:session:create", () => {
-          createHostSession(options);
-        });
-      },
-    );
+    proceedCreateHostSession();
   };
 
   const resumeHostSession = (saved: SavedHostSession): void => {
@@ -4209,6 +4315,7 @@ export function createSessionController(shell: AppShellContext): SessionControll
   const teardownTransports = (): void => {
     transportGeneration += 1;
     hostSessionGeneration += 1;
+    roundStartGuardGeneration += 1;
     clearBotTimeouts();
     clearPendingBotGuesses();
     stopPhaseTimer();
