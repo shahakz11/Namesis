@@ -251,6 +251,12 @@ export const deferredHeCatalog = {
   "modals.daily.rankVsBots": "מקום {rank} מול הבוטים",
   "modals.daily.bestStreak": "שיא רצף: {count}",
   "modals.daily.closeSummaryAria": "סגירת סיכום האתגר היומי",
+  "modals.daily.reviewTitle": "צפייה בתשובות ({count} סיבובים)",
+  "modals.daily.reviewSubtitle": "תצוגה פרטית — לא נכללת בשיתוף",
+  "modals.daily.roundShort": "סיבוב {round}",
+  "modals.daily.noSubmission": "ללא הגשה",
+  "modals.daily.legacyDetailsUnavailable":
+    "פירוט התשובות לפי סיבובים נשמר עבור אתגרים יומיים שיושלמו מעתה ואילך.",
   "modals.daily.tierLegendary": "אגדי",
   "modals.daily.tierVeryRare": "נדיר מאוד",
   "modals.daily.tierRare": "נדיר",

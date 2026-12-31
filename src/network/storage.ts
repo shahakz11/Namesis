@@ -15,6 +15,7 @@ import {
   type GameCountry,
   type GameSettings,
   getOwnRecordValue,
+  isUnsafePropertyKey,
   isValidAvatarColor,
   isValidAvatarEmoji,
   isValidGameCountry,
@@ -24,6 +25,7 @@ import {
   isValidRoomState,
   type PlayerAvatar,
   type RoomState,
+  type SubmissionStatus,
   sanitizeRoomCode,
 } from "@/types";
 import {
@@ -749,7 +751,28 @@ const VALID_DAILY_OUTCOMES: ReadonlySet<string> = new Set<DailyRoundOutcome>([
   "miss",
 ]);
 
+const VALID_SUBMISSION_STATUSES: ReadonlySet<string> = new Set<SubmissionStatus>([
+  "valid",
+  "duplicate",
+  "invalid_constraint",
+  "not_found",
+  "no_submission",
+]);
+
+const MAX_DAILY_ROUND_NAME_LENGTH = 64;
+const MAX_DAILY_CONSTRAINT_ID_LENGTH = 64;
+
 export const MAX_DAILY_HISTORY_ENTRIES = 3650;
+
+export interface DailyRoundDetail {
+  constraintId: ConstraintId;
+  submittedName: string;
+  canonicalName: string;
+  count: number;
+  status: SubmissionStatus;
+  points: number;
+  outcome: DailyRoundOutcome;
+}
 
 export interface DailyChallengeResult {
   dateKey: string;
@@ -757,6 +780,7 @@ export interface DailyChallengeResult {
   score: number;
   rank: number;
   rounds: DailyRoundOutcome[];
+  roundDetails?: DailyRoundDetail[];
   completedAt: number;
 }
 
@@ -775,6 +799,7 @@ export interface DailyChallengeRecordInput {
   score: number;
   rank: number;
   rounds: readonly DailyRoundOutcome[];
+  roundDetails?: readonly DailyRoundDetail[];
 }
 
 export interface DailyChallengeRecordOutput {
@@ -801,6 +826,68 @@ export function sanitizeDailyRoundOutcome(value: unknown): DailyRoundOutcome {
   return "miss";
 }
 
+function sanitizeDailyRoundDetail(raw: unknown): DailyRoundDetail | null {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const obj = raw as Record<string, unknown>;
+  const constraintRaw = obj["constraintId"];
+  const submittedRaw = obj["submittedName"];
+  const canonicalRaw = obj["canonicalName"];
+  const count = obj["count"];
+  const statusRaw = obj["status"];
+  const points = obj["points"];
+  const outcomeRaw = obj["outcome"];
+
+  if (typeof constraintRaw !== "string") return null;
+  const constraintId = constraintRaw.trim();
+  if (
+    constraintId.length === 0 ||
+    constraintId.length > MAX_DAILY_CONSTRAINT_ID_LENGTH ||
+    isUnsafePropertyKey(constraintId)
+  ) {
+    return null;
+  }
+
+  if (typeof submittedRaw !== "string" || typeof canonicalRaw !== "string") return null;
+  const submittedName = submittedRaw.trim().slice(0, MAX_DAILY_ROUND_NAME_LENGTH);
+  const canonicalName = canonicalRaw.trim().slice(0, MAX_DAILY_ROUND_NAME_LENGTH);
+
+  if (!isNonNegativeSafeInt(count)) return null;
+  if (typeof statusRaw !== "string" || !VALID_SUBMISSION_STATUSES.has(statusRaw)) return null;
+  if (!isNonNegativeSafeInt(points)) return null;
+  if (typeof outcomeRaw !== "string" || !VALID_DAILY_OUTCOMES.has(outcomeRaw)) return null;
+
+  return {
+    constraintId: constraintId as ConstraintId,
+    submittedName,
+    canonicalName,
+    count,
+    status: statusRaw as SubmissionStatus,
+    points,
+    outcome: outcomeRaw as DailyRoundOutcome,
+  };
+}
+
+export function sanitizeDailyRoundDetails(
+  raw: unknown,
+  expectedLength?: number,
+): DailyRoundDetail[] | undefined {
+  if (!Array.isArray(raw) || raw.length === 0 || raw.length > 10) {
+    return undefined;
+  }
+  if (expectedLength !== undefined && raw.length !== expectedLength) {
+    return undefined;
+  }
+  const details: DailyRoundDetail[] = [];
+  for (const item of raw) {
+    const sanitized = sanitizeDailyRoundDetail(item);
+    if (!sanitized) {
+      return undefined;
+    }
+    details.push(sanitized);
+  }
+  return details;
+}
+
 function sanitizeDailyChallengeResult(raw: unknown): DailyChallengeResult | null {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
   const obj = raw as Record<string, unknown>;
@@ -818,12 +905,16 @@ function sanitizeDailyChallengeResult(raw: unknown): DailyChallengeResult | null
   if (!Array.isArray(roundsRaw) || roundsRaw.length === 0 || roundsRaw.length > 10) return null;
   if (!isNonNegativeSafeInt(completedAt)) return null;
 
+  const rounds = roundsRaw.map(sanitizeDailyRoundOutcome);
+  const roundDetails = sanitizeDailyRoundDetails(obj["roundDetails"], rounds.length);
+
   return {
     dateKey,
     puzzleNumber,
     score,
     rank,
-    rounds: roundsRaw.map(sanitizeDailyRoundOutcome),
+    rounds,
+    ...(roundDetails ? { roundDetails } : {}),
     completedAt,
   };
 }

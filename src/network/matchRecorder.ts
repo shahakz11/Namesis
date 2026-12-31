@@ -32,6 +32,7 @@ import {
   type SoloCareerStats,
   type SoloMatchRecordInput,
   type SoloMatchRecordResult,
+  sanitizeDailyRoundDetails,
   sanitizeDailyRoundOutcome,
   sanitizePlayerReconnectTokens,
   sanitizeRelayPlayerSenders,
@@ -189,6 +190,9 @@ export function recordDailyChallengeResult(
     };
   }
 
+  const rounds = input.rounds.map(sanitizeDailyRoundOutcome);
+  const roundDetails = sanitizeDailyRoundDetails(input.roundDetails, rounds.length);
+
   const result: DailyChallengeResult = {
     dateKey: input.dateKey,
     puzzleNumber: Math.max(1, Math.floor(input.puzzleNumber)),
@@ -200,7 +204,8 @@ export function recordDailyChallengeResult(
       typeof input.rank === "number" && Number.isFinite(input.rank) && input.rank >= 1
         ? Math.floor(input.rank)
         : 1,
-    rounds: input.rounds.map(sanitizeDailyRoundOutcome),
+    rounds,
+    ...(roundDetails ? { roundDetails } : {}),
     completedAt: safeNow,
   };
 
