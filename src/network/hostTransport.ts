@@ -1092,7 +1092,7 @@ export function createHostTransport(
 
   function handleRelayPollFailure(
     terminalStatus?: 403 | 404,
-    meta?: { httpStatus?: number; errorCode?: string; rttMs?: number },
+    meta?: { httpStatus?: number; errorCode?: string; rttMs?: number; requestId?: string },
   ): void {
     if (disposed) return;
     if (terminalStatus === 403 || terminalStatus === 404) {
@@ -1110,6 +1110,7 @@ export function createHostTransport(
             httpStatus: 404,
             errorCode: meta?.errorCode,
             rttMs: meta?.rttMs,
+            requestId: meta?.requestId,
           });
         }
         setStatus(terminalStatus === 403 ? "error" : "offline");
@@ -1129,6 +1130,7 @@ export function createHostTransport(
             httpStatus: meta?.httpStatus,
             errorCode: meta?.errorCode,
             rttMs: meta?.rttMs,
+            requestId: meta?.requestId,
           });
           setStatus("offline");
         }
@@ -1147,11 +1149,13 @@ export function createHostTransport(
     const pollToken = relayHostToken;
     const ackBatch = relayPendingAckIds.slice();
     await relayPoll.run(async () => {
+      let pollRequestId: string | undefined;
       try {
         const {
           response: res,
           rttMs,
           httpStatus,
+          requestId,
         } = await postRelayJsonWithTiming(
           transportOptions.relayFetch,
           transportOptions.relayEndpoint,
@@ -1163,11 +1167,12 @@ export function createHostTransport(
             ackIds: ackBatch.length > 0 ? ackBatch : undefined,
           },
         );
+        pollRequestId = requestId;
         if (disposed || pollCode !== currentCode || pollToken !== relayHostToken || !relayActive) {
           return;
         }
         if (!res) {
-          handleRelayPollFailure(undefined, { rttMs, errorCode: "NETWORK_ERROR" });
+          handleRelayPollFailure(undefined, { rttMs, errorCode: "NETWORK_ERROR", requestId });
           return;
         }
         if (res.status === 403 || res.status === 404) {
@@ -1184,11 +1189,11 @@ export function createHostTransport(
               // benign-catch: non-JSON 403 body falls through to standard poll failure
             }
           }
-          handleRelayPollFailure(res.status, { httpStatus: res.status, rttMs });
+          handleRelayPollFailure(res.status, { httpStatus: res.status, rttMs, requestId });
           return;
         }
         if (!res.ok) {
-          handleRelayPollFailure(undefined, { httpStatus, rttMs });
+          handleRelayPollFailure(undefined, { httpStatus, rttMs, requestId });
           return;
         }
         const data = (await res.json()) as {
@@ -1200,7 +1205,12 @@ export function createHostTransport(
           return;
         }
         if (!data?.ok || !Array.isArray(data.messages)) {
-          handleRelayPollFailure(undefined, { httpStatus, rttMs, errorCode: "INVALID_RESPONSE" });
+          handleRelayPollFailure(undefined, {
+            httpStatus,
+            rttMs,
+            errorCode: "INVALID_RESPONSE",
+            requestId,
+          });
           return;
         }
 
@@ -1228,9 +1238,13 @@ export function createHostTransport(
           transportMode: "relay",
           errorKind: classifyErrorKind(err),
           errorCode: "POLL_EXCEPTION",
+          ...(pollRequestId ? { requestId: pollRequestId } : {}),
         });
         if (!disposed && pollCode === currentCode && pollToken === relayHostToken && relayActive) {
-          handleRelayPollFailure(undefined, { errorCode: "POLL_EXCEPTION" });
+          handleRelayPollFailure(undefined, {
+            errorCode: "POLL_EXCEPTION",
+            requestId: pollRequestId,
+          });
         }
       }
     });
@@ -1312,7 +1326,7 @@ export function createHostTransport(
 
     const fallbackToPeer = (
       reason: TransportFallbackReason,
-      meta?: { httpStatus?: number; rttMs?: number },
+      meta?: { httpStatus?: number; rttMs?: number; requestId?: string },
     ): void => {
       if (isStaleSession()) return;
       emitDiagnostic({
@@ -1321,6 +1335,7 @@ export function createHostTransport(
         reason,
         httpStatus: meta?.httpStatus,
         rttMs: meta?.rttMs,
+        requestId: meta?.requestId,
       });
       relayHostToken = "";
       relayOpening = false;
@@ -1330,7 +1345,7 @@ export function createHostTransport(
 
     const reportRelayOpenFailure = (
       status: "offline" | "error" = "offline",
-      meta?: { httpStatus?: number; errorCode?: string; rttMs?: number },
+      meta?: { httpStatus?: number; errorCode?: string; rttMs?: number; requestId?: string },
     ): void => {
       if (isStaleSession()) return;
       const safeErrorCode = meta?.errorCode ? sanitizeDiagnosticCode(meta.errorCode) : undefined;
@@ -1340,6 +1355,7 @@ export function createHostTransport(
         httpStatus: meta?.httpStatus,
         errorCode: safeErrorCode,
         rttMs: meta?.rttMs,
+        requestId: meta?.requestId,
         terminalStatus: status,
       });
       if (!options.reportFailure && (eagerPeerFallback || activePeer !== null)) return;
@@ -1352,6 +1368,7 @@ export function createHostTransport(
             httpStatus: meta?.httpStatus,
             errorCode: safeErrorCode,
             rttMs: meta?.rttMs,
+            requestId: meta?.requestId,
           });
         }
         setStatus(status);
@@ -1391,6 +1408,7 @@ export function createHostTransport(
             response: pollRes,
             rttMs: pollRttMs,
             httpStatus: pollHttpStatus,
+            requestId: pollRequestId,
           } = await postRelayJsonWithTiming(
             transportOptions.relayFetch,
             transportOptions.relayEndpoint,
@@ -1405,7 +1423,11 @@ export function createHostTransport(
             return;
           }
           if (!pollRes) {
-            reportRelayOpenFailure("offline", { rttMs: pollRttMs, errorCode: "NETWORK_ERROR" });
+            reportRelayOpenFailure("offline", {
+              rttMs: pollRttMs,
+              errorCode: "NETWORK_ERROR",
+              requestId: pollRequestId,
+            });
             return;
           }
           type RelayPollResponse = {
@@ -1425,11 +1447,13 @@ export function createHostTransport(
               rttMs: pollRttMs,
               errorKind: classifyErrorKind(err),
               errorCode: "INVALID_JSON",
+              ...(pollRequestId ? { requestId: pollRequestId } : {}),
             });
             reportRelayOpenFailure(pollRes.status === 403 ? "error" : "offline", {
               httpStatus: pollHttpStatus,
               rttMs: pollRttMs,
               errorCode: "INVALID_JSON",
+              requestId: pollRequestId,
             });
             return;
           }
@@ -1467,6 +1491,7 @@ export function createHostTransport(
               httpStatus: pollHttpStatus,
               rttMs: pollRttMs,
               errorCode: pollData?.error,
+              requestId: pollRequestId,
             });
             return;
           }
@@ -1476,6 +1501,7 @@ export function createHostTransport(
           response: res,
           rttMs,
           httpStatus,
+          requestId,
         } = await postRelayJsonWithTiming(
           transportOptions.relayFetch,
           transportOptions.relayEndpoint,
@@ -1490,9 +1516,9 @@ export function createHostTransport(
         }
         if (!res) {
           if (canFallbackToPeer()) {
-            fallbackToPeer("relay_network_error", { rttMs });
+            fallbackToPeer("relay_network_error", { rttMs, requestId });
           } else {
-            reportRelayOpenFailure("offline", { rttMs, errorCode: "NETWORK_ERROR" });
+            reportRelayOpenFailure("offline", { rttMs, errorCode: "NETWORK_ERROR", requestId });
           }
           return;
         }
@@ -1510,6 +1536,7 @@ export function createHostTransport(
               httpStatus: 409,
               errorCode: "ROOM_CONFLICT",
               rttMs,
+              requestId,
               terminalStatus: "error",
             });
             destroyActivePeer();
@@ -1546,6 +1573,7 @@ export function createHostTransport(
             fallbackToPeer(res.status >= 500 ? "relay_http_error" : "relay_non_json", {
               httpStatus,
               rttMs,
+              requestId,
             });
             return;
           }
@@ -1553,6 +1581,7 @@ export function createHostTransport(
             httpStatus,
             rttMs,
             errorCode: parsedErrorCode,
+            requestId,
           });
           return;
         }
@@ -1563,6 +1592,7 @@ export function createHostTransport(
               httpStatus,
               rttMs,
               errorCode: "INVALID_RESPONSE",
+              requestId,
             });
             return;
           }
@@ -1574,11 +1604,17 @@ export function createHostTransport(
             rttMs,
             errorKind: classifyErrorKind(err),
             errorCode: "INVALID_JSON",
+            ...(requestId ? { requestId } : {}),
           });
           if (canFallbackToPeer()) {
-            fallbackToPeer("relay_non_json", { httpStatus, rttMs });
+            fallbackToPeer("relay_non_json", { httpStatus, rttMs, requestId });
           } else {
-            reportRelayOpenFailure("offline", { httpStatus, rttMs, errorCode: "INVALID_JSON" });
+            reportRelayOpenFailure("offline", {
+              httpStatus,
+              rttMs,
+              errorCode: "INVALID_JSON",
+              requestId,
+            });
           }
           return;
         }

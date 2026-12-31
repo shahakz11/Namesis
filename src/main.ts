@@ -17,6 +17,7 @@ import {
 } from "@/telemetry/bootBridge";
 import type { DiagnosticTelemetryOptions } from "@/telemetry/diagnostics";
 import type { TelemetryErrorKind } from "@/telemetry/errorReporter";
+import { getTelemetrySessionId } from "@/telemetry/rumState";
 import { mountNamesisApp } from "@/ui/app";
 import { createDeferredPwaInstallController } from "@/ui/deferredPwaInstall";
 import { createDeferredSwUpdateCoordinator } from "@/ui/deferredSwUpdate";
@@ -697,7 +698,7 @@ export function initAppBootstrap(options: BootstrapOptions = {}): () => void {
         void import("@/telemetry/rum")
           .then((mod) => {
             if (isDisposed || !mod) return;
-            disposeRum = mod.initRumTelemetry();
+            disposeRum = mod.initRumTelemetry({ sessionId: getTelemetrySessionId() });
           })
           .catch((err) => {
             reportDiagnostic("app.rum_init", err, {
