@@ -2036,6 +2036,7 @@ export function createSessionController(shell: AppShellContext): SessionControll
     room.roundEndsAt = null;
 
     broadcastHostRoom();
+    syncAmbientMusic();
     mountedView?.input?.patchRoom(room);
     mountedView?.input?.updateTimer(
       room.roundRemainingMs,
@@ -2069,6 +2070,7 @@ export function createSessionController(shell: AppShellContext): SessionControll
       resumeBotTimeouts();
     }
     broadcastHostRoom();
+    syncAmbientMusic();
     mountedView?.input?.patchRoom(room);
     mountedView?.input?.updateTimer(remainingMs, totalMs);
     mountedView?.input?.focusInput();
@@ -4961,6 +4963,21 @@ export function createSessionController(shell: AppShellContext): SessionControll
     });
   };
 
+  const syncAmbientMusic = (): void => {
+    const isHostOrSolo = screen === "room" && room !== null && (role === "host" || isSoloSession);
+    if (!isHostOrSolo || !room || room.isPaused) {
+      sound.stopMusic();
+      return;
+    }
+    if (room.phase === "lobby") {
+      sound.setMusicTrack("lobby");
+    } else if (room.phase === "input") {
+      sound.setMusicTrack("input");
+    } else {
+      sound.stopMusic();
+    }
+  };
+
   const syncScreenView = (): void => {
     const shouldPauseAurora = screen !== "home" && room !== null && room.phase !== "lobby";
     auroraLayer.dataset.auroraPaused = shouldPauseAurora ? "true" : "false";
@@ -4968,6 +4985,7 @@ export function createSessionController(shell: AppShellContext): SessionControll
     syncDocumentTitle();
     setRumScreenPhase(screen, room?.phase ?? null);
     swUpdate.setScreenPhase(screen, room?.phase ?? null);
+    syncAmbientMusic();
 
     if (screen === "home" || !room) {
       screenMountGeneration += 1;
@@ -6095,6 +6113,7 @@ export function createSessionController(shell: AppShellContext): SessionControll
     cancelPendingHostStorageSave();
     clearBlockedPlayersExpiryTimer();
     stopActiveConfetti();
+    sound.stopMusic();
     activeInviteModal = null;
     activeBlockedPlayersModal = null;
     unmountCurrentView();

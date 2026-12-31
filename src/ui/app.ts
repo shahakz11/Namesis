@@ -13,12 +13,14 @@ import {
   Keyboard,
   Maximize2,
   Minimize2,
+  Music,
   Volume2,
   VolumeX,
   WifiOff,
   X,
 } from "lucide";
 import type {
+  MusicTrack,
   PlayCueOptions,
   SoundContextState,
   SoundController,
@@ -795,6 +797,41 @@ export function mountNamesisApp(
     let soundDisposed = false;
     let unsubscribeInnerState: (() => void) | null = null;
     const stateListeners = new Set<SoundStateChangeListener>();
+    const clampVol = (value: number, fallback: number): number =>
+      Number.isFinite(value) ? Math.max(0, Math.min(1, value)) : fallback;
+    const isReducedMotion = (): boolean => {
+      try {
+        return (
+          typeof window !== "undefined" &&
+          typeof window.matchMedia === "function" &&
+          Boolean(window.matchMedia("(prefers-reduced-motion: reduce)").matches)
+        );
+      } catch {
+        // benign-catch: matchMedia may be unavailable in restricted environments
+        return false;
+      }
+    };
+    const readVol = (key: string, fallback: number): number => {
+      try {
+        if (typeof localStorage === "undefined") return fallback;
+        const raw = localStorage.getItem(key);
+        if (raw === null || raw.trim() === "") return fallback;
+        const parsed = Number.parseFloat(raw);
+        return Number.isFinite(parsed) ? clampVol(parsed, fallback) : fallback;
+      } catch {
+        // benign-catch: localStorage unavailable in restricted/private browsing
+        return fallback;
+      }
+    };
+    const persistVol = (key: string, val: number): void => {
+      try {
+        if (typeof localStorage !== "undefined") {
+          localStorage.setItem(key, String(clampVol(val, 0)));
+        }
+      } catch {
+        // benign-catch: ignore storage quota or private-browsing errors
+      }
+    };
     let muted = false;
     try {
       muted =
@@ -803,6 +840,9 @@ export function mountNamesisApp(
       // benign-catch: localStorage unavailable in restricted/private browsing
       muted = false;
     }
+    let sfxVolume = readVol("namesis_sfx_volume", 0.8);
+    let musicVolume = readVol("namesis_music_volume", isReducedMotion() ? 0 : 0.35);
+    let desiredTrack: MusicTrack = null;
     const persistMute = (next: boolean): void => {
       try {
         if (typeof localStorage !== "undefined") {
@@ -815,6 +855,11 @@ export function mountNamesisApp(
     const bindInnerController = (created: SoundController): SoundController => {
       controller = created;
       controller.setMuted(muted);
+      controller.setSfxVolume(sfxVolume);
+      controller.setMusicVolume(musicVolume);
+      if (desiredTrack !== null) {
+        controller.setMusicTrack(desiredTrack);
+      }
       unsubscribeInnerState = controller.onStateChange((state) => {
         for (const listener of [...stateListeners]) {
           try {
@@ -872,6 +917,36 @@ export function mountNamesisApp(
         persistMute(muted);
         return muted;
       },
+      getSfxVolume: () => (controller ? controller.getSfxVolume() : sfxVolume),
+      setSfxVolume: (next: number) => {
+        sfxVolume = clampVol(next, sfxVolume);
+        if (controller) {
+          controller.setSfxVolume(sfxVolume);
+        } else {
+          persistVol("namesis_sfx_volume", sfxVolume);
+        }
+      },
+      getMusicVolume: () => (controller ? controller.getMusicVolume() : musicVolume),
+      setMusicVolume: (next: number) => {
+        musicVolume = clampVol(next, musicVolume);
+        if (controller) {
+          controller.setMusicVolume(musicVolume);
+        } else {
+          persistVol("namesis_music_volume", musicVolume);
+        }
+      },
+      setMusicTrack: (track: MusicTrack) => {
+        desiredTrack = track;
+        if (controller) {
+          controller.setMusicTrack(track);
+        }
+      },
+      stopMusic: () => {
+        desiredTrack = null;
+        if (controller) {
+          controller.stopMusic();
+        }
+      },
       getState: () => (controller ? controller.getState() : "uninitialized"),
       onStateChange: (listener: SoundStateChangeListener) => {
         if (soundDisposed) return () => {};
@@ -884,11 +959,12 @@ export function mountNamesisApp(
         ensureController((ctrl) => ctrl.unlock());
       },
       play: (cue: AudioCue, options?: PlayCueOptions) => {
-        if (muted) return;
+        if (muted || sfxVolume <= 0) return;
         ensureController((ctrl) => ctrl.play(cue, options));
       },
       dispose: () => {
         soundDisposed = true;
+        desiredTrack = null;
         unsubscribeInnerState?.();
         unsubscribeInnerState = null;
         stateListeners.clear();
@@ -1448,19 +1524,214 @@ export function mountNamesisApp(
     id: "btn-mute",
     className:
       "min-h-[44px] min-w-[44px] rounded-xl glass-pill hover:bg-slate-800/90 text-slate-100 inline-flex items-center justify-center shrink-0 transition",
+    attrs: {
+      type: "button",
+      "aria-expanded": "false",
+      "aria-controls": "audio-popover",
+      "aria-haspopup": "dialog",
+      "aria-keyshortcuts": "Alt+M",
+    },
+  });
+
+  let audioPopoverOpen = false;
+
+  const audioPopoverTitle = el("p", {
+    id: "audio-popover-title",
+    className: "text-sm font-black text-white tracking-tight",
+  });
+
+  const audioPopoverCloseBtn = el(
+    "button",
+    {
+      id: "btn-audio-popover-close",
+      className:
+        "min-h-[44px] min-w-[44px] -my-2 -me-2 rounded-xl hover:bg-slate-800/90 text-slate-300 hover:text-white inline-flex items-center justify-center transition",
+      attrs: { type: "button" },
+    },
+    icon(X, "w-4 h-4"),
+  );
+
+  const audioMuteAllBtn = el("button", {
+    id: "btn-audio-mute-all",
+    className:
+      "min-h-[44px] w-full rounded-xl px-3.5 py-2 flex items-center justify-between gap-2 text-sm font-bold border transition",
     attrs: { type: "button", "aria-keyshortcuts": "Alt+M" },
   });
 
+  const audioMusicLabel = el("label", {
+    className: "text-xs font-bold text-slate-100 flex items-center gap-1.5",
+    attrs: { for: "slider-audio-music" },
+  });
+  const audioMusicPct = el("span", {
+    id: "audio-music-pct",
+    className: "tabular-nums text-xs font-black text-amber-300",
+    attrs: { dir: "ltr" },
+  });
+  const audioMusicHint = el("p", {
+    id: "audio-music-hint",
+    className: "text-[11px] text-slate-400 leading-snug",
+  });
+  const audioMusicSlider = el("input", {
+    id: "slider-audio-music",
+    className: "namesis-audio-slider",
+    attrs: {
+      type: "range",
+      min: 0,
+      max: 100,
+      step: 1,
+      "aria-describedby": "audio-music-hint",
+    },
+  });
+
+  const audioSfxLabel = el("label", {
+    className: "text-xs font-bold text-slate-100 flex items-center gap-1.5",
+    attrs: { for: "slider-audio-sfx" },
+  });
+  const audioSfxPct = el("span", {
+    id: "audio-sfx-pct",
+    className: "tabular-nums text-xs font-black text-emerald-300",
+    attrs: { dir: "ltr" },
+  });
+  const audioSfxSlider = el("input", {
+    id: "slider-audio-sfx",
+    className: "namesis-audio-slider",
+    attrs: {
+      type: "range",
+      min: 0,
+      max: 100,
+      step: 1,
+    },
+  });
+
+  const audioPopover = el(
+    "div",
+    {
+      id: "audio-popover",
+      className: "namesis-audio-popover rounded-2xl p-4 text-start space-y-3",
+      attrs: {
+        role: "dialog",
+        "aria-labelledby": "audio-popover-title",
+        hidden: true,
+      },
+    },
+    el(
+      "div",
+      { className: "flex items-center justify-between gap-2 pb-1 border-b border-slate-700/60" },
+      audioPopoverTitle,
+      audioPopoverCloseBtn,
+    ),
+    audioMuteAllBtn,
+    el(
+      "div",
+      { className: "space-y-0.5 pt-0.5" },
+      el(
+        "div",
+        { className: "flex items-center justify-between gap-2" },
+        audioMusicLabel,
+        audioMusicPct,
+      ),
+      audioMusicHint,
+      audioMusicSlider,
+    ),
+    el(
+      "div",
+      { className: "space-y-0.5" },
+      el(
+        "div",
+        { className: "flex items-center justify-between gap-2" },
+        audioSfxLabel,
+        audioSfxPct,
+      ),
+      audioSfxSlider,
+    ),
+  );
+
+  const audioAnchor = el("div", { className: "relative shrink-0" }, muteBtn, audioPopover);
+
   const syncMuteButton = (): void => {
     const muted = sound.isMuted();
-    syncToggleButton(muteBtn, {
-      pressed: muted,
-      ariaLabel: t("nav.mute"),
-      title: muted ? t("nav.unmuteTitle") : t("nav.muteTitle"),
+    const musicPct = Math.round(sound.getMusicVolume() * 100);
+    const sfxPct = Math.round(sound.getSfxVolume() * 100);
+    const effectivelySilent = muted || (musicPct === 0 && sfxPct === 0);
+
+    muteBtn.dataset.muted = String(muted);
+    muteBtn.setAttribute("aria-expanded", String(audioPopoverOpen));
+    syncActionButton(muteBtn, {
+      ariaLabel: t("nav.audioControls"),
+      title: t("nav.audioControlsTitle"),
     });
     muteBtn.replaceChildren(
-      icon(muted ? VolumeX : Volume2, muted ? "w-5 h-5 text-rose-300" : "w-5 h-5 text-emerald-300"),
+      icon(
+        effectivelySilent ? VolumeX : Volume2,
+        effectivelySilent ? "w-5 h-5 text-rose-300" : "w-5 h-5 text-emerald-300",
+      ),
     );
+
+    audioPopoverTitle.textContent = t("nav.audioPopoverTitle");
+    audioPopoverCloseBtn.setAttribute("aria-label", t("nav.audioCloseAria"));
+
+    const muteAllLabel = t("nav.audioMuteAll");
+    syncToggleButton(audioMuteAllBtn, {
+      pressed: muted,
+      ariaLabel: muteAllLabel,
+      title: muted ? t("nav.unmuteTitle") : t("nav.muteTitle"),
+    });
+    audioMuteAllBtn.className = muted
+      ? "min-h-[44px] w-full rounded-xl px-3.5 py-2 flex items-center justify-between gap-2 text-sm font-bold border bg-rose-500/20 border-rose-400/50 text-rose-100 hover:bg-rose-500/30 transition"
+      : "min-h-[44px] w-full rounded-xl px-3.5 py-2 flex items-center justify-between gap-2 text-sm font-bold border bg-slate-800/80 border-slate-600/60 text-slate-100 hover:bg-slate-700/80 transition";
+    audioMuteAllBtn.replaceChildren(
+      el(
+        "span",
+        { className: "inline-flex items-center gap-2" },
+        icon(
+          muted ? VolumeX : Volume2,
+          muted ? "w-4 h-4 text-rose-300" : "w-4 h-4 text-emerald-300",
+        ),
+        el("span", { text: muteAllLabel }),
+      ),
+      el("kbd", {
+        className:
+          "px-1.5 py-0.5 rounded-md bg-slate-950/70 border border-slate-600/60 text-[11px] font-semibold text-slate-300",
+        attrs: { dir: "ltr" },
+        text: "Alt+M",
+      }),
+    );
+
+    audioMusicLabel.replaceChildren(
+      icon(Music, "w-4 h-4 text-amber-300 shrink-0"),
+      el("span", { text: t("nav.audioMusicLabel") }),
+    );
+    audioMusicHint.textContent = t("nav.audioMusicHint");
+    audioMusicPct.textContent = `${musicPct}%`;
+    audioMusicSlider.value = String(musicPct);
+    audioMusicSlider.setAttribute("aria-valuetext", `${musicPct}%`);
+
+    audioSfxLabel.replaceChildren(
+      icon(Volume2, "w-4 h-4 text-emerald-300 shrink-0"),
+      el("span", { text: t("nav.audioSfxLabel") }),
+    );
+    audioSfxPct.textContent = `${sfxPct}%`;
+    audioSfxSlider.value = String(sfxPct);
+    audioSfxSlider.setAttribute("aria-valuetext", `${sfxPct}%`);
+  };
+
+  const closeAudioPopover = (opts: { restoreFocus?: boolean } = {}): void => {
+    if (!audioPopoverOpen) return;
+    audioPopoverOpen = false;
+    audioPopover.hidden = true;
+    muteBtn.setAttribute("aria-expanded", "false");
+    if (opts.restoreFocus && !disposed) {
+      muteBtn.focus({ preventScroll: true });
+    }
+  };
+
+  const openAudioPopover = (): void => {
+    if (disposed) return;
+    audioPopoverOpen = true;
+    syncMuteButton();
+    audioPopover.hidden = false;
+    muteBtn.setAttribute("aria-expanded", "true");
+    audioMuteAllBtn.focus({ preventScroll: true });
   };
 
   const toggleSoundMuted = (): void => {
@@ -1471,8 +1742,46 @@ export function mountNamesisApp(
 
   muteBtn.addEventListener("click", () => {
     sound.unlock();
+    if (audioPopoverOpen) {
+      closeAudioPopover({ restoreFocus: true });
+    } else {
+      openAudioPopover();
+    }
+  });
+
+  audioPopoverCloseBtn.addEventListener("click", () => {
+    closeAudioPopover({ restoreFocus: true });
+  });
+
+  audioMuteAllBtn.addEventListener("click", () => {
+    sound.unlock();
     toggleSoundMuted();
   });
+
+  audioMusicSlider.addEventListener("input", () => {
+    sound.unlock();
+    const nextPct = Number(audioMusicSlider.value);
+    sound.setMusicVolume(nextPct / 100);
+    syncMuteButton();
+  });
+
+  audioSfxSlider.addEventListener("input", () => {
+    sound.unlock();
+    const nextPct = Number(audioSfxSlider.value);
+    sound.setSfxVolume(nextPct / 100);
+    syncMuteButton();
+  });
+
+  const onAudioPopoverOutsidePointerDown = (ev: Event): void => {
+    if (!audioPopoverOpen || disposed) return;
+    const target = ev.target;
+    if (target instanceof Node && audioAnchor.contains(target)) {
+      return;
+    }
+    closeAudioPopover();
+  };
+  document.addEventListener("pointerdown", onAudioPopoverOutsidePointerDown);
+
   syncMuteButton();
 
   let singleKeyShortcutsEnabled = loadSingleKeyShortcutsEnabled();
@@ -1735,7 +2044,7 @@ export function mountNamesisApp(
     langSwitcherBtn,
     helpBtn,
     hostShortcutsBtn,
-    muteBtn,
+    audioAnchor,
     fullscreenBtn,
   );
 
@@ -1855,6 +2164,16 @@ export function mountNamesisApp(
 
   const onGlobalKeyDown = (ev: KeyboardEvent): void => {
     if (ev.repeat) return;
+    if (
+      ev.key === "Escape" &&
+      audioPopoverOpen &&
+      !activeModal &&
+      !modalRoot.querySelector("dialog[open]")
+    ) {
+      ev.preventDefault();
+      closeAudioPopover({ restoreFocus: true });
+      return;
+    }
     const target =
       ev.target instanceof HTMLElement
         ? ev.target
@@ -1862,6 +2181,7 @@ export function mountNamesisApp(
           ? document.activeElement
           : null;
     const tag = target?.tagName?.toLowerCase();
+    const isRangeInput = tag === "input" && (target as HTMLInputElement).type === "range";
     const isEditableTarget =
       tag === "input" ||
       tag === "textarea" ||
@@ -1881,7 +2201,7 @@ export function mountNamesisApp(
       ) {
         return;
       }
-      if (isEditableTarget) {
+      if (isEditableTarget && !(isAltOnly && isMuteKey && isRangeInput)) {
         return;
       }
       ev.preventDefault();
@@ -2929,6 +3249,8 @@ export function mountNamesisApp(
     }
     modalGeneration += 1;
     disarmAudioUnlockListeners();
+    closeAudioPopover();
+    document.removeEventListener("pointerdown", onAudioPopoverOutsidePointerDown);
     document.removeEventListener("visibilitychange", onVisibilityChange);
     unsubscribeAudioState();
     document.removeEventListener("fullscreenchange", onFullscreenChange);

@@ -1,5 +1,14 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { ALL_AUDIO_CUES, AUDIO_MUTE_STORAGE_KEY, createSoundController } from "@/audio";
+import {
+  ALL_AUDIO_CUES,
+  AUDIO_MUSIC_VOLUME_STORAGE_KEY,
+  AUDIO_MUTE_STORAGE_KEY,
+  AUDIO_SFX_VOLUME_STORAGE_KEY,
+  clampAudioVolume,
+  createSoundController,
+  DEFAULT_MUSIC_VOLUME,
+  DEFAULT_SFX_VOLUME,
+} from "@/audio";
 
 interface MockOscillator {
   type: OscillatorType;
@@ -12,9 +21,17 @@ interface MockOscillator {
 interface MockGain {
   gain: {
     setValueAtTime: ReturnType<typeof vi.fn>;
+    setTargetAtTime: ReturnType<typeof vi.fn>;
     linearRampToValueAtTime: ReturnType<typeof vi.fn>;
     exponentialRampToValueAtTime: ReturnType<typeof vi.fn>;
   };
+  connect: ReturnType<typeof vi.fn>;
+  disconnect: ReturnType<typeof vi.fn>;
+}
+
+interface MockFilter {
+  type: BiquadFilterType;
+  frequency: { setValueAtTime: ReturnType<typeof vi.fn> };
   connect: ReturnType<typeof vi.fn>;
 }
 
@@ -24,9 +41,10 @@ class MockAudioContext {
   static instances: MockAudioContext[] = [];
   state: MockAudioState = "suspended";
   currentTime = 1.5;
-  destination = {};
+  destination = { kind: "destination" };
   oscillators: MockOscillator[] = [];
   gains: MockGain[] = [];
+  filters: MockFilter[] = [];
   stateChangeListeners = new Set<EventListener>();
 
   addEventListener = vi.fn((type: string, listener: EventListener) => {
@@ -77,13 +95,25 @@ class MockAudioContext {
     const g: MockGain = {
       gain: {
         setValueAtTime: vi.fn(),
+        setTargetAtTime: vi.fn(),
         linearRampToValueAtTime: vi.fn(),
         exponentialRampToValueAtTime: vi.fn(),
       },
       connect: vi.fn(),
+      disconnect: vi.fn(),
     };
     this.gains.push(g);
     return g;
+  });
+
+  createBiquadFilter = vi.fn(() => {
+    const f: MockFilter = {
+      type: "lowpass",
+      frequency: { setValueAtTime: vi.fn() },
+      connect: vi.fn(),
+    };
+    this.filters.push(f);
+    return f;
   });
 
   constructor() {
@@ -92,33 +122,94 @@ class MockAudioContext {
 }
 
 const originalAudioContext = (globalThis as Record<string, unknown>)["AudioContext"];
+const originalMatchMedia = typeof window !== "undefined" ? window.matchMedia : undefined;
+const originalVisibilityDescriptor =
+  typeof document !== "undefined"
+    ? Object.getOwnPropertyDescriptor(document, "visibilityState")
+    : undefined;
 
-describe("SoundController (Web Audio synthesizer)", () => {
+function setDocumentVisibilityState(state: DocumentVisibilityState): void {
+  Object.defineProperty(document, "visibilityState", {
+    configurable: true,
+    get: () => state,
+  });
+}
+
+function mockReducedMotion(matches: boolean): void {
+  Object.defineProperty(window, "matchMedia", {
+    configurable: true,
+    writable: true,
+    value: vi.fn((query: string) => ({
+      matches: query.includes("prefers-reduced-motion") ? matches : false,
+      media: query,
+      onchange: null,
+      addListener: vi.fn(),
+      removeListener: vi.fn(),
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+      dispatchEvent: vi.fn(),
+    })),
+  });
+}
+
+describe("SoundController (Web Audio synthesizer & dual-channel ambient music)", () => {
   beforeEach(() => {
     MockAudioContext.instances = [];
     localStorage.clear();
     (globalThis as Record<string, unknown>)["AudioContext"] = MockAudioContext;
+    if (typeof window !== "undefined") {
+      mockReducedMotion(false);
+    }
+    if (typeof document !== "undefined") {
+      setDocumentVisibilityState("visible");
+    }
   });
 
   afterEach(() => {
+    vi.useRealTimers();
     if (originalAudioContext === undefined) {
       delete (globalThis as Record<string, unknown>)["AudioContext"];
     } else {
       (globalThis as Record<string, unknown>)["AudioContext"] = originalAudioContext;
     }
+    if (typeof window !== "undefined") {
+      Object.defineProperty(window, "matchMedia", {
+        configurable: true,
+        writable: true,
+        value: originalMatchMedia,
+      });
+    }
+    if (typeof document !== "undefined") {
+      if (originalVisibilityDescriptor) {
+        Object.defineProperty(document, "visibilityState", originalVisibilityDescriptor);
+      } else {
+        setDocumentVisibilityState("visible");
+      }
+    }
     vi.restoreAllMocks();
   });
 
-  it("persists and restores mute state via localStorage", () => {
+  it("persists and restores mute state and SFX/Music volumes via localStorage", () => {
     const ctrl1 = createSoundController();
     expect(ctrl1.isMuted()).toBe(false);
+    expect(ctrl1.getSfxVolume()).toBe(DEFAULT_SFX_VOLUME);
+    expect(ctrl1.getMusicVolume()).toBe(DEFAULT_MUSIC_VOLUME);
 
     ctrl1.setMuted(true);
+    ctrl1.setSfxVolume(0.65);
+    ctrl1.setMusicVolume(0.25);
+
     expect(ctrl1.isMuted()).toBe(true);
+    expect(ctrl1.getSfxVolume()).toBe(0.65);
+    expect(ctrl1.getMusicVolume()).toBe(0.25);
     expect(localStorage.getItem(AUDIO_MUTE_STORAGE_KEY)).toBe("true");
+    expect(localStorage.getItem(AUDIO_SFX_VOLUME_STORAGE_KEY)).toBe("0.65");
+    expect(localStorage.getItem(AUDIO_MUSIC_VOLUME_STORAGE_KEY)).toBe("0.25");
 
     const ctrl2 = createSoundController();
     expect(ctrl2.isMuted()).toBe(true);
+    expect(ctrl2.getSfxVolume()).toBe(0.65);
+    expect(ctrl2.getMusicVolume()).toBe(0.25);
 
     expect(ctrl2.toggleMuted()).toBe(false);
     expect(localStorage.getItem(AUDIO_MUTE_STORAGE_KEY)).toBe("false");
@@ -127,8 +218,55 @@ describe("SoundController (Web Audio synthesizer)", () => {
     ctrl2.dispose();
   });
 
-  it("lazily creates and resumes suspended AudioContext on unlock()", () => {
+  it("clamps SFX and Music volumes to [0, 1] and ignores non-finite values", () => {
+    expect(clampAudioVolume(-0.5)).toBe(0);
+    expect(clampAudioVolume(1.8)).toBe(1);
+    expect(clampAudioVolume(Number.NaN, 0.4)).toBe(0.4);
+    expect(clampAudioVolume(Number.POSITIVE_INFINITY, 0.6)).toBe(0.6);
+
     const ctrl = createSoundController();
+    ctrl.setSfxVolume(-2);
+    expect(ctrl.getSfxVolume()).toBe(0);
+    ctrl.setSfxVolume(3.5);
+    expect(ctrl.getSfxVolume()).toBe(1);
+    ctrl.setSfxVolume(Number.NaN);
+    expect(ctrl.getSfxVolume()).toBe(1);
+
+    ctrl.setMusicVolume(-0.2);
+    expect(ctrl.getMusicVolume()).toBe(0);
+    ctrl.setMusicVolume(9);
+    expect(ctrl.getMusicVolume()).toBe(1);
+    ctrl.setMusicVolume(Number.NEGATIVE_INFINITY);
+    expect(ctrl.getMusicVolume()).toBe(1);
+
+    ctrl.dispose();
+  });
+
+  it("defaults ambient music to 0% when prefers-reduced-motion: reduce is active while allowing manual opt-in", () => {
+    mockReducedMotion(true);
+
+    const ctrl = createSoundController();
+    expect(ctrl.getMusicVolume()).toBe(0);
+    expect(ctrl.getSfxVolume()).toBe(DEFAULT_SFX_VOLUME);
+
+    // Manual opt-in via Music slider persists and restores on next load
+    ctrl.setMusicVolume(0.4);
+    expect(ctrl.getMusicVolume()).toBe(0.4);
+    expect(localStorage.getItem(AUDIO_MUSIC_VOLUME_STORAGE_KEY)).toBe("0.4");
+
+    const ctrlAfterReload = createSoundController();
+    expect(ctrlAfterReload.getMusicVolume()).toBe(0.4);
+
+    ctrl.dispose();
+    ctrlAfterReload.dispose();
+  });
+
+  it("lazily creates dual-channel gain bus and resumes suspended AudioContext on unlock()", () => {
+    const ctrl = createSoundController();
+    expect(MockAudioContext.instances).toHaveLength(0);
+
+    // Setting music track before unlock must NOT instantiate AudioContext (autoplay compliance)
+    ctrl.setMusicTrack("lobby");
     expect(MockAudioContext.instances).toHaveLength(0);
 
     ctrl.unlock();
@@ -136,6 +274,12 @@ describe("SoundController (Web Audio synthesizer)", () => {
     const ctx = MockAudioContext.instances[0]!;
     expect(ctx.resume).toHaveBeenCalledTimes(1);
     expect(ctx.state).toBe("running");
+
+    // Bus topology: masterGain -> destination, sfxGain -> masterGain, musicGain -> masterGain
+    const [masterGain, sfxGain, musicGain] = ctx.gains;
+    expect(masterGain?.connect).toHaveBeenCalledWith(ctx.destination);
+    expect(sfxGain?.connect).toHaveBeenCalledWith(masterGain);
+    expect(musicGain?.connect).toHaveBeenCalledWith(masterGain);
 
     // Calling unlock again when already running does not create a second context or re-resume
     ctrl.unlock();
@@ -145,10 +289,13 @@ describe("SoundController (Web Audio synthesizer)", () => {
     ctrl.dispose();
   });
 
-  it("synthesizes all 9 cues cleanly with smooth gain envelopes", () => {
+  it("routes all 9 cues through sfxGain -> masterGain -> destination with smooth gain envelopes", () => {
     const ctrl = createSoundController();
     ctrl.unlock();
     const ctx = MockAudioContext.instances[0]!;
+    const [masterGain, sfxGain] = ctx.gains;
+    expect(masterGain).toBeDefined();
+    expect(sfxGain).toBeDefined();
 
     for (const cue of ALL_AUDIO_CUES) {
       const beforeCount = ctx.oscillators.length;
@@ -156,12 +303,15 @@ describe("SoundController (Web Audio synthesizer)", () => {
       expect(ctx.oscillators.length).toBeGreaterThan(beforeCount);
     }
 
-    // Verify smooth envelope applied to every generated gain node
-    for (const g of ctx.gains) {
+    // Verify smooth envelope applied to every note gain node (indices >= 3 after master/sfx/music)
+    const noteGains = ctx.gains.slice(3);
+    expect(noteGains.length).toBeGreaterThan(0);
+    for (const g of noteGains) {
       expect(g.gain.setValueAtTime).toHaveBeenCalled();
       expect(g.gain.linearRampToValueAtTime).toHaveBeenCalled();
       expect(g.gain.exponentialRampToValueAtTime).toHaveBeenCalled();
-      expect(g.connect).toHaveBeenCalledWith(ctx.destination);
+      expect(g.connect).toHaveBeenCalledWith(sfxGain);
+      expect(g.connect).not.toHaveBeenCalledWith(ctx.destination);
     }
 
     // Verify reveal_step shifts pitch upward with stepIndex and clamps high values safely
@@ -182,6 +332,81 @@ describe("SoundController (Web Audio synthesizer)", () => {
     ctrl.dispose();
   });
 
+  it("synthesizes procedural lobby and input loops after unlock, ducks on timer_urgent/reveal_step, and fades on visibilitychange", () => {
+    vi.useFakeTimers();
+    const ctrl = createSoundController();
+    ctrl.setMusicTrack("lobby");
+    expect(MockAudioContext.instances).toHaveLength(0);
+
+    ctrl.unlock();
+    const ctx = MockAudioContext.instances[0]!;
+    const [, , musicGain] = ctx.gains;
+    expect(musicGain).toBeDefined();
+
+    // Lobby loop schedules procedural notes immediately on unlock
+    const lobbyOscCount = ctx.oscillators.length;
+    expect(lobbyOscCount).toBeGreaterThan(0);
+
+    // Advancing clock + timers schedules additional loop notes
+    ctx.currentTime += 0.5;
+    vi.advanceTimersByTime(150);
+    expect(ctx.oscillators.length).toBeGreaterThan(lobbyOscCount);
+
+    // Switch to input pulse
+    const beforeInputCount = ctx.oscillators.length;
+    ctrl.setMusicTrack("input");
+    expect(ctx.oscillators.length).toBeGreaterThan(beforeInputCount);
+
+    // Subtle ducking on timer_urgent and recovery after ducking window
+    musicGain!.gain.setTargetAtTime.mockClear();
+    ctrl.play("timer_urgent");
+    const duckTargets = musicGain!.gain.setTargetAtTime.mock.calls.map((c) => c[0] as number);
+    expect(duckTargets.some((v) => v > 0 && v < DEFAULT_MUSIC_VOLUME)).toBe(true);
+
+    vi.advanceTimersByTime(400);
+    const afterRecoveryTargets = musicGain!.gain.setTargetAtTime.mock.calls.map(
+      (c) => c[0] as number,
+    );
+    expect(afterRecoveryTargets[afterRecoveryTargets.length - 1]).toBeCloseTo(
+      DEFAULT_MUSIC_VOLUME,
+      3,
+    );
+
+    // Tab hidden fades music to 0 and stops scheduling new loop notes
+    musicGain!.gain.setTargetAtTime.mockClear();
+    const countBeforeHide = ctx.oscillators.length;
+    setDocumentVisibilityState("hidden");
+    document.dispatchEvent(new Event("visibilitychange"));
+    expect(musicGain!.gain.setTargetAtTime).toHaveBeenCalledWith(
+      0,
+      expect.any(Number),
+      expect.any(Number),
+    );
+    ctx.currentTime += 1.0;
+    vi.advanceTimersByTime(500);
+    expect(ctx.oscillators.length).toBe(countBeforeHide);
+
+    // Tab visible resumes loop scheduling
+    setDocumentVisibilityState("visible");
+    document.dispatchEvent(new Event("visibilitychange"));
+    expect(ctx.oscillators.length).toBeGreaterThan(countBeforeHide);
+
+    // stopMusic stops scheduling and fades musicGain to 0
+    musicGain!.gain.setTargetAtTime.mockClear();
+    const countBeforeStop = ctx.oscillators.length;
+    ctrl.stopMusic();
+    expect(musicGain!.gain.setTargetAtTime).toHaveBeenCalledWith(
+      0,
+      expect.any(Number),
+      expect.any(Number),
+    );
+    ctx.currentTime += 1.0;
+    vi.advanceTimersByTime(500);
+    expect(ctx.oscillators.length).toBe(countBeforeStop);
+
+    ctrl.dispose();
+  });
+
   it("does not emit notes or instantiate AudioContext while muted", () => {
     const ctrl = createSoundController();
     ctrl.setMuted(true);
@@ -198,25 +423,36 @@ describe("SoundController (Web Audio synthesizer)", () => {
 
     const ctrl = createSoundController();
     expect(() => ctrl.unlock()).not.toThrow();
+    expect(() => ctrl.setMusicTrack("lobby")).not.toThrow();
     for (const cue of ALL_AUDIO_CUES) {
       expect(() => ctrl.play(cue)).not.toThrow();
     }
+    expect(() => ctrl.stopMusic()).not.toThrow();
     expect(() => ctrl.dispose()).not.toThrow();
   });
 
-  it("closes AudioContext on dispose() and ignores subsequent play/unlock calls", () => {
+  it("closes AudioContext, disconnects bus nodes, and clears timers on dispose()", () => {
+    vi.useFakeTimers();
     const ctrl = createSoundController();
+    ctrl.setMusicTrack("lobby");
     ctrl.play("join");
     const ctx = MockAudioContext.instances[0]!;
+    const [masterGain, sfxGain, musicGain] = ctx.gains;
     const oscCountBeforeDispose = ctx.oscillators.length;
 
     ctrl.dispose();
     expect(ctx.close).toHaveBeenCalledTimes(1);
     expect(ctx.state).toBe("closed");
+    expect(masterGain?.disconnect).toHaveBeenCalledTimes(1);
+    expect(sfxGain?.disconnect).toHaveBeenCalledTimes(1);
+    expect(musicGain?.disconnect).toHaveBeenCalledTimes(1);
 
-    // Subsequent calls are clean no-ops
+    // Subsequent calls and timer ticks are clean no-ops
+    ctx.currentTime += 1.0;
+    vi.advanceTimersByTime(500);
     ctrl.unlock();
     ctrl.play("podium_fanfare");
+    ctrl.setMusicTrack("input");
     expect(MockAudioContext.instances).toHaveLength(1);
     expect(ctx.oscillators.length).toBe(oscCountBeforeDispose);
 
@@ -238,6 +474,10 @@ describe("SoundController (Web Audio synthesizer)", () => {
     expect(ctrl.isMuted()).toBe(true);
     expect(() => ctrl.toggleMuted()).not.toThrow();
     expect(ctrl.isMuted()).toBe(false);
+    expect(() => ctrl.setSfxVolume(0.5)).not.toThrow();
+    expect(() => ctrl.setMusicVolume(0.5)).not.toThrow();
+    expect(ctrl.getSfxVolume()).toBe(0.5);
+    expect(ctrl.getMusicVolume()).toBe(0.5);
     ctrl.dispose();
   });
 

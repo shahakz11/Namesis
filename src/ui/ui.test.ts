@@ -1330,9 +1330,10 @@ describe("XSS-Safe Rendering, Focus Stability & Accessibility", () => {
   it("suppresses global Alt+M mute shortcut while a modal dialog is open", () => {
     const dispose = mountNamesisApp(root);
     const muteBtn = root.querySelector<HTMLButtonElement>("#btn-mute")!;
+    const muteAllBtn = root.querySelector<HTMLButtonElement>("#btn-audio-mute-all")!;
     const helpBtn = root.querySelector<HTMLButtonElement>("#btn-how-to-play")!;
 
-    expect(muteBtn.getAttribute("aria-pressed")).toBe("false");
+    expect(muteAllBtn.getAttribute("aria-pressed")).toBe("false");
 
     // Open How-to-Play modal and press Alt+M -> mute state must NOT change
     helpBtn.click();
@@ -1346,7 +1347,7 @@ describe("XSS-Safe Rendering, Focus Stability & Accessibility", () => {
       cancelable: true,
     });
     document.dispatchEvent(modalKeyEv);
-    expect(muteBtn.getAttribute("aria-pressed")).toBe("false");
+    expect(muteAllBtn.getAttribute("aria-pressed")).toBe("false");
     expect(modalKeyEv.defaultPrevented).toBe(false);
 
     // Close modal via Escape -> Alt+M shortcut works again
@@ -1361,7 +1362,8 @@ describe("XSS-Safe Rendering, Focus Stability & Accessibility", () => {
       cancelable: true,
     });
     document.dispatchEvent(postCloseEv);
-    expect(muteBtn.getAttribute("aria-pressed")).toBe("true");
+    expect(muteAllBtn.getAttribute("aria-pressed")).toBe("true");
+    expect(muteBtn.dataset.muted).toBe("true");
     expect(postCloseEv.defaultPrevented).toBe(true);
 
     dispose();
@@ -1371,12 +1373,13 @@ describe("XSS-Safe Rendering, Focus Stability & Accessibility", () => {
     vi.useFakeTimers();
     const dispose = mountNamesisApp(root);
     const muteBtn = root.querySelector<HTMLButtonElement>("#btn-mute")!;
+    const muteAllBtn = root.querySelector<HTMLButtonElement>("#btn-audio-mute-all")!;
     const soloBtn = root.querySelector<HTMLButtonElement>("#btn-solo-quick-play")!;
 
     // Metadata communicates Alt+M shortcut
     expect(muteBtn.getAttribute("aria-keyshortcuts")).toBe("Alt+M");
-    expect(muteBtn.getAttribute("title")).toBe("השתק צלילים (Alt+M)");
-    expect(muteBtn.getAttribute("aria-pressed")).toBe("false");
+    expect(muteBtn.getAttribute("title")).toBe("בקרת שמע (Alt+M להשתקה)");
+    expect(muteAllBtn.getAttribute("aria-pressed")).toBe("false");
 
     // Bare single-character presses (m, M, Hebrew צ) on a focused non-editable control must NOT toggle mute
     soloBtn.focus();
@@ -1387,7 +1390,7 @@ describe("XSS-Safe Rendering, Focus Stability & Accessibility", () => {
     ]) {
       const ev = new KeyboardEvent("keydown", { ...init, bubbles: true, cancelable: true });
       soloBtn.dispatchEvent(ev);
-      expect(muteBtn.getAttribute("aria-pressed")).toBe("false");
+      expect(muteAllBtn.getAttribute("aria-pressed")).toBe("false");
       expect(ev.defaultPrevented).toBe(false);
     }
 
@@ -1400,7 +1403,7 @@ describe("XSS-Safe Rendering, Focus Stability & Accessibility", () => {
     ]) {
       const ev = new KeyboardEvent("keydown", { ...init, bubbles: true, cancelable: true });
       soloBtn.dispatchEvent(ev);
-      expect(muteBtn.getAttribute("aria-pressed")).toBe("false");
+      expect(muteAllBtn.getAttribute("aria-pressed")).toBe("false");
       expect(ev.defaultPrevented).toBe(false);
     }
 
@@ -1413,8 +1416,8 @@ describe("XSS-Safe Rendering, Focus Stability & Accessibility", () => {
       cancelable: true,
     });
     soloBtn.dispatchEvent(macOptionMEv);
-    expect(muteBtn.getAttribute("aria-pressed")).toBe("true");
-    expect(muteBtn.getAttribute("title")).toBe("הפעל צלילים (Alt+M)");
+    expect(muteAllBtn.getAttribute("aria-pressed")).toBe("true");
+    expect(muteAllBtn.getAttribute("title")).toBe("הפעל צלילים (Alt+M)");
     expect(macOptionMEv.defaultPrevented).toBe(true);
 
     // Fallback key match (Hebrew צ without code) also toggles mute when Alt is held
@@ -1425,8 +1428,8 @@ describe("XSS-Safe Rendering, Focus Stability & Accessibility", () => {
       cancelable: true,
     });
     soloBtn.dispatchEvent(hebrewAltEv);
-    expect(muteBtn.getAttribute("aria-pressed")).toBe("false");
-    expect(muteBtn.getAttribute("title")).toBe("השתק צלילים (Alt+M)");
+    expect(muteAllBtn.getAttribute("aria-pressed")).toBe("false");
+    expect(muteAllBtn.getAttribute("title")).toBe("השתק צלילים (Alt+M)");
     expect(hebrewAltEv.defaultPrevented).toBe(true);
 
     // Start a Solo round and verify Alt+M does NOT toggle mute when dispatched inside #inp-guess
@@ -1446,7 +1449,7 @@ describe("XSS-Safe Rendering, Focus Stability & Accessibility", () => {
       cancelable: true,
     });
     guessInput.dispatchEvent(insideInputEv);
-    expect(muteBtn.getAttribute("aria-pressed")).toBe("false");
+    expect(muteAllBtn.getAttribute("aria-pressed")).toBe("false");
     expect(insideInputEv.defaultPrevented).toBe(false);
 
     dispose();
@@ -1527,7 +1530,9 @@ describe("XSS-Safe Rendering, Focus Stability & Accessibility", () => {
     const muteBtn = root.querySelector<HTMLButtonElement>("#btn-mute");
     expect(muteBtn?.className).toContain("min-h-[44px]");
     muteBtn!.click();
-    expect(muteBtn?.getAttribute("aria-pressed")).toBe("true");
+    const muteAllBtn = root.querySelector<HTMLButtonElement>("#btn-audio-mute-all")!;
+    muteAllBtn.click();
+    expect(muteAllBtn.getAttribute("aria-pressed")).toBe("true");
     expect(root.querySelector("#inp-guess")).toBe(guessInput);
 
     // Type and submit a valid Israeli name
@@ -7046,10 +7051,13 @@ describe("WCAG 2.2 AA & Hebrew ARIA Remediation", () => {
     expect(nickInput?.getAttribute("enterkeyhint")).toBe("go");
 
     const muteBtn = root.querySelector<HTMLButtonElement>("#btn-mute")!;
+    const muteAllBtn = root.querySelector<HTMLButtonElement>("#btn-audio-mute-all")!;
     expect(muteBtn.getAttribute("aria-keyshortcuts")).toBe("Alt+M");
-    expect(muteBtn.getAttribute("title")).toBe("השתק צלילים (Alt+M)");
+    expect(muteBtn.getAttribute("title")).toBe("בקרת שמע (Alt+M להשתקה)");
     muteBtn.click();
-    expect(muteBtn.getAttribute("title")).toBe("הפעל צלילים (Alt+M)");
+    expect(muteAllBtn.getAttribute("title")).toBe("השתק צלילים (Alt+M)");
+    muteAllBtn.click();
+    expect(muteAllBtn.getAttribute("title")).toBe("הפעל צלילים (Alt+M)");
 
     // Navigate to host lobby to verify #inp-host-nick attributes
     root.querySelector<HTMLButtonElement>("#btn-create-room")!.click();
@@ -7101,17 +7109,19 @@ describe("WCAG 2.2 AA & Hebrew ARIA Remediation", () => {
       value: hidePopoverSpy,
     });
 
-    // Trigger toast via #btn-mute
+    // Trigger toast via #btn-audio-mute-all inside audio popover
     const muteBtn = root.querySelector<HTMLButtonElement>("#btn-mute")!;
-    muteBtn.focus();
+    const muteAllBtn = root.querySelector<HTMLButtonElement>("#btn-audio-mute-all")!;
     muteBtn.click();
+    muteAllBtn.focus();
+    muteAllBtn.click();
     expect(showPopoverSpy).toHaveBeenCalledTimes(1);
     expect(hidePopoverSpy).not.toHaveBeenCalled();
     expect(toastBanner.classList.contains("opacity-100")).toBe(true);
     expect(toastBanner.textContent).toContain("הצלילים הושתקו");
     expect(getPoliteText(rootAnnouncer)).toContain("הצלילים הושתקו");
     expect(rootAnnouncer.closest("[inert], [hidden]")).toBeNull();
-    expect(document.activeElement).toBe(muteBtn);
+    expect(document.activeElement).toBe(muteAllBtn);
 
     // Create room, enter an active round, and open #modal-room-invite while toast is still open
     root.querySelector<HTMLButtonElement>("#btn-create-room")!.click();
@@ -7156,7 +7166,7 @@ describe("WCAG 2.2 AA & Hebrew ARIA Remediation", () => {
     const fallbackToast = root.querySelector<HTMLElement>("#toast-banner")!;
     expect(typeof fallbackToast.showPopover).not.toBe("function");
 
-    root.querySelector<HTMLButtonElement>("#btn-mute")!.click();
+    root.querySelector<HTMLButtonElement>("#btn-audio-mute-all")!.click();
     expect(fallbackToast.classList.contains("opacity-100")).toBe(true);
     expect(fallbackToast.classList.contains("opacity-0")).toBe(false);
 
@@ -7205,8 +7215,8 @@ describe("WCAG 2.2 AA & Hebrew ARIA Remediation", () => {
     expect(toastBanner.classList.contains("-translate-y-2")).toBe(false);
 
     // On Home screen (no #lobby-start-bar), bottom offset custom property is unset
-    const muteBtn = root.querySelector<HTMLButtonElement>("#btn-mute")!;
-    muteBtn.click();
+    const muteAllBtn = root.querySelector<HTMLButtonElement>("#btn-audio-mute-all")!;
+    muteAllBtn.click();
     expect(toastBanner.classList.contains("opacity-100")).toBe(true);
     expect(toastBanner.classList.contains("translate-y-0")).toBe(true);
     expect(toastBanner.classList.contains("translate-y-2")).toBe(false);
@@ -7235,7 +7245,7 @@ describe("WCAG 2.2 AA & Hebrew ARIA Remediation", () => {
     });
 
     // Triggering toast on host lobby clears #lobby-start-bar by at least 12px (ceil(88.4) + 12 = 101px)
-    muteBtn.click();
+    muteAllBtn.click();
     expect(toastBanner.parentElement).toBe(toastRegion);
     expect(toastBanner.style.getPropertyValue("--namesis-toast-bottom-offset")).toBe("101px");
 
@@ -7244,7 +7254,7 @@ describe("WCAG 2.2 AA & Hebrew ARIA Remediation", () => {
     const dialog = root.querySelector<HTMLDialogElement>("#modal-how-to-play")!;
     expect(dialog).not.toBeNull();
 
-    muteBtn.click();
+    muteAllBtn.click();
     expect(toastBanner.parentElement).toBe(dialog);
     expect(toastBanner.style.getPropertyValue("--namesis-toast-bottom-offset")).toBe("");
 
@@ -7258,7 +7268,7 @@ describe("WCAG 2.2 AA & Hebrew ARIA Remediation", () => {
     root.querySelector<HTMLButtonElement>("#btn-exit-room")!.click();
     root.querySelector<HTMLButtonElement>("#btn-confirm-exit")!.click();
     expect(root.querySelector("#lobby-start-bar")).toBeNull();
-    muteBtn.click();
+    muteAllBtn.click();
     expect(toastBanner.style.getPropertyValue("--namesis-toast-bottom-offset")).toBe("");
 
     dispose();
@@ -8518,14 +8528,14 @@ describe("Accessibility: Skip Link, Semantic h1 Headings & Route-Change Focus", 
     expect(document.activeElement).toBe(lobbyH1);
 
     // Alt+M mute shortcut works when h1 is focused (and bare M does not)
-    const muteBtn = root.querySelector<HTMLButtonElement>("#btn-mute")!;
-    const initialPressed = muteBtn.getAttribute("aria-pressed");
+    const muteAllBtn = root.querySelector<HTMLButtonElement>("#btn-audio-mute-all")!;
+    const initialPressed = muteAllBtn.getAttribute("aria-pressed");
     document.dispatchEvent(new KeyboardEvent("keydown", { key: "m", code: "KeyM", bubbles: true }));
-    expect(muteBtn.getAttribute("aria-pressed")).toBe(initialPressed);
+    expect(muteAllBtn.getAttribute("aria-pressed")).toBe(initialPressed);
     document.dispatchEvent(
       new KeyboardEvent("keydown", { key: "m", code: "KeyM", altKey: true, bubbles: true }),
     );
-    expect(muteBtn.getAttribute("aria-pressed")).not.toBe(initialPressed);
+    expect(muteAllBtn.getAttribute("aria-pressed")).not.toBe(initialPressed);
 
     // In-place Lobby patch preserves user's focus on a button
     const add3BotsBtn = root.querySelector<HTMLButtonElement>("#btn-add-3-bots")!;
@@ -18672,8 +18682,8 @@ describe("Status overlay landmarks and heading hierarchy (WCAG 2.2 SC 1.3.1)", (
         value: hidePopoverSpy,
       });
 
-      const muteBtn = root.querySelector<HTMLButtonElement>("#btn-mute")!;
-      muteBtn.click();
+      const muteAllBtn = root.querySelector<HTMLButtonElement>("#btn-audio-mute-all")!;
+      muteAllBtn.click();
       expect(showPopoverSpy).toHaveBeenCalledTimes(1);
       expect(hiddenDuringShowPopover).toBe(false);
       expect(toastRegion.hidden).toBe(false);
@@ -18683,7 +18693,7 @@ describe("Status overlay landmarks and heading hierarchy (WCAG 2.2 SC 1.3.1)", (
       expect(toastBanner.classList.contains("opacity-0")).toBe(true);
       expect(toastRegion.hidden).toBe(false);
       vi.advanceTimersByTime(100);
-      muteBtn.click();
+      muteAllBtn.click();
       vi.advanceTimersByTime(150);
       expect(toastRegion.hidden).toBe(false);
 
@@ -18726,7 +18736,7 @@ describe("Status overlay landmarks and heading hierarchy (WCAG 2.2 SC 1.3.1)", (
       expect(typeof fallbackToast.showPopover).not.toBe("function");
       expect(fallbackRegion.hidden).toBe(true);
 
-      root.querySelector<HTMLButtonElement>("#btn-mute")!.click();
+      root.querySelector<HTMLButtonElement>("#btn-audio-mute-all")!.click();
       expect(fallbackRegion.hidden).toBe(false);
       expect(fallbackToast.classList.contains("opacity-100")).toBe(true);
 
@@ -24550,7 +24560,7 @@ describe("PWA manifest metadata, iOS capability tag, and ?mode= startup shortcut
       expect(headerBlockedBtn.getAttribute("aria-label")).toContain("חסומים (1)");
 
       // Triggering routine toasts (mute + room lock) does NOT remove the Unblock toast button
-      root.querySelector<HTMLButtonElement>("#btn-mute")!.click();
+      root.querySelector<HTMLButtonElement>("#btn-audio-mute-all")!.click();
       expect(root.querySelector('#toast-banner [data-toast-slot="info"]')?.textContent).toContain(
         "הצלילים הושתקו",
       );
@@ -25338,7 +25348,7 @@ describe("Shared toggle & action button helpers and WCAG 2.2 SC 4.1.2 invariant"
   it.each([
     {
       locale: "he" as const,
-      expectedMuteName: "השתקת צלילים",
+      expectedMuteName: "השתק הכל",
       expectedLockName: "נעילת חדר",
       expectedPauseText: "השהה סיבוב",
       expectedResumeText: "המשך סיבוב",
@@ -25347,7 +25357,7 @@ describe("Shared toggle & action button helpers and WCAG 2.2 SC 4.1.2 invariant"
     },
     {
       locale: "en" as const,
-      expectedMuteName: "Mute sounds",
+      expectedMuteName: "Mute all",
       expectedLockName: "Lock room",
       expectedPauseText: "Pause Round",
       expectedResumeText: "Resume Round",
@@ -25378,19 +25388,19 @@ describe("Shared toggle & action button helpers and WCAG 2.2 SC 4.1.2 invariant"
         root.querySelector<HTMLButtonElement>("#btn-start-game")!.click();
         await vi.advanceTimersByTimeAsync(3200);
 
-        // 1) #btn-mute: true toggle (aria-pressed changes, accessible name stays constant)
-        const muteBtn = root.querySelector<HTMLButtonElement>("#btn-mute")!;
-        expect(muteBtn.getAttribute("aria-pressed")).toBe("false");
-        const muteNameBefore = getAccessibleButtonName(muteBtn);
+        // 1) #btn-audio-mute-all: true toggle (aria-pressed changes, accessible name stays constant)
+        const muteAllBtn = root.querySelector<HTMLButtonElement>("#btn-audio-mute-all")!;
+        expect(muteAllBtn.getAttribute("aria-pressed")).toBe("false");
+        const muteNameBefore = getAccessibleButtonName(muteAllBtn);
         expect(muteNameBefore).toBe(expectedMuteName);
 
-        muteBtn.click();
-        expect(muteBtn.getAttribute("aria-pressed")).toBe("true");
-        expect(getAccessibleButtonName(muteBtn)).toBe(muteNameBefore);
+        muteAllBtn.click();
+        expect(muteAllBtn.getAttribute("aria-pressed")).toBe("true");
+        expect(getAccessibleButtonName(muteAllBtn)).toBe(muteNameBefore);
 
-        muteBtn.click();
-        expect(muteBtn.getAttribute("aria-pressed")).toBe("false");
-        expect(getAccessibleButtonName(muteBtn)).toBe(muteNameBefore);
+        muteAllBtn.click();
+        expect(muteAllBtn.getAttribute("aria-pressed")).toBe("false");
+        expect(getAccessibleButtonName(muteAllBtn)).toBe(muteNameBefore);
 
         // 2) #btn-header-room-lock: true toggle (aria-pressed changes, fixed label matches visible text)
         const lockBtn = root.querySelector<HTMLButtonElement>("#btn-header-room-lock")!;
