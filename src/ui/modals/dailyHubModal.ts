@@ -1338,7 +1338,8 @@ export function openDailyHubModal(
           initialTab: "stats",
         });
       },
-      onRestored: () => {
+      onRestored: (_summary, status) => {
+        if (status === "partial") return;
         openDailyHubModal(container, {
           ...options,
           storage: loadDailyChallengeState(undefined, country),

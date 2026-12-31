@@ -3,14 +3,17 @@
  */
 
 import { ArrowLeftRight, Check, ChevronLeft, Copy, Download, TriangleAlert, Upload } from "lucide";
-import { t } from "@/i18n";
+import { getLocaleDir, t } from "@/i18n";
 import {
+  type ApplyBackupStatus,
   applyStatsBackup,
+  BACKUP_TRANSFER_CODE_PREFIX,
   type BackupErrorCode,
   type BackupRestoreMode,
   collectLocalStatsBackup,
   decodeTransferCode,
   encodeTransferCode,
+  MAX_BACKUP_PAYLOAD_BYTES,
   parseBackupJson,
   type StatsBackupEnvelopeV1,
   type StatsBackupSummary,
@@ -23,7 +26,7 @@ import { createAccessibleDialog } from "./dialog";
 
 interface StatsBackupModalOptions {
   onBack?: () => void;
-  onRestored?: (summary: StatsBackupSummary) => void;
+  onRestored?: (summary: StatsBackupSummary, status?: ApplyBackupStatus) => void;
   onNotify?: (message: string) => void;
   onClose?: () => void;
 }
@@ -62,6 +65,8 @@ export function openStatsBackupModal(
   let currentTransferCode = "";
   let pendingEnvelope: StatsBackupEnvelopeV1 | null = null;
   let copyFeedbackTimer: ReturnType<typeof setTimeout> | null = null;
+  let previewRequestId = 0;
+  let transferCodeRequestId = 0;
   let disposed = false;
   let dialogHandle: ModalHandle | null = null;
 
@@ -84,7 +89,7 @@ export function openStatsBackupModal(
     id: "backup-transfer-code-value",
     className: "block font-mono text-xs text-slate-200 truncate select-all",
     attrs: {
-      dir: "ltr",
+      dir: getLocaleDir(),
       "aria-label": t("modals.backup.transferCodeValueAria"),
     },
     text: t("modals.backup.generatingCode"),
@@ -104,17 +109,20 @@ export function openStatsBackupModal(
   );
 
   const refreshTransferCode = async (): Promise<void> => {
+    const requestId = ++transferCodeRequestId;
     try {
       const envelope = collectLocalStatsBackup();
       const code = await encodeTransferCode(envelope);
-      if (disposed) return;
+      if (disposed || requestId !== transferCodeRequestId) return;
       currentTransferCode = code;
+      codeValueEl.dir = "ltr";
       codeValueEl.textContent = code;
       copyCodeBtn.disabled = false;
     } catch {
       // benign-catch: fall back cleanly if encoding fails in constrained browser environments
-      if (disposed) return;
+      if (disposed || requestId !== transferCodeRequestId) return;
       currentTransferCode = "";
+      codeValueEl.dir = getLocaleDir();
       codeValueEl.textContent = t("modals.backup.errTooLarge");
       copyCodeBtn.disabled = true;
     }
@@ -151,7 +159,27 @@ export function openStatsBackupModal(
 
   const showError = (message: string): void => {
     successBanner.hidden = true;
-    errorTextEl.textContent = message;
+    if (message.includes(BACKUP_TRANSFER_CODE_PREFIX)) {
+      const parts = message.split(BACKUP_TRANSFER_CODE_PREFIX);
+      const nodes: (string | HTMLElement)[] = [];
+      for (let i = 0; i < parts.length; i += 1) {
+        const part = parts[i];
+        if (part) {
+          nodes.push(part);
+        }
+        if (i < parts.length - 1) {
+          nodes.push(
+            el("bdi", {
+              attrs: { dir: "ltr" },
+              text: BACKUP_TRANSFER_CODE_PREFIX,
+            }),
+          );
+        }
+      }
+      errorTextEl.replaceChildren(...nodes);
+    } else {
+      errorTextEl.replaceChildren(message);
+    }
     errorBanner.hidden = false;
     announceAssertive(message);
   };
@@ -220,12 +248,18 @@ export function openStatsBackupModal(
       "w-full min-h-[44px] bg-[#090B1A] border border-white/15 focus:border-amber-400 focus:ring-1 focus:ring-amber-400 rounded-xl px-3 py-2.5 text-[13px] font-mono text-white placeholder-slate-400 transition-colors",
     attrs: {
       type: "text",
-      dir: "ltr",
+      dir: getLocaleDir(),
       autocomplete: "off",
       spellcheck: "false",
       placeholder: t("modals.backup.restoreCodePlaceholder"),
     },
   });
+
+  const syncRestoreInputDir = (): void => {
+    restoreInput.dir = restoreInput.value.length > 0 ? "ltr" : getLocaleDir();
+  };
+
+  restoreInput.addEventListener("input", syncRestoreInputDir);
 
   const ACTIVE_MODE_CLASS =
     "min-h-[44px] bg-amber-400 text-slate-950 font-bold text-xs py-2 px-2.5 rounded-lg transition-all text-center";
@@ -423,22 +457,42 @@ export function openStatsBackupModal(
   };
 
   cancelPreviewBtn.addEventListener("click", () => {
+    previewRequestId += 1;
     hidePreview();
     restoreInput.focus();
   });
 
   confirmRestoreBtn.addEventListener("click", () => {
     if (!pendingEnvelope) return;
+    previewRequestId += 1;
     const result = applyStatsBackup(pendingEnvelope, activeMode);
     hidePreview();
+
+    if (result.status === "failed") {
+      const errMsg =
+        result.failureReason === "storage_unavailable"
+          ? t("modals.backup.errStorageUnavailable")
+          : t("modals.backup.errStorageWriteFailed");
+      showError(errMsg);
+      restoreInput.focus();
+      return;
+    }
+
+    if (result.status === "partial") {
+      showError(t("modals.backup.restoreQuotaWarning"));
+      restoreInput.focus();
+      void refreshTransferCode();
+      options.onRestored?.(result.summary, result.status);
+      return;
+    }
+
     restoreInput.value = "";
-    const msg = result.quotaWarning
-      ? t("modals.backup.restoreQuotaWarning")
-      : t("modals.backup.restoreSuccess");
+    syncRestoreInputDir();
+    const msg = t("modals.backup.restoreSuccess");
     showSuccess(msg);
     options.onNotify?.(msg);
     void refreshTransferCode();
-    options.onRestored?.(result.summary);
+    options.onRestored?.(result.summary, result.status);
   });
 
   const previewRestoreBtn = el("button", {
@@ -450,10 +504,11 @@ export function openStatsBackupModal(
   });
 
   previewRestoreBtn.addEventListener("click", async () => {
+    const requestId = ++previewRequestId;
     hidePreview();
     const raw = restoreInput.value;
     const parsed = await decodeTransferCode(raw);
-    if (disposed) return;
+    if (disposed || requestId !== previewRequestId) return;
     if (!parsed.ok) {
       showError(getBackupErrorMessage(parsed.errorCode));
       return;
@@ -512,13 +567,18 @@ export function openStatsBackupModal(
   });
 
   fileInput.addEventListener("change", async () => {
+    const requestId = ++previewRequestId;
     hidePreview();
     const file = fileInput.files?.[0];
     fileInput.value = "";
     if (!file) return;
+    if (typeof file.size === "number" && file.size > MAX_BACKUP_PAYLOAD_BYTES) {
+      showError(t("modals.backup.errTooLarge"));
+      return;
+    }
     try {
       const text = await file.text();
-      if (disposed) return;
+      if (disposed || requestId !== previewRequestId) return;
       const parsed = parseBackupJson(text);
       if (!parsed.ok) {
         showError(getBackupErrorMessage(parsed.errorCode));
@@ -527,7 +587,7 @@ export function openStatsBackupModal(
       showPreview(parsed.envelope, parsed.summary);
     } catch {
       // benign-catch: file read may fail if permission was revoked
-      if (!disposed) {
+      if (!disposed && requestId === previewRequestId) {
         showError(t("modals.backup.errFileRead"));
       }
     }
