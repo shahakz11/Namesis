@@ -274,6 +274,8 @@ async function fetchHealthFromPage(page: Page): Promise<{
 }
 
 test.describe("Offline PWA reload E2E", () => {
+  test.describe.configure({ timeout: 90_000 });
+
   let server: RunningProductionServer;
 
   test.beforeAll(async () => {

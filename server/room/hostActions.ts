@@ -1,5 +1,6 @@
 import { randomBytes } from "node:crypto";
 import { isValidReactionBurstPayload } from "../clientMessage.js";
+import { getRoomEventBus } from "../roomEventBus.js";
 import {
   buildSupersededHostResponse,
   buildTouchedHostMeta,
@@ -523,6 +524,13 @@ export async function handleHostSend(ctx: RoomActionContext): Promise<RoomApiRes
     }
   }
 
+  getRoomEventBus().publish(code, {
+    type: "outbox_message",
+    roomCode: code,
+    targetSenderId,
+    message: { id, seq, payload },
+  });
+
   return jsonResponse({ ok: true, id, seq });
 }
 
@@ -693,6 +701,18 @@ export async function handleHostBroadcast(ctx: RoomActionContext): Promise<RoomA
         },
       );
 
+      if (metaResponse.status === 200) {
+        getRoomEventBus().publish(code, {
+          type: "room_broadcast",
+          roomCode: code,
+          serverNow,
+          ...(incomingVersion !== undefined ? { roomVersion: incomingVersion } : {}),
+          baseRoom,
+          playerSubmissions: cleanSubs,
+          senderToPlayer: cleanSenderMap,
+        });
+      }
+
       return { committed: true, response: metaResponse };
     });
   }
@@ -770,6 +790,23 @@ export async function handleHostBroadcast(ctx: RoomActionContext): Promise<RoomA
       .map((key) => store.delete(key));
 
     await Promise.all([...writes, ...staleDeletes, store.delete(broadcastKey(code))]);
+    if (snapshotEntries.length > 0) {
+      const publishedPerSenderRooms: Record<string, unknown> = Object.create(null) as Record<
+        string,
+        unknown
+      >;
+      for (const [senderId, sanitized] of Object.entries(perSenderRooms)) {
+        if (!isSafeIdentifier(senderId)) continue;
+        publishedPerSenderRooms[senderId] = sanitized;
+      }
+      getRoomEventBus().publish(code, {
+        type: "room_broadcast",
+        roomCode: code,
+        serverNow,
+        ...(legacyVersion !== undefined ? { roomVersion: legacyVersion } : {}),
+        perSenderRooms: publishedPerSenderRooms,
+      });
+    }
   }
   return jsonResponse({ ok: true });
 }
@@ -907,6 +944,19 @@ export async function handleHostBroadcastReaction(ctx: RoomActionContext): Promi
       },
     );
 
+    if (metaResponse.status === 200) {
+      getRoomEventBus().publish(code, {
+        type: "reaction_burst",
+        roomCode: code,
+        reactions: appended.map((item) => ({
+          id: item.id,
+          seq: item.seq,
+          payload: item.payload,
+        })),
+        reactionSeq: nextSeq,
+      });
+    }
+
     return { committed: true, response: metaResponse };
   });
 }
@@ -959,6 +1009,14 @@ export async function handleHostTransfer(ctx: RoomActionContext): Promise<RoomAp
 
       setLoggedHostEpoch(rotation.nextEpoch);
       setLoggedHandoffOutcome("handoff");
+      getRoomEventBus().publish(code, {
+        type: "host_handoff",
+        roomCode: code,
+        targetSenderId: target.senderId,
+        targetPlayerId: target.playerId,
+        hostEpoch: rotation.nextEpoch,
+        reason: "host_transfer",
+      });
       return {
         committed: true,
         response: jsonResponse({
@@ -998,6 +1056,11 @@ export async function handleHostLeaveOrClose(
     await writeClosedRoomTombstone(store, code, now);
     setLoggedHostEpoch(resolveRoomHostEpoch(auth.meta));
     setLoggedHandoffOutcome("closed");
+    getRoomEventBus().publish(code, {
+      type: "room_closed",
+      roomCode: code,
+      reason: action,
+    });
     return jsonResponse({ ok: true, closed: true });
   }
 
@@ -1007,6 +1070,11 @@ export async function handleHostLeaveOrClose(
     await writeClosedRoomTombstone(store, code, now);
     setLoggedHostEpoch(resolveRoomHostEpoch(auth.meta));
     setLoggedHandoffOutcome("closed");
+    getRoomEventBus().publish(code, {
+      type: "room_closed",
+      roomCode: code,
+      reason: action,
+    });
     return jsonResponse({ ok: true, closed: true });
   }
 
@@ -1040,6 +1108,14 @@ export async function handleHostLeaveOrClose(
 
       setLoggedHostEpoch(rotation.nextEpoch);
       setLoggedHandoffOutcome("handoff");
+      getRoomEventBus().publish(code, {
+        type: "host_handoff",
+        roomCode: code,
+        targetSenderId: elected.senderId,
+        targetPlayerId: elected.playerId,
+        hostEpoch: rotation.nextEpoch,
+        reason: action,
+      });
       return {
         committed: true,
         response: jsonResponse({
