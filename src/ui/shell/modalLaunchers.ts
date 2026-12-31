@@ -357,6 +357,7 @@ export function createModalLaunchers(deps: ModalLaunchersDeps): ModalLaunchersCo
           onPlayDate: (dateKey) => deps.startDailyChallengeSession(country, dateKey),
           onViewResult: (dateKey) => openTodayDailySummaryModal(country, dateKey),
           onOpenBackup: () => openStatsBackupModal({ returnToDailyHubCountry: country }),
+          onNotify: showToast,
           onClose: () => {
             activeModal = null;
             reopenActiveModalForLocale = null;
