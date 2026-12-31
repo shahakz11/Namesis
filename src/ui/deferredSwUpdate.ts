@@ -20,7 +20,10 @@ import type {
 
 export interface DeferredSwUpdateCoordinator extends SwUpdateCoordinator {
   hydrate: () => Promise<void>;
+  applyPreloadUpdate: () => void;
 }
+
+const DEFAULT_PRELOAD_ACTIVATION_TIMEOUT_MS = 5_000;
 
 export function createDeferredSwUpdateCoordinator(
   options: SwUpdateCoordinatorOptions = {},
@@ -30,6 +33,9 @@ export function createDeferredSwUpdateCoordinator(
     const syncCoordinator = cachedMod.createSwUpdateCoordinator(options);
     return Object.assign(syncCoordinator, {
       hydrate: async () => {},
+      applyPreloadUpdate: () => {
+        syncCoordinator.applyUpdate();
+      },
     });
   }
 
@@ -49,6 +55,9 @@ export function createDeferredSwUpdateCoordinator(
   let pendingForceResurface = false;
   let pendingDismiss = false;
   let pendingApply = false;
+  let pendingCheckForUpdate = false;
+  let preloadActivationPending = false;
+  let preloadActivationCleanup: (() => void) | null = null;
 
   const listeners = new Map<SwUpdateListener, () => void>();
 
@@ -72,16 +81,14 @@ export function createDeferredSwUpdateCoordinator(
     }
   };
 
-  const runFallbackReload = (): void => {
+  const clearPreloadActivation = (): void => {
+    preloadActivationCleanup?.();
+    preloadActivationCleanup = null;
+    preloadActivationPending = false;
+  };
+
+  const triggerReload = (): void => {
     if (disposed || fallbackReloaded) return;
-    try {
-      const waiting = pendingRegistration?.waiting;
-      if (waiting && waiting.state !== "redundant") {
-        waiting.postMessage?.({ type: "SKIP_WAITING" });
-      }
-    } catch {
-      // benign-catch: best-effort SKIP_WAITING during fallback reload
-    }
     const fallbackReload = options.fallbackReload;
     fallbackReloaded = pendingApply = fallbackReload ? fallbackReload() : true;
     emitIfChanged();
@@ -92,6 +99,101 @@ export function createDeferredSwUpdateCoordinator(
         globalThis.location?.reload();
       }
     }
+  };
+
+  const runFallbackReload = (): void => {
+    if (disposed || fallbackReloaded) return;
+    try {
+      const waiting = pendingRegistration?.waiting;
+      if (waiting && waiting.state !== "redundant") {
+        waiting.postMessage?.({ type: "SKIP_WAITING" });
+      }
+    } catch {
+      // benign-catch: best-effort SKIP_WAITING during fallback reload
+    }
+    triggerReload();
+  };
+
+  const applyPreloadUpdate = (): void => {
+    if (disposed) return;
+    if (realCoordinator) {
+      realCoordinator.applyUpdate();
+      return;
+    }
+    if (fallbackReloaded || preloadActivationPending) return;
+
+    const waiting = pendingRegistration?.waiting ?? null;
+    if (waiting && waiting.state !== "redundant" && typeof waiting.postMessage === "function") {
+      preloadActivationPending = true;
+      pendingApply = true;
+      emitIfChanged();
+
+      const swContainer =
+        options.serviceWorker === undefined
+          ? typeof navigator !== "undefined" && "serviceWorker" in navigator
+            ? (navigator.serviceWorker ?? null)
+            : null
+          : options.serviceWorker;
+      const activationTimeoutMs = Math.max(
+        0,
+        options.activationTimeoutMs ?? DEFAULT_PRELOAD_ACTIVATION_TIMEOUT_MS,
+      );
+
+      let timeoutHandle: ReturnType<typeof setTimeout> | null = null;
+
+      const finishReload = (): void => {
+        if (disposed || fallbackReloaded) return;
+        clearPreloadActivation();
+        triggerReload();
+      };
+
+      const onControllerChange = (): void => {
+        finishReload();
+      };
+
+      const onWaitingStateChange = (): void => {
+        if (waiting.state === "redundant") {
+          finishReload();
+        }
+      };
+
+      preloadActivationCleanup = () => {
+        if (timeoutHandle !== null) {
+          clearTimeout(timeoutHandle);
+          timeoutHandle = null;
+        }
+        if (swContainer && typeof swContainer.removeEventListener === "function") {
+          swContainer.removeEventListener("controllerchange", onControllerChange);
+        }
+        if (typeof waiting.removeEventListener === "function") {
+          waiting.removeEventListener("statechange", onWaitingStateChange);
+        }
+      };
+
+      if (swContainer && typeof swContainer.addEventListener === "function") {
+        swContainer.addEventListener("controllerchange", onControllerChange);
+      }
+      if (typeof waiting.addEventListener === "function") {
+        waiting.addEventListener("statechange", onWaitingStateChange);
+      }
+      timeoutHandle = setTimeout(() => {
+        timeoutHandle = null;
+        finishReload();
+      }, activationTimeoutMs);
+
+      try {
+        waiting.postMessage({ type: "SKIP_WAITING" });
+        return;
+      } catch (err) {
+        clearPreloadActivation();
+        reportDiagnostic("ui.sw_update", err, {
+          failureStage: "skip_waiting",
+          errorKind: classifyErrorKind(err),
+        });
+      }
+    }
+
+    triggerReload();
   };
 
   const hydrate = (): Promise<void> => {
@@ -121,7 +223,11 @@ export function createDeferredSwUpdateCoordinator(
             pendingDismiss = false;
             coordinator.dismissPrompt();
           }
-          if (pendingApply && !fallbackReloaded) {
+          if (pendingCheckForUpdate) {
+            pendingCheckForUpdate = false;
+            coordinator.checkForUpdate();
+          }
+          if (pendingApply && !fallbackReloaded && !preloadActivationPending) {
             coordinator.applyUpdate();
           }
           pendingApply = false;
@@ -174,6 +280,15 @@ export function createDeferredSwUpdateCoordinator(
       }
       pendingRegistration = registration;
       hasRegistrationUpdate = true;
+    },
+
+    checkForUpdate: (): void => {
+      if (disposed) return;
+      if (realCoordinator) {
+        realCoordinator.checkForUpdate();
+        return;
+      }
+      pendingCheckForUpdate = true;
     },
 
     setScreenPhase: (screen: AppScreen, phase: RoundPhase | null): void => {
@@ -241,9 +356,11 @@ export function createDeferredSwUpdateCoordinator(
     dispose: (): void => {
       if (disposed) return;
       disposed = true;
+      clearPreloadActivation();
       pendingRegistration = null;
       updateAvailable = false;
       pendingApply = false;
+      pendingCheckForUpdate = false;
       for (const unsub of listeners.values()) {
         unsub();
       }
@@ -255,5 +372,6 @@ export function createDeferredSwUpdateCoordinator(
     },
 
     hydrate,
+    applyPreloadUpdate,
   };
 }

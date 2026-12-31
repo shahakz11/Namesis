@@ -5,6 +5,7 @@ import { MAX_SAVED_RULE_PRESETS_PER_COUNTRY, saveRulePreset } from "@/network/ru
 import type { Player, RoomState } from "@/types";
 import * as announcer from "./announcer";
 import { getActiveAnnouncerElement, mountAnnouncerScope } from "./announcer";
+import { createInputScreen } from "./screens/input";
 import { createLobbyScreen } from "./screens/lobby";
 import { createPodiumScreen } from "./screens/podium";
 
@@ -143,6 +144,39 @@ function makePodiumCallbacks() {
     onPlayCue: vi.fn(),
     onToggleReady: vi.fn(),
   };
+}
+
+function makeInputCallbacks() {
+  return {
+    onSubmitGuess: vi.fn(() => true),
+    onFinishRoundEarly: vi.fn(),
+    onKickPlayer: vi.fn(),
+    onTogglePause: vi.fn(),
+    onExtendTimer: vi.fn(),
+  };
+}
+
+function makeInputRoom(overrides: Partial<RoomState> = {}): RoomState {
+  const room = createRoomState("INP01", {
+    country: "IL",
+    hostPlays: true,
+    roundDurationSec: 30,
+  });
+  room.phase = "input";
+  room.round = 1;
+  room.constraint = "unisex";
+  room.roundRemainingMs = 30_000;
+  room.roundTotalDurationMs = 30_000;
+  room.players["host_1"] = makePlayer({
+    id: "host_1",
+    nickname: "מארח",
+    isHost: true,
+  });
+  room.players["p_g1"] = makePlayer({
+    id: "p_g1",
+    nickname: "נועה",
+  });
+  return { ...room, ...overrides };
 }
 
 describe("live-region contract guardrail & status announcer migrations", () => {
@@ -562,5 +596,119 @@ describe("live-region contract guardrail & status announcer migrations", () => {
     expect(document.activeElement).toBe(playAgainBtn);
 
     podium.dispose?.();
+  });
+
+  it("audits rendered Input screen with zero live-region violations and no local assertive live region", () => {
+    const room = makeInputRoom();
+    const inputView = createInputScreen(room, "host", "host_1", makeInputCallbacks());
+    root.appendChild(inputView.element);
+
+    expect(findLiveRegionViolations(inputView.element)).toEqual([]);
+
+    const nonAnnouncerAssertive = Array.from(
+      inputView.element.querySelectorAll<HTMLElement>('[aria-live="assertive"], [role="alert"]'),
+    ).filter((el) => el.closest("[data-namesis-announcer-scope]") === null);
+    expect(nonAnnouncerAssertive).toEqual([]);
+
+    const timerPill = inputView.element.querySelector<HTMLElement>("#timer-pill");
+    expect(timerPill).not.toBeNull();
+    expect(timerPill?.getAttribute("aria-live")).toBe("off");
+
+    inputView.dispose();
+  });
+
+  it("routes input 5-second warning once via announceAssertive, works across inert background + dialog scope, and preserves focus", () => {
+    const room = makeInputRoom();
+    const inputView = createInputScreen(room, "player", "p_g1", makeInputCallbacks());
+    root.appendChild(inputView.element);
+
+    const guessInput = inputView.element.querySelector<HTMLInputElement>("#inp-guess")!;
+    guessInput.focus();
+    const assertiveSpy = vi.spyOn(announcer, "announceAssertive");
+    const expectedWarning = t("input.fiveSecsLeftSr");
+
+    // Above 5 seconds -> silent
+    inputView.updateTimer(6_000, 30_000);
+    expect(assertiveSpy).not.toHaveBeenCalled();
+    expect(getAssertiveText()).toBe("");
+
+    // Entering <= 5s -> announces once without moving focus
+    inputView.updateTimer(5_000, 30_000);
+    expect(assertiveSpy).toHaveBeenCalledTimes(1);
+    expect(assertiveSpy).toHaveBeenLastCalledWith(expectedWarning);
+    expect(getAssertiveText()).toBe(expectedWarning);
+    expect(document.activeElement).toBe(guessInput);
+
+    // Subsequent urgent ticks and 0s tick do not re-announce
+    inputView.updateTimer(4_000, 30_000);
+    inputView.updateTimer(1_000, 30_000);
+    inputView.updateTimer(0, 30_000);
+    expect(assertiveSpy).toHaveBeenCalledTimes(1);
+    expect(document.activeElement).toBe(guessInput);
+
+    // Extend timer above 5s, mark background inert, and mount an active dialog announcer scope
+    inputView.updateTimer(15_000, 45_000);
+    root.inert = true;
+    root.setAttribute("inert", "");
+    const dialog = document.createElement("dialog");
+    dialog.setAttribute("open", "");
+    const dialogBtn = document.createElement("button");
+    dialogBtn.type = "button";
+    dialogBtn.textContent = "Close";
+    dialog.appendChild(dialogBtn);
+    document.body.appendChild(dialog);
+    const unmountDialogScope = mountAnnouncerScope(dialog, "dialog");
+    dialogBtn.focus();
+
+    try {
+      inputView.updateTimer(5_000, 45_000);
+      expect(assertiveSpy).toHaveBeenCalledTimes(2);
+      expect(assertiveSpy).toHaveBeenLastCalledWith(expectedWarning);
+
+      const activeScope = getActiveAnnouncerElement();
+      expect(activeScope).not.toBeNull();
+      expect(dialog.contains(activeScope)).toBe(true);
+      expect(getAssertiveText()).toBe(expectedWarning);
+      expect(document.activeElement).toBe(dialogBtn);
+    } finally {
+      unmountDialogScope();
+      dialog.remove();
+      root.inert = false;
+      root.removeAttribute("inert");
+      inputView.dispose();
+    }
+  });
+
+  it("allows a second 5-second warning after extending timer and keeps paused ticks silent", () => {
+    const room = makeInputRoom();
+    const inputView = createInputScreen(room, "host", "host_1", makeInputCallbacks());
+    root.appendChild(inputView.element);
+
+    const assertiveSpy = vi.spyOn(announcer, "announceAssertive");
+    const expectedWarning = t("input.fiveSecsLeftSr");
+
+    // First 5-second warning
+    inputView.updateTimer(5_000, 30_000);
+    expect(assertiveSpy).toHaveBeenCalledTimes(1);
+    expect(getAssertiveText()).toBe(expectedWarning);
+
+    // Host extends timer above 5s -> resets alertedUrgent
+    inputView.updateTimer(20_000, 45_000);
+    expect(assertiveSpy).toHaveBeenCalledTimes(1);
+
+    // Dropping back to <= 5s announces a second time
+    inputView.updateTimer(5_000, 45_000);
+    expect(assertiveSpy).toHaveBeenCalledTimes(2);
+    expect(assertiveSpy).toHaveBeenLastCalledWith(expectedWarning);
+    expect(getAssertiveText()).toBe(expectedWarning);
+
+    // Extend again and pause the room -> ticks at <= 5s must stay silent while paused
+    inputView.updateTimer(15_000, 60_000);
+    inputView.patchRoom({ ...room, isPaused: true, version: room.version + 1 });
+    inputView.updateTimer(5_000, 60_000);
+    inputView.updateTimer(3_000, 60_000);
+    expect(assertiveSpy).toHaveBeenCalledTimes(2);
+
+    inputView.dispose();
   });
 });
