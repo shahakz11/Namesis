@@ -55,6 +55,10 @@ export const REACTION_EMOJIS = ["🔥", "😂", "🤯", "👏", "💎", "💀"] 
 
 export type ReactionEmoji = (typeof REACTION_EMOJIS)[number];
 
+export const UI_LOCALES = ["he", "en"] as const;
+
+export type UiLocale = (typeof UI_LOCALES)[number];
+
 export const VALID_AVATAR_EMOJIS: ReadonlySet<string> = new Set<string>(AVATAR_EMOJIS);
 export const VALID_AVATAR_COLORS: ReadonlySet<string> = new Set<string>(AVATAR_COLORS);
 export const VALID_REACTION_EMOJIS: ReadonlySet<string> = new Set<string>(REACTION_EMOJIS);
@@ -110,6 +114,10 @@ export function isValidReactionEmoji(value: unknown): value is ReactionEmoji {
   return typeof value === "string" && VALID_REACTION_EMOJIS.has(value);
 }
 
+export function isValidUiLocale(value: unknown): value is UiLocale {
+  return value === "he" || value === "en";
+}
+
 export function isPlainObject(value: unknown): value is Record<string, unknown> {
   if (typeof value !== "object" || value === null || Array.isArray(value)) return false;
   const proto = Object.getPrototypeOf(value);
@@ -146,6 +154,7 @@ export type ClientToHostMessage =
       avatarEmoji?: AvatarEmoji;
       avatarColor?: AvatarColor;
       asSpectator?: boolean;
+      locale?: UiLocale;
     }
   | {
       type: "REJOIN";
@@ -155,6 +164,7 @@ export type ClientToHostMessage =
       avatarEmoji?: AvatarEmoji;
       avatarColor?: AvatarColor;
       asSpectator?: boolean;
+      locale?: UiLocale;
     }
   | {
       type: "UPDATE_AVATAR";
@@ -170,6 +180,7 @@ export type ClientToHostMessage =
   | {
       type: "REROLL_NICKNAME";
       playerId: string;
+      locale?: UiLocale;
     }
   | {
       type: "SET_READY";
@@ -182,6 +193,7 @@ export type ClientToHostMessage =
       nickname?: string;
       avatarEmoji?: AvatarEmoji;
       avatarColor?: AvatarColor;
+      locale?: UiLocale;
     }
   | {
       type: "SUBMIT_GUESS";
@@ -208,7 +220,15 @@ export type ClientMessageType = ClientToHostMessage["type"];
 
 export const CLIENT_MESSAGE_ALLOWED_KEYS: Readonly<Record<ClientMessageType, ReadonlySet<string>>> =
   {
-    JOIN: new Set(["type", "playerId", "nickname", "avatarEmoji", "avatarColor", "asSpectator"]),
+    JOIN: new Set([
+      "type",
+      "playerId",
+      "nickname",
+      "avatarEmoji",
+      "avatarColor",
+      "asSpectator",
+      "locale",
+    ]),
     REJOIN: new Set([
       "type",
       "playerId",
@@ -217,12 +237,13 @@ export const CLIENT_MESSAGE_ALLOWED_KEYS: Readonly<Record<ClientMessageType, Rea
       "avatarEmoji",
       "avatarColor",
       "asSpectator",
+      "locale",
     ]),
     UPDATE_AVATAR: new Set(["type", "playerId", "avatarEmoji", "avatarColor"]),
     UPDATE_NICKNAME: new Set(["type", "playerId", "nickname"]),
-    REROLL_NICKNAME: new Set(["type", "playerId"]),
+    REROLL_NICKNAME: new Set(["type", "playerId", "locale"]),
     SET_READY: new Set(["type", "playerId", "ready"]),
-    CLAIM_SEAT: new Set(["type", "playerId", "nickname", "avatarEmoji", "avatarColor"]),
+    CLAIM_SEAT: new Set(["type", "playerId", "nickname", "avatarEmoji", "avatarColor", "locale"]),
     SUBMIT_GUESS: new Set(["type", "playerId", "round", "guess"]),
     SEND_REACTION: new Set(["type", "playerId", "emoji"]),
     LEAVE: new Set(["type", "playerId"]),
@@ -246,7 +267,8 @@ export function isValidClientMessage(value: unknown): value is ClientToHostMessa
         isNonEmptyString(value["nickname"], 2, 24) &&
         (value["avatarEmoji"] == null || isValidAvatarEmoji(value["avatarEmoji"])) &&
         (value["avatarColor"] == null || isValidAvatarColor(value["avatarColor"])) &&
-        (value["asSpectator"] == null || typeof value["asSpectator"] === "boolean")
+        (value["asSpectator"] == null || typeof value["asSpectator"] === "boolean") &&
+        (value["locale"] == null || isValidUiLocale(value["locale"]))
       );
     case "REJOIN":
       return (
@@ -255,7 +277,8 @@ export function isValidClientMessage(value: unknown): value is ClientToHostMessa
         (value["reconnectToken"] == null || isValidReconnectToken(value["reconnectToken"])) &&
         (value["avatarEmoji"] == null || isValidAvatarEmoji(value["avatarEmoji"])) &&
         (value["avatarColor"] == null || isValidAvatarColor(value["avatarColor"])) &&
-        (value["asSpectator"] == null || typeof value["asSpectator"] === "boolean")
+        (value["asSpectator"] == null || typeof value["asSpectator"] === "boolean") &&
+        (value["locale"] == null || isValidUiLocale(value["locale"]))
       );
     case "UPDATE_AVATAR":
       return (
@@ -266,7 +289,10 @@ export function isValidClientMessage(value: unknown): value is ClientToHostMessa
     case "UPDATE_NICKNAME":
       return isValidClientPlayerId(value["playerId"]) && isNonEmptyString(value["nickname"], 2, 24);
     case "REROLL_NICKNAME":
-      return isValidClientPlayerId(value["playerId"]);
+      return (
+        isValidClientPlayerId(value["playerId"]) &&
+        (value["locale"] == null || isValidUiLocale(value["locale"]))
+      );
     case "SET_READY":
       return isValidClientPlayerId(value["playerId"]) && typeof value["ready"] === "boolean";
     case "CLAIM_SEAT":
@@ -274,7 +300,8 @@ export function isValidClientMessage(value: unknown): value is ClientToHostMessa
         isValidClientPlayerId(value["playerId"]) &&
         (value["nickname"] == null || isNonEmptyString(value["nickname"], 2, 24)) &&
         (value["avatarEmoji"] == null || isValidAvatarEmoji(value["avatarEmoji"])) &&
-        (value["avatarColor"] == null || isValidAvatarColor(value["avatarColor"]))
+        (value["avatarColor"] == null || isValidAvatarColor(value["avatarColor"])) &&
+        (value["locale"] == null || isValidUiLocale(value["locale"]))
       );
     case "SUBMIT_GUESS":
       return (

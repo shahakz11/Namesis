@@ -1942,4 +1942,34 @@ describe("URL ?lang= parity, manifest neutrality, and bilingual landmarks", () =
     expect(t("nav.fullscreenEnteredToast")).toBe("Fullscreen enabled");
     expect(t("nav.fullscreenExitedToast")).toBe("Exited fullscreen");
   });
+
+  it("localizes Friendly Nicknames wire error codes in Hebrew and English", async () => {
+    resetI18nForTests();
+    const codes = [
+      "FRIENDLY_NICKNAMES_ENFORCED",
+      "FRIENDLY_NICKNAMES_INACTIVE",
+      "NICKNAME_REROLLS_EXHAUSTED",
+    ] as const;
+
+    for (const code of codes) {
+      expect(hasTranslationKey(`we.${code}`)).toBe(true);
+    }
+
+    expect(t("we.FRIENDLY_NICKNAMES_ENFORCED")).toBe(
+      "לא ניתן להזין כינוי מותאם אישית כשמצב כינויים ידידותיים פעיל",
+    );
+    expect(t("we.FRIENDLY_NICKNAMES_INACTIVE")).toBe(
+      "הגרלת כינוי זמינה רק כשמצב כינויים ידידותיים פעיל",
+    );
+    expect(t("we.NICKNAME_REROLLS_EXHAUSTED")).toBe("לא נותרו הגרלות כינוי");
+
+    await setLocale("en", { persist: false });
+    expect(t("we.FRIENDLY_NICKNAMES_ENFORCED")).toBe(
+      "Custom nicknames are disabled while Friendly Nicknames mode is active",
+    );
+    expect(t("we.FRIENDLY_NICKNAMES_INACTIVE")).toBe(
+      "Nickname reroll is only available while Friendly Nicknames mode is active",
+    );
+    expect(t("we.NICKNAME_REROLLS_EXHAUSTED")).toBe("No nickname rerolls remaining");
+  });
 });

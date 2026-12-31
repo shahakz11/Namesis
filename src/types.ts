@@ -24,8 +24,10 @@ import {
   isValidAvatarEmoji,
   isValidReactionEmoji,
   isValidReconnectToken,
+  isValidUiLocale,
   REACTION_EMOJIS,
   type ReactionEmoji,
+  type UiLocale,
 } from "../shared/clientMessage.js";
 import type { CountryCode } from "./engine/normalize";
 
@@ -42,8 +44,10 @@ export {
   isValidAvatarEmoji,
   isValidReactionEmoji,
   isValidReconnectToken,
+  isValidUiLocale,
   REACTION_EMOJIS,
   type ReactionEmoji,
+  type UiLocale,
 };
 
 export const DEFAULT_COUNTRY_CODE: CountryCode = "IL";
@@ -110,15 +114,7 @@ export function resolveGameCountry(value: unknown): GameCountry {
   return isValidGameCountry(value) ? value : "IL";
 }
 
-const UI_LOCALES = ["he", "en"] as const;
-
-export type UiLocale = (typeof UI_LOCALES)[number];
-
 export const DEFAULT_UI_LOCALE: UiLocale = "he";
-
-export function isValidUiLocale(value: unknown): value is UiLocale {
-  return value === "he" || value === "en";
-}
 
 export function resolveUiLocale(value: unknown): UiLocale {
   return isValidUiLocale(value) ? value : DEFAULT_UI_LOCALE;
@@ -531,6 +527,7 @@ export type HostErrorCode =
   | "AVATAR_LOBBY_ONLY"
   | "NICKNAME_LOBBY_ONLY"
   | "FRIENDLY_NICKNAMES_ENFORCED"
+  | "FRIENDLY_NICKNAMES_INACTIVE"
   | "NICKNAME_REROLLS_EXHAUSTED"
   | "READY_LOBBY_ONLY"
   | "CLAIM_SEAT_LOBBY_ONLY"

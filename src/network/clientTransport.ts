@@ -26,6 +26,7 @@ import type {
   ReactionBurst,
   ReactionEmoji,
   SanitizedRoomState,
+  UiLocale,
 } from "@/types";
 import {
   getOwnRecordValue,
@@ -35,6 +36,7 @@ import {
   isValidHostMessage,
   isValidReactionEmoji,
   isValidRoomCode,
+  isValidUiLocale,
   sanitizeRoomCode,
 } from "@/types";
 import {
@@ -138,6 +140,7 @@ interface ClientTransportOptions extends BaseTransportOptions {
   relayHandshakePollIntervalMs?: number;
   heartbeatIntervalMs?: number;
   heartbeatTimeoutMs?: number;
+  getLocale?: () => UiLocale;
 }
 
 export function createClientTransport(
@@ -395,8 +398,18 @@ export function createClientTransport(
     teardownBroadcastChannel(channel, closeEnvelope);
   }
 
+  function getClientLocale(): UiLocale | undefined {
+    const candidate = options.getLocale?.();
+    return isValidUiLocale(candidate) ? candidate : undefined;
+  }
+
   function applyHandshakeProfileFields<
-    T extends { avatarEmoji?: AvatarEmoji; avatarColor?: AvatarColor; asSpectator?: boolean },
+    T extends {
+      avatarEmoji?: AvatarEmoji;
+      avatarColor?: AvatarColor;
+      asSpectator?: boolean;
+      locale?: UiLocale;
+    },
   >(msg: T): T {
     if (avatar && isValidAvatarEmoji(avatar.emoji)) {
       msg.avatarEmoji = avatar.emoji;
@@ -406,6 +419,10 @@ export function createClientTransport(
     }
     if (asSpectatorMode) {
       msg.asSpectator = true;
+    }
+    const clientLocale = getClientLocale();
+    if (clientLocale) {
+      msg.locale = clientLocale;
     }
     return msg;
   }
@@ -1715,10 +1732,14 @@ export function createClientTransport(
       if (disposed || kicked || leftIntentionally || currentStatus !== "ready" || !playerId) {
         return false;
       }
-      const msg: ClientToHostMessage = {
+      const msg: Extract<ClientToHostMessage, { type: "REROLL_NICKNAME" }> = {
         type: "REROLL_NICKNAME",
         playerId,
       };
+      const clientLocale = getClientLocale();
+      if (clientLocale) {
+        msg.locale = clientLocale;
+      }
       if (!isValidClientMessage(msg)) {
         return false;
       }
@@ -1761,6 +1782,10 @@ export function createClientTransport(
         }
         msg.avatarEmoji = nextAvatar.emoji;
         msg.avatarColor = nextAvatar.color;
+      }
+      const clientLocale = getClientLocale();
+      if (clientLocale) {
+        msg.locale = clientLocale;
       }
       if (!isValidClientMessage(msg)) {
         return false;
