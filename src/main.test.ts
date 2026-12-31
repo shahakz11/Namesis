@@ -19,7 +19,7 @@ import {
   __resetErrorReporterForTests,
   reportClientError as reportClientErrorDirect,
 } from "@/telemetry/errorReporter";
-import { swUpdateLoader } from "@/ui/lazyModules";
+import { swUpdateLoader } from "@/ui/loaders/componentLoaders";
 import * as swUpdateMod from "@/ui/swUpdate";
 import {
   canRegisterServiceWorker,

@@ -5,13 +5,14 @@ import {
   type DiagnosticRecord,
   registerDiagnosticSink,
 } from "@/telemetry/diagnostics";
-import { createToastController, mountNamesisApp } from "./app";
+import { mountNamesisApp } from "./app";
 import {
   createSwUpdateCoordinator,
   DEFAULT_UPDATE_CHECK_COOLDOWN_MS,
   isResurfaceUpdatePhase,
   isSafeUpdatePhase,
 } from "./swUpdate";
+import { createToastController } from "./toastController";
 
 vi.mock("canvas-confetti", () => {
   const confettiFn = Object.assign(

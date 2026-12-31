@@ -75,8 +75,9 @@ import {
   dailyChallengeBannerLoader,
   importedPresetBannerLoader,
   soloCareerStripLoader,
-} from "../lazyModules";
+} from "../loaders/componentLoaders";
 import type { PwaInstallMode } from "../pwaInstall";
+import type { HomeJoinErrorField } from "../sessionTypes";
 
 interface ResumeSessionInfo {
   roomCode: string;
@@ -158,8 +159,6 @@ interface HomeScreenCallbacks {
   onDismissResumeHostSession?: () => void;
   onInstallClick?: () => void;
 }
-
-export type HomeJoinErrorField = "room" | "nick" | "form" | null;
 
 interface HomeScreenState {
   initialRoomCode: string;
