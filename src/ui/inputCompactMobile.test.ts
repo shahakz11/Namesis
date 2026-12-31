@@ -418,4 +418,56 @@ describe("createInputScreen compact mobile sticky timer and rule bar", () => {
       "scroll-margin-top: calc(6.5rem + env(safe-area-inset-top, 0px));",
     );
   });
+
+  it("allows .input-rule-title to wrap naturally without ellipsis clipping in both compact mobile CSS blocks", () => {
+    const mainCss = readFileSync(resolve(process.cwd(), "src/styles/main.css"), "utf8");
+
+    const dataAttrWrapMatch = mainCss.match(
+      /\.input-screen\[data-compact-mobile="true"\]\s+\.input-rule-title-wrap\s*\{[\s\S]*?\}/,
+    );
+    expect(dataAttrWrapMatch).not.toBeNull();
+    const dataAttrWrapRule = dataAttrWrapMatch![0].replace(/\s+/g, " ");
+    expect(dataAttrWrapRule).toContain("min-width: 0;");
+    expect(dataAttrWrapRule).toContain("max-width: 100%;");
+
+    const dataAttrTitleMatch = mainCss.match(
+      /\.input-screen\[data-compact-mobile="true"\]\s+\.input-rule-title\s*\{[\s\S]*?\}/,
+    );
+    expect(dataAttrTitleMatch).not.toBeNull();
+    const dataAttrTitleRule = dataAttrTitleMatch![0].replace(/\s+/g, " ");
+    expect(dataAttrTitleRule).not.toContain("white-space: nowrap");
+    expect(dataAttrTitleRule).not.toContain("overflow: hidden");
+    expect(dataAttrTitleRule).not.toContain("text-overflow: ellipsis");
+    expect(dataAttrTitleRule).toContain("white-space: normal;");
+    expect(dataAttrTitleRule).toContain("overflow: visible;");
+    expect(dataAttrTitleRule).toContain("text-overflow: clip;");
+    expect(dataAttrTitleRule).toContain("overflow-wrap: break-word;");
+    expect(dataAttrTitleRule).toContain("text-align: center;");
+
+    const fallbackStart = mainCss.indexOf("@media (max-width: 960px) and (max-height: 520px)");
+    expect(fallbackStart).toBeGreaterThan(-1);
+    const fallbackCss = mainCss.slice(fallbackStart);
+
+    const fallbackWrapMatch = fallbackCss.match(
+      /\.input-screen\s+\.input-rule-title-wrap\s*\{[\s\S]*?\}/,
+    );
+    expect(fallbackWrapMatch).not.toBeNull();
+    const fallbackWrapRule = fallbackWrapMatch![0].replace(/\s+/g, " ");
+    expect(fallbackWrapRule).toContain("min-width: 0;");
+    expect(fallbackWrapRule).toContain("max-width: 100%;");
+
+    const fallbackTitleMatch = fallbackCss.match(
+      /\.input-screen\s+\.input-rule-title\s*\{[\s\S]*?\}/,
+    );
+    expect(fallbackTitleMatch).not.toBeNull();
+    const fallbackTitleRule = fallbackTitleMatch![0].replace(/\s+/g, " ");
+    expect(fallbackTitleRule).not.toContain("white-space: nowrap");
+    expect(fallbackTitleRule).not.toContain("overflow: hidden");
+    expect(fallbackTitleRule).not.toContain("text-overflow: ellipsis");
+    expect(fallbackTitleRule).toContain("white-space: normal;");
+    expect(fallbackTitleRule).toContain("overflow: visible;");
+    expect(fallbackTitleRule).toContain("text-overflow: clip;");
+    expect(fallbackTitleRule).toContain("overflow-wrap: break-word;");
+    expect(fallbackTitleRule).toContain("text-align: center;");
+  });
 });
