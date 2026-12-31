@@ -163,6 +163,7 @@ function buildCloudTraceLogFields(
 export type StructuredLogSink<TRecord> = (line: string, record: TRecord) => void;
 
 export interface StructuredLogger<TRecord extends BaseStructuredLogRecord> {
+  shouldEmit(level: ActiveLogLevel): boolean;
   emit(record: TRecord): void;
   setSinkForTests(sink: StructuredLogSink<TRecord> | null): void;
   setLevelForTests(level: LogLevel | null): void;
@@ -217,10 +218,14 @@ export function createStructuredLogger<TRecord extends BaseStructuredLogRecord>(
     return "info";
   }
 
+  function shouldEmit(level: ActiveLogLevel): boolean {
+    const threshold = getEffectiveLogLevel();
+    return threshold !== "silent" && LOG_LEVEL_WEIGHT[level] >= LOG_LEVEL_WEIGHT[threshold];
+  }
+
   function emit(record: TRecord): void {
     try {
-      const threshold = getEffectiveLogLevel();
-      if (threshold === "silent" || LOG_LEVEL_WEIGHT[record.level] < LOG_LEVEL_WEIGHT[threshold]) {
+      if (!shouldEmit(record.level)) {
         return;
       }
       const severity = record.severity ?? mapLogLevelToSeverity(record.level);
@@ -264,6 +269,7 @@ export function createStructuredLogger<TRecord extends BaseStructuredLogRecord>(
   }
 
   return {
+    shouldEmit,
     emit,
     setSinkForTests,
     setLevelForTests,
