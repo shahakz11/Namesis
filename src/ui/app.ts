@@ -1008,7 +1008,7 @@ export function mountNamesisApp(
 
   // Persistent Header Chrome (Mute toggle NEVER re-renders `#screen-mount`!)
   const backBtnLabel = el("span", {
-    className: "hidden sm:inline",
+    className: "hidden lg:inline",
     text: t("nav.exit"),
   });
   const backBtn = el(
@@ -1016,7 +1016,7 @@ export function mountNamesisApp(
     {
       id: "btn-exit-room",
       className:
-        "min-h-[44px] min-w-[44px] px-0 sm:px-3 rounded-xl glass-pill hover:bg-slate-800/90 text-slate-100 text-xs sm:text-sm font-bold inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 transition",
+        "min-h-[44px] min-w-[44px] px-0 lg:px-3 rounded-xl glass-pill hover:bg-slate-800/90 text-slate-100 text-xs lg:text-sm font-bold inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 transition",
       attrs: {
         type: "button",
         "aria-label": t("nav.exitRoomAria"),
@@ -1156,7 +1156,7 @@ export function mountNamesisApp(
     {
       id: "header-status-strip",
       className:
-        "order-3 basis-full flex flex-wrap items-center gap-1.5 sm:order-2 sm:basis-auto sm:flex-nowrap sm:gap-2",
+        "order-3 basis-full flex flex-wrap items-center gap-1.5 lg:order-2 lg:basis-auto lg:flex-nowrap lg:gap-2",
       attrs: { hidden: true },
     },
     headerBlockedPlayersBtn,
@@ -1182,7 +1182,7 @@ export function mountNamesisApp(
   const headerLockBtn = el("button", {
     id: "btn-header-room-lock",
     className:
-      "min-h-[44px] min-w-[44px] px-0 sm:px-3.5 rounded-xl glass-pill hover:bg-slate-800/90 text-slate-100 text-xs sm:text-sm font-bold inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 transition",
+      "min-h-[44px] min-w-[44px] px-0 lg:px-3.5 rounded-xl glass-pill hover:bg-slate-800/90 text-slate-100 text-xs lg:text-sm font-bold inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 transition",
     attrs: {
       type: "button",
       "aria-pressed": "false",
@@ -1367,19 +1367,19 @@ export function mountNamesisApp(
       title: t("nav.langTitle"),
     });
     langActionSr.textContent = isEn ? t("nav.langHeAria") : t("nav.langEnAria");
-    langSwitcherBtn.className = `min-h-[44px] min-w-[44px] ${inRoom ? "px-0 sm:px-3" : "px-2.5 sm:px-3"} rounded-xl glass-pill hover:bg-slate-800/90 text-xs font-bold inline-flex items-center justify-center gap-1 whitespace-nowrap shrink-0 transition disabled:opacity-60 disabled:cursor-wait`;
+    langSwitcherBtn.className = `min-h-[44px] min-w-[44px] ${inRoom ? "px-0 lg:px-3" : "px-2.5 sm:px-3"} rounded-xl glass-pill hover:bg-slate-800/90 text-xs font-bold inline-flex items-center justify-center gap-1 whitespace-nowrap shrink-0 transition disabled:opacity-60 disabled:cursor-wait`;
     langHeSegment.className = isEn
       ? inRoom
-        ? "hidden sm:inline text-slate-400 font-semibold"
+        ? "hidden lg:inline text-slate-400 font-semibold"
         : "text-slate-400 font-semibold"
       : "text-amber-300 font-black";
     langDivider.className = inRoom
-      ? "hidden sm:inline text-slate-500 font-normal"
+      ? "hidden lg:inline text-slate-500 font-normal"
       : "text-slate-500 font-normal";
     langEnSegment.className = isEn
       ? "text-amber-300 font-black"
       : inRoom
-        ? "hidden sm:inline text-slate-400 font-semibold"
+        ? "hidden lg:inline text-slate-400 font-semibold"
         : "text-slate-400 font-semibold";
   };
   syncLangSwitcherButton();
@@ -1532,7 +1532,7 @@ export function mountNamesisApp(
 
   const headerEndGroup = el(
     "div",
-    { className: "flex items-center gap-1.5 sm:gap-2 shrink-0 order-2 ms-auto sm:order-3" },
+    { className: "flex items-center gap-1.5 sm:gap-2 shrink-0 order-2 ms-auto lg:order-3" },
     headerLockBtn,
     langSwitcherBtn,
     helpBtn,
@@ -1545,7 +1545,7 @@ export function mountNamesisApp(
     "nav",
     {
       className:
-        "relative z-20 w-full max-w-5xl mx-auto safe-area-top-nav pb-1 flex flex-wrap sm:flex-nowrap items-center justify-between gap-x-1.5 gap-y-1.5 sm:gap-2",
+        "relative z-20 w-full max-w-5xl mx-auto safe-area-top-nav pb-1 flex flex-wrap lg:flex-nowrap items-center justify-between gap-x-1.5 gap-y-1.5 sm:gap-2",
       attrs: { "aria-label": t("nav.topBarAria") },
     },
     headerStartGroup,
@@ -1572,12 +1572,12 @@ export function mountNamesisApp(
     backBtn.setAttribute("aria-label", exitAria);
     backBtn.setAttribute("title", exitAria);
     headerBrand.hidden = !inRoom;
-    // Keep "How to play?" label visible on Home (plenty of space) and icon-only on <sm inside a room so 360px+ mobile never overlaps header controls
+    // Keep "How to play?" label visible on Home (plenty of space) and icon-only on <lg inside a room so compact landscape viewports never overlap header controls
     helpBtnLabel.textContent = t("nav.help");
     helpBtn.setAttribute("aria-label", t("nav.help"));
     helpBtn.setAttribute("title", t("nav.help"));
-    helpBtnLabel.className = inRoom ? "hidden sm:inline whitespace-nowrap" : "whitespace-nowrap";
-    helpBtn.className = `min-h-[44px] min-w-[44px] ${inRoom ? "px-0 sm:px-3.5" : "px-3.5"} rounded-xl glass-pill hover:bg-slate-800/90 text-slate-100 text-xs sm:text-sm font-bold inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 transition`;
+    helpBtnLabel.className = inRoom ? "hidden lg:inline whitespace-nowrap" : "whitespace-nowrap";
+    helpBtn.className = `min-h-[44px] min-w-[44px] ${inRoom ? "px-0 lg:px-3.5" : "px-3.5"} rounded-xl glass-pill hover:bg-slate-800/90 text-slate-100 text-xs lg:text-sm font-bold inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 transition`;
     syncLangSwitcherButton();
     if (sessionController) {
       sessionController.syncRoomHeaderChrome();

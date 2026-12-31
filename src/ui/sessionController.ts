@@ -5105,7 +5105,7 @@ export function createSessionController(shell: AppShellContext): SessionControll
         });
         headerLockBtn.dataset.roomLocked = String(locked);
         const lockBase =
-          "min-h-[44px] min-w-[44px] px-0 sm:px-3.5 rounded-xl text-xs sm:text-sm font-bold inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 transition";
+          "min-h-[44px] min-w-[44px] px-0 lg:px-3.5 rounded-xl text-xs lg:text-sm font-bold inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 transition";
         headerLockBtn.className = locked
           ? `${lockBase} bg-amber-400/20 hover:bg-amber-400/30 border border-amber-400/55 ring-1 ring-amber-400/40 text-amber-200`
           : `${lockBase} glass-pill hover:bg-slate-800/90 text-slate-200`;
@@ -5115,7 +5115,7 @@ export function createSessionController(shell: AppShellContext): SessionControll
             locked ? "w-4 h-4 text-amber-300 shrink-0" : "w-4 h-4 text-slate-300 shrink-0",
           ),
           el("span", {
-            className: "hidden sm:inline whitespace-nowrap",
+            className: "hidden lg:inline whitespace-nowrap",
             text: lockLabel,
           }),
         );

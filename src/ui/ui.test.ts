@@ -21035,12 +21035,12 @@ describe("Phase-aware lobby header chrome (hide duplicate invite & lock controls
 
       // Home screen: full two-code language switcher visible at all widths, status strip hidden
       expect(topNav.className).toContain("safe-area-top-nav");
-      expect(topNav.className).toContain("flex-wrap sm:flex-nowrap");
+      expect(topNav.className).toContain("flex-wrap lg:flex-nowrap");
       expect(statusStrip.hidden).toBe(true);
       const homeLangSpans = Array.from(langBtn.querySelectorAll("span"));
       expect(homeLangSpans).toHaveLength(4);
       for (const span of homeLangSpans.slice(0, 3)) {
-        expect(span.className).not.toContain("hidden sm:inline");
+        expect(span.className).not.toContain("hidden lg:inline");
       }
       expect(homeLangSpans[3]?.className).toContain("sr-only");
 
@@ -21064,30 +21064,30 @@ describe("Phase-aware lobby header chrome (hide duplicate invite & lock controls
         expect(btn.getAttribute("title")).toBeTruthy();
       }
 
-      // Exit button collapses text label below sm while keeping directional icon mirroring
-      expect(exitBtn.querySelector("span")?.className).toContain("hidden sm:inline");
+      // Exit button collapses text label below lg while keeping directional icon mirroring
+      expect(exitBtn.querySelector("span")?.className).toContain("hidden lg:inline");
       expect(exitBtn.querySelector("svg")?.getAttribute("class")).toContain("ltr:scale-x-[-1]");
       expect(inviteBtn.querySelector("span")?.getAttribute("dir")).toBe("ltr");
 
-      // Inside room (Hebrew default): only active HE code stays visible below sm; divider & EN hide below sm
+      // Inside room (Hebrew default): only active HE code stays visible below lg; divider & EN hide below lg
       const [heSpan, dividerSpan, enSpan] = Array.from(langBtn.querySelectorAll("span"));
-      expect(heSpan?.className).not.toContain("hidden sm:inline");
-      expect(dividerSpan?.className).toContain("hidden sm:inline");
-      expect(enSpan?.className).toContain("hidden sm:inline");
+      expect(heSpan?.className).not.toContain("hidden lg:inline");
+      expect(dividerSpan?.className).toContain("hidden lg:inline");
+      expect(enSpan?.className).toContain("hidden lg:inline");
 
       // Switching to English flips visible compact segment to EN while keeping aria-label + title
       langBtn.click();
       await vi.waitFor(() => {
         expect(document.documentElement.lang).toBe("en");
       });
-      expect(enSpan?.className).not.toContain("hidden sm:inline");
-      expect(dividerSpan?.className).toContain("hidden sm:inline");
-      expect(heSpan?.className).toContain("hidden sm:inline");
+      expect(enSpan?.className).not.toContain("hidden lg:inline");
+      expect(dividerSpan?.className).toContain("hidden lg:inline");
+      expect(heSpan?.className).toContain("hidden lg:inline");
 
       // Connecting a spectator reveals #header-spectator-pill inside the responsive secondary status strip
       expect(statusStrip.hidden).toBe(true);
       expect(statusStrip.className).toContain("order-3 basis-full");
-      expect(statusStrip.className).toContain("sm:order-2 sm:basis-auto");
+      expect(statusStrip.className).toContain("lg:order-2 lg:basis-auto");
       capturedHostCallbacks!.onClientJoin("spec_hdr", "Watcher", false, undefined, true);
       expect(spectatorPill.hidden).toBe(false);
       expect(statusStrip.hidden).toBe(false);
