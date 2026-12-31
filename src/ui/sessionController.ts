@@ -5402,6 +5402,11 @@ export function createSessionController(shell: AppShellContext): SessionControll
       } else if (online && role === "host" && hostTransport) {
         hostHadConnectionDrop = true;
         hostTransport.reconnect();
+      } else if (online && (role === "player" || role === "spectator") && clientTransport) {
+        const { state, reason } = clientTransport.reconnectState;
+        if (state === "reconnecting" || (state === "offline" && reason !== "room_closed")) {
+          clientTransport.reconnect();
+        }
       }
       mountedView?.lobby?.patch(room, getEffectiveRoomPeerStatus());
       syncHostStatusBanner();
