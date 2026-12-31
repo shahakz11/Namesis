@@ -3,7 +3,7 @@ import { initAppBootstrap } from "@/main";
 import { mountNamesisApp } from "@/ui/app";
 import { createDeferredPwaInstallController } from "@/ui/deferredPwaInstall";
 import { createDeferredSwUpdateCoordinator } from "@/ui/deferredSwUpdate";
-import { pwaInstallLoader, swUpdateLoader } from "@/ui/lazyModules";
+import { pwaInstallLoader, swUpdateLoader } from "@/ui/loaders/componentLoaders";
 import type { BeforeInstallPromptEvent } from "@/ui/pwaInstall";
 import * as pwaInstallMod from "@/ui/pwaInstall";
 import * as swUpdateMod from "@/ui/swUpdate";

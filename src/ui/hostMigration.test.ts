@@ -16,7 +16,8 @@ import {
 import type { RoomState } from "@/types";
 import { mountNamesisApp } from "./app";
 import { hydratePromotedRoomState } from "./hostTransportBridge";
-import { botsLoader, clientTransportLoader, hostTransportLoader } from "./lazyModules";
+import { botsLoader } from "./loaders/engineLoaders";
+import { clientTransportLoader, hostTransportLoader } from "./loaders/screenLoaders";
 import { createHostReconnectingOverlay, openExitConfirmModal } from "./modals";
 import { createLobbyScreen } from "./screens/lobby";
 

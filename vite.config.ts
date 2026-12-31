@@ -703,6 +703,7 @@ export default defineConfig({
             "assets/i18n-*.js",
             "assets/dom-*.js",
             "assets/announcer-*.js",
+            "assets/engineLoaders-*.js",
             "assets/hostStatusBanner-*.js",
           ],
           globIgnores: [

@@ -73,12 +73,7 @@ import {
 import relayHandler, { resetMemoryStoreForTests } from "../../server/room";
 import type { NameInsights } from "../data/nameInsights";
 import { getActiveAnnouncerElement, mountAnnouncerScope } from "./announcer";
-import {
-  createToastController,
-  formatDocumentTitle,
-  mountNamesisApp,
-  SEAT_CLAIM_TIMEOUT_MS,
-} from "./app";
+import { formatDocumentTitle, mountNamesisApp, SEAT_CLAIM_TIMEOUT_MS } from "./app";
 import { AVATAR_COLOR_STYLES } from "./components/avatarBadge";
 import {
   AVATAR_EMOJI_LABELS,
@@ -118,7 +113,8 @@ import {
   transferFocusIfContained,
   triggerConfetti,
 } from "./dom";
-import { botsLoader, nameInsightsCardLoader } from "./lazyModules";
+import { nameInsightsCardLoader } from "./loaders/componentLoaders";
+import { botsLoader } from "./loaders/engineLoaders";
 import {
   createHostReconnectingOverlay,
   openDailySummaryModal,
@@ -137,6 +133,7 @@ import {
 import { createPodiumScreen } from "./screens/podium";
 import { createResultsScreen } from "./screens/results";
 import { createSwUpdateCoordinator } from "./swUpdate";
+import { createToastController } from "./toastController";
 
 // Mock qrcode & canvas-confetti for fast hermetic jsdom tests
 vi.mock("qrcode", () => ({
