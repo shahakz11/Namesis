@@ -7,7 +7,8 @@ import type { ClientTransport } from "@/network/clientTransport";
 import type { HostTransport } from "@/network/hostTransport";
 import type { Player, RoomState, RoundResult } from "@/types";
 import { mountNamesisApp } from "./app";
-import { botsLoader, clientTransportLoader, hostTransportLoader } from "./lazyModules";
+import { botsLoader } from "./loaders/engineLoaders";
+import { clientTransportLoader, hostTransportLoader } from "./loaders/screenLoaders";
 import { createResultsScreen } from "./screens/results";
 
 const confettiMock = vi.hoisted(() => {

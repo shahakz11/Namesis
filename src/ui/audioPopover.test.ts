@@ -9,7 +9,7 @@ import {
 } from "@/audio";
 import { resetI18nForTests, setLocale } from "@/i18n";
 import { mountNamesisApp } from "./app";
-import { audioLoader } from "./lazyModules";
+import { audioLoader } from "./loaders/engineLoaders";
 
 vi.mock("qrcode", () => ({
   default: { toCanvas: vi.fn(async () => {}) },

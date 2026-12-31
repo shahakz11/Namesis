@@ -28,26 +28,29 @@ import * as hostStatusBanner from "@/ui/components/hostStatusBanner";
 import * as nameInsightsCard from "@/ui/components/nameInsightsCard";
 import * as reactions from "@/ui/components/reactions";
 import * as soloCareerStrip from "@/ui/components/soloCareerStrip";
+import { registerLoadedDeferredModules, resetLoadedDeferredModules } from "@/ui/lazyModules";
 import {
   avatarPickerLoader,
-  botsLoader,
-  clientTransportLoader,
-  constraintsLoader,
-  countdownScreenLoader,
-  dailyEngineLoader,
-  databaseLoader,
   hostStatusBannerLoader,
-  hostTransportLoader,
-  lobbyScreenLoader,
   modalsLoader,
   nameInsightsCardLoader,
   reactionsLoader,
-  registerLoadedDeferredModules,
-  resetLoadedDeferredModules,
+} from "@/ui/loaders/componentLoaders";
+import {
+  botsLoader,
+  constraintsLoader,
+  dailyEngineLoader,
+  databaseLoader,
   roomEngineLoader,
   scoringLoader,
-  sessionControllerLoader,
-} from "@/ui/lazyModules";
+} from "@/ui/loaders/engineLoaders";
+import {
+  clientTransportLoader,
+  countdownScreenLoader,
+  hostTransportLoader,
+  lobbyScreenLoader,
+} from "@/ui/loaders/screenLoaders";
+import { sessionControllerLoader } from "@/ui/loaders/sessionLoaders";
 import * as modals from "@/ui/modals";
 import * as pwaInstall from "@/ui/pwaInstall";
 import * as countdown from "@/ui/screens/countdown";

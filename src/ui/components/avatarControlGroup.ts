@@ -10,7 +10,7 @@ import { t } from "@/i18n";
 import { getRandomAvatar, type PlayerAvatar } from "@/types";
 import { announcePolite } from "../announcer";
 import { el } from "../dom";
-import { avatarPickerLoader } from "../lazyModules";
+import { avatarPickerLoader } from "../loaders/componentLoaders";
 import {
   createAvatarBadge,
   describeAvatar,

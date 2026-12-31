@@ -9,7 +9,6 @@ import handleHealthRequest, {
   type HealthLogRecord,
   type HealthResponseBody,
   handleReadyRequest,
-  handleReadyRequestAsync,
   type ReadyResponseBody,
   setHealthLogLevelForTests,
   setHealthLogSinkForTests,
@@ -21,6 +20,8 @@ import {
   setServerLogSinkForTests,
 } from "./index.js";
 import handleRoomRequest, {
+  type BlobStoreLike,
+  checkRoomStoreHealthMetadata,
   DEFAULT_MAX_MEMORY_ROOMS,
   getRoomStoreHealthMetadata,
   resetMemoryStoreForTests,
@@ -135,7 +136,7 @@ describe("server/health liveness and readiness handlers", () => {
   it("returns 200 JSON on /api/ready with capacity metadata and non-sensitive process memory diagnostics", async () => {
     const fixedNow = Date.UTC(2026, 5, 15, 12, 30, 0);
     const req = new Request("http://localhost:8080/api/ready", { method: "GET" });
-    const res = handleReadyRequest(req, {
+    const res = await handleReadyRequest(req, {
       now: () => fixedNow,
       uptimeSeconds: () => 45.7,
       getMemoryUsage: () => ({
@@ -191,7 +192,7 @@ describe("server/health liveness and readiness handlers", () => {
       ["/api/health", handleHealthRequest],
       ["/api/ready", handleReadyRequest],
     ] as const) {
-      const res = handler(new Request(`http://localhost:8080${path}`, { method: "GET" }));
+      const res = await handler(new Request(`http://localhost:8080${path}`, { method: "GET" }));
       expect(res.status).toBe(200);
       const rawText = await res.text();
       const body = JSON.parse(rawText) as HealthResponseBody;
@@ -215,7 +216,7 @@ describe("server/health liveness and readiness handlers", () => {
       ["/api/ready", handleReadyRequest],
     ] as const) {
       const req = new Request(`http://localhost:8080${path}`, { method: "HEAD" });
-      const res = handler(req);
+      const res = await handler(req);
 
       expect(res.status).toBe(200);
       expect(res.headers.get("Content-Type")).toBe("application/json; charset=utf-8");
@@ -230,7 +231,7 @@ describe("server/health liveness and readiness handlers", () => {
       ["/api/ready", handleReadyRequest],
     ] as const) {
       for (const method of ["POST", "PUT", "DELETE", "PATCH"]) {
-        const res = handler(new Request(`http://localhost:8080${path}`, { method }));
+        const res = await handler(new Request(`http://localhost:8080${path}`, { method }));
         expect(res.status).toBe(405);
         expect(res.headers.get("Allow")).toBe("GET, HEAD");
         expect(res.headers.get("Cache-Control")).toBe("no-store");
@@ -271,7 +272,7 @@ describe("server/health liveness and readiness handlers", () => {
     });
 
     // Readiness (/api/ready) MUST return 503 degraded with memory diagnostics at full capacity
-    const readyRes = handleReadyRequest(
+    const readyRes = await handleReadyRequest(
       new Request("http://localhost:8080/api/ready", { method: "GET" }),
     );
     expect(readyRes.status).toBe(503);
@@ -293,7 +294,7 @@ describe("server/health liveness and readiness handlers", () => {
     expect(readyBody.memory.externalBytes).toBeGreaterThanOrEqual(0);
 
     // HEAD /api/ready also reflects 503 with an empty body
-    const readyHeadRes = handleReadyRequest(
+    const readyHeadRes = await handleReadyRequest(
       new Request("http://localhost:8080/api/ready", { method: "HEAD" }),
     );
     expect(readyHeadRes.status).toBe(503);
@@ -301,7 +302,7 @@ describe("server/health liveness and readiness handlers", () => {
 
     // Advance past 15-minute idle room TTL: /api/ready prunes expired rooms and recovers to 200 ok
     vi.advanceTimersByTime(15 * 60 * 1000 + 1);
-    const recoveredRes = handleReadyRequest(
+    const recoveredRes = await handleReadyRequest(
       new Request("http://localhost:8080/api/ready", { method: "GET" }),
     );
     expect(recoveredRes.status).toBe(200);
@@ -349,7 +350,7 @@ describe("server/health liveness and readiness handlers", () => {
     });
   });
 
-  it("sets X-Request-Id and emits structured JSON logs to stdout for 200 (INFO), 405 (WARNING), and 503 (ERROR) without console.warn/console.error", () => {
+  it("sets X-Request-Id and emits structured JSON logs to stdout for 200 (INFO), 405 (WARNING), and 503 (ERROR) without console.warn/console.error", async () => {
     const logSpy = vi.spyOn(console, "log").mockImplementation(() => {});
     const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
     const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
@@ -374,7 +375,7 @@ describe("server/health liveness and readiness handlers", () => {
     expect(methodRes.status).toBe(405);
     expect(methodRes.headers.get("X-Request-Id")).toBe("req-health-405");
 
-    const degradedRes = handleReadyRequest(
+    const degradedRes = await handleReadyRequest(
       new Request("http://localhost:8080/api/ready", {
         method: "GET",
         headers: { "x-request-id": "req-ready-503" },
@@ -438,7 +439,7 @@ describe("server/health liveness and readiness handlers", () => {
     const logs: HealthLogRecord[] = [];
     setHealthLogSinkForTests((_line, record) => logs.push(record));
 
-    const drainingRes = handleReadyRequest(
+    const drainingRes = await handleReadyRequest(
       new Request("http://localhost:8080/api/ready", { method: "GET" }),
       {
         isDraining: () => true,
@@ -451,7 +452,7 @@ describe("server/health liveness and readiness handlers", () => {
     expect(drainingBody.status).toBe("degraded");
     expect(drainingBody.store.ready).toBe(true);
 
-    const missingAssetsRes = handleReadyRequest(
+    const missingAssetsRes = await handleReadyRequest(
       new Request("http://localhost:8080/api/ready", { method: "GET" }),
       {
         isDraining: () => false,
@@ -463,7 +464,7 @@ describe("server/health liveness and readiness handlers", () => {
     expect(missingAssetsBody.ok).toBe(false);
     expect(missingAssetsBody.status).toBe("degraded");
 
-    const healthyRes = handleReadyRequest(
+    const healthyRes = await handleReadyRequest(
       new Request("http://localhost:8080/api/ready", { method: "GET" }),
       {
         isDraining: () => false,
@@ -536,7 +537,7 @@ describe("server/health liveness and readiness handlers", () => {
     expect(healthBody.store.utilizationPercent).toBe(10);
     expect("counters" in healthBody).toBe(false);
 
-    const readyRes = handleReadyRequest(
+    const readyRes = await handleReadyRequest(
       new Request("http://localhost:8080/api/ready", { method: "GET" }),
       {
         getOperationalCounters: () => mockCounters,
@@ -581,6 +582,161 @@ describe("server/health liveness and readiness handlers", () => {
       rssBytes: 96_000_000,
       heapUsedBytes: 38_000_000,
     });
+  });
+
+  function createMockExternalStore(
+    overrides: Partial<BlobStoreLike> & { storeType?: BlobStoreLike["storeType"] } = {},
+  ): BlobStoreLike {
+    return {
+      get: async () => null,
+      getWithMetadata: async () => null,
+      set: async () => ({ modified: true }),
+      delete: async () => {},
+      list: async () => ({ blobs: [] }),
+      ...overrides,
+    };
+  }
+
+  it("awaits async getStoreMetadata on /api/ready and treats rejected promises as 503 degraded", async () => {
+    const okRes = await handleReadyRequest(
+      new Request("http://localhost:8080/api/ready", { method: "GET" }),
+      {
+        getStoreMetadata: async () => ({
+          type: "redis",
+          ready: true,
+          activeRooms: 4,
+          maxRooms: 250,
+          atCapacity: false,
+          utilizationPercent: 1.6,
+        }),
+      },
+    );
+    expect(okRes.status).toBe(200);
+    const okBody = (await okRes.json()) as ReadyResponseBody;
+    expect(okBody.ok).toBe(true);
+    expect(okBody.status).toBe("ok");
+    expect(okBody.store.type).toBe("redis");
+    expect(okBody.store.ready).toBe(true);
+
+    const rejectedRes = await handleReadyRequest(
+      new Request("http://localhost:8080/api/ready", { method: "GET" }),
+      {
+        getStoreMetadata: async () => {
+          throw new Error("redis connection refused");
+        },
+      },
+    );
+    expect(rejectedRes.status).toBe(503);
+    const rejectedBody = (await rejectedRes.json()) as ReadyResponseBody;
+    expect(rejectedBody.ok).toBe(false);
+    expect(rejectedBody.status).toBe("degraded");
+    expect(rejectedBody.store.ready).toBe(false);
+  });
+
+  it("probes async external store checkHealth on /api/ready for non-memory store types and keeps /api/health synchronous at 200", async () => {
+    const checkHealth = vi.fn<() => Promise<boolean>>();
+    checkHealth.mockResolvedValueOnce(true);
+    setStoreForTests(
+      createMockExternalStore({
+        storeType: "firestore",
+        checkHealth,
+      }),
+    );
+
+    const readyOkRes = await handleReadyRequest(
+      new Request("http://localhost:8080/api/ready", { method: "GET" }),
+      { now: () => 10_000 },
+    );
+    expect(readyOkRes.status).toBe(200);
+    const readyOkBody = (await readyOkRes.json()) as ReadyResponseBody;
+    expect(readyOkBody.store.type).toBe("firestore");
+    expect(readyOkBody.store.ready).toBe(true);
+    expect(checkHealth).toHaveBeenCalledTimes(1);
+
+    // After TTL expiry, probe rejects -> /api/ready returns 503 degraded
+    checkHealth.mockRejectedValueOnce(new Error("firestore unavailable"));
+    const readyErrRes = await handleReadyRequest(
+      new Request("http://localhost:8080/api/ready", { method: "GET" }),
+      { now: () => 15_000 },
+    );
+    expect(readyErrRes.status).toBe(503);
+    const readyErrBody = (await readyErrRes.json()) as ReadyResponseBody;
+    expect(readyErrBody.ok).toBe(false);
+    expect(readyErrBody.status).toBe("degraded");
+    expect(readyErrBody.store.type).toBe("firestore");
+    expect(readyErrBody.store.ready).toBe(false);
+    expect(checkHealth).toHaveBeenCalledTimes(2);
+
+    // /api/health stays synchronous HTTP 200 and reads cached status without invoking checkHealth
+    const healthRes = handleHealthRequest(
+      new Request("http://localhost:8080/api/health", { method: "GET" }),
+      { now: () => 15_500 },
+    );
+    expect(healthRes.status).toBe(200);
+    const healthBody = (await healthRes.json()) as HealthResponseBody;
+    expect(healthBody.ok).toBe(true);
+    expect(healthBody.status).toBe("ok");
+    expect(healthBody.store.type).toBe("firestore");
+    expect(healthBody.store.ready).toBe(false);
+    expect(checkHealth).toHaveBeenCalledTimes(2);
+  });
+
+  it("falls back to store.ready = false when checkHealth exceeds the 1500ms probe timeout", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-06-15T12:00:00.000Z"));
+
+    const checkHealth = vi.fn<() => Promise<boolean>>(
+      () =>
+        new Promise<boolean>(() => {
+          // Intentionally never settles to verify bounded probe timeout
+        }),
+    );
+    setStoreForTests(
+      createMockExternalStore({
+        storeType: "redis",
+        checkHealth,
+      }),
+    );
+
+    const readyPromise = handleReadyRequest(
+      new Request("http://localhost:8080/api/ready", { method: "GET" }),
+    );
+    await vi.advanceTimersByTimeAsync(1500);
+
+    const readyRes = await readyPromise;
+    expect(readyRes.status).toBe(503);
+    const readyBody = (await readyRes.json()) as ReadyResponseBody;
+    expect(readyBody.ok).toBe(false);
+    expect(readyBody.status).toBe("degraded");
+    expect(readyBody.store.type).toBe("redis");
+    expect(readyBody.store.ready).toBe(false);
+    expect(checkHealth).toHaveBeenCalledTimes(1);
+  });
+
+  it("reuses cached external store probe results within the TTL window and re-probes after expiry", async () => {
+    const checkHealth = vi.fn<() => Promise<boolean>>();
+    checkHealth.mockResolvedValueOnce(true).mockResolvedValueOnce(false);
+    setStoreForTests(
+      createMockExternalStore({
+        storeType: "redis",
+        checkHealth,
+      }),
+    );
+
+    const first = await checkRoomStoreHealthMetadata(100_000);
+    expect(first.type).toBe("redis");
+    expect(first.ready).toBe(true);
+    expect(checkHealth).toHaveBeenCalledTimes(1);
+
+    // Within 3000ms TTL: reuses cached healthy result without re-probing
+    const cached = await checkRoomStoreHealthMetadata(102_500);
+    expect(cached.ready).toBe(true);
+    expect(checkHealth).toHaveBeenCalledTimes(1);
+
+    // At/after 3000ms TTL: re-probes and observes new unhealthy state
+    const refreshed = await checkRoomStoreHealthMetadata(103_000);
+    expect(refreshed.ready).toBe(false);
+    expect(checkHealth).toHaveBeenCalledTimes(2);
   });
 });
 
@@ -787,7 +943,7 @@ describe("server/index HTTP routing for /api/health, /api/ready, and unknown /ap
     setStoreForTests(redisStore);
 
     // Direct async handler check
-    const directOk = await handleReadyRequestAsync(
+    const directOk = await handleReadyRequest(
       new Request("http://localhost:8080/api/ready", { method: "GET" }),
     );
     expect(directOk.status).toBe(200);

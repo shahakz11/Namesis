@@ -26,6 +26,7 @@ export interface BlobListResult {
 }
 
 export interface BlobStoreLike {
+  readonly storeType?: RelayStoreMode;
   get(key: string): Promise<string | null>;
   getWithMetadata(key: string): Promise<BlobGetWithMetadataResult | null>;
   set(key: string, value: string, options?: BlobSetOptions): Promise<BlobWriteResult>;
@@ -40,6 +41,7 @@ export interface BlobStoreLike {
   ): Promise<BlobWriteResult>;
   delete(key: string): Promise<void>;
   list(options?: { prefix?: string }): Promise<BlobListResult>;
+  checkHealth?(): Promise<boolean>;
 }
 
 interface RelayStoreReadiness {

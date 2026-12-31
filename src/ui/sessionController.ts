@@ -105,7 +105,6 @@ import {
   type UiLocale,
 } from "@/types";
 import { announcePolite } from "./announcer";
-import type { ToastController } from "./app";
 import type { HostBannerAlertStatus, HostStatusBannerView } from "./components/hostStatusBanner";
 import type { ReactionOverlayHandle } from "./components/reactions";
 import {
@@ -116,28 +115,32 @@ import { stopActiveConfetti } from "./confettiStop";
 import type { ConnectivityController } from "./connectivity";
 import { el, icon, syncSingleKeyShortcutsInTree, syncToggleButton } from "./dom";
 import { type ModalHandle, openExitConfirmModal } from "./exitConfirmDialog";
+import { runDeferredModule } from "./lazyLoader";
+import {
+  hostStatusBannerLoader,
+  modalsLoader,
+  nameInsightsCardLoader,
+  reactionsLoader,
+} from "./loaders/componentLoaders";
 import {
   botsLoader,
-  clientTransportLoader,
   constraintsLoader,
-  countdownScreenLoader,
   dailyEngineLoader,
   databaseLoader,
-  hostStatusBannerLoader,
+  nameInsightsDataLoader,
+  roomEngineLoader,
+  scoringLoader,
+} from "./loaders/engineLoaders";
+import {
+  clientTransportLoader,
+  countdownScreenLoader,
   hostTransportBridgeLoader,
   hostTransportLoader,
   inputScreenLoader,
   lobbyScreenLoader,
-  modalsLoader,
-  nameInsightsCardLoader,
-  nameInsightsDataLoader,
   podiumScreenLoader,
-  reactionsLoader,
   resultsScreenLoader,
-  roomEngineLoader,
-  runDeferredModule,
-  scoringLoader,
-} from "./lazyModules";
+} from "./loaders/screenLoaders";
 import type {
   BlockedPlayersModalHandle,
   HostReconnectOverlayHandle,
@@ -146,13 +149,14 @@ import type {
 } from "./modals";
 import type { PwaInstallController } from "./pwaInstall";
 import type { CountdownView } from "./screens/countdown";
-import type { HomeJoinErrorField } from "./screens/home";
 import type { InputView } from "./screens/input";
 import type { BlockedPlayerInfo, LobbyView } from "./screens/lobby";
 import type { PodiumDailyChallengeInfo, PodiumView } from "./screens/podium";
 import type { ResultsAutoAdvancePauseReason, ResultsView } from "./screens/results";
+import type { HomeJoinErrorField } from "./sessionTypes";
 import { clearShadowGuess } from "./shadowGuessStore";
 import type { SwUpdateCoordinator } from "./swUpdate";
+import type { ToastController } from "./toastController";
 
 export type HomeJoinRejectDescriptor = Pick<
   Extract<HostToClientMessage, { type: "JOIN_ACK" }>,

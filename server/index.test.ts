@@ -36,11 +36,15 @@ import {
   DYNAMIC_BROTLI_QUALITY,
   DYNAMIC_GZIP_LEVEL,
   GZIP_LEVEL,
+  isCompressibleContentType,
   isPathWithinRoot,
   logServerStartup,
   negotiateEncoding,
   registerServerLifecycle,
   type ServerLogRecord,
+  type SseRouteHandler,
+  type SseStreamContext,
+  SseStreamRegistry,
   StaticAssetCache,
   setServerLogLevelForTests,
   setServerLogSinkForTests,
@@ -2423,5 +2427,413 @@ describe("Cloud Trace correlation, graceful shutdown, readiness, and static erro
     expect(brPoll.body.equals(expectedPollBr)).toBe(true);
     expect(gzPoll.headers["content-encoding"]).toBe("gzip");
     expect(gzPoll.body.equals(expectedPollGz)).toBe(true);
+  });
+
+  it("excludes text/event-stream from isCompressibleContentType while preserving other compressible types", () => {
+    expect(isCompressibleContentType("text/event-stream")).toBe(false);
+    expect(isCompressibleContentType("text/event-stream; charset=utf-8")).toBe(false);
+    expect(isCompressibleContentType("TEXT/EVENT-STREAM; charset=UTF-8")).toBe(false);
+    expect(isCompressibleContentType(null)).toBe(false);
+    expect(isCompressibleContentType("application/json")).toBe(true);
+    expect(isCompressibleContentType("application/json; charset=utf-8")).toBe(true);
+    expect(isCompressibleContentType("text/html; charset=utf-8")).toBe(true);
+    expect(isCompressibleContentType("text/plain")).toBe(true);
+    expect(isCompressibleContentType("image/png")).toBe(false);
+  });
+
+  it("streams two sequential SSE writes incrementally before res.end() with no Content-Encoding or Content-Length", async () => {
+    const distDir = createFixtureDist();
+    tempDirs.push(distDir);
+
+    let activeStream: SseStreamContext | null = null;
+    let firstChunkSent = false;
+    let resolveStreamReady!: () => void;
+    const streamReady = new Promise<void>((r) => {
+      resolveStreamReady = r;
+    });
+
+    const sseHandler: SseRouteHandler = (stream) => {
+      activeStream = stream;
+      expect(stream.req.socket.timeout).toBe(0);
+      stream.sendEvent("room_update", { version: 1, step: "first" }, { id: "1" });
+      firstChunkSent = true;
+      resolveStreamReady();
+    };
+
+    const registry = new SseStreamRegistry({ keepaliveIntervalMs: 0 });
+    const started = await startTestServer({
+      distDir,
+      sseStreamRegistry: registry,
+      sseRoutes: {
+        "/api/room/events": sseHandler,
+      },
+    });
+    activeServer = started.server;
+
+    await new Promise<void>((resolveTest, rejectTest) => {
+      const req = httpRequest(
+        {
+          hostname: "127.0.0.1",
+          port: started.port,
+          path: "/api/room/events?code=ABC12&token=secret-token-123",
+          method: "GET",
+          headers: {
+            "Accept-Encoding": "br, gzip",
+            "X-Request-Id": "sse-req-1",
+          },
+        },
+        (res) => {
+          try {
+            expect(res.statusCode).toBe(200);
+            expect(res.headers["content-type"]).toBe("text/event-stream");
+            expect(res.headers["cache-control"]).toBe("no-cache, no-transform");
+            expect(res.headers["connection"]).toBe("keep-alive");
+            expect(res.headers["x-accel-buffering"]).toBe("no");
+            expect(res.headers["x-request-id"]).toBe("sse-req-1");
+            expect(res.headers["x-content-type-options"]).toBe("nosniff");
+            expect(res.headers["x-frame-options"]).toBe("DENY");
+            expect(res.headers["referrer-policy"]).toBe("strict-origin-when-cross-origin");
+            expect(res.headers["permissions-policy"]).toBe(EXPECTED_PERMISSIONS_POLICY);
+            expect(res.headers["content-encoding"]).toBeUndefined();
+            expect(res.headers["content-length"]).toBeUndefined();
+          } catch (err) {
+            req.destroy();
+            rejectTest(err);
+            return;
+          }
+
+          let received = "";
+          let sawFirstBeforeEnd = false;
+          let sawSecondBeforeEnd = false;
+          let ended = false;
+
+          res.setEncoding("utf8");
+          res.on("data", (chunk: string) => {
+            received += chunk;
+            if (!sawFirstBeforeEnd && received.includes('"step":"first"')) {
+              sawFirstBeforeEnd = true;
+              expect(ended).toBe(false);
+              expect(firstChunkSent).toBe(true);
+              expect(activeStream?.isClosed()).toBe(false);
+              expect(registry.activeCount).toBe(1);
+              // Write second event while stream is still open (before res.end)
+              activeStream?.sendEvent("room_update", { version: 2, step: "second" }, { id: "2" });
+            } else if (
+              sawFirstBeforeEnd &&
+              !sawSecondBeforeEnd &&
+              received.includes('"step":"second"')
+            ) {
+              sawSecondBeforeEnd = true;
+              expect(ended).toBe(false);
+              activeStream?.close();
+            }
+          });
+
+          res.on("end", () => {
+            ended = true;
+            try {
+              expect(sawFirstBeforeEnd).toBe(true);
+              expect(sawSecondBeforeEnd).toBe(true);
+              expect(received).toContain("event: room_update\nid: 1\ndata: ");
+              expect(received).toContain("event: room_update\nid: 2\ndata: ");
+              resolveTest();
+            } catch (err) {
+              rejectTest(err);
+            }
+          });
+
+          res.on("error", rejectTest);
+        },
+      );
+
+      req.on("error", rejectTest);
+      req.end();
+    });
+
+    await streamReady;
+    await vi.waitFor(() => {
+      expect(registry.activeCount).toBe(0);
+    });
+  });
+
+  it("sends keepalive comments, enforces per-IP and global stream caps, rejects when draining, and scrubs SSE logs", async () => {
+    const distDir = createFixtureDist();
+    tempDirs.push(distDir);
+    const serverRecords: ServerLogRecord[] = [];
+    setServerLogSinkForTests((_line, rec) => serverRecords.push(rec));
+
+    let draining = false;
+    const registry = new SseStreamRegistry({
+      maxGlobalStreams: 2,
+      maxPerIpStreams: 1,
+      keepaliveIntervalMs: 30,
+    });
+
+    const started = await startTestServer({
+      distDir,
+      isDraining: () => draining,
+      sseStreamRegistry: registry,
+      sseRoutes: {
+        "/api/stream": (stream) => {
+          stream.sendEvent("connected", { ok: true });
+        },
+      },
+    });
+    activeServer = started.server;
+
+    const openSseClient = (
+      forwardedFor: string,
+      path = "/api/stream?roomCode=SECRET1&hostToken=topsecret",
+    ) =>
+      new Promise<{
+        req: ReturnType<typeof httpRequest>;
+        status: number;
+        headers: IncomingHttpHeaders;
+        chunks: string[];
+        waitForChunk: (predicate: (joined: string) => boolean) => Promise<string>;
+      }>((resolveClient, rejectClient) => {
+        const chunks: string[] = [];
+        const waiters: Array<{
+          predicate: (joined: string) => boolean;
+          resolve: (joined: string) => void;
+        }> = [];
+        const req = httpRequest(
+          {
+            hostname: "127.0.0.1",
+            port: started.port,
+            path,
+            method: "GET",
+            headers: {
+              "X-Forwarded-For": forwardedFor,
+            },
+          },
+          (res) => {
+            res.setEncoding("utf8");
+            res.on("data", (chunk: string) => {
+              chunks.push(chunk);
+              const joined = chunks.join("");
+              for (let i = waiters.length - 1; i >= 0; i -= 1) {
+                const waiter = waiters[i];
+                if (waiter?.predicate(joined)) {
+                  waiters.splice(i, 1);
+                  waiter.resolve(joined);
+                }
+              }
+            });
+            resolveClient({
+              req,
+              status: res.statusCode ?? 0,
+              headers: res.headers,
+              chunks,
+              waitForChunk: (predicate) => {
+                const existing = chunks.join("");
+                if (predicate(existing)) {
+                  return Promise.resolve(existing);
+                }
+                return new Promise<string>((resolveWait) => {
+                  waiters.push({ predicate, resolve: resolveWait });
+                });
+              },
+            });
+          },
+        );
+        req.on("error", (err) => {
+          // Ignore expected ECONNRESET after client.req.destroy()
+          if (!req.destroyed) {
+            rejectClient(err);
+          }
+        });
+        req.end();
+      });
+
+    // 1. Non-GET method rejected with 405
+    const postReject = await requestRaw(started.port, "/api/stream", { method: "POST" });
+    expect(postReject.status).toBe(405);
+    expect(postReject.headers["allow"]).toBe("GET");
+
+    // 2. Open first stream from IP A and verify keepalive comment arrives
+    const clientA1 = await openSseClient("203.0.113.10");
+    expect(clientA1.status).toBe(200);
+    const keepalivePayload = await clientA1.waitForChunk((text) =>
+      text.includes(": keepalive\n\n"),
+    );
+    expect(keepalivePayload).toContain(": keepalive\n\n");
+    expect(registry.activeCount).toBe(1);
+    expect(registry.getIpStreamCount("203.0.113.10")).toBe(1);
+
+    // 3. Second stream from same IP A exceeds per-IP cap (1) -> HTTP 429
+    const perIpReject = await requestRaw(started.port, "/api/stream", {
+      headers: { "X-Forwarded-For": "203.0.113.10" },
+    });
+    expect(perIpReject.status).toBe(429);
+    expect(perIpReject.headers["retry-after"]).toBe("5");
+    expect(JSON.parse(perIpReject.body.toString("utf8"))).toEqual({
+      ok: false,
+      error: "SSE_TOO_MANY_STREAMS",
+    });
+
+    // 4. Open second stream from IP B -> fills global cap (2)
+    const clientB1 = await openSseClient("203.0.113.20");
+    expect(clientB1.status).toBe(200);
+    await clientB1.waitForChunk((text) => text.includes("event: connected"));
+    expect(registry.activeCount).toBe(2);
+
+    // 5. Third stream from IP C exceeds global cap (2) -> HTTP 503
+    const globalReject = await requestRaw(started.port, "/api/stream", {
+      headers: { "X-Forwarded-For": "203.0.113.30" },
+    });
+    expect(globalReject.status).toBe(503);
+    expect(globalReject.headers["retry-after"]).toBe("5");
+    expect(JSON.parse(globalReject.body.toString("utf8"))).toEqual({
+      ok: false,
+      error: "SSE_CAPACITY_EXCEEDED",
+    });
+
+    // 6. Disconnect client A1 and verify slot is cleaned up automatically
+    clientA1.req.destroy();
+    await vi.waitFor(() => {
+      expect(registry.activeCount).toBe(1);
+      expect(registry.getIpStreamCount("203.0.113.10")).toBe(0);
+    });
+
+    // 7. When draining is true, new stream is rejected with HTTP 503
+    draining = true;
+    const drainingReject = await requestRaw(started.port, "/api/stream", {
+      headers: { "X-Forwarded-For": "203.0.113.10" },
+    });
+    expect(drainingReject.status).toBe(503);
+    expect(drainingReject.headers["retry-after"]).toBe("2");
+    expect(JSON.parse(drainingReject.body.toString("utf8"))).toEqual({
+      ok: false,
+      error: "SERVER_DRAINING",
+    });
+
+    // Cleanup remaining open stream
+    clientB1.req.destroy();
+    await vi.waitFor(() => {
+      expect(registry.activeCount).toBe(0);
+    });
+
+    // 8. Verify structured SSE logs scrubbed query params, room codes, tokens, and raw IPs
+    const sseLogs = serverRecords.filter((rec) => rec.event === "server.sse");
+    expect(sseLogs.length).toBeGreaterThanOrEqual(2);
+    const serializedLogs = JSON.stringify(sseLogs);
+    expect(serializedLogs).not.toContain("SECRET1");
+    expect(serializedLogs).not.toContain("topsecret");
+    expect(serializedLogs).not.toContain("203.0.113.10");
+    expect(serializedLogs).not.toContain("203.0.113.20");
+    expect(sseLogs.every((rec) => rec.path === "/api/stream")).toBe(true);
+  });
+
+  it("broadcasts SSE reconnect event, closes all active streams, and exits with code 0 on SIGTERM before shutdown timeout", async () => {
+    const distDir = createFixtureDist();
+    tempDirs.push(distDir);
+    const serverRecords: ServerLogRecord[] = [];
+    setServerLogSinkForTests((_line, rec) => serverRecords.push(rec));
+
+    let draining = false;
+    const registry = new SseStreamRegistry({
+      keepaliveIntervalMs: 60_000,
+      reconnectRetryMs: 1_200,
+    });
+
+    const started = await startTestServer({
+      distDir,
+      isDraining: () => draining,
+      sseStreamRegistry: registry,
+      sseRoutes: {
+        "/api/room/stream": (stream) => {
+          stream.sendEvent("ready", { status: "open" });
+        },
+      },
+    });
+    activeServer = started.server;
+
+    const fakeProcess = new EventEmitter();
+    const exitSpy = vi.fn();
+    const lifecycle = registerServerLifecycle(started.server, {
+      processTarget: fakeProcess,
+      shutdownTimeoutMs: 5_000,
+      exit: exitSpy,
+      onDrainingChange: (next) => {
+        draining = next;
+      },
+    });
+
+    const connectClient = () =>
+      new Promise<{
+        received: () => string;
+        closed: Promise<string>;
+      }>((resolveClient, rejectClient) => {
+        let buffer = "";
+        let resolveClosed!: (all: string) => void;
+        const closed = new Promise<string>((r) => {
+          resolveClosed = r;
+        });
+
+        const req = httpRequest(
+          {
+            hostname: "127.0.0.1",
+            port: started.port,
+            path: "/api/room/stream",
+            method: "GET",
+          },
+          (res) => {
+            res.setEncoding("utf8");
+            res.on("data", (chunk: string) => {
+              buffer += chunk;
+              if (buffer.includes("event: ready")) {
+                resolveClient({
+                  received: () => buffer,
+                  closed,
+                });
+              }
+            });
+            res.on("end", () => {
+              resolveClosed(buffer);
+            });
+          },
+        );
+        req.on("error", rejectClient);
+        req.end();
+      });
+
+    try {
+      const [client1, client2] = await Promise.all([connectClient(), connectClient()]);
+      expect(registry.activeCount).toBe(2);
+
+      const startedAt = Date.now();
+      fakeProcess.emit("SIGTERM");
+
+      const [body1, body2] = await Promise.all([client1.closed, client2.closed]);
+      await vi.waitFor(() => {
+        expect(exitSpy).toHaveBeenCalledWith(0);
+      });
+      const elapsedMs = Date.now() - startedAt;
+
+      expect(elapsedMs).toBeLessThan(2_000);
+      expect(draining).toBe(true);
+      expect(lifecycle.isDraining()).toBe(true);
+      expect(registry.activeCount).toBe(0);
+
+      for (const body of [body1, body2]) {
+        expect(body).toContain("event: reconnect\n");
+        expect(body).toContain("retry: 1200\n");
+        expect(body).toContain('data: {"reason":"server_shutdown"}\n\n');
+      }
+
+      expect(
+        serverRecords.some(
+          (r) =>
+            r.event === "server.shutdown" &&
+            "timedOut" in r &&
+            r.timedOut === false &&
+            r.exitCode === 0,
+        ),
+      ).toBe(true);
+    } finally {
+      lifecycle.dispose();
+      activeServer = null;
+    }
   });
 });
