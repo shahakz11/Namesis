@@ -358,7 +358,9 @@ export type ShortcutKeycapVariant = "subtle" | "on-accent";
 export function shortcutKeycap(
   label: string,
   variant: ShortcutKeycapVariant = "subtle",
+  options: { singleKey?: boolean; hidden?: boolean } = {},
 ): HTMLElement {
+  const isSingleKey = options.singleKey ?? label !== "Enter";
   const toneClass =
     variant === "on-accent"
       ? "bg-black/25 border-white/25 text-white/90"
@@ -369,6 +371,31 @@ export function shortcutKeycap(
     attrs: {
       dir: "ltr",
       "aria-hidden": "true",
+      hidden: options.hidden ? true : undefined,
     },
+    dataset: isSingleKey ? { singleKeyShortcut: "true" } : undefined,
   });
+}
+
+/**
+ * Synchronizes `aria-keyshortcuts` attributes and desktop single-key `<kbd>` badges
+ * within `container` whenever the single-key shortcuts preference changes.
+ */
+export function syncSingleKeyShortcutsInTree(container: ParentNode, enabled: boolean): void {
+  const shortcutEls = container.querySelectorAll<HTMLElement>("[data-keyshortcuts-enabled]");
+  for (const node of shortcutEls) {
+    const nextValue = enabled
+      ? (node.dataset.keyshortcutsEnabled ?? "")
+      : (node.dataset.keyshortcutsDisabled ?? "");
+    if (nextValue) {
+      node.setAttribute("aria-keyshortcuts", nextValue);
+    } else {
+      node.removeAttribute("aria-keyshortcuts");
+    }
+  }
+
+  const keycaps = container.querySelectorAll<HTMLElement>('kbd[data-single-key-shortcut="true"]');
+  for (const kbd of keycaps) {
+    kbd.hidden = !enabled;
+  }
 }

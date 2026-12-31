@@ -104,7 +104,7 @@ import {
 } from "./components/screenRecoveryCard";
 import { stopActiveConfetti } from "./confettiStop";
 import type { ConnectivityController } from "./connectivity";
-import { el, icon, syncToggleButton } from "./dom";
+import { el, icon, syncSingleKeyShortcutsInTree, syncToggleButton } from "./dom";
 import { type ModalHandle, openExitConfirmModal } from "./exitConfirmDialog";
 import {
   botsLoader,
@@ -174,6 +174,7 @@ export interface RoomSnapshot {
   roundsCount: number;
   isSoloSession: boolean;
   country: GameCountry | null;
+  role: AppRole | null;
 }
 
 export interface AppShellContext {
@@ -200,6 +201,8 @@ export interface AppShellContext {
   isDisposed: () => boolean;
   getActiveUiLocale: () => UiLocale;
   isFullscreenSupported: () => boolean;
+  isSingleKeyShortcutsEnabled: () => boolean;
+  syncShortcutsChrome: () => void;
   getSelectedHomeCountry: () => GameCountry;
   setSelectedHomeCountry: (country: GameCountry) => void;
   getPreferredAvatar: () => PlayerAvatar;
@@ -277,7 +280,6 @@ export interface SessionController {
   openInviteModalForCurrentRoom: () => void;
   openBlockedPlayersModalForCurrentRoom: () => void;
   toggleRoomLock: () => void;
-  toggleHostShortcutsModal: () => void;
   clearHostSessionAndCancel: () => void;
   isInRoom: () => boolean;
   getRoomSnapshot: () => RoomSnapshot;
@@ -370,7 +372,6 @@ export function createSessionController(shell: AppShellContext): SessionControll
     headerSpectatorCountLabel,
     headerBlockedPlayersBtn,
     headerBlockedPlayersLabel,
-    hostShortcutsBtn,
     toastController,
     connectivity,
     sound,
@@ -379,7 +380,6 @@ export function createSessionController(shell: AppShellContext): SessionControll
     reloadPage,
     publicBaseUrl,
     getActiveUiLocale,
-    isFullscreenSupported,
     openDeferredModal,
     clearActiveModalState,
     openTodayDailySummaryModal,
@@ -596,7 +596,6 @@ export function createSessionController(shell: AppShellContext): SessionControll
   let roundStartGuardGeneration = 0;
   let pendingHostStorageSave = false;
   let activeInviteModal: RoomInviteModalHandle | null = null;
-  let activeHostShortcutsModal: ModalHandle | null = null;
   let activeBlockedPlayersModal: BlockedPlayersModalHandle | null = null;
   let blockedPlayersExpiryTimer: number | null = null;
   let reconnectOverlay: HostReconnectOverlayHandle | null = null;
@@ -884,52 +883,6 @@ export function createSessionController(shell: AppShellContext): SessionControll
         }
       }, delayMs);
     }
-  };
-
-  const syncHostShortcutsButton = (): void => {
-    const isOpen =
-      activeHostShortcutsModal !== null && shell.getActiveModal() === activeHostShortcutsModal;
-    hostShortcutsBtn.setAttribute("aria-expanded", String(isOpen));
-    hostShortcutsBtn.setAttribute("aria-label", t("nav.hostShortcuts"));
-    hostShortcutsBtn.setAttribute("title", t("nav.hostShortcutsTitle"));
-    hostShortcutsBtn.className = isOpen
-      ? "host-shortcut-hint hidden sm:inline-flex min-h-[44px] min-w-[44px] rounded-xl bg-indigo-500/20 border border-indigo-400/70 shadow-[0_0_12px_rgba(99,102,241,0.25)] text-indigo-200 hover:bg-indigo-500/30 items-center justify-center shrink-0 transition font-bold text-sm"
-      : "host-shortcut-hint hidden sm:inline-flex min-h-[44px] min-w-[44px] rounded-xl glass-pill hover:bg-slate-800/90 text-slate-100 items-center justify-center shrink-0 transition font-bold text-sm";
-  };
-
-  const openHostShortcutsModalForCurrentContext = (): void => {
-    if (screen !== "room" || !room || role !== "host") return;
-    openDeferredModal({
-      guard: () => screen === "room" && room !== null && role === "host",
-      open: (mod) => {
-        const shortcutsModal = mod.openHostShortcutsModal(modalRoot, {
-          showFullscreenShortcut: isFullscreenSupported(),
-          onClose: () => {
-            if (activeHostShortcutsModal === shortcutsModal) {
-              activeHostShortcutsModal = null;
-            }
-            clearActiveModalState();
-            syncHostShortcutsButton();
-          },
-        });
-        activeHostShortcutsModal = shortcutsModal;
-        // Set activeModal ahead of syncHostShortcutsButton so aria-expanded reflects open state immediately
-        shell.setActiveModal(shortcutsModal);
-        syncHostShortcutsButton();
-        return shortcutsModal;
-      },
-      reopenForLocale: openHostShortcutsModalForCurrentContext,
-      getErrorMessage: () => t("nav.hostShortcutsErr"),
-    });
-  };
-
-  const toggleHostShortcutsModal = (): void => {
-    if (screen !== "room" || !room || role !== "host") return;
-    if (activeHostShortcutsModal && shell.getActiveModal() === activeHostShortcutsModal) {
-      activeHostShortcutsModal.close();
-      return;
-    }
-    openHostShortcutsModalForCurrentContext();
   };
 
   const getEffectiveRoomPeerStatus = (): PeerStatus =>
@@ -4567,6 +4520,7 @@ export function createSessionController(shell: AppShellContext): SessionControll
       const hadPreviousView = mountedView !== null || shell.hasMountedHomeView();
       unmountCurrentView();
       screenMount.replaceChildren(element);
+      syncSingleKeyShortcutsInTree(screenMount, shell.isSingleKeyShortcutsEnabled());
       mountedView = nextView;
       resetWindowScroll();
       focusMountedScreen(hadPreviousView);
@@ -5267,17 +5221,7 @@ export function createSessionController(shell: AppShellContext): SessionControll
     headerRoomPill.hidden = !showHeaderRoomPill;
     const showHeaderLock = inRoom && role === "host" && !isSoloSession && !isLobbyPhase;
     headerLockBtn.hidden = !showHeaderLock;
-    const showHostShortcuts = inRoom && role === "host";
-    hostShortcutsBtn.hidden = !showHostShortcuts;
-    syncHostShortcutsButton();
-    if (!showHostShortcuts && activeHostShortcutsModal) {
-      const shortcutsToClose = activeHostShortcutsModal;
-      activeHostShortcutsModal = null;
-      if (shell.getActiveModal() === shortcutsToClose) {
-        shell.setActiveModal(null);
-      }
-      shortcutsToClose.close();
-    }
+    shell.syncShortcutsChrome();
     if (isLobbyPhase && activeInviteModal) {
       const modalToClose = activeInviteModal;
       activeInviteModal = null;
@@ -5290,8 +5234,7 @@ export function createSessionController(shell: AppShellContext): SessionControll
     if (
       activeEl instanceof HTMLElement &&
       ((headerRoomPill.hidden && headerRoomPill.contains(activeEl)) ||
-        (headerLockBtn.hidden && headerLockBtn.contains(activeEl)) ||
-        (hostShortcutsBtn.hidden && hostShortcutsBtn.contains(activeEl)))
+        (headerLockBtn.hidden && headerLockBtn.contains(activeEl)))
     ) {
       focusMountedScreen(true);
     }
@@ -5382,26 +5325,12 @@ export function createSessionController(shell: AppShellContext): SessionControll
       return;
     }
 
-    const isShortcutsToggleKey = ev.key === "?" || (ev.shiftKey && ev.code === "Slash");
-    if (isShortcutsToggleKey) {
-      if (activeHostShortcutsModal && shell.getActiveModal() === activeHostShortcutsModal) {
-        ev.preventDefault();
-        activeHostShortcutsModal.close();
-        return;
-      }
-      if (shell.getActiveModal() || modalRoot.querySelector("dialog[open]")) {
-        return;
-      }
-      ev.preventDefault();
-      openHostShortcutsModalForCurrentContext();
-      return;
-    }
-
     if (shell.getActiveModal() || modalRoot.querySelector("dialog[open]")) {
       return;
     }
 
-    const isSpaceKey = !ev.shiftKey && ev.code === "Space";
+    const singleKeyEnabled = shell.isSingleKeyShortcutsEnabled();
+    const isSpaceKey = singleKeyEnabled && !ev.shiftKey && ev.code === "Space";
     const isEnterKey = !ev.shiftKey && (ev.code === "Enter" || ev.code === "NumpadEnter");
     const isInteractiveTriggerFocused = Boolean(
       target?.closest('button, a, summary, [role="button"]'),
@@ -5419,6 +5348,7 @@ export function createSessionController(shell: AppShellContext): SessionControll
     }
 
     if (room.phase === "input") {
+      if (!singleKeyEnabled) return;
       if (!ev.shiftKey && ev.code === "KeyP") {
         if (!room.isFinalizingRound) {
           ev.preventDefault();
@@ -5452,6 +5382,8 @@ export function createSessionController(shell: AppShellContext): SessionControll
         }
         return;
       }
+
+      if (!singleKeyEnabled) return;
 
       const isResultsAutoAdvanceActive =
         resultsRevealCompletedToken === room.roundToken &&
@@ -5665,7 +5597,6 @@ export function createSessionController(shell: AppShellContext): SessionControll
     clearBlockedPlayersExpiryTimer();
     stopActiveConfetti();
     activeInviteModal = null;
-    activeHostShortcutsModal = null;
     activeBlockedPlayersModal = null;
     unmountCurrentView();
     reactionOverlay?.dispose();
@@ -5685,7 +5616,6 @@ export function createSessionController(shell: AppShellContext): SessionControll
     openInviteModalForCurrentRoom,
     openBlockedPlayersModalForCurrentRoom,
     toggleRoomLock,
-    toggleHostShortcutsModal,
     clearHostSessionAndCancel,
     isInRoom: () => screen === "room" && room !== null,
     getRoomSnapshot: () => ({
@@ -5694,6 +5624,7 @@ export function createSessionController(shell: AppShellContext): SessionControll
       roundsCount: room?.settings.roundsCount ?? 0,
       isSoloSession,
       country: room ? resolveGameCountry(room.settings.country) : null,
+      role: screen === "room" && room !== null ? role : null,
     }),
     getDefaultDbCount: () => dbByCountry.get(DEFAULT_COUNTRY_CODE)?.getCount() ?? null,
     hasReconnectOverlay: () => Boolean(reconnectOverlay),

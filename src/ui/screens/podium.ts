@@ -43,7 +43,11 @@ import { buildRoomScorecardModel, shareOrDownloadScorecard } from "@/engine/scor
 import { computePodium, rankLeaderboard } from "@/engine/scoring";
 import { formatShareSummary } from "@/engine/shareSummary";
 import { formatRankOrdinal, getLocale, getLocaleDir, t, tLocale } from "@/i18n";
-import type { SoloCareerStats, SoloRarestNameRecord } from "@/network/storage";
+import {
+  loadSingleKeyShortcutsEnabled,
+  type SoloCareerStats,
+  type SoloRarestNameRecord,
+} from "@/network/storage";
 import {
   buildCountryShareUrl,
   buildDailyChallengeUrl,
@@ -1858,6 +1862,7 @@ export function createPodiumScreen(
         )
       : null;
 
+  const initialSingleKeyShortcuts = loadSingleKeyShortcutsEnabled();
   const playAgainOrWaiting = isHost
     ? el(
         "button",
@@ -1865,7 +1870,11 @@ export function createPodiumScreen(
           id: "btn-play-again",
           className:
             "flex-1 min-h-[52px] rounded-2xl btn-primary-glow text-white font-black text-base px-5 inline-flex items-center justify-center gap-2",
-          attrs: { type: "button", "aria-keyshortcuts": "Space Enter" },
+          attrs: {
+            type: "button",
+            "aria-keyshortcuts": initialSingleKeyShortcuts ? "Space Enter" : "Enter",
+          },
+          dataset: { keyshortcutsEnabled: "Space Enter", keyshortcutsDisabled: "Enter" },
           on: { click: () => callbacks.onPlayAgain() },
         },
         icon(RotateCcw, "w-5 h-5"),
@@ -1876,7 +1885,7 @@ export function createPodiumScreen(
               ? t("podium.newGame")
               : t("podium.newGameSameRoom"),
         }),
-        shortcutKeycap("Space", "on-accent"),
+        shortcutKeycap("Space", "on-accent", { hidden: !initialSingleKeyShortcuts }),
       )
     : el(
         "div",

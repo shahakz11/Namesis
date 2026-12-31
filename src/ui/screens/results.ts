@@ -33,6 +33,7 @@ import { loadNameDatabaseForCountry } from "@/engine/database";
 import { rankLeaderboard } from "@/engine/scoring";
 import { evaluateShadowGuess, type ShadowGuessEvaluation } from "@/engine/shadowGuess";
 import { formatLocalizedList, formatRankOrdinal, t } from "@/i18n";
+import { loadSingleKeyShortcutsEnabled } from "@/network/storage";
 import {
   type AppRole,
   type AudioCue,
@@ -401,6 +402,7 @@ export function createResultsScreen(
   const timers: number[] = [];
   let revealComplete = false;
 
+  const initialSingleKeyShortcuts = loadSingleKeyShortcutsEnabled();
   const skipBtn = el(
     "button",
     {
@@ -409,12 +411,19 @@ export function createResultsScreen(
         "min-h-[44px] px-3.5 rounded-xl bg-slate-800/85 hover:bg-slate-700 border border-slate-600/70 text-xs font-bold text-slate-200 inline-flex items-center gap-1.5 transition",
       attrs: {
         type: "button",
-        "aria-keyshortcuts": isHost ? "Space Enter" : undefined,
+        "aria-keyshortcuts": isHost
+          ? initialSingleKeyShortcuts
+            ? "Space Enter"
+            : "Enter"
+          : undefined,
       },
+      dataset: isHost
+        ? { keyshortcutsEnabled: "Space Enter", keyshortcutsDisabled: "Enter" }
+        : undefined,
     },
     icon(FastForward, "w-4 h-4 text-amber-300 rtl:scale-x-[-1]"),
     el("span", { text: t("results.skipReveal") }),
-    isHost ? shortcutKeycap("Space", "subtle") : null,
+    isHost ? shortcutKeycap("Space", "subtle", { hidden: !initialSingleKeyShortcuts }) : null,
   );
 
   // Duplicate Callout Banner
@@ -1228,7 +1237,12 @@ export function createResultsScreen(
         {
           id: "btn-next-round",
           className: manualNextRoundBtnClass,
-          attrs: { type: "button", "aria-hidden": "true", "aria-keyshortcuts": "Space Enter" },
+          attrs: {
+            type: "button",
+            "aria-hidden": "true",
+            "aria-keyshortcuts": initialSingleKeyShortcuts ? "Space Enter" : "Enter",
+          },
+          dataset: { keyshortcutsEnabled: "Space Enter", keyshortcutsDisabled: "Enter" },
           on: {
             click: () => {
               if (!revealComplete || nextRoundBtn?.disabled) return;
@@ -1238,7 +1252,7 @@ export function createResultsScreen(
         },
         icon(isFinalRound ? Trophy : Sparkles, "w-5 h-5"),
         nextRoundBtnLabel,
-        shortcutKeycap("Space", "on-accent"),
+        shortcutKeycap("Space", "on-accent", { hidden: !initialSingleKeyShortcuts }),
       )
     : null;
 
@@ -1287,7 +1301,12 @@ export function createResultsScreen(
           id: "btn-results-pause-auto-advance",
           className:
             "min-h-[44px] px-4 rounded-full bg-white/10 hover:bg-white/15 border border-slate-500/40 text-sm font-bold text-white inline-flex items-center justify-center gap-1.5 transition active:scale-[0.98]",
-          attrs: { type: "button", hidden: true, "aria-keyshortcuts": "P" },
+          attrs: {
+            type: "button",
+            hidden: true,
+            "aria-keyshortcuts": initialSingleKeyShortcuts ? "P" : undefined,
+          },
+          dataset: { keyshortcutsEnabled: "P", keyshortcutsDisabled: "" },
           on: {
             click: () => {
               if (!revealComplete) return;
@@ -1297,7 +1316,7 @@ export function createResultsScreen(
         },
         pauseBtnIconSlot,
         pauseBtnText,
-        shortcutKeycap("P", "subtle"),
+        shortcutKeycap("P", "subtle", { hidden: !initialSingleKeyShortcuts }),
       )
     : null;
 
@@ -1308,7 +1327,12 @@ export function createResultsScreen(
           id: "btn-results-extend-auto-advance",
           className:
             "min-h-[44px] px-4 rounded-full bg-white/10 hover:bg-white/15 border border-slate-500/40 text-sm font-bold text-white tabular-nums inline-flex items-center justify-center gap-1.5 transition active:scale-[0.98]",
-          attrs: { type: "button", hidden: true, "aria-keyshortcuts": "+ =" },
+          attrs: {
+            type: "button",
+            hidden: true,
+            "aria-keyshortcuts": initialSingleKeyShortcuts ? "+ =" : undefined,
+          },
+          dataset: { keyshortcutsEnabled: "+ =", keyshortcutsDisabled: "" },
           on: {
             click: () => {
               if (!revealComplete) return;
@@ -1317,7 +1341,7 @@ export function createResultsScreen(
           },
         },
         el("span", { text: t("results.extend10s") }),
-        shortcutKeycap("+", "subtle"),
+        shortcutKeycap("+", "subtle", { hidden: !initialSingleKeyShortcuts }),
       )
     : null;
 

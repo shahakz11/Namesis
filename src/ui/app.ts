@@ -7,7 +7,17 @@
  * - Lazy on-demand loading of `src/ui/sessionController.ts` for all in-room Solo, Daily, and Party sessions
  */
 
-import { ArrowRight, CircleHelp, Maximize2, Minimize2, Volume2, VolumeX, WifiOff, X } from "lucide";
+import {
+  ArrowRight,
+  CircleHelp,
+  Keyboard,
+  Maximize2,
+  Minimize2,
+  Volume2,
+  VolumeX,
+  WifiOff,
+  X,
+} from "lucide";
 import type {
   PlayCueOptions,
   SoundContextState,
@@ -40,11 +50,13 @@ import {
   loadHostSettings,
   loadPlayerProfile,
   loadPlayerSession,
+  loadSingleKeyShortcutsEnabled,
   loadSoloCareerStats,
   saveHomeCountry,
   saveHostSettings,
   savePlayerAvatar,
   savePlayerProfile,
+  saveSingleKeyShortcutsEnabled,
 } from "@/network/storage";
 import {
   buildDailyChallengeUrl,
@@ -78,7 +90,14 @@ import { announcePolite, mountAnnouncerScope } from "./announcer";
 import { createConnectivityController } from "./connectivity";
 import { createDeferredPwaInstallController } from "./deferredPwaInstall";
 import { createDeferredSwUpdateCoordinator } from "./deferredSwUpdate";
-import { decorativeIcon, el, icon, syncActionButton, syncToggleButton } from "./dom";
+import {
+  decorativeIcon,
+  el,
+  icon,
+  syncActionButton,
+  syncSingleKeyShortcutsInTree,
+  syncToggleButton,
+} from "./dom";
 import { replaceChildrenPreservingFocus } from "./domFocus";
 import type { ModalHandle } from "./exitConfirmDialog";
 import {
@@ -1424,6 +1443,9 @@ export function mountNamesisApp(
   });
   syncMuteButton();
 
+  let singleKeyShortcutsEnabled = loadSingleKeyShortcutsEnabled();
+  root.classList.toggle("single-key-shortcuts-disabled", !singleKeyShortcutsEnabled);
+
   const isFullscreenSupported = (): boolean =>
     typeof document !== "undefined" &&
     Boolean(document.fullscreenEnabled) &&
@@ -1433,16 +1455,31 @@ export function mountNamesisApp(
     id: "btn-fullscreen",
     className:
       "min-h-[44px] min-w-[44px] rounded-xl glass-pill hover:bg-slate-800/90 text-slate-100 inline-flex items-center justify-center shrink-0 transition",
-    attrs: { type: "button", "aria-keyshortcuts": "F" },
+    attrs: {
+      type: "button",
+      "aria-keyshortcuts": singleKeyShortcutsEnabled ? "F" : undefined,
+    },
+    dataset: { keyshortcutsEnabled: "F", keyshortcutsDisabled: "" },
   });
 
   const syncFullscreenButton = (): void => {
     fullscreenBtn.hidden = !isFullscreenSupported();
     const isFullscreen = Boolean(document.fullscreenElement);
+    if (singleKeyShortcutsEnabled) {
+      fullscreenBtn.setAttribute("aria-keyshortcuts", "F");
+    } else {
+      fullscreenBtn.removeAttribute("aria-keyshortcuts");
+    }
     syncToggleButton(fullscreenBtn, {
       pressed: isFullscreen,
       ariaLabel: t("nav.fullscreen"),
-      title: isFullscreen ? t("nav.fullscreenExitTitle") : t("nav.fullscreenEnterTitle"),
+      title: singleKeyShortcutsEnabled
+        ? isFullscreen
+          ? t("nav.fullscreenExitTitle")
+          : t("nav.fullscreenEnterTitle")
+        : isFullscreen
+          ? t("nav.fullscreenExit")
+          : t("nav.fullscreenEnter"),
     });
     fullscreenBtn.replaceChildren(
       icon(
@@ -1491,27 +1528,138 @@ export function mountNamesisApp(
   document.addEventListener("fullscreenchange", onFullscreenChange);
   syncFullscreenButton();
 
+  let activeHostShortcutsModal: ModalHandle | null = null;
+
   const hostShortcutsBtn = el(
     "button",
     {
       id: "btn-host-shortcuts",
       className:
-        "host-shortcut-hint hidden sm:inline-flex min-h-[44px] min-w-[44px] rounded-xl glass-pill hover:bg-slate-800/90 text-slate-100 items-center justify-center shrink-0 transition font-bold text-sm",
+        "host-shortcut-hint hidden sm:inline-flex min-h-[44px] min-w-[44px] rounded-xl glass-pill hover:bg-slate-800/90 text-slate-100 items-center justify-center shrink-0 transition",
       attrs: {
         type: "button",
         "aria-expanded": "false",
-        "aria-keyshortcuts": "?",
-        "aria-label": t("nav.hostShortcuts"),
-        title: t("nav.hostShortcutsTitle"),
+        "aria-keyshortcuts": singleKeyShortcutsEnabled ? "?" : undefined,
+        "aria-label": t("nav.keyboardShortcuts"),
+        title: singleKeyShortcutsEnabled
+          ? t("nav.keyboardShortcutsTitle")
+          : t("nav.keyboardShortcuts"),
         hidden: true,
       },
+      dataset: { keyshortcutsEnabled: "?", keyshortcutsDisabled: "" },
     },
-    el("span", { text: "?", attrs: { dir: "ltr", "aria-hidden": "true" } }),
+    icon(Keyboard, "w-5 h-5"),
   );
+
+  const getShortcutsContext = (): {
+    isHostInRoom: boolean;
+    isSoloSession: boolean;
+    isMultiplayerHost: boolean;
+    showShortcutsBtn: boolean;
+  } => {
+    const inRoom = sessionController?.isInRoom() ?? false;
+    const snap = sessionController?.getRoomSnapshot();
+    const isHostInRoom = inRoom && snap?.role === "host";
+    const isSoloSession = Boolean(inRoom && snap?.isSoloSession);
+    const isMultiplayerHost = isHostInRoom && !isSoloSession;
+    const showShortcutsBtn = isHostInRoom || isFullscreenSupported();
+    return { isHostInRoom, isSoloSession, isMultiplayerHost, showShortcutsBtn };
+  };
+
+  const syncHostShortcutsButton = (): void => {
+    const { isMultiplayerHost, showShortcutsBtn } = getShortcutsContext();
+    hostShortcutsBtn.hidden = !showShortcutsBtn;
+    const isOpen = activeHostShortcutsModal !== null && activeModal === activeHostShortcutsModal;
+    hostShortcutsBtn.setAttribute("aria-expanded", String(isOpen));
+    const ariaLabel = isMultiplayerHost ? t("nav.hostShortcuts") : t("nav.keyboardShortcuts");
+    const title = singleKeyShortcutsEnabled
+      ? isMultiplayerHost
+        ? t("nav.hostShortcutsTitle")
+        : t("nav.keyboardShortcutsTitle")
+      : ariaLabel;
+    hostShortcutsBtn.setAttribute("aria-label", ariaLabel);
+    hostShortcutsBtn.setAttribute("title", title);
+    if (singleKeyShortcutsEnabled) {
+      hostShortcutsBtn.setAttribute("aria-keyshortcuts", "?");
+    } else {
+      hostShortcutsBtn.removeAttribute("aria-keyshortcuts");
+    }
+    hostShortcutsBtn.className = isOpen
+      ? "host-shortcut-hint hidden sm:inline-flex min-h-[44px] min-w-[44px] rounded-xl bg-indigo-500/20 border border-indigo-400/70 shadow-[0_0_12px_rgba(99,102,241,0.25)] text-indigo-200 hover:bg-indigo-500/30 items-center justify-center shrink-0 transition"
+      : "host-shortcut-hint hidden sm:inline-flex min-h-[44px] min-w-[44px] rounded-xl glass-pill hover:bg-slate-800/90 text-slate-100 items-center justify-center shrink-0 transition";
+    if (!showShortcutsBtn && activeHostShortcutsModal) {
+      const shortcutsToClose = activeHostShortcutsModal;
+      activeHostShortcutsModal = null;
+      if (activeModal === shortcutsToClose) {
+        activeModal = null;
+        reopenActiveModalForLocale = null;
+      }
+      shortcutsToClose.close();
+    }
+    const activeEl = document.activeElement;
+    if (
+      hostShortcutsBtn.hidden &&
+      activeEl instanceof HTMLElement &&
+      hostShortcutsBtn.contains(activeEl)
+    ) {
+      focusMountedScreen(true);
+    }
+  };
+
+  const setSingleKeyShortcutsEnabled = (enabled: boolean): void => {
+    singleKeyShortcutsEnabled = enabled;
+    saveSingleKeyShortcutsEnabled(enabled);
+    root.classList.toggle("single-key-shortcuts-disabled", !enabled);
+    syncFullscreenButton();
+    syncHostShortcutsButton();
+    syncSingleKeyShortcutsInTree(root, enabled);
+    showToast(enabled ? t("nav.singleKeyShortcutsOnToast") : t("nav.singleKeyShortcutsOffToast"));
+  };
+
+  const openShortcutsModalForCurrentContext = (): void => {
+    if (!getShortcutsContext().showShortcutsBtn) return;
+    openDeferredModal({
+      guard: () => getShortcutsContext().showShortcutsBtn,
+      open: (mod) => {
+        const currentCtx = getShortcutsContext();
+        const shortcutsModal = mod.openHostShortcutsModal(modalRoot, {
+          showFullscreenShortcut: isFullscreenSupported(),
+          isHost: currentCtx.isHostInRoom,
+          isSoloSession: currentCtx.isSoloSession,
+          singleKeyShortcutsEnabled,
+          onToggleSingleKeyShortcuts: (nextEnabled) => {
+            setSingleKeyShortcutsEnabled(nextEnabled);
+          },
+          onClose: () => {
+            if (activeHostShortcutsModal === shortcutsModal) {
+              activeHostShortcutsModal = null;
+            }
+            clearActiveModalState();
+            syncHostShortcutsButton();
+          },
+        });
+        activeHostShortcutsModal = shortcutsModal;
+        activeModal = shortcutsModal;
+        syncHostShortcutsButton();
+        return shortcutsModal;
+      },
+      reopenForLocale: openShortcutsModalForCurrentContext,
+      getErrorMessage: () => t("nav.hostShortcutsErr"),
+    });
+  };
+
+  const toggleShortcutsModal = (): void => {
+    if (!getShortcutsContext().showShortcutsBtn) return;
+    if (activeHostShortcutsModal && activeModal === activeHostShortcutsModal) {
+      activeHostShortcutsModal.close();
+      return;
+    }
+    openShortcutsModalForCurrentContext();
+  };
 
   hostShortcutsBtn.addEventListener("click", () => {
     sound.unlock();
-    sessionController?.toggleHostShortcutsModal();
+    toggleShortcutsModal();
   });
 
   const skipLink = el("a", {
@@ -1588,6 +1736,7 @@ export function mountNamesisApp(
     helpBtnLabel.className = inRoom ? "hidden lg:inline whitespace-nowrap" : "whitespace-nowrap";
     helpBtn.className = `min-h-[44px] min-w-[44px] ${inRoom ? "px-0 lg:px-3.5" : "px-3.5"} rounded-xl glass-pill hover:bg-slate-800/90 text-slate-100 text-xs lg:text-sm font-bold inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 transition`;
     syncLangSwitcherButton();
+    syncHostShortcutsButton();
     if (sessionController) {
       sessionController.syncRoomHeaderChrome();
     } else {
@@ -1681,7 +1830,7 @@ export function mountNamesisApp(
     const isAltOnly = ev.altKey && !ev.ctrlKey && !ev.metaKey && !ev.shiftKey;
     const isMuteKey = ev.code === "KeyM" || ev.key === "m" || ev.key === "M" || ev.key === "\u05E6";
     const isNoModifiers = !ev.altKey && !ev.ctrlKey && !ev.metaKey && !ev.shiftKey;
-    const isFullscreenKey = isNoModifiers && ev.code === "KeyF";
+    const isFullscreenKey = singleKeyShortcutsEnabled && isNoModifiers && ev.code === "KeyF";
 
     if ((isAltOnly && isMuteKey) || (isFullscreenKey && isFullscreenSupported())) {
       if (
@@ -1700,6 +1849,30 @@ export function mountNamesisApp(
       } else {
         toggleSoundMuted();
       }
+      return;
+    }
+
+    const isShortcutsToggleKey =
+      singleKeyShortcutsEnabled &&
+      !ev.ctrlKey &&
+      !ev.metaKey &&
+      !ev.altKey &&
+      !isEditableTarget &&
+      (ev.key === "?" || (ev.shiftKey && ev.code === "Slash"));
+    if (isShortcutsToggleKey && getShortcutsContext().showShortcutsBtn) {
+      if (sessionController?.hasReconnectOverlay()) {
+        return;
+      }
+      if (activeHostShortcutsModal && activeModal === activeHostShortcutsModal) {
+        ev.preventDefault();
+        activeHostShortcutsModal.close();
+        return;
+      }
+      if (activeModal || modalRoot.querySelector("dialog[open]")) {
+        return;
+      }
+      ev.preventDefault();
+      openShortcutsModalForCurrentContext();
       return;
     }
 
@@ -2038,6 +2211,8 @@ export function mountNamesisApp(
     isDisposed: () => disposed,
     getActiveUiLocale,
     isFullscreenSupported,
+    isSingleKeyShortcutsEnabled: () => singleKeyShortcutsEnabled,
+    syncShortcutsChrome: syncHostShortcutsButton,
     getSelectedHomeCountry: () => selectedHomeCountry,
     setSelectedHomeCountry: (country) => {
       selectedHomeCountry = country;
@@ -2439,6 +2614,7 @@ export function mountNamesisApp(
     syncLangSwitcherButton();
     syncMuteButton();
     syncFullscreenButton();
+    syncHostShortcutsButton();
     syncOfflineIndicator();
 
     if (sessionController) {
@@ -2649,6 +2825,7 @@ export function mountNamesisApp(
     toastController.dispose();
     activeModal?.close();
     activeModal = null;
+    activeHostShortcutsModal = null;
     reopenActiveModalForLocale = null;
     unmountHomeView();
     sessionController?.dispose();

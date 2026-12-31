@@ -1,6 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createRoomState } from "@/engine/room";
 import { resetI18nForTests, setLocale } from "@/i18n";
+import { loadSingleKeyShortcutsEnabled, saveSingleKeyShortcutsEnabled } from "@/network/storage";
+import { SINGLE_KEY_SHORTCUTS_STORAGE_KEY } from "@/network/storageKeys";
 import type { Player, RoomState, RoundResult } from "@/types";
 import { mountNamesisApp } from "./app";
 import { openHostShortcutsModal } from "./modals";
@@ -648,5 +650,323 @@ describe("Host presentation keyboard shortcuts via mountNamesisApp", () => {
     });
     document.body.dispatchEvent(extendNoAuto);
     expect(extendNoAuto.defaultPrevented).toBe(false);
+  });
+
+  it("renders Lucide Keyboard icon with mode-aware Solo/EN/HE copy and updates open modal on locale switch", async () => {
+    await enterSoloLobby();
+    const shortcutsBtn = root.querySelector<HTMLButtonElement>("#btn-host-shortcuts");
+    expect(shortcutsBtn).not.toBeNull();
+    expect(shortcutsBtn?.hidden).toBe(false);
+    expect(shortcutsBtn?.textContent?.trim()).toBe("");
+    const svg = shortcutsBtn?.querySelector("svg");
+    expect(svg).not.toBeNull();
+    expect(svg?.getAttribute("aria-hidden")).toBe("true");
+    expect(shortcutsBtn?.className).toContain("min-h-[44px]");
+    expect(shortcutsBtn?.className).toContain("min-w-[44px]");
+    expect(shortcutsBtn?.getAttribute("aria-label")).toBe("Keyboard shortcuts");
+    expect(shortcutsBtn?.getAttribute("title")).toBe("Keyboard shortcuts (?)");
+
+    shortcutsBtn?.click();
+    await flushMicrotasks(15);
+    expect(document.querySelector("#host-shortcuts-title")?.textContent).toBe("Keyboard Shortcuts");
+
+    // Live switch to Hebrew updates header button and reopens modal in Hebrew RTL
+    await setLocale("he");
+    await flushMicrotasks(15);
+    expect(shortcutsBtn?.getAttribute("aria-label")).toBe("קיצורי מקלדת");
+    expect(shortcutsBtn?.getAttribute("title")).toBe("קיצורי מקלדת (?)");
+    expect(document.querySelector("#host-shortcuts-title")?.textContent).toBe("קיצורי מקלדת");
+  });
+
+  it("exposes #btn-host-shortcuts on Home when fullscreen is supported, shows non-host rows, and gates F/? while keeping Alt+M active", async () => {
+    dispose?.();
+    dispose = null;
+
+    const origFullscreenEnabled = Object.getOwnPropertyDescriptor(document, "fullscreenEnabled");
+    const origRequestFullscreen = document.documentElement.requestFullscreen;
+    const requestFullscreenMock = vi.fn(async () => undefined);
+    Object.defineProperty(document, "fullscreenEnabled", {
+      configurable: true,
+      value: true,
+    });
+    document.documentElement.requestFullscreen = requestFullscreenMock;
+
+    try {
+      dispose = mountNamesisApp(root);
+      await flushMicrotasks();
+
+      const shortcutsBtn = root.querySelector<HTMLButtonElement>("#btn-host-shortcuts");
+      const fullscreenBtn = root.querySelector<HTMLButtonElement>("#btn-fullscreen");
+      const muteBtn = root.querySelector<HTMLButtonElement>("#btn-mute");
+      expect(shortcutsBtn?.hidden).toBe(false);
+      expect(shortcutsBtn?.getAttribute("aria-label")).toBe("Keyboard shortcuts");
+      expect(shortcutsBtn?.getAttribute("aria-keyshortcuts")).toBe("?");
+      expect(fullscreenBtn?.getAttribute("aria-keyshortcuts")).toBe("F");
+
+      // Open shortcuts modal from Home button
+      shortcutsBtn?.click();
+      await flushMicrotasks(15);
+      const dialog = document.querySelector<HTMLDialogElement>("#host-shortcuts-dialog");
+      expect(dialog).not.toBeNull();
+      expect(dialog?.querySelector("#host-shortcuts-title")?.textContent).toBe(
+        "Keyboard Shortcuts",
+      );
+      // Non-host modal shows only global rows (Alt+M, F, ?) — no host rows (P, +/=, Space/Enter)
+      const kbds = Array.from(dialog?.querySelectorAll("#host-shortcuts-list kbd") ?? []).map(
+        (k) => k.textContent,
+      );
+      expect(kbds).toEqual(["Alt + M", "F", "?"]);
+
+      // Flip the single-key shortcuts switch OFF
+      const toggleSwitch = dialog?.querySelector<HTMLButtonElement>(
+        "#btn-toggle-single-key-shortcuts",
+      );
+      expect(toggleSwitch?.getAttribute("role")).toBe("switch");
+      expect(toggleSwitch?.getAttribute("aria-checked")).toBe("true");
+      toggleSwitch?.click();
+      await flushMicrotasks();
+
+      expect(toggleSwitch?.getAttribute("aria-checked")).toBe("false");
+      expect(window.localStorage.getItem(SINGLE_KEY_SHORTCUTS_STORAGE_KEY)).toBe("false");
+      expect(fullscreenBtn?.getAttribute("aria-keyshortcuts")).toBeNull();
+      expect(fullscreenBtn?.getAttribute("title")).toBe("Enter fullscreen");
+      expect(shortcutsBtn?.getAttribute("aria-keyshortcuts")).toBeNull();
+      expect(shortcutsBtn?.getAttribute("title")).toBe("Keyboard shortcuts");
+      expect(muteBtn?.getAttribute("aria-keyshortcuts")).toBe("Alt+M");
+
+      // Close modal; bare F and ? must now be suppressed while Alt+M still works
+      dialog?.querySelector<HTMLButtonElement>("button[aria-label]")?.click();
+      await flushMicrotasks();
+      expect(document.querySelector("#host-shortcuts-dialog")).toBeNull();
+
+      document.body.dispatchEvent(
+        new KeyboardEvent("keydown", { code: "KeyF", key: "f", bubbles: true, cancelable: true }),
+      );
+      expect(requestFullscreenMock).not.toHaveBeenCalled();
+
+      document.body.dispatchEvent(
+        new KeyboardEvent("keydown", {
+          key: "?",
+          code: "Slash",
+          shiftKey: true,
+          bubbles: true,
+          cancelable: true,
+        }),
+      );
+      await flushMicrotasks();
+      expect(document.querySelector("#host-shortcuts-dialog")).toBeNull();
+
+      // Alt+M still toggles mute
+      const mutedBefore = muteBtn?.getAttribute("aria-pressed");
+      document.body.dispatchEvent(
+        new KeyboardEvent("keydown", {
+          code: "KeyM",
+          key: "m",
+          altKey: true,
+          bubbles: true,
+          cancelable: true,
+        }),
+      );
+      expect(muteBtn?.getAttribute("aria-pressed")).not.toBe(mutedBefore);
+    } finally {
+      if (origFullscreenEnabled) {
+        Object.defineProperty(document, "fullscreenEnabled", origFullscreenEnabled);
+      } else {
+        delete (document as unknown as Record<string, unknown>).fullscreenEnabled;
+      }
+      document.documentElement.requestFullscreen = origRequestFullscreen;
+    }
+  });
+
+  it("disables P, +/=, and Space across input/results/podium while keeping Enter active, and syncs aria-keyshortcuts & keycaps", async () => {
+    await enterSoloInput();
+
+    const pauseBtn = root.querySelector<HTMLButtonElement>("#btn-toggle-pause");
+    const extendBtn = root.querySelector<HTMLButtonElement>("#btn-extend-timer");
+    expect(pauseBtn?.getAttribute("aria-keyshortcuts")).toBe("P");
+    expect(pauseBtn?.querySelector("kbd")?.hidden).toBe(false);
+    expect(extendBtn?.getAttribute("aria-keyshortcuts")).toBe("+ =");
+    expect(extendBtn?.querySelector("kbd")?.hidden).toBe(false);
+
+    // Open shortcuts modal and turn single-key shortcuts OFF
+    root.querySelector<HTMLButtonElement>("#btn-host-shortcuts")?.click();
+    await flushMicrotasks(15);
+    const toggleSwitch = document.querySelector<HTMLButtonElement>(
+      "#btn-toggle-single-key-shortcuts",
+    );
+    toggleSwitch?.click();
+    await flushMicrotasks();
+
+    // Input buttons immediately clear aria-keyshortcuts and hide single-key kbd badges
+    expect(pauseBtn?.getAttribute("aria-keyshortcuts")).toBeNull();
+    expect(pauseBtn?.querySelector("kbd")?.hidden).toBe(true);
+    expect(extendBtn?.getAttribute("aria-keyshortcuts")).toBeNull();
+    expect(extendBtn?.querySelector("kbd")?.hidden).toBe(true);
+
+    // Close modal
+    document.querySelector<HTMLButtonElement>("#host-shortcuts-dialog button[aria-label]")?.click();
+    await flushMicrotasks();
+
+    // Bare P and Equal/+ are now ignored in input phase
+    const pauseEv = new KeyboardEvent("keydown", {
+      code: "KeyP",
+      key: "p",
+      bubbles: true,
+      cancelable: true,
+    });
+    document.body.dispatchEvent(pauseEv);
+    expect(pauseEv.defaultPrevented).toBe(false);
+    expect(pauseBtn?.textContent).toContain("Pause");
+
+    const extendEv = new KeyboardEvent("keydown", {
+      code: "Equal",
+      key: "=",
+      bubbles: true,
+      cancelable: true,
+    });
+    document.body.dispatchEvent(extendEv);
+    expect(extendEv.defaultPrevented).toBe(false);
+
+    // Clicking Pause still keeps the P keycap hidden across replaceChildren transition
+    pauseBtn?.click();
+    await flushMicrotasks();
+    expect(pauseBtn?.textContent).toContain("Resume");
+    expect(pauseBtn?.querySelector("kbd")?.hidden).toBe(true);
+    pauseBtn?.click();
+    await flushMicrotasks();
+    expect(pauseBtn?.textContent).toContain("Pause");
+    expect(pauseBtn?.querySelector("kbd")?.hidden).toBe(true);
+
+    // Advance to results phase: Space is disabled, Enter still works, aria-keyshortcuts is "Enter"
+    await vi.advanceTimersByTimeAsync(30100);
+    await flushMicrotasks(20);
+    const skipBtn = root.querySelector<HTMLButtonElement>("#btn-skip-reveal");
+    const nextBtn = root.querySelector<HTMLButtonElement>("#btn-next-round");
+    expect(skipBtn?.getAttribute("aria-keyshortcuts")).toBe("Enter");
+    expect(skipBtn?.querySelector("kbd")?.hidden).toBe(true);
+    expect(nextBtn?.getAttribute("aria-keyshortcuts")).toBe("Enter");
+    expect(nextBtn?.querySelector("kbd")?.hidden).toBe(true);
+
+    const spaceSkipEv = new KeyboardEvent("keydown", {
+      code: "Space",
+      key: " ",
+      bubbles: true,
+      cancelable: true,
+    });
+    document.body.dispatchEvent(spaceSkipEv);
+    expect(spaceSkipEv.defaultPrevented).toBe(false);
+    expect(skipBtn?.hidden).toBe(false);
+
+    // Enter still skips reveal!
+    const enterSkipEv = new KeyboardEvent("keydown", {
+      code: "Enter",
+      key: "Enter",
+      bubbles: true,
+      cancelable: true,
+    });
+    document.body.dispatchEvent(enterSkipEv);
+    await flushMicrotasks(10);
+    expect(enterSkipEv.defaultPrevented).toBe(true);
+    expect(skipBtn?.hidden).toBe(true);
+  });
+
+  it("persists disabled single-key shortcuts across reload and degrades cleanly when storage throws", async () => {
+    expect(loadSingleKeyShortcutsEnabled()).toBe(true);
+    expect(saveSingleKeyShortcutsEnabled(false)).toBe(true);
+    expect(loadSingleKeyShortcutsEnabled()).toBe(false);
+
+    // Remount app and verify disabled state is restored from localStorage
+    dispose?.();
+    dispose = mountNamesisApp(root);
+    await flushMicrotasks();
+    expect(root.classList.contains("single-key-shortcuts-disabled")).toBe(true);
+
+    await enterSoloLobby();
+    root.querySelector<HTMLButtonElement>("#btn-host-shortcuts")?.click();
+    await flushMicrotasks(15);
+    const toggleSwitch = document.querySelector<HTMLButtonElement>(
+      "#btn-toggle-single-key-shortcuts",
+    );
+    expect(toggleSwitch?.getAttribute("aria-checked")).toBe("false");
+
+    // Simulate private-browsing storage failure; toggling still works in-memory without throwing
+    const setItemSpy = vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
+      throw new DOMException("Blocked", "SecurityError");
+    });
+    const getItemSpy = vi.spyOn(Storage.prototype, "getItem").mockImplementation(() => {
+      throw new DOMException("Blocked", "SecurityError");
+    });
+    try {
+      expect(loadSingleKeyShortcutsEnabled()).toBe(true);
+      expect(saveSingleKeyShortcutsEnabled(false)).toBe(false);
+      expect(() => toggleSwitch?.click()).not.toThrow();
+      expect(toggleSwitch?.getAttribute("aria-checked")).toBe("true");
+      expect(root.classList.contains("single-key-shortcuts-disabled")).toBe(false);
+    } finally {
+      setItemSpy.mockRestore();
+      getItemSpy.mockRestore();
+    }
+  });
+});
+
+describe("openHostShortcutsModal mode-aware titles and switch state", () => {
+  let modalRoot: HTMLDivElement;
+
+  beforeEach(() => {
+    resetI18nForTests();
+    modalRoot = document.createElement("div");
+    document.body.replaceChildren(modalRoot);
+  });
+
+  afterEach(() => {
+    modalRoot.remove();
+    resetI18nForTests();
+  });
+
+  it("shows Host Shortcuts for multiplayer hosts and Keyboard Shortcuts for solo/non-host, dimming disabled rows in EN and HE", async () => {
+    await setLocale("en");
+    const hostModal = openHostShortcutsModal(modalRoot, {
+      isHost: true,
+      isSoloSession: false,
+      showFullscreenShortcut: true,
+      singleKeyShortcutsEnabled: false,
+    });
+    expect(hostModal.element.querySelector("#host-shortcuts-title")?.textContent).toBe(
+      "Host Shortcuts",
+    );
+    expect(hostModal.element.querySelector('[data-shortcut-row="advance"] kbd')?.textContent).toBe(
+      "Enter",
+    );
+    expect(
+      hostModal.element.querySelector<HTMLElement>('[data-shortcut-row="pause"]')?.dataset
+        .shortcutDisabled,
+    ).toBe("true");
+    expect(
+      hostModal.element.querySelector<HTMLElement>(
+        '[data-shortcut-row="pause"] [data-shortcut-off-badge="true"]',
+      )?.hidden,
+    ).toBe(false);
+    expect(
+      hostModal.element.querySelector<HTMLElement>('[data-shortcut-row="mute"]')?.dataset
+        .shortcutDisabled,
+    ).toBeUndefined();
+    hostModal.close();
+
+    await setLocale("he");
+    const soloModal = openHostShortcutsModal(modalRoot, {
+      isHost: true,
+      isSoloSession: true,
+      showFullscreenShortcut: true,
+      singleKeyShortcutsEnabled: false,
+    });
+    expect(soloModal.element.querySelector("#host-shortcuts-title")?.textContent).toBe(
+      "קיצורי מקלדת",
+    );
+    expect(
+      soloModal.element.querySelector<HTMLElement>(
+        '[data-shortcut-row="fullscreen"] [data-shortcut-off-badge="true"]',
+      )?.textContent,
+    ).toBe("כבוי");
+    soloModal.close();
   });
 });
