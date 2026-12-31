@@ -114,7 +114,7 @@ import {
 import { mutateContainerPreservingFocus } from "../domFocus";
 import { nameInsightsCardLoader } from "../lazyModules";
 import type { DailyHubTab } from "../modals";
-import type { PwaInstallMode } from "../pwaInstall";
+import { isIosInstallMode, type PwaInstallMode } from "../pwaInstall";
 import {
   createShareActionRow,
   type ShareActionRowHandle,
@@ -2041,7 +2041,7 @@ export function createPodiumScreen(
   const initialShowInstall = Boolean(options.showInstallPrompt) && initialInstallMode !== "none";
 
   const podiumInstallBtnLabel = el("span", {
-    text: initialInstallMode === "ios-safari" ? t("pwa.podiumIosBtn") : t("pwa.podiumInstallBtn"),
+    text: isIosInstallMode(initialInstallMode) ? t("pwa.podiumIosBtn") : t("pwa.podiumInstallBtn"),
   });
 
   const podiumInstallBtn = el(
@@ -2093,7 +2093,7 @@ export function createPodiumScreen(
         "min-h-[44px] min-w-[44px] px-3.5 py-2 rounded-xl bg-amber-400/15 hover:bg-amber-400/25 border border-amber-400/40 text-amber-200 hover:text-amber-100 font-bold text-xs sm:text-sm inline-flex items-center justify-center gap-1.5 transition shrink-0",
       attrs: {
         type: "button",
-        hidden: initialInstallMode !== "ios-safari" || !callbacks.onOpenBackup,
+        hidden: !isIosInstallMode(initialInstallMode) || !callbacks.onOpenBackup,
       },
       on: {
         click: () => {
@@ -2109,7 +2109,7 @@ export function createPodiumScreen(
     className:
       "text-xs text-amber-200/90 leading-snug bg-amber-500/10 border border-amber-400/25 rounded-xl px-3 py-2 mt-2",
     attrs: {
-      hidden: initialInstallMode !== "ios-safari",
+      hidden: !isIosInstallMode(initialInstallMode),
     },
     text: t("pwa.podiumIosStorageHint"),
   });
@@ -2172,11 +2172,10 @@ export function createPodiumScreen(
     podiumInstallCard.hidden = !visible;
     podiumInstallCard.dataset.installMode = mode;
     podiumInstallBtn.dataset.installMode = mode;
-    podiumInstallBtnLabel.textContent =
-      mode === "ios-safari" ? t("pwa.podiumIosBtn") : t("pwa.podiumInstallBtn");
-    const isIosSafari = mode === "ios-safari";
-    podiumIosStorageHint.hidden = !isIosSafari;
-    podiumIosBackupBtn.hidden = !isIosSafari || !callbacks.onOpenBackup;
+    const isIos = isIosInstallMode(mode);
+    podiumInstallBtnLabel.textContent = isIos ? t("pwa.podiumIosBtn") : t("pwa.podiumInstallBtn");
+    podiumIosStorageHint.hidden = !isIos;
+    podiumIosBackupBtn.hidden = !isIos || !callbacks.onOpenBackup;
   };
 
   const main = el(

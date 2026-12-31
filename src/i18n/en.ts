@@ -229,7 +229,7 @@ export const enCatalog: Record<TranslationKey, string> = {
   // PWA install & update (Home & app-level)
   "pwa.homeBtnPrefix": "Install ",
   "pwa.homeBtnAria": "Install Namesis app to home screen",
-  "pwa.homeBtnIosAria": "Install Namesis — guide to add to Home Screen in Safari",
+  "pwa.homeBtnIosAria": "Install Namesis — guide to add to Home Screen",
   "pwa.installedToast": "Namesis was added to your home screen!",
   "pwa.guideLoadErr": "Failed to load the install guide — please try again",
   "pwa.updateAvailableToast": "A new version of Namesis is available",

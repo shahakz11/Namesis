@@ -88,7 +88,7 @@ import {
 } from "@/types";
 import { announcePolite, mountAnnouncerScope } from "./announcer";
 import { createConnectivityController } from "./connectivity";
-import { createDeferredPwaInstallController } from "./deferredPwaInstall";
+import { createDeferredPwaInstallController, isIosInstallMode } from "./deferredPwaInstall";
 import { createDeferredSwUpdateCoordinator } from "./deferredSwUpdate";
 import {
   decorativeIcon,
@@ -1271,7 +1271,12 @@ export function mountNamesisApp(
   const openIosInstallGuideModalForCurrentContext = (): void => {
     openDeferredModal({
       guard: () => !pwaInstall.getState().isInstalled,
-      open: (mod) => mod.openIosInstallGuideModal(modalRoot, clearActiveModalState),
+      open: (mod) =>
+        mod.openIosInstallGuideModal(
+          modalRoot,
+          clearActiveModalState,
+          pwaInstall.getState().iosBrowser ?? "safari",
+        ),
       reopenForLocale: openIosInstallGuideModalForCurrentContext,
       getErrorMessage: () => t("pwa.guideLoadErr"),
     });
@@ -1285,7 +1290,7 @@ export function mountNamesisApp(
       void pwaInstall.triggerNativeInstall();
       return;
     }
-    if (state.mode === "ios-safari") {
+    if (isIosInstallMode(state.mode)) {
       openIosInstallGuideModalForCurrentContext();
     }
   };

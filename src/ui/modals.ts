@@ -119,6 +119,7 @@ import {
   restoreDialogOverlays,
   trapFocusOnTab,
 } from "./exitConfirmDialog";
+import type { IosInstallBrowser } from "./pwaInstall";
 import { createShareActionRow } from "./shareIntents";
 
 export { type DialogRole, type ModalHandle, openExitConfirmModal };
@@ -2752,15 +2753,24 @@ export function openDailyHubModal(
   return dialogHandle;
 }
 
+const IOS_INSTALL_BROWSER_NAMES: Readonly<Record<IosInstallBrowser, string>> = {
+  safari: "Safari",
+  chrome: "Chrome",
+  edge: "Edge",
+  firefox: "Firefox",
+};
+
 /**
  * Opens an accessible native `<dialog>` guide explaining how to add Namesis
- * to the Home Screen from iOS / iPadOS Safari.
+ * to the Home Screen from iOS / iPadOS Safari or supported third-party iOS browsers.
  */
 export function openIosInstallGuideModal(
   container: HTMLElement,
   onClose?: () => void,
+  browser: IosInstallBrowser = "safari",
 ): ModalHandle {
   let dialogHandle: ModalHandle | null = null;
+  const browserName = IOS_INSTALL_BROWSER_NAMES[browser];
 
   const desc = el(
     "p",
@@ -2772,10 +2782,23 @@ export function openIosInstallGuideModal(
     el("bdi", {
       className: "font-bold text-white",
       attrs: { dir: "ltr", lang: "en" },
-      text: "Safari",
+      text: browserName,
     }),
     t("pwa.iosModalDescSuffix"),
   );
+
+  const iosStep1DescPrefixKey: TranslationKey =
+    browser === "safari"
+      ? "pwa.iosStep1DescPrefix"
+      : browser === "chrome"
+        ? "pwa.iosStep1ChromeDescPrefix"
+        : "pwa.iosStep1BrowserDescPrefix";
+  const iosStep1DescSuffixKey: TranslationKey =
+    browser === "safari"
+      ? "pwa.iosStep1DescSuffix"
+      : browser === "chrome"
+        ? "pwa.iosStep1ChromeDescSuffix"
+        : "pwa.iosStep1BrowserDescSuffix";
 
   const iosStep2Label = t("pwa.iosStep2Label");
   const englishIosStep2Hint = "Add to Home Screen";
@@ -2801,13 +2824,13 @@ export function openIosInstallGuideModal(
       ),
       title: t("pwa.iosStep1Title"),
       descNodes: [
-        t("pwa.iosStep1DescPrefix"),
+        t(iosStep1DescPrefixKey),
         el("bdi", {
           className: "font-semibold text-slate-100",
           attrs: { dir: "ltr", lang: "en" },
-          text: "Safari",
+          text: browserName,
         }),
-        t("pwa.iosStep1DescSuffix"),
+        t(iosStep1DescSuffixKey),
       ],
     },
     {

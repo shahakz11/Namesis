@@ -9,7 +9,8 @@
  *   install surfaces, and notify `onInstalled` subscribers.
  * - Detects standalone display mode reactively via `matchMedia("(display-mode: standalone)")`
  *   and iOS `navigator.standalone === true`.
- * - Detects iOS Safari separately from iOS Chrome, Firefox, Edge, Opera, and in-app webviews.
+ * - Detects iOS Safari as well as iOS 16.4+ third-party browsers (Chrome, Edge, Firefox)
+ *   while excluding in-app WebViews and unsupported browsers.
  * - Persists the 14-day Podium prompt dismissal cooldown using private-mode-safe storage
  *   helpers (with an in-memory session fallback when `localStorage` is blocked).
  */
@@ -32,7 +33,9 @@ export interface BeforeInstallPromptEvent extends Event {
   prompt(): Promise<void>;
 }
 
-export type PwaInstallMode = "none" | "native" | "ios-safari";
+export type IosInstallBrowser = "safari" | "chrome" | "edge" | "firefox";
+
+export type PwaInstallMode = "none" | "native" | "ios-safari" | "ios-browser";
 
 export type PwaInstallPromptOutcome = "accepted" | "dismissed" | "unavailable";
 
@@ -40,9 +43,14 @@ export interface PwaInstallState {
   readonly isStandalone: boolean;
   readonly isInstalled: boolean;
   readonly mode: PwaInstallMode;
+  readonly iosBrowser: IosInstallBrowser | null;
   readonly canInstallOnHome: boolean;
   readonly canShowPodiumPrompt: boolean;
   readonly isPrompting: boolean;
+}
+
+export function isIosInstallMode(mode: PwaInstallMode): boolean {
+  return mode === "ios-safari" || mode === "ios-browser";
 }
 
 export type PwaInstallStateListener = (state: PwaInstallState) => void;
@@ -127,6 +135,50 @@ export function isIosDevice(
   return (/Macintosh/i.test(ua) || platform === "MacIntel") && maxTouchPoints > 1;
 }
 
+function supportsThirdPartyIosPwaInstall(ua: string): boolean {
+  const match = /(?:iPhone |CPU )OS (\d+)[_.](\d+)/i.exec(ua);
+  if (!match) {
+    // iPadOS desktop-mode UA masks the OS version as Mac OS X 10_15_7
+    return true;
+  }
+  const major = Number(match[1]);
+  const minor = Number(match[2]);
+  return major > 16 || (major === 16 && minor >= 4);
+}
+
+/**
+ * Detects which iOS/iPadOS browser supports adding a PWA to the Home Screen:
+ * - Safari on any iOS/iPadOS version (`"safari"`)
+ * - Chrome (`CriOS`), Edge (`EdgiOS`), and Firefox (`FxiOS`) on iOS 16.4+
+ *
+ * Excludes in-app WebViews (`FBAN`, `FBAV`, `Instagram`, `Line/`, `GSA`),
+ * unsupported browsers (`OPiOS`, `DuckDuckGo`), and pre-16.4 iOS for third-party browsers.
+ */
+export function detectIosInstallBrowser(
+  nav: NavigatorWithStandalone | null | undefined = getDefaultNavigator(),
+): IosInstallBrowser | null {
+  if (!isIosDevice(nav)) {
+    return null;
+  }
+  const ua = nav?.userAgent ?? "";
+  if (!(/Safari/i.test(ua) && /AppleWebKit/i.test(ua))) {
+    return null;
+  }
+  if (/OPiOS|DuckDuckGo|GSA|FBAN|FBAV|Instagram|Line\//i.test(ua)) {
+    return null;
+  }
+  if (/EdgiOS/i.test(ua)) {
+    return supportsThirdPartyIosPwaInstall(ua) ? "edge" : null;
+  }
+  if (/CriOS/i.test(ua)) {
+    return supportsThirdPartyIosPwaInstall(ua) ? "chrome" : null;
+  }
+  if (/FxiOS/i.test(ua)) {
+    return supportsThirdPartyIosPwaInstall(ua) ? "firefox" : null;
+  }
+  return "safari";
+}
+
 /**
  * Returns `true` only on iOS/iPadOS Safari where the Share sheet supports
  * "Add to Home Screen", excluding iOS Chrome (`CriOS`), Firefox (`FxiOS`),
@@ -136,17 +188,7 @@ export function isIosDevice(
 export function isIosSafari(
   nav: NavigatorWithStandalone | null | undefined = getDefaultNavigator(),
 ): boolean {
-  if (!isIosDevice(nav)) {
-    return false;
-  }
-  const ua = nav?.userAgent ?? "";
-  if (!(/Safari/i.test(ua) && /AppleWebKit/i.test(ua))) {
-    return false;
-  }
-  if (/CriOS|FxiOS|EdgiOS|OPiOS|DuckDuckGo|GSA|FBAN|FBAV|Instagram|Line\//i.test(ua)) {
-    return false;
-  }
-  return true;
+  return detectIosInstallBrowser(nav) === "safari";
 }
 
 function isBeforeInstallPromptEvent(event: Event): event is BeforeInstallPromptEvent {
@@ -165,7 +207,7 @@ export function createPwaInstallController(
   const now = options.now ?? (() => Date.now());
   const cooldownMs = options.cooldownMs ?? PWA_INSTALL_DISMISS_COOLDOWN_MS;
 
-  const iosSafari = isIosSafari(nav);
+  const detectedIosBrowser = detectIosInstallBrowser(nav);
   let standalone = isStandaloneDisplayMode(win, nav);
   let installedByEvent = Boolean(options.initialInstalled);
   let deferredPrompt: BeforeInstallPromptEvent | null =
@@ -182,11 +224,13 @@ export function createPwaInstallController(
   const computeState = (): PwaInstallState => {
     const isInstalled = standalone || installedByEvent;
     let mode: PwaInstallMode = "none";
+    let iosBrowser: IosInstallBrowser | null = null;
     if (!isInstalled) {
       if (deferredPrompt !== null) {
         mode = "native";
-      } else if (iosSafari) {
-        mode = "ios-safari";
+      } else if (detectedIosBrowser !== null) {
+        mode = detectedIosBrowser === "safari" ? "ios-safari" : "ios-browser";
+        iosBrowser = detectedIosBrowser;
       }
     }
     const canInstallOnHome = mode !== "none";
@@ -197,6 +241,7 @@ export function createPwaInstallController(
       isStandalone: standalone,
       isInstalled,
       mode,
+      iosBrowser,
       canInstallOnHome,
       canShowPodiumPrompt,
       isPrompting: prompting,
@@ -213,6 +258,7 @@ export function createPwaInstallController(
       next.isStandalone !== currentState.isStandalone ||
       next.isInstalled !== currentState.isInstalled ||
       next.mode !== currentState.mode ||
+      next.iosBrowser !== currentState.iosBrowser ||
       next.canInstallOnHome !== currentState.canInstallOnHome ||
       next.canShowPodiumPrompt !== currentState.canShowPodiumPrompt ||
       next.isPrompting !== currentState.isPrompting;
