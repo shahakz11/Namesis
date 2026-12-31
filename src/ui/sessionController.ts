@@ -3944,6 +3944,9 @@ export function createSessionController(shell: AppShellContext): SessionControll
     if (prev.constraintMode !== next.constraintMode) return true;
     if (prev.roundsCount !== next.roundsCount) return true;
     if (prev.roundDurationSec !== next.roundDurationSec) return true;
+    if ((prev.finalRoundMultiplier !== false) !== (next.finalRoundMultiplier !== false)) {
+      return true;
+    }
     const prevPoolKey = prev.customConstraintPool
       ? [...new Set(prev.customConstraintPool)].sort().join(",")
       : "";

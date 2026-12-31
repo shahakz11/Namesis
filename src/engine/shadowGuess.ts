@@ -42,6 +42,7 @@ export interface ShadowGuessEvaluation {
   hypotheticalRank: number | null;
   basePoints: number;
   rarityBonus: number;
+  multiplier: 1 | 2;
   points: number;
   rarityTier: RarityTier | null;
   rarityPct: number;
@@ -53,6 +54,8 @@ export interface EvaluateShadowGuessOptions {
   skipNetwork?: boolean;
   /** Timeout in ms for optional remote fallback lookup (default: 1200ms). */
   timeoutMs?: number;
+  /** Round score multiplier (defaults to 1; 2 for Final Round 2×). */
+  multiplier?: 1 | 2;
 }
 
 /**
@@ -72,6 +75,7 @@ export async function evaluateShadowGuess(
   calibration?: CountryCalibrationInput,
   options?: EvaluateShadowGuessOptions,
 ): Promise<ShadowGuessEvaluation> {
+  const multiplier: 1 | 2 = options?.multiplier === 2 ? 2 : 1;
   const cal = getCountryCalibration(calibration ?? db.country ?? DEFAULT_COUNTRY_CODE);
   const activeCountry: CountryCode = cal.country;
   const normalizer = getCountryNormalizer(activeCountry);
@@ -87,6 +91,7 @@ export async function evaluateShadowGuess(
       hypotheticalRank: null,
       basePoints: 0,
       rarityBonus: 0,
+      multiplier,
       points: 0,
       rarityTier: null,
       rarityPct: 0,
@@ -105,6 +110,7 @@ export async function evaluateShadowGuess(
       hypotheticalRank: null,
       basePoints: 0,
       rarityBonus: 0,
+      multiplier,
       points: 0,
       rarityTier: null,
       rarityPct: 0,
@@ -128,6 +134,7 @@ export async function evaluateShadowGuess(
       hypotheticalRank: null,
       basePoints: 0,
       rarityBonus: 0,
+      multiplier,
       points: 0,
       rarityTier: hasCount ? getRarityTier(localLookup.count, cal) : null,
       rarityPct: hasCount ? computeRarityPct(localLookup.count, cal) : 0,
@@ -157,6 +164,7 @@ export async function evaluateShadowGuess(
       hypotheticalRank: null,
       basePoints: 0,
       rarityBonus: 0,
+      multiplier,
       points: 0,
       rarityTier: null,
       rarityPct: 0,
@@ -175,6 +183,7 @@ export async function evaluateShadowGuess(
       hypotheticalRank: null,
       basePoints: 0,
       rarityBonus: 0,
+      multiplier,
       points: 0,
       rarityTier: getRarityTier(finalLookup.count, cal),
       rarityPct: computeRarityPct(finalLookup.count, cal),
@@ -207,6 +216,7 @@ export async function evaluateShadowGuess(
       hypotheticalRank: null,
       basePoints: 0,
       rarityBonus: 0,
+      multiplier,
       points: 0,
       rarityTier,
       rarityPct,
@@ -237,7 +247,8 @@ export async function evaluateShadowGuess(
     hypotheticalRank,
     basePoints,
     rarityBonus,
-    points: basePoints + rarityBonus,
+    multiplier,
+    points: (basePoints + rarityBonus) * multiplier,
     rarityTier,
     rarityPct,
     source: finalLookup.source,

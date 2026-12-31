@@ -1,11 +1,86 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createRoomState } from "@/engine/room";
 import { resetI18nForTests, setLocale } from "@/i18n";
+import { loadHostSession } from "@/network/storage";
 import type { Player, RoomState, RoundResult } from "@/types";
+import { mountNamesisApp } from "./app";
 import { createCountdownScreen } from "./screens/countdown";
 import { createInputScreen } from "./screens/input";
 import { createLobbyScreen } from "./screens/lobby";
 import { createResultsScreen } from "./screens/results";
+import { clearShadowGuess, saveShadowGuess } from "./shadowGuessStore";
+
+vi.mock("qrcode", () => ({
+  default: {
+    toDataURL: vi.fn(async () => "data:image/png;base64,MOCK_QR"),
+  },
+}));
+
+vi.mock("canvas-confetti", () => {
+  const confettiFn = Object.assign(
+    vi.fn(() => null),
+    { reset: vi.fn() },
+  );
+  const confettiMock = Object.assign(confettiFn, {
+    create: vi.fn(() => confettiFn),
+  });
+  return {
+    default: confettiMock,
+  };
+});
+
+vi.mock("peerjs", () => ({
+  default: class MockPeer {
+    readonly id: string;
+    destroyed = false;
+    disconnected = false;
+    constructor(idOrOptions?: string | Record<string, unknown>) {
+      this.id = typeof idOrOptions === "string" ? idOrOptions : "mock-peer";
+    }
+    on(): this {
+      return this;
+    }
+    connect() {
+      return {
+        open: false,
+        send: vi.fn(),
+        close: vi.fn(),
+        on: vi.fn(),
+      };
+    }
+    reconnect(): void {}
+    destroy(): void {
+      this.destroyed = true;
+    }
+  },
+}));
+
+class MockBroadcastChannel {
+  static channels = new Map<string, Set<MockBroadcastChannel>>();
+  readonly name: string;
+  onmessage: ((ev: MessageEvent) => void) | null = null;
+  constructor(name: string) {
+    this.name = name;
+    const set = MockBroadcastChannel.channels.get(name) ?? new Set();
+    set.add(this);
+    MockBroadcastChannel.channels.set(name, set);
+  }
+  postMessage(data: unknown): void {
+    const peers = MockBroadcastChannel.channels.get(this.name);
+    if (!peers) return;
+    for (const peer of peers) {
+      if (peer !== this && peer.onmessage) {
+        peer.onmessage({ data: structuredClone(data) } as MessageEvent);
+      }
+    }
+  }
+  close(): void {
+    MockBroadcastChannel.channels.get(this.name)?.delete(this);
+  }
+  static reset(): void {
+    MockBroadcastChannel.channels.clear();
+  }
+}
 
 function makePlayer(overrides: Partial<Player> = {}): Player {
   return {
@@ -50,9 +125,19 @@ function makeRoom(overrides: Partial<RoomState> = {}): RoomState {
 describe("Final Round 2× Double Points UI", () => {
   beforeEach(() => {
     resetI18nForTests();
+    clearShadowGuess();
+    localStorage.clear();
+    sessionStorage.clear();
+    history.replaceState({}, "", "/");
+    MockBroadcastChannel.reset();
   });
 
   afterEach(() => {
+    clearShadowGuess();
+    localStorage.clear();
+    sessionStorage.clear();
+    MockBroadcastChannel.reset();
+    vi.unstubAllGlobals();
     resetI18nForTests();
   });
 
@@ -375,5 +460,309 @@ describe("Final Round 2× Double Points UI", () => {
     expect(legacyView.element.querySelector('[data-multiplier-breakdown="true"]')).toBeNull();
     expect(legacyView.element.textContent).toContain("100 + 20 💎");
     legacyView.dispose();
+  });
+
+  it("renders doubled shadow guess scores and LTR <bdi> × 2 breakdowns on Results screen in EN (LTR) and HE (RTL) with and without rarityBonus", async () => {
+    const doubledResults: RoundResult[] = [
+      {
+        playerId: "p1",
+        nickname: "Maya",
+        submittedName: "אוריאל",
+        canonicalName: "אוריאל",
+        count: 420,
+        status: "valid",
+        rank: 1,
+        basePoints: 100,
+        rarityBonus: 0,
+        multiplier: 2,
+        points: 200,
+        rarityTier: "rare",
+        rarityPct: 76,
+        source: "local_db",
+      },
+      {
+        playerId: "p2",
+        nickname: "Noam",
+        submittedName: "תמר",
+        canonicalName: "תמר",
+        count: 12000,
+        status: "valid",
+        rank: 2,
+        basePoints: 70,
+        rarityBonus: 0,
+        multiplier: 2,
+        points: 140,
+        rarityTier: "familiar",
+        rarityPct: 45,
+        source: "local_db",
+      },
+    ];
+
+    for (const locale of ["en", "he"] as const) {
+      await setLocale(locale);
+      document.documentElement.dir = locale === "he" ? "rtl" : "ltr";
+
+      // 1. Ultra-rare shadow guess (count 5 -> rarityBonus 20): (100 + 20 💎) × 2 = +240
+      saveShadowGuess("FIN2X", 5, "רועיאל");
+      const bonusRoom = makeRoom({
+        phase: "results",
+        round: 5,
+        constraint: "none",
+        roundResults: { 5: doubledResults },
+      });
+      const bonusView = createResultsScreen(
+        bonusRoom,
+        "spectator",
+        null,
+        new Map(),
+        { onNextRound: vi.fn(), onPlayCue: vi.fn() },
+        { locale },
+      );
+
+      await vi.waitFor(() => {
+        const card = bonusView.element.querySelector<HTMLElement>("#shadow-results-card");
+        expect(card?.dataset["shadowStatus"]).toBe("valid");
+      });
+      const bonusCard = bonusView.element.querySelector<HTMLElement>("#shadow-results-card")!;
+      expect(bonusCard.querySelector('[data-shadow-points="240"]')?.textContent).toBe("+240");
+      const bonusBreakdown = bonusCard.querySelector('[data-multiplier-breakdown="true"]');
+      expect(bonusBreakdown?.textContent).toBe("(100 + 20 💎) × 2");
+      expect(bonusBreakdown?.querySelector('bdi[dir="ltr"]')?.textContent).toBe(
+        "(100 + 20 💎) × 2",
+      );
+      bonusView.dispose();
+
+      // 2. Non-ultra-rare shadow guess (מלכיאל count 325 -> rank 1, rarityBonus 0): 100 × 2 = +200
+      saveShadowGuess("FIN2X", 5, "מלכיאל");
+      const plainView = createResultsScreen(
+        bonusRoom,
+        "spectator",
+        null,
+        new Map(),
+        { onNextRound: vi.fn(), onPlayCue: vi.fn() },
+        { locale },
+      );
+
+      await vi.waitFor(() => {
+        const card = plainView.element.querySelector<HTMLElement>("#shadow-results-card");
+        expect(card?.dataset["shadowStatus"]).toBe("valid");
+      });
+      const plainCard = plainView.element.querySelector<HTMLElement>("#shadow-results-card")!;
+      expect(plainCard.querySelector('[data-shadow-points="200"]')?.textContent).toBe("+200");
+      const plainBreakdown = plainCard.querySelector('[data-multiplier-breakdown="true"]');
+      expect(plainBreakdown?.textContent).toBe("100 × 2");
+      expect(plainBreakdown?.querySelector('bdi[dir="ltr"]')?.textContent).toBe("100 × 2");
+      plainView.dispose();
+    }
+  });
+
+  it("keeps zero-point shadow outcomes neutral and standard 1× / Daily Challenge rounds unmultiplied", async () => {
+    await setLocale("en");
+    const doubledResults: RoundResult[] = [
+      {
+        playerId: "p1",
+        nickname: "Maya",
+        submittedName: "אוריאל",
+        canonicalName: "אוריאל",
+        count: 420,
+        status: "valid",
+        rank: 1,
+        basePoints: 100,
+        rarityBonus: 0,
+        multiplier: 2,
+        points: 200,
+        rarityTier: "rare",
+        rarityPct: 76,
+        source: "local_db",
+      },
+    ];
+
+    // Duplicate shadow guess on 2× final round -> neutral 0 with no multiplier breakdown
+    saveShadowGuess("FIN2X", 5, "אוריאל");
+    const dupRoom = makeRoom({
+      phase: "results",
+      round: 5,
+      constraint: "none",
+      roundResults: { 5: doubledResults },
+    });
+    const dupView = createResultsScreen(
+      dupRoom,
+      "spectator",
+      null,
+      new Map(),
+      { onNextRound: vi.fn(), onPlayCue: vi.fn() },
+      { locale: "en" },
+    );
+    await vi.waitFor(() => {
+      const card = dupView.element.querySelector<HTMLElement>("#shadow-results-card");
+      expect(card?.dataset["shadowStatus"]).toBe("duplicate");
+    });
+    const dupCard = dupView.element.querySelector<HTMLElement>("#shadow-results-card")!;
+    expect(dupCard.querySelector('[data-shadow-points="0"]')?.textContent).toBe("0");
+    expect(dupCard.querySelector('[data-multiplier-breakdown="true"]')).toBeNull();
+    dupView.dispose();
+
+    // Standard 1× round (Round 4 of 5) -> unmultiplied +120 with no × 2 breakdown
+    saveShadowGuess("FIN2X", 4, "רועיאל");
+    const standardRoom = makeRoom({
+      phase: "results",
+      round: 4,
+      constraint: "none",
+      roundResults: {
+        4: [
+          {
+            ...doubledResults[0]!,
+            multiplier: 1,
+            points: 100,
+          },
+        ],
+      },
+    });
+    const standardView = createResultsScreen(
+      standardRoom,
+      "spectator",
+      null,
+      new Map(),
+      { onNextRound: vi.fn(), onPlayCue: vi.fn() },
+      { locale: "en" },
+    );
+    await vi.waitFor(() => {
+      const card = standardView.element.querySelector<HTMLElement>("#shadow-results-card");
+      expect(card?.dataset["shadowStatus"]).toBe("valid");
+    });
+    const standardCard = standardView.element.querySelector<HTMLElement>("#shadow-results-card")!;
+    expect(standardCard.querySelector('[data-shadow-points="120"]')?.textContent).toBe("+120");
+    expect(standardCard.querySelector('[data-multiplier-breakdown="true"]')).toBeNull();
+    expect(standardCard.textContent).toContain("100 + 20 💎");
+    standardView.dispose();
+
+    // Daily Challenge final round (empty results fallback) -> forced 1×, no × 2 breakdown
+    saveShadowGuess("FIN2X", 5, "רועיאל");
+    const dailyRoom = makeRoom({
+      phase: "results",
+      round: 5,
+      constraint: "none",
+      roundResults: { 5: [] },
+    });
+    const dailyView = createResultsScreen(
+      dailyRoom,
+      "spectator",
+      null,
+      new Map(),
+      { onNextRound: vi.fn(), onPlayCue: vi.fn() },
+      { locale: "en", dailyChallenge: true },
+    );
+    await vi.waitFor(() => {
+      const card = dailyView.element.querySelector<HTMLElement>("#shadow-results-card");
+      expect(card?.dataset["shadowStatus"]).toBe("valid");
+    });
+    const dailyCard = dailyView.element.querySelector<HTMLElement>("#shadow-results-card")!;
+    expect(dailyCard.querySelector('[data-shadow-points="120"]')?.textContent).toBe("+120");
+    expect(dailyCard.querySelector('[data-multiplier-breakdown="true"]')).toBeNull();
+    dailyView.dispose();
+  });
+
+  it("resets guest ready status and notifies guest when host toggles finalRoundMultiplier in the lobby", async () => {
+    await setLocale("en");
+    vi.stubGlobal("BroadcastChannel", MockBroadcastChannel);
+
+    const hostRoot = document.createElement("div");
+    const guestRoot = document.createElement("div");
+    document.body.append(hostRoot, guestRoot);
+
+    const disposeHost = mountNamesisApp(hostRoot);
+    const disposeGuest = mountNamesisApp(guestRoot);
+
+    try {
+      // Host creates a room
+      const createBtn = await vi.waitFor(() => {
+        const btn = hostRoot.querySelector<HTMLButtonElement>("#btn-create-room");
+        expect(btn).not.toBeNull();
+        return btn!;
+      });
+      createBtn.click();
+
+      const roomCode = await vi.waitFor(() => {
+        expect(hostRoot.querySelector("#btn-toggle-final-round-multiplier")).not.toBeNull();
+        const code = loadHostSession()?.roomCode ?? "";
+        expect(code).toMatch(/^[A-HJ-NP-Z2-9]{5}$/);
+        return code;
+      });
+
+      // Guest joins the room
+      const codeInput = await vi.waitFor(() => {
+        const inp = guestRoot.querySelector<HTMLInputElement>("#inp-room");
+        expect(inp).not.toBeNull();
+        return inp!;
+      });
+      const nickInput = guestRoot.querySelector<HTMLInputElement>("#inp-nick")!;
+      codeInput.value = roomCode;
+      codeInput.dispatchEvent(new Event("input", { bubbles: true }));
+      nickInput.value = "Noam";
+      nickInput.dispatchEvent(new Event("input", { bubbles: true }));
+      guestRoot.querySelector<HTMLButtonElement>("#btn-join-room")!.click();
+
+      // Guest taps Ready
+      const readyBtn = await vi.waitFor(() => {
+        const btn = guestRoot.querySelector<HTMLButtonElement>("#btn-toggle-ready");
+        expect(btn).not.toBeNull();
+        return btn!;
+      });
+      readyBtn.click();
+
+      await vi.waitFor(() => {
+        expect(
+          guestRoot
+            .querySelector<HTMLButtonElement>("#btn-toggle-ready")
+            ?.getAttribute("aria-pressed"),
+        ).toBe("true");
+      });
+
+      // Host toggles Final Round 2× OFF -> resets guest readiness and notifies guest
+      const multiplierToggle = hostRoot.querySelector<HTMLButtonElement>(
+        "#btn-toggle-final-round-multiplier",
+      )!;
+      expect(multiplierToggle.getAttribute("aria-checked")).toBe("true");
+      multiplierToggle.click();
+
+      await vi.waitFor(() => {
+        expect(multiplierToggle.getAttribute("aria-checked")).toBe("false");
+        expect(
+          guestRoot
+            .querySelector<HTMLButtonElement>("#btn-toggle-ready")
+            ?.getAttribute("aria-pressed"),
+        ).toBe("false");
+      });
+
+      // Guest receives rules-updated ready reset toast (toasts mount on document.body)
+      await vi.waitFor(() => {
+        expect(document.body.textContent).toContain("Host updated the match rules");
+      });
+
+      // Guest taps Ready again, then host toggles Final Round 2× back ON -> resets guest readiness again
+      guestRoot.querySelector<HTMLButtonElement>("#btn-toggle-ready")!.click();
+      await vi.waitFor(() => {
+        expect(
+          guestRoot
+            .querySelector<HTMLButtonElement>("#btn-toggle-ready")
+            ?.getAttribute("aria-pressed"),
+        ).toBe("true");
+      });
+
+      multiplierToggle.click();
+      await vi.waitFor(() => {
+        expect(multiplierToggle.getAttribute("aria-checked")).toBe("true");
+        expect(
+          guestRoot
+            .querySelector<HTMLButtonElement>("#btn-toggle-ready")
+            ?.getAttribute("aria-pressed"),
+        ).toBe("false");
+      });
+    } finally {
+      disposeGuest();
+      disposeHost();
+      hostRoot.remove();
+      guestRoot.remove();
+    }
   });
 });

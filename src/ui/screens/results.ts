@@ -747,37 +747,77 @@ export function createResultsScreen(
         country,
       );
 
+      const shadowMultiplier = evaluation.multiplier ?? 1;
+      const shadowPointsBreakdown =
+        shadowMultiplier > 1
+          ? evaluation.rarityBonus > 0
+            ? el(
+                "div",
+                {
+                  className: "text-[11px] font-bold text-violet-200 tabular-nums",
+                  dataset: { multiplierBreakdown: "true" },
+                },
+                el(
+                  "bdi",
+                  { attrs: { dir: "ltr" } },
+                  `(${evaluation.basePoints} + ${evaluation.rarityBonus} `,
+                  decorativeIcon("💎"),
+                  ") ",
+                  el("span", {
+                    className: "text-amber-300 font-black",
+                    text: `× ${shadowMultiplier}`,
+                  }),
+                ),
+              )
+            : el(
+                "div",
+                {
+                  className: "text-[11px] font-bold text-slate-300 tabular-nums",
+                  dataset: { multiplierBreakdown: "true" },
+                },
+                el(
+                  "bdi",
+                  { attrs: { dir: "ltr" } },
+                  `${evaluation.basePoints} `,
+                  el("span", {
+                    className: "text-amber-300 font-black",
+                    text: `× ${shadowMultiplier}`,
+                  }),
+                ),
+              )
+          : evaluation.rarityBonus > 0
+            ? el(
+                "div",
+                {
+                  className: "text-[11px] font-bold text-violet-200 tabular-nums",
+                  attrs: { dir: "ltr" },
+                },
+                `${evaluation.basePoints} + ${evaluation.rarityBonus} `,
+                decorativeIcon("💎"),
+              )
+            : null;
+
       const pointsBlock =
         evaluation.points > 0
           ? el(
               "div",
               { className: "text-end shrink-0 space-y-0.5" },
               el("div", {
-                className: `text-xl sm:text-2xl font-black ${
+                className: `text-xl sm:text-2xl font-black tabular-nums ${
                   evaluation.hypotheticalRank === 1 ? "text-amber-300" : "text-cyan-300"
                 }`,
                 text: `+${evaluation.points}`,
                 attrs: { dir: "ltr" },
                 dataset: { shadowPoints: String(evaluation.points) },
               }),
-              evaluation.rarityBonus > 0
-                ? el(
-                    "div",
-                    {
-                      className: "text-[11px] font-bold text-violet-200",
-                      attrs: { dir: "ltr" },
-                    },
-                    `${evaluation.basePoints} + ${evaluation.rarityBonus} `,
-                    decorativeIcon("💎"),
-                  )
-                : null,
+              shadowPointsBreakdown,
               el("div", {
                 className: "text-[11px] font-semibold text-slate-300",
                 text: t("results.shadowHypotheticalPts"),
               }),
             )
           : el("div", {
-              className: "text-xl font-black text-slate-400 shrink-0",
+              className: "text-xl font-black text-slate-400 shrink-0 tabular-nums",
               text: "0",
               attrs: { dir: "ltr" },
               dataset: { shadowPoints: "0" },
@@ -881,7 +921,9 @@ export function createResultsScreen(
 
     void loadNameDatabaseForCountry(country)
       .then((db) =>
-        evaluateShadowGuess(savedShadowGuess, room.constraint, results, db, calibration),
+        evaluateShadowGuess(savedShadowGuess, room.constraint, results, db, calibration, {
+          multiplier: roundMultiplier,
+        }),
       )
       .then((evaluation) => {
         if (resultsDisposed) return;
