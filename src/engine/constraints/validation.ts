@@ -3,7 +3,7 @@
  */
 
 import type { ConstraintDefinition, CountryCode, LiveInputValidation, UiLocale } from "@/types";
-import { getCountryNormalizer } from "../normalize";
+import { getCountryNormalizer, stripInvisibleBidiMarks } from "../normalize";
 
 function makeValidation(
   validSyntax: boolean,
@@ -29,7 +29,7 @@ export function validateLiveInputWithConstraint(
   resolvedLocale: UiLocale,
 ): LiveInputValidation {
   const normalizer = getCountryNormalizer(country);
-  const raw = String(rawInput ?? "");
+  const raw = stripInvisibleBidiMarks(rawInput);
   const isUs = normalizer.country === "US";
   const isEn = resolvedLocale === "en";
   const scriptName = isEn ? (isUs ? "English" : "Hebrew") : isUs ? "באנגלית" : "בעברית";

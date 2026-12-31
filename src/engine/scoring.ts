@@ -26,7 +26,7 @@ import { type CountryCalibrationInput, getCountryCalibration } from "./calibrati
 import { matchesConstraint } from "./constraints";
 import { type DailyRoundOutcome, formatDailyRarityGrid } from "./dailyRarity";
 import type { NameDatabase } from "./database";
-import { getCountryNormalizer } from "./normalize";
+import { getCountryNormalizer, stripInvisibleBidiMarks } from "./normalize";
 
 const RANK_BASE_POINTS: readonly [number, number, number, number] = [100, 70, 50, 25];
 
@@ -108,7 +108,7 @@ export async function scoreRound(
   const evaluated: EvaluatedSubmission[] = await Promise.all(
     activePlayers.map(async (player): Promise<EvaluatedSubmission> => {
       const sub = getOwnRecordValue(submissions, player.id);
-      const rawInput = sub?.rawName ?? "";
+      const rawInput = stripInvisibleBidiMarks(sub?.rawName ?? "");
       const rawName = rawInput.trim();
       const submittedAt = sub?.submittedAt ?? Number.MAX_SAFE_INTEGER;
 
