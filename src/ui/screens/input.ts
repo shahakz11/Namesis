@@ -298,7 +298,21 @@ export function createInputScreen(
       ? getCountryMeta(initialRoom.settings.country).openConstraintDescription
       : constraint.description;
 
-  const ruleDescriptionEl = applyUiLocaleAttributes(
+  const staticRuleDescriptionEl = applyUiLocaleAttributes(
+    el(
+      "p",
+      {
+        className: "input-rule-desc text-sm text-slate-200",
+      },
+      el("span", {
+        className: "input-rule-desc-text",
+        text: ruleDescriptionText,
+      }),
+    ),
+    uiLocale,
+  );
+
+  const compactRuleDescriptionBtn = applyUiLocaleAttributes(
     el(
       "button",
       {
@@ -310,10 +324,12 @@ export function createInputScreen(
         dataset: { ruleExpanded: "false" },
         on: {
           click: () => {
-            if (ruleDescriptionEl.disabled) return;
-            const nextExpanded = ruleDescriptionEl.dataset.ruleExpanded !== "true";
-            ruleDescriptionEl.dataset.ruleExpanded = nextExpanded ? "true" : "false";
-            ruleDescriptionEl.setAttribute("aria-expanded", nextExpanded ? "true" : "false");
+            const nextExpanded = compactRuleDescriptionBtn.dataset.ruleExpanded !== "true";
+            compactRuleDescriptionBtn.dataset.ruleExpanded = nextExpanded ? "true" : "false";
+            compactRuleDescriptionBtn.setAttribute(
+              "aria-expanded",
+              nextExpanded ? "true" : "false",
+            );
             syncScrollPaddingTop();
             scheduleScrollPaddingTopSync();
           },
@@ -327,6 +343,8 @@ export function createInputScreen(
     ),
     uiLocale,
   );
+
+  let activeRuleDescriptionEl: HTMLElement = staticRuleDescriptionEl;
 
   // Final Round 2× Double Points Banner (mounted once; never recreated on timer ticks or SYNC_ROOM)
   const isDoublePoints =
@@ -390,7 +408,7 @@ export function createInputScreen(
         uiLocale,
       ),
     ),
-    ruleDescriptionEl,
+    activeRuleDescriptionEl,
   );
 
   const stickyHeader = el(
@@ -1876,12 +1894,26 @@ export function createInputScreen(
     if (disposed) return;
     const compact = computeCompactMobile();
     main.dataset.compactMobile = compact ? "true" : "false";
-    ruleDescriptionEl.disabled = !compact;
     if (!compact) {
-      ruleDescriptionEl.dataset.ruleExpanded = "false";
-      ruleDescriptionEl.setAttribute("aria-expanded", "false");
+      if (activeRuleDescriptionEl !== staticRuleDescriptionEl) {
+        transferFocusIfContained(
+          compactRuleDescriptionBtn,
+          guessInput,
+          guessCardSlot.querySelector<HTMLElement>("button:not([disabled]), input:not([disabled])"),
+          earlyFinishBtn,
+          main.closest<HTMLElement>("main[tabindex]"),
+        );
+        activeRuleDescriptionEl.replaceWith(staticRuleDescriptionEl);
+        activeRuleDescriptionEl = staticRuleDescriptionEl;
+      }
+      compactRuleDescriptionBtn.dataset.ruleExpanded = "false";
+      compactRuleDescriptionBtn.setAttribute("aria-expanded", "false");
       clearStickyHeaderOffset();
       return;
+    }
+    if (activeRuleDescriptionEl !== compactRuleDescriptionBtn) {
+      activeRuleDescriptionEl.replaceWith(compactRuleDescriptionBtn);
+      activeRuleDescriptionEl = compactRuleDescriptionBtn;
     }
     syncScrollPaddingTop();
     if (!stickyHeaderResizeObserver && typeof ResizeObserver === "function") {

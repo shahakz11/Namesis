@@ -122,6 +122,8 @@ import {
   setFieldError,
   shareOrCopy,
   shortcutKeycap,
+  syncActionButton,
+  syncToggleButton,
   transferFocusIfContained,
 } from "../dom";
 import { avatarPickerLoader, constraintsLoader } from "../lazyModules";
@@ -3776,8 +3778,8 @@ export function createLobbyScreen(
         const isReady = Boolean(selfPlayer?.ready);
         const isPeerReady = peerStatus === "ready";
         guestReadyBtn.disabled = !isPeerReady;
-        guestReadyBtn.setAttribute("aria-pressed", String(isReady));
         if (!isPeerReady) {
+          syncActionButton(guestReadyBtn, { ariaLabel: null });
           const offlineLabel =
             peerStatus === "connecting" || peerStatus === "idle"
               ? t("lobby.guest.readyConnecting")
@@ -3789,9 +3791,11 @@ export function createLobbyScreen(
           guestReadyBtn.className =
             "w-full min-h-[48px] rounded-2xl border border-slate-600/50 bg-slate-800/70 text-slate-300 font-black text-base px-5 inline-flex items-center justify-center gap-2 transition opacity-65 cursor-not-allowed";
         } else {
-          guestReadyBtn.textContent = isReady
-            ? t("lobby.guest.readyChecked")
-            : t("lobby.guest.ready");
+          syncToggleButton(guestReadyBtn, { pressed: isReady });
+          guestReadyBtn.replaceChildren(
+            el("span", { text: t("lobby.guest.ready") }),
+            ...(isReady ? [icon(Check, "w-4 h-4 text-emerald-300 shrink-0")] : []),
+          );
           guestReadyBtn.className = isReady
             ? "w-full min-h-[48px] rounded-2xl border border-emerald-400/50 bg-emerald-500/20 hover:bg-emerald-500/25 text-emerald-200 font-black text-base px-5 inline-flex items-center justify-center gap-2 transition active:scale-[0.99] shadow-[0_0_20px_rgba(16,185,129,0.2)]"
             : "w-full min-h-[48px] rounded-2xl border border-emerald-500/35 bg-emerald-950/50 hover:bg-emerald-900/60 text-emerald-100 font-black text-base px-5 inline-flex items-center justify-center gap-2 transition active:scale-[0.99]";

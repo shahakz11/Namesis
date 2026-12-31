@@ -388,11 +388,9 @@ export function createInvitePanel(options: InvitePanelOptions): InvitePanelHandl
 
   const syncLockToggleUi = (): void => {
     if (lockToggleBtn) {
+      const lockLabel = t("nav.lockRoom");
       lockToggleBtn.setAttribute("aria-checked", String(currentLocked));
-      lockToggleBtn.setAttribute(
-        "aria-label",
-        currentLocked ? t("nav.lockedAria") : t("nav.openAria"),
-      );
+      lockToggleBtn.setAttribute("aria-label", lockLabel);
       lockToggleBtn.dataset.roomLocked = String(currentLocked);
       lockToggleBtn.className = currentLocked
         ? "w-full min-h-[44px] px-3.5 py-2 rounded-2xl border border-amber-400/55 bg-amber-400/15 hover:bg-amber-400/20 text-amber-100 flex items-center justify-between gap-3 transition"
@@ -405,7 +403,7 @@ export function createInvitePanel(options: InvitePanelOptions): InvitePanelHandl
           currentLocked ? Lock : LockOpen,
           currentLocked ? "w-4 h-4 text-amber-300 shrink-0" : "w-4 h-4 text-slate-300 shrink-0",
         ),
-        el("span", { text: currentLocked ? t("nav.locked") : t("nav.open") }),
+        el("span", { text: lockLabel }),
       );
       const track = el(
         "span",

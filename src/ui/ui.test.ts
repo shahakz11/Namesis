@@ -21710,8 +21710,9 @@ describe("Guard round increment and disable Next Round button", () => {
         },
       };
       guestLobby.patch(updatedRoom, "ready");
-      expect(readyBtn.textContent).toBe("מוכן ✓");
+      expect(readyBtn.textContent).toBe("מוכן!");
       expect(readyBtn.getAttribute("aria-pressed")).toBe("true");
+      expect(readyBtn.querySelector('svg[aria-hidden="true"]')).not.toBeNull();
       expect(guestLobby.element.querySelectorAll('[data-ready-badge="true"]')).toHaveLength(2);
 
       // Clicking again toggles ready to false
@@ -24686,7 +24687,8 @@ describe("PWA manifest metadata, iOS capability tag, and ?mode= startup shortcut
       readyBtn!.click();
       expect(onToggleReady).toHaveBeenCalledWith(true);
       expect(readyBtn?.getAttribute("aria-pressed")).toBe("true");
-      expect(readyBtn?.textContent).toBe("מוכן למשחק חוזר ✓");
+      expect(readyBtn?.textContent).toBe("מוכן למשחק חוזר!");
+      expect(readyBtn?.querySelector('svg[aria-hidden="true"]')).not.toBeNull();
       expect(counter?.textContent).toContain("2/2 מוכנים");
       expect(
         root.querySelector('[data-podium-standing-player-id="p_g1"] [data-ready-badge="true"]'),
@@ -26405,7 +26407,7 @@ describe("topNav fullscreen presentation toggle", () => {
       await Promise.resolve();
       expect(requestFullscreen).toHaveBeenCalledTimes(1);
       expect(btn.getAttribute("aria-pressed")).toBe("true");
-      expect(btn.getAttribute("aria-label")).toBe("יציאה ממסך מלא");
+      expect(btn.getAttribute("aria-label")).toBe("מסך מלא");
       expect(btn.getAttribute("title")).toBe("יציאה ממסך מלא (F)");
       expect(btn.innerHTML).not.toBe(initialIconHtml);
       expect(root.querySelector("#toast-region")?.textContent ?? "").toContain("מצב מסך מלא הופעל");
@@ -26518,7 +26520,7 @@ describe("topNav fullscreen presentation toggle", () => {
 
     // Live locale switch updates aria-label & title
     await setLocale("en", { persist: false });
-    expect(btn.getAttribute("aria-label")).toBe("Exit fullscreen");
+    expect(btn.getAttribute("aria-label")).toBe("Fullscreen");
     expect(btn.getAttribute("title")).toBe("Exit fullscreen (F)");
 
     // Dispose removes fullscreenchange listener
