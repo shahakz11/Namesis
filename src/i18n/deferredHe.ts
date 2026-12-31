@@ -820,6 +820,11 @@ export const deferredHeCatalog = {
   vSp: "אפשר צופים",
   vSp1: "אפשר צופים פעיל — לחצו לכיבוי",
   vSp0: "אפשר צופים כבוי — לחצו להפעלה",
+  vHc: "הסתרת קוד החדר",
+  vHcH: "הקוד, ה-QR, תג הכותרת והכתובת מוסתרים. כפתורי ההעתקה ממשיכים לעבוד.",
+  vHcMaskA: "קוד החדר מוסתר",
+  vQrV: "קוד ה-QR מוסתר — לחצו לחשיפה",
+  vQrAH: "קוד QR מוסתר להצטרפות לחדר",
 
   // Direct share action row (deferred with podium, modals & invitePanel chunks)
   "share.rowAria": "אפשרויות שיתוף ישיר",

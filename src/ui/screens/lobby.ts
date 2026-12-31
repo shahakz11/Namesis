@@ -201,6 +201,7 @@ export interface LobbyCallbacks {
   onUnblockPlayer?: (playerId: string) => void;
   onUnblockAllPlayers?: () => void;
   onToggleRoomLock?: () => void;
+  onToggleHideRoomCode?: () => void;
   onStartGame: () => void;
   onSendReaction?: (emoji: ReactionEmoji) => void;
   onNotify: (message: string, options?: ToastOptions) => void;
@@ -215,6 +216,7 @@ export interface LobbyOptions {
   locale?: UiLocale;
   initialPresetName?: string;
   relayFailoverActive?: boolean;
+  hideRoomCode?: boolean;
 }
 
 export interface LobbyView {
@@ -225,6 +227,7 @@ export interface LobbyView {
     blockedPlayers?: readonly BlockedPlayerInfo[],
     relayFailoverActive?: boolean,
   ) => void;
+  setHideRoomCode?: (hidden: boolean) => void;
   resetClaimPending?: () => void;
   showRulesResetNotice?: () => void;
   dispose: () => void;
@@ -426,6 +429,7 @@ export function createLobbyScreen(
   const isSpectator = role === "spectator";
   const soloMode = Boolean(options?.soloMode && isHost);
   let currentRoom = initialRoom;
+  let currentHideRoomCode = Boolean(options?.hideRoomCode);
   const currentBaseUrl = initialBaseUrl;
 
   // Multiplayer invite card & QR (omitted completely in solo mode)
@@ -471,9 +475,12 @@ export function createLobbyScreen(
       canToggleLock: isHost && !soloMode,
       isLocked: Boolean(initialRoom.isLocked),
       onToggleLock: callbacks.onToggleRoomLock,
+      hideRoomCode: currentHideRoomCode,
+      onToggleHideRoomCode: callbacks.onToggleHideRoomCode,
       ids: {
         roomCode: "lobby-room-code",
         qrImg: "lobby-qr-img",
+        qrRevealBtn: "btn-lobby-reveal-qr",
         localWarning: "qr-local-warning",
         copyLinkBtn: "btn-copy-invite",
         shareLinkBtn: "btn-share-invite",
@@ -481,6 +488,7 @@ export function createLobbyScreen(
         telegramBtn: "btn-invite-telegram",
         xBtn: "btn-invite-x",
         lockToggleBtn: "btn-lobby-room-lock",
+        hideCodeToggleBtn: "btn-lobby-hide-room-code",
       },
     });
 
@@ -3695,6 +3703,7 @@ export function createLobbyScreen(
         Boolean(room.isLocked),
         undefined,
         room.settings.country,
+        currentHideRoomCode,
       );
       if (peerStatusBadge && peerReconnectSlot && peerStatus !== lastPeerStatus) {
         lastPeerStatus = peerStatus;
@@ -4075,6 +4084,19 @@ export function createLobbyScreen(
   return {
     element: main,
     patch,
+    setHideRoomCode: (hidden: boolean) => {
+      currentHideRoomCode = hidden;
+      if (!soloMode) {
+        invitePanel?.update(
+          currentRoom.code,
+          currentBaseUrl,
+          Boolean(currentRoom.isLocked),
+          undefined,
+          currentRoom.settings.country,
+          currentHideRoomCode,
+        );
+      }
+    },
     resetClaimPending: () => {
       if (!isClaimingSeat) return;
       const priorControl = lastFocusedClaimControl;

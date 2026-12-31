@@ -840,6 +840,11 @@ export const deferredEnCatalog: Record<DeferredTranslationKey, string> = {
   vSp: "Allow spectators",
   vSp1: "Allow spectators is on — click to disable spectating",
   vSp0: "Allow spectators is off — click to enable spectating",
+  vHc: "Hide room code",
+  vHcH: "Code, QR, header pill, and URL are masked. Copy buttons still work.",
+  vHcMaskA: "Room code hidden",
+  vQrV: "QR hidden — Click to reveal",
+  vQrAH: "Hidden QR code to join room",
 
   // Direct share action row (deferred with podium, modals & invitePanel chunks)
   "share.rowAria": "Direct share options",
