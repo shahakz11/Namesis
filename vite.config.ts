@@ -653,10 +653,15 @@ export default defineConfig({
             "manifest.webmanifest",
             "manifest.en.webmanifest",
             "favicon.svg",
-            "icon-192.png",
-            "icon-512.png",
-            "apple-touch-icon.png",
-            "assets/*.{js,css}",
+            "assets/index-*.{js,css}",
+            "assets/types-*.js",
+            "assets/bootBridge-*.js",
+            "assets/storageKeys-*.js",
+            "assets/storage-*.js",
+            "assets/i18n-*.js",
+            "assets/dom-*.js",
+            "assets/announcer-*.js",
+            "assets/hostStatusBanner-*.js",
           ],
           globIgnores: [
             "**/*.map",
@@ -700,6 +705,48 @@ export default defineConfig({
                 cacheName: "namesis-names-db-us-v1",
                 expiration: {
                   maxEntries: 2,
+                  maxAgeSeconds: 2_592_000,
+                },
+                cacheableResponse: {
+                  statuses: [0, 200],
+                },
+              },
+            },
+            {
+              urlPattern: /\/assets\/names-db-(?!us-)[^/]+\.js$/i,
+              handler: "CacheFirst",
+              options: {
+                cacheName: "namesis-names-db-il-v1",
+                expiration: {
+                  maxEntries: 2,
+                  maxAgeSeconds: 2_592_000,
+                },
+                cacheableResponse: {
+                  statuses: [0, 200],
+                },
+              },
+            },
+            {
+              urlPattern: /\/assets\/[^/]+\.(?:js|css)$/i,
+              handler: "CacheFirst",
+              options: {
+                cacheName: "namesis-lazy-assets-v1",
+                expiration: {
+                  maxEntries: 80,
+                  maxAgeSeconds: 2_592_000,
+                },
+                cacheableResponse: {
+                  statuses: [0, 200],
+                },
+              },
+            },
+            {
+              urlPattern: /\/(?:icon-192|icon-512|apple-touch-icon)\.png$/i,
+              handler: "StaleWhileRevalidate",
+              options: {
+                cacheName: "namesis-pwa-icons-v1",
+                expiration: {
+                  maxEntries: 8,
                   maxAgeSeconds: 2_592_000,
                 },
                 cacheableResponse: {
