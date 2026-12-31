@@ -53,7 +53,7 @@ interface DeferredModulesRegistry {
   hostTransportBridge?: typeof import("./hostTransportBridge");
   clientTransport?: typeof import("@/network/clientTransport");
   avatarPicker?: typeof import("./components/avatarPicker");
-  nameInsightsCard?: typeof import("./components/nameInsightsCard");
+  nameInsightsCard?: typeof import("./components/nameInsights/nameInsightsCard");
   nameInsights?: typeof import("@/data/nameInsights");
   scoring?: typeof import("@/engine/scoring");
   database?: typeof import("@/engine/database");

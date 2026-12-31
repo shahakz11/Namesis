@@ -89,7 +89,10 @@ import {
   KICK_CONFIRM_TIMEOUT_MS,
   reconcileStandingsKickRender,
 } from "./components/kickPlayerButton";
-import { buildNameInsightsBody, createNameInsightsCard } from "./components/nameInsightsCard";
+import {
+  buildNameInsightsBody,
+  createNameInsightsCard,
+} from "./components/nameInsights/nameInsightsCard";
 import {
   createReactionOverlay,
   MAX_CONCURRENT_REACTION_NODES,
@@ -14349,7 +14352,7 @@ describe("WCAG 2.2 SC 2.5.3 Label in Name Guard", () => {
 
   it("renders a loading skeleton while the insights chunk is pending and selects the latest clicked highlight on resolve", async () => {
     nameInsightsCardLoader.reset();
-    type NameInsightsCardModule = typeof import("./components/nameInsightsCard");
+    type NameInsightsCardModule = typeof import("./components/nameInsights/nameInsightsCard");
     let resolveChunk!: (mod: NameInsightsCardModule) => void;
     const pendingChunk = new Promise<NameInsightsCardModule>((resolve) => {
       resolveChunk = resolve;
@@ -14433,7 +14436,7 @@ describe("WCAG 2.2 SC 2.5.3 Label in Name Guard", () => {
       expect(politeSlotsSecond).not.toEqual(politeSlotsFirst);
 
       // Resolving the chunk replaces the skeleton with the card selected to the latest highlight ("דוד")
-      const actualMod = await import("./components/nameInsightsCard");
+      const actualMod = await import("./components/nameInsights/nameInsightsCard");
       resolveChunk(actualMod);
       await Promise.resolve();
       await Promise.resolve();
@@ -14451,7 +14454,7 @@ describe("WCAG 2.2 SC 2.5.3 Label in Name Guard", () => {
 
   it("shows a localized inline error card with a retry button on chunk load failure and recovers on retry", async () => {
     nameInsightsCardLoader.reset();
-    type NameInsightsCardModule = typeof import("./components/nameInsightsCard");
+    type NameInsightsCardModule = typeof import("./components/nameInsights/nameInsightsCard");
     let resolveRetry!: (mod: NameInsightsCardModule) => void;
     const loadSpy = vi
       .spyOn(nameInsightsCardLoader, "load")
@@ -14544,7 +14547,7 @@ describe("WCAG 2.2 SC 2.5.3 Label in Name Guard", () => {
       expect(politeSlotsRetry).not.toEqual(politeSlotsInitial);
 
       // Resolving retry mounts the insights card
-      const actualMod = await import("./components/nameInsightsCard");
+      const actualMod = await import("./components/nameInsights/nameInsightsCard");
       resolveRetry(actualMod);
       await Promise.resolve();
       await Promise.resolve();
@@ -14562,7 +14565,7 @@ describe("WCAG 2.2 SC 2.5.3 Label in Name Guard", () => {
 
   it("collapses #podium-insights-slot when toggling the active highlight during loading or error and ignores late settlements or disposed views", async () => {
     nameInsightsCardLoader.reset();
-    type NameInsightsCardModule = typeof import("./components/nameInsightsCard");
+    type NameInsightsCardModule = typeof import("./components/nameInsights/nameInsightsCard");
     let resolvePending!: (mod: NameInsightsCardModule) => void;
     let rejectDisposed!: (err: Error) => void;
     const loadSpy = vi
@@ -14621,7 +14624,7 @@ describe("WCAG 2.2 SC 2.5.3 Label in Name Guard", () => {
       expect(rarestBtn.getAttribute("aria-expanded")).toBe("false");
 
       // Late resolution after collapse is ignored
-      const actualMod = await import("./components/nameInsightsCard");
+      const actualMod = await import("./components/nameInsights/nameInsightsCard");
       resolvePending(actualMod);
       await Promise.resolve();
       await Promise.resolve();
