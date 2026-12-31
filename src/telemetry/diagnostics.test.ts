@@ -21,7 +21,7 @@ import {
   TELEMETRY_ENDPOINT,
 } from "@/telemetry/errorReporter";
 import { __resetRumForTests } from "@/telemetry/rum";
-import { setRumScreenPhase } from "@/telemetry/rumState";
+import { getTelemetrySessionId, setRumScreenPhase } from "@/telemetry/rumState";
 import { mountNamesisApp } from "@/ui/app";
 import {
   logRelayDiagnostic,
@@ -558,14 +558,18 @@ describe("diagnostic telemetry sink forwarding", () => {
     }
   });
 
-  it("applies deterministic per-session sampling for warn while sampling error at 100% by default", () => {
-    const sendBeaconSpy = vi.fn(() => true);
+  it("applies deterministic per-session sampling for warn while flushing buffered warnings on error", async () => {
+    const beacons: Array<{ url: string; data: BodyInit | null | undefined }> = [];
+    const sendBeaconSpy = vi.fn((url: string, data: BodyInit | null | undefined) => {
+      beacons.push({ url, data });
+      return true;
+    });
     Object.defineProperty(navigator, "sendBeacon", {
       configurable: true,
       value: sendBeaconSpy,
     });
 
-    // Roll 0.5 >= warnSampleRate 0.25 -> warns dropped for entire session, errors still forwarded
+    // Roll 0.5 >= warnSampleRate 0.25 -> warns are buffered (not sent) unless an error fires
     const unsubDropped = registerDiagnosticSink(
       createDiagnosticTelemetrySink({
         warnSampleRate: 0.25,
@@ -577,15 +581,31 @@ describe("diagnostic telemetry sink forwarding", () => {
       reportDiagnostic("net.retry", new Error("Retry 2"), { level: "warn" });
       expect(sendBeaconSpy).toHaveBeenCalledTimes(0);
 
+      // When an error fires, buffered pre-failure warnings flush in order ahead of the error
       reportDiagnostic("ui.crash", new Error("Hard failure"), { level: "error" });
-      expect(sendBeaconSpy).toHaveBeenCalledTimes(1);
+      expect(sendBeaconSpy).toHaveBeenCalledTimes(3);
+
+      const payloads = await Promise.all(
+        beacons.map(
+          async (b) => JSON.parse(await readBeaconBody(b.data)) as Record<string, unknown>,
+        ),
+      );
+      expect(payloads.map((p) => [p["level"], p["message"]])).toEqual([
+        ["warn", "Retry 1"],
+        ["warn", "Retry 2"],
+        ["error", "Hard failure"],
+      ]);
+      expect(payloads[0]?.["sessionId"]).toBe(getTelemetrySessionId());
+      expect(payloads[1]?.["sessionId"]).toBe(getTelemetrySessionId());
+      expect(payloads[2]?.["sessionId"]).toBe(getTelemetrySessionId());
     } finally {
       unsubDropped();
     }
 
     sendBeaconSpy.mockClear();
+    beacons.length = 0;
 
-    // Roll 0.1 < warnSampleRate 0.25 -> warns sampled in for entire session
+    // Roll 0.1 < warnSampleRate 0.25 -> warns sampled in immediately for entire session
     const unsubKept = registerDiagnosticSink(
       createDiagnosticTelemetrySink({
         warnSampleRate: 0.25,
@@ -605,6 +625,135 @@ describe("diagnostic telemetry sink forwarding", () => {
     expect(parseDiagnosticSampleRate("2", 0.25)).toBe(1);
     expect(parseDiagnosticSampleRate("invalid", 0.25)).toBe(0.25);
     expect(parseDiagnosticSampleRate(undefined, 0.25)).toBe(0.25);
+  });
+
+  it("bounds unsampled warning breadcrumbs, reserves capacity for terminal errors, and stays within maxEvents", async () => {
+    const beacons: Array<{ url: string; data: BodyInit | null | undefined }> = [];
+    Object.defineProperty(navigator, "sendBeacon", {
+      configurable: true,
+      value: vi.fn((url: string, data: BodyInit | null | undefined) => {
+        beacons.push({ url, data });
+        return true;
+      }),
+    });
+
+    // maxEvents=3 with buffer capacity 4 -> buffer bounded to maxEvents-1 (2) so error always fits
+    const unsubscribe = registerDiagnosticSink(
+      createDiagnosticTelemetrySink({
+        warnSampleRate: 0.25,
+        rng: () => 0.9,
+        maxEvents: 3,
+        warnBreadcrumbBufferSize: 4,
+      }),
+    );
+    try {
+      for (let i = 1; i <= 5; i += 1) {
+        reportDiagnostic("network.transport.client", new Error(`Poll warn ${i}`), {
+          level: "warn",
+          httpStatus: 503,
+          roomIdHash: "r_1234567890abcdef",
+        });
+      }
+      // No error yet -> 0 beacons sent
+      expect(beacons).toHaveLength(0);
+
+      // Terminal error flushes only the 2 most recent warnings + the error itself (3 total = maxEvents)
+      reportDiagnostic("network.transport.client", new Error("Transport offline"), {
+        level: "error",
+        httpStatus: 503,
+        roomIdHash: "r_1234567890abcdef",
+        requestId: "req-terminal-01",
+      });
+      expect(beacons).toHaveLength(3);
+
+      const payloads = await Promise.all(
+        beacons.map(
+          async (b) => JSON.parse(await readBeaconBody(b.data)) as Record<string, unknown>,
+        ),
+      );
+      expect(payloads.map((p) => p["message"])).toEqual([
+        "Poll warn 4",
+        "Poll warn 5",
+        "Transport offline",
+      ]);
+      expect((payloads[2]?.["metadata"] as Record<string, unknown>)?.["requestId"]).toBe(
+        "req-terminal-01",
+      );
+    } finally {
+      unsubscribe();
+    }
+  });
+
+  it("does not suppress repeat diagnostics when httpStatus, errorCode, or roomIdHash differs and shares sessionId with errorReporter", async () => {
+    const beacons: Array<{ url: string; data: BodyInit | null | undefined }> = [];
+    Object.defineProperty(navigator, "sendBeacon", {
+      configurable: true,
+      value: vi.fn((url: string, data: BodyInit | null | undefined) => {
+        beacons.push({ url, data });
+        return true;
+      }),
+    });
+
+    const unsubscribe = registerDiagnosticSink(
+      createDiagnosticTelemetrySink({ warnSampleRate: 1 }),
+    );
+    try {
+      reportDiagnostic("network.transport.client", new Error("Relay poll failed"), {
+        level: "warn",
+        httpStatus: 502,
+        errorCode: "BAD_GATEWAY",
+        roomIdHash: "r_1111111111111111",
+      });
+      // Exact duplicate (only attempt differs) -> suppressed
+      reportDiagnostic("network.transport.client", new Error("Relay poll failed"), {
+        level: "warn",
+        httpStatus: 502,
+        errorCode: "BAD_GATEWAY",
+        roomIdHash: "r_1111111111111111",
+        attempt: 2,
+      });
+      // Different httpStatus -> emitted
+      reportDiagnostic("network.transport.client", new Error("Relay poll failed"), {
+        level: "warn",
+        httpStatus: 504,
+        errorCode: "BAD_GATEWAY",
+        roomIdHash: "r_1111111111111111",
+      });
+      // Different errorCode -> emitted
+      reportDiagnostic("network.transport.client", new Error("Relay poll failed"), {
+        level: "warn",
+        httpStatus: 504,
+        errorCode: "GATEWAY_TIMEOUT",
+        roomIdHash: "r_1111111111111111",
+      });
+      // Different roomIdHash -> emitted
+      reportDiagnostic("network.transport.client", new Error("Relay poll failed"), {
+        level: "warn",
+        httpStatus: 504,
+        errorCode: "GATEWAY_TIMEOUT",
+        roomIdHash: "r_2222222222222222",
+      });
+
+      expect(beacons).toHaveLength(4);
+
+      // Fatal error reporter uses the exact same ephemeral per-tab sessionId
+      reportClientError({ kind: "error", error: new Error("Shared session fatal") });
+      expect(beacons).toHaveLength(5);
+
+      const diagPayload = JSON.parse(await readBeaconBody(beacons[0]?.data)) as Record<
+        string,
+        unknown
+      >;
+      const fatalPayload = JSON.parse(await readBeaconBody(beacons[4]?.data)) as Record<
+        string,
+        unknown
+      >;
+      expect(typeof diagPayload["sessionId"]).toBe("string");
+      expect(diagPayload["sessionId"]).toBe(getTelemetrySessionId());
+      expect(fatalPayload["sessionId"]).toBe(diagPayload["sessionId"]);
+    } finally {
+      unsubscribe();
+    }
   });
 
   it("deduplicates identical diagnostics per session and isolates diagnostic cap from fatal reportClientError", () => {
