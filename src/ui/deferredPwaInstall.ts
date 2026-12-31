@@ -14,6 +14,7 @@ import type {
   PwaInstallController,
   PwaInstallControllerOptions,
   PwaInstalledListener,
+  PwaInstallMode,
   PwaInstallPromptOutcome,
   PwaInstallState,
   PwaInstallStateListener,
@@ -24,10 +25,15 @@ export interface DeferredPwaInstallController extends PwaInstallController {
   hydrate: () => Promise<void>;
 }
 
+export function isIosInstallMode(mode: PwaInstallMode): boolean {
+  return mode === "ios-safari" || mode === "ios-browser";
+}
+
 const DEFAULT_PWA_INSTALL_STATE: PwaInstallState = Object.freeze({
   isStandalone: false,
   isInstalled: false,
   mode: "none",
+  iosBrowser: null,
   canInstallOnHome: false,
   canShowPodiumPrompt: false,
   isPrompting: false,
@@ -47,6 +53,7 @@ function statesDiffer(a: PwaInstallState, b: PwaInstallState): boolean {
     a.isStandalone !== b.isStandalone ||
     a.isInstalled !== b.isInstalled ||
     a.mode !== b.mode ||
+    a.iosBrowser !== b.iosBrowser ||
     a.canInstallOnHome !== b.canInstallOnHome ||
     a.canShowPodiumPrompt !== b.canShowPodiumPrompt ||
     a.isPrompting !== b.isPrompting

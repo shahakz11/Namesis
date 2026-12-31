@@ -61,6 +61,7 @@ import { announcePolite } from "../announcer";
 import { createAvatarControlGroup } from "../components/avatarControlGroup";
 import { createDailyRarityGrid } from "../components/dailyRarityGrid";
 import { createRecoveryActionButton, createRecoveryBanner } from "../components/recoveryBanner";
+import { isIosInstallMode } from "../deferredPwaInstall";
 import {
   decorativeSeparator,
   el,
@@ -1342,8 +1343,9 @@ export function createHomeScreen(
         "min-h-[44px] min-w-[44px] px-4 py-2 rounded-2xl glass-pill bg-slate-900/75 hover:bg-slate-800/90 border border-indigo-400/35 hover:border-indigo-300/60 text-slate-100 text-xs sm:text-sm font-bold inline-flex items-center justify-center gap-2 transition",
       attrs: {
         type: "button",
-        "aria-label":
-          initialInstallMode === "ios-safari" ? t("pwa.homeBtnIosAria") : t("pwa.homeBtnAria"),
+        "aria-label": isIosInstallMode(initialInstallMode)
+          ? t("pwa.homeBtnIosAria")
+          : t("pwa.homeBtnAria"),
       },
       dataset: { installMode: initialInstallMode },
       on: {
@@ -1436,7 +1438,7 @@ export function createHomeScreen(
     homeInstallBtn.dataset.installMode = mode;
     homeInstallBtn.setAttribute(
       "aria-label",
-      mode === "ios-safari" ? t("pwa.homeBtnIosAria") : t("pwa.homeBtnAria"),
+      isIosInstallMode(mode) ? t("pwa.homeBtnIosAria") : t("pwa.homeBtnAria"),
     );
   };
 

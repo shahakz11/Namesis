@@ -16,7 +16,9 @@ import {
   type BeforeInstallPromptChoiceResult,
   type BeforeInstallPromptEvent,
   createPwaInstallController,
+  detectIosInstallBrowser,
   isIosDevice,
+  isIosInstallMode,
   isIosSafari,
   isStandaloneDisplayMode,
 } from "./pwaInstall";
@@ -238,6 +240,113 @@ describe("standalone and iOS Safari detection", () => {
           "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0.6422.113 Mobile Safari/537.36",
       }),
     ).toBe(false);
+  });
+
+  it("detects supported iOS install browsers (Safari, Chrome, Edge, Firefox) and excludes WebViews and pre-16.4 third-party browsers", () => {
+    expect(isIosInstallMode("ios-safari")).toBe(true);
+    expect(isIosInstallMode("ios-browser")).toBe(true);
+    expect(isIosInstallMode("native")).toBe(false);
+    expect(isIosInstallMode("none")).toBe(false);
+
+    // Safari on iOS 17.5 and older iOS 15.8 -> "safari"
+    expect(
+      detectIosInstallBrowser({
+        userAgent:
+          "Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Mobile/15E148 Safari/604.1",
+      }),
+    ).toBe("safari");
+    expect(
+      detectIosInstallBrowser({
+        userAgent:
+          "Mozilla/5.0 (iPhone; CPU iPhone OS 15_8 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/15.6 Mobile/15E148 Safari/604.1",
+      }),
+    ).toBe("safari");
+
+    // iPadOS desktop-mode Safari & Chrome
+    expect(
+      detectIosInstallBrowser({
+        userAgent:
+          "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Safari/605.1.15",
+        platform: "MacIntel",
+        maxTouchPoints: 5,
+      }),
+    ).toBe("safari");
+    expect(
+      detectIosInstallBrowser({
+        userAgent:
+          "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) CriOS/125.0.6422.80 Safari/605.1.15",
+        platform: "MacIntel",
+        maxTouchPoints: 5,
+      }),
+    ).toBe("chrome");
+
+    // Chrome, Edge, Firefox on iOS 16.4+ -> respective browser
+    expect(
+      detectIosInstallBrowser({
+        userAgent:
+          "Mozilla/5.0 (iPhone; CPU iPhone OS 16_4 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) CriOS/125.0.6422.80 Mobile/15E148 Safari/604.1",
+      }),
+    ).toBe("chrome");
+    expect(
+      detectIosInstallBrowser({
+        userAgent:
+          "Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) EdgiOS/125.0.2535.67 Mobile/15E148 Safari/605.1.15",
+      }),
+    ).toBe("edge");
+    expect(
+      detectIosInstallBrowser({
+        userAgent:
+          "Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) FxiOS/126.0 Mobile/15E148 Safari/605.1.15",
+      }),
+    ).toBe("firefox");
+
+    // Pre-16.4 iOS for third-party browsers -> null
+    expect(
+      detectIosInstallBrowser({
+        userAgent:
+          "Mozilla/5.0 (iPhone; CPU iPhone OS 16_3 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) CriOS/112.0.5615.46 Mobile/15E148 Safari/604.1",
+      }),
+    ).toBeNull();
+    expect(
+      detectIosInstallBrowser({
+        userAgent:
+          "Mozilla/5.0 (iPhone; CPU iPhone OS 15_8 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) EdgiOS/112.0.1722.48 Mobile/15E148 Safari/605.1.15",
+      }),
+    ).toBeNull();
+    expect(
+      detectIosInstallBrowser({
+        userAgent:
+          "Mozilla/5.0 (iPad; CPU OS 16_2 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) FxiOS/112.0 Mobile/15E148 Safari/605.1.15",
+      }),
+    ).toBeNull();
+
+    // In-app WebViews and unsupported browsers -> null
+    for (const webViewUa of [
+      "Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148 Safari/604.1 [FBAN/FBIOS;FBAV/450.0.0]",
+      "Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148 Safari/604.1 Instagram 320.0.0",
+      "Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148 Safari/604.1 Line/14.3.0",
+      "Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) GSA/312.0.624267070 Mobile/15E148 Safari/604.1",
+      "Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) OPiOS/4.5.0 Mobile/15E148 Safari/604.1",
+      "Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 DuckDuckGo/7 Mobile/15E148 Safari/604.1",
+    ]) {
+      expect(detectIosInstallBrowser({ userAgent: webViewUa })).toBeNull();
+    }
+
+    // Desktop macOS & Android -> null
+    expect(
+      detectIosInstallBrowser({
+        userAgent:
+          "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Safari/605.1.15",
+        platform: "MacIntel",
+        maxTouchPoints: 0,
+      }),
+    ).toBeNull();
+    expect(
+      detectIosInstallBrowser({
+        userAgent:
+          "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0.6422.113 Mobile Safari/537.36",
+      }),
+    ).toBeNull();
   });
 });
 
@@ -466,6 +575,75 @@ describe("createPwaInstallController", () => {
     expect(controller3.getState().canShowPodiumPrompt).toBe(true);
     controller3.dispose();
   });
+
+  it("enables ios-browser mode for iOS 16.4+ Chrome, Edge, and Firefox while excluding WebViews and pre-16.4 iOS", () => {
+    const cases: ReadonlyArray<{
+      ua: string;
+      expectedMode: "ios-safari" | "ios-browser" | "none";
+      expectedBrowser: "safari" | "chrome" | "edge" | "firefox" | null;
+    }> = [
+      {
+        ua: "Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Mobile/15E148 Safari/604.1",
+        expectedMode: "ios-safari",
+        expectedBrowser: "safari",
+      },
+      {
+        ua: "Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) CriOS/125.0.6422.80 Mobile/15E148 Safari/604.1",
+        expectedMode: "ios-browser",
+        expectedBrowser: "chrome",
+      },
+      {
+        ua: "Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) EdgiOS/125.0.2535.67 Mobile/15E148 Safari/605.1.15",
+        expectedMode: "ios-browser",
+        expectedBrowser: "edge",
+      },
+      {
+        ua: "Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) FxiOS/126.0 Mobile/15E148 Safari/605.1.15",
+        expectedMode: "ios-browser",
+        expectedBrowser: "firefox",
+      },
+      {
+        ua: "Mozilla/5.0 (iPhone; CPU iPhone OS 16_3 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) CriOS/112.0.5615.46 Mobile/15E148 Safari/604.1",
+        expectedMode: "none",
+        expectedBrowser: null,
+      },
+      {
+        ua: "Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148 Safari/604.1 Instagram 320.0.0",
+        expectedMode: "none",
+        expectedBrowser: null,
+      },
+    ];
+
+    for (const testCase of cases) {
+      const mm = createMockMatchMedia(false);
+      const target = new EventTarget();
+      const controller = createPwaInstallController({
+        win: {
+          addEventListener: target.addEventListener.bind(target) as Window["addEventListener"],
+          removeEventListener: target.removeEventListener.bind(
+            target,
+          ) as Window["removeEventListener"],
+          matchMedia: mm.matchMedia,
+        },
+        nav: { userAgent: testCase.ua },
+      });
+
+      const state = controller.getState();
+      expect(state.mode).toBe(testCase.expectedMode);
+      expect(state.iosBrowser).toBe(testCase.expectedBrowser);
+      expect(state.canInstallOnHome).toBe(testCase.expectedMode !== "none");
+      expect(state.canShowPodiumPrompt).toBe(testCase.expectedMode !== "none");
+
+      if (testCase.expectedMode !== "none") {
+        mm.setMatches(true);
+        expect(controller.getState().mode).toBe("none");
+        expect(controller.getState().iosBrowser).toBeNull();
+        expect(controller.getState().canInstallOnHome).toBe(false);
+      }
+
+      controller.dispose();
+    }
+  });
 });
 
 describe("Home, Podium, iOS guide modal, and app integration", () => {
@@ -624,6 +802,171 @@ describe("Home, Podium, iOS guide modal, and app integration", () => {
     expect(enBdiTexts).toContain("Safari");
     expect(enBdiTexts).not.toContain("Add to Home Screen");
     enModal.close();
+  });
+
+  it("renders browser-specific iOS install guide copy for Chrome, Edge, and Firefox in Hebrew and English", async () => {
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+
+    // Hebrew Chrome
+    const heChrome = openIosInstallGuideModal(container, undefined, "chrome");
+    expect(heChrome.element.querySelector("#ios-install-guide-desc")?.textContent).toContain(
+      "Chrome",
+    );
+    const heChromeStep1 = heChrome.element.querySelectorAll("ol > li")[0]?.textContent ?? "";
+    expect(heChromeStep1).toContain("בשורת הכתובת העליונה");
+    expect(heChromeStep1).toContain("Chrome");
+    expect(heChromeStep1).not.toContain("Safari");
+    const heChromeBdis = Array.from(
+      heChrome.element.querySelectorAll('bdi[dir="ltr"][lang="en"]'),
+    ).map((node) => node.textContent);
+    expect(heChromeBdis).toContain("Chrome");
+    heChrome.close();
+
+    // Hebrew Edge
+    const heEdge = openIosInstallGuideModal(container, undefined, "edge");
+    const heEdgeStep1 = heEdge.element.querySelectorAll("ol > li")[0]?.textContent ?? "";
+    expect(heEdgeStep1).toContain("בסרגל הכלים או בתפריט");
+    expect(heEdgeStep1).toContain("Edge");
+    heEdge.close();
+
+    // Hebrew Firefox
+    const heFirefox = openIosInstallGuideModal(container, undefined, "firefox");
+    const heFirefoxStep1 = heFirefox.element.querySelectorAll("ol > li")[0]?.textContent ?? "";
+    expect(heFirefoxStep1).toContain("בסרגל הכלים או בתפריט");
+    expect(heFirefoxStep1).toContain("Firefox");
+    heFirefox.close();
+
+    // English Chrome, Edge, Firefox
+    await setLocale("en");
+    const enChrome = openIosInstallGuideModal(container, undefined, "chrome");
+    expect(enChrome.element.querySelector("#ios-install-guide-desc")?.textContent).toContain(
+      "In Chrome,",
+    );
+    const enChromeStep1 = enChrome.element.querySelectorAll("ol > li")[0]?.textContent ?? "";
+    expect(enChromeStep1).toContain("top address bar of Chrome.");
+    expect(enChromeStep1).not.toContain("Safari");
+    enChrome.close();
+
+    const enEdge = openIosInstallGuideModal(container, undefined, "edge");
+    const enEdgeStep1 = enEdge.element.querySelectorAll("ol > li")[0]?.textContent ?? "";
+    expect(enEdgeStep1).toContain("Edge toolbar or menu.");
+    enEdge.close();
+
+    const enFirefox = openIosInstallGuideModal(container, undefined, "firefox");
+    const enFirefoxStep1 = enFirefox.element.querySelectorAll("ol > li")[0]?.textContent ?? "";
+    expect(enFirefoxStep1).toContain("Firefox toolbar or menu.");
+    enFirefox.close();
+  });
+
+  it("wires Home, Podium, and mountNamesisApp for third-party iOS browsers (iOS Chrome)", async () => {
+    const onOpenBackup = vi.fn();
+    const home = createHomeScreen(
+      {
+        initialRoomCode: "",
+        initialNickname: "",
+        isDeepLinked: false,
+        isJoining: false,
+        errorMessage: "",
+        installMode: "ios-browser",
+      },
+      {
+        onSoloQuickPlay: vi.fn(),
+        onCreateHostRoom: vi.fn(),
+        onJoinRoom: vi.fn(),
+        onClearDeepLink: vi.fn(),
+        onInstallClick: vi.fn(),
+      },
+    );
+    document.body.appendChild(home.element);
+    const homeBar = document.getElementById("home-install-bar");
+    const homeBtn = document.getElementById("btn-home-install");
+    expect(homeBar?.hidden).toBe(false);
+    expect(homeBtn?.getAttribute("aria-label")).not.toContain("Safari");
+    home.dispose?.();
+    document.body.innerHTML = "";
+
+    const room = createRoomState("ABCD", { roundsCount: 3 });
+    room.phase = "podium";
+    room.players = {
+      p1: {
+        id: "p1",
+        nickname: "דנה",
+        isHost: true,
+        isBot: false,
+        score: 100,
+        connected: true,
+        streak: 1,
+        joinedMidRound: false,
+        validRounds: 1,
+        firstPlaceCount: 1,
+        bestRarityCount: 12,
+        avatarEmoji: "🦊",
+        avatarColor: "indigo",
+      },
+    };
+    const podium = createPodiumScreen(
+      room,
+      "host",
+      "p1",
+      "https://namesis.app",
+      {
+        onPlayAgain: vi.fn(),
+        onReturnHome: vi.fn(),
+        onNotify: vi.fn(),
+        onPlayCue: vi.fn(),
+        onInstallClick: vi.fn(),
+        onDismissInstallPrompt: vi.fn(),
+        onOpenBackup,
+      },
+      {
+        installMode: "ios-browser",
+        showInstallPrompt: true,
+        suppressCelebration: true,
+      },
+    );
+    document.body.appendChild(podium.element);
+    expect(document.getElementById("podium-install-card")?.hidden).toBe(false);
+    expect(document.getElementById("btn-podium-install")?.textContent).toContain("איך מוסיפים?");
+    expect(document.getElementById("podium-ios-storage-hint")?.hidden).toBe(false);
+    expect(document.getElementById("btn-podium-ios-backup")?.hidden).toBe(false);
+    podium.dispose?.();
+    document.body.innerHTML = "";
+
+    // End-to-end mountNamesisApp wiring with iOS Chrome UA
+    const root = document.createElement("div");
+    document.body.appendChild(root);
+    const mm = createMockMatchMedia(false);
+    const target = new EventTarget();
+    const pwaInstall = createPwaInstallController({
+      win: {
+        addEventListener: target.addEventListener.bind(target) as Window["addEventListener"],
+        removeEventListener: target.removeEventListener.bind(
+          target,
+        ) as Window["removeEventListener"],
+        matchMedia: mm.matchMedia,
+      },
+      nav: {
+        userAgent:
+          "Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) CriOS/125.0.6422.80 Mobile/15E148 Safari/604.1",
+      },
+    });
+
+    const cleanup = mountNamesisApp(root, { pwaInstall });
+    const bar = root.querySelector<HTMLElement>("#home-install-bar");
+    const btn = root.querySelector<HTMLButtonElement>("#btn-home-install");
+    expect(bar?.hidden).toBe(false);
+
+    btn?.click();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    const dialog = document.getElementById("ios-install-guide-dialog");
+    expect(dialog).not.toBeNull();
+    expect(dialog?.textContent).toContain("Chrome");
+    expect(dialog?.textContent).toContain("בשורת הכתובת העליונה");
+    expect(dialog?.textContent).not.toContain("Safari");
+
+    cleanup();
+    pwaInstall.dispose();
   });
 
   it("wires mountNamesisApp to show Home install button on beforeinstallprompt and toast on appinstalled", async () => {

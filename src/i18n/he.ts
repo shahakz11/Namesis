@@ -223,7 +223,7 @@ export const heCatalog = {
   // PWA install & update (Home & app-level)
   "pwa.homeBtnPrefix": "התקינו את ",
   "pwa.homeBtnAria": "התקינו את Namesis למסך הבית",
-  "pwa.homeBtnIosAria": "התקינו את Namesis — מדריך הוספה למסך הבית ב-Safari",
+  "pwa.homeBtnIosAria": "התקינו את Namesis — מדריך הוספה למסך הבית",
   "pwa.installedToast": "Namesis הותקנה בהצלחה במסך הבית!",
   "pwa.guideLoadErr": "שגיאה בטעינת מדריך ההתקנה — נסו שוב",
   "pwa.updateAvailableToast": "גרסה חדשה של Namesis זמינה",
