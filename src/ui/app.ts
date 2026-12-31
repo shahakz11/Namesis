@@ -1030,6 +1030,12 @@ export function mountNamesisApp(
     }
     sessionController?.handleConnectivityChange(online);
     if (online) {
+      if ("hydrate" in swUpdate && typeof swUpdate.hydrate === "function") {
+        void (swUpdate.hydrate as () => Promise<void>)();
+      }
+      if ("hydrate" in pwaInstall && typeof pwaInstall.hydrate === "function") {
+        void (pwaInstall.hydrate as () => Promise<void>)();
+      }
       swUpdate.checkForUpdate();
       idlePrefetch.scheduleAudioIdlePrefetch();
       idlePrefetch.scheduleOfflinePackIdleWarm();
