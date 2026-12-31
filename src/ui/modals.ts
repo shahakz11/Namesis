@@ -102,6 +102,7 @@ import {
   formatNumber,
   icon,
   renderCountryLabel,
+  setDisabledPreservingFocus,
 } from "./dom";
 import {
   applyBackgroundInert,
@@ -2187,8 +2188,6 @@ export function openDailyHubModal(
       displayedMonthKey = grid.monthKey;
       monthSelect.value = grid.monthKey;
 
-      prevMonthBtn.disabled = !grid.hasPrevMonth;
-      nextMonthBtn.disabled = !grid.hasNextMonth;
       jumpTodayBtn.hidden = grid.monthKey === todayMonthKey;
 
       if (!grid.validDateKeys.includes(selectedDateKey)) {
@@ -2337,6 +2336,29 @@ export function openDailyHubModal(
 
       calendarGridEl.replaceChildren(...cells);
       renderSelectedDayBar();
+
+      // Re-enable any newly available month button first so boundary navigation
+      // (including 2-month archives) can transfer focus to the opposite enabled button.
+      if (grid.hasPrevMonth) {
+        prevMonthBtn.disabled = false;
+      }
+      if (grid.hasNextMonth) {
+        nextMonthBtn.disabled = false;
+      }
+      setDisabledPreservingFocus(
+        prevMonthBtn,
+        !grid.hasPrevMonth,
+        nextMonthBtn,
+        monthSelect,
+        selectedButtonEl,
+      );
+      setDisabledPreservingFocus(
+        nextMonthBtn,
+        !grid.hasNextMonth,
+        prevMonthBtn,
+        monthSelect,
+        selectedButtonEl,
+      );
 
       if (options.announceMonth) {
         announcePolite(

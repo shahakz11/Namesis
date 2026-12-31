@@ -13,7 +13,7 @@ import {
   type RulePresetDeepLink,
   saveRulePreset,
 } from "@/network/rulePresets";
-import { el, icon, renderCountryLabel } from "../dom";
+import { el, icon, renderCountryLabel, setDisabledPreservingFocus } from "../dom";
 
 export { extractRulePresetFromUrl } from "@/network/rulePresets";
 
@@ -62,7 +62,7 @@ export function createImportedPresetBanner(options: ImportedPresetBannerOptions)
     saveBtnLabel.textContent = isSaved
       ? t("home.importedPreset.savedBtn")
       : t("home.importedPreset.saveBtn");
-    saveBtn.disabled = isSaved;
+    setDisabledPreservingFocus(saveBtn, isSaved, hostBtn, dismissBtn);
     saveBtn.dataset.presetSaved = String(isSaved);
     saveBtn.className = isSaved
       ? "min-h-[44px] rounded-2xl bg-emerald-500/15 border border-emerald-400/45 text-emerald-200 font-bold text-sm px-4 py-2.5 inline-flex items-center justify-center gap-2 transition"
@@ -102,7 +102,6 @@ export function createImportedPresetBanner(options: ImportedPresetBannerOptions)
     saveBtnIconWrap,
     saveBtnLabel,
   );
-  syncSaveButton();
 
   let bannerEl!: HTMLElement;
   const dismissBtn = el(
@@ -120,6 +119,7 @@ export function createImportedPresetBanner(options: ImportedPresetBannerOptions)
     },
     icon(X, "w-4 h-4"),
   );
+  syncSaveButton();
 
   bannerEl = el(
     "section",

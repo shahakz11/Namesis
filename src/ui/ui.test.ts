@@ -21086,8 +21086,10 @@ describe("Phase-aware lobby header chrome (hide duplicate invite & lock controls
 
       // Connecting a spectator reveals #header-spectator-pill inside the responsive secondary status strip
       expect(statusStrip.hidden).toBe(true);
-      expect(statusStrip.className).toContain("order-3 basis-full");
-      expect(statusStrip.className).toContain("lg:order-2 lg:basis-auto");
+      expect(statusStrip.className).toContain("basis-full");
+      expect(statusStrip.className).toContain("lg:basis-auto");
+      expect(statusStrip.className).not.toMatch(/\border-/);
+      expect(topNav.lastElementChild).toBe(statusStrip);
       capturedHostCallbacks!.onClientJoin("spec_hdr", "Watcher", false, undefined, true);
       expect(spectatorPill.hidden).toBe(false);
       expect(statusStrip.hidden).toBe(false);

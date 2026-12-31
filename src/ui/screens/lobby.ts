@@ -2398,12 +2398,17 @@ export function createLobbyScreen(
       }
       if (!customPresetChipsList) return;
       if (presets.length === 0) {
-        customPresetChipsList.replaceChildren(
+        replaceChildrenPreservingFocus(
+          customPresetChipsList,
           el("p", {
             id: "custom-presets-empty-hint",
             className: "text-xs text-slate-400",
             text: t("lobby.custom.emptyState"),
           }),
+          {
+            itemSelector: "button[data-preset-delete-id]",
+            fallbacks: [customPresetNameInput, saveCustomPresetBtn, customPresetAllBtn],
+          },
         );
         return;
       }
@@ -2499,7 +2504,10 @@ export function createLobbyScreen(
         );
       });
 
-      customPresetChipsList.replaceChildren(...chips);
+      replaceChildrenPreservingFocus(customPresetChipsList, chips, {
+        itemSelector: "button[data-preset-delete-id]",
+        fallbacks: [customPresetNameInput, saveCustomPresetBtn, customPresetAllBtn],
+      });
     };
 
     const customPresetsPanel = el(

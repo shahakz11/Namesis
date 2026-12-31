@@ -1,13 +1,21 @@
 // @vitest-environment jsdom
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { DAILY_LAUNCH_DATE_KEY } from "@/engine/dailyDate";
 import { createRoomState } from "@/engine/room";
+import { saveRulePreset } from "@/network/rulePresets";
 import type { Player } from "@/types";
+import { mountNamesisApp } from "./app";
+import { createImportedPresetBanner } from "./components/importedPresetBanner";
+import { createScorecardShareButton } from "./components/scorecardShareButton";
 import { setDisabledPreservingFocus } from "./dom";
 import { nameInsightsCardLoader } from "./lazyModules";
+import { openDailyHubModal } from "./modals";
 import { createHomeScreen } from "./screens/home";
+import { createInputScreen } from "./screens/input";
 import { createLobbyScreen } from "./screens/lobby";
 import { createPodiumScreen } from "./screens/podium";
+import type { SwUpdateCoordinator, SwUpdateListener, SwUpdateState } from "./swUpdate";
 
 // Mock qrcode & canvas-confetti for fast hermetic jsdom tests
 vi.mock("qrcode", () => ({
@@ -396,5 +404,508 @@ describe("Focus preservation across retry, claim, and offline flows", () => {
     expect(document.activeElement).toBe(nickInput);
 
     homeView.dispose?.();
+  });
+
+  it("Daily Archive month navigation buttons transfer focus cleanly at month boundaries without stealing focus", () => {
+    // Pick a date in the month right after DAILY_LAUNCH_DATE_KEY so there are exactly 2 available months
+    const [launchYearStr, launchMonthStr] = DAILY_LAUNCH_DATE_KEY.split("-");
+    const launchYear = Number(launchYearStr);
+    const launchMonth = Number(launchMonthStr);
+    const nextYear = launchMonth === 12 ? launchYear + 1 : launchYear;
+    const nextMonth = launchMonth === 12 ? 1 : launchMonth + 1;
+    const todayDateKey = `${nextYear}-${String(nextMonth).padStart(2, "0")}-15`;
+
+    const outsideBtn = document.createElement("button");
+    outsideBtn.type = "button";
+    outsideBtn.textContent = "Outside";
+    root.appendChild(outsideBtn);
+
+    const modalRoot = document.createElement("div");
+    root.appendChild(modalRoot);
+
+    const handle = openDailyHubModal(modalRoot, {
+      country: "IL",
+      todayDateKey,
+      storage: {
+        version: 1,
+        currentStreak: 0,
+        bestStreak: 0,
+        lastCompletedDateKey: null,
+        history: {},
+        updatedAt: 0,
+      },
+      initialTab: "archive",
+      onPlayDate: vi.fn(),
+      onViewResult: vi.fn(),
+      onClose: vi.fn(),
+    });
+
+    try {
+      const prevBtn = modalRoot.querySelector<HTMLButtonElement>("#daily-archive-prev-month")!;
+      const nextBtn = modalRoot.querySelector<HTMLButtonElement>("#daily-archive-next-month")!;
+      const monthSelect = modalRoot.querySelector<HTMLSelectElement>(
+        "#daily-archive-month-select",
+      )!;
+      expect(prevBtn).not.toBeNull();
+      expect(nextBtn).not.toBeNull();
+      expect(prevBtn.disabled).toBe(false);
+      expect(nextBtn.disabled).toBe(true);
+
+      // 1. Focus prevMonthBtn and navigate to earliest month -> prevBtn disables, focus moves to nextBtn
+      prevBtn.focus();
+      expect(document.activeElement).toBe(prevBtn);
+      prevBtn.click();
+      expect(prevBtn.disabled).toBe(true);
+      expect(nextBtn.disabled).toBe(false);
+      expect(document.activeElement).toBe(nextBtn);
+      expect(document.activeElement).not.toBe(document.body);
+
+      // 2. Focus nextMonthBtn and navigate back to latest month -> nextBtn disables, focus moves to prevBtn
+      nextBtn.click();
+      expect(nextBtn.disabled).toBe(true);
+      expect(prevBtn.disabled).toBe(false);
+      expect(document.activeElement).toBe(prevBtn);
+      expect(document.activeElement).not.toBe(document.body);
+
+      // 3. Non-stealing: navigating while focus sits on monthSelect leaves focus untouched
+      monthSelect.focus();
+      prevBtn.click();
+      expect(prevBtn.disabled).toBe(true);
+      expect(document.activeElement).toBe(monthSelect);
+    } finally {
+      handle.close();
+    }
+  });
+
+  it("Lobby saved rule preset chips preserve focus across deletion and fall back to customPresetNameInput", () => {
+    localStorage.clear();
+    saveRulePreset({ name: "Alpha", country: "IL", ruleIds: ["long_5"] });
+    saveRulePreset({ name: "Beta", country: "IL", ruleIds: ["ends_he"] });
+    saveRulePreset({ name: "Gamma", country: "IL", ruleIds: ["ends_vowel"] });
+
+    const room = createRoomState("PRST1", {
+      hostPlays: true,
+      constraintMode: "custom",
+      customConstraintPool: ["long_5", "ends_he", "ends_vowel"],
+    });
+    room.players["host"] = makePlayer({ id: "host", nickname: "מארח", isHost: true });
+
+    const outsideBtn = document.createElement("button");
+    outsideBtn.type = "button";
+    outsideBtn.textContent = "Outside";
+    root.appendChild(outsideBtn);
+
+    const lobby = createLobbyScreen(room, "host", "host", "ready", "https://example.com", "", {
+      onUpdateSettings: vi.fn(),
+      onToggleHostPlays: vi.fn(),
+      onHostNicknameChange: vi.fn(),
+      onAddBot: vi.fn(),
+      onKickPlayer: vi.fn(),
+      onStartGame: vi.fn(),
+      onNotify: vi.fn(),
+    });
+    root.appendChild(lobby.element);
+
+    try {
+      const getDeleteBtns = (): HTMLButtonElement[] =>
+        Array.from(
+          lobby.element.querySelectorAll<HTMLButtonElement>(
+            "#custom-preset-chips-list button[data-preset-delete-id]",
+          ),
+        );
+      const nameInput = lobby.element.querySelector<HTMLInputElement>("#inp-custom-preset-name")!;
+      expect(getDeleteBtns()).toHaveLength(3);
+
+      // 1. Delete middle chip (index 1) -> focus moves to next surviving chip's delete button (index 1)
+      const beforeMid = getDeleteBtns();
+      const expectedNextId = beforeMid[2]!.dataset.presetDeleteId;
+      beforeMid[1]!.focus();
+      beforeMid[1]!.click();
+      const afterMid = getDeleteBtns();
+      expect(afterMid).toHaveLength(2);
+      expect(document.activeElement).toBe(afterMid[1]);
+      expect((document.activeElement as HTMLElement).dataset.presetDeleteId).toBe(expectedNextId);
+
+      // 2. Delete last chip (index 1) -> focus moves to previous surviving chip's delete button (index 0)
+      afterMid[1]!.focus();
+      afterMid[1]!.click();
+      const afterLast = getDeleteBtns();
+      expect(afterLast).toHaveLength(1);
+      expect(document.activeElement).toBe(afterLast[0]);
+
+      // 3. Delete final remaining chip -> focus falls back to #inp-custom-preset-name
+      afterLast[0]!.focus();
+      afterLast[0]!.click();
+      expect(getDeleteBtns()).toHaveLength(0);
+      expect(document.activeElement).toBe(nameInput);
+      expect(document.activeElement).not.toBe(document.body);
+
+      // 4. Non-stealing: deleting a chip while focus is outside leaves focus untouched
+      saveRulePreset({ name: "Delta", country: "IL", ruleIds: ["unisex"] });
+      lobby.patch(room, "ready");
+      const [deltaDelete] = getDeleteBtns();
+      expect(deltaDelete).toBeDefined();
+      outsideBtn.focus();
+      deltaDelete!.click();
+      expect(document.activeElement).toBe(outsideBtn);
+    } finally {
+      lobby.dispose?.();
+      localStorage.clear();
+    }
+  });
+
+  it("Scorecard share button transfers focus while generating and restores focus only if user stayed on fallback", async () => {
+    let settle!: () => void;
+    const onClick = vi.fn(
+      () =>
+        new Promise<void>((resolve) => {
+          settle = resolve;
+        }),
+    );
+
+    const container = document.createElement("div");
+    const siblingBtn = document.createElement("button");
+    siblingBtn.type = "button";
+    siblingBtn.textContent = "Copy Summary";
+    const outsideBtn = document.createElement("button");
+    outsideBtn.type = "button";
+    outsideBtn.textContent = "Outside";
+
+    const shareBtn = createScorecardShareButton({
+      id: "btn-test-scorecard-share",
+      label: "Share Image",
+      onClick,
+    });
+    container.append(shareBtn.wrapper, siblingBtn);
+    root.append(container, outsideBtn);
+
+    // 1. Focused click -> transfers focus to siblingBtn while disabled, then restores to shareBtn.button
+    shareBtn.button.focus();
+    shareBtn.button.click();
+    expect(shareBtn.button.disabled).toBe(true);
+    expect(document.activeElement).toBe(siblingBtn);
+    expect(document.activeElement).not.toBe(document.body);
+
+    settle();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(shareBtn.button.disabled).toBe(false);
+    expect(document.activeElement).toBe(shareBtn.button);
+
+    // 2. User tabs away before completion -> must NOT steal focus back
+    shareBtn.button.click();
+    expect(document.activeElement).toBe(siblingBtn);
+    outsideBtn.focus();
+    settle();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(shareBtn.button.disabled).toBe(false);
+    expect(document.activeElement).toBe(outsideBtn);
+
+    // 3. Click while focus is outside -> never steals focus
+    outsideBtn.focus();
+    shareBtn.button.click();
+    expect(document.activeElement).toBe(outsideBtn);
+    settle();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(document.activeElement).toBe(outsideBtn);
+  });
+
+  it("Imported preset banner save button moves focus to host or dismiss button on save without stealing focus", () => {
+    localStorage.clear();
+    const outsideBtn = document.createElement("button");
+    outsideBtn.type = "button";
+    outsideBtn.textContent = "Outside";
+    root.appendChild(outsideBtn);
+
+    const banner1 = createImportedPresetBanner({
+      preset: { country: "IL", ruleIds: ["long_5"], name: "Preset One" },
+      onHost: vi.fn(),
+      onDismiss: vi.fn(),
+    });
+    root.appendChild(banner1);
+
+    const saveBtn1 = banner1.querySelector<HTMLButtonElement>("#btn-save-imported-preset")!;
+    const hostBtn1 = banner1.querySelector<HTMLButtonElement>("#btn-host-imported-preset")!;
+    saveBtn1.focus();
+    saveBtn1.click();
+    expect(saveBtn1.disabled).toBe(true);
+    expect(document.activeElement).toBe(hostBtn1);
+    expect(document.activeElement).not.toBe(document.body);
+
+    // When hostBtn is unavailable, falls back to dismissBtn
+    const banner2 = createImportedPresetBanner({
+      preset: { country: "IL", ruleIds: ["ends_he"], name: "Preset Two" },
+      onHost: vi.fn(),
+      onDismiss: vi.fn(),
+    });
+    root.appendChild(banner2);
+    const saveBtn2 = banner2.querySelector<HTMLButtonElement>("#btn-save-imported-preset")!;
+    const hostBtn2 = banner2.querySelector<HTMLButtonElement>("#btn-host-imported-preset")!;
+    const dismissBtn2 = banner2.querySelector<HTMLButtonElement>("#btn-dismiss-imported-preset")!;
+    hostBtn2.disabled = true;
+    saveBtn2.focus();
+    saveBtn2.click();
+    expect(saveBtn2.disabled).toBe(true);
+    expect(document.activeElement).toBe(dismissBtn2);
+
+    // Non-stealing when focus sits outside
+    const banner3 = createImportedPresetBanner({
+      preset: { country: "IL", ruleIds: ["ends_vowel"], name: "Preset Three" },
+      onHost: vi.fn(),
+      onDismiss: vi.fn(),
+    });
+    root.appendChild(banner3);
+    const saveBtn3 = banner3.querySelector<HTMLButtonElement>("#btn-save-imported-preset")!;
+    outsideBtn.focus();
+    saveBtn3.click();
+    expect(saveBtn3.disabled).toBe(true);
+    expect(document.activeElement).toBe(outsideBtn);
+
+    localStorage.clear();
+  });
+
+  it("SW update action toast preserves focus and popover open state when action button disables on apply", () => {
+    let state: SwUpdateState = {
+      updateAvailable: false,
+      shouldShowPrompt: false,
+      phase: "home",
+      dismissed: false,
+      applyingUpdate: false,
+    };
+    const listeners = new Set<SwUpdateListener>();
+    const emit = (): void => {
+      for (const listener of listeners) listener(state);
+    };
+    const mockSwUpdate: SwUpdateCoordinator = {
+      attachRegistration: vi.fn(),
+      checkForUpdate: vi.fn(),
+      setScreenPhase: vi.fn(),
+      notifyUpdateAvailable: vi.fn(),
+      applyUpdate: vi.fn(() => {
+        state = { ...state, applyingUpdate: true };
+        emit();
+      }),
+      dismissPrompt: vi.fn(() => {
+        state = { ...state, dismissed: true, shouldShowPrompt: false };
+        emit();
+      }),
+      getState: () => state,
+      subscribe: (listener) => {
+        listeners.add(listener);
+        listener(state);
+        return () => listeners.delete(listener);
+      },
+      dispose: vi.fn(),
+    };
+
+    const app = mountNamesisApp(root, { swUpdate: mockSwUpdate });
+    try {
+      const toastContainer = root.querySelector<HTMLDivElement>("#toast-banner")!;
+      let popoverOpen = false;
+      const showPopoverSpy = vi.fn(() => {
+        popoverOpen = true;
+        toastContainer.style.display = "flex";
+      });
+      const hidePopoverSpy = vi.fn(() => {
+        popoverOpen = false;
+        toastContainer.style.display = "none";
+        if (
+          document.activeElement instanceof HTMLElement &&
+          toastContainer.contains(document.activeElement)
+        ) {
+          document.activeElement.blur();
+        }
+      });
+      Object.defineProperty(toastContainer, "showPopover", {
+        value: showPopoverSpy,
+        configurable: true,
+      });
+      Object.defineProperty(toastContainer, "hidePopover", {
+        value: hidePopoverSpy,
+        configurable: true,
+      });
+      const origMatches = toastContainer.matches.bind(toastContainer);
+      vi.spyOn(toastContainer, "matches").mockImplementation((sel) =>
+        sel === ":popover-open" ? popoverOpen : origMatches(sel),
+      );
+
+      // Show the SW update toast after mount & popover spy attachment
+      state = { ...state, updateAvailable: true, shouldShowPrompt: true };
+      emit();
+      expect(showPopoverSpy).toHaveBeenCalledTimes(1);
+      hidePopoverSpy.mockClear();
+
+      const actionBtn = toastContainer.querySelector<HTMLButtonElement>(
+        'button[data-toast-action="true"]',
+      )!;
+      expect(actionBtn).not.toBeNull();
+      expect(actionBtn.disabled).toBe(false);
+
+      // Focus the update action button and click it -> disables action button, moves focus to dismiss button, does NOT hidePopover
+      actionBtn.focus();
+      expect(document.activeElement).toBe(actionBtn);
+      actionBtn.click();
+
+      const updatedActionBtn = toastContainer.querySelector<HTMLButtonElement>(
+        'button[data-toast-action="true"]',
+      )!;
+      const dismissBtn = toastContainer.querySelector<HTMLButtonElement>(
+        'button[data-toast-dismiss="true"]',
+      )!;
+      expect(updatedActionBtn.disabled).toBe(true);
+      expect(document.activeElement).toBe(dismissBtn);
+      expect(document.activeElement).not.toBe(document.body);
+      expect(hidePopoverSpy).not.toHaveBeenCalled();
+
+      // Non-stealing: updating toast while focus is outside leaves focus untouched
+      const outsideBtn = root.querySelector<HTMLButtonElement>("#btn-mute")!;
+      outsideBtn.focus();
+      state = { ...state, applyingUpdate: false };
+      emit();
+      expect(document.activeElement).toBe(outsideBtn);
+    } finally {
+      app();
+    }
+  });
+
+  it("Input screen setSendingVisualState and syncRoomState preserve focus across submit, extend-timer, and early-finish without stealing focus", async () => {
+    const mainEl = document.createElement("main");
+    mainEl.id = "main-content";
+    mainEl.setAttribute("tabindex", "-1");
+    const outsideBtn = document.createElement("button");
+    outsideBtn.type = "button";
+    outsideBtn.textContent = "Outside";
+    root.append(outsideBtn, mainEl);
+
+    const makeActiveRoom = () => {
+      const room = createRoomState("INPF1", { hostPlays: true, roundDurationSec: 30 });
+      room.phase = "input";
+      room.round = 1;
+      room.roundEndsAt = Date.now() + 30_000;
+      room.roundTotalDurationMs = 30_000;
+      room.players["host"] = makePlayer({ id: "host", nickname: "מארח", isHost: true });
+      room.players["p2"] = makePlayer({ id: "p2", nickname: "דנה" });
+      return room;
+    };
+
+    let settleSubmit!: (delivered: boolean) => void;
+    const room = makeActiveRoom();
+    const inputView = createInputScreen(
+      room,
+      "host",
+      "host",
+      {
+        onSubmitGuess: vi.fn(
+          () =>
+            new Promise<boolean>((resolve) => {
+              settleSubmit = resolve;
+            }),
+        ),
+        onFinishRoundEarly: vi.fn(),
+        onKickPlayer: vi.fn(),
+        onExtendTimer: vi.fn(),
+        onTogglePause: vi.fn(),
+      },
+      { soloMode: false },
+    );
+    mainEl.appendChild(inputView.element);
+
+    try {
+      const guessInput = inputView.element.querySelector<HTMLInputElement>("#inp-guess")!;
+      const submitBtn = inputView.element.querySelector<HTMLButtonElement>("#btn-submit-guess")!;
+      const pauseBtn = inputView.element.querySelector<HTMLButtonElement>("#btn-toggle-pause")!;
+      const extendBtn = inputView.element.querySelector<HTMLButtonElement>("#btn-extend-timer")!;
+      const earlyFinishBtn =
+        inputView.element.querySelector<HTMLButtonElement>("#btn-finish-round-early")!;
+
+      // 1. Focusing #btn-submit-guess and submitting (async) transfers focus to #btn-toggle-pause (never document.body)
+      inputView.updateTimer(30_000, 30_000);
+      guessInput.value = "איתן";
+      guessInput.dispatchEvent(new Event("input", { bubbles: true }));
+      expect(submitBtn.disabled).toBe(false);
+      submitBtn.focus();
+      expect(document.activeElement).toBe(submitBtn);
+      submitBtn.click();
+      expect(submitBtn.disabled).toBe(true);
+      expect(document.activeElement).toBe(pauseBtn);
+      expect(document.activeElement).not.toBe(document.body);
+
+      // Simulate delivery failure so input re-enables for the next check
+      settleSubmit(false);
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(guessInput.disabled).toBe(false);
+
+      // 2. Submitting form while focused on #inp-guess transfers focus to #btn-toggle-pause
+      guessInput.focus();
+      guessInput.form?.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+      expect(guessInput.disabled).toBe(true);
+      expect(document.activeElement).toBe(pauseBtn);
+      expect(document.activeElement).not.toBe(document.body);
+
+      settleSubmit(false);
+      await Promise.resolve();
+      await Promise.resolve();
+
+      // 3. Focusing #btn-extend-timer when extensions max out transfers focus to #btn-toggle-pause
+      extendBtn.focus();
+      expect(document.activeElement).toBe(extendBtn);
+      const maxedRoom = makeActiveRoom();
+      maxedRoom.roundTotalDurationMs = 30_000 + 3 * 15_000;
+      inputView.patchRoom(maxedRoom);
+      expect(extendBtn.disabled).toBe(true);
+      expect(document.activeElement).toBe(pauseBtn);
+      expect(document.activeElement).not.toBe(document.body);
+
+      // 4. Focusing #btn-confirm-finish-round-early when round finalizes preserves focus (never document.body)
+      inputView.updateTimer(20_000, 30_000);
+      expect(earlyFinishBtn.disabled).toBe(false);
+      earlyFinishBtn.click();
+      const confirmEarlyBtn = inputView.element.querySelector<HTMLButtonElement>(
+        "#btn-confirm-finish-round-early",
+      )!;
+      confirmEarlyBtn.focus();
+      expect(document.activeElement).toBe(confirmEarlyBtn);
+      const finalizingRoom = makeActiveRoom();
+      finalizingRoom.phase = "finalizing";
+      finalizingRoom.isFinalizingRound = true;
+      inputView.patchRoom(finalizingRoom);
+      expect(confirmEarlyBtn.disabled).toBe(true);
+      expect(document.activeElement).not.toBe(document.body);
+
+      // 5. Non-stealing: remote room update disabling controls while focus sits outside does not steal focus
+      const activeAgainRoom = makeActiveRoom();
+      inputView.patchRoom(activeAgainRoom);
+      outsideBtn.focus();
+      const maxedRemoteRoom = makeActiveRoom();
+      maxedRemoteRoom.roundTotalDurationMs = 30_000 + 3 * 15_000;
+      inputView.patchRoom(maxedRemoteRoom);
+      expect(extendBtn.disabled).toBe(true);
+      expect(document.activeElement).toBe(outsideBtn);
+    } finally {
+      inputView.dispose?.();
+    }
+  });
+
+  it("topNav places headerStartGroup, headerEndGroup, headerStatusStrip in visual DOM order with no CSS order overrides", () => {
+    const app = mountNamesisApp(root);
+    try {
+      const topNav = root.querySelector<HTMLElement>("nav")!;
+      const children = Array.from(topNav.children) as HTMLElement[];
+      expect(children).toHaveLength(3);
+
+      const [startGroup, endGroup, statusStrip] = children;
+      expect(startGroup!.querySelector("#btn-exit-room")).not.toBeNull();
+      expect(endGroup!.querySelector("#btn-mute")).not.toBeNull();
+      expect(statusStrip!.id).toBe("header-status-strip");
+
+      for (const group of children) {
+        expect(group.className).not.toMatch(/\b(?:sm:|md:|lg:|xl:|2xl:)?order-\d+\b/);
+      }
+    } finally {
+      app();
+    }
   });
 });

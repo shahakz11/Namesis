@@ -5,7 +5,7 @@
 
 import { ImagePlus } from "lucide";
 import { t } from "@/i18n";
-import { el, icon } from "../dom";
+import { el, icon, isElementFocusable, setDisabledPreservingFocus } from "../dom";
 
 export interface ScorecardShareButtonOptions {
   readonly id: string;
@@ -73,7 +73,24 @@ export function createScorecardShareButton(
         click: () => {
           if (isGenerating) return;
           isGenerating = true;
-          button.disabled = true;
+          const fallbackCandidates: Array<HTMLElement | null | undefined> = [];
+          const siblingScope = wrapper.parentElement;
+          if (siblingScope) {
+            const candidates = siblingScope.querySelectorAll<HTMLElement>(
+              'button:not([disabled]), a[href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
+            );
+            for (const candidate of candidates) {
+              if (candidate !== button && !wrapper.contains(candidate)) {
+                fallbackCandidates.push(candidate);
+              }
+            }
+          }
+          if (typeof document !== "undefined") {
+            fallbackCandidates.push(document.getElementById("main-content"));
+          }
+          fallbackCandidates.push(wrapper);
+
+          const movedTo = setDisabledPreservingFocus(button, true, ...fallbackCandidates);
           button.setAttribute("aria-busy", "true");
           labelSpan.textContent = t("podium.generatingImage");
           void (async () => {
@@ -84,6 +101,14 @@ export function createScorecardShareButton(
               button.disabled = false;
               button.removeAttribute("aria-busy");
               labelSpan.textContent = label;
+              if (
+                movedTo &&
+                typeof document !== "undefined" &&
+                document.activeElement === movedTo &&
+                isElementFocusable(button)
+              ) {
+                button.focus();
+              }
             }
           })();
         },
@@ -102,7 +127,8 @@ export function createScorecardShareButton(
     "div",
     {
       className:
-        "w-full p-[1.5px] rounded-2xl bg-gradient-to-r from-amber-400 via-pink-400 to-violet-500 shadow-lg shadow-violet-500/15",
+        "w-full p-[1.5px] rounded-2xl bg-gradient-to-r from-amber-400 via-pink-400 to-violet-500 shadow-lg shadow-violet-500/15 focus:outline-none",
+      attrs: { tabindex: "-1" },
     },
     button,
   );
