@@ -125,6 +125,101 @@ describe("src/telemetry/errorReporter", () => {
     expect(scrubTelemetryText("GET /?room=ABCDE#hash failed", 200)).toBe("GET / failed");
   });
 
+  it("preserves identifiers, stack paths, and fingerprints for short nicknames while redacting structured fields and standalone Hebrew nicknames", () => {
+    const beaconSpy = vi.fn(() => true);
+    Object.defineProperty(navigator, "sendBeacon", {
+      configurable: true,
+      value: beaconSpy,
+    });
+
+    for (const shortNick of ["Or", "Al", "Ed"] as const) {
+      window.localStorage.setItem("namesis_solo_nickname_v1", shortNick);
+      window.localStorage.setItem(
+        "namesis_player_profile_v1",
+        JSON.stringify({ version: 1, nickname: shortNick, avatar: null }),
+      );
+      window.localStorage.setItem(
+        "namesis_player_session_v1",
+        JSON.stringify({
+          playerId: "p1",
+          roomCode: "ZX99Q",
+          nickname: shortNick,
+          reconnectToken: "rtok_short_nick_test",
+          savedAt: Date.now(),
+        }),
+      );
+      window.localStorage.setItem(
+        "namesis_host_session_v1",
+        JSON.stringify({
+          roomCode: "ZX99Q",
+          relayHostToken: "htok_short_nick_test",
+          hostNickname: shortNick,
+        }),
+      );
+
+      const err = new TypeError(
+        `Failed to allocate or load resource for nickname=${shortNick} {"hostNickname":"${shortNick}"} in /ZX99Q/join (rtok_short_nick_test)`,
+      );
+      err.stack = [
+        "TypeError: Failed to allocate or load resource",
+        "    at errorHandler (https://namesis.app/assets/errorHandler.js:12:5)",
+      ].join("\n");
+
+      const payload = buildClientErrorPayload({
+        kind: "error",
+        error: err,
+        phase: "room:input",
+      });
+
+      expect(payload.name).toBe("TypeError");
+      expect(payload.message).toContain("Failed to allocate or load resource");
+      expect(payload.message).toContain("nickname=[redacted]");
+      expect(payload.message).toContain('"hostNickname":"[redacted]"');
+      expect(payload.message).not.toContain("ZX99Q");
+      expect(payload.message).not.toContain("rtok_short_nick_test");
+      expect(payload.stack).toContain("TypeError: Failed to allocate or load resource");
+      expect(payload.stack).toContain("errorHandler.js:12:5");
+    }
+
+    // Deduplication fingerprint remains stable across different short nicknames
+    window.localStorage.setItem("namesis_solo_nickname_v1", "Or");
+    expect(
+      reportClientError({
+        kind: "error",
+        error: new TypeError("Failed to allocate or load"),
+        phase: "room:input",
+      }),
+    ).toBe(true);
+    window.localStorage.setItem("namesis_solo_nickname_v1", "Al");
+    expect(
+      reportClientError({
+        kind: "error",
+        error: new TypeError("Failed to allocate or load"),
+        phase: "room:input",
+      }),
+    ).toBe(false);
+    window.localStorage.setItem("namesis_solo_nickname_v1", "Ed");
+    expect(
+      reportClientError({
+        kind: "error",
+        error: new TypeError("Failed to allocate or load"),
+        phase: "room:input",
+      }),
+    ).toBe(false);
+    expect(beaconSpy).toHaveBeenCalledTimes(1);
+
+    // Token-aware boundaries keep identifiers intact even when extraSensitiveValues contains short tokens,
+    // while still scrubbing standalone Hebrew multi-word nicknames and punctuation-adjacent tokens
+    const tokenScrubbed = scrubTelemetryText(
+      'TypeError in errorHandler for דנה השחקנית with token="rtok_123" and (Or) at /ZX99Q/',
+      300,
+      { sensitiveValues: ["דנה השחקנית", "rtok_123", "ZX99Q", "Or"] },
+    );
+    expect(tokenScrubbed).toBe(
+      'TypeError in errorHandler for [redacted] with token="[redacted]" and ([redacted]) at /[redacted]/',
+    );
+  });
+
   it("delivers via navigator.sendBeacon when available", async () => {
     const beaconSpy = vi.fn(() => true);
     const fetchSpy = vi.fn();

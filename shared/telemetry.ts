@@ -152,7 +152,10 @@ export function scrubTelemetryString(
   // Redact any caller-supplied local sensitive values (nicknames, tokens, room codes)
   for (const secret of sensitiveValues) {
     if (secret.length < 2) continue;
-    text = text.replace(new RegExp(escapeRegex(secret), "gi"), REDACTED);
+    text = text.replace(
+      new RegExp(`(?<![\\p{L}\\p{N}_])${escapeRegex(secret)}(?![\\p{L}\\p{N}_])`, "giu"),
+      REDACTED,
+    );
   }
 
   // Strip control characters
