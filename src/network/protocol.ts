@@ -11,6 +11,7 @@ import {
   isValidRoomCode,
   sanitizeRoomCode,
 } from "@/types";
+import { SAFE_REQUEST_ID_REGEX } from "../../shared/telemetry.js";
 
 export {
   CUSTOM_RULE_PRESETS_STORAGE_KEY,
@@ -112,12 +113,14 @@ export type TransportDiagnosticEvent =
       readonly reason: TransportFallbackReason;
       readonly httpStatus?: number;
       readonly rttMs?: number;
+      readonly requestId?: string;
     })
   | (TransportDiagnosticBase & {
       readonly kind: "relay_open_failed";
       readonly httpStatus?: number;
       readonly errorCode?: string;
       readonly rttMs?: number;
+      readonly requestId?: string;
       readonly terminalStatus?: "offline" | "error";
     })
   | (TransportDiagnosticBase & {
@@ -125,6 +128,7 @@ export type TransportDiagnosticEvent =
       readonly httpStatus?: number;
       readonly errorCode?: string;
       readonly rttMs?: number;
+      readonly requestId?: string;
       readonly consecutiveErrors: number;
     })
   | (TransportDiagnosticBase & {
@@ -168,6 +172,7 @@ export type TransportDiagnosticEvent =
       readonly httpStatus?: number;
       readonly errorCode?: string;
       readonly rttMs?: number;
+      readonly requestId?: string;
     })
   | (TransportDiagnosticBase & {
       readonly kind: "heartbeat_rtt";
@@ -187,6 +192,29 @@ export interface RelayJsonResult {
   readonly response: Response | null;
   readonly rttMs: number;
   readonly httpStatus?: number;
+  readonly requestId?: string;
+}
+
+export function sanitizeRelayRequestId(raw: unknown): string | undefined {
+  if (typeof raw !== "string") return undefined;
+  const trimmed = raw.trim();
+  return trimmed.length > 0 && SAFE_REQUEST_ID_REGEX.test(trimmed) ? trimmed : undefined;
+}
+
+export function createRelayRequestId(): string {
+  try {
+    if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
+      return `req_${crypto.randomUUID()}`;
+    }
+    if (typeof crypto !== "undefined" && typeof crypto.getRandomValues === "function") {
+      const bytes = new Uint8Array(12);
+      crypto.getRandomValues(bytes);
+      return `req_${Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("")}`;
+    }
+  } catch {
+    // benign-catch: crypto unavailable in restricted environments; fall back to Math.random
+  }
+  return `req_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`;
 }
 
 export function createDefaultFetch(): FetchLike | null {
@@ -209,17 +237,26 @@ export async function postRelayJsonWithTiming(
   if (!relayFetch) {
     return { response: null, rttMs: 0 };
   }
+  const clientRequestId = createRelayRequestId();
   try {
     const response = await relayFetch(endpoint, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: {
+        "Content-Type": "application/json",
+        "X-Request-Id": clientRequestId,
+      },
       body: JSON.stringify(payload),
     });
     const rttMs = Math.max(0, Date.now() - startedAt);
+    const responseRequestId =
+      typeof response.headers?.get === "function"
+        ? sanitizeRelayRequestId(response.headers.get("x-request-id"))
+        : undefined;
     return {
       response,
       rttMs,
       httpStatus: typeof response.status === "number" ? response.status : undefined,
+      requestId: responseRequestId ?? clientRequestId,
     };
   } catch (err) {
     const rttMs = Math.max(0, Date.now() - startedAt);
@@ -228,10 +265,12 @@ export async function postRelayJsonWithTiming(
       transportMode: "relay",
       errorKind: classifyErrorKind(err),
       rttMs,
+      requestId: clientRequestId,
     });
     return {
       response: null,
       rttMs,
+      requestId: clientRequestId,
     };
   }
 }

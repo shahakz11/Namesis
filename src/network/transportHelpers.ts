@@ -15,6 +15,7 @@ import {
   type FetchLike,
   type PeerFactory,
   RELAY_API_ENDPOINT,
+  sanitizeRelayRequestId,
   type TransportDiagnosticEvent,
   type TransportDiagnosticSink,
   type TransportMode,
@@ -155,13 +156,19 @@ export function createTransportDiagnosticEmitter(config: {
       const roomCode = config.getRoomCode();
       const hasRoomCode = roomCode.length > 0;
       const mode = payload.mode ?? config.getDefaultMode?.() ?? "peer";
-      const sanitizedPayload =
-        "errorCode" in payload
+      const sanitizedPayload = {
+        ...payload,
+        ...("errorCode" in payload
           ? {
-              ...payload,
               errorCode: payload.errorCode ? sanitizeDiagnosticCode(payload.errorCode) : undefined,
             }
-          : payload;
+          : {}),
+        ...("requestId" in payload
+          ? {
+              requestId: sanitizeRelayRequestId(payload.requestId),
+            }
+          : {}),
+      };
       const base = {
         ts: Date.now(),
         role: config.role,
@@ -186,6 +193,7 @@ export interface RelayPollFailureMeta {
   httpStatus?: number;
   errorCode?: string;
   rttMs?: number;
+  requestId?: string;
 }
 
 export function buildRelayPollFailedPayload(
@@ -193,12 +201,14 @@ export function buildRelayPollFailedPayload(
   meta?: RelayPollFailureMeta,
   fallbackHttpStatus?: number,
 ): Extract<TransportDiagnosticPayload, { kind: "relay_poll_failed" }> {
+  const requestId = sanitizeRelayRequestId(meta?.requestId);
   return {
     kind: "relay_poll_failed",
     mode: "relay",
     httpStatus: meta?.httpStatus ?? fallbackHttpStatus,
     errorCode: meta?.errorCode ? sanitizeDiagnosticCode(meta.errorCode) : undefined,
     rttMs: meta?.rttMs,
+    ...(requestId ? { requestId } : {}),
     consecutiveErrors,
   };
 }

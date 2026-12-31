@@ -6,15 +6,24 @@
 
 import type { CountryCode } from "@/engine/normalize";
 import type { AppScreen, RoundPhase } from "@/types";
-import {
-  type RumScreenPhase,
-  type RumTransportMode,
-  type RumTransportRole,
-  type RumTransportRttMetric,
-  VALID_SCREEN_PHASES,
+import type {
+  RumScreenPhase,
+  RumTransportMode,
+  RumTransportRole,
+  RumTransportRttMetric,
 } from "../../shared/rum.js";
 
-export { type RumScreenPhase, VALID_SCREEN_PHASES };
+export type { RumScreenPhase };
+
+export const VALID_SCREEN_PHASES: ReadonlySet<string> = new Set<RumScreenPhase>([
+  "home",
+  "room:lobby",
+  "room:countdown",
+  "room:input",
+  "room:finalizing",
+  "room:results",
+  "room:podium",
+]);
 
 export interface RumTransportRttSummary {
   readonly role: RumTransportRole;
@@ -40,6 +49,20 @@ export interface RumRecorders {
 
 let currentPhase: RumScreenPhase = "home";
 let activeRecorders: RumRecorders | null = null;
+let currentSessionId: string | null = null;
+
+/**
+ * Returns one ephemeral per-tab in-memory session ID shared across RUM,
+ * diagnostic telemetry, and fatal error reports. Never persisted to storage.
+ */
+export function getTelemetrySessionId(): string {
+  if (!currentSessionId) {
+    currentSessionId =
+      globalThis.crypto?.randomUUID?.() ??
+      `s_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`;
+  }
+  return currentSessionId;
+}
 
 export function formatRumScreenPhase(screen: AppScreen, phase?: RoundPhase | null): RumScreenPhase {
   if (screen === "room" && phase) {
@@ -83,4 +106,5 @@ export function recordTransportRtt(summary: RumTransportRttSummary): void {
 export function __resetRumScreenPhaseForTests(): void {
   currentPhase = "home";
   activeRecorders = null;
+  currentSessionId = null;
 }
