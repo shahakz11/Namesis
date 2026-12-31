@@ -1,6 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { isValidClientMessage } from "../clientMessage.js";
 import { hashRelayIdentifier, logRelayDiagnostic, recordRelayCasRetry } from "../relayLogger.js";
+import { getRoomEventBus } from "../roomEventBus.js";
 import {
   buildHostPromotionPayload,
   claimPendingHostPromotionWrite,
@@ -603,6 +604,13 @@ export async function handleClientSend(ctx: RoomActionContext): Promise<RoomApiR
       }
     }
 
+    getRoomEventBus().publish(code, {
+      type: "inbox_message",
+      roomCode: code,
+      message: { id, seq, senderId, payload },
+      presence: { [senderId]: now },
+    });
+
     return jsonResponse(
       issuedToken !== undefined
         ? { ok: true, id, seq, clientToken: issuedToken }
@@ -741,6 +749,14 @@ export async function handleClientPoll(ctx: RoomActionContext): Promise<RoomApiR
       : Promise.resolve(null),
     ...presenceOps,
   ]);
+  if (presenceOps.length > 0) {
+    getRoomEventBus().publish(code, {
+      type: "presence",
+      roomCode: code,
+      senderId,
+      lastSeen: now,
+    });
+  }
 
   const needsLegacySnapshot =
     !skipBroadcastRead && !broadcastState?.baseRoom && meta.hasLegacySnapshots === true;

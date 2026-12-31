@@ -34,6 +34,14 @@ vi.mock("canvas-confetti", () => {
 describe("Hide Room Code (Streamer Mode) toggle and masking", () => {
   let root: HTMLDivElement;
 
+  function expectMaskedRoomCode(codeEl: HTMLElement | null): void {
+    expect(codeEl).not.toBeNull();
+    expect(codeEl?.dataset.masked).toBe("true");
+    expect(codeEl?.hasAttribute("aria-label")).toBe(false);
+    expect(codeEl?.querySelector('[aria-hidden="true"]')?.textContent).toBe("••••");
+    expect(codeEl?.querySelector(".sr-only")?.textContent).toBe(t("vHcMaskA"));
+  }
+
   beforeEach(async () => {
     window.history.replaceState({}, "", "/");
     window.localStorage.clear();
@@ -114,8 +122,7 @@ describe("Hide Room Code (Streamer Mode) toggle and masking", () => {
     expect(hideToggle.querySelector(".namesis-switch-track")?.getAttribute("data-checked")).toBe(
       "true",
     );
-    expect(codeEl.textContent).toBe("••••");
-    expect(codeEl.dataset.masked).toBe("true");
+    expectMaskedRoomCode(codeEl);
     expect(qrRevealBtn.hidden).toBe(false);
     expect(qrImg.getAttribute("aria-hidden")).toBe("true");
     expect(qrImg.alt).not.toContain("K7X9M");
@@ -138,7 +145,7 @@ describe("Hide Room Code (Streamer Mode) toggle and masking", () => {
     qrRevealBtn.click();
     expect(qrRevealBtn.hidden).toBe(true);
     expect(qrImg.getAttribute("aria-hidden")).toBeNull();
-    expect(codeEl.textContent).toBe("••••");
+    expectMaskedRoomCode(codeEl);
 
     // Regular update while still hidden preserves temporary reveal
     panel.update("K7X9M", "https://namesis.app/", false, true, "US", true);
@@ -147,10 +154,11 @@ describe("Hide Room Code (Streamer Mode) toggle and masking", () => {
     // Toggle OFF then back ON -> resets temporary QR reveal so veil returns
     hideToggle.click();
     expect(codeEl.textContent).toBe("K7X9M");
+    expect(codeEl.hasAttribute("aria-label")).toBe(false);
     expect(qrRevealBtn.hidden).toBe(true);
 
     hideToggle.click();
-    expect(codeEl.textContent).toBe("••••");
+    expectMaskedRoomCode(codeEl);
     expect(qrRevealBtn.hidden).toBe(false);
     expect(qrImg.getAttribute("aria-hidden")).toBe("true");
 
@@ -205,7 +213,7 @@ describe("Hide Room Code (Streamer Mode) toggle and masking", () => {
     await vi.waitFor(() => {
       expect(root.querySelector<HTMLImageElement>("#modal-invite-qr-img")?.hidden).toBe(false);
     });
-    expect(root.querySelector("#modal-invite-room-code")?.textContent).toBe("••••");
+    expectMaskedRoomCode(root.querySelector<HTMLElement>("#modal-invite-room-code"));
     const firstVeil = root.querySelector<HTMLButtonElement>("#btn-modal-reveal-qr")!;
     expect(firstVeil.hidden).toBe(false);
 
@@ -249,7 +257,7 @@ describe("Hide Room Code (Streamer Mode) toggle and masking", () => {
     expect(root.querySelector("#lobby-room-code")?.textContent).toBe("LOB77");
 
     lobby.setHideRoomCode?.(true);
-    expect(root.querySelector("#lobby-room-code")?.textContent).toBe("••••");
+    expectMaskedRoomCode(root.querySelector<HTMLElement>("#lobby-room-code"));
     expect(
       root
         .querySelector<HTMLButtonElement>("#btn-lobby-hide-room-code")
@@ -258,7 +266,7 @@ describe("Hide Room Code (Streamer Mode) toggle and masking", () => {
 
     // Subsequent lobby.patch() keeps room code masked
     lobby.patch(room, "ready");
-    expect(root.querySelector("#lobby-room-code")?.textContent).toBe("••••");
+    expectMaskedRoomCode(root.querySelector<HTMLElement>("#lobby-room-code"));
 
     lobby.dispose();
   });
@@ -371,7 +379,7 @@ describe("Hide Room Code (Streamer Mode) toggle and masking", () => {
       // Toggle Hide Room Code ON
       lobbyToggle.click();
       expect(window.localStorage.getItem(STREAMER_MODE_STORAGE_KEY)).toBe("true");
-      expect(lobbyCode.textContent).toBe("••••");
+      expectMaskedRoomCode(lobbyCode);
       expect(replaceStateSpy).toHaveBeenCalled();
       expect(window.location.search).not.toContain("room=");
 
