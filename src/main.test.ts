@@ -3,12 +3,22 @@ import { resolve } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, type Mock, vi } from "vitest";
 import { resetI18nForTests, setLocale } from "@/i18n";
 import {
+  __resetTelemetryBridgeForTests,
+  attachDiagnosticsModule,
+  attachErrorReporterModule,
+  reportDiagnostic as reportBootDiagnostic,
+} from "@/telemetry/bootBridge";
+import {
   __resetDiagnosticsForTests,
   type DiagnosticRecord,
+  initDiagnosticTelemetry,
   registerDiagnosticSink,
   reportDiagnostic,
 } from "@/telemetry/diagnostics";
-import { __resetErrorReporterForTests } from "@/telemetry/errorReporter";
+import {
+  __resetErrorReporterForTests,
+  reportClientError as reportClientErrorDirect,
+} from "@/telemetry/errorReporter";
 import {
   canRegisterServiceWorker,
   initAppBootstrap,
@@ -1024,6 +1034,197 @@ describe("src/main.ts startup & runtime error recovery", () => {
         Object.defineProperty(navigator, "sendBeacon", originalSendBeacon);
       } else {
         delete (navigator as { sendBeacon?: unknown }).sendBeacon;
+      }
+    }
+  });
+
+  it("delivers a scrubbed preload_error beacon synchronously before reload when errorReporter is not hydrated yet", async () => {
+    const readBlob = (blob: Blob): Promise<string> =>
+      new Promise((resolveBlob, rejectBlob) => {
+        const reader = new FileReader();
+        reader.onload = () => resolveBlob(String(reader.result ?? ""));
+        reader.onerror = () => rejectBlob(reader.error ?? new Error("FileReader failed"));
+        reader.readAsText(blob);
+      });
+
+    const originalSendBeacon = Object.getOwnPropertyDescriptor(navigator, "sendBeacon");
+    const callOrder: string[] = [];
+    const beaconCalls: Array<{ url: string; blob: Blob }> = [];
+    Object.defineProperty(navigator, "sendBeacon", {
+      configurable: true,
+      value: vi.fn((url: string, data: BodyInit | null | undefined) => {
+        callOrder.push("beacon");
+        if (data instanceof Blob) {
+          beaconCalls.push({ url, blob: data });
+        }
+        return true;
+      }),
+    });
+
+    try {
+      __resetTelemetryBridgeForTests();
+      window.history.replaceState({}, "", "/?room=ROOM1#frag");
+
+      const reloadSpy = vi.fn(() => {
+        callOrder.push("reload");
+      });
+      cleanup = initAppBootstrap({
+        mount: vi.fn(() => () => {}),
+        reload: reloadSpy,
+      });
+
+      const preloadEvent = new Event("vite:preloadError", { cancelable: true }) as Event & {
+        payload?: unknown;
+      };
+      preloadEvent.payload = new Error(
+        "Failed to fetch https://namesis.app/assets/stale.js?room=ROOM1 hostToken=htok_preload_1",
+      );
+      window.dispatchEvent(preloadEvent);
+
+      expect(callOrder).toEqual(["beacon", "reload"]);
+      expect(beaconCalls).toHaveLength(1);
+
+      const raw = await readBlob(beaconCalls[0]!.blob);
+      const payload = JSON.parse(raw) as Record<string, unknown>;
+      expect(payload["kind"]).toBe("preload_error");
+      expect(payload["path"]).toBe("/");
+      expect(raw).not.toContain("ROOM1");
+      expect(raw).not.toContain("htok_preload_1");
+      expect(raw).not.toContain("#frag");
+    } finally {
+      window.history.replaceState({}, "", "/");
+      __resetTelemetryBridgeForTests();
+      attachDiagnosticsModule({
+        reportDiagnostic,
+        initDiagnosticTelemetry,
+      });
+      attachErrorReporterModule(reportClientErrorDirect);
+      if (originalSendBeacon) {
+        Object.defineProperty(navigator, "sendBeacon", originalSendBeacon);
+      } else {
+        delete (navigator as { sendBeacon?: unknown }).sendBeacon;
+      }
+    }
+  });
+
+  it("flushes buffered early diagnostics when mount(root) throws without delaying the startup recovery card", async () => {
+    const records: DiagnosticRecord[] = [];
+    let unsubscribe: (() => void) | null = null;
+
+    try {
+      __resetTelemetryBridgeForTests();
+      __resetDiagnosticsForTests();
+      resetI18nForTests();
+      unsubscribe = registerDiagnosticSink((record) => {
+        records.push(record);
+      });
+
+      window.localStorage.setItem("namesis_ui_lang_v1", "en");
+      vi.mocked(setLocale).mockRejectedValueOnce(new TypeError("Failed to fetch en chunk"));
+
+      const throwingMount = vi.fn(() => {
+        throw new Error("Mount crashed after locale failure");
+      });
+
+      cleanup = initAppBootstrap({
+        mount: throwingMount,
+        reload: vi.fn(),
+        registerServiceWorker: async () => null,
+      });
+
+      // Wait for locale rejection -> mountAppNow() catch -> recovery card rendered immediately
+      await vi.waitFor(() => {
+        expect(document.getElementById("namesis-startup-recovery")).not.toBeNull();
+      });
+
+      // Buffered i18n.locale_load diagnostic must be flushed asynchronously via loadDiagnosticsModule()
+      await vi.waitFor(() => {
+        expect(records).toContainEqual(
+          expect.objectContaining({
+            scope: "i18n.locale_load",
+            metadata: expect.objectContaining({
+              failureStage: "boot_locale_load",
+              errorKind: "network",
+            }),
+          }),
+        );
+      });
+    } finally {
+      unsubscribe?.();
+      resetI18nForTests();
+      __resetDiagnosticsForTests();
+      __resetTelemetryBridgeForTests();
+      attachDiagnosticsModule({
+        reportDiagnostic,
+        initDiagnosticTelemetry,
+      });
+      attachErrorReporterModule(reportClientErrorDirect);
+    }
+  });
+
+  it("flushes buffered early diagnostics when a pre-mount unhandledrejection triggers handleFailure", async () => {
+    const records: DiagnosticRecord[] = [];
+    let unsubscribe: (() => void) | null = null;
+    const readyStateDescriptor = Object.getOwnPropertyDescriptor(document, "readyState");
+    Object.defineProperty(document, "readyState", {
+      configurable: true,
+      get: () => "loading",
+    });
+
+    try {
+      __resetTelemetryBridgeForTests();
+      __resetDiagnosticsForTests();
+      unsubscribe = registerDiagnosticSink((record) => {
+        records.push(record);
+      });
+
+      cleanup = initAppBootstrap({
+        mount: vi.fn(() => () => {}),
+        reload: vi.fn(),
+      });
+
+      // Buffer an early diagnostic before mount completes
+      reportBootDiagnostic("boot.pre_mount_storage", new Error("Storage unavailable"), {
+        failureStage: "boot_storage",
+      });
+      expect(records).toHaveLength(0);
+
+      const rejectionEvent = new Event("unhandledrejection") as PromiseRejectionEvent;
+      Object.defineProperty(rejectionEvent, "reason", {
+        value: new Error("Pre-mount rejection"),
+      });
+      window.dispatchEvent(rejectionEvent);
+
+      // Recovery card renders synchronously
+      expect(document.getElementById("namesis-startup-recovery")).not.toBeNull();
+
+      // Buffered diagnostic flushes asynchronously via loadDiagnosticsModule()
+      await vi.waitFor(() => {
+        expect(records).toContainEqual(
+          expect.objectContaining({
+            scope: "boot.pre_mount_storage",
+            metadata: expect.objectContaining({
+              failureStage: "boot_storage",
+            }),
+          }),
+        );
+      });
+    } finally {
+      unsubscribe?.();
+      __resetDiagnosticsForTests();
+      __resetTelemetryBridgeForTests();
+      attachDiagnosticsModule({
+        reportDiagnostic,
+        initDiagnosticTelemetry,
+      });
+      attachErrorReporterModule(reportClientErrorDirect);
+      if (readyStateDescriptor) {
+        Object.defineProperty(document, "readyState", readyStateDescriptor);
+      } else {
+        Object.defineProperty(document, "readyState", {
+          configurable: true,
+          get: () => "complete",
+        });
       }
     }
   });

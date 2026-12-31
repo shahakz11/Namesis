@@ -19,13 +19,29 @@ import type {
 import type { ReportClientErrorInput } from "@/telemetry/errorReporter";
 import type { AppScreen, RoundPhase } from "@/types";
 import {
+  MAX_TELEMETRY_MESSAGE_LENGTH,
+  MAX_TELEMETRY_NAME_LENGTH,
+  MAX_TELEMETRY_STACK_LENGTH,
+  SAFE_RELEASE_REGEX,
+  scrubTelemetryPath,
+  scrubTelemetryString,
+  type TelemetryAppPhase,
+  type TelemetryClientErrorKind,
+  type TelemetryPayloadBase,
+  VALID_TELEMETRY_APP_PHASES,
+} from "../../shared/telemetry.js";
+import {
   getRumScreenPhase,
+  getTelemetrySessionId,
   type RumScreenPhase,
   recordChunkLoad as recordChunkLoadToState,
   setRumScreenPhase as setRumScreenPhaseState,
 } from "./rumState";
+import { nowRelativeMs, sendTelemetryPayload } from "./transport";
 
 export const MAX_BOOT_TELEMETRY_QUEUE_SIZE = 20;
+export const MAX_FALLBACK_BEACONS_PER_SESSION = 10;
+const TELEMETRY_ENDPOINT = "/api/telemetry";
 
 export interface DiagnosticsBridgeHandlers {
   readonly reportDiagnostic: (
@@ -69,12 +85,22 @@ interface PendingDiagnosticTelemetryRegistration {
 
 const bootQueue: BootTelemetryQueueEntry[] = [];
 const pendingDiagnosticRegistrations = new Set<PendingDiagnosticTelemetryRegistration>();
+const fallbackSentFingerprints = new Set<string>();
 
+type ErrorReporterModule = {
+  readonly reportClientError: ErrorReporterBridgeHandler;
+};
+
+const defaultErrorReporterImporter = (): Promise<ErrorReporterModule> =>
+  import("@/telemetry/errorReporter");
+
+let errorReporterImporter: () => Promise<ErrorReporterModule> = defaultErrorReporterImporter;
 let diagnosticsHandlers: DiagnosticsBridgeHandlers | null = null;
 let errorReporterHandler: ErrorReporterBridgeHandler | null = null;
 let rumHydrated = false;
 let errorReporterLoadPromise: Promise<void> | null = null;
 let diagnosticsLoadPromise: Promise<void> | null = null;
+let fallbackBeaconCount = 0;
 
 function safeReadStringProp(obj: Record<string, unknown>, key: string): string {
   try {
@@ -175,19 +201,178 @@ function drainBootQueueByPredicate<T extends BootTelemetryQueueEntry>(
   return matched;
 }
 
+function resolveFallbackRelease(override?: string): string {
+  try {
+    const candidate =
+      override ??
+      (typeof __NAMESIS_RELEASE__ === "string" ? __NAMESIS_RELEASE__ : undefined) ??
+      "dev";
+    const trimmed = candidate.trim();
+    if (SAFE_RELEASE_REGEX.test(trimmed)) {
+      return trimmed;
+    }
+  } catch {
+    // benign-catch: fallback release resolution must never throw
+  }
+  return "dev";
+}
+
+function resolveFallbackPath(): string {
+  try {
+    const rawPath =
+      typeof window !== "undefined" &&
+      window.location &&
+      typeof window.location.pathname === "string"
+        ? window.location.pathname
+        : "/";
+    return scrubTelemetryPath(rawPath);
+  } catch {
+    // benign-catch: fallback path resolution must never throw
+    return "/";
+  }
+}
+
+function resolveFallbackPhase(override?: TelemetryAppPhase): TelemetryAppPhase {
+  if (override && VALID_TELEMETRY_APP_PHASES.has(override)) {
+    return override;
+  }
+  try {
+    const phase = getRumScreenPhase();
+    if (VALID_TELEMETRY_APP_PHASES.has(phase)) {
+      return phase;
+    }
+  } catch {
+    // benign-catch: fallback phase resolution must never throw
+  }
+  return "unknown";
+}
+
+function extractFallbackErrorDetails(input: ReportClientErrorInput): {
+  name: string;
+  message: string;
+  stack?: string;
+} {
+  const err = input.error;
+  let name = "";
+  let message = "";
+  let stack: string | undefined;
+
+  if (err && typeof err === "object") {
+    const obj = err as Record<string, unknown>;
+    name = safeReadStringProp(obj, "name");
+    message = safeReadStringProp(obj, "message");
+    const rawStack = safeReadStringProp(obj, "stack");
+    if (rawStack) {
+      stack = rawStack;
+    }
+  } else if (typeof err === "string") {
+    message = err;
+  }
+
+  if (!message && typeof input.message === "string") {
+    message = input.message;
+  }
+
+  if (!name) {
+    if (input.kind === "preload_error") {
+      name = "PreloadError";
+    } else if (input.kind === "boot_timeout") {
+      name = "BootTimeoutError";
+    } else if (input.kind === "unhandledrejection") {
+      name = "UnhandledRejection";
+    } else {
+      name = "Error";
+    }
+  }
+
+  if (!message) {
+    if (input.kind === "preload_error") {
+      message = "Vite chunk preload error";
+    } else if (input.kind === "boot_timeout") {
+      message = "Client failed to mount within 5000ms";
+    } else {
+      message = name;
+    }
+  }
+
+  if (!stack && typeof input.filename === "string" && input.filename.trim().length > 0) {
+    stack = `at ${input.filename.trim()}`;
+  }
+
+  return { name, message, ...(stack ? { stack } : {}) };
+}
+
+function sendInlineClientErrorBeacon(input: ReportClientErrorInput): boolean {
+  try {
+    if (fallbackBeaconCount >= MAX_FALLBACK_BEACONS_PER_SESSION) {
+      return false;
+    }
+
+    const sensitiveValues = input.extraSensitiveValues;
+    const extracted = extractFallbackErrorDetails(input);
+    const name =
+      scrubTelemetryString(extracted.name, MAX_TELEMETRY_NAME_LENGTH, { sensitiveValues }) ||
+      "Error";
+    const message =
+      scrubTelemetryString(extracted.message, MAX_TELEMETRY_MESSAGE_LENGTH, { sensitiveValues }) ||
+      name;
+    const stack = extracted.stack
+      ? scrubTelemetryString(extracted.stack, MAX_TELEMETRY_STACK_LENGTH, {
+          preserveNewlines: true,
+          sensitiveValues,
+        })
+      : undefined;
+    const phase = resolveFallbackPhase(input.phase);
+
+    const fingerprint = `${input.kind}|${name}|${message}|${phase}`;
+    if (fallbackSentFingerprints.has(fingerprint)) {
+      return false;
+    }
+
+    fallbackSentFingerprints.add(fingerprint);
+    fallbackBeaconCount += 1;
+
+    const payload: TelemetryPayloadBase<TelemetryClientErrorKind> = {
+      v: 1,
+      kind: input.kind,
+      sessionId: getTelemetrySessionId(),
+      name,
+      message,
+      ...(stack ? { stack } : {}),
+      phase,
+      release: resolveFallbackRelease(input.release),
+      path: resolveFallbackPath(),
+      ts: nowRelativeMs(),
+    };
+
+    const endpoint = input.endpoint ?? TELEMETRY_ENDPOINT;
+    return sendTelemetryPayload(endpoint, payload);
+  } catch {
+    // benign-catch: inline telemetry fallback must never throw or block reload/recovery UI
+    return false;
+  }
+}
+
 export function loadErrorReporterModule(): Promise<void> {
   if (errorReporterHandler) {
     return Promise.resolve();
   }
   if (!errorReporterLoadPromise) {
-    errorReporterLoadPromise = import("@/telemetry/errorReporter")
+    errorReporterLoadPromise = errorReporterImporter()
       .then((mod) => {
         if (mod) {
           attachErrorReporterModule(mod.reportClientError);
         }
       })
       .catch(() => {
-        // benign-catch: error telemetry chunk failure must never throw or block recovery UI
+        // benign-catch: error telemetry chunk failure falls back to inline beacons without throwing
+        const queuedErrors = drainBootQueueByPredicate(
+          (entry): entry is Extract<BootTelemetryQueueEntry, { kind: "error" }> =>
+            entry.kind === "error",
+        );
+        for (const item of queuedErrors) {
+          sendInlineClientErrorBeacon(item.input);
+        }
       })
       .finally(() => {
         errorReporterLoadPromise = null;
@@ -235,6 +420,9 @@ export function reportDiagnostic(
 export function reportClientError(input: ReportClientErrorInput): boolean {
   if (errorReporterHandler) {
     return errorReporterHandler(input);
+  }
+  if (input.kind === "preload_error") {
+    return sendInlineClientErrorBeacon(input);
   }
   enqueueBootTelemetry({ kind: "error", input });
   void loadErrorReporterModule();
@@ -363,9 +551,18 @@ export function __resetRumBootQueueForTests(): void {
   );
 }
 
+export function __setErrorReporterImporterForTests(
+  importer?: (() => Promise<ErrorReporterModule>) | null,
+): void {
+  errorReporterImporter = importer ?? defaultErrorReporterImporter;
+}
+
 export function __resetTelemetryBridgeForTests(options: { keepHandlers?: boolean } = {}): void {
   bootQueue.length = 0;
   pendingDiagnosticRegistrations.clear();
+  fallbackSentFingerprints.clear();
+  fallbackBeaconCount = 0;
+  errorReporterImporter = defaultErrorReporterImporter;
   rumHydrated = false;
   errorReporterLoadPromise = null;
   diagnosticsLoadPromise = null;
