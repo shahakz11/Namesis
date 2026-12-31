@@ -64,6 +64,7 @@ import {
   icon,
   isFocusWithin,
   mutateContainerPreservingFocus,
+  setDisabledPreservingFocus,
   setFieldError,
   shortcutKeycap,
   syncActionButton,
@@ -453,6 +454,22 @@ export function createInputScreen(
 
   const canEditSubmitted = (): boolean => !isSoloMode && canAcceptInput();
 
+  let pauseToggleBtn: HTMLButtonElement | null = null;
+  let extendTimerBtn: HTMLButtonElement | null = null;
+  let earlyFinishBtn: HTMLButtonElement | null = null;
+  let progressHeading: HTMLElement | null = null;
+  let sendingFocusFallback: HTMLElement | null = null;
+
+  const getMainContentFallback = (): HTMLElement | null =>
+    typeof document !== "undefined" ? document.getElementById("main-content") : null;
+
+  const getInputFocusFallbacks = (): ReadonlyArray<HTMLElement | null | undefined> => [
+    pauseToggleBtn,
+    earlyFinishBtn,
+    getMainContentFallback(),
+    progressHeading,
+  ];
+
   const syncInteractiveLockState = (): void => {
     const editLocked = !canEditSubmitted();
     if (editGuessBtn && editGuessBtn.disabled !== editLocked) {
@@ -625,32 +642,35 @@ export function createInputScreen(
       : localSubmitBtn;
 
     const setSendingVisualState = (sending: boolean): void => {
+      const fallbacks = getInputFocusFallbacks();
       if (sending) {
-        localSubmitBtn.disabled = true;
+        const movedFromSubmit = setDisabledPreservingFocus(localSubmitBtn, true, ...fallbacks);
         localSubmitBtn.setAttribute("aria-busy", "true");
         localSubmitBtn.replaceChildren(
           icon(LoaderCircle, "w-5 h-5 animate-spin"),
           el("span", { text: t("input.sending") }),
         );
-        if (guessInput) {
-          guessInput.disabled = true;
-        }
-        if (cancelEditBtn) {
-          cancelEditBtn.disabled = true;
-        }
+        const movedFromInput = guessInput
+          ? setDisabledPreservingFocus(guessInput, true, ...fallbacks)
+          : null;
+        const movedFromCancel = cancelEditBtn
+          ? setDisabledPreservingFocus(cancelEditBtn, true, ...fallbacks)
+          : null;
+        sendingFocusFallback = movedFromSubmit ?? movedFromInput ?? movedFromCancel;
       } else {
+        sendingFocusFallback = null;
         const locked = !canAcceptInput();
-        localSubmitBtn.disabled = locked;
+        setDisabledPreservingFocus(localSubmitBtn, locked, ...fallbacks);
         localSubmitBtn.removeAttribute("aria-busy");
         localSubmitBtn.replaceChildren(
           icon(Send, "w-5 h-5 rtl:scale-x-[-1]"),
           el("span", { text: isEditingSubmitted ? t("input.updateName") : t("input.submitName") }),
         );
         if (guessInput) {
-          guessInput.disabled = locked;
+          setDisabledPreservingFocus(guessInput, locked, ...fallbacks);
         }
         if (cancelEditBtn) {
-          cancelEditBtn.disabled = isRoomFinalizing;
+          setDisabledPreservingFocus(cancelEditBtn, isRoomFinalizing, ...fallbacks);
         }
       }
     };
@@ -879,11 +899,14 @@ export function createInputScreen(
   };
 
   const renderLockedSubmissionCard = (guessText: string, restoreIfBody = false): void => {
+    const fallbackTarget = sendingFocusFallback;
+    sendingFocusFallback = null;
     const shouldMoveFocus =
       isFocusWithin(guessCardSlot) ||
       (restoreIfBody &&
         typeof document !== "undefined" &&
-        document.activeElement === document.body);
+        (document.activeElement === document.body ||
+          (fallbackTarget !== null && document.activeElement === fallbackTarget)));
     clearSendTimeout();
     clearLiveFeedbackAnnounceTimer();
     lastAnnouncedLiveFeedback = "";
@@ -1354,7 +1377,7 @@ export function createInputScreen(
   });
 
   // Host Round Controls: Pause/Resume, +15s Extension, Early-Finish CTA & Inline Two-Tap Confirmation Strip
-  const pauseToggleBtn = isHost
+  pauseToggleBtn = isHost
     ? el(
         "button",
         {
@@ -1371,7 +1394,7 @@ export function createInputScreen(
     : null;
   let lastPauseButtonState = false;
 
-  const extendTimerBtn = isHost
+  extendTimerBtn = isHost
     ? el(
         "button",
         {
@@ -1476,7 +1499,7 @@ export function createInputScreen(
         )
       : null;
 
-  const progressHeading = el("h2", {
+  progressHeading = el("h2", {
     className: "text-sm font-black text-white",
     text:
       isHost && !initialRoom.settings.hostPlays
@@ -1484,8 +1507,6 @@ export function createInputScreen(
         : t("input.progressDefault"),
     attrs: { tabindex: "-1" },
   });
-
-  let earlyFinishBtn: HTMLButtonElement | null = null;
 
   const resetEarlyFinishConfirm = (): void => {
     isConfirmingEarlyFinish = false;
@@ -2034,7 +2055,14 @@ export function createInputScreen(
       );
     if (shouldDisable !== lastEarlyFinishDisabled) {
       lastEarlyFinishDisabled = shouldDisable;
-      earlyFinishBtn.disabled = shouldDisable;
+      setDisabledPreservingFocus(
+        earlyFinishBtn,
+        shouldDisable,
+        pauseToggleBtn,
+        extendTimerBtn,
+        getMainContentFallback(),
+        progressHeading,
+      );
     }
   };
 
@@ -2320,7 +2348,14 @@ export function createInputScreen(
     syncInteractiveLockState();
 
     if (pauseToggleBtn) {
-      pauseToggleBtn.disabled = isFinalizing;
+      setDisabledPreservingFocus(
+        pauseToggleBtn,
+        isFinalizing,
+        earlyFinishBtn,
+        extendTimerBtn,
+        getMainContentFallback(),
+        progressHeading,
+      );
       if (isPaused !== lastPauseButtonState) {
         lastPauseButtonState = isPaused;
         syncActionButton(pauseToggleBtn);
@@ -2352,7 +2387,14 @@ export function createInputScreen(
 
     if (extendTimerBtn) {
       const maxedOut = extensionsUsed >= MAX_ROUND_EXTENSIONS;
-      extendTimerBtn.disabled = isFinalizing || maxedOut;
+      setDisabledPreservingFocus(
+        extendTimerBtn,
+        isFinalizing || maxedOut,
+        pauseToggleBtn,
+        earlyFinishBtn,
+        getMainContentFallback(),
+        progressHeading,
+      );
       extendTimerBtn.title = maxedOut
         ? isSoloMode
           ? t("input.extendMaxedSolo")
@@ -2361,7 +2403,15 @@ export function createInputScreen(
     }
 
     if (earlyFinishConfirmBtn) {
-      earlyFinishConfirmBtn.disabled = isFinalizing;
+      setDisabledPreservingFocus(
+        earlyFinishConfirmBtn,
+        isFinalizing,
+        earlyFinishCancelBtn,
+        pauseToggleBtn,
+        earlyFinishBtn,
+        getMainContentFallback(),
+        progressHeading,
+      );
     }
 
     syncEarlyFinishAvailability();

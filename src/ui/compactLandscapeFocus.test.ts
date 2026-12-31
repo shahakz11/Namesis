@@ -362,7 +362,9 @@ describe("Compact landscape header breakpoint and dynamic top scroll padding", (
       const topNav = root.querySelector<HTMLElement>("nav")!;
       const statusStrip = root.querySelector<HTMLElement>("#header-status-strip")!;
       expect(topNav.className).toContain("flex-wrap lg:flex-nowrap");
-      expect(statusStrip.className).toContain("lg:order-2 lg:basis-auto lg:flex-nowrap");
+      expect(statusStrip.className).toContain("lg:basis-auto lg:flex-nowrap");
+      expect(statusStrip.className).not.toMatch(/\border-/);
+      expect(topNav.lastElementChild).toBe(statusStrip);
 
       // Enter multiplayer host room and start active round
       root.querySelector<HTMLButtonElement>("#btn-create-room")!.click();

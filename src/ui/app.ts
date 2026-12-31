@@ -79,6 +79,7 @@ import { createConnectivityController } from "./connectivity";
 import { createDeferredPwaInstallController } from "./deferredPwaInstall";
 import { createDeferredSwUpdateCoordinator } from "./deferredSwUpdate";
 import { decorativeIcon, el, icon, syncActionButton, syncToggleButton } from "./dom";
+import { replaceChildrenPreservingFocus } from "./domFocus";
 import type { ModalHandle } from "./exitConfirmDialog";
 import {
   audioLoader,
@@ -536,25 +537,32 @@ export function createToastController(
         icon(X, "w-4 h-4"),
       );
       const indicatorToneClass = options?.tone === "update" ? "bg-emerald-400" : "bg-rose-400";
-      actionToastInner.replaceChildren(
-        el(
-          "span",
-          { className: "flex items-center gap-2 min-w-[10rem] flex-1 text-start leading-snug" },
-          el("span", {
-            className: `w-2 h-2 rounded-full ${indicatorToneClass} shrink-0`,
-            attrs: { "aria-hidden": "true" },
-          }),
-          el("span", { className: "min-w-0 break-words", text: message }),
-        ),
-        el(
-          "span",
-          { className: "inline-flex items-center gap-1.5 shrink-0 ms-auto" },
-          actionBtn,
-          closeBtn,
-        ),
+      replaceChildrenPreservingFocus(
+        actionToastInner,
+        [
+          el(
+            "span",
+            { className: "flex items-center gap-2 min-w-[10rem] flex-1 text-start leading-snug" },
+            el("span", {
+              className: `w-2 h-2 rounded-full ${indicatorToneClass} shrink-0`,
+              attrs: { "aria-hidden": "true" },
+            }),
+            el("span", { className: "min-w-0 break-words", text: message }),
+          ),
+          el(
+            "span",
+            { className: "inline-flex items-center gap-1.5 shrink-0 ms-auto" },
+            actionBtn,
+            closeBtn,
+          ),
+        ],
+        {
+          itemSelector: "button[data-toast-action], button[data-toast-dismiss]",
+          fallbacks: [closeBtn, actionPreviouslyFocusedEl],
+        },
       );
       announcePolite(message);
-      promoteToastContainer(false);
+      promoteToastContainer(isFocusInsideActionToast());
 
       if (durationMs > 0) {
         actionSlot.timeout = window.setTimeout(() => {
@@ -1156,7 +1164,7 @@ export function mountNamesisApp(
     {
       id: "header-status-strip",
       className:
-        "order-3 basis-full flex flex-wrap items-center gap-1.5 lg:order-2 lg:basis-auto lg:flex-nowrap lg:gap-2",
+        "basis-full flex flex-wrap items-center gap-1.5 lg:basis-auto lg:flex-nowrap lg:gap-2",
       attrs: { hidden: true },
     },
     headerBlockedPlayersBtn,
@@ -1522,7 +1530,7 @@ export function mountNamesisApp(
   const headerStartGroup = el(
     "div",
     {
-      className: "flex items-center gap-1.5 sm:gap-2 min-w-0 order-1",
+      className: "flex items-center gap-1.5 sm:gap-2 min-w-0",
       attrs: { hidden: true },
     },
     backBtn,
@@ -1532,7 +1540,7 @@ export function mountNamesisApp(
 
   const headerEndGroup = el(
     "div",
-    { className: "flex items-center gap-1.5 sm:gap-2 shrink-0 order-2 ms-auto lg:order-3" },
+    { className: "flex items-center gap-1.5 sm:gap-2 shrink-0 ms-auto" },
     headerLockBtn,
     langSwitcherBtn,
     helpBtn,
@@ -1549,8 +1557,8 @@ export function mountNamesisApp(
       attrs: { "aria-label": t("nav.topBarAria") },
     },
     headerStartGroup,
-    headerStatusStrip,
     headerEndGroup,
+    headerStatusStrip,
   );
 
   const screenMount = el("main", {
