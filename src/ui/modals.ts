@@ -1291,13 +1291,42 @@ const ARCHIVE_WEEKDAY_KEYS: readonly TranslationKey[] = [
   "modals.daily.weekdaySat",
 ];
 
-function formatArchiveMonthLabel(year: number, month: number, locale: UiLocale): string {
+type ArchiveDateFormatKind = "month" | "date";
+
+const archiveDateFormatters = new Map<string, Intl.DateTimeFormat>();
+
+function getArchiveDateFormatter(
+  locale: UiLocale,
+  kind: ArchiveDateFormatKind,
+): Intl.DateTimeFormat {
   const intlLocale = locale === "he" ? "he-IL" : "en-US";
-  return new Intl.DateTimeFormat(intlLocale, {
-    month: "long",
-    year: "numeric",
-    timeZone: "UTC",
-  }).format(new Date(Date.UTC(year, month - 1, 1)));
+  const cacheKey = `${intlLocale}:${kind}`;
+  let formatter = archiveDateFormatters.get(cacheKey);
+  if (!formatter) {
+    formatter =
+      kind === "month"
+        ? new Intl.DateTimeFormat(intlLocale, {
+            month: "long",
+            year: "numeric",
+            timeZone: "UTC",
+          })
+        : new Intl.DateTimeFormat(intlLocale, {
+            month: "short",
+            day: "numeric",
+            year: "numeric",
+            timeZone: "UTC",
+          });
+    archiveDateFormatters.set(cacheKey, formatter);
+  }
+  return formatter;
+}
+
+export function resetArchiveDateFormatterCacheForTests(): void {
+  archiveDateFormatters.clear();
+}
+
+function formatArchiveMonthLabel(year: number, month: number, locale: UiLocale): string {
+  return getArchiveDateFormatter(locale, "month").format(new Date(Date.UTC(year, month - 1, 1)));
 }
 
 function formatArchiveDateLabel(dateKey: string, locale: UiLocale): string {
@@ -1309,13 +1338,7 @@ function formatArchiveDateLabel(dateKey: string, locale: UiLocale): string {
   if (!Number.isInteger(year) || !Number.isInteger(month) || !Number.isInteger(day)) {
     return dateKey;
   }
-  const intlLocale = locale === "he" ? "he-IL" : "en-US";
-  return new Intl.DateTimeFormat(intlLocale, {
-    month: "short",
-    day: "numeric",
-    year: "numeric",
-    timeZone: "UTC",
-  }).format(new Date(Date.UTC(year, month - 1, day)));
+  return getArchiveDateFormatter(locale, "date").format(new Date(Date.UTC(year, month - 1, day)));
 }
 
 function shiftDateKeyByDays(dateKey: string, deltaDays: number): string {
@@ -1766,6 +1789,31 @@ export function openDailyHubModal(
       return `${base} bg-white/[0.04] border border-white/[0.07] hover:bg-white/[0.09]`;
     };
 
+    const getDayNumberClass = (
+      isCompleted: boolean,
+      isToday: boolean,
+      isSelected: boolean,
+    ): string =>
+      isCompleted || isSelected || isToday
+        ? "text-sm font-bold text-white leading-none tabular-nums"
+        : "text-sm font-medium text-slate-200 leading-none tabular-nums";
+
+    interface RenderedDayEntry {
+      button: HTMLButtonElement;
+      dayNumberEl: HTMLSpanElement;
+      isCompleted: boolean;
+      isToday: boolean;
+    }
+
+    const renderedDayEntries = new Map<string, RenderedDayEntry>();
+
+    const applyDaySelectionState = (entry: RenderedDayEntry, isSelected: boolean): void => {
+      entry.button.setAttribute("aria-pressed", isSelected ? "true" : "false");
+      entry.button.setAttribute("tabindex", isSelected ? "0" : "-1");
+      entry.button.className = getDayButtonClass(entry.isCompleted, entry.isToday, isSelected);
+      entry.dayNumberEl.className = getDayNumberClass(entry.isCompleted, entry.isToday, isSelected);
+    };
+
     const announceSelectedDay = (dateKey: string): void => {
       const result = getDailyResultForDate(storage, dateKey);
       const puzzleNumber = getDailyPuzzleNumber(dateKey);
@@ -1784,11 +1832,40 @@ export function openDailyHubModal(
       );
     };
 
+    const selectDayInCurrentMonth = (
+      nextDateKey: string,
+      options: { focusSelected?: boolean } = {},
+    ): void => {
+      const previousDateKey = selectedDateKey;
+      if (previousDateKey === nextDateKey) return;
+
+      const prevEntry = renderedDayEntries.get(previousDateKey);
+      const nextEntry = renderedDayEntries.get(nextDateKey);
+      selectedDateKey = nextDateKey;
+
+      if (!prevEntry || !nextEntry) {
+        renderMonth({ focusSelected: options.focusSelected });
+        announceSelectedDay(nextDateKey);
+        return;
+      }
+
+      applyDaySelectionState(prevEntry, false);
+      applyDaySelectionState(nextEntry, true);
+      renderSelectedDayBar();
+
+      if (options.focusSelected) {
+        nextEntry.button.focus();
+      }
+      announceSelectedDay(nextDateKey);
+    };
+
     const renderMonth = (
       options: { announceMonth?: boolean; focusSelected?: boolean } = {},
     ): void => {
       const grid = buildDailyArchiveMonthGrid(displayedMonthKey, todayDateKey);
       if (!grid) return;
+
+      renderedDayEntries.clear();
 
       displayedMonthKey = grid.monthKey;
       monthSelect.value = grid.monthKey;
@@ -1859,15 +1936,11 @@ export function openDailyHubModal(
             ? t("modals.daily.notPlayed")
             : t("modals.daily.missed");
 
-        const content: DomChild[] = [
-          el("span", {
-            className:
-              isCompleted || isSelected || day.isToday
-                ? "text-sm font-bold text-white leading-none tabular-nums"
-                : "text-sm font-medium text-slate-200 leading-none tabular-nums",
-            text: String(day.dayOfMonth),
-          }),
-        ];
+        const dayNumberEl = el("span", {
+          className: getDayNumberClass(isCompleted, day.isToday, isSelected),
+          text: String(day.dayOfMonth),
+        });
+        const content: DomChild[] = [dayNumberEl];
 
         if (isCompleted) {
           content.push(icon(Check, "w-3 h-3 text-emerald-400 shrink-0"));
@@ -1902,16 +1975,19 @@ export function openDailyHubModal(
             },
             on: {
               click: () => {
-                if (selectedDateKey !== day.dateKey) {
-                  selectedDateKey = day.dateKey;
-                  renderMonth({ focusSelected: true });
-                  announceSelectedDay(day.dateKey);
-                }
+                selectDayInCurrentMonth(day.dateKey, { focusSelected: true });
               },
             },
           },
           ...content,
         );
+
+        renderedDayEntries.set(day.dateKey, {
+          button: dayBtn,
+          dayNumberEl,
+          isCompleted,
+          isToday: day.isToday,
+        });
 
         if (isSelected) {
           selectedButtonEl = dayBtn;
@@ -2023,13 +2099,12 @@ export function openDailyHubModal(
       if (nextKey === selectedDateKey) return;
 
       const targetMonth = getMonthKeyFromDateKey(nextKey);
-      selectedDateKey = nextKey;
       if (targetMonth && targetMonth !== displayedMonthKey) {
+        selectedDateKey = nextKey;
         displayedMonthKey = targetMonth;
         renderMonth({ announceMonth: true, focusSelected: true });
       } else {
-        renderMonth({ focusSelected: true });
-        announceSelectedDay(nextKey);
+        selectDayInCurrentMonth(nextKey, { focusSelected: true });
       }
     });
 

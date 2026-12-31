@@ -16,7 +16,11 @@ import {
 import { extractDailyChallengeFromUrl } from "@/network/url";
 import { mountNamesisApp } from "./app";
 import { createDailyRarityGrid } from "./components/dailyRarityGrid";
-import { openDailyHubModal, openDailySummaryModal } from "./modals";
+import {
+  openDailyHubModal,
+  openDailySummaryModal,
+  resetArchiveDateFormatterCacheForTests,
+} from "./modals";
 import { createHomeScreen } from "./screens/home";
 import { createPodiumScreen } from "./screens/podium";
 
@@ -1460,5 +1464,283 @@ describe("Daily Challenge UI", () => {
       expect(onNotify).toHaveBeenCalledWith(t("podium.copyFailed"));
     });
     fallbackPodium.dispose?.();
+  });
+
+  it("updates same-month archive day selection in place on click and keyboard navigation (RTL/LTR) without rebuilding grid DOM nodes", async () => {
+    const todayKey = "2026-12-30";
+    recordDailyChallengeResult(
+      {
+        dateKey: "2026-12-15",
+        puzzleNumber: getDailyPuzzleNumber("2026-12-15"),
+        score: 430,
+        rank: 1,
+        rounds: ["legendary", "very_rare", "rare", "familiar", "rare"],
+      },
+      Date.parse("2026-12-30T12:00:00Z"),
+      "IL",
+    );
+    const storage = loadDailyChallengeState(Date.parse("2026-12-30T12:00:00Z"), "IL");
+
+    const getPoliteAnnouncementText = (container: HTMLElement): string =>
+      Array.from(container.querySelectorAll<HTMLElement>('[data-namesis-live-region="polite"]'))
+        .map((slot) => slot.textContent?.trim() ?? "")
+        .filter((text) => text.length > 0)
+        .join(" ");
+
+    // Hebrew (RTL) same-month click + ArrowRight / ArrowLeft / Home / End
+    const handleHe = openDailyHubModal(root, {
+      country: "IL",
+      todayDateKey: todayKey,
+      storage,
+      initialTab: "archive",
+      onPlayDate: vi.fn(),
+      onViewResult: vi.fn(),
+    });
+    const modalHe = handleHe.element;
+    const gridHe = modalHe.querySelector<HTMLElement>("#daily-hub-archive-grid")!;
+    const initialButtonsHe = new Map<string, HTMLButtonElement>(
+      Array.from(gridHe.querySelectorAll<HTMLButtonElement>("button[data-date-key]")).map((btn) => [
+        btn.dataset["dateKey"]!,
+        btn,
+      ]),
+    );
+    const replaceChildrenSpyHe = vi.spyOn(gridHe, "replaceChildren");
+
+    // Click an unplayed day (2026-12-16)
+    const todayBtnHe = initialButtonsHe.get("2026-12-30")!;
+    const unplayedBtnHe = initialButtonsHe.get("2026-12-16")!;
+    const completedBtnHe = initialButtonsHe.get("2026-12-15")!;
+    const firstDayBtnHe = initialButtonsHe.get("2026-12-01")!;
+
+    unplayedBtnHe.click();
+
+    expect(replaceChildrenSpyHe).not.toHaveBeenCalled();
+    expect(gridHe.querySelector('button[data-date-key="2026-12-16"]')).toBe(unplayedBtnHe);
+    expect(gridHe.querySelector('button[data-date-key="2026-12-30"]')).toBe(todayBtnHe);
+    expect(todayBtnHe.getAttribute("aria-pressed")).toBe("false");
+    expect(todayBtnHe.getAttribute("tabindex")).toBe("-1");
+    expect(todayBtnHe.className).toContain("border-amber-400/75");
+    expect(todayBtnHe.querySelector("span")?.className).toContain("font-bold text-white");
+    expect(unplayedBtnHe.getAttribute("aria-pressed")).toBe("true");
+    expect(unplayedBtnHe.getAttribute("tabindex")).toBe("0");
+    expect(unplayedBtnHe.className).toContain("bg-amber-400/15 border-2 border-amber-400");
+    expect(unplayedBtnHe.querySelector("span")?.className).toContain("font-bold text-white");
+    expect(document.activeElement).toBe(unplayedBtnHe);
+    expect(modalHe.querySelector("#daily-archive-selected-title")?.textContent).toContain(
+      `#${getDailyPuzzleNumber("2026-12-16")}`,
+    );
+    expect(
+      modalHe.querySelector<HTMLButtonElement>("#daily-archive-action-btn")?.dataset["dateKey"],
+    ).toBe("2026-12-16");
+    expect(getPoliteAnnouncementText(modalHe)).toContain(
+      String(getDailyPuzzleNumber("2026-12-16")),
+    );
+
+    // Clicking already-selected day is a no-op
+    unplayedBtnHe.click();
+    expect(replaceChildrenSpyHe).not.toHaveBeenCalled();
+    expect(unplayedBtnHe.getAttribute("aria-pressed")).toBe("true");
+
+    // RTL ArrowRight moves to previous day (2026-12-15, completed) in place
+    unplayedBtnHe.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }));
+
+    expect(replaceChildrenSpyHe).not.toHaveBeenCalled();
+    expect(gridHe.querySelector('button[data-date-key="2026-12-15"]')).toBe(completedBtnHe);
+    expect(unplayedBtnHe.getAttribute("aria-pressed")).toBe("false");
+    expect(unplayedBtnHe.getAttribute("tabindex")).toBe("-1");
+    expect(unplayedBtnHe.className).toContain("bg-white/[0.04]");
+    expect(unplayedBtnHe.querySelector("span")?.className).toContain("font-medium text-slate-200");
+    expect(completedBtnHe.getAttribute("aria-pressed")).toBe("true");
+    expect(completedBtnHe.getAttribute("tabindex")).toBe("0");
+    expect(completedBtnHe.className).toContain("bg-emerald-500/25 border-2 border-amber-400");
+    expect(completedBtnHe.querySelector("span")?.className).toContain("font-bold text-white");
+    expect(document.activeElement).toBe(completedBtnHe);
+    expect(
+      modalHe.querySelector<HTMLButtonElement>("#daily-archive-action-btn")?.dataset["action"],
+    ).toBe("view");
+    expect(getPoliteAnnouncementText(modalHe)).toContain(
+      String(getDailyPuzzleNumber("2026-12-15")),
+    );
+
+    // Home and End move within same month without rebuilding grid
+    completedBtnHe.dispatchEvent(new KeyboardEvent("keydown", { key: "Home", bubbles: true }));
+    expect(replaceChildrenSpyHe).not.toHaveBeenCalled();
+    expect(gridHe.querySelector('button[data-date-key="2026-12-01"]')).toBe(firstDayBtnHe);
+    expect(firstDayBtnHe.getAttribute("aria-pressed")).toBe("true");
+    expect(firstDayBtnHe.getAttribute("tabindex")).toBe("0");
+    expect(document.activeElement).toBe(firstDayBtnHe);
+
+    firstDayBtnHe.dispatchEvent(new KeyboardEvent("keydown", { key: "End", bubbles: true }));
+    expect(replaceChildrenSpyHe).not.toHaveBeenCalled();
+    expect(gridHe.querySelector('button[data-date-key="2026-12-30"]')).toBe(todayBtnHe);
+    expect(todayBtnHe.getAttribute("aria-pressed")).toBe("true");
+    expect(todayBtnHe.getAttribute("tabindex")).toBe("0");
+    expect(document.activeElement).toBe(todayBtnHe);
+
+    // Every single in-range button node reference is still identical
+    for (const [dateKey, btn] of initialButtonsHe) {
+      expect(gridHe.querySelector(`button[data-date-key="${dateKey}"]`)).toBe(btn);
+    }
+    handleHe.close();
+
+    // English (LTR) same-month ArrowLeft / ArrowRight / Home / End
+    await setLocale("en");
+    const handleEn = openDailyHubModal(root, {
+      country: "IL",
+      todayDateKey: todayKey,
+      storage,
+      initialTab: "archive",
+      onPlayDate: vi.fn(),
+      onViewResult: vi.fn(),
+    });
+    const modalEn = handleEn.element;
+    const gridEn = modalEn.querySelector<HTMLElement>("#daily-hub-archive-grid")!;
+    const initialButtonsEn = new Map<string, HTMLButtonElement>(
+      Array.from(gridEn.querySelectorAll<HTMLButtonElement>("button[data-date-key]")).map((btn) => [
+        btn.dataset["dateKey"]!,
+        btn,
+      ]),
+    );
+    const replaceChildrenSpyEn = vi.spyOn(gridEn, "replaceChildren");
+
+    const todayBtnEn = initialButtonsEn.get("2026-12-30")!;
+    const dec29BtnEn = initialButtonsEn.get("2026-12-29")!;
+    const dec01BtnEn = initialButtonsEn.get("2026-12-01")!;
+
+    todayBtnEn.focus();
+    todayBtnEn.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowLeft", bubbles: true }));
+    expect(replaceChildrenSpyEn).not.toHaveBeenCalled();
+    expect(dec29BtnEn.getAttribute("aria-pressed")).toBe("true");
+    expect(dec29BtnEn.getAttribute("tabindex")).toBe("0");
+    expect(todayBtnEn.getAttribute("aria-pressed")).toBe("false");
+    expect(document.activeElement).toBe(dec29BtnEn);
+    expect(modalEn.querySelector("#daily-archive-selected-title")?.textContent).toContain(
+      "Dec 29, 2026",
+    );
+
+    dec29BtnEn.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }));
+    expect(replaceChildrenSpyEn).not.toHaveBeenCalled();
+    expect(todayBtnEn.getAttribute("aria-pressed")).toBe("true");
+    expect(document.activeElement).toBe(todayBtnEn);
+
+    todayBtnEn.dispatchEvent(new KeyboardEvent("keydown", { key: "Home", bubbles: true }));
+    expect(replaceChildrenSpyEn).not.toHaveBeenCalled();
+    expect(dec01BtnEn.getAttribute("aria-pressed")).toBe("true");
+    expect(document.activeElement).toBe(dec01BtnEn);
+
+    dec01BtnEn.dispatchEvent(new KeyboardEvent("keydown", { key: "End", bubbles: true }));
+    expect(replaceChildrenSpyEn).not.toHaveBeenCalled();
+    expect(todayBtnEn.getAttribute("aria-pressed")).toBe("true");
+    expect(document.activeElement).toBe(todayBtnEn);
+
+    for (const [dateKey, btn] of initialButtonsEn) {
+      expect(gridEn.querySelector(`button[data-date-key="${dateKey}"]`)).toBe(btn);
+    }
+    handleEn.close();
+  });
+
+  it("caches Intl.DateTimeFormat instances by locale and format kind across archive renders and navigation", async () => {
+    resetArchiveDateFormatterCacheForTests();
+    const RealDateTimeFormat = Intl.DateTimeFormat;
+    const archiveFormatterCalls: Array<{
+      locale: string | undefined;
+      month: string | undefined;
+      day: string | undefined;
+    }> = [];
+
+    const spy = vi.spyOn(Intl, "DateTimeFormat").mockImplementation(function (
+      this: unknown,
+      locales?: Intl.LocalesArgument,
+      options?: Intl.DateTimeFormatOptions,
+    ) {
+      if (options?.timeZone === "UTC" && (locales === "he-IL" || locales === "en-US")) {
+        archiveFormatterCalls.push({
+          locale: locales,
+          month: options.month,
+          day: options.day,
+        });
+      }
+      return new RealDateTimeFormat(locales, options);
+    } as unknown as typeof Intl.DateTimeFormat);
+
+    try {
+      const storage = loadDailyChallengeState(Date.parse("2026-12-30T12:00:00Z"), "IL");
+
+      // Hebrew (he-IL): initial render + same-month click + month switch + jump to today
+      const handleHe = openDailyHubModal(root, {
+        country: "IL",
+        todayDateKey: "2026-12-30",
+        storage,
+        initialTab: "archive",
+        onPlayDate: vi.fn(),
+        onViewResult: vi.fn(),
+      });
+      handleHe.element
+        .querySelector<HTMLButtonElement>(
+          '#daily-hub-archive-grid button[data-date-key="2026-12-15"]',
+        )
+        ?.click();
+      handleHe.element.querySelector<HTMLButtonElement>("#daily-archive-prev-month")?.click();
+      handleHe.element.querySelector<HTMLButtonElement>("#daily-archive-jump-today")?.click();
+      handleHe.close();
+
+      expect(archiveFormatterCalls).toEqual([
+        { locale: "he-IL", month: "long", day: undefined },
+        { locale: "he-IL", month: "short", day: "numeric" },
+      ]);
+
+      // English (en-US): initial render + same-month click + month switch
+      await setLocale("en");
+      const handleEn = openDailyHubModal(root, {
+        country: "IL",
+        todayDateKey: "2026-12-30",
+        storage,
+        initialTab: "archive",
+        onPlayDate: vi.fn(),
+        onViewResult: vi.fn(),
+      });
+      handleEn.element
+        .querySelector<HTMLButtonElement>(
+          '#daily-hub-archive-grid button[data-date-key="2026-12-10"]',
+        )
+        ?.click();
+      handleEn.element.querySelector<HTMLButtonElement>("#daily-archive-prev-month")?.click();
+      handleEn.close();
+
+      expect(archiveFormatterCalls).toEqual([
+        { locale: "he-IL", month: "long", day: undefined },
+        { locale: "he-IL", month: "short", day: "numeric" },
+        { locale: "en-US", month: "long", day: undefined },
+        { locale: "en-US", month: "short", day: "numeric" },
+      ]);
+
+      // Re-opening in Hebrew and English triggers zero additional formatter instantiations
+      const handleEnAgain = openDailyHubModal(root, {
+        country: "IL",
+        todayDateKey: "2026-12-30",
+        storage,
+        initialTab: "archive",
+        onPlayDate: vi.fn(),
+        onViewResult: vi.fn(),
+      });
+      handleEnAgain.close();
+
+      await setLocale("he");
+      const handleHeAgain = openDailyHubModal(root, {
+        country: "IL",
+        todayDateKey: "2026-12-30",
+        storage,
+        initialTab: "archive",
+        onPlayDate: vi.fn(),
+        onViewResult: vi.fn(),
+      });
+      handleHeAgain.close();
+
+      expect(archiveFormatterCalls).toHaveLength(4);
+      expect(spy).toHaveBeenCalled();
+    } finally {
+      spy.mockRestore();
+      resetArchiveDateFormatterCacheForTests();
+    }
   });
 });
