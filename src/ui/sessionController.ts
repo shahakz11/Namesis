@@ -177,6 +177,7 @@ export interface RoomSnapshot {
   round: number;
   roundsCount: number;
   isSoloSession: boolean;
+  isDailyChallenge: boolean;
   country: GameCountry | null;
   role: AppRole | null;
 }
@@ -1874,7 +1875,7 @@ export function createSessionController(shell: AppShellContext): SessionControll
   };
 
   const togglePauseRound = (): void => {
-    if (!room || role !== "host") return;
+    if (!room || role !== "host" || activeDailyChallenge) return;
     if (room.isPaused) {
       resumeRound();
     } else {
@@ -1921,7 +1922,7 @@ export function createSessionController(shell: AppShellContext): SessionControll
   };
 
   const extendRoundTimer = (): void => {
-    if (!room || role !== "host") return;
+    if (!room || role !== "host" || activeDailyChallenge) return;
     if (room.phase !== "input" || room.isFinalizingRound) return;
     if (roundExtensionsUsed >= MAX_ROUND_EXTENSIONS) return;
 
@@ -5063,7 +5064,15 @@ export function createSessionController(shell: AppShellContext): SessionControll
           },
           {
             soloMode: isSoloSession,
-            dailyChallenge: Boolean(activeDailyChallenge),
+            dailyChallenge: activeDailyChallenge
+              ? {
+                  dateKey: activeDailyChallenge.dateKey,
+                  puzzleNumber: activeDailyChallenge.puzzleNumber,
+                  isArchive:
+                    activeDailyChallenge.dateKey !==
+                    getDailyDateKey(undefined, resolveGameCountry(room.settings.country)),
+                }
+              : false,
             locale: getActiveUiLocale(),
             isOffline: () => connectivity.isOffline(),
           },
@@ -5377,7 +5386,7 @@ export function createSessionController(shell: AppShellContext): SessionControll
     }
 
     if (room.phase === "input") {
-      if (!singleKeyEnabled) return;
+      if (!singleKeyEnabled || activeDailyChallenge) return;
       if (!ev.shiftKey && ev.code === "KeyP") {
         if (!room.isFinalizingRound) {
           ev.preventDefault();
@@ -5652,6 +5661,7 @@ export function createSessionController(shell: AppShellContext): SessionControll
       round: room?.round ?? 0,
       roundsCount: room?.settings.roundsCount ?? 0,
       isSoloSession,
+      isDailyChallenge: activeDailyChallenge !== null,
       country: room ? resolveGameCountry(room.settings.country) : null,
       role: screen === "room" && room !== null ? role : null,
     }),

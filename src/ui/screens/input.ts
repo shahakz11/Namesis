@@ -9,6 +9,7 @@
  */
 
 import {
+  Calendar,
   Check,
   CheckCircle2,
   ChevronDown,
@@ -30,7 +31,7 @@ import {
 } from "lucide";
 import { getCountryMeta } from "@/data/countryMeta";
 import { getConstraintById, validateLiveInput } from "@/engine/constraints";
-import { t } from "@/i18n";
+import { getLocale, t } from "@/i18n";
 import { loadSingleKeyShortcutsEnabled } from "@/network/storage";
 import { classifyErrorKind, reportDiagnostic } from "@/telemetry/diagnostics";
 import {
@@ -151,11 +152,40 @@ export interface InputCallbacks {
   onSkipRound?: () => void;
 }
 
+export interface InputDailyChallengeInfo {
+  dateKey: string;
+  puzzleNumber: number;
+  isArchive?: boolean;
+}
+
 export interface InputOptions {
   soloMode?: boolean;
-  dailyChallenge?: boolean;
+  dailyChallenge?: boolean | InputDailyChallengeInfo | null;
   locale?: UiLocale;
   isOffline?: () => boolean;
+}
+
+const dailyBadgeDateFormatters = new Map<UiLocale, Intl.DateTimeFormat>();
+
+function formatDailyBadgeDate(dateKey: string, locale: UiLocale): string {
+  const parts = dateKey.split("-");
+  if (parts.length !== 3) return dateKey;
+  const year = Number(parts[0]);
+  const month = Number(parts[1]);
+  const day = Number(parts[2]);
+  if (!Number.isInteger(year) || !Number.isInteger(month) || !Number.isInteger(day)) {
+    return dateKey;
+  }
+  let formatter = dailyBadgeDateFormatters.get(locale);
+  if (!formatter) {
+    formatter = new Intl.DateTimeFormat(locale === "he" ? "he-IL" : "en-US", {
+      month: "short",
+      day: "numeric",
+      timeZone: "UTC",
+    });
+    dailyBadgeDateFormatters.set(locale, formatter);
+  }
+  return formatter.format(new Date(Date.UTC(year, month - 1, day)));
 }
 
 export interface InputView {
@@ -184,11 +214,18 @@ export function createInputScreen(
   const isHost = role === "host";
   const isSpectator = role === "spectator";
   const isSoloMode = Boolean(options.soloMode);
+  const dailyChallengeInfo: InputDailyChallengeInfo | null =
+    options.dailyChallenge && typeof options.dailyChallenge === "object"
+      ? options.dailyChallenge
+      : null;
+  const isDailyChallenge = Boolean(options.dailyChallenge);
+  const allowHostTimerControls = isHost && !isDailyChallenge;
   const checkOffline = options.isOffline ?? isBrowserOffline;
   const canHostKick = isHost && !isSoloMode;
   const showEarlyFinishControls = isHost && !isSoloMode;
   const country = initialRoom.settings.country ?? DEFAULT_COUNTRY_CODE;
   const uiLocale = options.locale;
+  const effectiveLocale: UiLocale = uiLocale ?? getLocale();
   const constraint = getConstraintById(initialRoom.constraint, country, uiLocale);
   const localPlayer =
     !isSpectator && localPlayerId
@@ -277,20 +314,100 @@ export function createInputScreen(
     timerBarFill,
   );
 
+  const dailyBadgeDateLabel = dailyChallengeInfo
+    ? formatDailyBadgeDate(dailyChallengeInfo.dateKey, effectiveLocale)
+    : "";
+  const dailyBadgeWrap = dailyChallengeInfo
+    ? el(
+        "div",
+        {
+          className:
+            "input-daily-badge-wrap order-last sm:order-none basis-full sm:basis-auto flex justify-center min-w-0",
+        },
+        el(
+          "div",
+          {
+            id: "input-daily-badge",
+            className:
+              "input-daily-badge inline-flex items-center justify-center gap-1.5 px-3 sm:px-3.5 py-1.5 rounded-full bg-amber-400/15 border border-amber-400/45 text-xs sm:text-sm font-bold text-amber-200 shadow-[0_0_18px_-6px_rgba(251,191,36,0.35)] max-w-full",
+            attrs: {
+              "aria-label": dailyChallengeInfo.isArchive
+                ? t("input.dailyArchiveBadgeAria", {
+                    number: dailyChallengeInfo.puzzleNumber,
+                    date: dailyBadgeDateLabel,
+                  })
+                : t("input.dailyBadgeAria", {
+                    number: dailyChallengeInfo.puzzleNumber,
+                    date: dailyBadgeDateLabel,
+                  }),
+            },
+            dataset: {
+              dailyPuzzleNumber: String(dailyChallengeInfo.puzzleNumber),
+              dailyDateKey: dailyChallengeInfo.dateKey,
+              dailyArchive: String(Boolean(dailyChallengeInfo.isArchive)),
+            },
+          },
+          icon(Calendar, "w-3.5 h-3.5 sm:w-4 sm:h-4 text-amber-300 shrink-0"),
+          el(
+            "span",
+            { className: "inline-flex items-center gap-1.5 flex-wrap justify-center min-w-0" },
+            el(
+              "span",
+              { className: "inline-flex items-center gap-1 font-black whitespace-nowrap" },
+              el("span", {
+                className: "text-amber-200",
+                text: t("input.dailyBadgePrefix").trimEnd(),
+              }),
+              el("bdi", {
+                className: "text-white tabular-nums",
+                attrs: { dir: "ltr" },
+                text: `#${dailyChallengeInfo.puzzleNumber}`,
+              }),
+            ),
+            dailyBadgeDateLabel
+              ? el("span", {
+                  className: "text-amber-300/70 select-none",
+                  attrs: { "aria-hidden": "true" },
+                  text: "·",
+                })
+              : null,
+            dailyBadgeDateLabel
+              ? el("span", {
+                  className: "font-bold text-amber-100/95 whitespace-nowrap",
+                  text: dailyBadgeDateLabel,
+                })
+              : null,
+            dailyChallengeInfo.isArchive
+              ? el("span", {
+                  className:
+                    "px-1.5 py-0.5 rounded-full bg-amber-300/20 border border-amber-300/40 text-[10px] font-black uppercase tracking-wide text-amber-100 whitespace-nowrap",
+                  text: t("input.dailyArchiveTag"),
+                })
+              : null,
+          ),
+        ),
+      )
+    : null;
+
   const topStrip = el(
     "div",
     { className: "input-top-strip w-full space-y-2.5" },
     el(
       "div",
-      { className: "input-top-strip-row flex items-center justify-between gap-3" },
+      {
+        className: dailyBadgeWrap
+          ? "input-top-strip-row flex flex-wrap sm:flex-nowrap items-center justify-between gap-2 sm:gap-3"
+          : "input-top-strip-row flex items-center justify-between gap-3",
+      },
       el("div", {
         className:
-          "input-round-pill px-3.5 py-1.5 rounded-full glass-pill text-xs sm:text-sm font-black text-indigo-200",
+          "input-round-pill px-3.5 py-1.5 rounded-full glass-pill text-xs sm:text-sm font-black text-indigo-200 shrink-0",
         text: t("input.roundCounter", {
           round: initialRoom.round,
           roundsCount: initialRoom.settings.roundsCount,
         }),
       }),
+      dailyBadgeWrap,
       timerPill,
     ),
     timerProgressBar,
@@ -351,7 +468,7 @@ export function createInputScreen(
 
   // Final Round 2× Double Points Banner (mounted once; never recreated on timer ticks or SYNC_ROOM)
   const isDoublePoints =
-    resolveRoundMultiplier(initialRoom, { dailyChallenge: options.dailyChallenge }) > 1;
+    resolveRoundMultiplier(initialRoom, { dailyChallenge: isDailyChallenge }) > 1;
   const doublePointsBanner = isDoublePoints
     ? el(
         "div",
@@ -1385,7 +1502,7 @@ export function createInputScreen(
 
   // Host Round Controls: Pause/Resume, +15s Extension, Early-Finish CTA & Inline Two-Tap Confirmation Strip
   const initialSingleKeyShortcuts = loadSingleKeyShortcutsEnabled();
-  pauseToggleBtn = isHost
+  pauseToggleBtn = allowHostTimerControls
     ? el(
         "button",
         {
@@ -1406,7 +1523,7 @@ export function createInputScreen(
     : null;
   let lastPauseButtonState = false;
 
-  extendTimerBtn = isHost
+  extendTimerBtn = allowHostTimerControls
     ? el(
         "button",
         {
@@ -1615,6 +1732,9 @@ export function createInputScreen(
     });
   }
 
+  const hasHostRoundControls = Boolean(
+    pauseToggleBtn || extendTimerBtn || earlyFinishBtn || earlyFinishConfirmBar,
+  );
   const progressCard = el(
     "section",
     { className: "glass-card w-full rounded-3xl p-4 sm:p-5 space-y-3" },
@@ -1625,7 +1745,7 @@ export function createInputScreen(
       submittedCounter,
     ),
     chipsGrid,
-    isHost
+    hasHostRoundControls
       ? el(
           "div",
           { className: "pt-1 flex flex-col items-center w-full gap-2.5" },

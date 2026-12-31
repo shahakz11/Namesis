@@ -224,6 +224,8 @@ export const deferredEnCatalog: Record<DeferredTranslationKey, string> = {
   "modals.shortcuts.singleKeyLabel": "Single-key shortcuts",
   "modals.shortcuts.singleKeyDescOn":
     "Unmodified keys (F, ?, P, +, Space) are active outside text inputs.",
+  "modals.shortcuts.singleKeyDailyDescOn":
+    "Unmodified keys (F, ?, Space) are active outside text inputs.",
   "modals.shortcuts.singleKeyDescOff":
     "Single-key shortcuts are off. Alt+M and Enter remain active.",
   "modals.shortcuts.singleKeyNonHostDescOn":
@@ -380,6 +382,10 @@ export const deferredEnCatalog: Record<DeferredTranslationKey, string> = {
   "input.timerProgressAria": "Time remaining in round",
   "input.timerValueText": "{secs} seconds",
   "input.roundCounter": "Round {round} / {roundsCount}",
+  "input.dailyBadgePrefix": "Daily Challenge ",
+  "input.dailyArchiveTag": "Archive",
+  "input.dailyBadgeAria": "Daily Challenge #{number}, {date}",
+  "input.dailyArchiveBadgeAria": "Daily Challenge #{number}, {date} (Archive)",
   "input.constraintBadge": "Round Rule",
   "input.finalRoundDoublePrefix": "FINAL ROUND · ",
   "input.finalRoundDoubleSuffix": " POINTS",

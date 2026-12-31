@@ -1559,6 +1559,7 @@ export function mountNamesisApp(
   const getShortcutsContext = (): {
     isHostInRoom: boolean;
     isSoloSession: boolean;
+    isDailyChallenge: boolean;
     isMultiplayerHost: boolean;
     showShortcutsBtn: boolean;
   } => {
@@ -1566,9 +1567,16 @@ export function mountNamesisApp(
     const snap = sessionController?.getRoomSnapshot();
     const isHostInRoom = inRoom && snap?.role === "host";
     const isSoloSession = Boolean(inRoom && snap?.isSoloSession);
+    const isDailyChallenge = Boolean(inRoom && snap?.isDailyChallenge);
     const isMultiplayerHost = isHostInRoom && !isSoloSession;
     const showShortcutsBtn = isHostInRoom || isFullscreenSupported();
-    return { isHostInRoom, isSoloSession, isMultiplayerHost, showShortcutsBtn };
+    return {
+      isHostInRoom,
+      isSoloSession,
+      isDailyChallenge,
+      isMultiplayerHost,
+      showShortcutsBtn,
+    };
   };
 
   const syncHostShortcutsButton = (): void => {
@@ -1631,6 +1639,7 @@ export function mountNamesisApp(
           showFullscreenShortcut: isFullscreenSupported(),
           isHost: currentCtx.isHostInRoom,
           isSoloSession: currentCtx.isSoloSession,
+          isDailyChallenge: currentCtx.isDailyChallenge,
           singleKeyShortcutsEnabled,
           onToggleSingleKeyShortcuts: (nextEnabled) => {
             setSingleKeyShortcutsEnabled(nextEnabled);

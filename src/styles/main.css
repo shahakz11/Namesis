@@ -722,7 +722,8 @@ dialog::backdrop {
   white-space: nowrap;
 }
 
-.input-screen[data-compact-mobile="true"] .input-constraint-badge {
+.input-screen[data-compact-mobile="true"] .input-constraint-badge,
+.input-screen[data-compact-mobile="true"] .input-daily-badge-wrap {
   display: none;
 }
 
@@ -920,7 +921,8 @@ dialog::backdrop {
     white-space: nowrap;
   }
 
-  .input-screen .input-constraint-badge {
+  .input-screen .input-constraint-badge,
+  .input-screen .input-daily-badge-wrap {
     display: none;
   }
 

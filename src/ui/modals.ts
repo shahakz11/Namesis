@@ -2966,6 +2966,7 @@ export interface HostShortcutsModalOptions {
   showFullscreenShortcut?: boolean;
   isHost?: boolean;
   isSoloSession?: boolean;
+  isDailyChallenge?: boolean;
   singleKeyShortcutsEnabled?: boolean;
   onToggleSingleKeyShortcuts?: (enabled: boolean) => void;
   onClose?: () => void;
@@ -2988,32 +2989,36 @@ export function openHostShortcutsModal(
   options: HostShortcutsModalOptions = {},
 ): ModalHandle {
   const isHost = options.isHost ?? true;
+  const isDailyChallenge = Boolean(options.isDailyChallenge);
+  const allowHostTimerShortcuts = isHost && !isDailyChallenge;
   const isMultiplayerHost = isHost && !options.isSoloSession;
   let singleKeyEnabled = options.singleKeyShortcutsEnabled ?? true;
 
   const rows: ShortcutRowSpec[] = [];
   if (isHost) {
-    rows.push(
-      {
-        id: "advance",
-        keys: "Space / Enter",
-        disabledKeys: "Enter",
-        descKey: "modals.shortcuts.advance",
-        singleKeyOnly: false,
-      },
-      {
-        id: "pause",
-        keys: "P",
-        descKey: "modals.shortcuts.pause",
-        singleKeyOnly: true,
-      },
-      {
-        id: "extend",
-        keys: "+ / =",
-        descKey: "modals.shortcuts.extend",
-        singleKeyOnly: true,
-      },
-    );
+    rows.push({
+      id: "advance",
+      keys: "Space / Enter",
+      disabledKeys: "Enter",
+      descKey: "modals.shortcuts.advance",
+      singleKeyOnly: false,
+    });
+    if (allowHostTimerShortcuts) {
+      rows.push(
+        {
+          id: "pause",
+          keys: "P",
+          descKey: "modals.shortcuts.pause",
+          singleKeyOnly: true,
+        },
+        {
+          id: "extend",
+          keys: "+ / =",
+          descKey: "modals.shortcuts.extend",
+          singleKeyOnly: true,
+        },
+      );
+    }
   }
 
   rows.push({
@@ -3044,7 +3049,13 @@ export function openHostShortcutsModal(
 
   const getSwitchDesc = (enabled: boolean): string =>
     isHost
-      ? t(enabled ? "modals.shortcuts.singleKeyDescOn" : "modals.shortcuts.singleKeyDescOff")
+      ? t(
+          enabled
+            ? isDailyChallenge
+              ? "modals.shortcuts.singleKeyDailyDescOn"
+              : "modals.shortcuts.singleKeyDescOn"
+            : "modals.shortcuts.singleKeyDescOff",
+        )
       : t(
           enabled
             ? "modals.shortcuts.singleKeyNonHostDescOn"
