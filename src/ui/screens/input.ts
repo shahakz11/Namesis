@@ -358,6 +358,13 @@ export function createInputScreen(
     className: "text-xs font-bold text-slate-300",
   });
 
+  const getInputFocusFallbacks = (): ReadonlyArray<HTMLElement | null | undefined> => [
+    hostControls.pauseToggleBtn,
+    hostControls.earlyFinishBtn,
+    getMainContentFallback(),
+    progressHeading,
+  ];
+
   // Sub-module controllers (bound via late-resolved getters so no circular references occur)
   const guessCard = createGuessCardController({
     initialRoom,
@@ -371,12 +378,7 @@ export function createInputScreen(
     canAcceptInput,
     canEditSubmitted,
     isRoomFinalizing: () => isRoomFinalizing,
-    getFocusFallbacks: () => [
-      hostControls.pauseToggleBtn,
-      hostControls.earlyFinishBtn,
-      getMainContentFallback(),
-      progressHeading,
-    ],
+    getFocusFallbacks: getInputFocusFallbacks,
   });
 
   const shadowGuessCard = createShadowGuessCardController({
@@ -388,6 +390,7 @@ export function createInputScreen(
     getLatestRoom: () => latestRoom,
     canAcceptInput,
     isRoomFinalizing: () => isRoomFinalizing,
+    getFocusFallbacks: getInputFocusFallbacks,
   });
 
   const hostControls = createHostRoundControls({
