@@ -39,6 +39,8 @@ export interface HealthHandlerOptions {
   uptimeSeconds?: () => number;
   getStoreMetadata?: () => RoomStoreHealthMetadata;
   getMemoryUsage?: () => NodeJS.MemoryUsage;
+  isDraining?: () => boolean;
+  isIndexHtmlReadable?: () => boolean;
   requestId?: string;
 }
 
@@ -55,6 +57,8 @@ export interface HealthLogRecord {
   readonly errorCode: string | null;
   readonly storeType?: RoomStoreHealthMetadata["type"];
   readonly storeReady?: boolean;
+  readonly draining?: boolean;
+  readonly indexHtmlReadable?: boolean;
 }
 
 export type HealthLogSink = (line: string, record: HealthLogRecord) => void;
@@ -187,7 +191,9 @@ export function handleReadyRequest(req: Request, options?: HealthHandlerOptions)
   const store = options?.getStoreMetadata
     ? options.getStoreMetadata()
     : getRoomStoreHealthMetadata(nowMs);
-  const ready = store.ready;
+  const draining = options?.isDraining ? options.isDraining() : false;
+  const indexHtmlReadable = options?.isIndexHtmlReadable ? options.isIndexHtmlReadable() : true;
+  const ready = store.ready && !draining && indexHtmlReadable;
   const status = ready ? 200 : 503;
   const level: ActiveLogLevel = ready ? "info" : "error";
   const errorCode = ready ? null : "SERVICE_UNAVAILABLE";
@@ -205,6 +211,8 @@ export function handleReadyRequest(req: Request, options?: HealthHandlerOptions)
     errorCode,
     storeType: store.type,
     storeReady: store.ready,
+    draining,
+    indexHtmlReadable,
   });
 
   const body: ReadyResponseBody = {
