@@ -155,7 +155,7 @@ describe("src/telemetry/bootBridge", () => {
     }
   });
 
-  it("immediately loads errorReporter on early reportClientError and flushes scrubbed beacons without blocking", async () => {
+  it("immediately loads errorReporter on non-boot early reportClientError and flushes scrubbed beacons without blocking", async () => {
     const originalSendBeacon = Object.getOwnPropertyDescriptor(navigator, "sendBeacon");
     const beaconCalls: Array<{ url: string; blob: Blob }> = [];
     Object.defineProperty(navigator, "sendBeacon", {
@@ -171,12 +171,12 @@ describe("src/telemetry/bootBridge", () => {
     try {
       window.localStorage.setItem("namesis_solo_nickname_v1", "BootCrashNick");
       const syncResult = reportClientError({
-        kind: "mount_error",
-        error: new Error("Mount failed for BootCrashNick reconnectToken=rtok_secret_99"),
-        phase: "boot",
+        kind: "error",
+        error: new Error("Runtime failed for BootCrashNick reconnectToken=rtok_secret_99"),
+        phase: "home",
       });
 
-      // Non-blocking: queued synchronously while dynamic import resolves
+      // Non-blocking: non-boot errors are queued synchronously while dynamic import resolves
       expect(syncResult).toBe(false);
 
       await vi.waitFor(() => {
@@ -185,8 +185,8 @@ describe("src/telemetry/bootBridge", () => {
 
       const raw = await readBlob(beaconCalls[0]!.blob);
       const payload = JSON.parse(raw) as Record<string, unknown>;
-      expect(payload["kind"]).toBe("mount_error");
-      expect(payload["phase"]).toBe("boot");
+      expect(payload["kind"]).toBe("error");
+      expect(payload["phase"]).toBe("home");
       expect(raw).not.toContain("BootCrashNick");
       expect(raw).not.toContain("rtok_secret_99");
     } finally {
@@ -296,7 +296,7 @@ describe("src/telemetry/bootBridge", () => {
     }
   });
 
-  it("drains queued client errors through the inline beacon fallback when errorReporter chunk import rejects", async () => {
+  it("drains queued non-boot client errors through the inline beacon fallback when errorReporter chunk import rejects", async () => {
     const originalSendBeacon = Object.getOwnPropertyDescriptor(navigator, "sendBeacon");
     const beaconCalls: Array<{ url: string; blob: Blob }> = [];
     Object.defineProperty(navigator, "sendBeacon", {
@@ -310,16 +310,17 @@ describe("src/telemetry/bootBridge", () => {
     });
 
     try {
+      window.localStorage.setItem("namesis_solo_nickname_v1", "QueuedPlayerNick");
       __setErrorReporterImporterForTests(() =>
         Promise.reject(new TypeError("Failed to fetch errorReporter chunk")),
       );
 
       const syncResult = reportClientError({
-        kind: "mount_error",
+        kind: "error",
         error: new Error(
-          "Mount crash clientToken=ctok_secret_42 at https://namesis.app/?room=ZZZZZ#hash",
+          "Lobby crash for QueuedPlayerNick clientToken=ctok_secret_42 at https://namesis.app/?room=ZZZZZ#hash",
         ),
-        phase: "boot",
+        phase: "room:lobby",
       });
       expect(syncResult).toBe(false);
       expect(__getBootTelemetryQueueLengthForTests()).toBe(1);
@@ -336,8 +337,9 @@ describe("src/telemetry/bootBridge", () => {
       const raw = await readBlob(beaconCalls[0]!.blob);
       const payload = JSON.parse(raw) as Record<string, unknown>;
       expect(validateTelemetryPayload(payload)).toMatchObject({ ok: true });
-      expect(payload["kind"]).toBe("mount_error");
-      expect(payload["phase"]).toBe("boot");
+      expect(payload["kind"]).toBe("error");
+      expect(payload["phase"]).toBe("room:lobby");
+      expect(raw).not.toContain("QueuedPlayerNick");
       expect(raw).not.toContain("ctok_secret_42");
       expect(raw).not.toContain("ZZZZZ");
       expect(raw).not.toContain("#hash");
@@ -415,6 +417,244 @@ describe("src/telemetry/bootBridge", () => {
         }),
       ).not.toThrow();
       expect(fetchSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      if (originalSendBeacon) {
+        Object.defineProperty(navigator, "sendBeacon", originalSendBeacon);
+      } else {
+        delete (navigator as { sendBeacon?: unknown }).sendBeacon;
+      }
+    }
+  });
+
+  it("scrubs stored nicknames, room codes, and reconnect/host tokens on inline beacons across name, message, and stack", async () => {
+    const originalSendBeacon = Object.getOwnPropertyDescriptor(navigator, "sendBeacon");
+    const beaconCalls: Array<{ url: string; blob: Blob }> = [];
+    Object.defineProperty(navigator, "sendBeacon", {
+      configurable: true,
+      value: vi.fn((url: string, data: BodyInit | null | undefined) => {
+        if (data instanceof Blob) {
+          beaconCalls.push({ url, blob: data });
+        }
+        return true;
+      }),
+    });
+
+    try {
+      window.localStorage.setItem("namesis_solo_nickname_v1", "SoloSecretNick");
+      window.localStorage.setItem(
+        "namesis_player_profile_v1",
+        JSON.stringify({ version: 1, nickname: "ProfileSecretNick", avatar: null }),
+      );
+      window.localStorage.setItem(
+        "namesis_player_session_v1",
+        JSON.stringify({
+          playerId: "p1",
+          roomCode: "RM777",
+          nickname: "LocalPlayerNick",
+          reconnectToken: "rtok_local_secret_111",
+        }),
+      );
+      window.sessionStorage.setItem(
+        "namesis_player_session_v1",
+        JSON.stringify({
+          playerId: "p2",
+          roomCode: "SS888",
+          nickname: "SessionPlayerNick",
+          reconnectToken: "rtok_session_secret_222",
+        }),
+      );
+      window.localStorage.setItem(
+        "namesis_host_session_v1",
+        JSON.stringify({
+          roomCode: "HS999",
+          hostNickname: "HostSecretNick",
+          relayHostToken: "htok_relay_secret_333",
+          playerReconnectTokens: {
+            p3: "rtok_peer_secret_444",
+            p4: "rtok_peer_secret_555",
+          },
+        }),
+      );
+
+      const err = new Error(
+        "Crash for SoloSecretNick ProfileSecretNick LocalPlayerNick SessionPlayerNick HostSecretNick in RM777 SS888 HS999 tokens rtok_local_secret_111 rtok_session_secret_222 htok_relay_secret_333 rtok_peer_secret_444 rtok_peer_secret_555 ExtraCallerSecret",
+      );
+      err.name = "Error (SoloSecretNick / RM777)";
+      err.stack = [
+        "Error: HostSecretNick htok_relay_secret_333",
+        "    at join (https://namesis.app/assets/app.js:1:1) rtok_peer_secret_555 SS888",
+      ].join("\n");
+
+      const sent = reportClientError({
+        kind: "mount_error",
+        error: err,
+        phase: "boot",
+        extraSensitiveValues: ["ExtraCallerSecret"],
+      });
+
+      expect(sent).toBe(true);
+      expect(beaconCalls).toHaveLength(1);
+      expect(__getBootTelemetryQueueLengthForTests()).toBe(0);
+
+      const raw = await readBlob(beaconCalls[0]!.blob);
+      const payload = JSON.parse(raw) as Record<string, unknown>;
+      expect(validateTelemetryPayload(payload)).toMatchObject({ ok: true });
+      expect(payload["kind"]).toBe("mount_error");
+      expect(payload["phase"]).toBe("boot");
+
+      for (const secret of [
+        "SoloSecretNick",
+        "ProfileSecretNick",
+        "LocalPlayerNick",
+        "SessionPlayerNick",
+        "HostSecretNick",
+        "RM777",
+        "SS888",
+        "HS999",
+        "rtok_local_secret_111",
+        "rtok_session_secret_222",
+        "htok_relay_secret_333",
+        "rtok_peer_secret_444",
+        "rtok_peer_secret_555",
+        "ExtraCallerSecret",
+      ]) {
+        expect(raw).not.toContain(secret);
+      }
+    } finally {
+      if (originalSendBeacon) {
+        Object.defineProperty(navigator, "sendBeacon", originalSendBeacon);
+      } else {
+        delete (navigator as { sendBeacon?: unknown }).sendBeacon;
+      }
+    }
+  });
+
+  it("sends mount_error, boot_timeout, and phase:boot crashes inline synchronously and deduplicates after attachErrorReporterModule", async () => {
+    const originalSendBeacon = Object.getOwnPropertyDescriptor(navigator, "sendBeacon");
+    const beaconCalls: Array<{ url: string; blob: Blob }> = [];
+    Object.defineProperty(navigator, "sendBeacon", {
+      configurable: true,
+      value: vi.fn((url: string, data: BodyInit | null | undefined) => {
+        if (data instanceof Blob) {
+          beaconCalls.push({ url, blob: data });
+        }
+        return true;
+      }),
+    });
+
+    try {
+      const mountInput = {
+        kind: "mount_error" as const,
+        error: new Error("Mount threw synchronously"),
+        phase: "boot" as const,
+      };
+      const bootTimeoutInput = {
+        kind: "boot_timeout" as const,
+        phase: "boot" as const,
+      };
+      const preMountErrorInput = {
+        kind: "error" as const,
+        error: new TypeError("Pre-mount window error"),
+        phase: "boot" as const,
+      };
+      const preMountRejectionInput = {
+        kind: "unhandledrejection" as const,
+        error: new Error("Pre-mount promise rejection"),
+        phase: "boot" as const,
+      };
+
+      expect(reportClientError(mountInput)).toBe(true);
+      expect(reportClientError(bootTimeoutInput)).toBe(true);
+      expect(reportClientError(preMountErrorInput)).toBe(true);
+      expect(reportClientError(preMountRejectionInput)).toBe(true);
+      expect(__getBootTelemetryQueueLengthForTests()).toBe(0);
+      expect(beaconCalls).toHaveLength(4);
+
+      const payloads = await Promise.all(
+        beaconCalls.map(async (c) => JSON.parse(await readBlob(c.blob)) as Record<string, unknown>),
+      );
+      expect(payloads.map((p) => p["kind"])).toEqual([
+        "mount_error",
+        "boot_timeout",
+        "error",
+        "unhandledrejection",
+      ]);
+
+      // Once errorReporter attaches, re-reporting any already-sent inline fingerprint must be skipped
+      attachErrorReporterModule(reportClientErrorDirect);
+      expect(reportClientError(mountInput)).toBe(false);
+      expect(reportClientError(bootTimeoutInput)).toBe(false);
+      expect(reportClientError(preMountErrorInput)).toBe(false);
+      expect(reportClientError(preMountRejectionInput)).toBe(false);
+      expect(reportClientErrorDirect(mountInput)).toBe(false);
+      expect(beaconCalls).toHaveLength(4);
+
+      // Distinct post-hydration errors still report normally
+      expect(
+        reportClientError({
+          kind: "error",
+          error: new Error("New post-hydration error"),
+          phase: "home",
+        }),
+      ).toBe(true);
+      expect(beaconCalls).toHaveLength(5);
+    } finally {
+      if (originalSendBeacon) {
+        Object.defineProperty(navigator, "sendBeacon", originalSendBeacon);
+      } else {
+        delete (navigator as { sendBeacon?: unknown }).sendBeacon;
+      }
+    }
+  });
+
+  it("survives restricted and corrupted storage when sending inline boot error beacons", async () => {
+    const originalSendBeacon = Object.getOwnPropertyDescriptor(navigator, "sendBeacon");
+    const beaconCalls: Array<{ url: string; blob: Blob }> = [];
+    Object.defineProperty(navigator, "sendBeacon", {
+      configurable: true,
+      value: vi.fn((url: string, data: BodyInit | null | undefined) => {
+        if (data instanceof Blob) {
+          beaconCalls.push({ url, blob: data });
+        }
+        return true;
+      }),
+    });
+
+    try {
+      // 1. Corrupted JSON in storage keys
+      window.localStorage.setItem("namesis_player_profile_v1", "{not valid json");
+      window.localStorage.setItem("namesis_player_session_v1", "[broken");
+      window.sessionStorage.setItem("namesis_player_session_v1", "undefined");
+      window.localStorage.setItem("namesis_host_session_v1", "{{corrupt}}");
+
+      expect(
+        reportClientError({
+          kind: "mount_error",
+          error: new Error("Mount crash with corrupted storage"),
+          phase: "boot",
+        }),
+      ).toBe(true);
+      expect(beaconCalls).toHaveLength(1);
+
+      // 2. Blocked storage throwing SecurityError
+      vi.spyOn(Storage.prototype, "getItem").mockImplementation(() => {
+        throw new DOMException("Storage disabled", "SecurityError");
+      });
+
+      expect(
+        reportClientError({
+          kind: "error",
+          error: new Error("Pre-mount crash with restricted storage"),
+          phase: "boot",
+        }),
+      ).toBe(true);
+      expect(beaconCalls).toHaveLength(2);
+
+      const raw = await readBlob(beaconCalls[1]!.blob);
+      const payload = JSON.parse(raw) as Record<string, unknown>;
+      expect(validateTelemetryPayload(payload)).toMatchObject({ ok: true });
+      expect(payload["kind"]).toBe("error");
+      expect(payload["phase"]).toBe("boot");
     } finally {
       if (originalSendBeacon) {
         Object.defineProperty(navigator, "sendBeacon", originalSendBeacon);
