@@ -1,0 +1,160 @@
+/**
+ * Idle background prefetch controller for deferred English i18n catalog and
+ * optional US names dataset chunks.
+ */
+
+import { getLoadedNamesDb, getLoadedNamesTable } from "@/data/namesMeta";
+import { ensureDeferredEnglishCatalog, getLocale, isDeferredEnglishCatalogLoaded } from "@/i18n";
+import type { GameCountry } from "@/types";
+import { databaseLoader } from "../loaders/engineLoaders";
+
+interface IdlePrefetchDeps {
+  isDisposed: () => boolean;
+  getSelectedHomeCountry: () => GameCountry;
+  isOnline: () => boolean;
+}
+
+interface IdlePrefetchController {
+  prefetchDeferredEnglishIfNeeded: () => void;
+  scheduleDeferredEnglishIdlePrefetch: () => void;
+  scheduleUsDatasetIdlePrefetch: () => void;
+  cancelUsDatasetIdlePrefetch: () => void;
+  dispose: () => void;
+}
+
+function isSaveDataEnabled(): boolean {
+  try {
+    return (
+      typeof navigator !== "undefined" &&
+      (navigator as Navigator & { connection?: { saveData?: boolean } }).connection?.saveData ===
+        true
+    );
+  } catch {
+    // benign-catch: ignore unsupported navigator.connection
+    return false;
+  }
+}
+
+function isUsDatasetLoaded(): boolean {
+  return Boolean(
+    getLoadedNamesDb("US") ||
+      getLoadedNamesTable("US") ||
+      databaseLoader.get()?.getLoadedNameDatabase("US"),
+  );
+}
+
+export function createIdlePrefetchController(deps: IdlePrefetchDeps): IdlePrefetchController {
+  let deferredEnIdleCancel: (() => void) | null = null;
+  let usDatasetIdleCancel: (() => void) | null = null;
+
+  const prefetchDeferredEnglishIfNeeded = (): void => {
+    if (getLocale() !== "en" || isDeferredEnglishCatalogLoaded()) {
+      return;
+    }
+    void ensureDeferredEnglishCatalog().catch(() => {
+      // benign-catch: best-effort deferred English catalog prefetch; retried on demand
+    });
+  };
+
+  const cancelDeferredEnglishIdlePrefetch = (): void => {
+    deferredEnIdleCancel?.();
+    deferredEnIdleCancel = null;
+  };
+
+  const scheduleDeferredEnglishIdlePrefetch = (): void => {
+    if (
+      deps.isDisposed() ||
+      deferredEnIdleCancel ||
+      getLocale() !== "en" ||
+      isDeferredEnglishCatalogLoaded()
+    ) {
+      return;
+    }
+    const run = (): void => {
+      deferredEnIdleCancel = null;
+      if (deps.isDisposed()) return;
+      prefetchDeferredEnglishIfNeeded();
+    };
+    const ric = window.requestIdleCallback;
+    const cic = window.cancelIdleCallback;
+    if (typeof ric === "function" && typeof cic === "function") {
+      const idleId = ric(run, { timeout: 2500 });
+      deferredEnIdleCancel = () => {
+        cic(idleId);
+      };
+      return;
+    }
+    const timerId = window.setTimeout(run, 1500);
+    deferredEnIdleCancel = () => {
+      window.clearTimeout(timerId);
+    };
+  };
+
+  const cancelUsDatasetIdlePrefetch = (): void => {
+    usDatasetIdleCancel?.();
+    usDatasetIdleCancel = null;
+  };
+
+  const prefetchUsDatasetIfNeeded = (): void => {
+    if (
+      deps.isDisposed() ||
+      deps.getSelectedHomeCountry() !== "US" ||
+      !deps.isOnline() ||
+      isSaveDataEnabled() ||
+      isUsDatasetLoaded()
+    ) {
+      return;
+    }
+    const cachedDbMod = databaseLoader.get();
+    const loadPromise = cachedDbMod
+      ? cachedDbMod.loadNameDatabaseForCountry("US")
+      : databaseLoader.load().then((dbMod) => dbMod.loadNameDatabaseForCountry("US"));
+    void loadPromise.catch(() => {
+      // benign-catch: best-effort idle US dataset prefetch; failed promises clear only "US" for later retries
+    });
+  };
+
+  const scheduleUsDatasetIdlePrefetch = (): void => {
+    if (
+      deps.isDisposed() ||
+      usDatasetIdleCancel ||
+      deps.getSelectedHomeCountry() !== "US" ||
+      !deps.isOnline() ||
+      isSaveDataEnabled() ||
+      isUsDatasetLoaded()
+    ) {
+      return;
+    }
+    const run = (): void => {
+      usDatasetIdleCancel = null;
+      if (deps.isDisposed()) return;
+      prefetchUsDatasetIfNeeded();
+    };
+    const ric = window.requestIdleCallback;
+    const cic = window.cancelIdleCallback;
+    if (typeof ric === "function" && typeof cic === "function") {
+      const idleId = ric(run, { timeout: 2500 });
+      usDatasetIdleCancel = () => {
+        cic(idleId);
+      };
+      return;
+    }
+    const timerId = window.setTimeout(run, 1500);
+    usDatasetIdleCancel = () => {
+      window.clearTimeout(timerId);
+    };
+  };
+
+  const dispose = (): void => {
+    cancelDeferredEnglishIdlePrefetch();
+    cancelUsDatasetIdlePrefetch();
+  };
+
+  return {
+    prefetchDeferredEnglishIfNeeded,
+    scheduleDeferredEnglishIdlePrefetch,
+    scheduleUsDatasetIdlePrefetch,
+    cancelUsDatasetIdlePrefetch,
+    dispose,
+  };
+}

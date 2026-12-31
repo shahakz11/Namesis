@@ -35,7 +35,7 @@ import {
   type ShareActionRowHandle,
   type ShareIntentPayload,
 } from "../../shareIntents";
-import type { ToastOptions } from "../../toastController";
+import type { ToastOptions } from "../../shell/toastController";
 import {
   formatCustomModeBadgeText,
   type LobbyConstraintMode,
