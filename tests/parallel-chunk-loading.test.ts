@@ -27,23 +27,24 @@ import * as nameInsightsCard from "@/ui/components/nameInsightsCard";
 import * as reactions from "@/ui/components/reactions";
 import * as soloCareerStrip from "@/ui/components/soloCareerStrip";
 import * as hostTransportBridge from "@/ui/hostTransportBridge";
+import { registerLoadedDeferredModules, resetLoadedDeferredModules } from "@/ui/lazyModules";
+import { nameInsightsCardLoader } from "@/ui/loaders/componentLoaders";
 import {
   constraintsLoader,
   dailyEngineLoader,
   databaseLoader,
+  nameInsightsDataLoader,
+  roomEngineLoader,
+  scoringLoader,
+} from "@/ui/loaders/engineLoaders";
+import {
   hostTransportBridgeLoader,
   hostTransportLoader,
   inputScreenLoader,
   lobbyScreenLoader,
-  nameInsightsCardLoader,
-  nameInsightsDataLoader,
-  registerLoadedDeferredModules,
-  resetLoadedDeferredModules,
   resultsScreenLoader,
-  roomEngineLoader,
-  scoringLoader,
-  sessionControllerLoader,
-} from "@/ui/lazyModules";
+} from "@/ui/loaders/screenLoaders";
+import { sessionControllerLoader } from "@/ui/loaders/sessionLoaders";
 import * as modals from "@/ui/modals";
 import * as pwaInstall from "@/ui/pwaInstall";
 import * as countdown from "@/ui/screens/countdown";

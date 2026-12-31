@@ -5,8 +5,9 @@ import {
   type LogLevel,
   mapLogLevelToSeverity,
 } from "./logger.js";
-import { resolveRequestId } from "./relayLogger.js";
+import { logRelayDiagnostic, resolveRequestId } from "./relayLogger.js";
 import {
+  checkRoomStoreHealthMetadata,
   getRelayOperationalCounters,
   getRoomStoreHealthMetadata,
   type RelayOperationalCounters,
@@ -49,7 +50,7 @@ interface HealthOperationalCounters extends RelayOperationalCounters {
 interface HealthHandlerOptions {
   now?: () => number;
   uptimeSeconds?: () => number;
-  getStoreMetadata?: () => RoomStoreHealthMetadata;
+  getStoreMetadata?: () => RoomStoreHealthMetadata | Promise<RoomStoreHealthMetadata>;
   getOperationalCounters?: () => HealthOperationalCounters;
   getMemoryUsage?: () => NodeJS.MemoryUsage;
   isDraining?: () => boolean;
@@ -154,6 +155,14 @@ function emitMethodNotAllowed(
   });
 }
 
+function isPromiseLike<T>(value: T | PromiseLike<T>): value is PromiseLike<T> {
+  return (
+    value !== null &&
+    (typeof value === "object" || typeof value === "function") &&
+    typeof (value as { then?: unknown }).then === "function"
+  );
+}
+
 export default function handleHealthRequest(
   req: Request,
   options?: HealthHandlerOptions,
@@ -168,9 +177,20 @@ export default function handleHealthRequest(
   }
 
   const uptimeSeconds = resolveUptimeSeconds(options);
-  const store = options?.getStoreMetadata
-    ? options.getStoreMetadata()
-    : getRoomStoreHealthMetadata(nowMs);
+  let store: RoomStoreHealthMetadata;
+  if (options?.getStoreMetadata) {
+    const provided = options.getStoreMetadata();
+    if (isPromiseLike(provided)) {
+      Promise.resolve(provided).catch(() => {
+        // benign-catch: liveness endpoint stays synchronous and ignores async store probe rejections
+      });
+      store = getRoomStoreHealthMetadata(nowMs);
+    } else {
+      store = provided;
+    }
+  } else {
+    store = getRoomStoreHealthMetadata(nowMs);
+  }
   const counters = readOperationalCounters(options);
   const level: ActiveLogLevel = "info";
 
@@ -212,7 +232,10 @@ export default function handleHealthRequest(
   });
 }
 
-export function handleReadyRequest(req: Request, options?: HealthHandlerOptions): Response {
+export async function handleReadyRequest(
+  req: Request,
+  options?: HealthHandlerOptions,
+): Promise<Response> {
   const method = req.method.toUpperCase();
   const requestId = resolveRequestId(options?.requestId, req.headers.get("x-request-id"));
   const nowMs = options?.now ? options.now() : Date.now();
@@ -223,9 +246,21 @@ export function handleReadyRequest(req: Request, options?: HealthHandlerOptions)
   }
 
   const uptimeSeconds = resolveUptimeSeconds(options);
-  const store = options?.getStoreMetadata
-    ? options.getStoreMetadata()
-    : getRoomStoreHealthMetadata(nowMs);
+  let store: RoomStoreHealthMetadata;
+  try {
+    store = options?.getStoreMetadata
+      ? await options.getStoreMetadata()
+      : await checkRoomStoreHealthMetadata(nowMs);
+  } catch (err) {
+    logRelayDiagnostic("health.ready.store_probe", err, {
+      reason: "store_health_probe_rejected",
+    });
+    const fallback = getRoomStoreHealthMetadata(nowMs);
+    store = {
+      ...fallback,
+      ready: false,
+    };
+  }
   const counters = readOperationalCounters(options);
   const memory = readProcessMemoryDiagnostics(options?.getMemoryUsage);
   const draining = options?.isDraining ? options.isDraining() : false;

@@ -31,7 +31,7 @@ import {
   type AppHostTransportContext,
   createAppHostTransportWithBridge,
 } from "./hostTransportBridge";
-import { roomEngineLoader } from "./lazyModules";
+import { roomEngineLoader } from "./loaders/engineLoaders";
 import { createHomeScreen } from "./screens/home";
 import { createLobbyScreen } from "./screens/lobby";
 

@@ -18,6 +18,9 @@ coverage/
 /shared/
 /docs/
 /tests/
+/e2e/
+/playwright-report/
+/test-results/
 /server/
 /public/
 /scripts/
@@ -25,6 +28,7 @@ coverage/
 /.husky/
 /index.html
 /vite.config.ts
+/playwright.config.ts
 /vercel.json
 /biome.json
 /tsconfig.json
