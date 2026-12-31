@@ -2,19 +2,28 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   type ActiveLogLevel,
+  type BaseStructuredLogRecord,
   createStructuredLogger,
+  getActiveTraceContext,
   LOG_LEVEL_WEIGHT,
+  parseCloudTraceContext,
   parseLogLevel,
+  resolveGoogleCloudProjectId,
+  runWithTraceContext,
 } from "./logger.js";
 
-interface TestLogRecord {
+interface TestLogRecord extends BaseStructuredLogRecord {
   readonly level: ActiveLogLevel;
   readonly event: string;
   readonly detail?: string;
 }
 
 describe("server/logger", () => {
-  const trackedEnvKeys = ["TEST_PRIMARY_LOG_LEVEL", "TEST_FALLBACK_LOG_LEVEL"] as const;
+  const trackedEnvKeys = [
+    "TEST_PRIMARY_LOG_LEVEL",
+    "TEST_FALLBACK_LOG_LEVEL",
+    "GOOGLE_CLOUD_PROJECT",
+  ] as const;
   const savedEnv = new Map<string, string | undefined>();
 
   for (const key of trackedEnvKeys) {
@@ -158,5 +167,123 @@ describe("server/logger", () => {
     });
 
     expect(() => logger.emit({ level: "error", event: "safe-emit" })).not.toThrow();
+  });
+
+  it("strictly parses valid X-Cloud-Trace-Context headers and rejects malformed or injection inputs", () => {
+    expect(parseCloudTraceContext("105445aa7843bc8bf206b12000100000/1234567890;o=1")).toEqual({
+      traceId: "105445aa7843bc8bf206b12000100000",
+      spanId: "1234567890",
+      traceSampled: true,
+    });
+    expect(parseCloudTraceContext("  ABCDEF0123456789ABCDEF0123456789/42;o=0  ")).toEqual({
+      traceId: "abcdef0123456789abcdef0123456789",
+      spanId: "42",
+      traceSampled: false,
+    });
+    expect(parseCloudTraceContext("105445aa7843bc8bf206b12000100000;o=1")).toEqual({
+      traceId: "105445aa7843bc8bf206b12000100000",
+      traceSampled: true,
+    });
+    expect(parseCloudTraceContext("105445aa7843bc8bf206b12000100000")).toEqual({
+      traceId: "105445aa7843bc8bf206b12000100000",
+      traceSampled: false,
+    });
+    expect(
+      parseCloudTraceContext([
+        "105445aa7843bc8bf206b12000100000/18446744073709551615;o=1",
+        "ignored",
+      ]),
+    ).toEqual({
+      traceId: "105445aa7843bc8bf206b12000100000",
+      spanId: "18446744073709551615",
+      traceSampled: true,
+    });
+
+    // Reject malformed, empty, all-zero, overflow, or injection attempts
+    expect(parseCloudTraceContext(undefined)).toBeNull();
+    expect(parseCloudTraceContext(null)).toBeNull();
+    expect(parseCloudTraceContext("")).toBeNull();
+    expect(parseCloudTraceContext("00000000000000000000000000000000/1;o=1")).toBeNull();
+    expect(parseCloudTraceContext("short-trace-id/1;o=1")).toBeNull();
+    expect(parseCloudTraceContext("105445aa7843bc8bf206b12000100000/notanumber;o=1")).toBeNull();
+    expect(
+      parseCloudTraceContext("105445aa7843bc8bf206b12000100000/18446744073709551616;o=1"),
+    ).toBeNull();
+    expect(parseCloudTraceContext("105445aa7843bc8bf206b12000100000/1;o=2")).toBeNull();
+    expect(
+      parseCloudTraceContext('105445aa7843bc8bf206b12000100000/1;o=1\n{"injected":true}'),
+    ).toBeNull();
+    expect(parseCloudTraceContext("105445aa7843bc8bf206b12000100000/../evil")).toBeNull();
+
+    expect(resolveGoogleCloudProjectId("famous-continuum-5c43l")).toBe("famous-continuum-5c43l");
+    expect(resolveGoogleCloudProjectId("bad/project\nid")).toBeNull();
+    expect(resolveGoogleCloudProjectId("   ")).toBeNull();
+  });
+
+  it("attaches Cloud Trace fields inside runWithTraceContext when GOOGLE_CLOUD_PROJECT is valid, and omits them when absent or malformed", async () => {
+    const logger = createStructuredLogger<TestLogRecord>(["TEST_PRIMARY_LOG_LEVEL"]);
+    const records: TestLogRecord[] = [];
+    logger.setSinkForTests((_line, record) => records.push(record));
+
+    process.env["GOOGLE_CLOUD_PROJECT"] = "famous-continuum-5c43l";
+    const ctx = parseCloudTraceContext("105445aa7843bc8bf206b12000100000/987654321;o=1");
+
+    await runWithTraceContext(ctx, async () => {
+      expect(getActiveTraceContext()).toEqual(ctx);
+      await Promise.resolve();
+      logger.emit({ level: "info", event: "traced.event" });
+    });
+
+    expect(getActiveTraceContext()).toBeUndefined();
+    expect(records[0]).toMatchObject({
+      level: "info",
+      severity: "INFO",
+      event: "traced.event",
+      "logging.googleapis.com/trace":
+        "projects/famous-continuum-5c43l/traces/105445aa7843bc8bf206b12000100000",
+      "logging.googleapis.com/spanId": "987654321",
+      "logging.googleapis.com/trace_sampled": true,
+    });
+
+    // Without spanId, spanId field is omitted while trace and trace_sampled are still attached
+    const ctxNoSpan = parseCloudTraceContext("abcdef0123456789abcdef0123456789;o=0");
+    runWithTraceContext(ctxNoSpan, () => {
+      logger.emit({ level: "info", event: "traced.no-span" });
+    });
+    expect(records[1]).toMatchObject({
+      event: "traced.no-span",
+      "logging.googleapis.com/trace":
+        "projects/famous-continuum-5c43l/traces/abcdef0123456789abcdef0123456789",
+      "logging.googleapis.com/trace_sampled": false,
+    });
+    expect(records[1]?.["logging.googleapis.com/spanId"]).toBeUndefined();
+
+    // Missing GOOGLE_CLOUD_PROJECT omits trace fields
+    delete process.env["GOOGLE_CLOUD_PROJECT"];
+    runWithTraceContext(ctx, () => {
+      logger.emit({ level: "info", event: "no-project" });
+    });
+    expect(records[2]?.["logging.googleapis.com/trace"]).toBeUndefined();
+    expect(records[2]?.["logging.googleapis.com/spanId"]).toBeUndefined();
+    expect(records[2]?.["logging.googleapis.com/trace_sampled"]).toBeUndefined();
+
+    // Malformed GOOGLE_CLOUD_PROJECT omits trace fields safely
+    process.env["GOOGLE_CLOUD_PROJECT"] = "evil/project\ninjection";
+    runWithTraceContext(ctx, () => {
+      logger.emit({ level: "info", event: "bad-project" });
+    });
+    expect(records[3]?.["logging.googleapis.com/trace"]).toBeUndefined();
+
+    // Malformed manually constructed trace context omits trace fields safely
+    process.env["GOOGLE_CLOUD_PROJECT"] = "famous-continuum-5c43l";
+    runWithTraceContext({ traceId: "not-hex\ninjected", spanId: "abc", traceSampled: true }, () => {
+      logger.emit({ level: "info", event: "bad-context" });
+    });
+    expect(records[4]?.["logging.googleapis.com/trace"]).toBeUndefined();
+    expect(records[4]?.["logging.googleapis.com/spanId"]).toBeUndefined();
+
+    // Outside trace context omits trace fields
+    logger.emit({ level: "info", event: "outside-context" });
+    expect(records[5]?.["logging.googleapis.com/trace"]).toBeUndefined();
   });
 });
