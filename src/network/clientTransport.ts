@@ -278,6 +278,7 @@ export function createClientTransport(
     httpStatus?: number;
     errorCode?: string;
     rttMs?: number;
+    requestId?: string;
   }
 
   function emitOfflineDiagnostic(
@@ -294,6 +295,7 @@ export function createClientTransport(
       httpStatus: meta?.httpStatus,
       errorCode: meta?.errorCode,
       rttMs: meta?.rttMs,
+      requestId: meta?.requestId,
     });
   }
 
@@ -978,6 +980,7 @@ export function createClientTransport(
     httpStatus?: number;
     errorCode?: string;
     rttMs?: number;
+    requestId?: string;
   }): void {
     relayConsecutiveErrors += 1;
     emitDiagnostic(buildRelayPollFailedPayload(relayConsecutiveErrors, meta));
@@ -987,6 +990,7 @@ export function createClientTransport(
         httpStatus: meta?.httpStatus,
         errorCode: meta?.errorCode,
         rttMs: meta?.rttMs,
+        requestId: meta?.requestId,
       });
     }
   }
@@ -1007,11 +1011,13 @@ export function createClientTransport(
     const token = relayClientToken;
     const ackBatch = relayPendingAckIds.slice();
     await relayPoll.run(async () => {
+      let pollRequestId: string | undefined;
       try {
         const {
           response: res,
           rttMs,
           httpStatus,
+          requestId,
         } = await postRelayJsonWithTiming(
           transportOptions.relayFetch,
           transportOptions.relayEndpoint,
@@ -1026,13 +1032,14 @@ export function createClientTransport(
             ...(hasJoinedOnce && lastSyncVersion >= 0 ? { sinceVersion: lastSyncVersion } : {}),
           },
         );
+        pollRequestId = requestId;
 
         if (disposed || kicked || leftIntentionally || !relayMode || targetCode !== roomCode) {
           return;
         }
 
         if (!res) {
-          recordRelayPollFailure({ rttMs, errorCode: "NETWORK_ERROR" });
+          recordRelayPollFailure({ rttMs, errorCode: "NETWORK_ERROR", requestId });
           return;
         }
 
@@ -1045,6 +1052,7 @@ export function createClientTransport(
                 httpStatus: 404,
                 errorCode: "ROOM_NOT_FOUND",
                 rttMs,
+                requestId,
               });
               return;
             }
@@ -1054,7 +1062,7 @@ export function createClientTransport(
         }
 
         if (!res.ok) {
-          recordRelayPollFailure({ httpStatus, rttMs });
+          recordRelayPollFailure({ httpStatus, rttMs, requestId });
           return;
         }
 
@@ -1170,8 +1178,9 @@ export function createClientTransport(
           transportMode: "relay",
           errorKind: classifyErrorKind(err),
           errorCode: "POLL_EXCEPTION",
+          ...(pollRequestId ? { requestId: pollRequestId } : {}),
         });
-        recordRelayPollFailure({ errorCode: "POLL_EXCEPTION" });
+        recordRelayPollFailure({ errorCode: "POLL_EXCEPTION", requestId: pollRequestId });
       }
     });
   }
@@ -1206,6 +1215,7 @@ export function createClientTransport(
         response: res,
         rttMs,
         httpStatus,
+        requestId,
       } = await postRelayJsonWithTiming(
         transportOptions.relayFetch,
         transportOptions.relayEndpoint,
@@ -1290,6 +1300,7 @@ export function createClientTransport(
               httpStatus: 429,
               errorCode: "ROOM_FULL",
               rttMs,
+              requestId,
               terminalStatus: "error",
             });
             connectTimer = clearTimer(connectTimer);
@@ -1312,6 +1323,7 @@ export function createClientTransport(
                 httpStatus: 404,
                 errorCode: "ROOM_NOT_FOUND",
                 rttMs,
+                requestId,
               });
               return;
             }
@@ -1321,6 +1333,7 @@ export function createClientTransport(
               httpStatus: 404,
               errorCode: "ROOM_NOT_FOUND",
               rttMs,
+              requestId,
               terminalStatus: "error",
             });
             connectTimer = clearTimer(connectTimer);
@@ -1341,6 +1354,7 @@ export function createClientTransport(
           mode: "relay",
           httpStatus,
           rttMs,
+          requestId,
           errorCode: res ? undefined : "NETWORK_ERROR",
         });
         return;
@@ -1360,6 +1374,7 @@ export function createClientTransport(
         reason: fallbackReason,
         httpStatus,
         rttMs,
+        requestId,
       });
 
       // Relay unavailable on this host -> seamlessly fall back to PeerJS P2P

@@ -59,6 +59,7 @@ describe("src/telemetry/transportDiagnostics", () => {
         reason: "relay_http_error",
         httpStatus: 503,
         rttMs: 142.4,
+        requestId: "req-fb-001",
       },
       {
         ts: 1002,
@@ -70,6 +71,7 @@ describe("src/telemetry/transportDiagnostics", () => {
         httpStatus: 500,
         errorCode: "INTERNAL_ERROR",
         rttMs: 88,
+        requestId: "req-open-002",
         terminalStatus: "offline",
       },
       {
@@ -82,6 +84,7 @@ describe("src/telemetry/transportDiagnostics", () => {
         httpStatus: 502,
         errorCode: "BAD_GATEWAY",
         rttMs: 210,
+        requestId: "req-poll-003",
         consecutiveErrors: 2,
       },
       {
@@ -89,6 +92,7 @@ describe("src/telemetry/transportDiagnostics", () => {
         role: "client",
         mode: "peer",
         hasRoomCode: true,
+        roomIdHash: "r_1111222233334444",
         kind: "peer_error",
         source: "connection",
         peerErrorType: "network",
@@ -99,6 +103,7 @@ describe("src/telemetry/transportDiagnostics", () => {
         role: "client",
         mode: "peer",
         hasRoomCode: true,
+        roomIdHash: "r_5555666677778888",
         kind: "connect_timeout",
         timeoutMs: 8000,
         reconnectCount: 2,
@@ -108,12 +113,14 @@ describe("src/telemetry/transportDiagnostics", () => {
         role: "client",
         mode: "relay",
         hasRoomCode: true,
+        roomIdHash: "r_9999aaaabbbbcccc",
         kind: "offline",
         reason: "relay_poll_failed",
         reconnectCount: 3,
         httpStatus: 504,
         errorCode: "GATEWAY_TIMEOUT",
         rttMs: 410,
+        requestId: "req-off-006",
       },
     ];
 
@@ -134,6 +141,8 @@ describe("src/telemetry/transportDiagnostics", () => {
         reason: "relay_http_error",
         httpStatus: 503,
         rttMs: 142.4,
+        roomIdHash: "r_1234567890abcdef",
+        requestId: "req-fb-001",
         recoverable: true,
       },
     });
@@ -149,6 +158,8 @@ describe("src/telemetry/transportDiagnostics", () => {
         httpStatus: 500,
         errorCode: "INTERNAL_ERROR",
         rttMs: 88,
+        roomIdHash: "r_1234567890abcdef",
+        requestId: "req-open-002",
         recoverable: false,
       },
     });
@@ -165,6 +176,8 @@ describe("src/telemetry/transportDiagnostics", () => {
         errorCode: "BAD_GATEWAY",
         rttMs: 210,
         attempt: 2,
+        roomIdHash: "r_abcdef1234567890",
+        requestId: "req-poll-003",
         recoverable: true,
       },
     });
@@ -180,6 +193,7 @@ describe("src/telemetry/transportDiagnostics", () => {
         errorCode: "network",
         source: "connection",
         attempt: 1,
+        roomIdHash: "r_1111222233334444",
         recoverable: true,
       },
     });
@@ -193,6 +207,7 @@ describe("src/telemetry/transportDiagnostics", () => {
         transportMode: "peer",
         reason: "connect_timeout",
         attempt: 2,
+        roomIdHash: "r_5555666677778888",
         recoverable: true,
       },
     });
@@ -209,6 +224,8 @@ describe("src/telemetry/transportDiagnostics", () => {
         errorCode: "GATEWAY_TIMEOUT",
         rttMs: 410,
         attempt: 3,
+        roomIdHash: "r_9999aaaabbbbcccc",
+        requestId: "req-off-006",
         recoverable: false,
       },
     });
@@ -217,7 +234,6 @@ describe("src/telemetry/transportDiagnostics", () => {
       for (const key of Object.keys(record.metadata)) {
         expect(ALLOWED_KEY_SET.has(key)).toBe(true);
       }
-      expect(record.metadata).not.toHaveProperty("roomIdHash");
       expect(record.metadata).not.toHaveProperty("roomCode");
       expect(record.metadata).not.toHaveProperty("nickname");
       expect(record.metadata).not.toHaveProperty("token");
@@ -246,11 +262,55 @@ describe("src/telemetry/transportDiagnostics", () => {
     });
 
     expect(records).toHaveLength(1);
+    expect(records[0]?.metadata.roomIdHash).toBe("r_deadbeef12345678");
     const serialized = JSON.stringify(records[0]);
     expect(serialized).not.toContain("ABCDE");
     expect(serialized).not.toContain("SecretPlayer");
     expect(serialized).not.toContain("tok_12345");
-    expect(serialized).not.toContain("r_deadbeef12345678");
+    bridge.dispose();
+  });
+
+  it("includes roomIdHash in burstKey so distinct rooms do not throttle each other", () => {
+    const records: DiagnosticRecord[] = [];
+    registerDiagnosticSink((record) => records.push(record));
+
+    let currentMs = 1_000;
+    const bridge = createTransportDiagnosticBridge({
+      throttleWindowMs: 10_000,
+      now: () => currentMs,
+      attachLifecycleListeners: false,
+    });
+
+    bridge.onDiagnostic({
+      ts: currentMs,
+      role: "host",
+      mode: "relay",
+      hasRoomCode: true,
+      roomIdHash: "r_1111111111111111",
+      kind: "relay_poll_failed",
+      httpStatus: 503,
+      errorCode: "UPSTREAM_503",
+      consecutiveErrors: 1,
+      requestId: "req-room-a",
+    });
+
+    currentMs += 100;
+    bridge.onDiagnostic({
+      ts: currentMs,
+      role: "host",
+      mode: "relay",
+      hasRoomCode: true,
+      roomIdHash: "r_2222222222222222",
+      kind: "relay_poll_failed",
+      httpStatus: 503,
+      errorCode: "UPSTREAM_503",
+      consecutiveErrors: 1,
+      requestId: "req-room-b",
+    });
+
+    expect(records).toHaveLength(2);
+    expect(records[0]?.metadata.roomIdHash).toBe("r_1111111111111111");
+    expect(records[1]?.metadata.roomIdHash).toBe("r_2222222222222222");
     bridge.dispose();
   });
 

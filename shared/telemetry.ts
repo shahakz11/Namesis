@@ -6,7 +6,9 @@
  * Runtime-neutral ES2022 only: no DOM globals, no Node built-ins.
  */
 
-import type { RumScreenPhase } from "./rum.js";
+import { type RumScreenPhase, SAFE_SESSION_ID_REGEX } from "./rum.js";
+
+export { SAFE_SESSION_ID_REGEX };
 
 export type TelemetryClientErrorKind =
   "error" | "unhandledrejection" | "preload_error" | "mount_error" | "boot_timeout";
@@ -31,6 +33,8 @@ export const ALLOWED_DIAGNOSTIC_METADATA_KEYS = [
   "source",
   "component",
   "recoverable",
+  "roomIdHash",
+  "requestId",
 ] as const;
 
 export type TelemetryDiagnosticMetadataKey = (typeof ALLOWED_DIAGNOSTIC_METADATA_KEYS)[number];
@@ -44,6 +48,7 @@ export type TelemetryAppPhase = "boot" | RumScreenPhase | "unknown";
 export interface TelemetryPayloadBase<TKind extends TelemetryErrorKind = TelemetryErrorKind> {
   readonly v: 1;
   readonly kind: TKind;
+  readonly sessionId?: string;
   readonly name: string;
   readonly message: string;
   readonly stack?: string;
@@ -89,6 +94,8 @@ export const VALID_TELEMETRY_APP_PHASES: ReadonlySet<string> = new Set<Telemetry
 
 export const SAFE_RELEASE_REGEX = /^[A-Za-z0-9._-]{1,64}$/;
 export const SAFE_SCOPE_REGEX = /^[A-Za-z0-9._:-]{1,80}$/;
+export const SAFE_REQUEST_ID_REGEX = /^[A-Za-z0-9._-]{1,120}$/;
+export const SAFE_ROOM_ID_HASH_REGEX = /^r_[0-9a-f]{16}$/;
 
 export const MAX_TELEMETRY_NAME_LENGTH = 120;
 export const MAX_TELEMETRY_MESSAGE_LENGTH = 1000;

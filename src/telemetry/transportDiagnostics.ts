@@ -19,6 +19,7 @@ import type {
 } from "@/network/protocol";
 import { type DiagnosticContext, reportDiagnostic } from "@/telemetry/diagnostics";
 import { flushRumQueue, type RumTransportRttSummary, recordTransportRtt } from "@/telemetry/rum";
+import { SAFE_REQUEST_ID_REGEX, SAFE_ROOM_ID_HASH_REGEX } from "../../shared/telemetry.js";
 
 export const DEFAULT_TRANSPORT_DIAGNOSTIC_THROTTLE_MS = 10_000;
 export const DEFAULT_TRANSPORT_RTT_WINDOW_SIZE = 20;
@@ -76,6 +77,18 @@ function sanitizeAttempt(value: number | undefined): number | undefined {
   return value;
 }
 
+function sanitizeRoomIdHash(value: string | undefined): string | undefined {
+  if (typeof value !== "string") return undefined;
+  const trimmed = value.trim();
+  return SAFE_ROOM_ID_HASH_REGEX.test(trimmed) ? trimmed : undefined;
+}
+
+function sanitizeRequestId(value: string | undefined): string | undefined {
+  if (typeof value !== "string") return undefined;
+  const trimmed = value.trim();
+  return SAFE_REQUEST_ID_REGEX.test(trimmed) ? trimmed : undefined;
+}
+
 function summarizeRttBucket(bucket: RttBucket): RumTransportRttSummary | null {
   const count = bucket.samples.length;
   if (count === 0) return null;
@@ -112,6 +125,12 @@ interface MappedDiagnostic {
 
 function mapFailureEventToDiagnostic(event: TransportDiagnosticEvent): MappedDiagnostic | null {
   const scope = `network.transport.${event.role}`;
+  const roomIdHash = sanitizeRoomIdHash(event.roomIdHash);
+  const requestId = "requestId" in event ? sanitizeRequestId(event.requestId) : undefined;
+  const correlationMeta = {
+    ...(roomIdHash ? { roomIdHash } : {}),
+    ...(requestId ? { requestId } : {}),
+  };
 
   switch (event.kind) {
     case "fallback_to_peer": {
@@ -130,9 +149,10 @@ function mapFailureEventToDiagnostic(event: TransportDiagnosticEvent): MappedDia
           reason: event.reason,
           ...(httpStatus !== undefined ? { httpStatus } : {}),
           ...(rttMs !== undefined ? { rttMs } : {}),
+          ...correlationMeta,
           recoverable: true,
         },
-        burstKey: `${event.role}|${event.mode}|fallback_to_peer|${event.reason}|${httpStatus ?? ""}`,
+        burstKey: `${event.role}|${event.mode}|fallback_to_peer|${event.reason}|${httpStatus ?? ""}|${roomIdHash ?? ""}`,
       };
     }
 
@@ -156,9 +176,10 @@ function mapFailureEventToDiagnostic(event: TransportDiagnosticEvent): MappedDia
           ...(httpStatus !== undefined ? { httpStatus } : {}),
           ...(errorCode ? { errorCode } : {}),
           ...(rttMs !== undefined ? { rttMs } : {}),
+          ...correlationMeta,
           recoverable: !isTerminal,
         },
-        burstKey: `${event.role}|${event.mode}|relay_open_failed|${reason}|${errorCode ?? ""}|${httpStatus ?? ""}`,
+        burstKey: `${event.role}|${event.mode}|relay_open_failed|${reason}|${errorCode ?? ""}|${httpStatus ?? ""}|${roomIdHash ?? ""}`,
       };
     }
 
@@ -182,9 +203,10 @@ function mapFailureEventToDiagnostic(event: TransportDiagnosticEvent): MappedDia
           ...(errorCode ? { errorCode } : {}),
           ...(rttMs !== undefined ? { rttMs } : {}),
           ...(attempt !== undefined ? { attempt } : {}),
+          ...correlationMeta,
           recoverable: true,
         },
-        burstKey: `${event.role}|${event.mode}|relay_poll_failed|${errorCode ?? ""}|${httpStatus ?? ""}`,
+        burstKey: `${event.role}|${event.mode}|relay_poll_failed|${errorCode ?? ""}|${httpStatus ?? ""}|${roomIdHash ?? ""}`,
       };
     }
 
@@ -204,9 +226,10 @@ function mapFailureEventToDiagnostic(event: TransportDiagnosticEvent): MappedDia
           errorCode: event.peerErrorType,
           source: event.source,
           ...(attempt !== undefined ? { attempt } : {}),
+          ...correlationMeta,
           recoverable: true,
         },
-        burstKey: `${event.role}|${event.mode}|peer_error|${event.source}|${event.peerErrorType}`,
+        burstKey: `${event.role}|${event.mode}|peer_error|${event.source}|${event.peerErrorType}|${roomIdHash ?? ""}`,
       };
     }
 
@@ -224,9 +247,10 @@ function mapFailureEventToDiagnostic(event: TransportDiagnosticEvent): MappedDia
           transportMode: event.mode,
           reason: "connect_timeout",
           ...(attempt !== undefined ? { attempt } : {}),
+          ...correlationMeta,
           recoverable: true,
         },
-        burstKey: `${event.role}|${event.mode}|connect_timeout`,
+        burstKey: `${event.role}|${event.mode}|connect_timeout|${roomIdHash ?? ""}`,
       };
     }
 
@@ -250,9 +274,10 @@ function mapFailureEventToDiagnostic(event: TransportDiagnosticEvent): MappedDia
           ...(errorCode ? { errorCode } : {}),
           ...(rttMs !== undefined ? { rttMs } : {}),
           ...(attempt !== undefined ? { attempt } : {}),
+          ...correlationMeta,
           recoverable: false,
         },
-        burstKey: `${event.role}|${event.mode}|offline|${event.reason}|${errorCode ?? ""}|${httpStatus ?? ""}`,
+        burstKey: `${event.role}|${event.mode}|offline|${event.reason}|${errorCode ?? ""}|${httpStatus ?? ""}|${roomIdHash ?? ""}`,
       };
     }
 

@@ -123,6 +123,60 @@ describe("transportHelpers shared relay and diagnostic helpers", () => {
         consecutiveErrors: 1,
       });
     });
+
+    it("propagates valid requestId and drops unsafe requestId values", () => {
+      expect(
+        buildRelayPollFailedPayload(2, {
+          httpStatus: 503,
+          errorCode: "UPSTREAM_503",
+          rttMs: 42,
+          requestId: "req-server-12345",
+        }),
+      ).toEqual({
+        kind: "relay_poll_failed",
+        mode: "relay",
+        httpStatus: 503,
+        errorCode: "UPSTREAM_503",
+        rttMs: 42,
+        requestId: "req-server-12345",
+        consecutiveErrors: 2,
+      });
+
+      expect(
+        buildRelayPollFailedPayload(2, {
+          httpStatus: 503,
+          errorCode: "UPSTREAM_503",
+          requestId: "bad request id with spaces!",
+        }),
+      ).toEqual({
+        kind: "relay_poll_failed",
+        mode: "relay",
+        httpStatus: 503,
+        errorCode: "UPSTREAM_503",
+        rttMs: undefined,
+        consecutiveErrors: 2,
+      });
+
+      const received: TransportDiagnosticEvent[] = [];
+      const emitter = createTransportDiagnosticEmitter({
+        role: "host",
+        getRoomCode: () => "ROOM1",
+        isDisposed: () => false,
+        onDiagnostic: (event) => received.push(event),
+      });
+      emitter.emit(
+        buildRelayPollFailedPayload(1, {
+          httpStatus: 502,
+          errorCode: "BAD_GATEWAY",
+          requestId: "req_relay_999",
+        }),
+      );
+      expect(received[0]).toMatchObject({
+        kind: "relay_poll_failed",
+        roomIdHash: hashRoomCodeForDiagnostics("ROOM1"),
+        requestId: "req_relay_999",
+      });
+    });
   });
 
   describe("pruneAcknowledgedRelayIds", () => {
