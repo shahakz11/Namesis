@@ -81,6 +81,7 @@ beforeAll(async () => {
     soloCareerStrip,
     pwaInstall,
     swUpdate,
+    sessionController,
     diagnostics,
     errorReporter,
   ] = await Promise.all([
@@ -110,6 +111,7 @@ beforeAll(async () => {
     import("@/ui/components/soloCareerStrip"),
     import("@/ui/pwaInstall"),
     import("@/ui/swUpdate"),
+    import("@/ui/sessionController"),
     import("@/telemetry/diagnostics"),
     import("@/telemetry/errorReporter"),
   ]);
@@ -147,5 +149,6 @@ beforeAll(async () => {
     soloCareerStrip,
     pwaInstall,
     swUpdate,
+    sessionController,
   });
 });

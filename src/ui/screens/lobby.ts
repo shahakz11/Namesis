@@ -1964,7 +1964,6 @@ export function createLobbyScreen(
           "hidden flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-400/30 bg-amber-400/10 px-3 py-2 text-start",
         attrs: {
           dir: getLocaleDir(),
-          role: "status",
           hidden: true,
         },
       },
@@ -2106,6 +2105,14 @@ export function createLobbyScreen(
         ? "text-xs font-semibold text-rose-300"
         : "text-xs font-semibold text-amber-200";
       customPresetFeedbackEl.hidden = !message;
+      const normalized = message.trim();
+      if (normalized) {
+        if (isError) {
+          announceAssertive(normalized);
+        } else {
+          announcePolite(normalized);
+        }
+      }
     };
 
     const buildRulePresetSharePayload = (
@@ -2246,7 +2253,6 @@ export function createLobbyScreen(
                   ? t("lobby.custom.guardrail")
                   : t("lobby.custom.invalidNameError");
             showPresetFeedback(msg, true);
-            announcePolite(msg);
             return;
           }
           if (customPresetNameInput) {
@@ -2297,7 +2303,7 @@ export function createLobbyScreen(
     customPresetFeedbackEl = el("p", {
       id: "custom-preset-feedback",
       className: "text-xs font-semibold text-rose-300",
-      attrs: { hidden: true, role: "status", "aria-live": "polite" },
+      attrs: { hidden: true },
     });
 
     customPresetChipsList = el("div", {

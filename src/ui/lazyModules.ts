@@ -42,6 +42,7 @@ type ImportedPresetBannerModule = typeof import("./components/importedPresetBann
 type SoloCareerStripModule = typeof import("./components/soloCareerStrip");
 type PwaInstallModule = typeof import("./pwaInstall");
 type SwUpdateModule = typeof import("./swUpdate");
+type SessionControllerModule = typeof import("./sessionController");
 
 export interface DeferredModulesRegistry {
   lobby?: LobbyScreenModule;
@@ -70,6 +71,7 @@ export interface DeferredModulesRegistry {
   soloCareerStrip?: SoloCareerStripModule;
   pwaInstall?: PwaInstallModule;
   swUpdate?: SwUpdateModule;
+  sessionController?: SessionControllerModule;
 }
 
 export interface LazyModuleLoader<T> {
@@ -306,6 +308,31 @@ export const swUpdateLoader = createLazyModuleLoader<SwUpdateModule>(
   "swUpdate",
   () => import("./swUpdate"),
 );
+export const sessionControllerLoader = createLazyModuleLoader<SessionControllerModule>(
+  "sessionController",
+  () => import("./sessionController"),
+  DEFERRED_I18N,
+);
+
+export function runDeferredModule<T>(
+  loader: LazyModuleLoader<T>,
+  onLoaded: (mod: T, isAsync: boolean) => void,
+  onError: (err?: unknown) => void,
+): void {
+  const needsDeferredEn =
+    Boolean(loader.requiresDeferredEn) && getLocale() === "en" && !isDeferredEnglishCatalogLoaded();
+  const needsDeferredHe =
+    Boolean(loader.requiresDeferredHe) && getLocale() === "he" && !isDeferredHebrewCatalogLoaded();
+  const loaded = loader.get();
+  if (loaded && !needsDeferredEn && !needsDeferredHe) {
+    onLoaded(loaded, false);
+    return;
+  }
+  void loader
+    .load()
+    .then((mod) => onLoaded(mod, true))
+    .catch(onError);
+}
 
 export function registerLoadedDeferredModules(registry: DeferredModulesRegistry): void {
   if (registry.lobby) lobbyScreenLoader.register(registry.lobby);
@@ -346,6 +373,9 @@ export function registerLoadedDeferredModules(registry: DeferredModulesRegistry)
   if (registry.swUpdate) {
     swUpdateLoader.register(registry.swUpdate);
   }
+  if (registry.sessionController) {
+    sessionControllerLoader.register(registry.sessionController);
+  }
 }
 
 export function resetLoadedDeferredModules(): void {
@@ -375,4 +405,5 @@ export function resetLoadedDeferredModules(): void {
   soloCareerStripLoader.reset();
   pwaInstallLoader.reset();
   swUpdateLoader.reset();
+  sessionControllerLoader.reset();
 }

@@ -603,7 +603,10 @@ dialog::backdrop {
   z-index: 30;
   width: calc(100% + 2rem);
   margin-inline: -1rem;
-  padding: 0.5rem 1rem;
+  padding-top: calc(0.5rem + env(safe-area-inset-top, 0px));
+  padding-bottom: 0.5rem;
+  padding-left: calc(1rem + env(safe-area-inset-left, 0px));
+  padding-right: calc(1rem + env(safe-area-inset-right, 0px));
   display: grid;
   grid-template-columns: auto minmax(0, 1fr) auto;
   grid-template-rows: auto auto auto;
@@ -762,7 +765,7 @@ dialog::backdrop {
   min-height: 48px;
   font-size: 1.125rem;
   line-height: 1.4;
-  scroll-margin-top: 6.5rem;
+  scroll-margin-top: calc(6.5rem + env(safe-area-inset-top, 0px));
 }
 
 .input-screen[data-compact-mobile="true"] #inp-guess::placeholder {
@@ -792,7 +795,10 @@ dialog::backdrop {
     z-index: 30;
     width: calc(100% + 2rem);
     margin-inline: -1rem;
-    padding: 0.5rem 1rem;
+    padding-top: calc(0.5rem + env(safe-area-inset-top, 0px));
+    padding-bottom: 0.5rem;
+    padding-left: calc(1rem + env(safe-area-inset-left, 0px));
+    padding-right: calc(1rem + env(safe-area-inset-right, 0px));
     display: grid;
     grid-template-columns: auto minmax(0, 1fr) auto;
     grid-template-rows: auto auto auto;
@@ -947,7 +953,7 @@ dialog::backdrop {
     min-height: 48px;
     font-size: 1.125rem;
     line-height: 1.4;
-    scroll-margin-top: 6.5rem;
+    scroll-margin-top: calc(6.5rem + env(safe-area-inset-top, 0px));
   }
 
   .input-screen #inp-guess::placeholder {

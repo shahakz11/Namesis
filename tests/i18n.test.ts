@@ -1689,6 +1689,98 @@ describe("URL ?lang= parity, manifest neutrality, and bilingual landmarks", () =
     }
   });
 
+  it("pre-paint ES5 script synchronously selects link[rel=manifest] and keeps static fallback inside <noscript>", () => {
+    const indexHtml = readFileSync(resolve(process.cwd(), "index.html"), "utf8");
+    const htmlWithoutNoscript = indexHtml.replace(/<noscript>[\s\S]*?<\/noscript>/gi, "");
+    expect(htmlWithoutNoscript).not.toMatch(/<link\s+[^>]*rel=["']manifest["'][^>]*>/i);
+    expect(indexHtml).toMatch(
+      /<noscript>\s*<link\s+rel=["']manifest["']\s+href=["']\/manifest\.webmanifest["']\s*\/?>\s*<\/noscript>/i,
+    );
+
+    const bootStylesIndex = indexHtml.indexOf('id="namesis-boot-styles"');
+    const scriptMatch = indexHtml.slice(0, bootStylesIndex).match(/<script>([\s\S]*?)<\/script>/);
+    expect(scriptMatch).not.toBeNull();
+    const prePaintScript = scriptMatch![1] ?? "";
+
+    const origLangs = Object.getOwnPropertyDescriptor(navigator, "languages");
+    for (const existing of document.querySelectorAll('link[rel="manifest"]')) {
+      existing.remove();
+    }
+
+    const assertSingleManifestHref = (expectedHref: string) => {
+      const links = document.querySelectorAll('link[rel="manifest"]');
+      expect(links).toHaveLength(1);
+      expect(links[0]?.getAttribute("href")).toBe(expectedHref);
+    };
+
+    try {
+      // 1. ?lang=en inserts /manifest.en.webmanifest
+      window.localStorage.clear();
+      window.history.replaceState({}, "", "/?lang=en");
+      // biome-ignore lint/security/noGlobalEval: test executes repository's own inline pre-paint locale script
+      window.eval(prePaintScript);
+      assertSingleManifestHref("/manifest.en.webmanifest");
+
+      // 2. ?country=US updates the single link to /manifest.en.webmanifest
+      window.localStorage.clear();
+      window.history.replaceState({}, "", "/?country=US");
+      // biome-ignore lint/security/noGlobalEval: test executes repository's own inline pre-paint locale script
+      window.eval(prePaintScript);
+      assertSingleManifestHref("/manifest.en.webmanifest");
+
+      // 3. ?c=US selects /manifest.en.webmanifest
+      window.localStorage.clear();
+      window.history.replaceState({}, "", "/?daily=2026-05-01&c=US&target=420");
+      // biome-ignore lint/security/noGlobalEval: test executes repository's own inline pre-paint locale script
+      window.eval(prePaintScript);
+      assertSingleManifestHref("/manifest.en.webmanifest");
+
+      // 4. Saved "en" preference selects /manifest.en.webmanifest
+      saveUiLanguage("en");
+      window.history.replaceState({}, "", "/");
+      // biome-ignore lint/security/noGlobalEval: test executes repository's own inline pre-paint locale script
+      window.eval(prePaintScript);
+      assertSingleManifestHref("/manifest.en.webmanifest");
+
+      // 5. English navigator.languages selects /manifest.en.webmanifest
+      window.localStorage.clear();
+      window.history.replaceState({}, "", "/");
+      Object.defineProperty(navigator, "languages", {
+        value: ["en-US", "he-IL"],
+        configurable: true,
+      });
+      // biome-ignore lint/security/noGlobalEval: test executes repository's own inline pre-paint locale script
+      window.eval(prePaintScript);
+      assertSingleManifestHref("/manifest.en.webmanifest");
+
+      // 6. ?lang=he selects /manifest.webmanifest
+      window.history.replaceState({}, "", "/?lang=he");
+      // biome-ignore lint/security/noGlobalEval: test executes repository's own inline pre-paint locale script
+      window.eval(prePaintScript);
+      assertSingleManifestHref("/manifest.webmanifest");
+
+      // 7. Hebrew navigator.languages selects /manifest.webmanifest
+      window.localStorage.clear();
+      window.history.replaceState({}, "", "/");
+      Object.defineProperty(navigator, "languages", {
+        value: ["he-IL", "en-US"],
+        configurable: true,
+      });
+      // biome-ignore lint/security/noGlobalEval: test executes repository's own inline pre-paint locale script
+      window.eval(prePaintScript);
+      assertSingleManifestHref("/manifest.webmanifest");
+    } finally {
+      if (origLangs) {
+        Object.defineProperty(navigator, "languages", origLangs);
+      } else {
+        delete (navigator as { languages?: unknown }).languages;
+      }
+      for (const link of document.querySelectorAll('link[rel="manifest"]')) {
+        link.remove();
+      }
+    }
+  });
+
   it("keeps public/manifest.webmanifest direction-neutral while preserving bilingual metadata and start_url", () => {
     const manifest = JSON.parse(
       readFileSync(resolve(process.cwd(), "public/manifest.webmanifest"), "utf8"),
@@ -1723,9 +1815,16 @@ describe("URL ?lang= parity, manifest neutrality, and bilingual landmarks", () =
       }>;
       screenshots?: Array<{
         src?: string;
+        sizes?: string;
+        type?: string;
         form_factor?: string;
         label?: string;
       }>;
+    };
+    const heManifest = JSON.parse(
+      readFileSync(resolve(repoRoot, "public/manifest.webmanifest"), "utf8"),
+    ) as {
+      screenshots?: Array<{ src?: string; form_factor?: string }>;
     };
 
     const hebrewPattern = /[\u0590-\u05FF]/;
@@ -1755,11 +1854,30 @@ describe("URL ?lang= parity, manifest neutrality, and bilingual landmarks", () =
     const wideShot = manifest.screenshots?.find((s) => s.form_factor === "wide");
     expect(narrowShot).toBeDefined();
     expect(wideShot).toBeDefined();
-    for (const shot of [narrowShot!, wideShot!]) {
+    expect(narrowShot?.src).toBe("/screenshots/mobile-home-en.png");
+    expect(narrowShot?.sizes).toBe("390x844");
+    expect(narrowShot?.type).toBe("image/png");
+    expect(wideShot?.src).toBe("/screenshots/desktop-home-en.png");
+    expect(wideShot?.sizes).toBe("1280x800");
+    expect(wideShot?.type).toBe("image/png");
+
+    const heScreenshotSrcs = new Set(heManifest.screenshots?.map((s) => s.src) ?? []);
+    for (const [shot, expectedWidth, expectedHeight] of [
+      [narrowShot!, 390, 844],
+      [wideShot!, 1280, 800],
+    ] as const) {
       expect(shot.label).toBeTruthy();
       expect(shot.label).not.toMatch(hebrewPattern);
+      expect(heScreenshotSrcs.has(shot.src)).toBe(false);
       const localPath = resolve(repoRoot, "public", shot.src!.replace(/^\/+/, ""));
       expect(existsSync(localPath)).toBe(true);
+      const pngBytes = readFileSync(localPath);
+      // Verify PNG signature and IHDR width/height match manifest sizes
+      expect(pngBytes.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]))).toBe(
+        true,
+      );
+      expect(pngBytes.readUInt32BE(16)).toBe(expectedWidth);
+      expect(pngBytes.readUInt32BE(20)).toBe(expectedHeight);
     }
   });
 
