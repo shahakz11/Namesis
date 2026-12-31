@@ -18,6 +18,7 @@ npm run typecheck
 npm run check
 npm test
 npm run build
+npm run test:e2e
 npm run smoke:server
 npm run build:deploy
 ```
@@ -25,17 +26,19 @@ npm run build:deploy
 Command details:
 
 - `npm ci` — installs dependencies from `package-lock.json` and runs `"prepare": "husky"` to configure `.husky/` git hooks.
+- `npm run test:e2e:install` — one-time local setup installing the Playwright Chromium binary and system dependencies (`playwright install --with-deps chromium`).
 - `npm run audit:prod` — runs `npm audit --omit=dev --audit-level=high` against production dependencies (blocking check in `.github/workflows/dependency-audit.yml`).
 - `npm run audit` — runs `npm audit --audit-level=high` across all dependencies, blocking on high or critical advisories in production or `devDependencies` (blocking check in `.github/workflows/dependency-audit.yml`).
 - `npm run typecheck` — runs `tsc --noEmit && tsc --noEmit -p tsconfig.server.json` against both the root `tsconfig.json` and `tsconfig.server.json`.
 - `npm run check` — runs unified strict Biome linting, formatting, and import-order checks with warnings treated as errors (`biome check --error-on-warnings .`). Use `npm run lint` or `npm run format:check` for ad-hoc checks and `npm run format` to auto-format.
 - `npm test` — runs the Vitest unit test suite (`vitest run`).
 - `npm run build` — runs `tsc --noEmit && vite build && tsc -p tsconfig.server.json` (used for local bundling and Google Cloud Run deployments in `.github/workflows/deploy.yml`).
+- `npm run test:e2e` — runs the Chromium Playwright E2E suite (`playwright test`) against the compiled `dist-server/server/index.js` server, matching the `e2e` job in `.github/workflows/ci.yml`.
 - `npm run smoke:server` — runs `node scripts/smoke-check-server.mjs`, booting the compiled server (`dist-server/server/index.js`) on an ephemeral port and verifying HTTP 200 responses on `GET /api/health`, `GET /api/ready` (`ok: true`, `status: "ok"`, `store.ready: true`), and `HEAD /` (`text/html`), matching the runtime smoke check in `.github/workflows/deploy.yml`.
 - `npm run build:deploy` — runs `npm test && npm run build` (the test-gated deployment command configured in `.github/workflows/deploy.yml` and `vercel.json`).
 - `npx lint-staged` — runs the configured pre-commit checks against currently staged files (`lint-staged.config.mjs`).
 
-Both `npm run typecheck` and `npm run build` typecheck `src`, `server`, `tests`, and `vite.config.ts` with root `tsconfig.json`, and check `server/**/*.ts` (excluding `server/**/*.test.ts`) against `tsconfig.server.json`. All blocking commands (`npm run audit:prod`, `npm run audit`, `npm run typecheck`, `npm run check`, `npm test`, `npm run build`, `npm run smoke:server`, and `npm run build:deploy`) must exit with status `0`.
+Both `npm run typecheck` and `npm run build` typecheck `src`, `server`, `shared`, `tests`, `e2e`, `vite.config.ts`, and `playwright.config.ts` with root `tsconfig.json`, and check `server/**/*.ts` (excluding `server/**/*.test.ts`) against `tsconfig.server.json`. All blocking commands (`npm run audit:prod`, `npm run audit`, `npm run typecheck`, `npm run check`, `npm test`, `npm run build`, `npm run test:e2e`, `npm run smoke:server`, and `npm run build:deploy`) must exit with status `0`.
 
 ## Pre-Commit Hooks
 
