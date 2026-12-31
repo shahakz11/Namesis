@@ -14,11 +14,11 @@ import { getCountryMeta } from "@/data/countryMeta";
 import { loadCountryNamesDataset } from "@/data/namesLoader";
 import { getLoadedNamesDb, getLoadedNamesTable } from "@/data/namesMeta";
 import {
-  DAILY_LAUNCH_DATE_KEY,
   DAILY_ROUNDS_COUNT,
   getDailyDateKey,
   getDailyPuzzleNumber,
   isValidDailyDateKey,
+  validateDailyDateKey,
 } from "@/engine/dailyDate";
 import type { NameDatabase } from "@/engine/database";
 import {
@@ -2330,30 +2330,47 @@ export function createSessionController(shell: AppShellContext): SessionControll
             localPlayerId,
             DAILY_ROUNDS_COUNT,
           );
-          const recorded = activeScoring.recordDailyChallengeResult(
-            {
+          const todayDateKey = getDailyDateKey(undefined, activeCountry);
+          const isPlayableDate =
+            validateDailyDateKey(activeDailyChallenge.dateKey, undefined, activeCountry) ===
+            "valid";
+          const isArchive = activeDailyChallenge.dateKey !== todayDateKey;
+          if (isPlayableDate) {
+            const recorded = activeScoring.recordDailyChallengeResult(
+              {
+                dateKey: activeDailyChallenge.dateKey,
+                puzzleNumber: activeDailyChallenge.puzzleNumber,
+                score: soloPlayer.score,
+                rank: soloEntry?.rank ?? 1,
+                rounds,
+                roundDetails,
+              },
+              undefined,
+              activeCountry,
+            );
+            lastDailyPodiumInfo = {
+              dateKey: activeDailyChallenge.dateKey,
+              puzzleNumber: activeDailyChallenge.puzzleNumber,
+              score: recorded.result.score,
+              streak: isArchive ? 0 : getEffectiveDailyStreak(recorded.state, todayDateKey),
+              bestStreak: recorded.state.bestStreak,
+              rounds: recorded.result.rounds,
+              challenger: activeDailyChallenge.challenger ?? null,
+              isArchive,
+            };
+          } else {
+            const existingState = loadDailyChallengeState(undefined, activeCountry);
+            lastDailyPodiumInfo = {
               dateKey: activeDailyChallenge.dateKey,
               puzzleNumber: activeDailyChallenge.puzzleNumber,
               score: soloPlayer.score,
-              rank: soloEntry?.rank ?? 1,
+              streak: 0,
+              bestStreak: existingState.bestStreak,
               rounds,
-              roundDetails,
-            },
-            undefined,
-            activeCountry,
-          );
-          const todayDateKey = getDailyDateKey(undefined, activeCountry);
-          const isArchive = activeDailyChallenge.dateKey !== todayDateKey;
-          lastDailyPodiumInfo = {
-            dateKey: activeDailyChallenge.dateKey,
-            puzzleNumber: activeDailyChallenge.puzzleNumber,
-            score: recorded.result.score,
-            streak: isArchive ? 0 : getEffectiveDailyStreak(recorded.state, todayDateKey),
-            bestStreak: recorded.state.bestStreak,
-            rounds: recorded.result.rounds,
-            challenger: activeDailyChallenge.challenger ?? null,
-            isArchive,
-          };
+              challenger: activeDailyChallenge.challenger ?? null,
+              isArchive: true,
+            };
+          }
         }
       } else if (isSoloSession && localPlayerId) {
         const standing = resolveLocalPodiumStanding(localPlayerId);
@@ -4445,6 +4462,13 @@ export function createSessionController(shell: AppShellContext): SessionControll
   };
 
   const acceptDailyChallenge = (challenge: DailyChallengeDeepLink): void => {
+    const dateStatus = validateDailyDateKey(challenge.dateKey, undefined, challenge.country);
+    if (dateStatus !== "valid") {
+      shell.clearPendingDailyChallenge();
+      clearUrlDailyParams();
+      showToast(t(dateStatus === "future" ? "app.dailyDateFuture" : "app.dailyDatePreLaunch"));
+      return;
+    }
     shell.setSelectedHomeCountry(challenge.country);
     const dailyStorage = loadDailyChallengeState(undefined, challenge.country);
     if (getDailyResultForDate(dailyStorage, challenge.dateKey)) {
@@ -4474,7 +4498,9 @@ export function createSessionController(shell: AppShellContext): SessionControll
     const todayDateKey = getDailyDateKey(undefined, country);
     const dateKey =
       targetDateKey && isValidDailyDateKey(targetDateKey) ? targetDateKey : todayDateKey;
-    if (dateKey < DAILY_LAUNCH_DATE_KEY || dateKey > todayDateKey) {
+    const dateStatus = validateDailyDateKey(dateKey, undefined, country);
+    if (dateStatus !== "valid") {
+      showToast(t(dateStatus === "future" ? "app.dailyDateFuture" : "app.dailyDatePreLaunch"));
       return;
     }
     const dailyStorage = loadDailyChallengeState(undefined, country);
@@ -5197,6 +5223,9 @@ export function createSessionController(shell: AppShellContext): SessionControll
                     room?.settings.country ?? DEFAULT_COUNTRY_CODE,
                     initialTab,
                   )
+              : undefined,
+            onPlayTodayDaily: activeDailyChallenge
+              ? () => startDailyChallengeSession(podiumCountry)
               : undefined,
             onNotify: showToast,
             onPlayCue: (cue) => playCue(cue),

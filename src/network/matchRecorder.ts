@@ -5,7 +5,7 @@
  * saved stats do not pull match-recording logic into the initial JS bundle.
  */
 
-import { getDailyDateKey, getPreviousDateKey } from "@/engine/dailyDate";
+import { getDailyDateKey, getPreviousDateKey, validateDailyDateKey } from "@/engine/dailyDate";
 import { classifyErrorKind, reportDiagnostic } from "@/telemetry/bootBridge";
 import {
   type CountryCode,
@@ -208,6 +208,14 @@ export function recordDailyChallengeResult(
     ...(roundDetails ? { roundDetails } : {}),
     completedAt: safeNow,
   };
+
+  if (validateDailyDateKey(input.dateKey, safeNow, country) !== "valid") {
+    return {
+      state: prev,
+      result,
+      alreadyCompleted: false,
+    };
+  }
 
   const todayDateKey = getDailyDateKey(safeNow, country);
   const isTodayCompletion = input.dateKey === todayDateKey;

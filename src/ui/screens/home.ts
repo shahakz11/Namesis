@@ -30,11 +30,7 @@ import {
   X,
 } from "lucide";
 import { NAMES_DB_COUNT, US_NAMES_DB_COUNT } from "@/data/namesMeta";
-import {
-  formatDailyCountdown,
-  getDailyDateKey,
-  getMsUntilNextDailyReset,
-} from "@/engine/dailyDate";
+import { formatDailyCountdown, getMsUntilNextDailyReset } from "@/engine/dailyDate";
 import {
   getLocale,
   getLocaleDir,
@@ -61,6 +57,7 @@ import { announcePolite } from "../announcer";
 import { createAvatarControlGroup } from "../components/avatarControlGroup";
 import { createDailyRarityGrid } from "../components/dailyRarityGrid";
 import { createRecoveryActionButton, createRecoveryBanner } from "../components/recoveryBanner";
+import { createDailyRolloverController, type DailyRolloverController } from "../dailyRollover";
 import { isIosInstallMode } from "../deferredPwaInstall";
 import {
   decorativeSeparator,
@@ -1105,7 +1102,7 @@ export function createHomeScreen(
     });
   }
 
-  let dailyCountdownInterval: number | null = null;
+  let dailyRolloverController: DailyRolloverController | null = null;
   let dailyCard: HTMLElement | null = null;
   const dailyState = initial.dailyChallenge ?? null;
   const pendingChallenge = !deepLinked ? (initial.pendingDailyChallenge ?? null) : null;
@@ -1193,22 +1190,16 @@ export function createHomeScreen(
         text: formatDailyCountdown(getMsUntilNextDailyReset(undefined, dailyCountry)),
       });
 
-      if (typeof window !== "undefined") {
-        dailyCountdownInterval = window.setInterval(() => {
-          const currentKey = getDailyDateKey(undefined, dailyCountry);
-          if (currentKey !== dailyState.dateKey) {
-            if (dailyCountdownInterval !== null) {
-              window.clearInterval(dailyCountdownInterval);
-              dailyCountdownInterval = null;
-            }
-            callbacks.onDailyRollover?.();
-            return;
-          }
-          countdownEl.textContent = formatDailyCountdown(
-            getMsUntilNextDailyReset(undefined, dailyCountry),
-          );
-        }, 1_000);
-      }
+      dailyRolloverController = createDailyRolloverController({
+        renderedDateKey: dailyState.dateKey,
+        country: dailyCountry,
+        onTick: (formatted) => {
+          countdownEl.textContent = formatted;
+        },
+        onRollover: () => {
+          callbacks.onDailyRollover?.();
+        },
+      });
 
       dailyMiddleContent = el(
         "div",
@@ -1543,10 +1534,8 @@ export function createHomeScreen(
     },
     dispose: () => {
       avatarControls.dispose();
-      if (dailyCountdownInterval !== null && typeof window !== "undefined") {
-        window.clearInterval(dailyCountdownInterval);
-        dailyCountdownInterval = null;
-      }
+      dailyRolloverController?.dispose();
+      dailyRolloverController = null;
     },
   };
 }

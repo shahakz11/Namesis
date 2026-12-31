@@ -18,6 +18,7 @@ export {
   DAILY_TIMEZONE,
   DAILY_TIMEZONE_LABELS,
   DAILY_TIMEZONES,
+  type DailyDateValidationStatus,
   formatDailyCountdown,
   getDailyDateKey,
   getDailyPuzzleNumber,
@@ -26,7 +27,9 @@ export {
   getMsUntilNextDailyReset,
   getNextDateKey,
   getPreviousDateKey,
+  isPlayableDailyDateKey,
   isValidDailyDateKey,
+  validateDailyDateKey,
 } from "./dailyDate";
 
 /**

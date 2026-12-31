@@ -81,6 +81,41 @@ export function isValidDailyDateKey(value: unknown): value is string {
   return dt.getUTCFullYear() === year && dt.getUTCMonth() === month - 1 && dt.getUTCDate() === day;
 }
 
+export type DailyDateValidationStatus = "valid" | "malformed" | "pre_launch" | "future";
+
+/**
+ * Validates whether a daily date key is strictly well-formed and within the playable
+ * `[DAILY_LAUNCH_DATE_KEY, getDailyDateKey(now, country)]` inclusive range.
+ */
+export function validateDailyDateKey(
+  dateKey: unknown,
+  now: Date | number = new Date(),
+  country: CountryCode = DEFAULT_COUNTRY_CODE,
+): DailyDateValidationStatus {
+  if (!isValidDailyDateKey(dateKey)) {
+    return "malformed";
+  }
+  if (dateKey < DAILY_LAUNCH_DATE_KEY) {
+    return "pre_launch";
+  }
+  const todayDateKey = getDailyDateKey(now, country);
+  if (dateKey > todayDateKey) {
+    return "future";
+  }
+  return "valid";
+}
+
+/**
+ * Type-guard convenience helper returning `true` iff `dateKey` is valid and playable for `country` at `now`.
+ */
+export function isPlayableDailyDateKey(
+  dateKey: unknown,
+  now: Date | number = new Date(),
+  country: CountryCode = DEFAULT_COUNTRY_CODE,
+): dateKey is string {
+  return validateDailyDateKey(dateKey, now, country) === "valid";
+}
+
 function parseDateKeyToUtcMs(dateKey: string): number {
   const match = DATE_KEY_PATTERN.exec(dateKey);
   if (!match) {

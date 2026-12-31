@@ -268,6 +268,7 @@ export const deferredEnCatalog: Record<DeferredTranslationKey, string> = {
   "modals.daily.rarityGridTitle": "Your Rarity Grid (Spoiler-Free)",
   "modals.daily.rankVsBots": "{rank} Place vs. bots",
   "modals.daily.bestStreak": "Best streak: {count}",
+  "modals.daily.rolloverPlayBtn": "Play Today's Daily",
   "modals.daily.closeSummaryAria": "Close daily challenge summary",
   "modals.daily.reviewTitle": "Review Answers ({count} Rounds)",
   "modals.daily.reviewSubtitle": "Private review — not included when sharing",
