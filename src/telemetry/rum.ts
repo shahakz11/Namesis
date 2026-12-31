@@ -16,6 +16,7 @@
 import type { CountryCode } from "@/engine/normalize";
 import { nowRelativeMs, sendTelemetryPayload } from "@/telemetry/transport";
 import {
+  MAX_RUM_TS_MS,
   type RumBatchPayloadBase,
   type RumChunkEventPayload,
   type RumConnectionType,
@@ -40,6 +41,7 @@ import {
   VALID_VITAL_NAMES,
   VALID_VITAL_RATINGS,
 } from "../../shared/rum.js";
+import { SAFE_RELEASE_REGEX } from "../../shared/telemetry.js";
 import { __resetRumBootQueueForTests, flushRumBootQueue } from "./bootBridge";
 import {
   __resetRumScreenPhaseForTests,
@@ -107,6 +109,7 @@ export interface RumInitOptions {
   readonly allowInTest?: boolean;
   readonly rng?: () => number;
   readonly sessionId?: string;
+  readonly release?: string;
   readonly loadWebVitals?: () => Promise<WebVitalsModuleLike>;
   readonly scheduleIdle?: (cb: () => void) => () => void;
 }
@@ -115,6 +118,12 @@ export const DEFAULT_RUM_ENDPOINT = "/api/rum";
 export const DEFAULT_RUM_SAMPLE_RATE = 0.1;
 export const MAX_RUM_QUEUE_SIZE = 50;
 export const AUTO_FLUSH_BATCH_SIZE = 25;
+
+const RESERVED_RELEASE_VALUES: ReadonlySet<string> = new Set([
+  "__proto__",
+  "constructor",
+  "prototype",
+]);
 
 interface NavigatorWithConnection extends Navigator {
   readonly connection?: {
@@ -125,6 +134,7 @@ interface NavigatorWithConnection extends Navigator {
 interface ActiveRumState {
   readonly endpoint: string;
   readonly sessionId: string;
+  readonly release: string;
   readonly deviceClass: RumDeviceClass;
   readonly connectionType: RumConnectionType;
   queue: RumEvent[];
@@ -214,6 +224,18 @@ export function detectConnectionType(): RumConnectionType {
   return "unknown";
 }
 
+export function resolveRumRelease(override?: string): string {
+  const candidate =
+    override ??
+    (typeof __NAMESIS_RELEASE__ === "string" ? __NAMESIS_RELEASE__ : undefined) ??
+    "dev";
+  const trimmed = candidate.trim();
+  if (SAFE_RELEASE_REGEX.test(trimmed) && !RESERVED_RELEASE_VALUES.has(trimmed)) {
+    return trimmed;
+  }
+  return "dev";
+}
+
 export function generateEphemeralSessionId(): string {
   try {
     if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
@@ -250,8 +272,8 @@ export function sanitizeRumEvent(raw: unknown): RumEvent | null {
   const rawTs = record["ts"];
   const ts =
     typeof rawTs === "number" && Number.isFinite(rawTs) && rawTs >= 0
-      ? Math.round(rawTs)
-      : nowRelativeMs();
+      ? Math.min(Math.round(rawTs), MAX_RUM_TS_MS)
+      : Math.min(nowRelativeMs(), MAX_RUM_TS_MS);
 
   if (kind === "vital") {
     const name = record["name"];
@@ -400,6 +422,7 @@ export function sanitizeRumEvent(raw: unknown): RumEvent | null {
 
 export function sanitizeRumPayload(raw: {
   sessionId: string;
+  release?: string;
   deviceClass: RumDeviceClass;
   connectionType: RumConnectionType;
   events: readonly unknown[];
@@ -407,6 +430,7 @@ export function sanitizeRumPayload(raw: {
   if (!SAFE_SESSION_ID_REGEX.test(raw.sessionId)) {
     return null;
   }
+  const release = resolveRumRelease(raw.release);
   const deviceClass: RumDeviceClass = VALID_DEVICE_CLASSES.has(raw.deviceClass)
     ? raw.deviceClass
     : "desktop";
@@ -431,6 +455,7 @@ export function sanitizeRumPayload(raw: {
   return {
     v: 1,
     sessionId: raw.sessionId,
+    release,
     deviceClass,
     connectionType,
     events,
@@ -459,6 +484,7 @@ export function flushRumQueue(): void {
 
   const payload = sanitizeRumPayload({
     sessionId: activeState.sessionId,
+    release: activeState.release,
     deviceClass: activeState.deviceClass,
     connectionType: activeState.connectionType,
     events: batch,
@@ -596,6 +622,7 @@ export function initRumTelemetry(options: RumInitOptions = {}): () => void {
   const state: ActiveRumState = {
     endpoint,
     sessionId,
+    release: resolveRumRelease(options.release),
     deviceClass: detectDeviceClass(),
     connectionType: detectConnectionType(),
     queue: [],
@@ -639,6 +666,9 @@ export function initRumTelemetry(options: RumInitOptions = {}): () => void {
         ts: nowRelativeMs(),
       }),
     );
+    if (typeof document !== "undefined" && document.visibilityState === "hidden") {
+      flushRumQueue();
+    }
   };
 
   const loadWebVitals =
@@ -656,6 +686,10 @@ export function initRumTelemetry(options: RumInitOptions = {}): () => void {
         mod.onCLS(recordVital);
         mod.onFCP(recordVital);
         mod.onTTFB(recordVital);
+        if (typeof document !== "undefined") {
+          document.removeEventListener("visibilitychange", onVisibilityChange);
+          document.addEventListener("visibilitychange", onVisibilityChange);
+        }
       })
       .catch(() => {
         // benign-catch: silently ignore dynamic web-vitals import failures

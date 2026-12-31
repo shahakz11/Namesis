@@ -188,6 +188,7 @@ export interface JsonIngestPipelineOptions<TPayload, TLogRecord extends BaseStru
   readonly validatePayload: (raw: unknown) => IngestValidationResult<TPayload>;
   readonly buildSuccessResponse: (payload: TPayload) => IngestSuccessResponse;
   readonly buildLogRecord: (logContext: IngestLogContext<TPayload>) => TLogRecord;
+  readonly buildExtraLogRecords?: (logContext: IngestLogContext<TPayload>) => readonly TLogRecord[];
 }
 
 export async function runJsonIngestPipeline<TPayload, TLogRecord extends BaseStructuredLogRecord>(
@@ -207,18 +208,22 @@ export async function runJsonIngestPipeline<TPayload, TLogRecord extends BaseStr
     payload?: TPayload;
     extraHeaders?: Record<string, string>;
   }): Response => {
-    options.logger.emit(
-      options.buildLogRecord({
-        timestamp: new Date(now).toISOString(),
-        now,
-        requestId,
-        ipHash,
-        status: params.status,
-        ok: params.status >= 200 && params.status < 300,
-        errorCode: params.errorCode ?? null,
-        payload: params.payload,
-      }),
-    );
+    const logContext: IngestLogContext<TPayload> = {
+      timestamp: new Date(now).toISOString(),
+      now,
+      requestId,
+      ipHash,
+      status: params.status,
+      ok: params.status >= 200 && params.status < 300,
+      errorCode: params.errorCode ?? null,
+      payload: params.payload,
+    };
+    options.logger.emit(options.buildLogRecord(logContext));
+    if (options.buildExtraLogRecords) {
+      for (const extraRecord of options.buildExtraLogRecords(logContext)) {
+        options.logger.emit(extraRecord);
+      }
+    }
 
     if (params.status === 204) {
       return new Response(null, {

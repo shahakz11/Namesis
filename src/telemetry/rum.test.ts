@@ -682,4 +682,221 @@ describe("src/telemetry/rum client collector", () => {
       }),
     ).toBeNull();
   });
+
+  it("flushes final LCP, INP, and CLS metrics on mobile visibilitychange to hidden with zero stranded vitals", async () => {
+    const sendBeaconMock = vi.fn((_url: string, _data?: BodyInit | null) => true);
+    Object.defineProperty(navigator, "sendBeacon", {
+      value: sendBeaconMock,
+      configurable: true,
+      writable: true,
+    });
+    Object.defineProperty(document, "visibilityState", {
+      value: "visible",
+      configurable: true,
+    });
+
+    const vitalsListeners: Array<() => void> = [];
+    const registerHiddenMetric = (
+      cb: (metric: WebVitalsMetricLike) => void,
+      metric: WebVitalsMetricLike,
+    ) => {
+      const listener = () => {
+        if (document.visibilityState === "hidden") {
+          cb(metric);
+        }
+      };
+      document.addEventListener("visibilitychange", listener);
+      vitalsListeners.push(() => {
+        document.removeEventListener("visibilitychange", listener);
+      });
+    };
+
+    let lateClsCallback: ((metric: WebVitalsMetricLike) => void) | undefined;
+    const mockVitalsModule: WebVitalsModuleLike = {
+      onLCP: vi.fn((cb) => {
+        registerHiddenMetric(cb, {
+          name: "LCP",
+          value: 2100.4,
+          rating: "good",
+          delta: 2100.4,
+          navigationType: "navigate",
+        });
+      }),
+      onINP: vi.fn((cb) => {
+        registerHiddenMetric(cb, {
+          name: "INP",
+          value: 145.2,
+          rating: "good",
+          delta: 145.2,
+        });
+      }),
+      onCLS: vi.fn((cb) => {
+        lateClsCallback = cb;
+        registerHiddenMetric(cb, {
+          name: "CLS",
+          value: 0.032,
+          rating: "good",
+          delta: 0.032,
+        });
+      }),
+      onFCP: vi.fn(),
+      onTTFB: vi.fn(),
+    };
+
+    let runIdle: (() => void) | undefined;
+    const dispose = initRumTelemetry({
+      allowInTest: true,
+      endpoint: "/api/rum",
+      sampleRate: 1,
+      sessionId: "sess_mobile_vis1",
+      scheduleIdle: (cb) => {
+        runIdle = cb;
+        return () => {};
+      },
+      loadWebVitals: async () => mockVitalsModule,
+    });
+
+    try {
+      // Simulate deferred idle loading of web-vitals after initRumTelemetry registered visibilitychange
+      runIdle?.();
+      await vi.waitFor(() => {
+        expect(mockVitalsModule.onLCP).toHaveBeenCalledTimes(1);
+        expect(mockVitalsModule.onINP).toHaveBeenCalledTimes(1);
+        expect(mockVitalsModule.onCLS).toHaveBeenCalledTimes(1);
+      });
+
+      // Transition to hidden (mobile backgrounding)
+      Object.defineProperty(document, "visibilityState", {
+        value: "hidden",
+        configurable: true,
+      });
+      document.dispatchEvent(new Event("visibilitychange"));
+
+      expect(__getRumQueueSnapshotForTests()).toHaveLength(0);
+      expect(sendBeaconMock).toHaveBeenCalled();
+
+      const flushedNames: string[] = [];
+      for (const call of sendBeaconMock.mock.calls) {
+        const body = JSON.parse(await readBeaconBody(call[1])) as RumBatchPayload;
+        for (const ev of body.events) {
+          if (ev.kind === "vital") {
+            flushedNames.push(ev.name);
+          }
+        }
+      }
+      expect(flushedNames).toEqual(expect.arrayContaining(["LCP", "INP", "CLS"]));
+
+      // Even if a vital fires asynchronously after visibilityState is already hidden, recordVital flushes immediately
+      const callsBeforeLate = sendBeaconMock.mock.calls.length;
+      lateClsCallback?.({
+        name: "CLS",
+        value: 0.055,
+        rating: "good",
+        delta: 0.023,
+      });
+      expect(__getRumQueueSnapshotForTests()).toHaveLength(0);
+      expect(sendBeaconMock.mock.calls.length).toBe(callsBeforeLate + 1);
+    } finally {
+      for (const remove of vitalsListeners) {
+        remove();
+      }
+      dispose();
+    }
+  });
+
+  it("populates sanitized release from __NAMESIS_RELEASE__ in sanitizeRumPayload and flushRumQueue", async () => {
+    vi.stubGlobal("__NAMESIS_RELEASE__", "sha-2026.12.30_ab12cd");
+
+    const sanitized = sanitizeRumPayload({
+      sessionId: "sess_release_1234",
+      deviceClass: "mobile",
+      connectionType: "4g",
+      events: [
+        {
+          kind: "chunk",
+          chunk: "lobby",
+          durationMs: 22,
+          outcome: "ok",
+          phase: "home",
+          ts: 100,
+        },
+      ],
+    });
+    expect(sanitized?.release).toBe("sha-2026.12.30_ab12cd");
+
+    // Invalid or reserved release strings fall back to "dev"
+    const invalidRelease = sanitizeRumPayload({
+      sessionId: "sess_release_1234",
+      release: "bad/release?query=1",
+      deviceClass: "desktop",
+      connectionType: "unknown",
+      events: [
+        {
+          kind: "chunk",
+          chunk: "lobby",
+          durationMs: 22,
+          outcome: "ok",
+          phase: "home",
+          ts: 100,
+        },
+      ],
+    });
+    expect(invalidRelease?.release).toBe("dev");
+
+    const reservedRelease = sanitizeRumPayload({
+      sessionId: "sess_release_1234",
+      release: "__proto__",
+      deviceClass: "desktop",
+      connectionType: "unknown",
+      events: [
+        {
+          kind: "chunk",
+          chunk: "lobby",
+          durationMs: 22,
+          outcome: "ok",
+          phase: "home",
+          ts: 100,
+        },
+      ],
+    });
+    expect(reservedRelease?.release).toBe("dev");
+
+    const sendBeaconMock = vi.fn((_url: string, _data?: BodyInit | null) => true);
+    Object.defineProperty(navigator, "sendBeacon", {
+      value: sendBeaconMock,
+      configurable: true,
+      writable: true,
+    });
+
+    const dispose = initRumTelemetry({
+      allowInTest: true,
+      endpoint: "/api/rum",
+      sampleRate: 1,
+      sessionId: "sess_release_flush1",
+      scheduleIdle: () => () => {},
+    });
+
+    recordChunkLoad("results", 35, "ok");
+    flushRumQueue();
+
+    expect(sendBeaconMock).toHaveBeenCalledTimes(1);
+    const parsed = JSON.parse(
+      await readBeaconBody(sendBeaconMock.mock.calls[0]?.[1]),
+    ) as RumBatchPayload;
+    expect(parsed.release).toBe("sha-2026.12.30_ab12cd");
+
+    dispose();
+  });
+
+  it("clamps relative timestamps exceeding 24 hours in sanitizeRumEvent", () => {
+    const clamped = sanitizeRumEvent({
+      kind: "chunk",
+      chunk: "lobby",
+      durationMs: 40,
+      outcome: "ok",
+      phase: "home",
+      ts: 86_400_000 * 3 + 500,
+    });
+    expect(clamped?.ts).toBe(86_400_000);
+  });
 });
