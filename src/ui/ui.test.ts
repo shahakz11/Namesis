@@ -22678,11 +22678,11 @@ describe("Spectator Lobby Direct Seat Claim & Rematch Prompt", () => {
       expect(fullRes).toMatchObject({ accepted: false });
       expect(fullRes?.reason).toContain("מלא");
 
-      // Non-lobby phase rejects claim
+      // Countdown phase rejects claim with CLAIM_SEAT_REJECTED
       root.querySelector<HTMLButtonElement>("#btn-start-game")!.click();
       const nonLobbyRes = capturedHostCallbacks!.onClientClaimSeat?.("spec_full", "צופה מלא");
-      expect(nonLobbyRes).toMatchObject({ accepted: false });
-      expect(nonLobbyRes?.reason).toContain("לובי");
+      expect(nonLobbyRes).toMatchObject({ accepted: false, reasonCode: "CLAIM_SEAT_REJECTED" });
+      expect(nonLobbyRes?.reason).toContain("לא ניתן לתפוס מושב כרגע");
     } finally {
       dispose();
     }

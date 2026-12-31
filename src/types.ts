@@ -518,6 +518,7 @@ export type JoinRejectReasonCode =
   | "ROOM_LOCKED"
   | "ROOM_FULL"
   | "CLAIM_SEAT_LOBBY_ONLY"
+  | "CLAIM_SEAT_REJECTED"
   | "CLAIM_SEAT_SPECTATORS_ONLY";
 
 export type KickReasonCode = "HOST_KICKED";

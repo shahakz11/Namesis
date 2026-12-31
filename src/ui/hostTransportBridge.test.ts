@@ -467,11 +467,57 @@ describe("createAppHostTransportWithBridge host room callbacks", () => {
         reasonCode: "PLAYER_BLOCKED",
       });
 
-      room.phase = "podium";
-      expect(callbacks.onClientClaimSeat("s_ok")).toMatchObject({
-        accepted: false,
-        reasonCode: "CLAIM_SEAT_LOBBY_ONLY",
+      for (const blockedPhase of ["countdown", "finalizing"] as const) {
+        room.phase = blockedPhase;
+        expect(callbacks.onClientClaimSeat("s_ok")).toMatchObject({
+          accepted: false,
+          reasonCode: "CLAIM_SEAT_REJECTED",
+        });
+      }
+
+      // Mid-match phases succeed: input sets joinedMidRound=true, results/podium set joinedMidRound=false
+      room.spectators.s_input = {
+        id: "s_input",
+        nickname: "SpecInput",
+        connected: true,
+        joinedAt: 2,
+      };
+      room.phase = "input";
+      expect(callbacks.onClientClaimSeat("s_input")).toMatchObject({
+        accepted: true,
+        role: "player",
       });
+      expect(room.players.s_input?.joinedMidRound).toBe(true);
+      expect(room.spectators.s_input).toBeUndefined();
+
+      room.spectators.s_results = {
+        id: "s_results",
+        nickname: "SpecResults",
+        connected: true,
+        joinedAt: 3,
+      };
+      room.phase = "results";
+      expect(callbacks.onClientClaimSeat("s_results")).toMatchObject({
+        accepted: true,
+        role: "player",
+      });
+      expect(room.players.s_results?.joinedMidRound).toBe(false);
+      expect(room.spectators.s_results).toBeUndefined();
+
+      room.spectators.s_podium = {
+        id: "s_podium",
+        nickname: "SpecPodium",
+        connected: true,
+        joinedAt: 4,
+      };
+      room.phase = "podium";
+      expect(callbacks.onClientClaimSeat("s_podium")).toMatchObject({
+        accepted: true,
+        role: "player",
+      });
+      expect(room.players.s_podium?.joinedMidRound).toBe(false);
+      expect(room.spectators.s_podium).toBeUndefined();
+
       room.phase = "lobby";
 
       room.isLocked = true;

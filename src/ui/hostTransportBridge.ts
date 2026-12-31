@@ -453,7 +453,8 @@ export function createAppHostTransportWithBridge(
       if (!roomEngine) return rejectClaim("ROOM_INACTIVE");
       if (!isSafeIdentifier(playerId, 2, 64)) return rejectClaim("INVALID_PLAYER_ID");
       if (isReservedLocalPlayerId(playerId)) return rejectClaim("RESERVED_PLAYER_ID");
-      if (room.phase !== "lobby") return rejectClaim("CLAIM_SEAT_LOBBY_ONLY");
+      const claimablePhases = new Set<RoundPhase>(["lobby", "input", "results", "podium"]);
+      if (!claimablePhases.has(room.phase)) return rejectClaim("CLAIM_SEAT_REJECTED");
       if (room.isLocked) return rejectClaim("ROOM_LOCKED");
       const existingSpectator = getOwnRecordValue(room.spectators, playerId);
       if (!existingSpectator) return rejectClaim("CLAIM_SEAT_SPECTATORS_ONLY");
@@ -484,7 +485,8 @@ export function createAppHostTransportWithBridge(
       if (room.spectators) {
         delete room.spectators[playerId];
       }
-      registerHumanPlayer(room, playerId, assignedNickname, avatar, false);
+      const joinedMidRound = room.phase === "input";
+      registerHumanPlayer(room, playerId, assignedNickname, avatar, joinedMidRound);
       if (ctx.getHostBatchDepth() === 0) {
         ctx.syncHeaderChrome();
       }
@@ -709,7 +711,9 @@ export function createAppClientTransportWithBridge(
 
       if (promotedFromSpectator) {
         ctx.syncHeaderChrome();
-        ctx.showToast(t("app.seatClaimed"));
+        const joinedMidRound =
+          ack.room?.phase === "input" || Boolean(syncedPromotedPlayer?.joinedMidRound);
+        ctx.showToast(joinedMidRound ? t("app.seatClaimedNextRound") : t("app.seatClaimed"));
       }
 
       if (ack.room) {
