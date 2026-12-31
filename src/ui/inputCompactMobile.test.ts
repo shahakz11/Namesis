@@ -1,5 +1,7 @@
 // @vitest-environment jsdom
 
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createRoomState } from "@/engine/room";
 import type { Player, RoomState } from "@/types";
@@ -359,5 +361,61 @@ describe("createInputScreen compact mobile sticky timer and rule bar", () => {
 
     winAddSpy.mockRestore();
     winRemoveSpy.mockRestore();
+  });
+
+  it("applies safe-area inset padding to both compact .input-sticky-header rules and scroll-margin-top to both #inp-guess rules in main.css", () => {
+    const mainCss = readFileSync(resolve(process.cwd(), "src/styles/main.css"), "utf8");
+
+    const dataAttrStickyMatch = mainCss.match(
+      /\.input-screen\[data-compact-mobile="true"\]\s+\.input-sticky-header\s*\{[\s\S]*?\}/,
+    );
+    expect(dataAttrStickyMatch).not.toBeNull();
+    const dataAttrStickyRule = dataAttrStickyMatch![0].replace(/\s+/g, " ");
+    expect(dataAttrStickyRule).toContain("top: 0;");
+    expect(dataAttrStickyRule).toContain(
+      "padding-top: calc(0.5rem + env(safe-area-inset-top, 0px));",
+    );
+    expect(dataAttrStickyRule).toContain("padding-bottom: 0.5rem;");
+    expect(dataAttrStickyRule).toContain(
+      "padding-left: calc(1rem + env(safe-area-inset-left, 0px));",
+    );
+    expect(dataAttrStickyRule).toContain(
+      "padding-right: calc(1rem + env(safe-area-inset-right, 0px));",
+    );
+
+    const dataAttrGuessMatch = mainCss.match(
+      /\.input-screen\[data-compact-mobile="true"\]\s+#inp-guess\s*\{[\s\S]*?\}/,
+    );
+    expect(dataAttrGuessMatch).not.toBeNull();
+    expect(dataAttrGuessMatch![0].replace(/\s+/g, " ")).toContain(
+      "scroll-margin-top: calc(6.5rem + env(safe-area-inset-top, 0px));",
+    );
+
+    const fallbackStart = mainCss.indexOf("@media (max-width: 960px) and (max-height: 520px)");
+    expect(fallbackStart).toBeGreaterThan(-1);
+    const fallbackCss = mainCss.slice(fallbackStart);
+
+    const fallbackStickyMatch = fallbackCss.match(
+      /\.input-screen\s+\.input-sticky-header\s*\{[\s\S]*?\}/,
+    );
+    expect(fallbackStickyMatch).not.toBeNull();
+    const fallbackStickyRule = fallbackStickyMatch![0].replace(/\s+/g, " ");
+    expect(fallbackStickyRule).toContain("top: 0;");
+    expect(fallbackStickyRule).toContain(
+      "padding-top: calc(0.5rem + env(safe-area-inset-top, 0px));",
+    );
+    expect(fallbackStickyRule).toContain("padding-bottom: 0.5rem;");
+    expect(fallbackStickyRule).toContain(
+      "padding-left: calc(1rem + env(safe-area-inset-left, 0px));",
+    );
+    expect(fallbackStickyRule).toContain(
+      "padding-right: calc(1rem + env(safe-area-inset-right, 0px));",
+    );
+
+    const fallbackGuessMatch = fallbackCss.match(/\.input-screen\s+#inp-guess\s*\{[\s\S]*?\}/);
+    expect(fallbackGuessMatch).not.toBeNull();
+    expect(fallbackGuessMatch![0].replace(/\s+/g, " ")).toContain(
+      "scroll-margin-top: calc(6.5rem + env(safe-area-inset-top, 0px));",
+    );
   });
 });
