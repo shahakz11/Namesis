@@ -27,6 +27,8 @@ interface DialogConfig {
   titleContent?: readonly DomChild[];
   titleIcon: HTMLElement;
   descriptionId?: string;
+  headerSubbar?: HTMLElement;
+  pinnedControls?: readonly HTMLElement[];
   body: HTMLElement;
   footer?: HTMLElement;
   closeLabel?: string;
@@ -190,7 +192,7 @@ export function createAccessibleDialog(container: HTMLElement, config: DialogCon
         "button",
         {
           className:
-            "shrink-0 min-h-[44px] min-w-[44px] inline-flex items-center justify-center rounded-xl text-slate-300 hover:text-white hover:bg-slate-800/80 transition",
+            "namesis-dialog-close-btn shrink-0 min-h-[44px] min-w-[44px] inline-flex items-center justify-center rounded-xl text-slate-300 hover:text-white hover:bg-slate-800/80 transition",
           attrs: {
             type: "button",
             "aria-label": config.closeLabel ?? t("modals.close"),
@@ -201,26 +203,49 @@ export function createAccessibleDialog(container: HTMLElement, config: DialogCon
       );
     }
 
-    const header = el(
-      "div",
-      {
-        className:
-          "namesis-dialog-header shrink-0 flex items-center justify-between gap-3 pb-4 border-b border-slate-700/60",
-      },
-      el(
-        "div",
-        { className: "flex items-center gap-2.5 min-w-0" },
-        config.titleIcon,
-        createTitleHeading("text-xl sm:text-2xl font-black text-white leading-tight break-words"),
-      ),
-      closeBtn,
-    );
+    const header = config.headerSubbar
+      ? el(
+          "div",
+          {
+            className:
+              "namesis-dialog-header namesis-dialog-header--with-subbar shrink-0 flex flex-wrap items-center justify-between gap-x-2.5 gap-y-2 pb-2.5 sm:pb-3 border-b border-slate-700/60",
+          },
+          el(
+            "div",
+            {
+              className:
+                "namesis-dialog-header-title flex items-center gap-2 sm:gap-2.5 min-w-0 flex-1",
+            },
+            config.titleIcon,
+            createTitleHeading(
+              "text-base sm:text-2xl font-black text-white leading-tight break-words",
+            ),
+          ),
+          closeBtn,
+          el("div", { className: "namesis-dialog-header-subbar w-full" }, config.headerSubbar),
+        )
+      : el(
+          "div",
+          {
+            className:
+              "namesis-dialog-header shrink-0 flex items-center justify-between gap-3 pb-4 border-b border-slate-700/60",
+          },
+          el(
+            "div",
+            { className: "flex items-center gap-2.5 min-w-0" },
+            config.titleIcon,
+            createTitleHeading(
+              "text-xl sm:text-2xl font-black text-white leading-tight break-words",
+            ),
+          ),
+          closeBtn,
+        );
 
     scrollBody = el(
       "div",
       {
         className:
-          "namesis-dialog-scroll-body flex-1 min-h-0 overflow-y-auto py-4 rounded-xl focus-visible:outline-2 focus-visible:outline-amber-400 focus-visible:-outline-offset-2",
+          "namesis-dialog-scroll-body flex-1 min-h-0 overflow-y-auto py-3 sm:py-4 rounded-xl focus-visible:outline-2 focus-visible:outline-amber-400 focus-visible:-outline-offset-2",
         attrs: {
           role: "region",
           "aria-labelledby": config.titleId,
@@ -246,12 +271,16 @@ export function createAccessibleDialog(container: HTMLElement, config: DialogCon
 
     dialogContent = [
       header,
+      ...(config.pinnedControls ?? []),
       scrollWrapper,
       ...(config.footer
         ? [
             el(
               "div",
-              { className: "namesis-dialog-footer shrink-0 pt-3 border-t border-slate-700/60" },
+              {
+                className:
+                  "namesis-dialog-footer shrink-0 pt-2.5 sm:pt-3 border-t border-slate-700/60",
+              },
               config.footer,
             ),
           ]
@@ -263,7 +292,7 @@ export function createAccessibleDialog(container: HTMLElement, config: DialogCon
     "dialog",
     {
       id: config.id,
-      className: `namesis-dialog namesis-dialog-max-h glass-card-highlight w-[calc(100%-0.5rem)] sm:w-[calc(100%-2rem)] ${config.maxWidthClass ?? "max-w-lg"} rounded-3xl ${config.centered ? "p-6" : "px-2.5 py-5 sm:p-6"} shadow-2xl flex flex-col overflow-hidden text-slate-50`,
+      className: `namesis-dialog namesis-dialog-max-h namesis-dialog-surface w-[calc(100%-0.5rem)] sm:w-[calc(100%-2rem)] ${config.maxWidthClass ?? "max-w-lg"} rounded-3xl ${config.centered ? "p-6" : "px-2.5 py-3.5 sm:p-6"} shadow-2xl flex flex-col overflow-hidden text-slate-50`,
       attrs: {
         role,
         "aria-modal": "true",
