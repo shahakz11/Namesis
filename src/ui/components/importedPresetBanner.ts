@@ -7,7 +7,8 @@
 
 import { Bookmark, Check, Crown, SlidersHorizontal, X } from "lucide";
 import { getCountryMeta } from "@/data/countryMeta";
-import { getLocaleDir, t } from "@/i18n";
+import { getConstraintById } from "@/engine/constraints";
+import { getLocale, getLocaleDir, t } from "@/i18n";
 import {
   MAX_SAVED_RULE_PRESETS_PER_COUNTRY,
   type RulePresetDeepLink,
@@ -16,6 +17,8 @@ import {
 import { el, icon, renderCountryLabel, setDisabledPreservingFocus } from "../dom";
 
 export { extractRulePresetFromUrl } from "@/network/rulePresets";
+
+const PREVIEW_RULES_COLLAPSED_LIMIT = 4;
 
 export interface ImportedPresetBannerOptions {
   preset: RulePresetDeepLink;
@@ -81,16 +84,18 @@ export function createImportedPresetBanner(options: ImportedPresetBannerOptions)
             name: presetTitle,
             country: preset.country,
             ruleIds: preset.ruleIds,
+            onCollision: "auto_suffix",
           });
           if (!result.saved) {
-            onSaveResult?.(
-              false,
+            const errorToast =
               result.reason === "limit_reached"
                 ? t("home.importedPreset.limitToast", {
                     max: MAX_SAVED_RULE_PRESETS_PER_COUNTRY,
                   })
-                : null,
-            );
+                : result.reason === "storage_failed"
+                  ? t("home.importedPreset.storageErrorToast")
+                  : null;
+            onSaveResult?.(false, errorToast);
             return;
           }
           isSaved = true;
@@ -120,6 +125,77 @@ export function createImportedPresetBanner(options: ImportedPresetBannerOptions)
     icon(X, "w-4 h-4"),
   );
   syncSaveButton();
+
+  const activeLocale = getLocale();
+  const resolvedRuleLabels = preset.ruleIds.map(
+    (ruleId) => getConstraintById(ruleId, preset.country, activeLocale).label,
+  );
+  const overflowCount = Math.max(0, resolvedRuleLabels.length - PREVIEW_RULES_COLLAPSED_LIMIT);
+  let rulesExpanded = false;
+
+  const rulesListEl = el("ul", {
+    id: "home-imported-preset-rules",
+    className: "flex flex-wrap items-center gap-1.5 min-w-0",
+    attrs: {
+      "aria-label": t("home.importedPreset.rulesListAria"),
+    },
+  });
+
+  const renderRulePreviewItems = (): void => {
+    const visibleLabels = rulesExpanded
+      ? resolvedRuleLabels
+      : resolvedRuleLabels.slice(0, PREVIEW_RULES_COLLAPSED_LIMIT);
+    const items = visibleLabels.map((label, idx) =>
+      el(
+        "li",
+        {
+          className:
+            "px-2.5 py-1 rounded-full bg-slate-900/75 border border-slate-700/80 text-slate-200 text-xs font-medium leading-snug max-w-full break-words",
+          dataset: { importedPresetRuleId: preset.ruleIds[idx] ?? "" },
+        },
+        el("bdi", { text: label }),
+      ),
+    );
+    rulesListEl.replaceChildren(...items);
+  };
+
+  let rulesToggleBtn: HTMLButtonElement | null = null;
+  if (overflowCount > 0) {
+    rulesToggleBtn = el("button", {
+      id: "btn-toggle-imported-preset-rules",
+      className:
+        "self-start min-h-[36px] px-3 py-1 rounded-full bg-amber-400/15 hover:bg-amber-400/25 border border-amber-400/35 text-amber-200 text-xs font-bold transition",
+      text: t("home.importedPreset.showMoreRules", { count: overflowCount }),
+      attrs: {
+        type: "button",
+        "aria-expanded": "false",
+        "aria-controls": "home-imported-preset-rules",
+      },
+      on: {
+        click: () => {
+          rulesExpanded = !rulesExpanded;
+          renderRulePreviewItems();
+          if (rulesToggleBtn) {
+            rulesToggleBtn.setAttribute("aria-expanded", String(rulesExpanded));
+            rulesToggleBtn.textContent = rulesExpanded
+              ? t("home.importedPreset.showFewerRules")
+              : t("home.importedPreset.showMoreRules", { count: overflowCount });
+          }
+        },
+      },
+    });
+  }
+  renderRulePreviewItems();
+
+  const rulesPreviewWrap = el(
+    "div",
+    {
+      id: "home-imported-preset-rules-wrap",
+      className: "flex flex-col gap-2 min-w-0",
+    },
+    rulesListEl,
+    rulesToggleBtn,
+  );
 
   bannerEl = el(
     "section",
@@ -196,6 +272,7 @@ export function createImportedPresetBanner(options: ImportedPresetBannerOptions)
       ),
       dismissBtn,
     ),
+    rulesPreviewWrap,
     el(
       "div",
       { className: "flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5" },

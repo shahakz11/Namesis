@@ -7950,11 +7950,12 @@ describe("network module", () => {
       // Country isolation
       expect(loadRulePresets("IL")).toEqual([]);
 
-      // Case-insensitive name overwrite updates in place
+      // Case-insensitive name overwrite updates in place when onCollision is "overwrite"
       const updated = saveRulePreset({
         name: "chaos night",
         country: "US",
         ruleIds: ["starts_a", "ends_y"],
+        onCollision: "overwrite",
       });
       expect(updated.saved?.id).toBe(first.saved?.id);
       expect(updated.presets).toHaveLength(1);
@@ -7988,7 +7989,9 @@ describe("network module", () => {
 
       // Delete & reset
       const afterDelete = deleteRulePreset(first.saved!.id, "US");
-      expect(afterDelete).toHaveLength(MAX_SAVED_RULE_PRESETS_PER_COUNTRY - 1);
+      expect(afterDelete.ok).toBe(true);
+      expect(afterDelete.deleted?.id).toBe(first.saved!.id);
+      expect(afterDelete.presets).toHaveLength(MAX_SAVED_RULE_PRESETS_PER_COUNTRY - 1);
       window.localStorage.removeItem(getCustomRulePresetsStorageKey("US"));
       expect(loadRulePresets("US")).toEqual([]);
 

@@ -44,12 +44,23 @@ export interface SavedRulePreset {
   updatedAt: number;
 }
 
-export type SaveRulePresetErrorReason = "invalid_name" | "empty_rules" | "limit_reached";
+export type RulePresetCollisionPolicy = "error" | "auto_suffix" | "overwrite";
+
+export type SaveRulePresetErrorReason =
+  "invalid_name" | "empty_rules" | "limit_reached" | "name_collision" | "storage_failed";
 
 export interface SaveRulePresetResult {
   presets: SavedRulePreset[];
   saved: SavedRulePreset | null;
   reason?: SaveRulePresetErrorReason;
+  conflictingPreset?: SavedRulePreset;
+}
+
+export interface DeleteRulePresetResult {
+  presets: SavedRulePreset[];
+  deleted: SavedRulePreset | null;
+  ok: boolean;
+  reason?: "not_found" | "storage_failed";
 }
 
 /**
@@ -271,13 +282,58 @@ function writeStorageItem(storage: Storage | null, key: string, value: string): 
   }
 }
 
-function removeStorageItem(storage: Storage | null, key: string): void {
-  if (!storage) return;
+function removeStorageItem(storage: Storage | null, key: string): boolean {
+  if (!storage) return false;
   try {
     storage.removeItem(key);
+    return true;
   } catch {
     // benign-catch: ignore storage removal errors in restricted environments
+    return false;
   }
+}
+
+/**
+ * Slices `value` to at most `maxCodeUnits` UTF-16 code units without splitting
+ * surrogate pairs or multi-byte characters, then trims trailing whitespace.
+ */
+function sliceToMaxCodeUnits(value: string, maxCodeUnits: number): string {
+  if (maxCodeUnits <= 0) return "";
+  let out = "";
+  for (const char of Array.from(value)) {
+    if (out.length + char.length > maxCodeUnits) {
+      break;
+    }
+    out += char;
+  }
+  return out.trimEnd();
+}
+
+const TRAILING_NUMBER_SUFFIX_PATTERN = /\s+\(\d+\)$/;
+
+/**
+ * Generates a unique numbered preset name (e.g. `Shared Rule Pack (2)`) within
+ * `MAX_RULE_PRESET_NAME_LENGTH` without splitting multi-byte or Hebrew characters.
+ */
+function generateUniquePresetName(baseName: string, existing: readonly SavedRulePreset[]): string {
+  const existingKeys = new Set(existing.map((preset) => preset.name.toLocaleLowerCase()));
+  const strippedBase = baseName.replace(TRAILING_NUMBER_SUFFIX_PATTERN, "").trim();
+  const rootName = strippedBase || baseName;
+
+  for (let n = 2; n <= MAX_SAVED_RULE_PRESETS_PER_COUNTRY + 100; n += 1) {
+    const suffix = ` (${n})`;
+    const maxBaseUnits = MAX_RULE_PRESET_NAME_LENGTH - suffix.length;
+    const trimmedBase = sliceToMaxCodeUnits(rootName, maxBaseUnits);
+    const candidate = `${trimmedBase}${suffix}`.trim();
+    if (
+      candidate.length > 0 &&
+      candidate.length <= MAX_RULE_PRESET_NAME_LENGTH &&
+      !existingKeys.has(candidate.toLocaleLowerCase())
+    ) {
+      return candidate;
+    }
+  }
+  return sliceToMaxCodeUnits(baseName, MAX_RULE_PRESET_NAME_LENGTH);
 }
 
 function normalizePresetRuleIds(ruleIds: unknown, country: GameCountry): ConstraintId[] {
@@ -362,8 +418,16 @@ export function loadRulePresets(
 
 /**
  * Saves or updates a named custom rule preset for a country pack in `localStorage`.
- * Overwrites an existing preset when `id` or case-insensitive `name` matches; enforces
- * the 12-preset per-country cap for new entries.
+ *
+ * Collision handling is controlled by `input.onCollision` (default `"error"`):
+ * - `"error"`: returns `{ presets: existing, saved: null, reason: "name_collision", conflictingPreset }`
+ *   when another preset with a matching case-insensitive name already exists.
+ * - `"auto_suffix"`: generates a unique numbered name (e.g., `Shared Rule Pack (2)`) within
+ *   `MAX_RULE_PRESET_NAME_LENGTH` without overwriting the existing preset.
+ * - `"overwrite"`: replaces the matching preset in place, preserving its ID.
+ *
+ * Verifies the `localStorage` write result and returns `reason: "storage_failed"` if
+ * persistence fails (e.g., `QuotaExceededError` or `SecurityError`).
  */
 export function saveRulePreset(
   input: {
@@ -371,6 +435,7 @@ export function saveRulePreset(
     country: CountryCode;
     ruleIds: readonly ConstraintId[];
     id?: string;
+    onCollision?: RulePresetCollisionPolicy;
   },
   storageOverride?: Storage | null,
 ): SaveRulePresetResult {
@@ -388,50 +453,89 @@ export function saveRulePreset(
     return { presets: existing, saved: null, reason: "empty_rules" };
   }
 
+  const collisionPolicy: RulePresetCollisionPolicy = input.onCollision ?? "error";
+  const trimmedInputId = input.id?.trim() || "";
+  const idMatchIdx = trimmedInputId
+    ? existing.findIndex((preset) => preset.id === trimmedInputId)
+    : -1;
   const nameKey = safeName.toLocaleLowerCase();
-  const matchIdx = existing.findIndex(
-    (preset) => (input.id && preset.id === input.id) || preset.name.toLocaleLowerCase() === nameKey,
+  const nameMatchIdx = existing.findIndex(
+    (preset, idx) => idx !== idMatchIdx && preset.name.toLocaleLowerCase() === nameKey,
   );
 
-  if (matchIdx < 0 && existing.length >= MAX_SAVED_RULE_PRESETS_PER_COUNTRY) {
+  let replaceIdx = idMatchIdx;
+  let finalName = safeName;
+
+  if (nameMatchIdx >= 0) {
+    const conflictingPreset = existing[nameMatchIdx];
+    if (collisionPolicy === "error") {
+      return {
+        presets: existing,
+        saved: null,
+        reason: "name_collision",
+        ...(conflictingPreset ? { conflictingPreset } : {}),
+      };
+    }
+    if (collisionPolicy === "auto_suffix") {
+      finalName = generateUniquePresetName(safeName, existing);
+    } else if (replaceIdx < 0) {
+      replaceIdx = nameMatchIdx;
+    }
+  }
+
+  if (replaceIdx < 0 && existing.length >= MAX_SAVED_RULE_PRESETS_PER_COUNTRY) {
     return { presets: existing, saved: null, reason: "limit_reached" };
   }
 
-  const existingMatch = matchIdx >= 0 ? existing[matchIdx] : undefined;
+  const existingMatch = replaceIdx >= 0 ? existing[replaceIdx] : undefined;
   const saved: SavedRulePreset = {
-    id: existingMatch?.id ?? (input.id?.trim() || generateRulePresetId()),
-    name: safeName,
+    id: existingMatch?.id ?? (trimmedInputId || generateRulePresetId()),
+    name: finalName,
     country: resolvedCountry,
     ruleIds: normalizedRules,
     updatedAt: Date.now(),
   };
 
-  const next = [saved, ...existing.filter((_, idx) => idx !== matchIdx)].slice(
+  const next = [saved, ...existing.filter((_, idx) => idx !== replaceIdx)].slice(
     0,
     MAX_SAVED_RULE_PRESETS_PER_COUNTRY,
   );
 
-  writeStorageItem(storage, getCustomRulePresetsStorageKey(resolvedCountry), JSON.stringify(next));
+  const persisted = writeStorageItem(
+    storage,
+    getCustomRulePresetsStorageKey(resolvedCountry),
+    JSON.stringify(next),
+  );
+  if (!persisted) {
+    return { presets: existing, saved: null, reason: "storage_failed" };
+  }
   return { presets: next, saved };
 }
 
 /**
  * Deletes a saved custom rule preset by `id` for the specified country pack.
+ * Verifies storage removal/update so callers never remove UI state when persistence fails.
  */
 export function deleteRulePreset(
   presetId: string,
   country: CountryCode = DEFAULT_COUNTRY_CODE,
   storageOverride?: Storage | null,
-): SavedRulePreset[] {
+): DeleteRulePresetResult {
   const resolvedCountry = resolveGameCountry(country);
   const storage = storageOverride === undefined ? getLocalStorage() : storageOverride;
   const existing = loadRulePresets(resolvedCountry, storage);
+  const target = existing.find((preset) => preset.id === presetId);
+  if (!target) {
+    return { presets: existing, deleted: null, ok: false, reason: "not_found" };
+  }
   const next = existing.filter((preset) => preset.id !== presetId);
   const key = getCustomRulePresetsStorageKey(resolvedCountry);
-  if (next.length === 0) {
-    removeStorageItem(storage, key);
-  } else {
-    writeStorageItem(storage, key, JSON.stringify(next));
+  const persisted =
+    next.length === 0
+      ? removeStorageItem(storage, key)
+      : writeStorageItem(storage, key, JSON.stringify(next));
+  if (!persisted) {
+    return { presets: existing, deleted: null, ok: false, reason: "storage_failed" };
   }
-  return next;
+  return { presets: next, deleted: target, ok: true };
 }

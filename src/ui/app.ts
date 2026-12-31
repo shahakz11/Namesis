@@ -914,6 +914,9 @@ export function mountNamesisApp(
   let pendingRulePreset: RulePresetDeepLink | null = cachedPresetBannerMod
     ? cachedPresetBannerMod.extractRulePresetFromUrl(rawInitialSearch)
     : null;
+  const invalidPresetQuerySync = Boolean(
+    hasPresetQuery && cachedPresetBannerMod && !pendingRulePreset,
+  );
   let pendingRulePresetSaved = false;
   const urlLaunchMode =
     urlRoomCode || pendingDailyChallenge || pendingRulePreset
@@ -2688,13 +2691,20 @@ export function mountNamesisApp(
   scheduleUsDatasetIdlePrefetch();
 
   // Lazily parse ?preset= deep links in production so preset storage & bitmask logic stay out of the initial entry bundle
-  if (hasPresetQuery && !cachedPresetBannerMod) {
+  if (invalidPresetQuerySync) {
+    clearUrlPresetParams();
+    showToast(t("app.presetInvalidLink"));
+  } else if (hasPresetQuery && !cachedPresetBannerMod) {
     void importedPresetBannerLoader
       .load()
       .then((presetBannerMod) => {
         if (disposed || (sessionController?.isInRoom() ?? false)) return;
         const parsedPreset = presetBannerMod.extractRulePresetFromUrl(rawInitialSearch);
-        if (!parsedPreset) return;
+        if (!parsedPreset) {
+          clearUrlPresetParams();
+          showToast(t("app.presetInvalidLink"));
+          return;
+        }
         pendingRulePreset = parsedPreset;
         selectedHomeCountry = parsedPreset.country;
         if (selectedHomeCountry === "US") {
@@ -2711,6 +2721,9 @@ export function mountNamesisApp(
           failureStage: "chunk_load",
           errorKind: classifyErrorKind(err),
         });
+        if (!disposed && !(sessionController?.isInRoom() ?? false)) {
+          showToast(t("app.presetLoadErr"));
+        }
       });
   }
 

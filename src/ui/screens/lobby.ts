@@ -51,6 +51,7 @@ import {
   loadRulePresets,
   MAX_RULE_PRESET_NAME_LENGTH,
   MAX_SAVED_RULE_PRESETS_PER_COUNTRY,
+  type RulePresetCollisionPolicy,
   type SavedRulePreset,
   saveRulePreset,
 } from "@/network/rulePresets";
@@ -86,6 +87,7 @@ import {
   resolveResultsAutoAdvanceSec,
 } from "@/types";
 import { announceAssertive, announcePolite } from "../announcer";
+import type { ToastOptions } from "../app";
 import { applyUiLocaleAttributes, isolateUiLocaleText } from "../bidi";
 import {
   createPlayerAvatarBadge,
@@ -201,7 +203,7 @@ export interface LobbyCallbacks {
   onToggleRoomLock?: () => void;
   onStartGame: () => void;
   onSendReaction?: (emoji: ReactionEmoji) => void;
-  onNotify: (message: string) => void;
+  onNotify: (message: string, options?: ToastOptions) => void;
   onSwitchToParty?: () => void;
   onReconnect?: () => void;
 }
@@ -2198,6 +2200,7 @@ export function createLobbyScreen(
 
     const showPresetFeedback = (message: string, isError = false): void => {
       if (!customPresetFeedbackEl) return;
+      delete customPresetFeedbackEl.dataset.presetConflict;
       customPresetFeedbackEl.textContent = message;
       customPresetFeedbackEl.className = isError
         ? "text-xs font-semibold text-rose-300"
@@ -2211,6 +2214,40 @@ export function createLobbyScreen(
           announcePolite(normalized);
         }
       }
+    };
+
+    const showPresetCollisionPrompt = (
+      conflictingName: string,
+      onReplace: () => void,
+      onSaveCopy: () => void,
+    ): void => {
+      if (!customPresetFeedbackEl) return;
+      const promptText = t("lobby.custom.nameCollisionPrompt", { name: conflictingName });
+      const replaceBtn = el("button", {
+        id: "btn-custom-preset-replace",
+        className:
+          "min-h-[36px] px-3 py-1.5 rounded-full bg-amber-400 hover:bg-amber-300 text-slate-950 text-xs font-extrabold transition active:scale-95",
+        text: t("lobby.custom.replaceExistingBtn"),
+        attrs: { type: "button" },
+        on: { click: onReplace },
+      });
+      const copyBtn = el("button", {
+        id: "btn-custom-preset-save-copy",
+        className:
+          "min-h-[36px] px-3 py-1.5 rounded-full bg-slate-800 hover:bg-slate-700 border border-slate-600 text-slate-100 text-xs font-bold transition active:scale-95",
+        text: t("lobby.custom.saveCopyBtn"),
+        attrs: { type: "button" },
+        on: { click: onSaveCopy },
+      });
+      customPresetFeedbackEl.dataset.presetConflict = "true";
+      customPresetFeedbackEl.className =
+        "rounded-xl bg-amber-500/10 border border-amber-400/40 p-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs text-amber-100";
+      customPresetFeedbackEl.replaceChildren(
+        el("span", { className: "font-semibold leading-snug break-words", text: promptText }),
+        el("div", { className: "flex flex-wrap items-center gap-2 shrink-0" }, replaceBtn, copyBtn),
+      );
+      customPresetFeedbackEl.hidden = false;
+      announcePolite(promptText);
     };
 
     const buildRulePresetSharePayload = (
@@ -2324,6 +2361,52 @@ export function createLobbyScreen(
       },
     });
 
+    const commitSaveCustomPreset = (collisionPolicy: RulePresetCollisionPolicy): void => {
+      const country = getRoomCountry();
+      const currentPool = normalizeCustomConstraintPool(
+        currentRoom.settings.customConstraintPool,
+        country,
+      );
+      const rawName = customPresetNameInput?.value ?? "";
+      const result = saveRulePreset({
+        name: rawName,
+        country,
+        ruleIds: currentPool,
+        onCollision: collisionPolicy,
+      });
+      if (!result.saved) {
+        if (result.reason === "name_collision" && result.conflictingPreset) {
+          showPresetCollisionPrompt(
+            result.conflictingPreset.name,
+            () => commitSaveCustomPreset("overwrite"),
+            () => commitSaveCustomPreset("auto_suffix"),
+          );
+          return;
+        }
+        const msg =
+          result.reason === "limit_reached"
+            ? t("lobby.custom.limitReachedError", { max: MAX_SAVED_RULE_PRESETS_PER_COUNTRY })
+            : result.reason === "storage_failed"
+              ? t("lobby.custom.storageError")
+              : result.reason === "empty_rules"
+                ? t("lobby.custom.guardrail")
+                : t("lobby.custom.invalidNameError");
+        showPresetFeedback(msg, true);
+        return;
+      }
+      if (customPresetNameInput) {
+        customPresetNameInput.value = result.saved.name;
+      }
+      showPresetFeedback("");
+      renderSavedPresetChips?.(country, currentPool);
+      const toastMsg = t("lobby.custom.savedToast", {
+        name: result.saved.name,
+        count: result.saved.ruleIds.length,
+      });
+      announcePolite(toastMsg);
+      callbacks.onNotify(toastMsg);
+    };
+
     const saveCustomPresetBtn = el("button", {
       id: "btn-save-custom-preset",
       className:
@@ -2332,38 +2415,7 @@ export function createLobbyScreen(
       attrs: { type: "button" },
       on: {
         click: () => {
-          const country = getRoomCountry();
-          const currentPool = normalizeCustomConstraintPool(
-            currentRoom.settings.customConstraintPool,
-            country,
-          );
-          const rawName = customPresetNameInput?.value ?? "";
-          const result = saveRulePreset({
-            name: rawName,
-            country,
-            ruleIds: currentPool,
-          });
-          if (!result.saved) {
-            const msg =
-              result.reason === "limit_reached"
-                ? t("lobby.custom.limitReachedError", { max: MAX_SAVED_RULE_PRESETS_PER_COUNTRY })
-                : result.reason === "empty_rules"
-                  ? t("lobby.custom.guardrail")
-                  : t("lobby.custom.invalidNameError");
-            showPresetFeedback(msg, true);
-            return;
-          }
-          if (customPresetNameInput) {
-            customPresetNameInput.value = result.saved.name;
-          }
-          showPresetFeedback("");
-          renderSavedPresetChips?.(country, currentPool);
-          const toastMsg = t("lobby.custom.savedToast", {
-            name: result.saved.name,
-            count: result.saved.ruleIds.length,
-          });
-          announcePolite(toastMsg);
-          callbacks.onNotify(toastMsg);
+          commitSaveCustomPreset("error");
         },
       },
     });
@@ -2398,7 +2450,7 @@ export function createLobbyScreen(
       },
     });
 
-    customPresetFeedbackEl = el("p", {
+    customPresetFeedbackEl = el("div", {
       id: "custom-preset-feedback",
       className: "text-xs font-semibold text-rose-300",
       attrs: { hidden: true },
@@ -2501,13 +2553,65 @@ export function createLobbyScreen(
             dataset: { presetDeleteId: preset.id },
             on: {
               click: () => {
-                deleteRulePreset(preset.id, country);
+                const deleteResult = deleteRulePreset(preset.id, country);
+                if (!deleteResult.ok || !deleteResult.deleted) {
+                  if (deleteResult.reason === "storage_failed") {
+                    const errMsg = t("lobby.custom.storageError");
+                    showPresetFeedback(errMsg, true);
+                    callbacks.onNotify(errMsg);
+                  }
+                  return;
+                }
+                const deletedPreset = deleteResult.deleted;
+                showPresetFeedback("");
                 const latestPool = normalizeCustomConstraintPool(
                   currentRoom.settings.customConstraintPool,
                   country,
                 );
                 renderSavedPresetChips?.(country, latestPool);
-                announcePolite(t("lobby.custom.srDeleted", { name: preset.name }));
+                announcePolite(t("lobby.custom.srDeleted", { name: deletedPreset.name }));
+                callbacks.onNotify(t("lobby.custom.deletedToast", { name: deletedPreset.name }), {
+                  durationMs: 6000,
+                  tag: `preset-undo:${deletedPreset.id}`,
+                  action: {
+                    label: t("lobby.custom.undoDeleteBtn"),
+                    ariaLabel: t("lobby.custom.undoDeleteAria", { name: deletedPreset.name }),
+                    onClick: () => {
+                      const restored = saveRulePreset({
+                        id: deletedPreset.id,
+                        name: deletedPreset.name,
+                        country,
+                        ruleIds: deletedPreset.ruleIds,
+                        onCollision: "auto_suffix",
+                      });
+                      if (!restored.saved) {
+                        const errMsg =
+                          restored.reason === "limit_reached"
+                            ? t("lobby.custom.limitReachedError", {
+                                max: MAX_SAVED_RULE_PRESETS_PER_COUNTRY,
+                              })
+                            : t("lobby.custom.storageError");
+                        if (!disposed) {
+                          showPresetFeedback(errMsg, true);
+                        }
+                        callbacks.onNotify(errMsg);
+                        return;
+                      }
+                      if (!disposed) {
+                        const poolAfterUndo = normalizeCustomConstraintPool(
+                          currentRoom.settings.customConstraintPool,
+                          country,
+                        );
+                        renderSavedPresetChips?.(country, poolAfterUndo);
+                      }
+                      const restoredMsg = t("lobby.custom.restoredToast", {
+                        name: restored.saved.name,
+                      });
+                      announcePolite(restoredMsg);
+                      callbacks.onNotify(restoredMsg);
+                    },
+                  },
+                });
               },
             },
           },

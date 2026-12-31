@@ -581,9 +581,19 @@ export const deferredHeCatalog = {
   "lobby.custom.linkCopiedToast": "קישור הפריסט הועתק ללוח",
   "lobby.custom.linkCopyError": "לא הצלחנו להעתיק את קישור הפריסט",
   "lobby.custom.savedToast": 'הפריסט "{name}" נשמר ({count} חוקים)',
-  "lobby.custom.invalidNameError": "הזינו שם פריסט תקין (1–24 תווים, ללא תווי HTML)",
+  "lobby.custom.invalidNameError":
+    "הזינו שם פריסט (1–24 תווים, ללא סוגריים משולשים או תווים מיוחדים)",
   "lobby.custom.limitReachedError":
     "הגעתם למגבלה ({max} פריסטים למדינה) — מחקו פריסט קיים כדי לשמור חדש",
+  "lobby.custom.storageError":
+    "לא ניתן לשמור באחסון הדפדפן — ייתכן שגלישה פרטית או מגבלת אחסון חוסמות את הפעולה",
+  "lobby.custom.nameCollisionPrompt": 'כבר קיים פריסט בשם "{name}". להחליף אותו או לשמור עותק חדש?',
+  "lobby.custom.replaceExistingBtn": "החלף קיים",
+  "lobby.custom.saveCopyBtn": "שמור כעותק",
+  "lobby.custom.deletedToast": 'הפריסט "{name}" נמחק',
+  "lobby.custom.undoDeleteBtn": "ביטול",
+  "lobby.custom.undoDeleteAria": 'שחזור הפריסט "{name}"',
+  "lobby.custom.restoredToast": 'הפריסט "{name}" שוחזר',
   "lobby.custom.emptyState": "שמרו כאן חבילות חוקים אהובות או העתיקו קישור לשיתוף עם חברים",
   "lobby.custom.chipShareAria": "שיתוף פריסט {name}",
   "lobby.custom.chipDeleteAria": "מחיקת פריסט {name}",
@@ -601,6 +611,9 @@ export const deferredHeCatalog = {
   "home.importedPreset.ruleCountOne": "חוק פעיל אחד",
   "home.importedPreset.ruleCountOther": "{count} חוקים פעילים",
   "home.importedPreset.subtitle": "{country} • {ruleCount} מוכנים מראש למצב מותאם אישית",
+  "home.importedPreset.rulesListAria": "חוקים בחבילה המשותפת",
+  "home.importedPreset.showMoreRules": "+{count} נוספים",
+  "home.importedPreset.showFewerRules": "הצג פחות",
   "home.importedPreset.hostBtn": "פתיחת חדר עם החוקים האלה",
   "home.importedPreset.saveBtn": "שמירה לפריסטים שלי",
   "home.importedPreset.savedBtn": "נשמר בפריסטים שלי",
@@ -608,6 +621,7 @@ export const deferredHeCatalog = {
   "home.importedPreset.savedToast": '"{name}" נשמר בפריסטים שלך',
   "home.importedPreset.limitToast":
     "הגעתם למגבלת הפריסטים ({max}) — פתחו לובי כדי לנהל פריסטים שמורים",
+  "home.importedPreset.storageErrorToast": "לא ניתן לשמור את החבילה — אחסון הדפדפן חסום או מלא",
   "lobby.rounds.legend": "מספר סיבובים",
   "lobby.rounds.3": "3 (מהיר)",
   "lobby.rounds.5": "5 (קלאסי)",
