@@ -1,4 +1,5 @@
 import { t } from "@/i18n";
+import { MAX_NICKNAME_REROLLS, pickUniqueFriendlyNickname } from "@/i18n/friendlyNicknames";
 import type { ClientReconnectState, ClientTransport } from "@/network/clientTransport";
 import type { HostTransport } from "@/network/hostTransport";
 import type { HostPromotionPayload } from "@/network/protocol";
@@ -116,6 +117,9 @@ export function createAppHostTransportWithBridge(
       connected: true,
       joinedMidRound,
       ready: false,
+      ...(targetRoom.settings.friendlyNicknames === true
+        ? { nicknameRerollsRemaining: MAX_NICKNAME_REROLLS }
+        : {}),
       streak: 0,
       validRounds: 0,
       firstPlaceCount: 0,
@@ -303,11 +307,19 @@ export function createAppHostTransportWithBridge(
             spectatorCount: connectedSpectators,
           });
         }
+        const locale = ctx.getActiveUiLocale();
+        const spectatorNicknames = Object.values(room.spectators).map((spec) => spec.nickname);
+        const desiredSpectatorNickname =
+          room.settings.friendlyNicknames === true
+            ? pickUniqueFriendlyNickname(room.players, locale, {
+                excludeNicknames: spectatorNicknames,
+              })
+            : nickname || ctx.getDefaultSpectatorNickname();
         const assignedNickname = roomEngine.disambiguateNickname(
-          nickname || ctx.getDefaultSpectatorNickname(),
+          desiredSpectatorNickname,
           room.players,
           undefined,
-          ctx.getActiveUiLocale(),
+          locale,
         );
         const spectator: Spectator = {
           id: playerId,
@@ -343,11 +355,16 @@ export function createAppHostTransportWithBridge(
         });
       }
 
+      const locale = ctx.getActiveUiLocale();
+      const desiredNickname =
+        room.settings.friendlyNicknames === true
+          ? pickUniqueFriendlyNickname(room.players, locale)
+          : nickname;
       const assignedNickname = roomEngine.disambiguateNickname(
-        nickname,
+        desiredNickname,
         room.players,
         undefined,
-        ctx.getActiveUiLocale(),
+        locale,
       );
       const midRound =
         room.phase === "countdown" || room.phase === "input" || room.phase === "finalizing";
@@ -376,6 +393,7 @@ export function createAppHostTransportWithBridge(
       const resolvedPlayer = resolveMutableHumanPlayer(playerId);
       if (!resolvedPlayer) return;
       const { room, target } = resolvedPlayer;
+      if (room.settings.friendlyNicknames === true) return;
       const trimmed = nextNickname.trim().slice(0, 18);
       if (trimmed.length < 2) return;
       const roomEngine = roomEngineLoader.get();
@@ -389,6 +407,29 @@ export function createAppHostTransportWithBridge(
       if (target.nickname === resolved && trimmed === resolved) return;
       target.nickname = resolved;
       ctx.broadcastHostRoom();
+      ctx.patchActiveRoomView();
+    },
+    onClientRerollNickname: (playerId) => {
+      const resolvedPlayer = resolveMutableHumanPlayer(playerId);
+      if (!resolvedPlayer) return;
+      const { room, target } = resolvedPlayer;
+      if (room.settings.friendlyNicknames !== true) return;
+      const remaining =
+        typeof target.nicknameRerollsRemaining === "number"
+          ? target.nicknameRerollsRemaining
+          : MAX_NICKNAME_REROLLS;
+      if (remaining <= 0) return;
+      const roomEngine = roomEngineLoader.get();
+      if (!roomEngine) return;
+      const locale = ctx.getActiveUiLocale();
+      const candidate = pickUniqueFriendlyNickname(room.players, locale, {
+        excludePlayerId: playerId,
+        excludeNicknames: [target.nickname],
+      });
+      const resolved = roomEngine.disambiguateNickname(candidate, room.players, playerId, locale);
+      target.nickname = resolved;
+      target.nicknameRerollsRemaining = remaining - 1;
+      ctx.broadcastHostRoom({ immediateStorage: true });
       ctx.patchActiveRoomView();
     },
     onClientSetReady: (playerId, ready) => {
@@ -429,11 +470,16 @@ export function createAppHostTransportWithBridge(
         return rejectClaim("ROOM_FULL");
       }
 
+      const locale = ctx.getActiveUiLocale();
+      const effectiveDesiredNickname =
+        room.settings.friendlyNicknames === true
+          ? pickUniqueFriendlyNickname(room.players, locale)
+          : desiredNickname;
       const assignedNickname = roomEngine.disambiguateNickname(
-        desiredNickname,
+        effectiveDesiredNickname,
         room.players,
         undefined,
-        ctx.getActiveUiLocale(),
+        locale,
       );
       if (room.spectators) {
         delete room.spectators[playerId];

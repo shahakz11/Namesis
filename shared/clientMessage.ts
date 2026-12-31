@@ -168,6 +168,10 @@ export type ClientToHostMessage =
       nickname: string;
     }
   | {
+      type: "REROLL_NICKNAME";
+      playerId: string;
+    }
+  | {
       type: "SET_READY";
       playerId: string;
       ready: boolean;
@@ -216,6 +220,7 @@ export const CLIENT_MESSAGE_ALLOWED_KEYS: Readonly<Record<ClientMessageType, Rea
     ]),
     UPDATE_AVATAR: new Set(["type", "playerId", "avatarEmoji", "avatarColor"]),
     UPDATE_NICKNAME: new Set(["type", "playerId", "nickname"]),
+    REROLL_NICKNAME: new Set(["type", "playerId"]),
     SET_READY: new Set(["type", "playerId", "ready"]),
     CLAIM_SEAT: new Set(["type", "playerId", "nickname", "avatarEmoji", "avatarColor"]),
     SUBMIT_GUESS: new Set(["type", "playerId", "round", "guess"]),
@@ -260,6 +265,8 @@ export function isValidClientMessage(value: unknown): value is ClientToHostMessa
       );
     case "UPDATE_NICKNAME":
       return isValidClientPlayerId(value["playerId"]) && isNonEmptyString(value["nickname"], 2, 24);
+    case "REROLL_NICKNAME":
+      return isValidClientPlayerId(value["playerId"]);
     case "SET_READY":
       return isValidClientPlayerId(value["playerId"]) && typeof value["ready"] === "boolean";
     case "CLAIM_SEAT":

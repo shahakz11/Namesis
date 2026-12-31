@@ -42,6 +42,7 @@ import {
   isDeferredHebrewCatalogLoaded,
   t,
 } from "@/i18n";
+import { generateFriendlyNickname } from "@/i18n/friendlyNicknames";
 import type { RulePresetDeepLink } from "@/network/rulePresets";
 import type { DailyChallengeResult, SoloCareerStats } from "@/network/storage";
 import { type DailyChallengeDeepLink, extractRoomCodeFromUrl } from "@/network/url";
@@ -490,6 +491,32 @@ export function createHomeScreen(
     }
   });
 
+  const randomNickBtn = el(
+    "button",
+    {
+      id: "btn-home-nick-random",
+      className:
+        "min-h-[48px] min-w-[48px] rounded-2xl bg-amber-500/20 hover:bg-amber-500/30 border border-amber-400/40 text-amber-200 inline-flex items-center justify-center shrink-0 active:scale-95 transition",
+      attrs: {
+        type: "button",
+        "aria-label": t("home.randomNickname"),
+        title: t("home.randomNickname"),
+      },
+      on: {
+        click: () => {
+          const nextNick = generateFriendlyNickname(getLocale(), {
+            exclude: nickInput.value.trim(),
+          });
+          nickInput.value = nextNick;
+          clearFieldErrorOnEdit("nick");
+          callbacks.onNicknameChange?.(nextNick);
+          announcePolite(t("home.randomNicknameSr", { nickname: nextNick }));
+        },
+      },
+    },
+    icon(Sparkles, "w-5 h-5"),
+  );
+
   const avatarControls = createAvatarControlGroup({
     previewId: "home-avatar-preview",
     toggleId: "btn-home-avatar-toggle",
@@ -705,6 +732,7 @@ export function createHomeScreen(
         { className: "flex items-center gap-2" },
         avatarControls.toggleBtn,
         nickInput,
+        randomNickBtn,
         avatarControls.randomBtn,
       ),
       avatarControls.picker,

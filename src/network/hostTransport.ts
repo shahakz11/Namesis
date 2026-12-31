@@ -111,6 +111,7 @@ export interface HostTransportCallbacks {
     avatarColor: AvatarColor,
   ) => void;
   onClientUpdateNickname?: (playerId: string, nickname: string) => void;
+  onClientRerollNickname?: (playerId: string) => void;
   onClientSetReady?: (playerId: string, ready: boolean) => void;
   onClientClaimSeat?: (
     playerId: string,
@@ -2172,6 +2173,14 @@ export function createHostTransport(
           });
           return;
         }
+        if (latestRoom?.settings.friendlyNicknames === true) {
+          sendReply({
+            type: "ERROR",
+            code: "FRIENDLY_NICKNAMES_ENFORCED" satisfies HostErrorCode,
+            message: "Custom nicknames are disabled while Friendly Nicknames mode is active",
+          });
+          return;
+        }
         const now = Date.now();
         const lastAt = lastNicknameUpdateAt.get(boundId) ?? 0;
         if (nicknameUpdateThrottleMs > 0 && now - lastAt < nicknameUpdateThrottleMs) {
@@ -2179,6 +2188,49 @@ export function createHostTransport(
         }
         lastNicknameUpdateAt.set(boundId, now);
         callbacks.onClientUpdateNickname?.(boundId, msg.nickname);
+        return;
+      }
+
+      case "REROLL_NICKNAME": {
+        const boundId = requireBoundPlayer(msg.playerId, "Join the room before rerolling nickname");
+        if (!boundId) return;
+        if (boundRoles.get(boundId) === "spectator") return;
+        if (latestRoom && latestRoom.phase !== "lobby") {
+          sendReply({
+            type: "ERROR",
+            code: "NICKNAME_LOBBY_ONLY" satisfies HostErrorCode,
+            message: "Nickname can only be changed in the lobby",
+          });
+          return;
+        }
+        if (latestRoom && latestRoom.settings.friendlyNicknames !== true) {
+          sendReply({
+            type: "ERROR",
+            code: "FRIENDLY_NICKNAMES_ENFORCED" satisfies HostErrorCode,
+            message: "Nickname reroll is only available while Friendly Nicknames mode is active",
+          });
+          return;
+        }
+        const currentPlayer = getOwnRecordValue(latestRoom?.players, boundId);
+        if (
+          currentPlayer &&
+          typeof currentPlayer.nicknameRerollsRemaining === "number" &&
+          currentPlayer.nicknameRerollsRemaining <= 0
+        ) {
+          sendReply({
+            type: "ERROR",
+            code: "NICKNAME_REROLLS_EXHAUSTED" satisfies HostErrorCode,
+            message: "No nickname rerolls remaining",
+          });
+          return;
+        }
+        const now = Date.now();
+        const lastAt = lastNicknameUpdateAt.get(boundId) ?? 0;
+        if (nicknameUpdateThrottleMs > 0 && now - lastAt < nicknameUpdateThrottleMs) {
+          return;
+        }
+        lastNicknameUpdateAt.set(boundId, now);
+        callbacks.onClientRerollNickname?.(boundId);
         return;
       }
 

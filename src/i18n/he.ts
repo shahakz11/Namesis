@@ -141,6 +141,8 @@ export const heCatalog = {
   "home.nicknameLabel": "כינוי במשחק ",
   "home.nicknameHint": "(2–18 תווים)",
   "home.nicknamePlaceholder": "הכינוי שלך",
+  "home.randomNickname": "הגרל כינוי אקראי",
+  "home.randomNicknameSr": "הוגרל כינוי חדש: {nickname}",
   "home.joinBtn": "הצטרפות למשחק",
   "home.joiningBtn": "מתחבר למארח...",
   "home.spectateBtn": "הצטרף כצופה",
