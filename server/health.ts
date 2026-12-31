@@ -11,7 +11,7 @@ import {
   getRoomStoreHealthMetadata,
   type RelayOperationalCounters,
   type RoomStoreHealthMetadata,
-} from "./room.js";
+} from "./room/memoryStore.js";
 import { getRumRateLimitEvictionCount } from "./rum.js";
 import { getTelemetryRateLimitEvictionCount } from "./telemetry.js";
 
