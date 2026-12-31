@@ -409,6 +409,8 @@ jobs:
             --region="${GCP_REGION}" \
             --allow-unauthenticated \
             --max=1 \
+            --concurrency=250 \
+            --timeout=3600s \
             --no-cpu-boost \
             --update-env-vars="GOOGLE_CLOUD_PROJECT=${GCP_PROJECT_ID}" \
             --startup-probe=httpGet.path=/api/ready,initialDelaySeconds=0,timeoutSeconds=3,periodSeconds=10,failureThreshold=3 \
