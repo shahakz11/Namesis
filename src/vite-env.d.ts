@@ -24,3 +24,8 @@ declare module "virtual:name-insights-shards" {
       ) => Promise<Record<string, readonly number[]>>)
     | undefined;
 }
+
+declare module "virtual:usa-names-db" {
+  export const USA_NAMES_DB_URL: string;
+  export const loadUsaNamesDbBinaryInTest: (() => Promise<Uint8Array>) | undefined;
+}

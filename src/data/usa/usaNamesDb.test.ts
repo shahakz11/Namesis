@@ -13,7 +13,16 @@ import {
   loadNamesTable,
   registerLoadedNamesDb,
 } from "@/data/namesMeta";
-import { decodeFrontCodedNames, decodeFrontCodedNamesTable } from "@/data/usa/frontCode";
+import {
+  BINARY_NAMES_HEADER_BYTES,
+  BINARY_NAMES_MAGIC,
+  BINARY_NAMES_VERSION,
+  decodeFrontCodedBinaryNames,
+  decodeFrontCodedBinaryTable,
+  decodeFrontCodedNames,
+  decodeFrontCodedNamesTable,
+  encodeFrontCodedBinary,
+} from "@/data/usa/frontCode";
 import rawUsaNamesPayload from "@/data/usa/namesDbData.json";
 import {
   SSA_PLACEHOLDER_NAMES,
@@ -27,7 +36,9 @@ import { getRarityTier } from "@/engine/scoring";
 import {
   aggregateSsaRecords,
   encodeFrontCoded,
+  encodeFrontCodedBinary as encodeFrontCodedBinaryScript,
   SSA_PLACEHOLDER_LIST,
+  verifyFrontCodedBinary,
 } from "../../../scripts/build-usa-names.mjs";
 
 describe("USA SSA front-coded dataset & codec", () => {
@@ -289,5 +300,138 @@ describe("USA SSA front-coded dataset & codec", () => {
     registerLoadedNamesDb("US", { James: 42 });
     expect(getLoadedNameCount("US", "James")).toBe(42);
     expect(getLoadedNamesTable("US")).toBeNull();
+  });
+
+  it("round-trips synthetic and empty datasets through the compact binary codec", () => {
+    const emptyBytes = encodeFrontCodedBinary({ n: "", c: [] });
+    expect(emptyBytes.byteLength).toBe(BINARY_NAMES_HEADER_BYTES + 1);
+    expect(Array.from(emptyBytes.subarray(0, 4))).toEqual([...BINARY_NAMES_MAGIC]);
+    expect(emptyBytes[4]).toBe(BINARY_NAMES_VERSION);
+
+    const emptyTable = decodeFrontCodedBinaryTable(emptyBytes);
+    expect(Object.isFrozen(emptyTable)).toBe(true);
+    expect(Object.isFrozen(emptyTable.names)).toBe(true);
+    expect(emptyTable.names).toEqual([]);
+    expect(emptyTable.counts).toBeInstanceOf(Uint32Array);
+    expect(emptyTable.counts.length).toBe(0);
+    expect(decodeFrontCodedBinaryNames(emptyBytes)).toEqual({});
+
+    const sample: Record<string, number> = {
+      Aaban: 1,
+      Aabid: 127,
+      Aaliyah: 128,
+      Aaron: 16384,
+      Mary: 4_140_000,
+      Zoe: 0xffffffff,
+    };
+    const sortedNames = Object.keys(sample).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+    const countsMap = new Map<string, number>(sortedNames.map((name) => [name, sample[name]!]));
+    const payload = encodeFrontCoded(sortedNames, countsMap);
+    const bin = encodeFrontCodedBinary(payload);
+    const scriptBin = encodeFrontCodedBinaryScript(payload);
+
+    expect(Buffer.from(bin).equals(Buffer.from(scriptBin))).toBe(true);
+    expect(() => verifyFrontCodedBinary(bin, sortedNames, countsMap)).not.toThrow();
+
+    const table = decodeFrontCodedBinaryTable(bin);
+    expect(Object.isFrozen(table)).toBe(true);
+    expect(Object.isFrozen(table.names)).toBe(true);
+    expect(table.names).toEqual(sortedNames);
+    expect(Array.from(table.counts)).toEqual(sortedNames.map((name) => sample[name]));
+
+    const record = decodeFrontCodedBinaryNames(bin);
+    expect(Object.isFrozen(record)).toBe(true);
+    expect(record).toEqual(sample);
+  });
+
+  it("rejects malformed, out-of-order, truncated, and overflowing binary payloads", () => {
+    const valid = encodeFrontCodedBinary({ n: "0Aaron\n0Mary", c: [10, 20] });
+
+    // Truncated header
+    expect(() => decodeFrontCodedBinaryTable(new Uint8Array(4))).toThrow(/at least/i);
+
+    // Bad magic
+    const badMagic = valid.slice();
+    badMagic[0] = 0x00;
+    expect(() => decodeFrontCodedBinaryTable(badMagic)).toThrow(/magic/i);
+
+    // Unsupported version
+    const badVersion = valid.slice();
+    badVersion[4] = 99;
+    expect(() => decodeFrontCodedBinaryTable(badVersion)).toThrow(/version/i);
+
+    // Missing 0x00 separator
+    const noSeparator = valid.slice();
+    const sepIdx = noSeparator.indexOf(0x00, BINARY_NAMES_HEADER_BYTES);
+    noSeparator[sepIdx] = 0x20;
+    expect(() => decodeFrontCodedBinaryTable(noSeparator)).toThrow(/separator/i);
+
+    // Invalid UTF-8 in names section
+    const badUtf8 = valid.slice();
+    badUtf8[BINARY_NAMES_HEADER_BYTES + 1] = 0xff;
+    expect(() => decodeFrontCodedBinaryTable(badUtf8)).toThrow(/UTF-8/i);
+
+    // Truncated varint (MSB set at EOF)
+    const truncatedVarint = valid.slice(0, valid.byteLength - 1);
+    truncatedVarint[truncatedVarint.byteLength - 1] = 0x80;
+    expect(() => decodeFrontCodedBinaryTable(truncatedVarint)).toThrow(/Truncated varint/i);
+
+    // Varint overflow (> uint32: 5th byte has bit 4 set)
+    const overflowHeader = encodeFrontCodedBinary({ n: "0Aaron", c: [1] });
+    const overflowPrefix = overflowHeader.slice(0, overflowHeader.byteLength - 1);
+    const overflowBytes = new Uint8Array(overflowPrefix.byteLength + 5);
+    overflowBytes.set(overflowPrefix, 0);
+    overflowBytes.set([0xff, 0xff, 0xff, 0xff, 0x10], overflowPrefix.byteLength);
+    expect(() => decodeFrontCodedBinaryTable(overflowBytes)).toThrow(/overflow/i);
+
+    // Zero count varint
+    const zeroCount = encodeFrontCodedBinary({ n: "0Aaron", c: [1] });
+    zeroCount[zeroCount.byteLength - 1] = 0x00;
+    expect(() => decodeFrontCodedBinaryTable(zeroCount)).toThrow(/Missing or invalid count/i);
+
+    // Trailing unread bytes
+    const trailing = new Uint8Array(valid.byteLength + 1);
+    trailing.set(valid, 0);
+    trailing[valid.byteLength] = 0x01;
+    expect(() => decodeFrontCodedBinaryTable(trailing)).toThrow(/trailing/i);
+
+    // Declared entry count mismatch
+    const wrongCount = valid.slice();
+    new DataView(wrongCount.buffer).setUint32(5, 3, true);
+    expect(() => decodeFrontCodedBinaryTable(wrongCount)).toThrow(/mismatch/i);
+
+    // Strict lexicographical order violations (duplicate and descending)
+    const duplicate = encodeFrontCodedBinary({ n: "0Mary\n4", c: [10, 20] });
+    expect(() => decodeFrontCodedBinaryTable(duplicate)).toThrow(/lexicographical order/i);
+    expect(() => decodeFrontCodedBinaryNames(duplicate)).toThrow(/lexicographical order/i);
+
+    const descending = encodeFrontCodedBinary({ n: "0Zoe\n0Aaron", c: [10, 20] });
+    expect(() => decodeFrontCodedBinaryTable(descending)).toThrow(/lexicographical order/i);
+
+    // Encoder rejects invalid counts and NUL bytes
+    expect(() => encodeFrontCodedBinary({ n: "0Mary\0", c: [10] })).toThrow(/NUL/i);
+    expect(() => encodeFrontCodedBinary({ n: "0Mary", c: [0] })).toThrow(/invalid count/i);
+    expect(() => encodeFrontCodedBinary({ n: "0Mary", c: [0x1_0000_0000] })).toThrow(
+      /invalid count/i,
+    );
+  });
+
+  it("matches bundled src/data/usa/namesDbData.bin byte-for-byte with namesDbData.json across all 105,940 entries", () => {
+    const binPath = resolve(import.meta.dirname, "namesDbData.bin");
+    const bundledBin = new Uint8Array(readFileSync(binPath));
+    const reEncodedBin = encodeFrontCodedBinary(rawUsaNamesPayload);
+
+    expect(bundledBin.byteLength).toBe(reEncodedBin.byteLength);
+    expect(Buffer.from(bundledBin).equals(Buffer.from(reEncodedBin))).toBe(true);
+
+    const binaryTable = decodeFrontCodedBinaryTable(bundledBin);
+    const jsonTable = decodeFrontCodedNamesTable(rawUsaNamesPayload);
+
+    expect(binaryTable.names.length).toBe(USA_NAMES_DB_COUNT);
+    expect(binaryTable.counts.length).toBe(USA_NAMES_DB_COUNT);
+    expect(binaryTable.names).toEqual(jsonTable.names);
+    expect(
+      Buffer.from(binaryTable.counts.buffer).equals(Buffer.from(jsonTable.counts.buffer)),
+    ).toBe(true);
   });
 });

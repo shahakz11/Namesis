@@ -138,7 +138,12 @@ describe("PWA service worker build output and precache manifest", () => {
       ).toBe(false);
     }
 
-    // Strictly exclude all demographic insight shards, social share OG images, and font binaries
+    // Strictly exclude all demographic insight shards, US binary dataset, social share OG images, and font binaries
+    const builtAssetFiles = readdirSync(join(buildDir, "assets"));
+    const usBinFiles = builtAssetFiles.filter((file) => /^names-db-us-[^/]+\.bin$/i.test(file));
+    expect(usBinFiles).toHaveLength(1);
+    expect(precacheUrls.some((url) => /\.bin$/i.test(url))).toBe(false);
+
     const shardEntries = precacheUrls.filter((url) => /name-insights-[a-z]+-shard-\d+/i.test(url));
     expect(shardEntries).toHaveLength(0);
     expect(precacheUrls.some((url) => /og-image\./i.test(url))).toBe(false);
@@ -168,9 +173,19 @@ describe("PWA service worker build output and precache manifest", () => {
     expect(shardRoute).toMatch(/maxAgeSeconds:\s*2592e3|maxAgeSeconds:\s*2592000\b/);
     expect(shardRoute).toMatch(/statuses:\s*\[0,\s*200\]/);
 
-    // Bounded runtime caching rule for optional US dataset
+    // Bounded runtime caching rule for optional US dataset (.js loader + .bin data asset)
     const usDatasetRoute = findRouteSegment("namesis-names-db-us-v1");
     expect(usDatasetRoute).toMatch(/names-db-us-/);
+    expect(usDatasetRoute).toMatch(/bin/);
+    const usRouteRegexMatch = usDatasetRoute.match(/^\s*(\/[^,\n]+\/[a-z]*)/);
+    expect(usRouteRegexMatch?.[1]).toBeDefined();
+    const lastSlash = usRouteRegexMatch![1]!.lastIndexOf("/");
+    const usRouteRegex = new RegExp(
+      usRouteRegexMatch![1]!.slice(1, lastSlash),
+      usRouteRegexMatch![1]!.slice(lastSlash + 1),
+    );
+    expect(usRouteRegex.test(`/assets/${usBinFiles[0]}`)).toBe(true);
+    expect(usRouteRegex.test("/assets/names-db-us-abc123.js")).toBe(true);
     expect(usDatasetRoute).toMatch(/CacheFirst/);
     expect(usDatasetRoute).toMatch(/maxEntries:\s*2\b/);
     expect(usDatasetRoute).toMatch(/maxAgeSeconds:\s*2592e3|maxAgeSeconds:\s*2592000\b/);

@@ -637,6 +637,45 @@ describe("server/index static caching, compression, and /api/room compression", 
     expect(excludedRes.body.equals(expectedCss)).toBe(true);
   });
 
+  it("serves /assets/*.bin with application/octet-stream, immutable cache headers, Vary: Accept-Encoding, and br/gzip compression", async () => {
+    const distDir = createFixtureDist();
+    const binPayload = Buffer.from(`NFCB\x01\x00\x00\x00\x00${"0Aaron\n2liyah\n".repeat(120)}`);
+    writeFileSync(join(distDir, "assets", "names-db-us-deadbeef.bin"), binPayload);
+
+    const started = await startTestServer({ distDir });
+    activeServer = started.server;
+
+    const brRes = await requestRaw(started.port, "/assets/names-db-us-deadbeef.bin", {
+      headers: { "Accept-Encoding": "br, gzip" },
+    });
+    expect(brRes.status).toBe(200);
+    expect(brRes.headers["content-type"]).toBe("application/octet-stream");
+    expect(brRes.headers["cache-control"]).toBe("public, max-age=31536000, immutable");
+    expect(brRes.headers["vary"]).toBe("Accept-Encoding");
+    expect(brRes.headers["content-encoding"]).toBe("br");
+    expect(brRes.body.byteLength).toBeLessThan(binPayload.byteLength);
+    expect(brotliDecompressSync(brRes.body).equals(binPayload)).toBe(true);
+
+    const gzipRes = await requestRaw(started.port, "/assets/names-db-us-deadbeef.bin", {
+      headers: { "Accept-Encoding": "gzip" },
+    });
+    expect(gzipRes.status).toBe(200);
+    expect(gzipRes.headers["content-type"]).toBe("application/octet-stream");
+    expect(gzipRes.headers["cache-control"]).toBe("public, max-age=31536000, immutable");
+    expect(gzipRes.headers["vary"]).toBe("Accept-Encoding");
+    expect(gzipRes.headers["content-encoding"]).toBe("gzip");
+    expect(gzipRes.body.byteLength).toBeLessThan(binPayload.byteLength);
+    expect(gunzipSync(gzipRes.body).equals(binPayload)).toBe(true);
+
+    const identityRes = await requestRaw(started.port, "/assets/names-db-us-deadbeef.bin");
+    expect(identityRes.status).toBe(200);
+    expect(identityRes.headers["content-type"]).toBe("application/octet-stream");
+    expect(identityRes.headers["cache-control"]).toBe("public, max-age=31536000, immutable");
+    expect(identityRes.headers["vary"]).toBe("Accept-Encoding");
+    expect(identityRes.headers["content-encoding"]).toBeUndefined();
+    expect(identityRes.body.equals(binPayload)).toBe(true);
+  });
+
   it("skips compression for binary assets (.png, .webp, .woff2)", async () => {
     const distDir = createFixtureDist();
     const started = await startTestServer({ distDir });

@@ -449,7 +449,7 @@ describe("CBS Name Insights (lazy-loaded 1949-2024 dataset)", () => {
     });
 
     it("unpacks 19-integer USA tuples with 15 decades (1880s-2020s), sectors === undefined, and SSA attribution", async () => {
-      const usaDb = loadUsaNamesDbData();
+      const usaDb = await loadUsaNamesDbData();
 
       const mary = await loadNameInsights("Mary", "US");
       expect(mary).not.toBeNull();
