@@ -1,0 +1,39 @@
+{
+  "displayName": "[Namesis] Fatal Server Events",
+  "documentation": {
+    "content": "One or more fatal server events (`server.error`, `server.uncaught_exception`, `server.unhandled_rejection`, or failed `server.shutdown` with `ok: false`) were logged by Cloud Run service `namesis` (`europe-west3`, project `famous-continuum-5c43l`).\n\nInspect Cloud Logging: https://console.cloud.google.com/logs/query;query=resource.type%3D%22cloud_run_revision%22%0Aresource.labels.service_name%3D%22namesis%22%0Aseverity%3E%3DERROR?project=famous-continuum-5c43l",
+    "mimeType": "text/markdown"
+  },
+  "userLabels": {
+    "managed_by": "namesis-monitoring-sync",
+    "service": "namesis",
+    "severity": "critical"
+  },
+  "combiner": "OR",
+  "enabled": true,
+  "notificationChannels": [],
+  "conditions": [
+    {
+      "displayName": "Fatal server log count > 0 in 1m",
+      "conditionThreshold": {
+        "filter": "metric.type=\"logging.googleapis.com/user/namesis_fatal_server_events\" AND resource.type=\"cloud_run_revision\" AND resource.labels.service_name=\"namesis\" AND resource.labels.location=\"europe-west3\"",
+        "aggregations": [
+          {
+            "alignmentPeriod": "60s",
+            "perSeriesAligner": "ALIGN_SUM",
+            "crossSeriesReducer": "REDUCE_SUM"
+          }
+        ],
+        "comparison": "COMPARISON_GT",
+        "thresholdValue": 0,
+        "duration": "0s",
+        "trigger": {
+          "count": 1
+        }
+      }
+    }
+  ],
+  "alertStrategy": {
+    "autoClose": "1800s"
+  }
+}
