@@ -201,6 +201,7 @@ const rumRateLimiter = createSlidingWindowRateLimiter({
   windowMs: RUM_RATE_LIMIT_WINDOW_MS,
   maxRequests: RUM_RATE_LIMIT_MAX_REQUESTS,
   maxBuckets: MAX_RUM_RATE_LIMIT_BUCKETS,
+  subsystem: "rum_rate_limit",
 });
 const rumLogger = createStructuredLogger<RumLogRecord>(["RUM_LOG_LEVEL", "RELAY_LOG_LEVEL"]);
 
@@ -656,6 +657,10 @@ export default async function handleRumRequest(
       });
     },
   });
+}
+
+export function getRumRateLimitEvictionCount(): number {
+  return rumRateLimiter.getEvictionCount();
 }
 
 export function resetRumRateLimitForTests(): void {

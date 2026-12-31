@@ -4,6 +4,7 @@ import {
   buildIngestHeaders,
   createSlidingWindowRateLimiter,
   hasOnlyAllowedKeys,
+  INGEST_RATE_LIMIT_EVICT_WARN_COOLDOWN_MS,
   isContentLengthExceeding,
   isPlainObject,
   RESERVED_KEYS,
@@ -11,7 +12,12 @@ import {
   runJsonIngestPipeline,
 } from "./ingestHelpers.js";
 import { type BaseStructuredLogRecord, createStructuredLogger } from "./logger.js";
-import { hashRelayIdentifier } from "./relayLogger.js";
+import {
+  hashRelayIdentifier,
+  type RelayLogRecord,
+  setRelayLogLevelForTests,
+  setRelayLogSinkForTests,
+} from "./relayLogger.js";
 
 describe("server/ingestHelpers", () => {
   describe("object and header helpers", () => {
@@ -170,6 +176,99 @@ describe("server/ingestHelpers", () => {
 
       // Backward clock jump bypasses sweep throttle without throwing
       expect(limiter.check("ip-back", 5_000)).toEqual({ allowed: true });
+    });
+
+    it("increments eviction counter, emits throttled warn diagnostics without raw IPs, and resets counter and cooldown on reset()", () => {
+      const capturedLines: string[] = [];
+      const capturedRecords: RelayLogRecord[] = [];
+      setRelayLogLevelForTests("warn");
+      setRelayLogSinkForTests((line, record) => {
+        capturedLines.push(line);
+        capturedRecords.push(record);
+      });
+
+      try {
+        const limiter = createSlidingWindowRateLimiter({
+          windowMs: 600_000,
+          maxRequests: 1,
+          maxBuckets: 20,
+          subsystem: "rum_rate_limit",
+        });
+
+        expect(limiter.getEvictionCount()).toBe(0);
+
+        for (let i = 0; i < 20; i += 1) {
+          expect(limiter.check(`198.51.100.${i}`, 10_000)).toEqual({ allowed: true });
+        }
+        expect(limiter.getEvictionCount()).toBe(0);
+        expect(capturedRecords).toHaveLength(0);
+
+        // First 10% batch eviction (2 keys) emits warn diagnostic
+        expect(limiter.check("198.51.100.20", 10_100)).toEqual({ allowed: true });
+        expect(limiter.getEvictionCount()).toBe(2);
+        expect(capturedRecords).toHaveLength(1);
+        expect(capturedRecords[0]).toMatchObject({
+          event: "relay.diagnostic",
+          level: "warn",
+          severity: "WARNING",
+          scope: "server.ingest.rate_limit_eviction",
+          metadata: {
+            subsystem: "rum_rate_limit",
+            evictedCount: 2,
+            totalCount: 2,
+            limit: 20,
+          },
+        });
+        expect(capturedLines[0]).not.toContain("198.51.100.");
+
+        // Second eviction within cooldown increments counter but suppresses duplicate warning
+        expect(limiter.check("198.51.100.21", 10_200)).toEqual({ allowed: true });
+        expect(limiter.check("198.51.100.22", 10_300)).toEqual({ allowed: true });
+        expect(limiter.getEvictionCount()).toBe(4);
+        expect(capturedRecords).toHaveLength(1);
+
+        // After cooldown elapses, next eviction emits another warning with cumulative totalCount
+        const afterCooldown = 10_100 + INGEST_RATE_LIMIT_EVICT_WARN_COOLDOWN_MS + 100;
+        expect(limiter.check("198.51.100.23", afterCooldown)).toEqual({ allowed: true });
+        expect(limiter.check("198.51.100.24", afterCooldown + 10)).toEqual({ allowed: true });
+        expect(limiter.getEvictionCount()).toBe(6);
+        expect(capturedRecords).toHaveLength(2);
+        expect(capturedRecords[1]).toMatchObject({
+          event: "relay.diagnostic",
+          level: "warn",
+          scope: "server.ingest.rate_limit_eviction",
+          metadata: {
+            subsystem: "rum_rate_limit",
+            evictedCount: 2,
+            totalCount: 6,
+            limit: 20,
+          },
+        });
+
+        // reset() clears counter and warning cooldown timestamp
+        limiter.reset();
+        expect(limiter.getEvictionCount()).toBe(0);
+        for (let i = 0; i < 20; i += 1) {
+          expect(limiter.check(`203.0.113.${i}`, afterCooldown + 20)).toEqual({ allowed: true });
+        }
+        expect(limiter.check("203.0.113.20", afterCooldown + 30)).toEqual({ allowed: true });
+        expect(limiter.getEvictionCount()).toBe(2);
+        expect(capturedRecords).toHaveLength(3);
+        expect(capturedRecords[2]).toMatchObject({
+          event: "relay.diagnostic",
+          level: "warn",
+          scope: "server.ingest.rate_limit_eviction",
+          metadata: {
+            subsystem: "rum_rate_limit",
+            evictedCount: 2,
+            totalCount: 2,
+            limit: 20,
+          },
+        });
+      } finally {
+        setRelayLogSinkForTests(null);
+        setRelayLogLevelForTests(null);
+      }
     });
   });
 

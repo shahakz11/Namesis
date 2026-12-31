@@ -500,6 +500,85 @@ describe("server/health liveness and readiness handlers", () => {
       indexHtmlReadable: true,
     });
   });
+
+  it("logs activeRooms, maxRooms, utilizationPercent, and operational counter snapshots on health.check, and also rssBytes and heapUsedBytes on ready.check", async () => {
+    const logs: HealthLogRecord[] = [];
+    setHealthLogSinkForTests((_line, record) => {
+      logs.push(record);
+    });
+
+    setMaxMemoryRoomsForTests(10);
+    const openRes = await openRoomForTest("PRB01", "tok-probe-1", "198.51.100.71");
+    expect(openRes.status).toBe(200);
+
+    const mockCounters = {
+      outboxSenderDrops: 3,
+      outboxRoomDrops: 1,
+      memoryRateLimitKeyEvictions: 200,
+      rateLimitBucketEvictions: 100,
+      rumRateLimitEvictions: 20,
+      telemetryRateLimitEvictions: 10,
+    };
+
+    const healthRes = handleHealthRequest(
+      new Request("http://localhost:8080/api/health", { method: "GET" }),
+      {
+        getOperationalCounters: () => mockCounters,
+      },
+    );
+    expect(healthRes.status).toBe(200);
+    const healthBody = (await healthRes.json()) as HealthResponseBody;
+    expect(healthBody.store.activeRooms).toBe(1);
+    expect(healthBody.store.maxRooms).toBe(10);
+    expect(healthBody.store.utilizationPercent).toBe(10);
+    expect("counters" in healthBody).toBe(false);
+
+    const readyRes = handleReadyRequest(
+      new Request("http://localhost:8080/api/ready", { method: "GET" }),
+      {
+        getOperationalCounters: () => mockCounters,
+        getMemoryUsage: () => ({
+          rss: 96_000_000,
+          heapUsed: 38_000_000,
+          heapTotal: 48_000_000,
+          external: 2_000_000,
+          arrayBuffers: 500_000,
+        }),
+      },
+    );
+    expect(readyRes.status).toBe(200);
+    const readyBody = (await readyRes.json()) as ReadyResponseBody;
+    expect(readyBody.memory.rssBytes).toBe(96_000_000);
+    expect(readyBody.memory.heapUsedBytes).toBe(38_000_000);
+    expect("counters" in readyBody).toBe(false);
+
+    expect(logs).toHaveLength(2);
+    expect(logs[0]).toMatchObject({
+      event: "health.check",
+      status: 200,
+      storeType: "memory",
+      storeReady: true,
+      activeRooms: 1,
+      maxRooms: 10,
+      utilizationPercent: 10,
+      counters: mockCounters,
+    });
+    expect(logs[0]?.rssBytes).toBeUndefined();
+    expect(logs[0]?.heapUsedBytes).toBeUndefined();
+
+    expect(logs[1]).toMatchObject({
+      event: "ready.check",
+      status: 200,
+      storeType: "memory",
+      storeReady: true,
+      activeRooms: 1,
+      maxRooms: 10,
+      utilizationPercent: 10,
+      counters: mockCounters,
+      rssBytes: 96_000_000,
+      heapUsedBytes: 38_000_000,
+    });
+  });
 });
 
 describe("server/index HTTP routing for /api/health, /api/ready, and unknown /api/* routes", () => {
