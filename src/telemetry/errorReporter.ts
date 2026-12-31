@@ -25,7 +25,7 @@ import {
   type TelemetryClientErrorKind,
   type TelemetryPayloadBase,
 } from "../../shared/telemetry.js";
-import { getRumScreenPhase } from "./rumState";
+import { getRumScreenPhase, getTelemetrySessionId } from "./rumState";
 
 export type { TelemetryAppPhase, TelemetryClientErrorKind as TelemetryErrorKind };
 
@@ -252,6 +252,7 @@ export function buildClientErrorPayload(
   return {
     v: 1,
     kind: input.kind,
+    sessionId: getTelemetrySessionId(),
     name,
     message,
     ...(stack ? { stack } : {}),

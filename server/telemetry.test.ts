@@ -13,6 +13,7 @@ import handleTelemetryRequest, {
   TELEMETRY_RATE_LIMIT_MAX_REQUESTS,
   TELEMETRY_RATE_LIMIT_WINDOW_MS,
   type TelemetryLogRecord,
+  validateTelemetryPayload,
 } from "./telemetry.js";
 
 function makeValidPayload(overrides: Record<string, unknown> = {}): Record<string, unknown> {
@@ -363,6 +364,85 @@ describe("server/telemetry ingestion handler", () => {
     );
     expect(arrayMetaRes.status).toBe(400);
     expect(await arrayMetaRes.json()).toEqual({ ok: false, error: "INVALID_METADATA" });
+  });
+
+  it("accepts and logs valid sessionId, metadata.requestId, and metadata.roomIdHash while rejecting invalid formats", async () => {
+    const logs: Array<{ line: string; record: TelemetryLogRecord }> = [];
+    setTelemetryLogSinkForTests((line, record) => {
+      logs.push({ line, record });
+    });
+
+    const validDiag = {
+      v: 1,
+      kind: "diagnostic",
+      sessionId: "sess_corr_12345678",
+      scope: "network.transport.client",
+      level: "error",
+      name: "TransportOffline",
+      message: "Transport offline (relay_poll_failed)",
+      phase: "room:input",
+      release: "a1b2c3d4e5f6",
+      metadata: {
+        failureStage: "offline",
+        transportMode: "relay",
+        httpStatus: 504,
+        requestId: "req_relay-001.abc",
+        roomIdHash: "r_0123456789abcdef",
+      },
+    };
+
+    const validated = validateTelemetryPayload(validDiag);
+    expect(validated.ok).toBe(true);
+    if (validated.ok) {
+      expect(validated.payload.sessionId).toBe("sess_corr_12345678");
+      expect(validated.payload.metadata?.requestId).toBe("req_relay-001.abc");
+      expect(validated.payload.metadata?.roomIdHash).toBe("r_0123456789abcdef");
+    }
+
+    const res = await handleTelemetryRequest(makeTelemetryRequest(validDiag));
+    expect(res.status).toBe(204);
+    expect(logs).toHaveLength(1);
+    expect(logs[0]?.record.sessionId).toBe("sess_corr_12345678");
+    expect(logs[0]?.record.metadata).toEqual({
+      failureStage: "offline",
+      transportMode: "relay",
+      httpStatus: 504,
+      requestId: "req_relay-001.abc",
+      roomIdHash: "r_0123456789abcdef",
+    });
+
+    // Reject invalid sessionId formats (too short, unsafe chars, wrong type)
+    for (const badSessionId of ["short", "bad session!", 12345]) {
+      const badRes = await handleTelemetryRequest(
+        makeTelemetryRequest({ ...validDiag, sessionId: badSessionId }),
+      );
+      expect(badRes.status).toBe(400);
+      expect(await badRes.json()).toEqual({ ok: false, error: "INVALID_SESSION_ID" });
+    }
+
+    // Reject invalid metadata.requestId formats
+    for (const badRequestId of ["", "req with spaces", "req/slash", 42]) {
+      const badRes = await handleTelemetryRequest(
+        makeTelemetryRequest({
+          ...validDiag,
+          metadata: { ...validDiag.metadata, requestId: badRequestId },
+        }),
+      );
+      expect(badRes.status).toBe(400);
+      expect(await badRes.json()).toEqual({ ok: false, error: "INVALID_METADATA_VALUE" });
+    }
+
+    // Reject invalid metadata.roomIdHash formats (including raw room codes)
+    for (const badRoomHash of ["ABCDE", "r_short", "r_ZZZZZZZZZZZZZZZZ", 99]) {
+      const badRes = await handleTelemetryRequest(
+        makeTelemetryRequest({
+          ...validDiag,
+          metadata: { ...validDiag.metadata, roomIdHash: badRoomHash },
+        }),
+      );
+      expect(badRes.status).toBe(400);
+      expect(await badRes.json()).toEqual({ ok: false, error: "INVALID_METADATA_VALUE" });
+    }
   });
 
   it("uses the right-most proxy-appended X-Forwarded-For IP rather than spoofed left-most entries", async () => {

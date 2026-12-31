@@ -32,6 +32,9 @@
       var langs;
       var i;
       var code;
+      var manifestHref;
+      var manifestLink;
+      var headEl;
       try {
         if (window.location && typeof window.location.search === "string") {
           search = window.location.search;
@@ -130,6 +133,31 @@
       window.__NAMESIS_LOCALE__ = locale;
       document.documentElement.lang = locale;
       document.documentElement.dir = locale === "en" ? "ltr" : "rtl";
+      manifestHref = locale === "en" ? "/manifest.en.webmanifest" : "/manifest.webmanifest";
+      try {
+        manifestLink = document.querySelector
+          ? document.querySelector('link[rel="manifest"]')
+          : null;
+        if (manifestLink) {
+          if (manifestLink.getAttribute("href") !== manifestHref) {
+            manifestLink.setAttribute("href", manifestHref);
+          }
+        } else if (document.createElement) {
+          manifestLink = document.createElement("link");
+          manifestLink.setAttribute("rel", "manifest");
+          manifestLink.setAttribute("href", manifestHref);
+          headEl =
+            document.head ||
+            (document.getElementsByTagName ? document.getElementsByTagName("head")[0] : null) ||
+            document.documentElement;
+          // biome-ignore lint/complexity/useOptionalChain: pre-paint ES5 IIFE must avoid ES2020 optional chaining
+          if (headEl && headEl.appendChild) {
+            headEl.appendChild(manifestLink);
+          }
+        }
+      } catch (_manifestErr) {
+        // benign-catch: ignore DOM manifest injection errors in restricted environments
+      }
     })();
   </script>
 
@@ -137,7 +165,7 @@
   <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
   <link rel="icon" type="image/png" sizes="192x192" href="/icon-192.png" />
   <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png" />
-  <link rel="manifest" href="/manifest.webmanifest" />
+  <noscript><link rel="manifest" href="/manifest.webmanifest" /></noscript>
 
   <!-- Canonical & Internationalization (self-referencing hreflang) -->
   <link rel="canonical" href="https://namesis.netlify.app/" />
