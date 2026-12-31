@@ -15,6 +15,7 @@ import {
   flushRumQueue,
   getRumScreenPhase,
   initRumTelemetry,
+  MAX_RUM_QUEUE_SIZE,
   parseRumSampleRate,
   type RumBatchPayload,
   resolveRumEndpoint,
@@ -1165,6 +1166,209 @@ describe("src/telemetry/rum client collector", () => {
         Object.defineProperty(navigator, "onLine", originalOnLine);
       } else {
         delete (navigator as { onLine?: unknown }).onLine;
+      }
+    }
+  });
+
+  it("retains offline RUM events across auto-flush, visibilitychange, and pagehide up to MAX_RUM_QUEUE_SIZE and flushes on reconnect", async () => {
+    const originalOnLine = Object.getOwnPropertyDescriptor(navigator, "onLine");
+    const originalSendBeacon = Object.getOwnPropertyDescriptor(navigator, "sendBeacon");
+    let online = false;
+    Object.defineProperty(navigator, "onLine", {
+      configurable: true,
+      get: () => online,
+    });
+    const sendBeaconMock = vi.fn((_url: string, _data?: BodyInit | null) => true);
+    Object.defineProperty(navigator, "sendBeacon", {
+      configurable: true,
+      writable: true,
+      value: sendBeaconMock,
+    });
+    const fetchSpy = vi.fn();
+    vi.stubGlobal("fetch", fetchSpy);
+
+    const dispose = initRumTelemetry({
+      allowInTest: true,
+      endpoint: "/api/rum",
+      sampleRate: 1,
+      sessionId: "sess_offline_rum1",
+      scheduleIdle: () => () => {},
+    });
+
+    try {
+      // Exceed both AUTO_FLUSH_BATCH_SIZE (25) and MAX_RUM_QUEUE_SIZE (50) while offline
+      for (let i = 1; i <= MAX_RUM_QUEUE_SIZE + 10; i += 1) {
+        recordChunkLoad(`chunk_${i}`, i, "ok");
+      }
+
+      // Trigger visibilitychange (hidden), pagehide, and explicit flushRumQueue while offline
+      Object.defineProperty(document, "visibilityState", {
+        value: "hidden",
+        configurable: true,
+      });
+      document.dispatchEvent(new Event("visibilitychange"));
+      window.dispatchEvent(new Event("pagehide"));
+      flushRumQueue();
+
+      expect(sendBeaconMock).not.toHaveBeenCalled();
+      expect(fetchSpy).not.toHaveBeenCalled();
+
+      // Queue stays bounded to MAX_RUM_QUEUE_SIZE, dropping the oldest 10 events
+      const retained = __getRumQueueSnapshotForTests();
+      expect(retained).toHaveLength(MAX_RUM_QUEUE_SIZE);
+      expect(retained[0]).toMatchObject({ kind: "chunk", chunk: "chunk_11" });
+      expect(retained[MAX_RUM_QUEUE_SIZE - 1]).toMatchObject({
+        kind: "chunk",
+        chunk: `chunk_${MAX_RUM_QUEUE_SIZE + 10}`,
+      });
+
+      // Reconnecting flushes the retained batch once
+      online = true;
+      window.dispatchEvent(new Event("online"));
+
+      expect(sendBeaconMock).toHaveBeenCalledTimes(1);
+      expect(fetchSpy).not.toHaveBeenCalled();
+      expect(__getRumQueueSnapshotForTests()).toHaveLength(0);
+
+      const parsed = JSON.parse(
+        await readBeaconBody(sendBeaconMock.mock.calls[0]?.[1]),
+      ) as RumBatchPayload;
+      expect(parsed.events).toHaveLength(MAX_RUM_QUEUE_SIZE);
+      expect(parsed.events[0]).toMatchObject({ kind: "chunk", chunk: "chunk_11" });
+      expect(parsed.events[MAX_RUM_QUEUE_SIZE - 1]).toMatchObject({
+        kind: "chunk",
+        chunk: `chunk_${MAX_RUM_QUEUE_SIZE + 10}`,
+      });
+    } finally {
+      dispose();
+      if (originalOnLine) {
+        Object.defineProperty(navigator, "onLine", originalOnLine);
+      } else {
+        delete (navigator as { onLine?: unknown }).onLine;
+      }
+      if (originalSendBeacon) {
+        Object.defineProperty(navigator, "sendBeacon", originalSendBeacon);
+      } else {
+        delete (navigator as { sendBeacon?: unknown }).sendBeacon;
+      }
+    }
+  });
+
+  it("flushes RUM events queued during mid-session offline outages on reconnect and removes online listener on dispose", async () => {
+    const originalOnLine = Object.getOwnPropertyDescriptor(navigator, "onLine");
+    const originalSendBeacon = Object.getOwnPropertyDescriptor(navigator, "sendBeacon");
+    let online = true;
+    Object.defineProperty(navigator, "onLine", {
+      configurable: true,
+      get: () => online,
+    });
+    const sendBeaconMock = vi.fn((_url: string, _data?: BodyInit | null) => true);
+    Object.defineProperty(navigator, "sendBeacon", {
+      configurable: true,
+      writable: true,
+      value: sendBeaconMock,
+    });
+
+    const loadWebVitals = vi.fn(async () => ({
+      onLCP: vi.fn(),
+      onINP: vi.fn(),
+      onCLS: vi.fn(),
+      onFCP: vi.fn(),
+      onTTFB: vi.fn(),
+    }));
+
+    const dispose = initRumTelemetry({
+      allowInTest: true,
+      endpoint: "/api/rum",
+      sampleRate: 1,
+      sessionId: "sess_mid_offline1",
+      scheduleIdle: (cb) => {
+        cb();
+        return () => {};
+      },
+      loadWebVitals,
+    });
+
+    try {
+      await vi.waitFor(() => {
+        expect(loadWebVitals).toHaveBeenCalledTimes(1);
+      });
+
+      // Go offline mid-session after web-vitals already loaded
+      online = false;
+      recordChunkLoad("mid_offline_1", 12, "ok");
+      flushRumQueue();
+      expect(sendBeaconMock).not.toHaveBeenCalled();
+      expect(__getRumQueueSnapshotForTests()).toHaveLength(1);
+
+      // First reconnect flushes queued event without reloading web-vitals
+      online = true;
+      window.dispatchEvent(new Event("online"));
+      expect(sendBeaconMock).toHaveBeenCalledTimes(1);
+      expect(__getRumQueueSnapshotForTests()).toHaveLength(0);
+      expect(loadWebVitals).toHaveBeenCalledTimes(1);
+
+      // Second offline/online cycle also flushes on reconnect
+      online = false;
+      recordChunkLoad("mid_offline_2", 18, "ok");
+      window.dispatchEvent(new Event("pagehide"));
+      expect(sendBeaconMock).toHaveBeenCalledTimes(1);
+      expect(__getRumQueueSnapshotForTests()).toHaveLength(1);
+
+      online = true;
+      window.dispatchEvent(new Event("online"));
+      expect(sendBeaconMock).toHaveBeenCalledTimes(2);
+      expect(__getRumQueueSnapshotForTests()).toHaveLength(0);
+
+      // After dispose, online listener is removed and does not flush
+      online = false;
+      recordChunkLoad("before_dispose", 10, "ok");
+      dispose();
+      online = true;
+      window.dispatchEvent(new Event("online"));
+      expect(sendBeaconMock).toHaveBeenCalledTimes(2);
+    } finally {
+      dispose();
+      if (originalOnLine) {
+        Object.defineProperty(navigator, "onLine", originalOnLine);
+      } else {
+        delete (navigator as { onLine?: unknown }).onLine;
+      }
+      if (originalSendBeacon) {
+        Object.defineProperty(navigator, "sendBeacon", originalSendBeacon);
+      } else {
+        delete (navigator as { sendBeacon?: unknown }).sendBeacon;
+      }
+    }
+  });
+
+  it("handles sendTelemetryPayload returning false in flushRumQueue without throwing", () => {
+    const originalSendBeacon = Object.getOwnPropertyDescriptor(navigator, "sendBeacon");
+    Object.defineProperty(navigator, "sendBeacon", {
+      configurable: true,
+      writable: true,
+      value: undefined,
+    });
+    vi.stubGlobal("fetch", undefined);
+
+    const dispose = initRumTelemetry({
+      allowInTest: true,
+      endpoint: "/api/rum",
+      sampleRate: 1,
+      sessionId: "sess_no_transport",
+      scheduleIdle: () => () => {},
+    });
+
+    try {
+      recordChunkLoad("results", 20, "ok");
+      expect(() => flushRumQueue()).not.toThrow();
+      expect(__getRumQueueSnapshotForTests()).toHaveLength(0);
+    } finally {
+      dispose();
+      if (originalSendBeacon) {
+        Object.defineProperty(navigator, "sendBeacon", originalSendBeacon);
+      } else {
+        delete (navigator as { sendBeacon?: unknown }).sendBeacon;
       }
     }
   });

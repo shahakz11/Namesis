@@ -460,6 +460,7 @@ async function readBeaconBody(data: BodyInit | null | undefined): Promise<string
 
 describe("diagnostic telemetry sink forwarding", () => {
   const originalSendBeacon = Object.getOwnPropertyDescriptor(navigator, "sendBeacon");
+  const originalOnLine = Object.getOwnPropertyDescriptor(navigator, "onLine");
   const originalFetch = globalThis.fetch;
 
   beforeEach(() => {
@@ -483,6 +484,11 @@ describe("diagnostic telemetry sink forwarding", () => {
       Object.defineProperty(navigator, "sendBeacon", originalSendBeacon);
     } else {
       delete (navigator as { sendBeacon?: unknown }).sendBeacon;
+    }
+    if (originalOnLine) {
+      Object.defineProperty(navigator, "onLine", originalOnLine);
+    } else {
+      delete (navigator as { onLine?: unknown }).onLine;
     }
     globalThis.fetch = originalFetch;
   });
@@ -858,5 +864,117 @@ describe("diagnostic telemetry sink forwarding", () => {
       level: "error",
     });
     expect(sendBeaconSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it("buffers unsampled warnings while offline and preserves fingerprints and session cap until online delivery succeeds", async () => {
+    let online = false;
+    Object.defineProperty(navigator, "onLine", {
+      configurable: true,
+      get: () => online,
+    });
+    const beacons: Array<{ url: string; data: BodyInit | null | undefined }> = [];
+    const sendBeaconSpy = vi.fn((url: string, data: BodyInit | null | undefined) => {
+      beacons.push({ url, data });
+      return true;
+    });
+    Object.defineProperty(navigator, "sendBeacon", {
+      configurable: true,
+      value: sendBeaconSpy,
+    });
+    const fetchSpy = vi.fn();
+    globalThis.fetch = fetchSpy as unknown as typeof fetch;
+
+    const unsubscribe = registerDiagnosticSink(
+      createDiagnosticTelemetrySink({
+        warnSampleRate: 0.25,
+        rng: () => 0.9,
+      }),
+    );
+
+    try {
+      // Unsampled warnings buffer while offline
+      reportDiagnostic("net.retry", new Error("Offline warn 1"), { level: "warn" });
+      reportDiagnostic("net.retry", new Error("Offline warn 2"), { level: "warn" });
+      // Offline terminal error must NOT flush buffered warnings or burn fingerprint/cap
+      reportDiagnostic("net.fatal", new Error("Offline terminal error"), { level: "error" });
+
+      expect(sendBeaconSpy).not.toHaveBeenCalled();
+      expect(fetchSpy).not.toHaveBeenCalled();
+
+      // Come back online -> same terminal error flushes buffered warnings ahead of itself
+      online = true;
+      reportDiagnostic("net.fatal", new Error("Offline terminal error"), { level: "error" });
+      expect(sendBeaconSpy).toHaveBeenCalledTimes(3);
+
+      const payloads = await Promise.all(
+        beacons.map(
+          async (b) => JSON.parse(await readBeaconBody(b.data)) as Record<string, unknown>,
+        ),
+      );
+      expect(payloads.map((p) => [p["level"], p["message"]])).toEqual([
+        ["warn", "Offline warn 1"],
+        ["warn", "Offline warn 2"],
+        ["error", "Offline terminal error"],
+      ]);
+
+      // Repeating the now-delivered terminal error is deduplicated
+      reportDiagnostic("net.fatal", new Error("Offline terminal error"), { level: "error" });
+      expect(sendBeaconSpy).toHaveBeenCalledTimes(3);
+    } finally {
+      unsubscribe();
+    }
+  });
+
+  it("does not burn diagnostic fingerprints or session cap when offline or when transport returns false", () => {
+    let online = false;
+    Object.defineProperty(navigator, "onLine", {
+      configurable: true,
+      get: () => online,
+    });
+    const sendBeaconSpy = vi.fn(() => true);
+    Object.defineProperty(navigator, "sendBeacon", {
+      configurable: true,
+      value: sendBeaconSpy,
+    });
+    const fetchSpy = vi.fn();
+    globalThis.fetch = fetchSpy as unknown as typeof fetch;
+
+    const unsubscribe = registerDiagnosticSink(
+      createDiagnosticTelemetrySink({ warnSampleRate: 1 }),
+    );
+
+    try {
+      // Exceed MAX_DIAGNOSTIC_TELEMETRY_EVENTS_PER_SESSION while offline
+      for (let i = 0; i < MAX_DIAGNOSTIC_TELEMETRY_EVENTS_PER_SESSION + 3; i += 1) {
+        reportDiagnostic("net.poll", new Error(`Offline diag ${i}`), { level: "warn" });
+      }
+      expect(sendBeaconSpy).not.toHaveBeenCalled();
+      expect(fetchSpy).not.toHaveBeenCalled();
+
+      // Go online with unavailable transport (sendTelemetryPayload returns false)
+      online = true;
+      Object.defineProperty(navigator, "sendBeacon", {
+        configurable: true,
+        value: undefined,
+      });
+      globalThis.fetch = undefined as unknown as typeof fetch;
+      reportDiagnostic("net.poll", new Error("Offline diag 0"), { level: "warn" });
+
+      // Restore transport -> full session cap and previously-offline fingerprints still deliver
+      Object.defineProperty(navigator, "sendBeacon", {
+        configurable: true,
+        value: sendBeaconSpy,
+      });
+      for (let i = 0; i < MAX_DIAGNOSTIC_TELEMETRY_EVENTS_PER_SESSION; i += 1) {
+        reportDiagnostic("net.poll", new Error(`Offline diag ${i}`), { level: "warn" });
+      }
+      expect(sendBeaconSpy).toHaveBeenCalledTimes(MAX_DIAGNOSTIC_TELEMETRY_EVENTS_PER_SESSION);
+
+      // Additional event is now capped
+      reportDiagnostic("net.poll", new Error("Over diagnostic cap"), { level: "warn" });
+      expect(sendBeaconSpy).toHaveBeenCalledTimes(MAX_DIAGNOSTIC_TELEMETRY_EVENTS_PER_SESSION);
+    } finally {
+      unsubscribe();
+    }
   });
 });

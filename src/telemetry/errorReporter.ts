@@ -15,7 +15,7 @@ import {
   attachErrorReporterModule,
   hasSentInlineClientErrorFingerprint,
 } from "@/telemetry/bootBridge";
-import { nowRelativeMs, sendTelemetryPayload } from "@/telemetry/transport";
+import { isBrowserOffline, nowRelativeMs, sendTelemetryPayload } from "@/telemetry/transport";
 import {
   MAX_TELEMETRY_MESSAGE_LENGTH,
   MAX_TELEMETRY_NAME_LENGTH,
@@ -191,6 +191,9 @@ export function reportClientError(input: ReportClientErrorInput): boolean {
     if (sessionEventCount >= MAX_TELEMETRY_EVENTS_PER_SESSION) {
       return false;
     }
+    if (isBrowserOffline()) {
+      return false;
+    }
 
     const payload = buildClientErrorPayload(input);
     const fingerprint = `${payload.kind}|${payload.name}|${payload.message}|${payload.phase}`;
@@ -198,11 +201,14 @@ export function reportClientError(input: ReportClientErrorInput): boolean {
       return false;
     }
 
+    const endpoint = input.endpoint ?? TELEMETRY_ENDPOINT;
+    if (!sendTelemetryPayload(endpoint, payload)) {
+      return false;
+    }
+
     sentFingerprints.add(fingerprint);
     sessionEventCount += 1;
-
-    const endpoint = input.endpoint ?? TELEMETRY_ENDPOINT;
-    return sendTelemetryPayload(endpoint, payload);
+    return true;
   } catch {
     // benign-catch: telemetry must never throw, block rendering, or delay recovery UI
     return false;
