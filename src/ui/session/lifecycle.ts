@@ -70,6 +70,7 @@ import {
   lobbyScreenLoader,
 } from "../loaders/screenLoaders";
 import type { HomeJoinErrorField } from "../sessionTypes";
+import { SEAT_CLAIM_TIMEOUT_MS } from "../shell/urlAndTitle";
 import {
   isInvalidReconnectTokenReason,
   localizeJoinRejectCode,
@@ -90,7 +91,6 @@ import {
   JOIN_TIMEOUT_MS,
   MAX_ROUND_EXTENSIONS,
   ROUND_EXTENSION_MS,
-  SEAT_CLAIM_TIMEOUT_MS,
   type SessionChromeBridge,
   type SessionDomRefs,
   type SessionHomeBridge,
