@@ -146,6 +146,35 @@ export function syncToggleButton(
   }
 }
 
+interface SyncSwitchButtonOptions {
+  /** Current binary switch state exposed via `aria-checked="true"|"false"`. */
+  checked: boolean;
+  /** Fixed accessible name preserved across on/off transitions (WCAG 4.1.2 / APG). */
+  ariaLabel?: string;
+  /** Optional tooltip text. */
+  title?: string;
+}
+
+/**
+ * Synchronizes a binary switch button (`role="switch"` + `aria-checked="true"|"false"`)
+ * while keeping its accessible name constant across state transitions (WCAG 2.2 SC 4.1.2).
+ */
+export function syncSwitchButton(
+  button: HTMLButtonElement | null | undefined,
+  options: SyncSwitchButtonOptions,
+): void {
+  if (!button) return;
+  button.setAttribute("role", "switch");
+  button.removeAttribute("aria-pressed");
+  button.setAttribute("aria-checked", String(options.checked));
+  if (options.ariaLabel !== undefined) {
+    button.setAttribute("aria-label", options.ariaLabel);
+  }
+  if (options.title !== undefined) {
+    button.setAttribute("title", options.title);
+  }
+}
+
 interface SyncActionButtonOptions {
   /** Dynamic next-action accessible name, or `null` to remove `aria-label` when visible text names the button. */
   ariaLabel?: string | null;
@@ -296,6 +325,24 @@ export function renderCountryLabel(
  */
 export function decorativeSeparator(className = "text-slate-600"): HTMLSpanElement {
   return decorativeIcon("•", className);
+}
+
+/**
+ * Renders decorative masked glyphs (e.g. `"••••"`) inside an `aria-hidden="true"` span
+ * paired with a `.sr-only` text span so screen readers announce the localized description
+ * instead of raw bullet characters without placing `aria-label` on a generic container.
+ */
+export function renderMaskedValue(
+  maskGlyphs: string,
+  srLabel: string,
+  glyphClassName?: string,
+): DocumentFragment {
+  const frag = document.createDocumentFragment();
+  appendChildren(frag, [
+    decorativeIcon(maskGlyphs, glyphClassName),
+    el("span", { className: "sr-only", text: srLabel }),
+  ]);
+  return frag;
 }
 
 /**

@@ -202,8 +202,6 @@ export const deferredGameplayHe = {
   "input.roundCounter": "סיבוב {round} / {roundsCount}",
   "input.dailyBadgePrefix": "אתגר יומי ",
   "input.dailyArchiveTag": "ארכיון",
-  "input.dailyBadgeAria": "אתגר יומי #{number}, {date}",
-  "input.dailyArchiveBadgeAria": "אתגר יומי #{number}, {date} (ארכיון)",
   "input.constraintBadge": "אילוץ הסיבוב",
   "input.finalRoundDoublePrefix": "סיבוב אחרון · ",
   "input.finalRoundDoubleSuffix": " נקודות",
