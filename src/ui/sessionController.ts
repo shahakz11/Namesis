@@ -10,6 +10,8 @@
 import { Eye, Lock, LockOpen, QrCode, TriangleAlert } from "lucide";
 import type { SoundController } from "@/audio";
 import { CANONICAL_ORIGIN } from "@/config/site";
+import { getCountryMeta } from "@/data/countryMeta";
+import { loadCountryNamesDataset } from "@/data/namesLoader";
 import { getLoadedNamesDb, getLoadedNamesTable } from "@/data/namesMeta";
 import {
   DAILY_LAUNCH_DATE_KEY,
@@ -34,7 +36,7 @@ import {
 } from "@/i18n/friendlyNicknames";
 import type { ClientReconnectState, ClientTransport } from "@/network/clientTransport";
 import type { HostTransport } from "@/network/hostTransport";
-import type { HostPromotionPayload } from "@/network/protocol";
+import { type HostPromotionPayload, prefetchPeerConstructor } from "@/network/protocol";
 import type { RulePresetDeepLink } from "@/network/rulePresets";
 import {
   clearHostSession,
@@ -119,6 +121,8 @@ import {
   inputScreenLoader,
   lobbyScreenLoader,
   modalsLoader,
+  nameInsightsCardLoader,
+  nameInsightsDataLoader,
   podiumScreenLoader,
   reactionsLoader,
   resultsScreenLoader,
@@ -445,13 +449,11 @@ export function createSessionController(shell: AppShellContext): SessionControll
       ? country === "IL"
         ? cachedDbMod.loadDefaultNameDatabase()
         : cachedDbMod.loadNameDatabaseForCountry(country)
-      : databaseLoader
-          .load()
-          .then((dbMod) =>
-            country === "IL"
-              ? dbMod.loadDefaultNameDatabase()
-              : dbMod.loadNameDatabaseForCountry(country),
-          );
+      : Promise.all([databaseLoader.load(), loadCountryNamesDataset(country)]).then(([dbMod]) =>
+          country === "IL"
+            ? dbMod.loadDefaultNameDatabase()
+            : dbMod.loadNameDatabaseForCountry(country),
+        );
     const pending = loaderPromise
       .then((loaded) => {
         dbByCountry.set(country, loaded);
@@ -2193,12 +2195,17 @@ export function createSessionController(shell: AppShellContext): SessionControll
     let scoringModForApply: typeof import("@/engine/scoring") | null = null;
     let failureStage: ScoringErrorKind = "db_load_failed";
     try {
-      const activeDb = await ensureHostDb(resolveGameCountry(room.settings.country));
+      const dbPromise = ensureHostDb(resolveGameCountry(room.settings.country));
+      const scoringPromise = scoringLoader.load();
+      void scoringPromise.catch(() => {
+        // benign-catch: handled when scoringPromise is awaited below
+      });
+      const activeDb = await dbPromise;
       if (isStaleFinalizingRound()) {
         return;
       }
       failureStage = "scoring_failed";
-      const scoringMod = await scoringLoader.load();
+      const scoringMod = await scoringPromise;
       scoringModForApply = scoringMod;
       if (isStaleFinalizingRound()) {
         return;
@@ -2973,6 +2980,7 @@ export function createSessionController(shell: AppShellContext): SessionControll
       return;
     }
 
+    prefetchPeerConstructor();
     void Promise.all([hostTransportLoader.load(), hostTransportBridgeLoader.load()])
       .then(([transportMod, bridgeMod]) => {
         finishStart(transportMod, bridgeMod, true);
@@ -3389,6 +3397,17 @@ export function createSessionController(shell: AppShellContext): SessionControll
       const sessionGen = ++hostSessionGeneration;
       scoringLoader.prefetch();
       botsLoader.prefetch();
+      if (!options.dailyChallenge) {
+        lobbyScreenLoader.prefetch();
+      }
+      if (!options.soloMode) {
+        hostTransportLoader.prefetch();
+        hostTransportBridgeLoader.prefetch();
+        prefetchPeerConstructor();
+      }
+      void ensureHostDb(initialSessionCountry).catch(() => {
+        // benign-catch: best-effort Hop 1 DB preload; finishCreateHostSession attaches diagnostics & toast
+      });
       void Promise.all([
         roomEngineLoader.load(),
         constraintsLoader.load(),
@@ -3578,6 +3597,12 @@ export function createSessionController(shell: AppShellContext): SessionControll
     }
 
     const sessionGen = ++hostSessionGeneration;
+    hostTransportLoader.prefetch();
+    hostTransportBridgeLoader.prefetch();
+    prefetchPeerConstructor();
+    void ensureHostDb(resolveGameCountry(saved.room.settings.country)).catch(() => {
+      // benign-catch: best-effort Hop 1 DB preload; finishResumeHostSession attaches diagnostics & toast
+    });
     void Promise.all([roomEngineLoader.load(), constraintsLoader.load()]).then(
       () => {
         if (isDisposed() || sessionGen !== hostSessionGeneration) return;
@@ -5061,6 +5086,10 @@ export function createSessionController(shell: AppShellContext): SessionControll
           }
         }
         resultsScreenLoader.prefetch();
+        if (getCountryMeta(resolveGameCountry(room.settings.country)).hasInsightsData) {
+          nameInsightsDataLoader.prefetch();
+          nameInsightsCardLoader.prefetch();
+        }
       };
 
       runDeferredModule(inputScreenLoader, mountInput, handleScreenLoadError);

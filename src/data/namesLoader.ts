@@ -111,3 +111,14 @@ export function loadNamesTable(country: CountryCode = "US"): Promise<SortedNames
     async () => (await import("./usa/loadUsaNamesDb")).loadUsaNamesDbTable(),
   );
 }
+
+/**
+ * Loads the primary names dataset backing store for `country` (`loadNamesTable("US")`
+ * for US, `loadNamesDb(country)` for IL) so callers can fetch it in parallel with
+ * `src/engine/database`.
+ */
+export function loadCountryNamesDataset(
+  country: CountryCode = DEFAULT_COUNTRY_CODE,
+): Promise<Readonly<Record<string, number>> | SortedNamesTable> {
+  return country === "US" ? loadNamesTable("US") : loadNamesDb(country);
+}
