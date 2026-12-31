@@ -281,6 +281,71 @@ export function parseSocialQuery(searchParams: URLSearchParams): ParsedSocialQue
   };
 }
 
+/**
+ * Returns `true` when the parsed query triggers dynamic social preview rewriting.
+ */
+export function hasDynamicSocialQuery(parsed: ParsedSocialQuery): boolean {
+  return (
+    parsed.daily !== null ||
+    parsed.preset !== null ||
+    parsed.roomCode !== null ||
+    parsed.lang === "en" ||
+    parsed.country === "US"
+  );
+}
+
+/**
+ * Builds a deterministic, collision-free canonical cache key strictly from the
+ * validated `ParsedSocialQuery` fields that determine the rendered HTML and the
+ * resolved canonical origin. Returns `null` when no dynamic preview applies.
+ */
+export function buildSocialPreviewCacheKey(
+  parsed: ParsedSocialQuery,
+  origin: string,
+): string | null {
+  if (parsed.daily) {
+    const { dateKey, country, targetScore, challengerName } = parsed.daily;
+    return JSON.stringify([
+      "daily",
+      origin,
+      dateKey,
+      country,
+      targetScore,
+      challengerName ?? "",
+      parsed.lang ?? "",
+    ]);
+  }
+
+  if (parsed.preset) {
+    const { maskHex, country, ruleCount, name } = parsed.preset;
+    return JSON.stringify([
+      "preset",
+      origin,
+      maskHex,
+      country,
+      ruleCount,
+      name ?? "",
+      parsed.lang ?? "",
+    ]);
+  }
+
+  if (parsed.roomCode) {
+    return JSON.stringify([
+      "room",
+      origin,
+      parsed.roomCode,
+      parsed.country ?? "",
+      parsed.lang ?? "",
+    ]);
+  }
+
+  if (parsed.lang === "en" || parsed.country === "US") {
+    return JSON.stringify(["locale", origin, parsed.country ?? "", parsed.lang ?? ""]);
+  }
+
+  return null;
+}
+
 const IMAGE_ALT_EN =
   "Namesis — Real-time rare names party game powered by official U.S. SSA and Israeli CBS name registries";
 const IMAGE_ALT_HE =
@@ -327,15 +392,14 @@ function createSocialPreviewMetadata({
 }
 
 /**
- * Builds localized social preview metadata for validated query parameters.
+ * Builds localized social preview metadata from an already-parsed query.
  * Returns `null` when no recognized dynamic preview parameters are present so
  * callers can serve the default Hebrew-first HTML verbatim.
  */
-export function buildSocialPreviewMetadata(
-  searchParams: URLSearchParams,
+export function buildSocialPreviewMetadataFromQuery(
+  parsed: ParsedSocialQuery,
   origin: string,
 ): SocialPreviewMetadata | null {
-  const parsed = parseSocialQuery(searchParams);
   const rootUrl = `${origin}/`;
 
   if (parsed.daily) {
@@ -502,11 +566,80 @@ export function buildSocialPreviewMetadata(
   return null;
 }
 
-function upsertHeadTag(html: string, pattern: RegExp, replacement: string): string {
-  if (pattern.test(html)) {
-    return html.replace(pattern, () => replacement);
-  }
-  return html.replace(/<\/head>/i, (closeHead) => `  ${replacement}\n${closeHead}`);
+/**
+ * Builds localized social preview metadata for validated query parameters.
+ * Returns `null` when no recognized dynamic preview parameters are present so
+ * callers can serve the default Hebrew-first HTML verbatim.
+ */
+export function buildSocialPreviewMetadata(
+  searchParams: URLSearchParams,
+  origin: string,
+): SocialPreviewMetadata | null {
+  return buildSocialPreviewMetadataFromQuery(parseSocialQuery(searchParams), origin);
+}
+
+type HeadTagSlotKind =
+  | "manifest"
+  | "title"
+  | "description"
+  | "canonical"
+  | "ogUrl"
+  | "ogLocale"
+  | "ogLocaleAlternate"
+  | "ogTitle"
+  | "ogDescription"
+  | "ogImage"
+  | "ogImageSecureUrl"
+  | "ogImageAlt"
+  | "twitterTitle"
+  | "twitterDescription"
+  | "twitterImage"
+  | "twitterImageAlt";
+
+const HTML_OPEN_TAG_PATTERN = /<html(\s[^>]*)?>/i;
+const CLOSE_HEAD_TAG_PATTERN = /<\/head>/i;
+const JSON_LD_SCRIPT_PATTERN =
+  /(<script\s+type=["']application\/ld\+json["'][^>]*>)([\s\S]*?)(<\/script>)/i;
+
+const HEAD_TAG_SPECS: readonly { readonly kind: HeadTagSlotKind; readonly pattern: RegExp }[] = [
+  { kind: "manifest", pattern: MANIFEST_LINK_PATTERN },
+  { kind: "title", pattern: /<title>[\s\S]*?<\/title>/i },
+  { kind: "description", pattern: /<meta\s+[^>]*name=["']description["'][^>]*>/i },
+  { kind: "canonical", pattern: CANONICAL_LINK_PATTERN },
+  { kind: "ogUrl", pattern: /<meta\s+[^>]*property=["']og:url["'][^>]*>/i },
+  { kind: "ogLocale", pattern: /<meta\s+[^>]*property=["']og:locale["'][^>]*>/i },
+  {
+    kind: "ogLocaleAlternate",
+    pattern: /<meta\s+[^>]*property=["']og:locale:alternate["'][^>]*>/i,
+  },
+  { kind: "ogTitle", pattern: /<meta\s+[^>]*property=["']og:title["'][^>]*>/i },
+  { kind: "ogDescription", pattern: /<meta\s+[^>]*property=["']og:description["'][^>]*>/i },
+  { kind: "ogImage", pattern: /<meta\s+[^>]*property=["']og:image["'][^>]*>/i },
+  { kind: "ogImageSecureUrl", pattern: /<meta\s+[^>]*property=["']og:image:secure_url["'][^>]*>/i },
+  { kind: "ogImageAlt", pattern: /<meta\s+[^>]*property=["']og:image:alt["'][^>]*>/i },
+  { kind: "twitterTitle", pattern: /<meta\s+[^>]*name=["']twitter:title["'][^>]*>/i },
+  { kind: "twitterDescription", pattern: /<meta\s+[^>]*name=["']twitter:description["'][^>]*>/i },
+  { kind: "twitterImage", pattern: /<meta\s+[^>]*name=["']twitter:image["'][^>]*>/i },
+  { kind: "twitterImageAlt", pattern: /<meta\s+[^>]*name=["']twitter:image:alt["'][^>]*>/i },
+];
+
+type CompiledSlot =
+  | { readonly kind: "html"; readonly enTag: string; readonly heTag: string }
+  | { readonly kind: "manifest"; readonly originalTag: string }
+  | { readonly kind: Exclude<HeadTagSlotKind, "manifest"> }
+  | {
+      readonly kind: "jsonLd";
+      readonly openTag: string;
+      readonly closeTag: string;
+      readonly baseRecord: Readonly<Record<string, unknown>>;
+    }
+  | { readonly kind: "closeHead"; readonly missingHeadTags: readonly HeadTagSlotKind[] };
+
+export interface CompiledSocialPreviewTemplate {
+  readonly rawHtml: string;
+  readonly canonicalOrigin: string;
+  readonly staticSlices: readonly string[];
+  readonly slots: readonly CompiledSlot[];
 }
 
 function serializeJsonLd(value: unknown): string {
@@ -518,49 +651,224 @@ function serializeJsonLd(value: unknown): string {
     .replace(/\u2029/g, "\\u2029");
 }
 
-function rewriteHtmlLangDir(html: string, locale: SocialLocale): string {
+function buildHtmlOpenTag(rawAttrs: string | undefined, locale: SocialLocale): string {
   const dir = locale === "en" ? "ltr" : "rtl";
-  return html.replace(/<html(\s[^>]*)?>/i, (_match, rawAttrs?: string) => {
-    let attrs = rawAttrs ?? "";
-    if (/\blang=["'][^"']*["']/i.test(attrs)) {
-      attrs = attrs.replace(/\blang=["'][^"']*["']/i, `lang="${locale}"`);
-    } else {
-      attrs = `${attrs} lang="${locale}"`;
-    }
-    if (/\bdir=["'][^"']*["']/i.test(attrs)) {
-      attrs = attrs.replace(/\bdir=["'][^"']*["']/i, `dir="${dir}"`);
-    } else {
-      attrs = `${attrs} dir="${dir}"`;
-    }
-    return `<html${attrs}>`;
-  });
+  let attrs = rawAttrs ?? "";
+  if (/\blang=["'][^"']*["']/i.test(attrs)) {
+    attrs = attrs.replace(/\blang=["'][^"']*["']/i, `lang="${locale}"`);
+  } else {
+    attrs = `${attrs} lang="${locale}"`;
+  }
+  if (/\bdir=["'][^"']*["']/i.test(attrs)) {
+    attrs = attrs.replace(/\bdir=["'][^"']*["']/i, `dir="${dir}"`);
+  } else {
+    attrs = `${attrs} dir="${dir}"`;
+  }
+  return `<html${attrs}>`;
 }
 
-function rewriteJsonLd(html: string, metadata: SocialPreviewMetadata): string {
-  return html.replace(
-    /(<script\s+type=["']application\/ld\+json["'][^>]*>)([\s\S]*?)(<\/script>)/i,
-    (fullMatch, openTag: string, jsonBody: string, closeTag: string) => {
-      try {
-        const parsed = JSON.parse(jsonBody) as unknown;
-        if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-          return fullMatch;
+function renderHeadTag(kind: HeadTagSlotKind, metadata: SocialPreviewMetadata): string {
+  switch (kind) {
+    case "manifest":
+      return '<link rel="manifest" href="/manifest.en.webmanifest" />';
+    case "title":
+      return `<title>${escapeHtml(metadata.title)}</title>`;
+    case "description":
+      return `<meta name="description" content="${escapeHtml(metadata.description)}" />`;
+    case "canonical":
+      return `<link rel="canonical" href="${escapeHtml(metadata.canonicalUrl)}" />`;
+    case "ogUrl":
+      return `<meta property="og:url" content="${escapeHtml(metadata.ogUrl)}" />`;
+    case "ogLocale":
+      return `<meta property="og:locale" content="${escapeHtml(metadata.ogLocale)}" />`;
+    case "ogLocaleAlternate":
+      return `<meta property="og:locale:alternate" content="${escapeHtml(metadata.ogLocaleAlternate)}" />`;
+    case "ogTitle":
+      return `<meta property="og:title" content="${escapeHtml(metadata.ogTitle)}" />`;
+    case "ogDescription":
+      return `<meta property="og:description" content="${escapeHtml(metadata.ogDescription)}" />`;
+    case "ogImage":
+      return `<meta property="og:image" content="${escapeHtml(metadata.ogImageUrl)}" />`;
+    case "ogImageSecureUrl":
+      return `<meta property="og:image:secure_url" content="${escapeHtml(metadata.ogImageUrl)}" />`;
+    case "ogImageAlt":
+      return `<meta property="og:image:alt" content="${escapeHtml(metadata.ogImageAlt)}" />`;
+    case "twitterTitle":
+      return `<meta name="twitter:title" content="${escapeHtml(metadata.twitterTitle)}" />`;
+    case "twitterDescription":
+      return `<meta name="twitter:description" content="${escapeHtml(metadata.twitterDescription)}" />`;
+    case "twitterImage":
+      return `<meta name="twitter:image" content="${escapeHtml(metadata.twitterImageUrl)}" />`;
+    case "twitterImageAlt":
+      return `<meta name="twitter:image:alt" content="${escapeHtml(metadata.twitterImageAlt)}" />`;
+  }
+}
+
+function renderSlot(slot: CompiledSlot, metadata: SocialPreviewMetadata): string {
+  switch (slot.kind) {
+    case "html":
+      return metadata.locale === "en" ? slot.enTag : slot.heTag;
+    case "manifest":
+      return metadata.locale === "en"
+        ? '<link rel="manifest" href="/manifest.en.webmanifest" />'
+        : slot.originalTag;
+    case "jsonLd": {
+      const record: Record<string, unknown> = {
+        ...slot.baseRecord,
+        url: metadata.canonicalUrl,
+        image: metadata.ogImageUrl,
+        description: metadata.description,
+        inLanguage: metadata.locale,
+      };
+      const formatted = serializeJsonLd(record)
+        .split("\n")
+        .map((line) => `    ${line}`)
+        .join("\n");
+      return `${slot.openTag}\n${formatted}\n  ${slot.closeTag}`;
+    }
+    case "closeHead": {
+      let inserted = "";
+      for (const kind of slot.missingHeadTags) {
+        if (kind === "manifest" && metadata.locale !== "en") {
+          continue;
         }
-        const record = parsed as Record<string, unknown>;
-        record["url"] = metadata.canonicalUrl;
-        record["image"] = metadata.ogImageUrl;
-        record["description"] = metadata.description;
-        record["inLanguage"] = metadata.locale;
-        const formatted = serializeJsonLd(record)
-          .split("\n")
-          .map((line) => `    ${line}`)
-          .join("\n");
-        return `${openTag}\n${formatted}\n  ${closeTag}`;
-      } catch {
-        // benign-catch: preserve original JSON-LD block untouched if not valid JSON
-        return fullMatch;
+        inserted += `  ${renderHeadTag(kind, metadata)}\n`;
       }
-    },
-  );
+      return inserted;
+    }
+    default:
+      return renderHeadTag(slot.kind, metadata);
+  }
+}
+
+/**
+ * Pre-compiles `index.html` once into static slices and dynamic head slots,
+ * resolving `canonicalOrigin` and parsing the base JSON-LD object once.
+ * Minimal fixtures that omit head tags automatically fall back to inserting
+ * missing tags immediately before `</head>`.
+ */
+export function compileSocialPreviewTemplate(
+  html: string,
+  options?: { readonly canonicalOrigin?: string | null },
+): CompiledSocialPreviewTemplate {
+  const canonicalOrigin = resolveCanonicalOrigin(html, options?.canonicalOrigin);
+  const matchedSpans: {
+    readonly start: number;
+    readonly end: number;
+    readonly slot: CompiledSlot;
+  }[] = [];
+  const missingHeadTags: HeadTagSlotKind[] = [];
+
+  const htmlMatch = HTML_OPEN_TAG_PATTERN.exec(html);
+  if (htmlMatch) {
+    matchedSpans.push({
+      start: htmlMatch.index,
+      end: htmlMatch.index + htmlMatch[0].length,
+      slot: {
+        kind: "html",
+        enTag: buildHtmlOpenTag(htmlMatch[1], "en"),
+        heTag: buildHtmlOpenTag(htmlMatch[1], "he"),
+      },
+    });
+  }
+
+  for (const spec of HEAD_TAG_SPECS) {
+    const match = spec.pattern.exec(html);
+    if (match) {
+      matchedSpans.push({
+        start: match.index,
+        end: match.index + match[0].length,
+        slot:
+          spec.kind === "manifest"
+            ? { kind: "manifest", originalTag: match[0] }
+            : { kind: spec.kind },
+      });
+    } else {
+      missingHeadTags.push(spec.kind);
+    }
+  }
+
+  const jsonLdMatch = JSON_LD_SCRIPT_PATTERN.exec(html);
+  if (jsonLdMatch?.[1] && jsonLdMatch[2] !== undefined && jsonLdMatch[3]) {
+    try {
+      const parsed = JSON.parse(jsonLdMatch[2]) as unknown;
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+        matchedSpans.push({
+          start: jsonLdMatch.index,
+          end: jsonLdMatch.index + jsonLdMatch[0].length,
+          slot: {
+            kind: "jsonLd",
+            openTag: jsonLdMatch[1],
+            closeTag: jsonLdMatch[3],
+            baseRecord: parsed as Record<string, unknown>,
+          },
+        });
+      }
+    } catch {
+      // benign-catch: preserve original JSON-LD block untouched if not valid JSON
+    }
+  }
+
+  if (missingHeadTags.length > 0) {
+    const closeHeadMatch = CLOSE_HEAD_TAG_PATTERN.exec(html);
+    if (closeHeadMatch) {
+      matchedSpans.push({
+        start: closeHeadMatch.index,
+        end: closeHeadMatch.index,
+        slot: {
+          kind: "closeHead",
+          missingHeadTags,
+        },
+      });
+    }
+  }
+
+  matchedSpans.sort((a, b) => a.start - b.start || a.end - b.end);
+
+  const staticSlices: string[] = [];
+  const slots: CompiledSlot[] = [];
+  let cursor = 0;
+
+  for (const span of matchedSpans) {
+    if (span.start < cursor) {
+      continue;
+    }
+    staticSlices.push(html.slice(cursor, span.start));
+    slots.push(span.slot);
+    cursor = span.end;
+  }
+  staticSlices.push(html.slice(cursor));
+
+  return {
+    rawHtml: html,
+    canonicalOrigin,
+    staticSlices,
+    slots,
+  };
+}
+
+/**
+ * Renders a pre-compiled `index.html` template for an already-parsed social
+ * query without running full-document regex passes or `JSON.parse`.
+ */
+export function renderSocialPreviewTemplate(
+  template: CompiledSocialPreviewTemplate,
+  query: ParsedSocialQuery,
+): string {
+  const metadata = buildSocialPreviewMetadataFromQuery(query, template.canonicalOrigin);
+  if (!metadata) {
+    return template.rawHtml;
+  }
+
+  let output = template.staticSlices[0] ?? "";
+  for (let i = 0; i < template.slots.length; i++) {
+    const slot = template.slots[i];
+    if (slot) {
+      output += renderSlot(slot, metadata);
+    }
+    output += template.staticSlices[i + 1] ?? "";
+  }
+  return output;
 }
 
 /**
@@ -574,103 +882,15 @@ export function rewriteSocialPreviewHtml(
   searchParams: URLSearchParams,
   options?: { readonly canonicalOrigin?: string | null },
 ): string {
-  if ([...searchParams.keys()].length === 0) {
+  if (searchParams.entries().next().done) {
     return html;
   }
 
-  const origin = resolveCanonicalOrigin(html, options?.canonicalOrigin);
-  const metadata = buildSocialPreviewMetadata(searchParams, origin);
-  if (!metadata) {
+  const parsed = parseSocialQuery(searchParams);
+  if (!hasDynamicSocialQuery(parsed)) {
     return html;
   }
 
-  let next = rewriteHtmlLangDir(html, metadata.locale);
-
-  if (metadata.locale === "en") {
-    next = upsertHeadTag(
-      next,
-      MANIFEST_LINK_PATTERN,
-      '<link rel="manifest" href="/manifest.en.webmanifest" />',
-    );
-  }
-
-  next = upsertHeadTag(
-    next,
-    /<title>[\s\S]*?<\/title>/i,
-    `<title>${escapeHtml(metadata.title)}</title>`,
-  );
-  next = upsertHeadTag(
-    next,
-    /<meta\s+[^>]*name=["']description["'][^>]*>/i,
-    `<meta name="description" content="${escapeHtml(metadata.description)}" />`,
-  );
-  next = upsertHeadTag(
-    next,
-    CANONICAL_LINK_PATTERN,
-    `<link rel="canonical" href="${escapeHtml(metadata.canonicalUrl)}" />`,
-  );
-  next = upsertHeadTag(
-    next,
-    /<meta\s+[^>]*property=["']og:url["'][^>]*>/i,
-    `<meta property="og:url" content="${escapeHtml(metadata.ogUrl)}" />`,
-  );
-  next = upsertHeadTag(
-    next,
-    /<meta\s+[^>]*property=["']og:locale["'][^>]*>/i,
-    `<meta property="og:locale" content="${escapeHtml(metadata.ogLocale)}" />`,
-  );
-  next = upsertHeadTag(
-    next,
-    /<meta\s+[^>]*property=["']og:locale:alternate["'][^>]*>/i,
-    `<meta property="og:locale:alternate" content="${escapeHtml(metadata.ogLocaleAlternate)}" />`,
-  );
-  next = upsertHeadTag(
-    next,
-    /<meta\s+[^>]*property=["']og:title["'][^>]*>/i,
-    `<meta property="og:title" content="${escapeHtml(metadata.ogTitle)}" />`,
-  );
-  next = upsertHeadTag(
-    next,
-    /<meta\s+[^>]*property=["']og:description["'][^>]*>/i,
-    `<meta property="og:description" content="${escapeHtml(metadata.ogDescription)}" />`,
-  );
-  next = upsertHeadTag(
-    next,
-    /<meta\s+[^>]*property=["']og:image["'][^>]*>/i,
-    `<meta property="og:image" content="${escapeHtml(metadata.ogImageUrl)}" />`,
-  );
-  next = upsertHeadTag(
-    next,
-    /<meta\s+[^>]*property=["']og:image:secure_url["'][^>]*>/i,
-    `<meta property="og:image:secure_url" content="${escapeHtml(metadata.ogImageUrl)}" />`,
-  );
-  next = upsertHeadTag(
-    next,
-    /<meta\s+[^>]*property=["']og:image:alt["'][^>]*>/i,
-    `<meta property="og:image:alt" content="${escapeHtml(metadata.ogImageAlt)}" />`,
-  );
-  next = upsertHeadTag(
-    next,
-    /<meta\s+[^>]*name=["']twitter:title["'][^>]*>/i,
-    `<meta name="twitter:title" content="${escapeHtml(metadata.twitterTitle)}" />`,
-  );
-  next = upsertHeadTag(
-    next,
-    /<meta\s+[^>]*name=["']twitter:description["'][^>]*>/i,
-    `<meta name="twitter:description" content="${escapeHtml(metadata.twitterDescription)}" />`,
-  );
-  next = upsertHeadTag(
-    next,
-    /<meta\s+[^>]*name=["']twitter:image["'][^>]*>/i,
-    `<meta name="twitter:image" content="${escapeHtml(metadata.twitterImageUrl)}" />`,
-  );
-  next = upsertHeadTag(
-    next,
-    /<meta\s+[^>]*name=["']twitter:image:alt["'][^>]*>/i,
-    `<meta name="twitter:image:alt" content="${escapeHtml(metadata.twitterImageAlt)}" />`,
-  );
-
-  next = rewriteJsonLd(next, metadata);
-
-  return next;
+  const compiled = compileSocialPreviewTemplate(html, options);
+  return renderSocialPreviewTemplate(compiled, parsed);
 }
