@@ -46,6 +46,7 @@ import {
   resetLoadedDeferredModules,
   roomEngineLoader,
   scoringLoader,
+  sessionControllerLoader,
 } from "@/ui/lazyModules";
 import * as modals from "@/ui/modals";
 import * as pwaInstall from "@/ui/pwaInstall";
@@ -54,6 +55,7 @@ import * as input from "@/ui/screens/input";
 import * as lobby from "@/ui/screens/lobby";
 import * as podium from "@/ui/screens/podium";
 import * as results from "@/ui/screens/results";
+import * as sessionController from "@/ui/sessionController";
 import * as swUpdate from "@/ui/swUpdate";
 
 vi.mock("canvas-confetti", () => {
@@ -116,6 +118,7 @@ describe("async chunk loaders and race-free guards", () => {
       soloCareerStrip,
       pwaInstall,
       swUpdate,
+      sessionController,
     });
   });
 
@@ -141,6 +144,7 @@ describe("async chunk loaders and race-free guards", () => {
     expect(dailyEngineLoader.get()).toBeNull();
     expect(reactionsLoader.get()).toBeNull();
     expect(hostStatusBannerLoader.get()).toBeNull();
+    expect(sessionControllerLoader.get()).toBeNull();
 
     dispose();
   });
@@ -220,6 +224,7 @@ describe("async chunk loaders and race-free guards", () => {
   });
 
   it("surfaces a clear toast if loading a deferred screen chunk fails offline", async () => {
+    sessionControllerLoader.register(sessionController);
     roomEngineLoader.register(roomEngine);
     constraintsLoader.register(constraints);
     vi.spyOn(lobbyScreenLoader, "load").mockRejectedValueOnce(new Error("Offline chunk failure"));
@@ -316,6 +321,7 @@ describe("async chunk loaders and race-free guards", () => {
   });
 
   it("defers unmounting the current view until the next lazy room chunk resolves", async () => {
+    sessionControllerLoader.register(sessionController);
     roomEngineLoader.register(roomEngine);
     constraintsLoader.register(constraints);
     let resolveLobby!: (mod: typeof lobby) => void;
@@ -350,6 +356,7 @@ describe("async chunk loaders and race-free guards", () => {
   });
 
   it("renders an accessible recovery card on room chunk failure, supports busy Retry recovery, Return Home, and Reload Page", async () => {
+    sessionControllerLoader.register(sessionController);
     roomEngineLoader.register(roomEngine);
     constraintsLoader.register(constraints);
     let resolveSecondAttempt!: (mod: typeof lobby) => void;
@@ -419,6 +426,7 @@ describe("async chunk loaders and race-free guards", () => {
   });
 
   it("allows Return Home from the recovery card via requestRoomExit()", async () => {
+    sessionControllerLoader.register(sessionController);
     roomEngineLoader.register(roomEngine);
     constraintsLoader.register(constraints);
     vi.spyOn(lobbyScreenLoader, "load").mockRejectedValueOnce(new Error("Offline"));
@@ -438,6 +446,7 @@ describe("async chunk loaders and race-free guards", () => {
   });
 
   it("renders recovery card and retries cleanly when countdown chunk fails during a Solo run", async () => {
+    sessionControllerLoader.register(sessionController);
     roomEngineLoader.register(roomEngine);
     constraintsLoader.register(constraints);
     lobbyScreenLoader.register(lobby);
@@ -465,6 +474,7 @@ describe("async chunk loaders and race-free guards", () => {
   });
 
   it("renders English recovery card on room chunk failure and updates text live on language toggle", async () => {
+    sessionControllerLoader.register(sessionController);
     roomEngineLoader.register(roomEngine);
     constraintsLoader.register(constraints);
     const loadSpy = vi
@@ -539,6 +549,7 @@ describe("async chunk loaders and race-free guards", () => {
   });
 
   it("shows a Hebrew error toast and resets aria-expanded when avatarPicker fails on Solo and Party Lobby", async () => {
+    sessionControllerLoader.register(sessionController);
     roomEngineLoader.register(roomEngine);
     constraintsLoader.register(constraints);
     lobbyScreenLoader.register(lobby);
@@ -624,6 +635,7 @@ describe("async chunk loaders and race-free guards", () => {
     vi.spyOn(lobbyScreenLoader, "load").mockRejectedValueOnce(
       new Error("Deferred module failed to load"),
     );
+    sessionControllerLoader.register(sessionController);
     roomEngineLoader.register(roomEngine);
     constraintsLoader.register(constraints);
     const dispose = mountNamesisApp(root);
@@ -644,6 +656,7 @@ describe("async chunk loaders and race-free guards", () => {
   });
 
   it("recovers cleanly via retry when a deferred gameplay engine chunk fails to load on Solo Quick Play", async () => {
+    sessionControllerLoader.register(sessionController);
     vi.spyOn(roomEngineLoader, "load").mockRejectedValueOnce(
       new Error("Failed to fetch dynamically imported module: room.js"),
     );
@@ -1051,6 +1064,88 @@ describe("async chunk loaders and race-free guards", () => {
     expect(getLastBroadcastRoom()?.settings.customConstraintPool).toEqual(
       constraints.getAllActiveConstraintIds("IL"),
     );
+
+    dispose();
+  });
+
+  it("lazily imports sessionControllerLoader on cold Solo Quick Play without loading it on Home", async () => {
+    const dispose = mountNamesisApp(root);
+    expect(sessionControllerLoader.get()).toBeNull();
+    expect(root.querySelector("#btn-solo-quick-play")).not.toBeNull();
+
+    root.querySelector<HTMLButtonElement>("#btn-solo-quick-play")?.click();
+    await vi.waitFor(() => {
+      expect(sessionControllerLoader.get()).not.toBeNull();
+      expect(root.querySelector("#btn-start-game")).not.toBeNull();
+    });
+
+    dispose();
+  });
+
+  it("cancels stale sessionControllerLoader resolution when exiting or disposing while in-flight", async () => {
+    let resolveController!: (mod: typeof sessionController) => void;
+    const deferredControllerPromise = new Promise<typeof sessionController>((resolve) => {
+      resolveController = resolve;
+    });
+    const createSpy = vi.fn(sessionController.createSessionController);
+    vi.spyOn(sessionControllerLoader, "load").mockReturnValueOnce(deferredControllerPromise);
+
+    const dispose = mountNamesisApp(root);
+    root.querySelector<HTMLButtonElement>("#btn-solo-quick-play")?.click();
+
+    // User exits / cancels before sessionController chunk finishes loading
+    root.querySelector<HTMLButtonElement>("#btn-exit-room")?.click();
+    resolveController({
+      ...sessionController,
+      createSessionController: createSpy,
+    });
+    await flushMicrotasks();
+
+    expect(createSpy).not.toHaveBeenCalled();
+    expect(root.querySelector("#btn-solo-quick-play")).not.toBeNull();
+    expect(root.querySelector("#btn-start-game")).toBeNull();
+
+    dispose();
+  });
+
+  it("recovers cleanly and allows retry when sessionControllerLoader fails to load on Join Room or Solo Quick Play", async () => {
+    vi.spyOn(sessionControllerLoader, "load")
+      .mockRejectedValueOnce(new Error("Offline sessionController chunk 1"))
+      .mockRejectedValueOnce(new Error("Offline sessionController chunk 2"))
+      .mockResolvedValueOnce(sessionController);
+
+    const dispose = mountNamesisApp(root);
+
+    // 1. Failure during Join Room clears joining state, surfaces error toast, and keeps Home interactive
+    const roomInput = root.querySelector<HTMLInputElement>("#inp-room");
+    const nickInput = root.querySelector<HTMLInputElement>("#inp-nick");
+    const joinBtn = root.querySelector<HTMLButtonElement>("#btn-join-room");
+    if (roomInput) {
+      roomInput.value = "RETRY";
+      roomInput.dispatchEvent(new Event("input", { bubbles: true }));
+    }
+    if (nickInput) {
+      nickInput.value = "דנה";
+      nickInput.dispatchEvent(new Event("input", { bubbles: true }));
+    }
+    joinBtn?.click();
+    await flushMicrotasks();
+
+    expect(joinBtn?.disabled).toBe(false);
+    expect(root.querySelector("#toast-banner")?.textContent).toContain(t("app.screenLoadErr"));
+    expect(root.querySelector("#btn-solo-quick-play")).not.toBeNull();
+    expect(sessionControllerLoader.get()).toBeNull();
+
+    // 2. Failure during Solo Quick Play keeps Home interactive
+    root.querySelector<HTMLButtonElement>("#btn-solo-quick-play")?.click();
+    await flushMicrotasks();
+    expect(root.querySelector("#btn-solo-quick-play")).not.toBeNull();
+
+    // 3. Retry succeeds and enters Solo Lobby cleanly
+    root.querySelector<HTMLButtonElement>("#btn-solo-quick-play")?.click();
+    await vi.waitFor(() => {
+      expect(root.querySelector("#btn-start-game")).not.toBeNull();
+    });
 
     dispose();
   });
