@@ -1,22 +1,19 @@
-import { existsSync } from "node:fs";
-import { resolve } from "node:path";
 import { defineConfig, devices } from "@playwright/test";
 
-const PREVIEW_HOST = "127.0.0.1";
-const PREVIEW_PORT = 4173;
-const PREVIEW_URL = `http://${PREVIEW_HOST}:${PREVIEW_PORT}`;
-const DIST_INDEX_PATH = resolve(import.meta.dirname, "dist/index.html");
-const PREVIEW_COMMAND = existsSync(DIST_INDEX_PATH)
-  ? `npx vite preview --host ${PREVIEW_HOST} --port ${PREVIEW_PORT} --strictPort`
-  : `npm run build && npx vite preview --host ${PREVIEW_HOST} --port ${PREVIEW_PORT} --strictPort`;
+const parsedPort = Number(process.env["E2E_PORT"]);
+const e2ePort =
+  Number.isInteger(parsedPort) && parsedPort > 0 && parsedPort <= 65535 ? parsedPort : 4173;
+const baseURL = `http://127.0.0.1:${e2ePort}`;
+const isCi = Boolean(process.env["CI"]);
 
 export default defineConfig({
   testDir: "./e2e",
+  outputDir: "test-results",
   fullyParallel: true,
-  forbidOnly: Boolean(process.env["CI"]),
-  retries: 0,
-  workers: process.env["CI"] ? 2 : undefined,
-  reporter: [["list"], ["html", { open: "never", outputFolder: "playwright-report" }]],
+  forbidOnly: isCi,
+  retries: isCi ? 2 : 0,
+  workers: isCi ? 2 : undefined,
+  reporter: [["list"], ["html", { outputFolder: "playwright-report", open: "never" }]],
   snapshotPathTemplate:
     "{testDir}/{testFileDir}/{testFileName}-snapshots/{arg}-{projectName}-{platform}{ext}",
   expect: {
@@ -27,7 +24,7 @@ export default defineConfig({
     },
   },
   use: {
-    baseURL: PREVIEW_URL,
+    baseURL,
     reducedMotion: "reduce",
     locale: "he-IL",
     timezoneId: "UTC",
@@ -37,15 +34,16 @@ export default defineConfig({
   projects: [
     {
       name: "chromium",
-      use: {
-        ...devices["Desktop Chrome"],
-      },
+      use: { ...devices["Desktop Chrome"] },
     },
   ],
   webServer: {
-    command: PREVIEW_COMMAND,
-    url: PREVIEW_URL,
-    reuseExistingServer: !process.env["CI"],
-    timeout: 120_000,
+    command: "node dist-server/server/index.js",
+    url: `${baseURL}/api/ready`,
+    env: {
+      PORT: String(e2ePort),
+    },
+    reuseExistingServer: !isCi,
+    timeout: 30_000,
   },
 });
