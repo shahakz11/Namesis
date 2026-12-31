@@ -639,12 +639,15 @@ describe("live-region contract guardrail & status announcer migrations", () => {
     expect(getAssertiveText()).toBe(expectedWarning);
     expect(document.activeElement).toBe(guessInput);
 
-    // Subsequent urgent ticks and 0s tick do not re-announce
+    // Subsequent urgent ticks preserve focus on enabled input; 0s tick locks input and transfers focus off disabled control without dropping to document.body
     inputView.updateTimer(4_000, 30_000);
     inputView.updateTimer(1_000, 30_000);
+    expect(document.activeElement).toBe(guessInput);
     inputView.updateTimer(0, 30_000);
     expect(assertiveSpy).toHaveBeenCalledTimes(1);
-    expect(document.activeElement).toBe(guessInput);
+    expect(guessInput.disabled).toBe(true);
+    expect(document.activeElement).not.toBe(guessInput);
+    expect(document.activeElement).not.toBe(document.body);
 
     // Extend timer above 5s, mark background inert, and mount an active dialog announcer scope
     inputView.updateTimer(15_000, 45_000);

@@ -14,7 +14,14 @@ import {
   applyUiLocaleAttributes,
   isolateCountryNameText,
 } from "../../bidi";
-import { el, focusFirstAvailable, icon, isFocusWithin, setFieldError } from "../../dom";
+import {
+  el,
+  focusFirstAvailable,
+  icon,
+  isFocusWithin,
+  setDisabledPreservingFocus,
+  setFieldError,
+} from "../../dom";
 import {
   loadShadowGuess,
   pruneShadowGuessForRoomRound,
@@ -42,6 +49,7 @@ interface ShadowGuessCardOptions {
   getLatestRoom: () => RoomState;
   canAcceptInput: () => boolean;
   isRoomFinalizing: () => boolean;
+  getFocusFallbacks: () => ReadonlyArray<HTMLElement | null | undefined>;
 }
 
 interface ShadowGuessCardController {
@@ -67,6 +75,7 @@ export function createShadowGuessCardController(
     getLatestRoom,
     canAcceptInput,
     isRoomFinalizing,
+    getFocusFallbacks,
   } = options;
 
   pruneShadowGuessForRoomRound(initialRoom.code, initialRoom.round);
@@ -87,17 +96,17 @@ export function createShadowGuessCardController(
   const syncInteractiveLockState = (): void => {
     const shadowDisabled = !canAcceptInput();
     if (shadowInput && shadowInput.disabled !== shadowDisabled) {
-      shadowInput.disabled = shadowDisabled;
+      setDisabledPreservingFocus(shadowInput, shadowDisabled, ...getFocusFallbacks());
     }
     if (shadowSubmitBtn && shadowSubmitBtn.disabled !== shadowDisabled) {
-      shadowSubmitBtn.disabled = shadowDisabled;
+      setDisabledPreservingFocus(shadowSubmitBtn, shadowDisabled, ...getFocusFallbacks());
     }
     if (shadowEditBtn && shadowEditBtn.disabled !== shadowDisabled) {
-      shadowEditBtn.disabled = shadowDisabled;
+      setDisabledPreservingFocus(shadowEditBtn, shadowDisabled, ...getFocusFallbacks());
     }
     const shadowCancelDisabled = isRoomFinalizing();
     if (shadowCancelEditBtn && shadowCancelEditBtn.disabled !== shadowCancelDisabled) {
-      shadowCancelEditBtn.disabled = shadowCancelDisabled;
+      setDisabledPreservingFocus(shadowCancelEditBtn, shadowCancelDisabled, ...getFocusFallbacks());
     }
   };
 

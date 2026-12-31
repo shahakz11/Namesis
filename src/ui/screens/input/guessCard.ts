@@ -182,18 +182,18 @@ export function createGuessCardController(
   const syncInteractiveLockState = (): void => {
     const editLocked = !canEditSubmitted();
     if (editGuessBtn && editGuessBtn.disabled !== editLocked) {
-      editGuessBtn.disabled = editLocked;
+      setDisabledPreservingFocus(editGuessBtn, editLocked, ...getFocusFallbacks());
     }
     const inputDisabled = !canAcceptInput() || submitState === "sending";
     if (guessInput && guessInput.disabled !== inputDisabled) {
-      guessInput.disabled = inputDisabled;
+      setDisabledPreservingFocus(guessInput, inputDisabled, ...getFocusFallbacks());
     }
     if (submitBtn && submitBtn.disabled !== inputDisabled) {
-      submitBtn.disabled = inputDisabled;
+      setDisabledPreservingFocus(submitBtn, inputDisabled, ...getFocusFallbacks());
     }
     const cancelDisabled = submitState === "sending" || isRoomFinalizing();
     if (cancelEditBtn && cancelEditBtn.disabled !== cancelDisabled) {
-      cancelEditBtn.disabled = cancelDisabled;
+      setDisabledPreservingFocus(cancelEditBtn, cancelDisabled, ...getFocusFallbacks());
     }
   };
 

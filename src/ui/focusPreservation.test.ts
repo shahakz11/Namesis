@@ -8,6 +8,7 @@ import type { Player } from "@/types";
 import { mountNamesisApp } from "./app";
 import { createImportedPresetBanner } from "./components/importedPresetBanner";
 import { createScorecardShareButton } from "./components/scorecardShareButton";
+import { createSpectatorSeatBanner } from "./components/spectatorSeatBanner";
 import { setDisabledPreservingFocus } from "./dom";
 import { nameInsightsCardLoader } from "./loaders/componentLoaders";
 import { openDailyHubModal } from "./modals";
@@ -906,6 +907,514 @@ describe("Focus preservation across retry, claim, and offline flows", () => {
       }
     } finally {
       app();
+    }
+  });
+
+  it("preserves focus across all eight gameplay and shadow controls on pause, timer expiry, and round finalizing without stealing outside focus", () => {
+    const outsideBtn = document.createElement("button");
+    outsideBtn.type = "button";
+    outsideBtn.textContent = "Outside";
+    const mainEl = document.createElement("main");
+    mainEl.id = "main-content";
+    mainEl.tabIndex = -1;
+    root.append(outsideBtn, mainEl);
+
+    const makeActiveRoom = () => {
+      const room = createRoomState("INPL1", { hostPlays: true, roundDurationSec: 30 });
+      room.phase = "input";
+      room.round = 1;
+      room.roundRemainingMs = 30_000;
+      room.roundTotalDurationMs = 30_000;
+      room.players["host"] = makePlayer({ id: "host", nickname: "מארח", isHost: true });
+      room.players["p2"] = makePlayer({ id: "p2", nickname: "דנה" });
+      return room;
+    };
+
+    // Part A: Primary player controls (#inp-guess, #btn-submit-guess, #btn-edit-guess, #btn-cancel-edit-guess)
+    const hostRoom = makeActiveRoom();
+    const hostView = createInputScreen(
+      hostRoom,
+      "host",
+      "host",
+      {
+        onSubmitGuess: vi.fn(() => true),
+        onFinishRoundEarly: vi.fn(),
+        onKickPlayer: vi.fn(),
+        onExtendTimer: vi.fn(),
+        onTogglePause: vi.fn(),
+      },
+      { soloMode: false },
+    );
+    mainEl.appendChild(hostView.element);
+
+    try {
+      const guessInput = hostView.element.querySelector<HTMLInputElement>("#inp-guess")!;
+      const submitBtn = hostView.element.querySelector<HTMLButtonElement>("#btn-submit-guess")!;
+      const pauseBtn = hostView.element.querySelector<HTMLButtonElement>("#btn-toggle-pause")!;
+
+      // 1. Pause while focused on #inp-guess transfers focus to #btn-toggle-pause
+      guessInput.focus();
+      expect(document.activeElement).toBe(guessInput);
+      hostView.patchRoom({ ...makeActiveRoom(), isPaused: true, version: 2 });
+      expect(guessInput.disabled).toBe(true);
+      expect(document.activeElement).toBe(pauseBtn);
+      expect(document.activeElement).not.toBe(document.body);
+
+      // Resume and test #btn-submit-guess on timer expiry (0ms)
+      hostView.patchRoom({ ...makeActiveRoom(), isPaused: false, version: 3 });
+      hostView.updateTimer(20_000, 30_000);
+      guessInput.value = "איתן";
+      guessInput.dispatchEvent(new Event("input", { bubbles: true }));
+      submitBtn.focus();
+      expect(document.activeElement).toBe(submitBtn);
+      hostView.updateTimer(0, 30_000);
+      expect(submitBtn.disabled).toBe(true);
+      expect(document.activeElement).toBe(pauseBtn);
+      expect(document.activeElement).not.toBe(document.body);
+
+      // Restore time, submit a guess so #btn-edit-guess renders, then pause while focused on #btn-edit-guess
+      hostView.updateTimer(20_000, 30_000);
+      const submittedRoom = makeActiveRoom();
+      submittedRoom.submittedPlayerIds = ["host"];
+      submittedRoom.submissions[1] = {
+        host: {
+          playerId: "host",
+          rawName: "איתן",
+          normalizedName: "איתן",
+          submittedAt: Date.now(),
+        },
+      };
+      hostView.patchRoom({ ...submittedRoom, version: 4 });
+      const editGuessBtn = hostView.element.querySelector<HTMLButtonElement>("#btn-edit-guess")!;
+      editGuessBtn.focus();
+      expect(document.activeElement).toBe(editGuessBtn);
+      hostView.patchRoom({ ...submittedRoom, isPaused: true, version: 5 });
+      expect(editGuessBtn.disabled).toBe(true);
+      expect(document.activeElement).toBe(pauseBtn);
+      expect(document.activeElement).not.toBe(document.body);
+
+      // Unpause, enter edit mode so #btn-cancel-edit renders, then finalize while focused on #btn-cancel-edit
+      hostView.patchRoom({ ...submittedRoom, isPaused: false, version: 6 });
+      editGuessBtn.click();
+      const cancelEditBtn = hostView.element.querySelector<HTMLButtonElement>("#btn-cancel-edit")!;
+      cancelEditBtn.focus();
+      expect(document.activeElement).toBe(cancelEditBtn);
+      hostView.patchRoom({
+        ...submittedRoom,
+        phase: "finalizing",
+        isFinalizingRound: true,
+        version: 7,
+      });
+      expect(cancelEditBtn.disabled).toBe(true);
+      expect(document.activeElement).not.toBe(cancelEditBtn);
+      expect(document.activeElement).not.toBe(document.body);
+
+      // Non-stealing: locking controls while focus sits on outsideBtn keeps focus on outsideBtn
+      hostView.patchRoom({ ...makeActiveRoom(), version: 8 });
+      hostView.updateTimer(20_000, 30_000);
+      outsideBtn.focus();
+      hostView.patchRoom({ ...makeActiveRoom(), isPaused: true, version: 9 });
+      expect(document.activeElement).toBe(outsideBtn);
+    } finally {
+      hostView.dispose();
+      hostView.element.remove();
+    }
+
+    // Part B: Spectator shadow play-along controls (#inp-shadow-guess, #btn-submit-shadow-guess, #btn-edit-shadow-guess, #btn-cancel-edit-shadow-guess)
+    const specRoom = makeActiveRoom();
+    const specView = createInputScreen(
+      specRoom,
+      "spectator",
+      null,
+      {
+        onSubmitGuess: vi.fn(() => true),
+        onFinishRoundEarly: vi.fn(),
+        onKickPlayer: vi.fn(),
+      },
+      { soloMode: false },
+    );
+    mainEl.appendChild(specView.element);
+
+    try {
+      const shadowInput = specView.element.querySelector<HTMLInputElement>("#inp-shadow-guess")!;
+      const shadowSubmitBtn =
+        specView.element.querySelector<HTMLButtonElement>("#btn-lock-shadow-guess")!;
+
+      // 1. Pause while focused on #inp-shadow-guess transfers focus to #main-content
+      shadowInput.focus();
+      expect(document.activeElement).toBe(shadowInput);
+      specView.patchRoom({ ...makeActiveRoom(), isPaused: true, version: 2 });
+      expect(shadowInput.disabled).toBe(true);
+      expect(document.activeElement).toBe(mainEl);
+      expect(document.activeElement).not.toBe(document.body);
+
+      // 2. Timer expiry (0ms) while focused on #btn-submit-shadow-guess transfers focus to #main-content
+      specView.patchRoom({ ...makeActiveRoom(), isPaused: false, version: 3 });
+      specView.updateTimer(20_000, 30_000);
+      shadowInput.value = "נועה";
+      shadowInput.dispatchEvent(new Event("input", { bubbles: true }));
+      shadowSubmitBtn.focus();
+      expect(document.activeElement).toBe(shadowSubmitBtn);
+      specView.updateTimer(0, 30_000);
+      expect(shadowSubmitBtn.disabled).toBe(true);
+      expect(document.activeElement).toBe(mainEl);
+      expect(document.activeElement).not.toBe(document.body);
+
+      // 3. Submit shadow guess -> focus #btn-edit-shadow-guess -> pause transfers focus
+      specView.updateTimer(20_000, 30_000);
+      shadowSubmitBtn.click();
+      const shadowEditBtn =
+        specView.element.querySelector<HTMLButtonElement>("#btn-edit-shadow-guess")!;
+      shadowEditBtn.focus();
+      expect(document.activeElement).toBe(shadowEditBtn);
+      specView.patchRoom({ ...makeActiveRoom(), isPaused: true, version: 4 });
+      expect(shadowEditBtn.disabled).toBe(true);
+      expect(document.activeElement).toBe(mainEl);
+      expect(document.activeElement).not.toBe(document.body);
+
+      // 4. Unpause, enter shadow edit mode -> focus #btn-cancel-shadow-edit -> finalizing transfers focus
+      specView.patchRoom({ ...makeActiveRoom(), isPaused: false, version: 5 });
+      shadowEditBtn.click();
+      const shadowCancelBtn =
+        specView.element.querySelector<HTMLButtonElement>("#btn-cancel-shadow-edit")!;
+      shadowCancelBtn.focus();
+      expect(document.activeElement).toBe(shadowCancelBtn);
+      specView.patchRoom({
+        ...makeActiveRoom(),
+        phase: "finalizing",
+        isFinalizingRound: true,
+        version: 6,
+      });
+      expect(shadowCancelBtn.disabled).toBe(true);
+      expect(document.activeElement).toBe(mainEl);
+      expect(document.activeElement).not.toBe(document.body);
+
+      // Non-stealing: locking shadow controls while focus sits on outsideBtn keeps focus on outsideBtn
+      specView.patchRoom({ ...makeActiveRoom(), version: 7 });
+      specView.updateTimer(20_000, 30_000);
+      outsideBtn.focus();
+      specView.patchRoom({ ...makeActiveRoom(), isPaused: true, version: 8 });
+      expect(document.activeElement).toBe(outsideBtn);
+    } finally {
+      specView.dispose();
+      specView.element.remove();
+    }
+  });
+
+  it("preserves focus when spectator claims an open seat and restores focus on resetPending only if focus stayed on the fallback", () => {
+    const outsideBtn = document.createElement("button");
+    outsideBtn.type = "button";
+    outsideBtn.textContent = "Outside";
+    const callerFallback = document.createElement("button");
+    callerFallback.type = "button";
+    callerFallback.textContent = "Caller Fallback";
+    root.append(outsideBtn, callerFallback);
+
+    const room = createRoomState("SPEC1", { hostPlays: true });
+    room.phase = "input";
+    room.players["host"] = makePlayer({ id: "host", nickname: "מארח", isHost: true });
+
+    const banner = createSpectatorSeatBanner(room, {
+      onClaimSeat: () => true,
+      getFocusFallback: () => callerFallback,
+    });
+    root.appendChild(banner.element);
+
+    const titleEl = banner.element.querySelector<HTMLElement>("#spectator-open-seat-title")!;
+    const claimBtn = banner.element.querySelector<HTMLButtonElement>("#btn-spectator-claim-seat")!;
+    expect(titleEl.getAttribute("tabindex")).toBe("-1");
+
+    // 1. Clicking #btn-spectator-claim-seat while focused moves focus to #spectator-open-seat-title
+    claimBtn.focus();
+    expect(document.activeElement).toBe(claimBtn);
+    claimBtn.click();
+    expect(claimBtn.disabled).toBe(true);
+    expect(document.activeElement).toBe(titleEl);
+    expect(document.activeElement).not.toBe(document.body);
+
+    // 2. resetPending() restores focus to #btn-spectator-claim-seat when user stayed on fallback
+    banner.resetPending();
+    expect(claimBtn.disabled).toBe(false);
+    expect(document.activeElement).toBe(claimBtn);
+
+    // 3. If user tabs away while pending, resetPending() does NOT steal focus
+    claimBtn.click();
+    expect(document.activeElement).toBe(titleEl);
+    outsideBtn.focus();
+    banner.resetPending();
+    expect(claimBtn.disabled).toBe(false);
+    expect(document.activeElement).toBe(outsideBtn);
+
+    // 4. Non-stealing: clicking claim button programmatically while focus sits outside does not steal focus
+    outsideBtn.focus();
+    claimBtn.click();
+    expect(claimBtn.disabled).toBe(true);
+    expect(document.activeElement).toBe(outsideBtn);
+  });
+
+  it("preserves focus when lobby bot buttons disable at the 6-bot cap in multiplayer and solo modes without stealing outside focus", () => {
+    const outsideBtn = document.createElement("button");
+    outsideBtn.type = "button";
+    outsideBtn.textContent = "Outside";
+    const mainEl = document.createElement("main");
+    mainEl.id = "main-content";
+    mainEl.tabIndex = -1;
+    root.append(outsideBtn, mainEl);
+
+    const makeRoomWithBots = (botCount: number) => {
+      const room = createRoomState("BOT01", { hostPlays: true });
+      room.players["host"] = makePlayer({ id: "host", nickname: "מארח", isHost: true });
+      for (let i = 1; i <= botCount; i += 1) {
+        room.players[`bot_${i}`] = makePlayer({
+          id: `bot_${i}`,
+          nickname: `בוט ${i}`,
+          isBot: true,
+        });
+      }
+      return room;
+    };
+
+    const lobbyCallbacks = {
+      onUpdateSettings: vi.fn(),
+      onToggleHostPlays: vi.fn(),
+      onHostNicknameChange: vi.fn(),
+      onAddBot: vi.fn(),
+      onKickPlayer: vi.fn(),
+      onStartGame: vi.fn(),
+      onNotify: vi.fn(),
+    };
+
+    // 1. Multiplayer mode: #btn-add-bot and #btn-add-3-bots transfer focus to #btn-toggle-host-plays
+    const mpLobby = createLobbyScreen(
+      makeRoomWithBots(5),
+      "host",
+      "host",
+      "ready",
+      "https://namesis.app/",
+      "מארח",
+      lobbyCallbacks,
+    );
+    mainEl.appendChild(mpLobby.element);
+
+    try {
+      const addOneBtn = mpLobby.element.querySelector<HTMLButtonElement>("#btn-add-bot")!;
+      const addThreeBtn = mpLobby.element.querySelector<HTMLButtonElement>("#btn-add-3-bots")!;
+      const hostPlaysSwitch =
+        mpLobby.element.querySelector<HTMLButtonElement>("#btn-toggle-host-plays")!;
+
+      addOneBtn.focus();
+      expect(document.activeElement).toBe(addOneBtn);
+      mpLobby.patch(makeRoomWithBots(6), "ready");
+      expect(addOneBtn.disabled).toBe(true);
+      expect(addThreeBtn.disabled).toBe(true);
+      expect(document.activeElement).toBe(hostPlaysSwitch);
+      expect(document.activeElement).not.toBe(document.body);
+
+      // Reset to 5 bots, focus #btn-add-3-bots, hit 6 bots -> transfers to #btn-host-plays
+      mpLobby.patch(makeRoomWithBots(5), "ready");
+      addThreeBtn.focus();
+      expect(document.activeElement).toBe(addThreeBtn);
+      mpLobby.patch(makeRoomWithBots(6), "ready");
+      expect(addThreeBtn.disabled).toBe(true);
+      expect(document.activeElement).toBe(hostPlaysSwitch);
+      expect(document.activeElement).not.toBe(document.body);
+
+      // Non-stealing: reaching 6 bots while focus sits on outsideBtn does not steal focus
+      mpLobby.patch(makeRoomWithBots(5), "ready");
+      outsideBtn.focus();
+      mpLobby.patch(makeRoomWithBots(6), "ready");
+      expect(addOneBtn.disabled).toBe(true);
+      expect(document.activeElement).toBe(outsideBtn);
+    } finally {
+      mpLobby.dispose();
+      mpLobby.element.remove();
+    }
+
+    // 2. Solo mode: #btn-add-bot transfers focus to #inp-host-nick
+    const soloLobby = createLobbyScreen(
+      makeRoomWithBots(5),
+      "host",
+      "host",
+      "ready",
+      "https://namesis.app/",
+      "שחקן",
+      lobbyCallbacks,
+      { soloMode: true },
+    );
+    mainEl.appendChild(soloLobby.element);
+
+    try {
+      const addOneBtn = soloLobby.element.querySelector<HTMLButtonElement>("#btn-add-bot")!;
+      const hostNickInput = soloLobby.element.querySelector<HTMLInputElement>("#inp-host-nick")!;
+
+      addOneBtn.focus();
+      expect(document.activeElement).toBe(addOneBtn);
+      soloLobby.patch(makeRoomWithBots(6), "ready");
+      expect(addOneBtn.disabled).toBe(true);
+      expect(document.activeElement).toBe(hostNickInput);
+      expect(document.activeElement).not.toBe(document.body);
+
+      // Non-stealing in solo mode
+      soloLobby.patch(makeRoomWithBots(5), "ready");
+      outsideBtn.focus();
+      soloLobby.patch(makeRoomWithBots(6), "ready");
+      expect(addOneBtn.disabled).toBe(true);
+      expect(document.activeElement).toBe(outsideBtn);
+    } finally {
+      soloLobby.dispose();
+      soloLobby.element.remove();
+    }
+  });
+
+  it("preserves focus in CustomRuleDrawer when dismissing country notice or resolving preset name collisions without stealing outside focus", () => {
+    localStorage.clear();
+    const outsideBtn = document.createElement("button");
+    outsideBtn.type = "button";
+    outsideBtn.textContent = "Outside";
+    root.appendChild(outsideBtn);
+
+    let currentRoom = createRoomState("CSTM1", {
+      country: "IL",
+      constraintMode: "custom",
+      customConstraintPool: ["unisex", "ends_vowel", "no_yod_vav"],
+      hostPlays: true,
+    });
+    currentRoom.players["host"] = makePlayer({ id: "host", nickname: "מארח", isHost: true });
+
+    let lobby!: ReturnType<typeof createLobbyScreen>;
+    lobby = createLobbyScreen(
+      currentRoom,
+      "host",
+      "host",
+      "ready",
+      "https://namesis.app/",
+      "מארח",
+      {
+        onUpdateSettings: (patch) => {
+          currentRoom = {
+            ...currentRoom,
+            version: currentRoom.version + 1,
+            settings: { ...currentRoom.settings, ...patch },
+          };
+          lobby.patch(currentRoom, "ready");
+        },
+        onToggleHostPlays: vi.fn(),
+        onHostNicknameChange: vi.fn(),
+        onAddBot: vi.fn(),
+        onKickPlayer: vi.fn(),
+        onStartGame: vi.fn(),
+        onNotify: vi.fn(),
+      },
+    );
+    root.appendChild(lobby.element);
+
+    try {
+      const presetAllBtn =
+        lobby.element.querySelector<HTMLButtonElement>("#btn-custom-preset-all")!;
+      const presetNameInput =
+        lobby.element.querySelector<HTMLInputElement>("#inp-custom-preset-name")!;
+      const savePresetBtn =
+        lobby.element.querySelector<HTMLButtonElement>("#btn-save-custom-preset")!;
+      const countryNotice = lobby.element.querySelector<HTMLElement>(
+        "#custom-pool-country-notice",
+      )!;
+      const dismissBtn = lobby.element.querySelector<HTMLButtonElement>(
+        "#btn-custom-country-notice-dismiss",
+      )!;
+      const selectAllNoticeBtn = lobby.element.querySelector<HTMLButtonElement>(
+        "#btn-custom-country-notice-select-all",
+      )!;
+
+      // 1. Trigger country switch notice (IL -> US drops IL-only `no_yod_vav`), then dismiss via #btn-custom-country-notice-dismiss
+      currentRoom = {
+        ...currentRoom,
+        version: currentRoom.version + 1,
+        settings: {
+          ...currentRoom.settings,
+          country: "US",
+          customConstraintPool: ["unisex", "ends_vowel"],
+        },
+      };
+      lobby.patch(currentRoom, "ready");
+      expect(countryNotice.hidden).toBe(false);
+
+      dismissBtn.focus();
+      expect(document.activeElement).toBe(dismissBtn);
+      dismissBtn.click();
+      expect(countryNotice.hidden).toBe(true);
+      expect(document.activeElement).toBe(presetAllBtn);
+      expect(document.activeElement).not.toBe(document.body);
+
+      // 2. Re-trigger country switch notice (US -> IL with US-only rule, or IL -> US again), then click #btn-custom-country-notice-select-all
+      currentRoom = {
+        ...currentRoom,
+        version: currentRoom.version + 1,
+        settings: {
+          ...currentRoom.settings,
+          country: "IL",
+          customConstraintPool: ["unisex", "ends_vowel", "no_yod_vav"],
+        },
+      };
+      lobby.patch(currentRoom, "ready");
+      currentRoom = {
+        ...currentRoom,
+        version: currentRoom.version + 1,
+        settings: {
+          ...currentRoom.settings,
+          country: "US",
+          customConstraintPool: ["unisex", "ends_vowel"],
+        },
+      };
+      lobby.patch(currentRoom, "ready");
+      expect(countryNotice.hidden).toBe(false);
+
+      selectAllNoticeBtn.focus();
+      expect(document.activeElement).toBe(selectAllNoticeBtn);
+      selectAllNoticeBtn.click();
+      expect(countryNotice.hidden).toBe(true);
+      expect(document.activeElement).toBe(presetAllBtn);
+      expect(document.activeElement).not.toBe(document.body);
+
+      // 3. Preset name collision: clicking #btn-custom-preset-replace transfers focus to #inp-custom-preset-name
+      saveRulePreset({ name: "Party Pack", country: "US", ruleIds: ["unisex"] });
+      presetNameInput.value = "Party Pack";
+      savePresetBtn.click();
+      const replaceBtn = lobby.element.querySelector<HTMLButtonElement>(
+        "#btn-custom-preset-replace",
+      )!;
+      expect(replaceBtn).not.toBeNull();
+      replaceBtn.focus();
+      expect(document.activeElement).toBe(replaceBtn);
+      replaceBtn.click();
+      expect(document.activeElement).toBe(presetNameInput);
+      expect(document.activeElement).not.toBe(document.body);
+
+      // 4. Preset name collision: clicking #btn-custom-preset-save-copy transfers focus to #inp-custom-preset-name
+      presetNameInput.value = "Party Pack";
+      savePresetBtn.click();
+      const saveCopyBtn = lobby.element.querySelector<HTMLButtonElement>(
+        "#btn-custom-preset-save-copy",
+      )!;
+      expect(saveCopyBtn).not.toBeNull();
+      saveCopyBtn.focus();
+      expect(document.activeElement).toBe(saveCopyBtn);
+      saveCopyBtn.click();
+      expect(document.activeElement).toBe(presetNameInput);
+      expect(document.activeElement).not.toBe(document.body);
+
+      // 5. Non-stealing: clearing collision prompt while focus sits on outsideBtn keeps focus on outsideBtn
+      presetNameInput.value = "Party Pack";
+      savePresetBtn.click();
+      const replaceBtnAgain = lobby.element.querySelector<HTMLButtonElement>(
+        "#btn-custom-preset-replace",
+      )!;
+      expect(replaceBtnAgain).not.toBeNull();
+      outsideBtn.focus();
+      replaceBtnAgain.click();
+      expect(document.activeElement).toBe(outsideBtn);
+    } finally {
+      lobby.dispose();
+      localStorage.clear();
     }
   });
 });

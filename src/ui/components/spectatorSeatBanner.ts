@@ -1,7 +1,7 @@
 import { LoaderCircle, UserPlus, Users } from "lucide";
 import { t } from "@/i18n";
 import { MAX_PLAYERS_PER_ROOM, type RoomState } from "@/types";
-import { el, icon, transferFocusIfContained } from "../dom";
+import { el, icon, setDisabledPreservingFocus, transferFocusIfContained } from "../dom";
 
 interface SpectatorSeatBannerOptions {
   layout?: "stacked" | "compact";
@@ -21,9 +21,17 @@ export function createSpectatorSeatBanner(
 ): SpectatorSeatBannerHandle {
   const layout = options.layout ?? "stacked";
   let isPending = false;
+  let pendingFocusTarget: HTMLElement | null = null;
   let lastPlayerCount = -1;
   let lastCanClaim: boolean | null = null;
   let latestRoom = initialRoom;
+
+  const titleEl = el("h2", {
+    id: "spectator-open-seat-title",
+    className: "text-sm sm:text-base font-black text-white leading-snug",
+    text: t("match.spectator.openSeatTitle"),
+    attrs: { tabindex: "-1" },
+  });
 
   const subtitleEl = el("p", {
     id: "spectator-open-seat-subtitle",
@@ -64,12 +72,21 @@ export function createSpectatorSeatBanner(
   );
 
   const syncButtonState = (): void => {
-    claimBtn.disabled = isPending;
     if (isPending) {
+      const movedTo = setDisabledPreservingFocus(
+        claimBtn,
+        true,
+        titleEl,
+        options.getFocusFallback?.() ?? null,
+      );
+      if (movedTo) {
+        pendingFocusTarget = movedTo;
+      }
       claimBtn.setAttribute("aria-busy", "true");
       btnIconSlot.replaceChildren(icon(LoaderCircle, "w-5 h-5 animate-spin"));
       btnLabelEl.textContent = t("match.spectator.joining");
     } else {
+      setDisabledPreservingFocus(claimBtn, false);
       claimBtn.removeAttribute("aria-busy");
       btnIconSlot.replaceChildren(icon(UserPlus, "w-5 h-5"));
       btnLabelEl.textContent = t("match.spectator.joinNextRound");
@@ -100,16 +117,7 @@ export function createSpectatorSeatBanner(
         },
         icon(Users, "w-5 h-5"),
       ),
-      el(
-        "div",
-        { className: "min-w-0 space-y-0.5" },
-        el("h2", {
-          id: "spectator-open-seat-title",
-          className: "text-sm sm:text-base font-black text-white leading-snug",
-          text: t("match.spectator.openSeatTitle"),
-        }),
-        subtitleEl,
-      ),
+      el("div", { className: "min-w-0 space-y-0.5" }, titleEl, subtitleEl),
     ),
     claimBtn,
   );
@@ -135,6 +143,7 @@ export function createSpectatorSeatBanner(
     if (!canClaim) {
       if (isPending) {
         isPending = false;
+        pendingFocusTarget = null;
         syncButtonState();
       }
       if (lastCanClaim !== false) {
@@ -159,8 +168,18 @@ export function createSpectatorSeatBanner(
     sync,
     resetPending: () => {
       if (!isPending) return;
+      const restoreTarget = pendingFocusTarget;
+      pendingFocusTarget = null;
+      const shouldRestoreFocus = Boolean(
+        restoreTarget &&
+          typeof document !== "undefined" &&
+          document.activeElement === restoreTarget,
+      );
       isPending = false;
       sync(latestRoom);
+      if (shouldRestoreFocus && !banner.hidden && !claimBtn.disabled) {
+        claimBtn.focus();
+      }
     },
   };
 }
