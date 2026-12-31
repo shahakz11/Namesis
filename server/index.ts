@@ -29,7 +29,12 @@ import {
   resolveRequestId,
   sanitizeErrorMessage,
 } from "./relayLogger.js";
-import { handleRoomBufferRequest, MAX_REQUEST_BODY_BYTES, type RoomApiResult } from "./room.js";
+import {
+  closeRelayStore,
+  handleRoomBufferRequest,
+  MAX_REQUEST_BODY_BYTES,
+  type RoomApiResult,
+} from "./room.js";
 import {
   MAX_STREAM_REQUEST_BODY_BYTES,
   RoomStreamManager,
@@ -2181,9 +2186,23 @@ export function registerServerLifecycle(
         resolveShutdown();
       };
 
+      const closeStoreAndFinalize = (finalExitCode: number, closeErr?: Error): void => {
+        void closeRelayStore().then(
+          () => {
+            finalize(finalExitCode, false, closeErr);
+          },
+          (storeCloseErr: unknown) => {
+            const normalizedErr =
+              closeErr ??
+              (storeCloseErr instanceof Error ? storeCloseErr : new Error(String(storeCloseErr)));
+            finalize(1, false, normalizedErr);
+          },
+        );
+      };
+
       if (!server.listening) {
         activeStreamRegistry?.closeAllForShutdown(reason);
-        finalize(exitCode, false);
+        closeStoreAndFinalize(exitCode);
         return;
       }
 
@@ -2194,7 +2213,7 @@ export function registerServerLifecycle(
       timeoutHandle.unref?.();
 
       server.close((closeErr) => {
-        finalize(closeErr ? 1 : exitCode, false, closeErr ?? undefined);
+        closeStoreAndFinalize(closeErr ? 1 : exitCode, closeErr ?? undefined);
       });
       activeStreamRegistry?.closeAllForShutdown(reason);
       server.closeIdleConnections?.();
