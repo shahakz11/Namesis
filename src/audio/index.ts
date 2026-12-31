@@ -1,15 +1,26 @@
 /**
- * Web Audio API Sound Effects Synthesizer for Namesis.
+ * Web Audio API Sound Effects & Procedural Ambient Music Synthesizer for Namesis.
  *
- * Synthesizes all 9 cues defined in docs/GAME_SPEC.md §7.6 with smooth
- * attack/release gain envelopes (zero external audio files, zero clicks/pops).
- * Honors iOS Safari / Chrome autoplay policies via lazy initialization & `unlock()`,
- * and persists mute state in `localStorage` under `namesis_muted`.
+ * - Dual-channel gain bus: `sfxGain` & `musicGain` -> `masterGain` -> `ctx.destination`.
+ * - Synthesizes all 9 cues defined in docs/GAME_SPEC.md §7.6 with smooth
+ *   attack/release gain envelopes (zero external audio files, zero clicks/pops).
+ * - Zero-asset procedural ambient loop scheduler for `"lobby"` (upbeat low-key groove)
+ *   and `"input"` (subtle rhythmic pulse), with gentle ducking on `timer_urgent` and `reveal_step`.
+ * - Honors iOS Safari / Chrome autoplay policies via lazy initialization & `unlock()`,
+ *   respects `prefers-reduced-motion: reduce` (ambient music defaults to 0% unless opted in),
+ *   fades out on tab hide (`visibilitychange`), and persists mute & channel volumes in `localStorage`.
  */
 
 import type { AudioCue } from "@/types";
 
 export const AUDIO_MUTE_STORAGE_KEY = "namesis_muted";
+export const AUDIO_SFX_VOLUME_STORAGE_KEY = "namesis_sfx_volume";
+export const AUDIO_MUSIC_VOLUME_STORAGE_KEY = "namesis_music_volume";
+
+export const DEFAULT_SFX_VOLUME = 0.8;
+export const DEFAULT_MUSIC_VOLUME = 0.35;
+
+export type MusicTrack = "lobby" | "input" | null;
 
 export const ALL_AUDIO_CUES: readonly AudioCue[] = Object.freeze([
   "join",
@@ -35,6 +46,12 @@ export interface SoundController {
   isMuted(): boolean;
   setMuted(muted: boolean): void;
   toggleMuted(): boolean;
+  getSfxVolume(): number;
+  setSfxVolume(volume: number): void;
+  getMusicVolume(): number;
+  setMusicVolume(volume: number): void;
+  setMusicTrack(track: MusicTrack): void;
+  stopMusic(): void;
   /** Current AudioContext state ("uninitialized" before context creation) */
   getState(): SoundContextState;
   /** Subscribe to AudioContext state transitions; returns an unsubscribe function */
@@ -53,7 +70,93 @@ interface NoteSpec {
   gain?: number;
 }
 
+interface LoopStepNote {
+  freq: number;
+  durationSec: number;
+  type: OscillatorType;
+  gain: number;
+  filterFreq?: number;
+}
+
 type AudioContextCtor = new () => AudioContext;
+
+const SCHEDULER_INTERVAL_MS = 100;
+const SCHEDULER_LOOKAHEAD_SEC = 0.2;
+const DUCKING_FACTOR = 0.45;
+const DUCKING_DURATION_MS = 350;
+
+// Lobby groove: warm upbeat Cmaj7 / Am9 / Fmaj7 / G6 low-key party loop (16 eighth-note steps at ~108 BPM)
+const LOBBY_STEP_SEC = 60 / 108 / 2;
+const LOBBY_PATTERN: readonly (readonly LoopStepNote[])[] = [
+  // Bar 1: Cmaj7
+  [
+    { freq: 130.81, durationSec: 0.42, type: "sine", gain: 0.09 },
+    { freq: 329.63, durationSec: 0.22, type: "triangle", gain: 0.045, filterFreq: 1400 },
+  ],
+  [{ freq: 392.0, durationSec: 0.16, type: "sine", gain: 0.032 }],
+  [{ freq: 493.88, durationSec: 0.2, type: "triangle", gain: 0.042, filterFreq: 1500 }],
+  [],
+  // Bar 2: Am9
+  [
+    { freq: 110.0, durationSec: 0.42, type: "sine", gain: 0.085 },
+    { freq: 329.63, durationSec: 0.22, type: "triangle", gain: 0.042, filterFreq: 1350 },
+  ],
+  [{ freq: 392.0, durationSec: 0.15, type: "sine", gain: 0.03 }],
+  [{ freq: 440.0, durationSec: 0.22, type: "triangle", gain: 0.042, filterFreq: 1500 }],
+  [{ freq: 523.25, durationSec: 0.14, type: "sine", gain: 0.028 }],
+  // Bar 3: Fmaj7
+  [
+    { freq: 174.61, durationSec: 0.42, type: "sine", gain: 0.08 },
+    { freq: 349.23, durationSec: 0.22, type: "triangle", gain: 0.042, filterFreq: 1400 },
+  ],
+  [],
+  [{ freq: 440.0, durationSec: 0.2, type: "triangle", gain: 0.04, filterFreq: 1500 }],
+  [{ freq: 523.25, durationSec: 0.16, type: "sine", gain: 0.032 }],
+  // Bar 4: G6
+  [
+    { freq: 196.0, durationSec: 0.38, type: "sine", gain: 0.08 },
+    { freq: 392.0, durationSec: 0.2, type: "triangle", gain: 0.04, filterFreq: 1450 },
+  ],
+  [{ freq: 440.0, durationSec: 0.15, type: "sine", gain: 0.03 }],
+  [{ freq: 493.88, durationSec: 0.2, type: "triangle", gain: 0.038, filterFreq: 1400 }],
+  [],
+];
+
+// Input pulse: subtle focused rhythmic heartbeat (8 eighth-note steps at 120 BPM)
+const INPUT_STEP_SEC = 60 / 120 / 2;
+const INPUT_PATTERN: readonly (readonly LoopStepNote[])[] = [
+  [
+    { freq: 110.0, durationSec: 0.18, type: "sine", gain: 0.085 },
+    { freq: 220.0, durationSec: 0.1, type: "triangle", gain: 0.028, filterFreq: 900 },
+  ],
+  [{ freq: 329.63, durationSec: 0.08, type: "sine", gain: 0.02 }],
+  [{ freq: 164.81, durationSec: 0.14, type: "sine", gain: 0.055 }],
+  [{ freq: 392.0, durationSec: 0.08, type: "sine", gain: 0.02 }],
+  [
+    { freq: 110.0, durationSec: 0.18, type: "sine", gain: 0.08 },
+    { freq: 246.94, durationSec: 0.1, type: "triangle", gain: 0.026, filterFreq: 950 },
+  ],
+  [{ freq: 329.63, durationSec: 0.08, type: "sine", gain: 0.02 }],
+  [{ freq: 146.83, durationSec: 0.14, type: "sine", gain: 0.055 }],
+  [{ freq: 440.0, durationSec: 0.075, type: "sine", gain: 0.018 }],
+];
+
+export function clampAudioVolume(value: number, fallback = 0): number {
+  if (!Number.isFinite(value)) return Math.max(0, Math.min(1, fallback));
+  return Math.max(0, Math.min(1, value));
+}
+
+function isReducedMotionPreferred(): boolean {
+  try {
+    if (typeof window === "undefined" || typeof window.matchMedia !== "function") {
+      return false;
+    }
+    return Boolean(window.matchMedia("(prefers-reduced-motion: reduce)").matches);
+  } catch {
+    // benign-catch: matchMedia may be unavailable in restricted environments
+    return false;
+  }
+}
 
 function resolveAudioContextCtor(): AudioContextCtor | null {
   try {
@@ -91,6 +194,57 @@ function writePersistedMute(muted: boolean): void {
     localStorage.setItem(AUDIO_MUTE_STORAGE_KEY, String(muted));
   } catch {
     // benign-catch: ignore storage quota or private-browsing errors
+  }
+}
+
+function readPersistedVolume(storageKey: string, fallback: number): number {
+  try {
+    if (typeof localStorage === "undefined") return fallback;
+    const raw = localStorage.getItem(storageKey);
+    if (raw === null || raw.trim() === "") return fallback;
+    const parsed = Number.parseFloat(raw);
+    return Number.isFinite(parsed) ? clampAudioVolume(parsed, fallback) : fallback;
+  } catch {
+    // benign-catch: localStorage unavailable in restricted/private browsing
+    return fallback;
+  }
+}
+
+function writePersistedVolume(storageKey: string, volume: number): void {
+  try {
+    if (typeof localStorage === "undefined") return;
+    localStorage.setItem(storageKey, String(clampAudioVolume(volume)));
+  } catch {
+    // benign-catch: ignore storage quota or private-browsing errors
+  }
+}
+
+function readInitialMusicVolume(): number {
+  const defaultMusic = isReducedMotionPreferred() ? 0 : DEFAULT_MUSIC_VOLUME;
+  return readPersistedVolume(AUDIO_MUSIC_VOLUME_STORAGE_KEY, defaultMusic);
+}
+
+function rampGainValue(
+  gainParam: AudioParam,
+  target: number,
+  now: number,
+  timeConstantSec = 0.03,
+): void {
+  const safeTarget = Math.max(0, Math.min(1, target));
+  try {
+    if (typeof gainParam.setTargetAtTime === "function") {
+      gainParam.setTargetAtTime(safeTarget, now, timeConstantSec);
+      return;
+    }
+    if (typeof gainParam.linearRampToValueAtTime === "function") {
+      gainParam.linearRampToValueAtTime(safeTarget, now + timeConstantSec * 2);
+      return;
+    }
+    if (typeof gainParam.setValueAtTime === "function") {
+      gainParam.setValueAtTime(safeTarget, now);
+    }
+  } catch {
+    // benign-catch: ignore parameter scheduling errors on partial/closing AudioContexts
   }
 }
 
@@ -173,7 +327,12 @@ function buildCueNotes(cue: AudioCue, options?: PlayCueOptions): readonly NoteSp
   }
 }
 
-function scheduleNote(ctx: AudioContext, baseTime: number, note: NoteSpec): void {
+function scheduleNote(
+  ctx: AudioContext,
+  destination: AudioNode,
+  baseTime: number,
+  note: NoteSpec,
+): void {
   const osc = ctx.createOscillator();
   const gainNode = ctx.createGain();
 
@@ -191,15 +350,71 @@ function scheduleNote(ctx: AudioContext, baseTime: number, note: NoteSpec): void
   gainNode.gain.exponentialRampToValueAtTime(0.0001, endTime);
 
   osc.connect(gainNode);
-  gainNode.connect(ctx.destination);
+  gainNode.connect(destination);
 
   osc.start(startTime);
   osc.stop(endTime + 0.005);
 }
 
+function scheduleLoopNote(
+  ctx: AudioContext,
+  destination: AudioNode,
+  startTime: number,
+  note: LoopStepNote,
+): void {
+  const osc = ctx.createOscillator();
+  const envGain = ctx.createGain();
+
+  const endTime = startTime + note.durationSec;
+  const attackTime = startTime + Math.min(0.02, note.durationSec * 0.25);
+  const peakGain = Math.max(0.001, note.gain);
+
+  osc.type = note.type;
+  osc.frequency.setValueAtTime(note.freq, startTime);
+
+  envGain.gain.setValueAtTime(0.0001, startTime);
+  envGain.gain.linearRampToValueAtTime(peakGain, attackTime);
+  envGain.gain.exponentialRampToValueAtTime(0.0001, endTime);
+
+  if (note.filterFreq && typeof ctx.createBiquadFilter === "function") {
+    try {
+      const filter = ctx.createBiquadFilter();
+      filter.type = "lowpass";
+      filter.frequency.setValueAtTime(note.filterFreq, startTime);
+      osc.connect(filter);
+      filter.connect(envGain);
+    } catch {
+      // benign-catch: fall back to direct oscillator->envelope routing if BiquadFilter fails
+      osc.connect(envGain);
+    }
+  } else {
+    osc.connect(envGain);
+  }
+
+  envGain.connect(destination);
+  osc.start(startTime);
+  osc.stop(endTime + 0.01);
+}
+
 export function createSoundController(): SoundController {
   let muted = readPersistedMute();
+  let sfxVolume = readPersistedVolume(AUDIO_SFX_VOLUME_STORAGE_KEY, DEFAULT_SFX_VOLUME);
+  let musicVolume = readInitialMusicVolume();
+  let desiredTrack: MusicTrack = null;
+  let activeLoopTrack: MusicTrack = null;
+  let pageHidden = typeof document !== "undefined" && document.visibilityState === "hidden";
+
   let audioCtx: AudioContext | null = null;
+  let masterGain: GainNode | null = null;
+  let sfxGain: GainNode | null = null;
+  let musicGain: GainNode | null = null;
+
+  let schedulerTimer: ReturnType<typeof setInterval> | null = null;
+  let duckingTimer: ReturnType<typeof setTimeout> | null = null;
+  let isDucking = false;
+  let nextStepTime = 0;
+  let stepIndex = 0;
+
   let disposed = false;
   let lastNotifiedState: SoundContextState = "uninitialized";
   const stateListeners = new Set<SoundStateChangeListener>();
@@ -214,6 +429,130 @@ export function createSoundController(): SoundController {
     }
   }
 
+  function syncBusGains(timeConstantSec = 0.03): void {
+    if (!audioCtx || !masterGain || !sfxGain || !musicGain) return;
+    const now = audioCtx.currentTime;
+    const masterTarget = muted ? 0 : 1;
+    const sfxTarget = sfxVolume;
+    const musicActive =
+      desiredTrack !== null && !muted && !pageHidden && musicVolume > 0 && !disposed;
+    const musicTarget = musicActive ? musicVolume * (isDucking ? DUCKING_FACTOR : 1) : 0;
+
+    rampGainValue(masterGain.gain, masterTarget, now, timeConstantSec);
+    rampGainValue(sfxGain.gain, sfxTarget, now, timeConstantSec);
+    rampGainValue(musicGain.gain, musicTarget, now, timeConstantSec);
+  }
+
+  function clearDuckingTimer(): void {
+    if (duckingTimer !== null) {
+      clearTimeout(duckingTimer);
+      duckingTimer = null;
+    }
+    isDucking = false;
+  }
+
+  function triggerMusicDucking(): void {
+    if (
+      !audioCtx ||
+      !musicGain ||
+      desiredTrack === null ||
+      muted ||
+      musicVolume <= 0 ||
+      pageHidden
+    ) {
+      return;
+    }
+    isDucking = true;
+    syncBusGains(0.02);
+    if (duckingTimer !== null) {
+      clearTimeout(duckingTimer);
+    }
+    duckingTimer = setTimeout(() => {
+      duckingTimer = null;
+      isDucking = false;
+      if (!disposed) {
+        syncBusGains(0.08);
+      }
+    }, DUCKING_DURATION_MS);
+  }
+
+  function stopLoopScheduler(): void {
+    if (schedulerTimer !== null) {
+      clearInterval(schedulerTimer);
+      schedulerTimer = null;
+    }
+    activeLoopTrack = null;
+  }
+
+  function schedulePendingLoopSteps(): void {
+    if (
+      disposed ||
+      !audioCtx ||
+      !musicGain ||
+      !activeLoopTrack ||
+      muted ||
+      pageHidden ||
+      musicVolume <= 0 ||
+      readContextState(audioCtx) !== "running"
+    ) {
+      return;
+    }
+
+    const pattern = activeLoopTrack === "lobby" ? LOBBY_PATTERN : INPUT_PATTERN;
+    const stepSec = activeLoopTrack === "lobby" ? LOBBY_STEP_SEC : INPUT_STEP_SEC;
+    const now = audioCtx.currentTime;
+
+    // Prevent catch-up burst after backgrounding or timer throttling
+    if (nextStepTime < now - stepSec) {
+      nextStepTime = now + 0.02;
+    }
+
+    while (nextStepTime < now + SCHEDULER_LOOKAHEAD_SEC) {
+      const notes = pattern[stepIndex % pattern.length];
+      if (notes) {
+        for (const note of notes) {
+          try {
+            scheduleLoopNote(audioCtx, musicGain, nextStepTime, note);
+          } catch {
+            // benign-catch: never let ambient synth note errors disrupt gameplay
+          }
+        }
+      }
+      nextStepTime += stepSec;
+      stepIndex = (stepIndex + 1) % pattern.length;
+    }
+  }
+
+  function syncMusicPlayback(): void {
+    const shouldPlay =
+      !disposed &&
+      desiredTrack !== null &&
+      !muted &&
+      !pageHidden &&
+      musicVolume > 0 &&
+      audioCtx !== null &&
+      musicGain !== null &&
+      readContextState(audioCtx) === "running";
+
+    if (!shouldPlay) {
+      stopLoopScheduler();
+      syncBusGains(0.04);
+      return;
+    }
+
+    if (activeLoopTrack !== desiredTrack || schedulerTimer === null) {
+      stopLoopScheduler();
+      activeLoopTrack = desiredTrack;
+      stepIndex = 0;
+      nextStepTime = (audioCtx?.currentTime ?? 0) + 0.02;
+      syncBusGains(0.08);
+      schedulePendingLoopSteps();
+      schedulerTimer = setInterval(schedulePendingLoopSteps, SCHEDULER_INTERVAL_MS);
+    } else {
+      syncBusGains(0.04);
+    }
+  }
+
   function emitStateIfChanged(): void {
     if (disposed || !audioCtx) return;
     const nextState = readContextState(audioCtx);
@@ -221,6 +560,7 @@ export function createSoundController(): SoundController {
       lastNotifiedState = nextState;
       notifyStateListeners(nextState);
     }
+    syncMusicPlayback();
   }
 
   const handleStateChange = (): void => {
@@ -229,10 +569,27 @@ export function createSoundController(): SoundController {
       const nextState = readContextState(audioCtx);
       lastNotifiedState = nextState;
       notifyStateListeners(nextState);
+      syncMusicPlayback();
     } catch {
       // benign-catch: ignore statechange handler errors so audio lifecycle stays resilient
     }
   };
+
+  const handleVisibilityChange = (): void => {
+    if (disposed) return;
+    pageHidden = typeof document !== "undefined" && document.visibilityState === "hidden";
+    if (pageHidden) {
+      clearDuckingTimer();
+      stopLoopScheduler();
+      syncBusGains(0.015);
+    } else {
+      syncMusicPlayback();
+    }
+  };
+
+  if (typeof document !== "undefined" && typeof document.addEventListener === "function") {
+    document.addEventListener("visibilitychange", handleVisibilityChange);
+  }
 
   function attachStateChangeListener(ctx: AudioContext): void {
     try {
@@ -258,6 +615,22 @@ export function createSoundController(): SoundController {
     }
   }
 
+  function disconnectBusNodes(): void {
+    for (const node of [musicGain, sfxGain, masterGain]) {
+      if (!node) continue;
+      try {
+        if (typeof node.disconnect === "function") {
+          node.disconnect();
+        }
+      } catch {
+        // benign-catch: ignore disconnect errors during teardown
+      }
+    }
+    musicGain = null;
+    sfxGain = null;
+    masterGain = null;
+  }
+
   function ensureContext(): AudioContext | null {
     if (disposed) return null;
     if (audioCtx && audioCtx.state !== "closed") {
@@ -265,17 +638,32 @@ export function createSoundController(): SoundController {
     }
     if (audioCtx) {
       detachStateChangeListener(audioCtx);
+      disconnectBusNodes();
       audioCtx = null;
     }
     const Ctor = resolveAudioContextCtor();
     if (!Ctor) return null;
     try {
       audioCtx = new Ctor();
+      masterGain = audioCtx.createGain();
+      sfxGain = audioCtx.createGain();
+      musicGain = audioCtx.createGain();
+
+      masterGain.connect(audioCtx.destination);
+      sfxGain.connect(masterGain);
+      musicGain.connect(masterGain);
+
+      const now = audioCtx.currentTime;
+      masterGain.gain.setValueAtTime(muted ? 0 : 1, now);
+      sfxGain.gain.setValueAtTime(sfxVolume, now);
+      musicGain.gain.setValueAtTime(0, now);
+
       lastNotifiedState = readContextState(audioCtx);
       attachStateChangeListener(audioCtx);
       return audioCtx;
     } catch {
       // benign-catch: Web Audio API may be blocked or unavailable
+      disconnectBusNodes();
       audioCtx = null;
       return null;
     }
@@ -300,6 +688,8 @@ export function createSoundController(): SoundController {
       } catch {
         // benign-catch: ignore AudioContext resume errors before user gesture
       }
+    } else if (state === "running") {
+      syncMusicPlayback();
     }
   }
 
@@ -311,12 +701,49 @@ export function createSoundController(): SoundController {
     setMuted(value: boolean): void {
       muted = Boolean(value);
       writePersistedMute(muted);
+      syncMusicPlayback();
     },
 
     toggleMuted(): boolean {
       muted = !muted;
       writePersistedMute(muted);
+      syncMusicPlayback();
       return muted;
+    },
+
+    getSfxVolume(): number {
+      return sfxVolume;
+    },
+
+    setSfxVolume(volume: number): void {
+      sfxVolume = clampAudioVolume(volume, sfxVolume);
+      writePersistedVolume(AUDIO_SFX_VOLUME_STORAGE_KEY, sfxVolume);
+      syncBusGains(0.02);
+    },
+
+    getMusicVolume(): number {
+      return musicVolume;
+    },
+
+    setMusicVolume(volume: number): void {
+      musicVolume = clampAudioVolume(volume, musicVolume);
+      writePersistedVolume(AUDIO_MUSIC_VOLUME_STORAGE_KEY, musicVolume);
+      syncMusicPlayback();
+    },
+
+    setMusicTrack(track: MusicTrack): void {
+      if (disposed) return;
+      desiredTrack = track;
+      // Autoplay compliance: never instantiate or resume AudioContext here.
+      // Music starts automatically once unlock() brings AudioContext to "running".
+      syncMusicPlayback();
+    },
+
+    stopMusic(): void {
+      desiredTrack = null;
+      clearDuckingTimer();
+      stopLoopScheduler();
+      syncBusGains(0.04);
     },
 
     getState(): SoundContextState {
@@ -339,16 +766,19 @@ export function createSoundController(): SoundController {
     },
 
     play(cue: AudioCue, options?: PlayCueOptions): void {
-      if (disposed || muted) return;
+      if (disposed || muted || sfxVolume <= 0) return;
       const ctx = ensureContext();
-      if (!ctx) return;
+      if (!ctx || !sfxGain) return;
 
       try {
         resumeIfSuspended(ctx);
+        if (cue === "timer_urgent" || cue === "reveal_step") {
+          triggerMusicDucking();
+        }
         const notes = buildCueNotes(cue, options);
         const baseTime = ctx.currentTime;
         for (const note of notes) {
-          scheduleNote(ctx, baseTime, note);
+          scheduleNote(ctx, sfxGain, baseTime, note);
         }
       } catch {
         // benign-catch: never let audio synthesis errors disrupt gameplay
@@ -358,11 +788,18 @@ export function createSoundController(): SoundController {
     dispose(): void {
       if (disposed) return;
       disposed = true;
+      desiredTrack = null;
+      clearDuckingTimer();
+      stopLoopScheduler();
       stateListeners.clear();
+      if (typeof document !== "undefined" && typeof document.removeEventListener === "function") {
+        document.removeEventListener("visibilitychange", handleVisibilityChange);
+      }
       if (audioCtx) {
         const ctx = audioCtx;
         audioCtx = null;
         detachStateChangeListener(ctx);
+        disconnectBusNodes();
         try {
           if (typeof ctx.close === "function" && ctx.state !== "closed") {
             const res = ctx.close();

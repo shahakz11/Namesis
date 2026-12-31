@@ -757,7 +757,8 @@ describe("Host presentation keyboard shortcuts via mountNamesisApp", () => {
       expect(document.querySelector("#host-shortcuts-dialog")).toBeNull();
 
       // Alt+M still toggles mute
-      const mutedBefore = muteBtn?.getAttribute("aria-pressed");
+      const muteAllBtn = root.querySelector<HTMLButtonElement>("#btn-audio-mute-all");
+      const mutedBefore = muteAllBtn?.getAttribute("aria-pressed");
       document.body.dispatchEvent(
         new KeyboardEvent("keydown", {
           code: "KeyM",
@@ -767,7 +768,8 @@ describe("Host presentation keyboard shortcuts via mountNamesisApp", () => {
           cancelable: true,
         }),
       );
-      expect(muteBtn?.getAttribute("aria-pressed")).not.toBe(mutedBefore);
+      expect(muteAllBtn?.getAttribute("aria-pressed")).not.toBe(mutedBefore);
+      expect(muteBtn?.dataset.muted).toBe("true");
     } finally {
       if (origFullscreenEnabled) {
         Object.defineProperty(document, "fullscreenEnabled", origFullscreenEnabled);
