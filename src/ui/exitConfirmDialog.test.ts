@@ -45,6 +45,7 @@ import * as input from "./screens/input";
 import * as lobby from "./screens/lobby";
 import * as podium from "./screens/podium";
 import * as results from "./screens/results";
+import * as sessionController from "./sessionController";
 import * as swUpdate from "./swUpdate";
 
 vi.mock("canvas-confetti", () => {
@@ -89,6 +90,7 @@ function registerNonModalModules(): void {
     soloCareerStrip,
     pwaInstall,
     swUpdate,
+    sessionController,
   });
 }
 

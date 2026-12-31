@@ -565,6 +565,8 @@ describe("server/socialPreview", () => {
     });
 
     it("rewrites <link rel=manifest> to /manifest.en.webmanifest for English previews (?lang=en, ?country=US, ?daily=...&c=US, ?room=...&country=US) and preserves /manifest.webmanifest for Hebrew", () => {
+      const manifestLinkGlobalPattern = /<link\s+[^>]*rel=["']manifest["'][^>]*>/gi;
+
       for (const query of [
         "lang=en",
         "country=US",
@@ -574,6 +576,10 @@ describe("server/socialPreview", () => {
         const out = rewriteSocialPreviewHtml(INDEX_HTML, new URLSearchParams(query));
         expect(extractHtmlLangDir(out)).toEqual({ lang: "en", dir: "ltr" });
         expect(extractManifestHref(out)).toBe("/manifest.en.webmanifest");
+        expect(out.match(manifestLinkGlobalPattern)).toHaveLength(1);
+        expect(out).toMatch(
+          /<noscript>\s*<link\s+rel=["']manifest["']\s+href=["']\/manifest\.en\.webmanifest["']\s*\/?>\s*<\/noscript>/i,
+        );
       }
 
       for (const query of [
@@ -584,6 +590,10 @@ describe("server/socialPreview", () => {
         const out = rewriteSocialPreviewHtml(INDEX_HTML, new URLSearchParams(query));
         expect(extractHtmlLangDir(out)).toEqual({ lang: "he", dir: "rtl" });
         expect(extractManifestHref(out)).toBe("/manifest.webmanifest");
+        expect(out.match(manifestLinkGlobalPattern)).toHaveLength(1);
+        expect(out).toMatch(
+          /<noscript>\s*<link\s+rel=["']manifest["']\s+href=["']\/manifest\.webmanifest["']\s*\/?>\s*<\/noscript>/i,
+        );
       }
     });
 

@@ -40,6 +40,7 @@ const FORBIDDEN_INITIAL_PRELOAD_SUBSTRINGS = [
   "rum-",
   "pwaInstall",
   "swUpdate",
+  "sessionController",
 ] as const;
 
 const FORBIDDEN_INITIAL_MODULE_SUBSTRINGS = [
@@ -79,6 +80,10 @@ const FORBIDDEN_INITIAL_MODULE_SUBSTRINGS = [
   "src/telemetry/rum.ts",
   "src/ui/pwaInstall",
   "src/ui/swUpdate",
+  "src/ui/sessionController",
+  "src/ui/exitConfirmDialog",
+  "src/ui/shadowGuessStore",
+  "src/ui/components/screenRecoveryCard",
 ] as const;
 
 const MAX_INITIAL_JS_GZIP_BYTES = 70 * 1024;
@@ -182,6 +187,7 @@ describe("production bundle split regression guard", () => {
       "src/telemetry/rum.ts",
       "src/ui/pwaInstall.ts",
       "src/ui/swUpdate.ts",
+      "src/ui/sessionController.ts",
     ] as const;
     for (const moduleSuffix of deferredBootModules) {
       const asyncChunk = jsChunks.find(
