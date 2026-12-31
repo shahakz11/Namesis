@@ -206,7 +206,121 @@ describe("evaluateShadowGuess", () => {
     const res = await evaluateShadowGuess("Miriam", "starts_m", noValidResults, usDb, "US");
     expect(res.status).toBe("valid");
     expect(res.hypotheticalRank).toBe(1);
+    expect(res.multiplier).toBe(1);
     expect(res.points).toBe(100);
     expect(res.count).toBe(950);
+  });
+
+  it("applies 2x final round multiplier to valid shadow guesses with and without rarityBonus", async () => {
+    const roundResults: RoundResult[] = [
+      makeResult({
+        playerId: "p1",
+        nickname: "יעל",
+        submittedName: "אוריאל",
+        canonicalName: "אוריאל",
+        count: 420,
+        rank: 1,
+        basePoints: 100,
+        multiplier: 2,
+        points: 200,
+      }),
+      makeResult({
+        playerId: "p2",
+        nickname: "דן",
+        submittedName: "תמר",
+        canonicalName: "תמר",
+        count: 12000,
+        rank: 2,
+        basePoints: 70,
+        multiplier: 2,
+        points: 140,
+      }),
+    ];
+
+    // 1st place + ultra-rare bonus (< 15 in IL -> +20) doubled: (100 + 20) * 2 = 240
+    const withBonus = await evaluateShadowGuess("אבישג", "none", roundResults, ilDb, "IL", {
+      skipNetwork: true,
+      multiplier: 2,
+    });
+    expect(withBonus.status).toBe("valid");
+    expect(withBonus.hypotheticalRank).toBe(1);
+    expect(withBonus.basePoints).toBe(100);
+    expect(withBonus.rarityBonus).toBe(20);
+    expect(withBonus.multiplier).toBe(2);
+    expect(withBonus.points).toBe(240);
+
+    // 2nd place without rarity bonus doubled: 70 * 2 = 140
+    const withoutBonus = await evaluateShadowGuess("אמיר", "none", roundResults, ilDb, "IL", {
+      skipNetwork: true,
+      multiplier: 2,
+    });
+    expect(withoutBonus.status).toBe("valid");
+    expect(withoutBonus.hypotheticalRank).toBe(2);
+    expect(withoutBonus.basePoints).toBe(70);
+    expect(withoutBonus.rarityBonus).toBe(0);
+    expect(withoutBonus.multiplier).toBe(2);
+    expect(withoutBonus.points).toBe(140);
+
+    // Explicit 1x multiplier stays unmultiplied
+    const standard = await evaluateShadowGuess("אבישג", "none", roundResults, ilDb, "IL", {
+      skipNetwork: true,
+      multiplier: 1,
+    });
+    expect(standard.multiplier).toBe(1);
+    expect(standard.points).toBe(120);
+  });
+
+  it("keeps duplicate, invalid_constraint, and not_found shadow outcomes at 0 points under 2x multiplier", async () => {
+    const roundResults: RoundResult[] = [
+      makeResult({
+        playerId: "p1",
+        nickname: "יעל",
+        submittedName: "אברהם",
+        canonicalName: "אברהם",
+        count: 18000,
+        status: "valid",
+        rank: 1,
+        multiplier: 2,
+        points: 200,
+      }),
+    ];
+
+    const duplicate = await evaluateShadowGuess("אברהם", "none", roundResults, ilDb, "IL", {
+      skipNetwork: true,
+      multiplier: 2,
+    });
+    expect(duplicate.status).toBe("duplicate");
+    expect(duplicate.multiplier).toBe(2);
+    expect(duplicate.basePoints).toBe(0);
+    expect(duplicate.rarityBonus).toBe(0);
+    expect(duplicate.points).toBe(0);
+
+    const invalid = await evaluateShadowGuess("דניאל", "starts_alef", roundResults, ilDb, "IL", {
+      skipNetwork: true,
+      multiplier: 2,
+    });
+    expect(invalid.status).toBe("invalid_constraint");
+    expect(invalid.multiplier).toBe(2);
+    expect(invalid.basePoints).toBe(0);
+    expect(invalid.rarityBonus).toBe(0);
+    expect(invalid.points).toBe(0);
+
+    const notFound = await evaluateShadowGuess("אבגדהוז", "starts_alef", roundResults, ilDb, "IL", {
+      skipNetwork: true,
+      multiplier: 2,
+    });
+    expect(notFound.status).toBe("not_found");
+    expect(notFound.multiplier).toBe(2);
+    expect(notFound.basePoints).toBe(0);
+    expect(notFound.rarityBonus).toBe(0);
+    expect(notFound.points).toBe(0);
+
+    const empty = await evaluateShadowGuess("   ", "none", roundResults, ilDb, "IL", {
+      skipNetwork: true,
+      multiplier: 2,
+    });
+    expect(empty.status).toBe("not_found");
+    expect(empty.multiplier).toBe(2);
+    expect(empty.points).toBe(0);
   });
 });
