@@ -1316,7 +1316,7 @@ export function createAppServer(options?: AppServerOptions): Server {
             requestId,
             async (webReq) => {
               const indexHtmlReadable = await checkIndexHtmlReadable();
-              return handleReadyRequest(webReq, {
+              return await handleReadyRequest(webReq, {
                 requestId,
                 isDraining: isDrainingFn,
                 isIndexHtmlReadable: () => indexHtmlReadable,
