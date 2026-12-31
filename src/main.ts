@@ -620,15 +620,13 @@ export function initAppBootstrap(options: BootstrapOptions = {}): () => void {
     );
   };
 
-  const shouldSuppressPreloadReload = (): boolean => {
-    if (options.hasActiveUnpersistedSession) {
-      return options.hasActiveUnpersistedSession();
-    }
-    return Boolean(unmountApp?.hasActiveUnpersistedSession?.());
-  };
-
   const isInActiveRoomSession = (): boolean =>
-    Boolean(unmountApp?.hasActiveRoomSession?.()) || shouldSuppressPreloadReload();
+    Boolean(
+      unmountApp?.hasActiveRoomSession?.() ||
+        (options.hasActiveUnpersistedSession
+          ? options.hasActiveUnpersistedSession()
+          : unmountApp?.hasActiveUnpersistedSession?.()),
+    );
 
   const onVitePreloadError = (event: Event): void => {
     const preloadPayload = (event as Event & { payload?: unknown }).payload;
@@ -644,26 +642,26 @@ export function initAppBootstrap(options: BootstrapOptions = {}): () => void {
       ...(!isMounted ? { phase: "boot" as const } : {}),
     });
 
+    event.preventDefault();
     if (typeof navigator !== "undefined" && navigator.onLine === false) {
-      event.preventDefault();
       unmountApp?.notifyOfflinePreloadError?.();
-      return;
-    }
-    if (isInActiveRoomSession()) {
-      event.preventDefault();
-      swUpdate.notifyUpdateAvailable({ forceResurface: true });
       return;
     }
     const now = Date.now();
     const lastReloadAt = readPreloadReloadTimestamp();
     if (
-      lastReloadAt !== null &&
-      now - lastReloadAt >= 0 &&
-      now - lastReloadAt < PRELOAD_RELOAD_COOLDOWN_MS
+      isInActiveRoomSession() ||
+      (lastReloadAt !== null &&
+        now - lastReloadAt >= 0 &&
+        now - lastReloadAt < PRELOAD_RELOAD_COOLDOWN_MS) ||
+      !writePreloadReloadTimestamp(now)
     ) {
-      return;
-    }
-    if (!writePreloadReloadTimestamp(now)) {
+      if (isMounted) {
+        swUpdate.notifyUpdateAvailable({ forceResurface: true });
+      } else {
+        markBootWatchdogDone();
+        renderStartupRecoveryCard(document.getElementById("app"), reload);
+      }
       return;
     }
     try {
@@ -671,7 +669,6 @@ export function initAppBootstrap(options: BootstrapOptions = {}): () => void {
     } catch {
       // benign-catch: ignore postMessage failures on detached service workers
     }
-    event.preventDefault();
     reload();
   };
 

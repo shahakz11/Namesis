@@ -21,12 +21,13 @@ import {
   getNumberLocale,
 } from "./calibration";
 import {
-  computePodium,
-  type DailyRoundOutcome,
-  extractDailyRoundOutcomes,
-  formatDailyRarityGrid,
-  rankLeaderboard,
-} from "./scoring";
+  type DailySummaryOptionsBase,
+  extractDailySummaryData,
+  type RoomSummaryOptionsBase,
+  resolveSoloRarestName,
+  resolveSoloStanding,
+} from "./matchSummaryData";
+import { computePodium, type DailyRoundOutcome, formatDailyRarityGrid } from "./scoring";
 
 function medalForRank(rank: number): string {
   if (rank === 1) return "🥇";
@@ -114,19 +115,12 @@ export function formatDailyShareSummary(
   ].join("\n");
 }
 
-interface FormatShareSummaryOptions {
-  soloMode?: boolean;
-  soloPlayerId?: string | null;
-  soloRarestName?: { name: string; count: number } | null;
-  isNewBestScore?: boolean;
-  locale?: UiLocale;
-  dailyChallenge?: {
-    puzzleNumber: number;
-    streak: number;
-    rounds?: readonly DailyRoundOutcome[];
-    score?: number;
-    isArchive?: boolean;
-  } | null;
+export interface FormatShareSummaryOptions extends RoomSummaryOptionsBase {
+  dailyChallenge?:
+    | (DailySummaryOptionsBase & {
+        isArchive?: boolean;
+      })
+    | null;
 }
 
 const DEFAULT_SHARE_URL = CANONICAL_ORIGIN;
@@ -207,21 +201,12 @@ export function formatShareSummary(
   });
 
   if (options?.dailyChallenge) {
-    const standings = rankLeaderboard(Object.values(room.players), undefined, cal);
-    const soloEntry =
-      (options.soloPlayerId
-        ? standings.find((entry) => entry.player.id === options.soloPlayerId)
-        : null) ??
-      standings.find((entry) => !entry.player.isBot) ??
-      standings[0];
-
-    const resolvedPlayerId = options.soloPlayerId ?? soloEntry?.player.id ?? "";
-    const rounds =
-      options.dailyChallenge.rounds ??
-      (resolvedPlayerId
-        ? extractDailyRoundOutcomes(room, resolvedPlayerId, room.settings.roundsCount, cal)
-        : []);
-    const score = options.dailyChallenge.score ?? soloEntry?.player.score ?? 0;
+    const { rounds, score } = extractDailySummaryData(
+      room,
+      options.dailyChallenge,
+      options.soloPlayerId,
+      cal,
+    );
 
     return formatDailyShareSummary(
       {
@@ -238,13 +223,7 @@ export function formatShareSummary(
   }
 
   if (options?.soloMode) {
-    const standings = rankLeaderboard(Object.values(room.players), undefined, cal);
-    const soloEntry =
-      (options.soloPlayerId
-        ? standings.find((entry) => entry.player.id === options.soloPlayerId)
-        : null) ??
-      standings.find((entry) => !entry.player.isBot) ??
-      standings[0];
+    const { soloEntry } = resolveSoloStanding(room, options.soloPlayerId, cal);
 
     const lines: string[] = [
       resolvedLocale === "en" ? "🏆 Namesis — Solo Challenge!" : "🏆 Namesis — אתגר סולו!",
@@ -265,12 +244,7 @@ export function formatShareSummary(
       }
     }
 
-    const rarest =
-      options.soloRarestName !== undefined
-        ? options.soloRarestName
-        : room.rarestOverall && (!soloEntry || room.rarestOverall.playerId === soloEntry.player.id)
-          ? { name: room.rarestOverall.name, count: room.rarestOverall.count }
-          : null;
+    const rarest = resolveSoloRarestName(room, soloEntry, options.soloRarestName);
 
     if (rarest?.name && rarest.count > 0) {
       const formattedCount = rarest.count.toLocaleString(numberLocale);

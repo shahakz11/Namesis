@@ -6347,6 +6347,25 @@ export function mountNamesisApp(
 
     const mountGen = ++screenMountGeneration;
 
+    const toggleLocalPlayerReady = (
+      expectedPhase: "lobby" | "podium",
+      ready: boolean,
+      patchView: (nextRoom: RoomState) => void,
+    ): void => {
+      if (room?.phase !== expectedPhase) return;
+      if (role !== "player" || !localPlayerId || !clientTransport) return;
+      const sent = clientTransport.setReady?.(ready);
+      if (sent === false) {
+        showToast(t("app.readySendFailed"));
+        return;
+      }
+      const selfPlayer = getOwnRecordValue(room.players, localPlayerId);
+      if (selfPlayer && !selfPlayer.isHost && !selfPlayer.isBot) {
+        selfPlayer.ready = ready;
+        patchView(room);
+      }
+    };
+
     const finishRoomMount = (nextView: MountedView, element: HTMLElement): void => {
       const hadPreviousView = mountedView !== null;
       unmountCurrentView();
@@ -6618,20 +6637,10 @@ export function mountNamesisApp(
               }
               patchCurrentPlayerSession({ nickname: trimmed });
             },
-            onToggleReady: (ready) => {
-              if (room?.phase !== "lobby") return;
-              if (role !== "player" || !localPlayerId || !clientTransport) return;
-              const sent = clientTransport.setReady?.(ready);
-              if (sent === false) {
-                showToast(t("app.readySendFailed"));
-                return;
-              }
-              const selfPlayer = getOwnRecordValue(room.players, localPlayerId);
-              if (selfPlayer && !selfPlayer.isHost && !selfPlayer.isBot) {
-                selfPlayer.ready = ready;
-                lobbyView.patch(room, getEffectiveRoomPeerStatus());
-              }
-            },
+            onToggleReady: (ready) =>
+              toggleLocalPlayerReady("lobby", ready, (nextRoom) =>
+                lobbyView.patch(nextRoom, getEffectiveRoomPeerStatus()),
+              ),
             onClaimSeat: (nextNickname, nextAvatar) => {
               if (room?.phase !== "lobby") return false;
               if (role !== "spectator" || !localPlayerId || !clientTransport?.claimSeat) {
@@ -6939,17 +6948,8 @@ export function mountNamesisApp(
             onNotify: showToast,
             onPlayCue: (cue) => playCue(cue),
             onKickPlayer: (pid) => kickPlayerFromRoom(pid),
-            onToggleReady: (ready) => {
-              if (room?.phase !== "podium") return;
-              if (role !== "player" || !localPlayerId || !clientTransport) return;
-              const sent = clientTransport.setReady?.(ready);
-              if (sent === false) return;
-              const selfPlayer = getOwnRecordValue(room.players, localPlayerId);
-              if (selfPlayer && !selfPlayer.isHost && !selfPlayer.isBot) {
-                selfPlayer.ready = ready;
-                podiumView.patch(room);
-              }
-            },
+            onToggleReady: (ready) =>
+              toggleLocalPlayerReady("podium", ready, (nextRoom) => podiumView.patch(nextRoom)),
             onSendReaction: isSoloSession ? undefined : (emoji) => sendLocalReaction(emoji),
             onInstallClick: () => {
               handleInstallAction();

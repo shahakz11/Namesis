@@ -23,7 +23,14 @@ import {
   getNumberLocale,
 } from "./calibration";
 import type { DailyRoundOutcome } from "./dailyRarity";
-import { computePodium, extractDailyRoundOutcomes, rankLeaderboard } from "./scoring";
+import {
+  type DailySummaryOptionsBase,
+  extractDailySummaryData,
+  type RoomSummaryOptionsBase,
+  resolveSoloRarestName,
+  resolveSoloStanding,
+} from "./matchSummaryData";
+import { computePodium } from "./scoring";
 import {
   formatDailyShareSummary,
   formatShareSummary,
@@ -86,19 +93,12 @@ export interface DailyScorecardInput {
   readonly rank?: number;
 }
 
-export interface BuildRoomScorecardOptions {
-  readonly soloMode?: boolean;
-  readonly soloPlayerId?: string | null;
-  readonly soloRarestName?: { readonly name: string; readonly count: number } | null;
-  readonly isNewBestScore?: boolean;
-  readonly locale?: UiLocale;
-  readonly dailyChallenge?: {
-    readonly puzzleNumber: number;
-    readonly streak: number;
-    readonly rounds?: readonly DailyRoundOutcome[];
-    readonly score?: number;
-    readonly rank?: number;
-  } | null;
+export interface BuildRoomScorecardOptions extends RoomSummaryOptionsBase {
+  readonly dailyChallenge?:
+    | (DailySummaryOptionsBase & {
+        readonly rank?: number;
+      })
+    | null;
 }
 
 const EN_FALLBACK_STRINGS: Readonly<Record<string, string>> = {
@@ -248,21 +248,12 @@ export function buildRoomScorecardModel(
   });
 
   if (options?.dailyChallenge) {
-    const standings = rankLeaderboard(Object.values(room.players), undefined, cal);
-    const soloEntry =
-      (options.soloPlayerId
-        ? standings.find((entry) => entry.player.id === options.soloPlayerId)
-        : null) ??
-      standings.find((entry) => !entry.player.isBot) ??
-      standings[0];
-
-    const resolvedPlayerId = options.soloPlayerId ?? soloEntry?.player.id ?? "";
-    const rounds =
-      options.dailyChallenge.rounds ??
-      (resolvedPlayerId
-        ? extractDailyRoundOutcomes(room, resolvedPlayerId, room.settings.roundsCount, cal)
-        : []);
-    const score = options.dailyChallenge.score ?? soloEntry?.player.score ?? 0;
+    const { soloEntry, rounds, score } = extractDailySummaryData(
+      room,
+      options.dailyChallenge,
+      options.soloPlayerId,
+      cal,
+    );
 
     return buildDailyScorecardModel(
       {
@@ -281,13 +272,7 @@ export function buildRoomScorecardModel(
   const roundsCount = Math.max(1, room.settings.roundsCount);
 
   if (options?.soloMode) {
-    const standings = rankLeaderboard(Object.values(room.players), undefined, cal);
-    const soloEntry =
-      (options.soloPlayerId
-        ? standings.find((entry) => entry.player.id === options.soloPlayerId)
-        : null) ??
-      standings.find((entry) => !entry.player.isBot) ??
-      standings[0];
+    const { standings, soloEntry } = resolveSoloStanding(room, options.soloPlayerId, cal);
 
     const topEntries: ScorecardPodiumItem[] = standings.slice(0, 3).map((entry) => ({
       rank: entry.rank,
@@ -300,12 +285,7 @@ export function buildRoomScorecardModel(
       isMe: soloEntry ? entry.player.id === soloEntry.player.id : false,
     }));
 
-    const rarest =
-      options.soloRarestName !== undefined
-        ? options.soloRarestName
-        : room.rarestOverall && (!soloEntry || room.rarestOverall.playerId === soloEntry.player.id)
-          ? { name: room.rarestOverall.name, count: room.rarestOverall.count }
-          : null;
+    const rarest = resolveSoloRarestName(room, soloEntry, options.soloRarestName);
 
     let rarestHighlight: ScorecardRarestHighlight | null = null;
     if (rarest?.name && rarest.count > 0) {
