@@ -8,7 +8,7 @@
  */
 
 import { classifyErrorKind, reportDiagnostic } from "@/telemetry/bootBridge";
-import { pwaInstallLoader } from "./lazyModules";
+import { pwaInstallLoader } from "./loaders/componentLoaders";
 import type {
   BeforeInstallPromptEvent,
   PwaInstallController,

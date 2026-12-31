@@ -9,7 +9,7 @@ import { mountNamesisApp } from "./app";
 import { createImportedPresetBanner } from "./components/importedPresetBanner";
 import { createScorecardShareButton } from "./components/scorecardShareButton";
 import { setDisabledPreservingFocus } from "./dom";
-import { nameInsightsCardLoader } from "./lazyModules";
+import { nameInsightsCardLoader } from "./loaders/componentLoaders";
 import { openDailyHubModal } from "./modals";
 import { createHomeScreen } from "./screens/home";
 import { createInputScreen } from "./screens/input";
