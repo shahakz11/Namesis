@@ -2,6 +2,7 @@
 import type { Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { MAX_TELEMETRY_TS_MS } from "../shared/telemetry.js";
 import { ALLOWED_DIAGNOSTIC_METADATA_KEYS as CLIENT_ALLOWED_DIAGNOSTIC_METADATA_KEYS } from "../src/telemetry/diagnostics.js";
 import { createAppServer } from "./index.js";
 import handleTelemetryRequest, {
@@ -198,6 +199,45 @@ describe("server/telemetry ingestion handler", () => {
     );
     expect(invalidPhaseRes.status).toBe(400);
     expect(await invalidPhaseRes.json()).toEqual({ ok: false, error: "INVALID_PHASE" });
+  });
+
+  it("clamps finite non-negative timestamps exceeding MAX_TELEMETRY_TS_MS while rejecting negative or non-finite timestamps", async () => {
+    const logs: Array<{ line: string; record: TelemetryLogRecord }> = [];
+    setTelemetryLogSinkForTests((line, record) => {
+      logs.push({ line, record });
+    });
+
+    const longTabPayload = makeValidPayload({
+      ts: MAX_TELEMETRY_TS_MS + 86_400_000,
+    });
+    const validated = validateTelemetryPayload(longTabPayload);
+    expect(validated.ok).toBe(true);
+    if (validated.ok) {
+      expect(validated.payload.ts).toBe(MAX_TELEMETRY_TS_MS);
+    }
+
+    const res = await handleTelemetryRequest(makeTelemetryRequest(longTabPayload), {
+      requestId: "req-long-tab-telemetry",
+    });
+    expect(res.status).toBe(204);
+    expect(logs).toHaveLength(1);
+    expect(logs[0]!.record.ts).toBe(MAX_TELEMETRY_TS_MS);
+
+    // Negative and non-finite timestamps are still rejected with INVALID_TIMESTAMP
+    const negativeRes = await handleTelemetryRequest(
+      makeTelemetryRequest(makeValidPayload({ ts: -10 })),
+    );
+    expect(negativeRes.status).toBe(400);
+    expect(await negativeRes.json()).toEqual({ ok: false, error: "INVALID_TIMESTAMP" });
+
+    expect(validateTelemetryPayload(makeValidPayload({ ts: Number.NaN }))).toEqual({
+      ok: false,
+      error: "INVALID_TIMESTAMP",
+    });
+    expect(validateTelemetryPayload(makeValidPayload({ ts: Number.POSITIVE_INFINITY }))).toEqual({
+      ok: false,
+      error: "INVALID_TIMESTAMP",
+    });
   });
 
   it("rejects oversized payloads with 413 PAYLOAD_TOO_LARGE", async () => {

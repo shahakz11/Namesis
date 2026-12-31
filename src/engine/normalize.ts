@@ -9,6 +9,8 @@ export type CountryCode = "IL" | "US";
 
 export const DEFAULT_COUNTRY_CODE: CountryCode = "IL";
 
+const INVISIBLE_BIDI_MARKS_REGEX = /[\u061C\u200B-\u200F\u202A-\u202E\u2060\u2066-\u2069\uFEFF]/g;
+
 const NIKUD_REGEX = /[\u0591-\u05BD\u05BF\u05C1-\u05C2\u05C4-\u05C7]/g;
 const GERSHAYIM_REGEX = /[״“”„‟]/g;
 const GERESH_REGEX = /[׳‘’‚‛]/g;
@@ -48,11 +50,20 @@ export interface CountryNormalizer {
 }
 
 /**
- * Strips nikud/cantillation, normalizes punctuation (maqaf/dashes/gershayim/geresh),
- * collapses internal whitespace, and tightens spacing around hyphens.
+ * Removes invisible Unicode BiDi formatting/control marks and zero-width format characters
+ * (ALM, ZWSP/ZWNJ/ZWJ/LRM/RLM, LRE/RLE/PDF/LRO/RLO, WJ, LRI/RLI/FSI/PDI, BOM).
+ */
+export function stripInvisibleBidiMarks(input: string): string {
+  return String(input ?? "").replace(INVISIBLE_BIDI_MARKS_REGEX, "");
+}
+
+/**
+ * Strips invisible BiDi/zero-width marks, nikud/cantillation, normalizes punctuation
+ * (maqaf/dashes/gershayim/geresh), collapses internal whitespace, and tightens spacing
+ * around hyphens.
  */
 export function normalizeHebrewName(input: string): string {
-  return String(input ?? "")
+  return stripInvisibleBidiMarks(input)
     .trim()
     .replace(DASH_REGEX, "-")
     .replace(NIKUD_REGEX, "")
@@ -183,7 +194,7 @@ export function lettersOnly(normalizedName: string): string {
  * allowed name separators (space, hyphen, geresh/gershayim).
  */
 export function hasInvalidHebrewChars(normalizedName: string): boolean {
-  return NON_HEBREW_CHAR_REGEX.test(normalizedName);
+  return NON_HEBREW_CHAR_REGEX.test(stripInvisibleBidiMarks(normalizedName));
 }
 
 /**
@@ -205,7 +216,7 @@ export function isValidHebrewName(input: string): boolean {
  * and tightens spacing around hyphens.
  */
 export function normalizeLatinName(input: string): string {
-  return String(input ?? "")
+  return stripInvisibleBidiMarks(input)
     .normalize("NFC")
     .trim()
     .replace(DASH_REGEX, "-")
@@ -256,7 +267,7 @@ export function latinLettersOnly(normalizedName: string): string {
 }
 
 function foldEnglishDiacriticsAndPunctuation(input: string): string {
-  return String(input ?? "")
+  return stripInvisibleBidiMarks(input)
     .trim()
     .replace(/\s+/g, " ")
     .normalize("NFD")
@@ -292,7 +303,7 @@ export function hasInvalidEnglishChars(input: string): boolean {
  * - Normalized token is 2 to 15 ASCII letters (`^[A-Za-z]{2,15}$`)
  */
 export function isValidEnglishName(input: string): boolean {
-  const raw = String(input ?? "");
+  const raw = stripInvisibleBidiMarks(input);
   if (raw.length > MAX_NAME_LENGTH) return false;
   const norm = normalizeEnglishName(raw);
   if (!norm) return false;

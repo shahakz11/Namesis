@@ -25,7 +25,7 @@ import { getAvatarPickerLoadErrorMessage } from "@/ui/components/avatarControlGr
 import * as avatarPicker from "@/ui/components/avatarPicker";
 import * as dailyChallengeBanner from "@/ui/components/dailyChallengeBanner";
 import * as hostStatusBanner from "@/ui/components/hostStatusBanner";
-import * as nameInsightsCard from "@/ui/components/nameInsightsCard";
+import * as nameInsightsCard from "@/ui/components/nameInsights/nameInsightsCard";
 import * as reactions from "@/ui/components/reactions";
 import * as soloCareerStrip from "@/ui/components/soloCareerStrip";
 import { registerLoadedDeferredModules, resetLoadedDeferredModules } from "@/ui/lazyModules";

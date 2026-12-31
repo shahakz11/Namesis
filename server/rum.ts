@@ -1,5 +1,10 @@
 import {
+  MAX_RUM_CLS_VALUE,
+  MAX_RUM_DURATION_MS,
+  MAX_RUM_TRANSPORT_RTT_COUNT,
   MAX_RUM_TS_MS,
+  MAX_RUM_VITAL_MS,
+  RESERVED_KEYS,
   type RumBatchPayloadBase,
   type RumConnectionType,
   type RumCountryCode,
@@ -29,7 +34,6 @@ import {
   createSlidingWindowRateLimiter,
   hasOnlyAllowedKeys,
   isPlainObject,
-  RESERVED_KEYS,
   runJsonIngestPipeline,
 } from "./ingestHelpers.js";
 import { type CloudLogSeverity, createStructuredLogger, mapLogLevelToSeverity } from "./logger.js";
@@ -176,13 +180,6 @@ const ALLOWED_TRANSPORT_RTT_KEYS: ReadonlySet<string> = new Set([
   "ts",
 ]);
 
-const MAX_TRANSPORT_RTT_COUNT = 10_000;
-
-const MAX_DURATION_MS = 300_000;
-const MAX_VITAL_MS = 600_000;
-const MAX_CLS_VALUE = 100;
-const MAX_TS_MS = MAX_RUM_TS_MS;
-
 const rumRateLimiter = createSlidingWindowRateLimiter({
   windowMs: RUM_RATE_LIMIT_WINDOW_MS,
   maxRequests: RUM_RATE_LIMIT_MAX_REQUESTS,
@@ -221,7 +218,7 @@ function validateOptionalTs(raw: unknown): { ok: true; value?: number } | { ok: 
   if (typeof raw !== "number" || !Number.isFinite(raw) || raw < 0) {
     return { ok: false };
   }
-  return { ok: true, value: Math.min(Math.round(raw), MAX_TS_MS) };
+  return { ok: true, value: Math.min(Math.round(raw), MAX_RUM_TS_MS) };
 }
 
 function validateEvent(
@@ -251,7 +248,7 @@ function validateEvent(
     if (typeof name !== "string" || !VALID_VITAL_NAMES.has(name)) {
       return { ok: false, error: "INVALID_VITAL_NAME" };
     }
-    const maxVal = name === "CLS" ? MAX_CLS_VALUE : MAX_VITAL_MS;
+    const maxVal = name === "CLS" ? MAX_RUM_CLS_VALUE : MAX_RUM_VITAL_MS;
     if (typeof value !== "number" || !Number.isFinite(value) || value < 0 || value > maxVal) {
       return { ok: false, error: "INVALID_VITAL_VALUE" };
     }
@@ -308,7 +305,7 @@ function validateEvent(
       typeof durationMs !== "number" ||
       !Number.isFinite(durationMs) ||
       durationMs < 0 ||
-      durationMs > MAX_DURATION_MS
+      durationMs > MAX_RUM_DURATION_MS
     ) {
       return { ok: false, error: "INVALID_DURATION" };
     }
@@ -344,7 +341,7 @@ function validateEvent(
       typeof durationMs !== "number" ||
       !Number.isFinite(durationMs) ||
       durationMs < 0 ||
-      durationMs > MAX_DURATION_MS
+      durationMs > MAX_RUM_DURATION_MS
     ) {
       return { ok: false, error: "INVALID_DURATION" };
     }
@@ -399,12 +396,15 @@ function validateEvent(
       typeof count !== "number" ||
       !Number.isInteger(count) ||
       count < 1 ||
-      count > MAX_TRANSPORT_RTT_COUNT
+      count > MAX_RUM_TRANSPORT_RTT_COUNT
     ) {
       return { ok: false, error: "INVALID_COUNT" };
     }
     const isValidRtt = (value: unknown): value is number =>
-      typeof value === "number" && Number.isFinite(value) && value >= 0 && value <= MAX_DURATION_MS;
+      typeof value === "number" &&
+      Number.isFinite(value) &&
+      value >= 0 &&
+      value <= MAX_RUM_DURATION_MS;
     if (
       !isValidRtt(minMs) ||
       !isValidRtt(maxMs) ||
@@ -485,12 +485,17 @@ export function validateRumPayload(
   }
 
   const events: ValidatedRumEvent[] = [];
+  let firstEventError: string | null = null;
   for (const item of rawEvents) {
     const validated = validateEvent(item);
     if (!validated.ok) {
-      return validated;
+      firstEventError ??= validated.error;
+      continue;
     }
     events.push(validated.event);
+  }
+  if (events.length === 0) {
+    return { ok: false, error: firstEventError ?? "INVALID_EVENT" };
   }
 
   return {
