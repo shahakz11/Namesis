@@ -14,7 +14,7 @@
  */
 
 import type { CountryCode } from "@/engine/normalize";
-import { nowRelativeMs, sendTelemetryPayload } from "@/telemetry/transport";
+import { isBrowserOffline, nowRelativeMs, sendTelemetryPayload } from "@/telemetry/transport";
 import {
   MAX_RUM_CLS_VALUE,
   MAX_RUM_DURATION_MS,
@@ -477,7 +477,7 @@ function enqueueEvent(event: RumEvent | null): void {
 }
 
 export function flushRumQueue(): void {
-  if (!activeState || activeState.queue.length === 0) {
+  if (!activeState || activeState.queue.length === 0 || isBrowserOffline()) {
     return;
   }
   const batch = activeState.queue;
@@ -678,34 +678,11 @@ export function initRumTelemetry(options: RumInitOptions = {}): () => void {
   const scheduleIdle = options.scheduleIdle ?? defaultScheduleIdle;
 
   let cancelIdle: (() => void) | null = null;
-  let onOnline: (() => void) | null = null;
   let webVitalsRequested = false;
-
-  const isOffline = (): boolean => typeof navigator !== "undefined" && navigator.onLine === false;
-
-  const removeOnlineListener = (): void => {
-    if (onOnline && typeof window !== "undefined") {
-      window.removeEventListener("online", onOnline);
-    }
-    onOnline = null;
-  };
-
-  const attachOnlineRetry = (): void => {
-    if (state.disposed || webVitalsRequested || onOnline || typeof window === "undefined") {
-      return;
-    }
-    onOnline = () => {
-      removeOnlineListener();
-      if (state.disposed || webVitalsRequested) return;
-      scheduleWebVitalsLoad();
-    };
-    window.addEventListener("online", onOnline, { once: true });
-  };
 
   const runWebVitalsLoad = (): void => {
     if (state.disposed || webVitalsRequested) return;
-    if (isOffline()) {
-      attachOnlineRetry();
+    if (isBrowserOffline()) {
       return;
     }
     webVitalsRequested = true;
@@ -729,8 +706,7 @@ export function initRumTelemetry(options: RumInitOptions = {}): () => void {
 
   const scheduleWebVitalsLoad = (): void => {
     if (state.disposed || webVitalsRequested) return;
-    if (isOffline()) {
-      attachOnlineRetry();
+    if (isBrowserOffline()) {
       return;
     }
     cancelIdle?.();
@@ -740,6 +716,18 @@ export function initRumTelemetry(options: RumInitOptions = {}): () => void {
     });
   };
 
+  const onOnline = (): void => {
+    if (state.disposed) return;
+    if (!webVitalsRequested) {
+      scheduleWebVitalsLoad();
+    }
+    flushRumQueue();
+  };
+
+  if (typeof window !== "undefined") {
+    window.addEventListener("online", onOnline);
+  }
+
   scheduleWebVitalsLoad();
 
   const dispose = (): void => {
@@ -747,12 +735,12 @@ export function initRumTelemetry(options: RumInitOptions = {}): () => void {
     state.disposed = true;
     cancelIdle?.();
     cancelIdle = null;
-    removeOnlineListener();
     if (typeof document !== "undefined") {
       document.removeEventListener("visibilitychange", onVisibilityChange);
     }
     if (typeof window !== "undefined") {
       window.removeEventListener("pagehide", onPageHide);
+      window.removeEventListener("online", onOnline);
     }
     if (activeState === state) {
       activeState = null;

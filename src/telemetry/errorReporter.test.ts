@@ -26,6 +26,7 @@ async function readBeaconBlob(data: BodyInit | null | undefined): Promise<string
 
 describe("src/telemetry/errorReporter", () => {
   const originalSendBeacon = Object.getOwnPropertyDescriptor(navigator, "sendBeacon");
+  const originalOnLine = Object.getOwnPropertyDescriptor(navigator, "onLine");
   const originalFetch = globalThis.fetch;
 
   beforeEach(() => {
@@ -47,6 +48,11 @@ describe("src/telemetry/errorReporter", () => {
       Object.defineProperty(navigator, "sendBeacon", originalSendBeacon);
     } else {
       delete (navigator as { sendBeacon?: unknown }).sendBeacon;
+    }
+    if (originalOnLine) {
+      Object.defineProperty(navigator, "onLine", originalOnLine);
+    } else {
+      delete (navigator as { onLine?: unknown }).onLine;
     }
     globalThis.fetch = originalFetch;
   });
@@ -323,5 +329,80 @@ describe("src/telemetry/errorReporter", () => {
         phase: "boot",
       }),
     ).not.toThrow();
+  });
+
+  it("does not burn deduplication fingerprints or session cap when offline or when transport fails", () => {
+    let online = false;
+    Object.defineProperty(navigator, "onLine", {
+      configurable: true,
+      get: () => online,
+    });
+    const beaconSpy = vi.fn(() => true);
+    const fetchSpy = vi.fn();
+    Object.defineProperty(navigator, "sendBeacon", {
+      configurable: true,
+      value: beaconSpy,
+    });
+    globalThis.fetch = fetchSpy as unknown as typeof fetch;
+
+    // Emit more than MAX_TELEMETRY_EVENTS_PER_SESSION distinct errors while offline
+    for (let i = 0; i < MAX_TELEMETRY_EVENTS_PER_SESSION + 3; i += 1) {
+      expect(
+        reportClientError({
+          kind: "error",
+          error: new Error(`Offline crash ${i}`),
+          phase: "room:input",
+        }),
+      ).toBe(false);
+    }
+    expect(beaconSpy).not.toHaveBeenCalled();
+    expect(fetchSpy).not.toHaveBeenCalled();
+
+    // Go online with unavailable transport (sendTelemetryPayload returns false) -> still no cap/fingerprint burned
+    online = true;
+    Object.defineProperty(navigator, "sendBeacon", {
+      configurable: true,
+      value: undefined,
+    });
+    globalThis.fetch = undefined as unknown as typeof fetch;
+    expect(
+      reportClientError({
+        kind: "error",
+        error: new Error("Offline crash 0"),
+        phase: "room:input",
+      }),
+    ).toBe(false);
+
+    // Restore sendBeacon -> previously-offline error and full session quota deliver cleanly
+    Object.defineProperty(navigator, "sendBeacon", {
+      configurable: true,
+      value: beaconSpy,
+    });
+    for (let i = 0; i < MAX_TELEMETRY_EVENTS_PER_SESSION; i += 1) {
+      expect(
+        reportClientError({
+          kind: "error",
+          error: new Error(`Offline crash ${i}`),
+          phase: "room:input",
+        }),
+      ).toBe(true);
+    }
+    expect(beaconSpy).toHaveBeenCalledTimes(MAX_TELEMETRY_EVENTS_PER_SESSION);
+
+    // Duplicate and over-cap errors are still suppressed once delivered
+    expect(
+      reportClientError({
+        kind: "error",
+        error: new Error("Offline crash 0"),
+        phase: "room:input",
+      }),
+    ).toBe(false);
+    expect(
+      reportClientError({
+        kind: "error",
+        error: new Error("Over cap after online recovery"),
+        phase: "room:input",
+      }),
+    ).toBe(false);
   });
 });
