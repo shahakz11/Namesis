@@ -1442,7 +1442,10 @@ export function createHostTransport(
     }
     if (terminalStatus === 403 || terminalStatus === 410) {
       const nextConsecutive = relayConsecutiveErrors + 1;
-      emitDiagnostic(buildRelayPollFailedPayload(nextConsecutive, meta, terminalStatus));
+      const pollTerminalStatus = terminalStatus === 403 && !peerReady ? "error" : undefined;
+      emitDiagnostic(
+        buildRelayPollFailedPayload(nextConsecutive, meta, terminalStatus, pollTerminalStatus),
+      );
       relayActive = false;
       relayConsecutiveErrors = 0;
       clearRelayRehydrateTimer();
@@ -3015,16 +3018,19 @@ export function createHostTransport(
       const errType = err?.type ?? "";
       const safePeerErrorType = sanitizeDiagnosticCode(errType);
 
-      emitDiagnostic({
-        kind: "peer_error",
-        mode: "peer",
-        source: "peer",
-        peerErrorType: safePeerErrorType,
-        reconnectCount: hostReconnectAttempts,
-      });
-
       if (errType === "unavailable-id") {
-        if (relayActive || (isResumeMode && relayOpening)) return;
+        const relayHandlesSession = relayActive || (isResumeMode && relayOpening);
+        const isTerminalUnavailableId =
+          !relayHandlesSession && unavailableIdRetries >= maxUnavailableIdRetries;
+        emitDiagnostic({
+          kind: "peer_error",
+          mode: "peer",
+          source: "peer",
+          peerErrorType: safePeerErrorType,
+          reconnectCount: hostReconnectAttempts,
+          ...(isTerminalUnavailableId ? { terminal: true } : {}),
+        });
+        if (relayHandlesSession) return;
         if (rotateRoomCodeOnCollision("unavailable-id")) {
           if (!peerFallbackActive) {
             openRelayRoom();
@@ -3038,6 +3044,13 @@ export function createHostTransport(
       }
 
       if (OFFLINE_PEER_ERRORS.has(errType)) {
+        emitDiagnostic({
+          kind: "peer_error",
+          mode: "peer",
+          source: "peer",
+          peerErrorType: safePeerErrorType,
+          reconnectCount: hostReconnectAttempts,
+        });
         if (!relayActive) {
           emitDiagnostic({
             kind: "offline",
@@ -3051,7 +3064,16 @@ export function createHostTransport(
         return;
       }
 
-      if (!relayActive) {
+      const isTerminalPeerError = !relayActive;
+      emitDiagnostic({
+        kind: "peer_error",
+        mode: "peer",
+        source: "peer",
+        peerErrorType: safePeerErrorType,
+        reconnectCount: hostReconnectAttempts,
+        ...(isTerminalPeerError ? { terminal: true } : {}),
+      });
+      if (isTerminalPeerError) {
         setStatus("error");
       }
     });

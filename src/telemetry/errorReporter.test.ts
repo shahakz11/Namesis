@@ -3,6 +3,7 @@ import {
   __resetErrorReporterForTests,
   buildClientErrorPayload,
   MAX_TELEMETRY_EVENTS_PER_SESSION,
+  registerFatalErrorFlushHook,
   reportClientError,
   scrubTelemetryPath,
   scrubTelemetryText,
@@ -404,5 +405,45 @@ describe("src/telemetry/errorReporter", () => {
         phase: "room:input",
       }),
     ).toBe(false);
+  });
+
+  it("invokes registered fatal flush hooks before sending the crash payload, tolerates throwing hooks, and cleans up on unregister/reset", () => {
+    const events: string[] = [];
+    const beaconSpy = vi.fn(() => {
+      events.push("sendBeacon");
+      return true;
+    });
+    Object.defineProperty(navigator, "sendBeacon", {
+      configurable: true,
+      value: beaconSpy,
+    });
+
+    const unregisterThrowing = registerFatalErrorFlushHook(() => {
+      events.push("hook:throw");
+      throw new Error("flush hook boom");
+    });
+    const unregisterHealthy = registerFatalErrorFlushHook(() => {
+      events.push("hook:flush");
+    });
+
+    expect(reportClientError({ kind: "error", error: new Error("Fatal crash 1") })).toBe(true);
+    expect(events).toEqual(["hook:throw", "hook:flush", "sendBeacon"]);
+
+    events.length = 0;
+    unregisterThrowing();
+    expect(reportClientError({ kind: "error", error: new Error("Fatal crash 2") })).toBe(true);
+    expect(events).toEqual(["hook:flush", "sendBeacon"]);
+
+    events.length = 0;
+    unregisterHealthy();
+    expect(reportClientError({ kind: "error", error: new Error("Fatal crash 3") })).toBe(true);
+    expect(events).toEqual(["sendBeacon"]);
+
+    // __resetErrorReporterForTests clears remaining hooks
+    const lingeringHook = vi.fn();
+    registerFatalErrorFlushHook(lingeringHook);
+    __resetErrorReporterForTests();
+    expect(reportClientError({ kind: "error", error: new Error("After reset") })).toBe(true);
+    expect(lingeringHook).not.toHaveBeenCalled();
   });
 });

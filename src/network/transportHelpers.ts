@@ -202,6 +202,7 @@ export function buildRelayPollFailedPayload(
   consecutiveErrors: number,
   meta?: RelayPollFailureMeta,
   fallbackHttpStatus?: number,
+  terminalStatus?: "offline" | "error",
 ): Extract<TransportDiagnosticPayload, { kind: "relay_poll_failed" }> {
   const requestId = sanitizeRelayRequestId(meta?.requestId);
   return {
@@ -212,6 +213,7 @@ export function buildRelayPollFailedPayload(
     rttMs: meta?.rttMs,
     ...(requestId ? { requestId } : {}),
     consecutiveErrors,
+    ...(terminalStatus ? { terminalStatus } : {}),
   };
 }
 

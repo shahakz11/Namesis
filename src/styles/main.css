@@ -5,6 +5,23 @@
 }
 
 @layer base {
+  :root {
+    --namesis-muted-text: #94a3b8;
+    --namesis-muted-text-strong: #cbd5e1;
+    --namesis-muted-accent-amber: #fbbf24;
+    --namesis-muted-accent-amber-hover: #fcd34d;
+    --namesis-muted-surface: rgba(15, 23, 42, 0.5);
+    --namesis-muted-surface-hover: rgba(30, 41, 59, 0.65);
+    --namesis-muted-border: rgba(71, 85, 105, 0.55);
+    --namesis-muted-border-hover: rgba(100, 116, 139, 0.75);
+    --namesis-muted-kbd-surface: rgba(15, 23, 42, 0.85);
+    --namesis-muted-kbd-border: rgba(71, 85, 105, 0.65);
+    --namesis-muted-kbd-text: #cbd5e1;
+    --namesis-muted-badge-surface: rgba(30, 41, 59, 0.9);
+    --namesis-muted-badge-border: rgba(100, 116, 139, 0.7);
+    --namesis-muted-badge-text: #cbd5e1;
+  }
+
   html {
     color-scheme: dark;
     overflow-x: clip;
@@ -117,6 +134,60 @@
 
   .btn-action-danger:hover:not(:disabled) {
     background-color: var(--color-rose-800);
+  }
+
+  /* Shared dark-surface muted state classes (WCAG 2.2 SC 1.4.3 / G18: >= 4.5:1 without opacity dimming) */
+  .namesis-muted-text {
+    color: var(--namesis-muted-text);
+  }
+
+  .namesis-muted-tile {
+    background-color: var(--namesis-muted-surface);
+    border-color: var(--namesis-muted-border);
+    color: var(--namesis-muted-text);
+  }
+
+  .namesis-muted-tile:hover:not(:disabled) {
+    background-color: var(--namesis-muted-surface-hover);
+    border-color: var(--namesis-muted-border-hover);
+    color: var(--namesis-muted-text-strong);
+  }
+
+  .namesis-muted-tile-number {
+    color: var(--namesis-muted-text);
+  }
+
+  .namesis-muted-tile:hover:not(:disabled) .namesis-muted-tile-number {
+    color: var(--namesis-muted-text-strong);
+  }
+
+  .namesis-muted-tile-today-label {
+    color: var(--namesis-muted-accent-amber);
+  }
+
+  .namesis-muted-tile:hover:not(:disabled) .namesis-muted-tile-today-label {
+    color: var(--namesis-muted-accent-amber-hover);
+  }
+
+  .namesis-muted-row {
+    background-color: var(--namesis-muted-surface);
+    border-color: var(--namesis-muted-border);
+  }
+
+  .namesis-muted-row-desc {
+    color: var(--namesis-muted-text);
+  }
+
+  .namesis-muted-kbd {
+    background-color: var(--namesis-muted-kbd-surface);
+    border-color: var(--namesis-muted-kbd-border);
+    color: var(--namesis-muted-kbd-text);
+  }
+
+  .namesis-muted-badge {
+    background-color: var(--namesis-muted-badge-surface);
+    border-color: var(--namesis-muted-badge-border);
+    color: var(--namesis-muted-badge-text);
   }
 }
 

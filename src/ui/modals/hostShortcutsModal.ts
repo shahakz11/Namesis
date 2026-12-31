@@ -151,40 +151,48 @@ export function openHostShortcutsModal(
     spec: ShortcutRowSpec;
     li: HTMLLIElement;
     kbd: HTMLElement;
+    desc: HTMLSpanElement;
     offBadge: HTMLSpanElement;
   }> = [];
+
+  const ROW_BASE_CLASS =
+    "flex items-center justify-between gap-4 rounded-xl border px-3.5 py-2.5 transition-colors";
+  const ROW_ACTIVE_CLASS = "bg-slate-900/65 border-slate-700/60";
+  const KBD_BASE_CLASS =
+    "px-2 py-1 rounded-md border font-mono text-xs font-semibold whitespace-nowrap shrink-0";
+  const KBD_ACTIVE_CLASS = "bg-white/10 border-white/15 text-slate-100";
+  const DESC_BASE_CLASS = "text-sm font-medium text-end";
 
   const list = el(
     "ul",
     { className: "space-y-2.5", id: "host-shortcuts-list" },
     ...rows.map((row) => {
       const kbd = el("kbd", {
-        className:
-          "px-2 py-1 rounded-md bg-white/10 border border-white/15 font-mono text-xs font-semibold text-slate-100 whitespace-nowrap shrink-0",
+        className: `${KBD_BASE_CLASS} ${KBD_ACTIVE_CLASS}`,
         text: !singleKeyEnabled && row.disabledKeys ? row.disabledKeys : row.keys,
         attrs: { dir: "ltr", lang: "en" },
       });
       const offBadge = el("span", {
         className:
-          "px-1.5 py-0.5 rounded-md bg-slate-800/90 border border-slate-600/70 text-[11px] font-semibold text-slate-300 whitespace-nowrap shrink-0",
+          "px-1.5 py-0.5 rounded-md border text-[11px] font-semibold whitespace-nowrap shrink-0 namesis-muted-badge",
         text: t("modals.shortcuts.offBadge"),
         attrs: { hidden: !row.singleKeyOnly || singleKeyEnabled },
         dataset: { shortcutOffBadge: "true" },
       });
+      const desc = el("span", {
+        className: `${DESC_BASE_CLASS} text-slate-200`,
+        text: t(row.descKey),
+      });
       const li = el(
         "li",
         {
-          className:
-            "flex items-center justify-between gap-4 rounded-xl bg-slate-900/65 border border-slate-700/60 px-3.5 py-2.5 transition-opacity",
+          className: `${ROW_BASE_CLASS} ${ROW_ACTIVE_CLASS}`,
           dataset: { shortcutRow: row.id },
         },
         el("div", { className: "flex items-center gap-2 shrink-0" }, kbd, offBadge),
-        el("span", {
-          className: "text-sm font-medium text-slate-200 text-end",
-          text: t(row.descKey),
-        }),
+        desc,
       );
-      rowRefs.push({ spec: row, li, kbd, offBadge });
+      rowRefs.push({ spec: row, li, kbd, desc, offBadge });
       return li;
     }),
   );
@@ -195,9 +203,11 @@ export function openHostShortcutsModal(
     switchTrack.dataset.checked = String(singleKeyEnabled);
     switchThumb.className = `inline-block w-5 h-5 rounded-full bg-white shadow transition-transform duration-200 ${singleKeyEnabled ? "rtl:-translate-x-5 ltr:translate-x-5" : "translate-x-0"}`;
 
-    for (const { spec, li, kbd, offBadge } of rowRefs) {
+    for (const { spec, li, kbd, desc, offBadge } of rowRefs) {
       const isRowDisabled = spec.singleKeyOnly && !singleKeyEnabled;
-      li.classList.toggle("opacity-50", isRowDisabled);
+      li.className = `${ROW_BASE_CLASS} ${isRowDisabled ? "namesis-muted-row" : ROW_ACTIVE_CLASS}`;
+      kbd.className = `${KBD_BASE_CLASS} ${isRowDisabled ? "namesis-muted-kbd" : KBD_ACTIVE_CLASS}`;
+      desc.className = `${DESC_BASE_CLASS} ${isRowDisabled ? "namesis-muted-row-desc" : "text-slate-200"}`;
       if (isRowDisabled) {
         li.dataset.shortcutDisabled = "true";
       } else {

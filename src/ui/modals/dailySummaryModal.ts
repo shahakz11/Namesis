@@ -116,7 +116,7 @@ function createDailyRoundBreakdownSection(
           const nameNode =
             detail.status === "no_submission"
               ? el("span", {
-                  className: "italic text-slate-500 truncate",
+                  className: "italic namesis-muted-text truncate",
                   text: t("modals.daily.noSubmission"),
                 })
               : applyCountryNameAttributes(
@@ -190,7 +190,7 @@ function createDailyRoundBreakdownSection(
                   )
                 : el("span", {
                     className:
-                      "min-w-[3.5rem] text-end font-medium text-slate-500 tabular-nums whitespace-nowrap",
+                      "min-w-[3.5rem] text-end font-medium namesis-muted-text tabular-nums whitespace-nowrap",
                     text: t("podium.zeroPoints"),
                   }),
             ),
