@@ -1,5 +1,6 @@
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
-import { extractClientIp } from "./clientIp.js";
+import type { IncomingHttpHeaders } from "node:http";
+import { extractClientIp, extractClientIpFromHeaders } from "./clientIp.js";
 import { isValidClientMessage, isValidReactionBurstPayload } from "./clientMessage.js";
 import {
   type ActiveRelayRequestContext,
@@ -18,6 +19,12 @@ import {
 export interface RoomRequestContext {
   ip?: string;
   requestId?: string;
+}
+
+export interface RoomApiResult {
+  readonly status: number;
+  readonly headers: Record<string, string>;
+  readonly body: Record<string, unknown> | null;
 }
 
 const KNOWN_RELAY_ACTIONS: ReadonlySet<string> = new Set([
@@ -50,6 +57,7 @@ const MAX_BROADCAST_REQUEST_BYTES = 256 * 1024; // 256 KB
 const MAX_CLIENT_PAYLOAD_BYTES = 1024; // 1 KB
 const MAX_HOST_SEND_PAYLOAD_BYTES = 16 * 1024; // 16 KB
 const MAX_BROADCAST_STATE_BYTES = 256 * 1024; // 256 KB
+const BROADCAST_STATE_SERIALIZE_SAFETY_MARGIN_BYTES = 512;
 export const CLIENT_SEND_RATE_WINDOW_MS = 10_000; // 10 seconds
 export const MAX_CLIENT_SEND_PER_WINDOW = 20;
 export const CLIENT_POLL_RATE_WINDOW_MS = 10_000; // 10 seconds
@@ -1047,12 +1055,12 @@ function jsonResponse(
   body: Record<string, unknown>,
   status = 200,
   extraHeaders?: Record<string, string>,
-): Response {
+): RoomApiResult {
   const errorCode =
     body["ok"] === false && typeof body["error"] === "string" ? body["error"] : null;
   recordRelayErrorCode(errorCode);
   const requestId = getActiveRelayRequestContext()?.requestId;
-  return new Response(JSON.stringify(body), {
+  return {
     status,
     headers: {
       "Content-Type": "application/json; charset=utf-8",
@@ -1060,6 +1068,14 @@ function jsonResponse(
       ...(requestId ? { "X-Request-Id": requestId } : {}),
       ...extraHeaders,
     },
+    body,
+  };
+}
+
+function toWebResponse(result: RoomApiResult): Response {
+  return new Response(result.body === null ? null : JSON.stringify(result.body), {
+    status: result.status,
+    headers: result.headers,
   });
 }
 
@@ -2283,7 +2299,7 @@ function consumeRateLimit(
   return true;
 }
 
-function checkIpLookupFailureRateLimit(clientIp: string, now: number): Response | null {
+function checkIpLookupFailureRateLimit(clientIp: string, now: number): RoomApiResult | null {
   const existing = ipLookupFailureRateBuckets.get(clientIp);
   if (!existing) return null;
   const cutoff = now - IP_LOOKUP_FAILURE_RATE_WINDOW_MS;
@@ -2321,25 +2337,102 @@ function recordIpLookupFailure(clientIp: string, now: number): void {
 }
 type BoundedBodyResult =
   | { ok: true; body: Record<string, unknown>; byteLength: number; declaredLength: number | null }
-  | { ok: false; response: Response };
+  | { ok: false; response: RoomApiResult };
 
-async function readBoundedJsonBody(req: Request, maxBytes: number): Promise<BoundedBodyResult> {
-  const contentLengthHeader = req.headers.get("content-length");
-  let declaredLength: number | null = null;
-  if (contentLengthHeader !== null) {
-    const trimmed = contentLengthHeader.trim();
+function parseDeclaredContentLength(header: string | string[] | null | undefined): number | null {
+  if (header === null || header === undefined) return null;
+  const values = Array.isArray(header) ? header : [header];
+  let maxDeclared: number | null = null;
+  for (const raw of values) {
+    const trimmed = raw.trim();
     if (/^\d+$/.test(trimmed)) {
       const parsedLength = Number(trimmed);
       if (Number.isFinite(parsedLength)) {
-        declaredLength = parsedLength;
-        if (parsedLength > maxBytes) {
-          return {
-            ok: false,
-            response: jsonResponse({ ok: false, error: "PAYLOAD_TOO_LARGE" }, 413),
-          };
-        }
+        maxDeclared = maxDeclared === null ? parsedLength : Math.max(maxDeclared, parsedLength);
       }
     }
+  }
+  return maxDeclared;
+}
+
+function getIncomingHeaderValue(headers: IncomingHttpHeaders, name: string): string | null {
+  const raw = headers[name];
+  if (typeof raw === "string") return raw;
+  if (Array.isArray(raw)) {
+    const first = raw.find((value) => typeof value === "string");
+    return first ?? null;
+  }
+  return null;
+}
+
+function parseBoundedJsonText(
+  rawText: string,
+  byteLength: number,
+  declaredLength: number | null,
+): BoundedBodyResult {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(rawText);
+  } catch (err) {
+    logRelayDiagnostic("server.room.parse_json", err, {
+      level: "debug",
+      failureStage: "parse_json",
+      errorKind: "syntax",
+      errorCode: "INVALID_JSON",
+    });
+    return {
+      ok: false,
+      response: jsonResponse({ ok: false, error: "INVALID_JSON" }, 400),
+    };
+  }
+
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    return {
+      ok: false,
+      response: jsonResponse({ ok: false, error: "INVALID_JSON" }, 400),
+    };
+  }
+
+  return {
+    ok: true,
+    body: parsed as Record<string, unknown>,
+    byteLength,
+    declaredLength,
+  };
+}
+
+function readBoundedJsonBuffer(
+  headers: IncomingHttpHeaders,
+  bodyBuffer: Buffer | undefined,
+  maxBytes: number,
+): BoundedBodyResult {
+  const declaredLength = parseDeclaredContentLength(headers["content-length"]);
+  if (declaredLength !== null && declaredLength > maxBytes) {
+    return {
+      ok: false,
+      response: jsonResponse({ ok: false, error: "PAYLOAD_TOO_LARGE" }, 413),
+    };
+  }
+
+  const byteLength = bodyBuffer ? bodyBuffer.byteLength : 0;
+  if (byteLength > maxBytes) {
+    return {
+      ok: false,
+      response: jsonResponse({ ok: false, error: "PAYLOAD_TOO_LARGE" }, 413),
+    };
+  }
+
+  const rawText = bodyBuffer && byteLength > 0 ? bodyBuffer.toString("utf8") : "";
+  return parseBoundedJsonText(rawText, byteLength, declaredLength);
+}
+
+async function readBoundedJsonBody(req: Request, maxBytes: number): Promise<BoundedBodyResult> {
+  const declaredLength = parseDeclaredContentLength(req.headers.get("content-length"));
+  if (declaredLength !== null && declaredLength > maxBytes) {
+    return {
+      ok: false,
+      response: jsonResponse({ ok: false, error: "PAYLOAD_TOO_LARGE" }, 413),
+    };
   }
 
   let rawText: string;
@@ -2391,35 +2484,7 @@ async function readBoundedJsonBody(req: Request, maxBytes: number): Promise<Boun
     };
   }
 
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(rawText);
-  } catch (err) {
-    logRelayDiagnostic("server.room.parse_json", err, {
-      level: "debug",
-      failureStage: "parse_json",
-      errorKind: "syntax",
-      errorCode: "INVALID_JSON",
-    });
-    return {
-      ok: false,
-      response: jsonResponse({ ok: false, error: "INVALID_JSON" }, 400),
-    };
-  }
-
-  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-    return {
-      ok: false,
-      response: jsonResponse({ ok: false, error: "INVALID_JSON" }, 400),
-    };
-  }
-
-  return {
-    ok: true,
-    body: parsed as Record<string, unknown>,
-    byteLength,
-    declaredLength,
-  };
+  return parseBoundedJsonText(rawText, byteLength, declaredLength);
 }
 
 function isValidMessageId(raw: unknown): raw is string {
@@ -2703,9 +2768,9 @@ async function retryCasOperation<T>(
 }
 
 async function runWithCasRetry(
-  operation: () => Promise<{ committed: true; response: Response } | { committed: false }>,
-): Promise<Response> {
-  return retryCasOperation<Response>(
+  operation: () => Promise<{ committed: true; response: RoomApiResult } | { committed: false }>,
+): Promise<RoomApiResult> {
+  return retryCasOperation<RoomApiResult>(
     async () => {
       const result = await operation();
       return result.committed ? { done: true, value: result.response } : { done: false };
@@ -2810,7 +2875,7 @@ function isSupersededHostToken(hostToken: unknown, meta: RoomMeta): boolean {
   return false;
 }
 
-function buildSupersededHostResponse(meta: RoomMeta): Response {
+function buildSupersededHostResponse(meta: RoomMeta): RoomApiResult {
   return jsonResponse(
     {
       ok: false,
@@ -2998,14 +3063,14 @@ function buildHostPromotionPayload(
 }
 
 type HostRoomAuthResult =
-  { ok: true; meta: RoomMeta; etag?: string } | { ok: false; response: Response };
+  { ok: true; meta: RoomMeta; etag?: string } | { ok: false; response: RoomApiResult };
 
 async function loadAuthorizedHostRoom(
   store: BlobStoreLike,
   code: string,
   hostToken: unknown,
   clientIp: string,
-  missingResponse?: () => Response,
+  missingResponse?: () => RoomApiResult,
 ): Promise<HostRoomAuthResult> {
   const loaded = await loadRoomMetaWithEtag(store, code);
   if (!loaded) {
@@ -3045,7 +3110,7 @@ interface AuthorizedHostRoomMetaCasOptions {
   prefetched?: { meta: RoomMeta; etag?: string };
   checkSuperseded: boolean;
   recordFailureOnReload: boolean;
-  onMissingMeta?: () => Response;
+  onMissingMeta?: () => RoomApiResult;
 }
 
 function runAuthorizedHostMetaCas(
@@ -3053,8 +3118,8 @@ function runAuthorizedHostMetaCas(
   operation: (
     currentMeta: RoomMeta,
     currentEtag: string | undefined,
-  ) => Promise<{ committed: true; response: Response } | { committed: false }>,
-): Promise<Response> {
+  ) => Promise<{ committed: true; response: RoomApiResult } | { committed: false }>,
+): Promise<RoomApiResult> {
   const {
     store,
     code,
@@ -3218,20 +3283,38 @@ function normalizeLoggedAction(raw: unknown): string | null {
   return KNOWN_RELAY_ACTIONS.has(raw) ? raw : "unknown";
 }
 
-export default function handler(req: Request, context?: RoomRequestContext): Promise<Response> {
-  const requestId = resolveRequestId(context?.requestId, req.headers.get("x-request-id"));
+interface RoomRequestInput {
+  readonly method: string;
+  readonly clientIp: string;
+  readonly readBody: (maxBytes: number) => BoundedBodyResult | Promise<BoundedBodyResult>;
+}
+
+function buildOptionsResult(requestId: string): RoomApiResult {
+  return {
+    status: 204,
+    headers: {
+      "Cache-Control": "no-store",
+      "X-Request-Id": requestId,
+    },
+    body: null,
+  };
+}
+
+export function handleRoomBufferRequest(
+  method: string,
+  headers: IncomingHttpHeaders,
+  bodyBuffer?: Buffer,
+  context?: RoomRequestContext,
+): Promise<RoomApiResult> {
+  const normalizedMethod = method.toUpperCase();
+  const requestId = resolveRequestId(
+    context?.requestId,
+    getIncomingHeaderValue(headers, "x-request-id"),
+  );
   const startMs = performance.now();
 
-  if (req.method === "OPTIONS") {
-    return Promise.resolve(
-      new Response(null, {
-        status: 204,
-        headers: {
-          "Cache-Control": "no-store",
-          "X-Request-Id": requestId,
-        },
-      }),
-    );
+  if (normalizedMethod === "OPTIONS") {
+    return Promise.resolve(buildOptionsResult(requestId));
   }
 
   const requestContext: ActiveRelayRequestContext = {
@@ -3242,24 +3325,62 @@ export default function handler(req: Request, context?: RoomRequestContext): Pro
   };
 
   return runWithRelayRequestContext(requestContext, () =>
-    executeHandler(req, context, requestContext, startMs),
+    executeRoomRequest(
+      {
+        method: normalizedMethod,
+        clientIp: extractClientIpFromHeaders(headers, context),
+        readBody: (maxBytes) => readBoundedJsonBuffer(headers, bodyBuffer, maxBytes),
+      },
+      requestContext,
+      startMs,
+      (result) => result,
+    ),
   );
 }
 
-async function executeHandler(
-  req: Request,
-  context: RoomRequestContext | undefined,
+export default function handler(req: Request, context?: RoomRequestContext): Promise<Response> {
+  const requestId = resolveRequestId(context?.requestId, req.headers.get("x-request-id"));
+  const startMs = performance.now();
+
+  if (req.method === "OPTIONS") {
+    return Promise.resolve(toWebResponse(buildOptionsResult(requestId)));
+  }
+
+  const requestContext: ActiveRelayRequestContext = {
+    requestId,
+    casRetries: 0,
+    storeMode: storeOverrideForTests ? "test_override" : "memory",
+    errorCode: null,
+  };
+
+  return runWithRelayRequestContext(requestContext, () =>
+    executeRoomRequest(
+      {
+        method: req.method,
+        clientIp: extractClientIp(req, context),
+        readBody: (maxBytes) => readBoundedJsonBody(req, maxBytes),
+      },
+      requestContext,
+      startMs,
+      toWebResponse,
+    ),
+  );
+}
+
+async function executeRoomRequest<T>(
+  input: RoomRequestInput,
   requestContext: ActiveRelayRequestContext,
   startMs: number,
-): Promise<Response> {
-  const clientIp = extractClientIp(req, context);
+  finalize: (result: RoomApiResult) => T,
+): Promise<T> {
+  const { method, clientIp } = input;
   let loggedAction: string | null = null;
   let loggedCode: string | null = null;
   let loggedHostEpoch: number | undefined;
   let loggedHandoffOutcome: RelayHandoffOutcome | undefined;
 
   const logOutcome = (status: number, errorCode: string | null, levelOverride?: "error"): void => {
-    if (req.method === "POST") {
+    if (method === "POST") {
       logRelayRequest({
         requestId: requestContext.requestId,
         action: loggedAction,
@@ -3278,12 +3399,12 @@ async function executeHandler(
   };
 
   try {
-    const response = await (async (): Promise<Response> => {
-      if (req.method !== "POST") {
+    const response = await (async (): Promise<RoomApiResult> => {
+      if (method !== "POST") {
         return jsonResponse({ ok: false, error: "METHOD_NOT_ALLOWED" }, 405);
       }
 
-      const bodyResult = await readBoundedJsonBody(req, MAX_BROADCAST_REQUEST_BYTES);
+      const bodyResult = await input.readBody(MAX_BROADCAST_REQUEST_BYTES);
       if (!bodyResult.ok) {
         return bodyResult.response;
       }
@@ -3801,9 +3922,15 @@ async function executeHandler(
               senderToPlayer: cleanSenderMap,
               roomVersion: incomingVersion,
             };
-            const serializedBroadcast = JSON.stringify(broadcastState);
-            if (serializedByteLength(serializedBroadcast) > MAX_BROADCAST_STATE_BYTES) {
-              return jsonResponse({ ok: false, error: "PAYLOAD_TOO_LARGE" }, 413);
+            let serializedBroadcast: string | undefined;
+            if (
+              typeof store.setObject !== "function" ||
+              byteLength > MAX_BROADCAST_STATE_BYTES - BROADCAST_STATE_SERIALIZE_SAFETY_MARGIN_BYTES
+            ) {
+              serializedBroadcast = JSON.stringify(broadcastState);
+              if (serializedByteLength(serializedBroadcast) > MAX_BROADCAST_STATE_BYTES) {
+                return jsonResponse({ ok: false, error: "PAYLOAD_TOO_LARGE" }, 413);
+              }
             }
 
             const [auth, initialBroadcastEntry] = await Promise.all([
@@ -4522,10 +4649,10 @@ async function executeHandler(
               }
             };
 
-            let earlyResponse: Response | null = null;
+            let earlyResponse: RoomApiResult | null = null;
             for (let attempt = 0; attempt < MAX_CAS_RETRIES; attempt += 1) {
               const attemptOutcome = await withInProcessRoomLock<
-                { done: true; response?: Response } | { done: false }
+                { done: true; response?: RoomApiResult } | { done: false }
               >(code, async () => {
                 const needReloadSendRate =
                   !sendRateCommitted &&
@@ -5293,7 +5420,7 @@ async function executeHandler(
       }
     })();
     logOutcome(response.status, requestContext.errorCode);
-    return response;
+    return finalize(response);
   } catch (err) {
     logRelayDiagnostic("server.room.unhandled", err, {
       level: "error",

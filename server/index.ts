@@ -1,7 +1,13 @@
 import { createHash } from "node:crypto";
 import { constants as fsConstants } from "node:fs";
 import { access, readFile, stat } from "node:fs/promises";
-import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
+import {
+  createServer,
+  type IncomingHttpHeaders,
+  type IncomingMessage,
+  type Server,
+  type ServerResponse,
+} from "node:http";
 import { extname, join, normalize, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
@@ -17,7 +23,7 @@ import {
   runWithTraceContext,
 } from "./logger.js";
 import { mapResponseLogLevel, resolveRequestId, sanitizeErrorMessage } from "./relayLogger.js";
-import handleRoomRequest, { MAX_REQUEST_BODY_BYTES } from "./room.js";
+import { handleRoomBufferRequest, MAX_REQUEST_BODY_BYTES, type RoomApiResult } from "./room.js";
 import handleRumRequest, { MAX_RUM_BODY_BYTES } from "./rum.js";
 import {
   buildSocialPreviewCacheKey,
@@ -41,9 +47,12 @@ export const DEFAULT_SOCIAL_PREVIEW_CACHE_MAX_BYTES = 4 * 1024 * 1024;
 export const DEFAULT_API_COMPRESSION_THRESHOLD_BYTES = 1024;
 
 export type SupportedEncoding = "br" | "gzip";
+export type CompressionProfile = "static" | "dynamic";
 
-const BROTLI_QUALITY = 6;
-const GZIP_LEVEL = 6;
+export const BROTLI_QUALITY = 6;
+export const GZIP_LEVEL = 6;
+export const DYNAMIC_BROTLI_QUALITY = 2;
+export const DYNAMIC_GZIP_LEVEL = 1;
 
 const MIME_TYPES: Record<string, string> = {
   ".html": "text/html; charset=utf-8",
@@ -191,16 +200,22 @@ export function negotiateEncoding(
   return "gzip";
 }
 
-async function compressBuffer(input: Buffer, encoding: SupportedEncoding): Promise<Buffer> {
+export async function compressBuffer(
+  input: Buffer,
+  encoding: SupportedEncoding,
+  profile: CompressionProfile = "static",
+): Promise<Buffer> {
   if (encoding === "br") {
+    const quality = profile === "dynamic" ? DYNAMIC_BROTLI_QUALITY : BROTLI_QUALITY;
     return brotliCompressAsync(input, {
       params: {
-        [zlibConstants.BROTLI_PARAM_QUALITY]: BROTLI_QUALITY,
+        [zlibConstants.BROTLI_PARAM_QUALITY]: quality,
         [zlibConstants.BROTLI_PARAM_SIZE_HINT]: input.byteLength,
       },
     });
   }
-  return gzipAsync(input, { level: GZIP_LEVEL });
+  const level = profile === "dynamic" ? DYNAMIC_GZIP_LEVEL : GZIP_LEVEL;
+  return gzipAsync(input, { level });
 }
 
 function appendVaryAcceptEncoding(res: ServerResponse): void {
@@ -319,7 +334,7 @@ export class StaticAssetCache {
     }
 
     const compressionPromise = (async (): Promise<Buffer | null> => {
-      const compressed = await compressBuffer(entry.raw, encoding);
+      const compressed = await compressBuffer(entry.raw, encoding, "static");
       const variant = compressed.byteLength < entry.raw.byteLength ? compressed : null;
 
       const isStillCached = this.entries.get(key) === entry;
@@ -692,7 +707,105 @@ async function handleWebApiHandler(
   ) {
     const encoding = negotiateEncoding(req.headers["accept-encoding"]);
     if (encoding !== null) {
-      const compressed = await compressBuffer(responseBuffer, encoding);
+      const compressed = await compressBuffer(responseBuffer, encoding, "dynamic");
+      if (compressed.byteLength < responseBuffer.byteLength) {
+        res.setHeader("Content-Encoding", encoding);
+        res.setHeader("Content-Length", String(compressed.byteLength));
+        res.end(compressed);
+        return;
+      }
+    }
+  }
+
+  res.setHeader("Content-Length", String(responseBuffer.byteLength));
+  res.end(responseBuffer);
+}
+
+async function handleDirectJsonApiHandler(
+  req: IncomingMessage,
+  res: ServerResponse,
+  defaultPath: string,
+  requestId: string,
+  handler: (
+    method: string,
+    headers: IncomingHttpHeaders,
+    bodyBuffer?: Buffer,
+  ) => RoomApiResult | Promise<RoomApiResult>,
+  options?: {
+    readonly maxBodyBytes?: number;
+    readonly allowedMethods?: readonly string[];
+    readonly compress?: boolean;
+    readonly compressThresholdBytes?: number;
+  },
+): Promise<void> {
+  const method = (req.method ?? "GET").toUpperCase();
+  if (options?.allowedMethods && !options.allowedMethods.includes(method)) {
+    sendEarlyApiRejection(req, res, 405, "METHOD_NOT_ALLOWED", requestId, defaultPath, {
+      Allow: options.allowedMethods.join(", "),
+    });
+    return;
+  }
+
+  const maxBodyBytes = options?.maxBodyBytes ?? DEFAULT_MAX_BODY_BYTES;
+  let bodyBuffer: Buffer | undefined;
+  if (method !== "GET" && method !== "HEAD") {
+    try {
+      bodyBuffer = await readRequestBody(req, maxBodyBytes);
+    } catch (err) {
+      if (err instanceof BodyTooLargeError) {
+        sendEarlyApiRejection(req, res, 413, "PAYLOAD_TOO_LARGE", requestId, defaultPath);
+        return;
+      }
+      throw err;
+    }
+  }
+
+  const result = await handler(method, req.headers, bodyBuffer);
+  applySecurityHeaders(res);
+  res.statusCode = result.status;
+
+  let hasContentEncoding = false;
+  let contentType: string | null = null;
+  for (const [key, value] of Object.entries(result.headers)) {
+    res.setHeader(key, value);
+    const lowerKey = key.toLowerCase();
+    if (lowerKey === "content-encoding") {
+      hasContentEncoding = true;
+    } else if (lowerKey === "content-type") {
+      contentType = value;
+    }
+  }
+  if (!res.hasHeader("X-Request-Id")) {
+    res.setHeader("X-Request-Id", requestId);
+  }
+
+  if (options?.compress) {
+    appendVaryAcceptEncoding(res);
+  }
+
+  if (method === "HEAD") {
+    res.end();
+    return;
+  }
+
+  if (result.body === null) {
+    res.setHeader("Content-Length", "0");
+    res.end();
+    return;
+  }
+
+  const responseBuffer = Buffer.from(JSON.stringify(result.body), "utf8");
+  const threshold = options?.compressThresholdBytes ?? DEFAULT_API_COMPRESSION_THRESHOLD_BYTES;
+
+  if (
+    options?.compress &&
+    !hasContentEncoding &&
+    isCompressibleContentType(contentType) &&
+    responseBuffer.byteLength >= threshold
+  ) {
+    const encoding = negotiateEncoding(req.headers["accept-encoding"]);
+    if (encoding !== null) {
+      const compressed = await compressBuffer(responseBuffer, encoding, "dynamic");
       if (compressed.byteLength < responseBuffer.byteLength) {
         res.setHeader("Content-Encoding", encoding);
         res.setHeader("Content-Length", String(compressed.byteLength));
@@ -1218,13 +1331,16 @@ export function createAppServer(options?: AppServerOptions): Server {
         }
 
         if (pathname === "/api/room") {
-          await handleWebApiHandler(
+          await handleDirectJsonApiHandler(
             req,
             res,
             "/api/room",
             requestId,
-            (webReq) =>
-              handleRoomRequest(webReq, { ip: req.socket.remoteAddress ?? undefined, requestId }),
+            (reqMethod, reqHeaders, reqBody) =>
+              handleRoomBufferRequest(reqMethod, reqHeaders, reqBody, {
+                ip: req.socket.remoteAddress ?? undefined,
+                requestId,
+              }),
             {
               allowedMethods: ["POST"],
               maxBodyBytes: MAX_REQUEST_BODY_BYTES,

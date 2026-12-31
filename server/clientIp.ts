@@ -1,3 +1,4 @@
+import type { IncomingHttpHeaders } from "node:http";
 import { isIP } from "node:net";
 
 /**
@@ -82,6 +83,76 @@ export function normalizeClientIp(raw: string | null | undefined): string | null
   return candidate;
 }
 
+function extractClientIpFromForwardedHeader(
+  forwarded: string | null | undefined,
+  context?: ClientIpContext,
+  options?: ExtractClientIpOptions,
+): string {
+  const hops =
+    options?.trustedProxyHops !== undefined &&
+    Number.isInteger(options.trustedProxyHops) &&
+    options.trustedProxyHops >= 0
+      ? options.trustedProxyHops
+      : getTrustedProxyHops();
+
+  if (hops > 0 && forwarded) {
+    const parts = forwarded
+      .split(",")
+      .map((part) => part.trim())
+      .filter((part) => part.length > 0);
+    if (parts.length > 0) {
+      const targetIndex = Math.max(0, parts.length - hops);
+      const fromForwarded = normalizeClientIp(parts[targetIndex]);
+      if (fromForwarded) {
+        return fromForwarded;
+      }
+    }
+  }
+
+  const fromContext = normalizeClientIp(context?.ip);
+  if (fromContext) {
+    return fromContext;
+  }
+
+  return "unknown";
+}
+
+function readForwardedForFromIncomingHeaders(headers: IncomingHttpHeaders): string | null {
+  const raw = headers["x-forwarded-for"];
+  if (typeof raw === "string") {
+    return raw;
+  }
+  if (Array.isArray(raw)) {
+    return raw.join(", ");
+  }
+  return null;
+}
+
+function isWebRequest(source: Request | IncomingHttpHeaders): source is Request {
+  return (
+    typeof source === "object" &&
+    source !== null &&
+    "headers" in source &&
+    typeof (source as { headers?: { get?: unknown } }).headers?.get === "function"
+  );
+}
+
+/**
+ * Extracts the trusted client IP directly from Node `IncomingHttpHeaders`
+ * without constructing a Web `Headers` instance.
+ */
+export function extractClientIpFromHeaders(
+  headers: IncomingHttpHeaders,
+  context?: ClientIpContext,
+  options?: ExtractClientIpOptions,
+): string {
+  return extractClientIpFromForwardedHeader(
+    readForwardedForFromIncomingHeaders(headers),
+    context,
+    options,
+  );
+}
+
 /**
  * Extracts the trusted client IP for rate limiting and hashed logging.
  *
@@ -95,35 +166,19 @@ export function extractClientIp(
   req: Request,
   context?: ClientIpContext,
   options?: ExtractClientIpOptions,
+): string;
+export function extractClientIp(
+  headers: IncomingHttpHeaders,
+  context?: ClientIpContext,
+  options?: ExtractClientIpOptions,
+): string;
+export function extractClientIp(
+  source: Request | IncomingHttpHeaders,
+  context?: ClientIpContext,
+  options?: ExtractClientIpOptions,
 ): string {
-  const hops =
-    options?.trustedProxyHops !== undefined &&
-    Number.isInteger(options.trustedProxyHops) &&
-    options.trustedProxyHops >= 0
-      ? options.trustedProxyHops
-      : getTrustedProxyHops();
-
-  if (hops > 0) {
-    const forwarded = req.headers.get("x-forwarded-for");
-    if (forwarded) {
-      const parts = forwarded
-        .split(",")
-        .map((part) => part.trim())
-        .filter((part) => part.length > 0);
-      if (parts.length > 0) {
-        const targetIndex = Math.max(0, parts.length - hops);
-        const fromForwarded = normalizeClientIp(parts[targetIndex]);
-        if (fromForwarded) {
-          return fromForwarded;
-        }
-      }
-    }
-  }
-
-  const fromContext = normalizeClientIp(context?.ip);
-  if (fromContext) {
-    return fromContext;
-  }
-
-  return "unknown";
+  const forwarded = isWebRequest(source)
+    ? source.headers.get("x-forwarded-for")
+    : readForwardedForFromIncomingHeaders(source);
+  return extractClientIpFromForwardedHeader(forwarded, context, options);
 }

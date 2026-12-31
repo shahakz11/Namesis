@@ -27,6 +27,7 @@ import handler, {
   HOST_FAILOVER_GRACE_MS,
   HOST_OPEN_RATE_LIMIT_MAX,
   HOST_SEND_RATE_WINDOW_MS,
+  handleRoomBufferRequest,
   IP_LOOKUP_FAILURE_RATE_WINDOW_MS,
   listMemoryStoreKeysForTests,
   MAX_CLIENT_POLL_PER_WINDOW,
@@ -7089,5 +7090,283 @@ describe("relay operational diagnostics, counters, and handoff telemetry", () =>
         limit: 1000,
       },
     });
+  });
+});
+
+describe("handleRoomBufferRequest direct Buffer entry point and host_broadcast serialization", () => {
+  beforeEach(() => {
+    resetMemoryStoreForTests();
+    setRelayLogSinkForTests(null);
+    setRelayLogLevelForTests(null);
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    resetMemoryStoreForTests();
+    setRelayLogSinkForTests(null);
+    setRelayLogLevelForTests(null);
+  });
+
+  it("handles OPTIONS, non-POST methods, INVALID_JSON, and PAYLOAD_TOO_LARGE directly from Buffer", async () => {
+    const optRes = await handleRoomBufferRequest("OPTIONS", {
+      "x-request-id": "req-opt-1",
+    });
+    expect(optRes.status).toBe(204);
+    expect(optRes.body).toBeNull();
+    expect(optRes.headers["Cache-Control"]).toBe("no-store");
+    expect(optRes.headers["X-Request-Id"]).toBe("req-opt-1");
+
+    const getRes = await handleRoomBufferRequest("GET", {}, undefined, {
+      ip: "198.51.100.1",
+      requestId: "req-get-1",
+    });
+    expect(getRes.status).toBe(405);
+    expect(getRes.body).toEqual({ ok: false, error: "METHOD_NOT_ALLOWED" });
+    expect(getRes.headers["X-Request-Id"]).toBe("req-get-1");
+
+    const emptyRes = await handleRoomBufferRequest("POST", {}, undefined, { ip: "198.51.100.1" });
+    expect(emptyRes.status).toBe(400);
+    expect(emptyRes.body).toEqual({ ok: false, error: "INVALID_JSON" });
+
+    const invalidRes = await handleRoomBufferRequest(
+      "POST",
+      {},
+      Buffer.from("{not-valid-json", "utf8"),
+      { ip: "198.51.100.1" },
+    );
+    expect(invalidRes.status).toBe(400);
+    expect(invalidRes.body).toEqual({ ok: false, error: "INVALID_JSON" });
+
+    const arrayRes = await handleRoomBufferRequest("POST", {}, Buffer.from("[]", "utf8"), {
+      ip: "198.51.100.1",
+    });
+    expect(arrayRes.status).toBe(400);
+    expect(arrayRes.body).toEqual({ ok: false, error: "INVALID_JSON" });
+
+    // Content-Length exceeding MAX_REQUEST_BODY_BYTES (256 KiB)
+    const oversizedHeaderRes = await handleRoomBufferRequest(
+      "POST",
+      { "content-length": String(MAX_REQUEST_BODY_BYTES + 1) },
+      Buffer.from(JSON.stringify({ action: "host_open", code: "BUF01", hostToken: "tok" })),
+      { ip: "198.51.100.1" },
+    );
+    expect(oversizedHeaderRes.status).toBe(413);
+    expect(oversizedHeaderRes.body).toEqual({ ok: false, error: "PAYLOAD_TOO_LARGE" });
+
+    // Standard action (> 16 KiB) rejected with 413
+    const oversizedStandardBuf = Buffer.from(
+      JSON.stringify({
+        action: "host_open",
+        code: "BUF01",
+        hostToken: "tok",
+        padding: "x".repeat(17 * 1024),
+      }),
+      "utf8",
+    );
+    const oversizedStandardRes = await handleRoomBufferRequest("POST", {}, oversizedStandardBuf, {
+      ip: "198.51.100.1",
+    });
+    expect(oversizedStandardRes.status).toBe(413);
+    expect(oversizedStandardRes.body).toEqual({ ok: false, error: "PAYLOAD_TOO_LARGE" });
+
+    // Standard action with declared Content-Length > 16 KiB rejected with 413
+    const oversizedDeclaredStdRes = await handleRoomBufferRequest(
+      "POST",
+      { "content-length": String(16 * 1024 + 1) },
+      Buffer.from(JSON.stringify({ action: "host_open", code: "BUF01", hostToken: "tok" })),
+      { ip: "198.51.100.1" },
+    );
+    expect(oversizedDeclaredStdRes.status).toBe(413);
+    expect(oversizedDeclaredStdRes.body).toEqual({ ok: false, error: "PAYLOAD_TOO_LARGE" });
+
+    // Buffer length exceeding MAX_REQUEST_BODY_BYTES (256 KiB) rejected with 413
+    const oversizedBuf = Buffer.alloc(MAX_REQUEST_BODY_BYTES + 1, 0x20);
+    const oversizedBufRes = await handleRoomBufferRequest("POST", {}, oversizedBuf, {
+      ip: "198.51.100.1",
+    });
+    expect(oversizedBufRes.status).toBe(413);
+    expect(oversizedBufRes.body).toEqual({ ok: false, error: "PAYLOAD_TOO_LARGE" });
+  });
+
+  it("skips JSON.stringify(broadcastState) on memoryStore below the safety margin and enforces exact 256 KiB limit near the boundary", async () => {
+    const openRes = await handleRoomBufferRequest(
+      "POST",
+      { "x-forwarded-for": "203.0.113.10" },
+      Buffer.from(
+        JSON.stringify({ action: "host_open", code: "BND01", hostToken: "host-token-bnd01" }),
+      ),
+      { requestId: "req-bnd-open" },
+    );
+    expect(openRes.status).toBe(200);
+    expect(openRes.body).toEqual({ ok: true });
+    expect(openRes.headers["X-Request-Id"]).toBe("req-bnd-open");
+
+    // 1. Small host_broadcast on memoryStore skips JSON.stringify(broadcastState) completely
+    const smallBroadcastBuf = Buffer.from(
+      JSON.stringify({
+        action: "host_broadcast",
+        code: "BND01",
+        hostToken: "host-token-bnd01",
+        serverNow: 1000,
+        baseRoom: { code: "BND01", version: 1, phase: "lobby", players: [] },
+        playerCurrentSubmissions: {},
+        senderToPlayerId: {},
+      }),
+      "utf8",
+    );
+
+    const stringifySpy = vi.spyOn(JSON, "stringify");
+    const smallBcRes = await handleRoomBufferRequest(
+      "POST",
+      { "x-forwarded-for": "203.0.113.10" },
+      smallBroadcastBuf,
+      { requestId: "req-bnd-small" },
+    );
+    expect(smallBcRes.status).toBe(200);
+    expect(smallBcRes.body).toEqual({ ok: true });
+    expect(stringifySpy).not.toHaveBeenCalled();
+    stringifySpy.mockRestore();
+
+    // 2. Payload near the 256 KiB boundary whose broadcastState stays <= 256 KiB succeeds
+    const nearLimitTemplate = {
+      action: "host_broadcast",
+      code: "BND01",
+      hostToken: "host-token-bnd01",
+      serverNow: 2000,
+      baseRoom: { code: "BND01", version: 2, blob: "" },
+      playerCurrentSubmissions: {},
+      senderToPlayerId: {},
+    };
+    const templateLen = Buffer.byteLength(JSON.stringify(nearLimitTemplate), "utf8");
+    const nearLimitOkPayload = Buffer.from(
+      JSON.stringify({
+        ...nearLimitTemplate,
+        baseRoom: {
+          code: "BND01",
+          version: 2,
+          blob: "a".repeat(MAX_REQUEST_BODY_BYTES - templateLen - 300),
+        },
+      }),
+      "utf8",
+    );
+    expect(nearLimitOkPayload.byteLength).toBeGreaterThan(MAX_REQUEST_BODY_BYTES - 512);
+    expect(nearLimitOkPayload.byteLength).toBeLessThanOrEqual(MAX_REQUEST_BODY_BYTES);
+
+    const nearLimitOkRes = await handleRoomBufferRequest(
+      "POST",
+      { "x-forwarded-for": "203.0.113.10" },
+      nearLimitOkPayload,
+    );
+    expect(nearLimitOkRes.status).toBe(200);
+    expect(nearLimitOkRes.body).toEqual({ ok: true });
+
+    // 3. Payload <= 256 KiB on the wire whose serialized broadcastState exceeds 256 KiB returns 413
+    const minimalOversizedTemplate = {
+      action: "host_broadcast",
+      code: "BND01",
+      hostToken: "host-token-bnd01",
+      baseRoom: { version: 3, b: "" },
+    };
+    const minLen = Buffer.byteLength(JSON.stringify(minimalOversizedTemplate), "utf8");
+    const nearLimitOverPayload = Buffer.from(
+      JSON.stringify({
+        ...minimalOversizedTemplate,
+        baseRoom: {
+          version: 3,
+          b: "b".repeat(MAX_REQUEST_BODY_BYTES - minLen - 5),
+        },
+      }),
+      "utf8",
+    );
+    // Request body is <= 256 KiB, but broadcastState adds wrapper fields pushing it over 256 KiB
+    expect(nearLimitOverPayload.byteLength).toBeLessThanOrEqual(MAX_REQUEST_BODY_BYTES);
+
+    const nearLimitOverRes = await handleRoomBufferRequest(
+      "POST",
+      { "x-forwarded-for": "203.0.113.10" },
+      nearLimitOverPayload,
+    );
+    expect(nearLimitOverRes.status).toBe(413);
+    expect(nearLimitOverRes.body).toEqual({ ok: false, error: "PAYLOAD_TOO_LARGE" });
+  });
+
+  it("serializes host_broadcast once and passes preSerialized to string-backed BlobStoreLike overrides", async () => {
+    const backing = new Map<string, { value: string; etag: string }>();
+    let etagSeq = 0;
+    const setSpy = vi.fn(
+      async (key: string, value: string, options?: BlobSetOptions): Promise<BlobWriteResult> => {
+        const existing = backing.get(key);
+        if (options?.onlyIfNew && existing) return { modified: false };
+        if (options?.onlyIfMatch !== undefined && existing?.etag !== options.onlyIfMatch) {
+          return { modified: false };
+        }
+        etagSeq += 1;
+        const etag = `"s-${etagSeq}"`;
+        backing.set(key, { value, etag });
+        return { modified: true };
+      },
+    );
+    const stringOnlyStore: BlobStoreLike = {
+      async get(key) {
+        return backing.get(key)?.value ?? null;
+      },
+      async getWithMetadata(key) {
+        const entry = backing.get(key);
+        return entry ? { data: entry.value, etag: entry.etag } : null;
+      },
+      set: setSpy,
+      async delete(key) {
+        backing.delete(key);
+      },
+      async list(options) {
+        const prefix = options?.prefix ?? "";
+        return {
+          blobs: [...backing.keys()].filter((k) => k.startsWith(prefix)).map((key) => ({ key })),
+        };
+      },
+    };
+
+    setStoreForTests(stringOnlyStore);
+
+    const openRes = await handleRoomBufferRequest(
+      "POST",
+      { "x-forwarded-for": "203.0.113.20" },
+      Buffer.from(
+        JSON.stringify({ action: "host_open", code: "STR01", hostToken: "host-token-str01" }),
+      ),
+    );
+    expect(openRes.status).toBe(200);
+
+    const bcPayload = Buffer.from(
+      JSON.stringify({
+        action: "host_broadcast",
+        code: "STR01",
+        hostToken: "host-token-str01",
+        serverNow: 3000,
+        baseRoom: { code: "STR01", version: 1, phase: "lobby", players: [] },
+        playerCurrentSubmissions: {},
+        senderToPlayerId: {},
+      }),
+      "utf8",
+    );
+
+    const stringifySpy = vi.spyOn(JSON, "stringify");
+    const bcRes = await handleRoomBufferRequest(
+      "POST",
+      { "x-forwarded-for": "203.0.113.20" },
+      bcPayload,
+    );
+    expect(bcRes.status).toBe(200);
+    expect(bcRes.body).toEqual({ ok: true });
+
+    // Broadcast state was serialized once (not twice: once for size check, passed as preSerialized to store.set)
+    const broadcastStringifyCalls = stringifySpy.mock.calls.filter(
+      (call) =>
+        typeof call[0] === "object" &&
+        call[0] !== null &&
+        "baseRoom" in (call[0] as Record<string, unknown>),
+    );
+    expect(broadcastStringifyCalls).toHaveLength(1);
+    expect(backing.has("room:STR01:broadcast")).toBe(true);
   });
 });

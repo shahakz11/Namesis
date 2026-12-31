@@ -14,7 +14,13 @@ import { request as httpRequest, type IncomingHttpHeaders, type Server } from "n
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { brotliDecompressSync, gunzipSync } from "node:zlib";
+import {
+  brotliCompressSync,
+  brotliDecompressSync,
+  gunzipSync,
+  gzipSync,
+  constants as zlibConstants,
+} from "node:zlib";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   type HealthLogRecord,
@@ -23,8 +29,13 @@ import {
 } from "./health.js";
 import {
   type AppServerOptions,
+  BROTLI_QUALITY,
+  compressBuffer,
   createAppServer,
   DEFAULT_MAX_BODY_BYTES,
+  DYNAMIC_BROTLI_QUALITY,
+  DYNAMIC_GZIP_LEVEL,
+  GZIP_LEVEL,
   isPathWithinRoot,
   logServerStartup,
   negotiateEncoding,
@@ -2149,5 +2160,211 @@ describe("Cloud Trace correlation, graceful shutdown, readiness, and static erro
       path: "/assets/app-abc123.js",
       errorMessage: "brotli compression fault",
     });
+  });
+
+  it("handles /api/room directly via Buffer without allocating Web Request, Headers, or Response objects", async () => {
+    const distDir = createFixtureDist();
+    tempDirs.push(distDir);
+    const started = await startTestServer({ distDir });
+    activeServer = started.server;
+
+    const requestCtorSpy = vi.spyOn(globalThis, "Request");
+    const headersCtorSpy = vi.spyOn(globalThis, "Headers");
+    const responseCtorSpy = vi.spyOn(globalThis, "Response");
+
+    const openRes = await requestRaw(started.port, "/api/room", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Request-Id": "req-direct-1",
+      },
+      body: JSON.stringify({
+        action: "host_open",
+        code: "DIR01",
+        hostToken: "host-token-direct",
+      }),
+    });
+    expect(openRes.status).toBe(200);
+    expect(openRes.headers["x-request-id"]).toBe("req-direct-1");
+    expect(openRes.headers["cache-control"]).toBe("no-store");
+    expect(openRes.headers["vary"]).toBe("Accept-Encoding");
+    expect(openRes.headers["x-content-type-options"]).toBe("nosniff");
+    expect(JSON.parse(openRes.body.toString("utf8"))).toEqual({ ok: true });
+
+    const joinRes = await requestRaw(started.port, "/api/room", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        action: "client_send",
+        code: "DIR01",
+        senderId: "sender-direct",
+        payload: { type: "JOIN", playerId: "player-direct", nickname: "Direct" },
+      }),
+    });
+    expect(joinRes.status).toBe(200);
+    const { clientToken } = JSON.parse(joinRes.body.toString("utf8")) as { clientToken: string };
+
+    const pollRes = await requestRaw(started.port, "/api/room", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "Accept-Encoding": "br, gzip",
+      },
+      body: JSON.stringify({
+        action: "client_poll",
+        code: "DIR01",
+        senderId: "sender-direct",
+        clientToken,
+      }),
+    });
+    expect(pollRes.status).toBe(200);
+    expect(JSON.parse(pollRes.body.toString("utf8"))).toMatchObject({ ok: true });
+
+    expect(requestCtorSpy).not.toHaveBeenCalled();
+    expect(headersCtorSpy).not.toHaveBeenCalled();
+    expect(responseCtorSpy).not.toHaveBeenCalled();
+  });
+
+  it("uses fast dynamic compression (br q=2, gzip l=1) for /api/room while keeping static compression (br q=6, gzip l=6) for StaticAssetCache", async () => {
+    expect(BROTLI_QUALITY).toBe(6);
+    expect(GZIP_LEVEL).toBe(6);
+    expect(DYNAMIC_BROTLI_QUALITY).toBe(2);
+    expect(DYNAMIC_GZIP_LEVEL).toBe(1);
+
+    const samplePayload = Buffer.from(
+      JSON.stringify({
+        ok: true,
+        players: Array.from({ length: 16 }, (_, i) => ({
+          id: `player-${i}`,
+          nickname: `Player_${i}`,
+          score: i * 100,
+          history: Array.from({ length: 6 }, (__, r) => ({
+            round: r + 1,
+            name: `Name_${i}_${r}`,
+            points: 100 + r,
+          })),
+        })),
+      }),
+      "utf8",
+    );
+
+    const expectedStaticBr = brotliCompressSync(samplePayload, {
+      params: {
+        [zlibConstants.BROTLI_PARAM_QUALITY]: BROTLI_QUALITY,
+        [zlibConstants.BROTLI_PARAM_SIZE_HINT]: samplePayload.byteLength,
+      },
+    });
+    const expectedDynamicBr = brotliCompressSync(samplePayload, {
+      params: {
+        [zlibConstants.BROTLI_PARAM_QUALITY]: DYNAMIC_BROTLI_QUALITY,
+        [zlibConstants.BROTLI_PARAM_SIZE_HINT]: samplePayload.byteLength,
+      },
+    });
+    const expectedStaticGzip = gzipSync(samplePayload, { level: GZIP_LEVEL });
+    const expectedDynamicGzip = gzipSync(samplePayload, { level: DYNAMIC_GZIP_LEVEL });
+
+    expect((await compressBuffer(samplePayload, "br", "static")).equals(expectedStaticBr)).toBe(
+      true,
+    );
+    expect((await compressBuffer(samplePayload, "br", "dynamic")).equals(expectedDynamicBr)).toBe(
+      true,
+    );
+    expect((await compressBuffer(samplePayload, "gzip", "static")).equals(expectedStaticGzip)).toBe(
+      true,
+    );
+    expect(
+      (await compressBuffer(samplePayload, "gzip", "dynamic")).equals(expectedDynamicGzip),
+    ).toBe(true);
+
+    // Verify StaticAssetCache uses static quality (q=6 / l=6)
+    const cache = new StaticAssetCache(1024 * 1024);
+    const entry = cache.set("/static/test.json", samplePayload, true);
+    const cachedBr = await cache.getCompressedVariant("/static/test.json", entry, "br");
+    const cachedGzip = await cache.getCompressedVariant("/static/test.json", entry, "gzip");
+    expect(cachedBr?.equals(expectedStaticBr)).toBe(true);
+    expect(cachedGzip?.equals(expectedStaticGzip)).toBe(true);
+
+    // Verify /api/room HTTP responses use dynamic quality (q=2 / l=1)
+    const distDir = createFixtureDist();
+    tempDirs.push(distDir);
+    const started = await startTestServer({ distDir });
+    activeServer = started.server;
+
+    await requestRaw(started.port, "/api/room", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ action: "host_open", code: "DYN01", hostToken: "host-dyn" }),
+    });
+    const joinRes = await requestRaw(started.port, "/api/room", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        action: "client_send",
+        code: "DYN01",
+        senderId: "sender-dyn",
+        payload: { type: "JOIN", playerId: "player-dyn", nickname: "Dyn" },
+      }),
+    });
+    const { clientToken } = JSON.parse(joinRes.body.toString("utf8")) as { clientToken: string };
+
+    const players = Array.from({ length: 12 }, (_, idx) => ({
+      id: `player-${idx + 1}`,
+      nickname: `Player ${idx + 1}`,
+      score: idx * 100,
+      history: Array.from({ length: 6 }, (__, r) => ({
+        round: r + 1,
+        name: `RareName_${idx}_${r}`,
+        points: 120 + r,
+      })),
+    }));
+    await requestRaw(started.port, "/api/room", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        action: "host_broadcast",
+        code: "DYN01",
+        hostToken: "host-dyn",
+        serverNow: 5000,
+        baseRoom: { code: "DYN01", version: 1, phase: "results", round: 6, players },
+        playerCurrentSubmissions: {},
+        senderToPlayerId: { "sender-dyn": "player-1" },
+      }),
+    });
+
+    const pollBody = JSON.stringify({
+      action: "client_poll",
+      code: "DYN01",
+      senderId: "sender-dyn",
+      clientToken,
+    });
+
+    const rawPoll = await requestRaw(started.port, "/api/room", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: pollBody,
+    });
+    const brPoll = await requestRaw(started.port, "/api/room", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "Accept-Encoding": "br" },
+      body: pollBody,
+    });
+    const gzPoll = await requestRaw(started.port, "/api/room", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "Accept-Encoding": "gzip" },
+      body: pollBody,
+    });
+
+    const expectedPollBr = brotliCompressSync(rawPoll.body, {
+      params: {
+        [zlibConstants.BROTLI_PARAM_QUALITY]: DYNAMIC_BROTLI_QUALITY,
+        [zlibConstants.BROTLI_PARAM_SIZE_HINT]: rawPoll.body.byteLength,
+      },
+    });
+    const expectedPollGz = gzipSync(rawPoll.body, { level: DYNAMIC_GZIP_LEVEL });
+
+    expect(brPoll.headers["content-encoding"]).toBe("br");
+    expect(brPoll.body.equals(expectedPollBr)).toBe(true);
+    expect(gzPoll.headers["content-encoding"]).toBe("gzip");
+    expect(gzPoll.body.equals(expectedPollGz)).toBe(true);
   });
 });
