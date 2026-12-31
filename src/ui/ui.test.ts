@@ -23360,7 +23360,8 @@ describe("Wire reasonCode, transport errors, scoring recovery banner & fallback 
         await Promise.resolve();
       }
       expect(loadSpy).toHaveBeenCalledTimes(2);
-      expect(dispose.hasActiveUnpersistedSession()).toBe(true);
+      expect(dispose.hasActiveUnpersistedSession()).toBe(false);
+      expect(root.querySelector("#btn-daily-challenge")).toBeNull();
       expect(unhandled).toHaveLength(0);
     } finally {
       process.off("unhandledRejection", onUnhandled);
@@ -23944,7 +23945,7 @@ describe("PWA manifest metadata, iOS capability tag, and ?mode= startup shortcut
     try {
       expect(window.location.search).toBe("");
       expect(root.querySelector("#btn-solo-quick-play")).toBeNull();
-      expect(dispose.hasActiveUnpersistedSession()).toBe(true);
+      expect(dispose.hasActiveUnpersistedSession()).toBe(false);
     } finally {
       dispose();
     }

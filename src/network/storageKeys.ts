@@ -14,6 +14,8 @@ export const PLAYER_AVATAR_STORAGE_KEY = "namesis_player_avatar_v1";
 export const PLAYER_PROFILE_STORAGE_KEY = "namesis_player_profile_v1";
 export const SOLO_CAREER_STATS_STORAGE_KEY = "namesis_solo_career_stats_v1";
 export const DAILY_CHALLENGE_STORAGE_KEY = "namesis_daily_challenge_v1";
+export const SOLO_CHECKPOINT_STORAGE_KEY = "namesis_solo_checkpoint_v1";
+export const DAILY_CHECKPOINT_STORAGE_KEY = "namesis_daily_checkpoint_v1";
 export const CUSTOM_RULE_PRESETS_STORAGE_KEY = "namesis_custom_rule_presets_v1";
 export const UI_LANG_STORAGE_KEY = "namesis_ui_lang_v1";
 export const HOME_COUNTRY_STORAGE_KEY = "namesis_home_country_v1";
@@ -29,6 +31,10 @@ export function getDailyChallengeStorageKey(country: CountryCode = DEFAULT_COUNT
   return `${DAILY_CHALLENGE_STORAGE_KEY}:${country}`;
 }
 
+export function getDailyCheckpointStorageKey(country: CountryCode = DEFAULT_COUNTRY_CODE): string {
+  return `${DAILY_CHECKPOINT_STORAGE_KEY}:${country}`;
+}
+
 export function getCustomRulePresetsStorageKey(
   country: CountryCode = DEFAULT_COUNTRY_CODE,
 ): string {
@@ -37,6 +43,9 @@ export function getCustomRulePresetsStorageKey(
 
 /** Default TTL for localStorage player session recovery records (2 hours). */
 export const DEFAULT_SESSION_TTL_MS = 2 * 60 * 60 * 1000;
+
+/** Default TTL for in-progress Solo and archive Daily Challenge checkpoints (24 hours). */
+export const SOLO_DAILY_CHECKPOINT_TTL_MS = 24 * 60 * 60 * 1000;
 
 export const INVALID_REJOIN_REASON =
   "Could not restore your previous room session. Please join again.";

@@ -1765,12 +1765,27 @@ export function createInputScreen(
   );
 
   // Paused Banner (shown in-place on all screens when `room.isPaused && !isFinalizing`)
+  const pausedBannerResumeBtn = isHost
+    ? el(
+        "button",
+        {
+          id: "btn-resume-paused-round",
+          className:
+            "min-h-[38px] px-3.5 py-1.5 rounded-xl btn-action-emerald border border-emerald-400/70 text-white text-xs sm:text-sm font-bold inline-flex items-center justify-center gap-1.5 shrink-0 transition",
+          attrs: { type: "button" },
+          on: { click: () => callbacks.onTogglePause?.() },
+        },
+        icon(Play, "w-3.5 h-3.5 text-white shrink-0"),
+        el("span", { text: t("input.resumeRound") }),
+      )
+    : null;
+
   const pausedBanner = el(
     "div",
     {
       id: "paused-banner",
       className:
-        "w-full rounded-2xl border border-amber-400/50 bg-amber-500/15 px-4 py-3 text-sm font-bold text-amber-100 flex items-center justify-center gap-2.5",
+        "w-full rounded-2xl border border-amber-400/50 bg-amber-500/15 px-4 py-3 text-sm font-bold text-amber-100 flex flex-wrap items-center justify-center gap-2.5",
       attrs: { hidden: true },
     },
     icon(Pause, "w-4 h-4 text-amber-300 shrink-0"),
@@ -1781,6 +1796,7 @@ export function createInputScreen(
           ? t("input.pausedBannerHost")
           : t("input.pausedBannerGuest"),
     }),
+    pausedBannerResumeBtn,
   );
 
   // Finalizing Banner (shown in-place when `phase === "finalizing"` and no active scoring error)

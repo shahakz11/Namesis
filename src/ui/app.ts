@@ -45,11 +45,14 @@ import {
 } from "@/i18n";
 import type { RulePresetDeepLink } from "@/network/rulePresets";
 import {
+  clearDailyCheckpoint,
   clearHostSession,
   clearPlayerSession,
+  clearSoloCheckpoint,
   getDailyResultForDate,
   getEffectiveDailyStreak,
   loadDailyChallengeState,
+  loadDailyCheckpoint,
   loadHomeCountry,
   loadHostSession,
   loadHostSettings,
@@ -57,6 +60,7 @@ import {
   loadPlayerSession,
   loadSingleKeyShortcutsEnabled,
   loadSoloCareerStats,
+  loadSoloCheckpoint,
   saveHomeCountry,
   saveHostSettings,
   savePlayerAvatar,
@@ -2443,14 +2447,39 @@ export function mountNamesisApp(
         : null;
     const todayDateKey = getDailyDateKey(undefined, selectedHomeCountry);
     const dailyStorage = loadDailyChallengeState(undefined, selectedHomeCountry);
+    const todayDailyResult = getDailyResultForDate(dailyStorage, todayDateKey);
+    const activeDailyCheckpoint =
+      !isDeepLinked && !todayDailyResult ? loadDailyCheckpoint(selectedHomeCountry) : null;
+    const todayDailyInProgress =
+      activeDailyCheckpoint?.dailyChallenge &&
+      activeDailyCheckpoint.dailyChallenge.dateKey === todayDateKey
+        ? {
+            round: Math.max(1, activeDailyCheckpoint.room.round),
+            roundsCount: activeDailyCheckpoint.room.settings.roundsCount,
+            score:
+              activeDailyCheckpoint.room.players[activeDailyCheckpoint.localPlayerId]?.score ?? 0,
+            completedOutcomes: activeDailyCheckpoint.completedRoundOutcomes,
+            roundRemainingMs: activeDailyCheckpoint.roundRemainingMs,
+          }
+        : null;
     const homeDailyState = {
       dateKey: todayDateKey,
       puzzleNumber: getDailyPuzzleNumber(todayDateKey),
       currentStreak: getEffectiveDailyStreak(dailyStorage, todayDateKey),
       bestStreak: dailyStorage.bestStreak,
-      todayResult: getDailyResultForDate(dailyStorage, todayDateKey),
+      todayResult: todayDailyResult,
+      inProgress: todayDailyInProgress,
       country: selectedHomeCountry,
     };
+    const activeSoloCheckpoint = !isDeepLinked ? loadSoloCheckpoint() : null;
+    const soloCheckpointInfo = activeSoloCheckpoint
+      ? {
+          round: Math.max(1, activeSoloCheckpoint.room.round),
+          roundsCount: activeSoloCheckpoint.room.settings.roundsCount,
+          score: activeSoloCheckpoint.room.players[activeSoloCheckpoint.localPlayerId]?.score ?? 0,
+          roundRemainingMs: activeSoloCheckpoint.roundRemainingMs,
+        }
+      : null;
     const activePendingDailyChallenge =
       !isDeepLinked &&
       pendingDailyChallenge &&
@@ -2477,6 +2506,7 @@ export function mountNamesisApp(
         spectatorCount: homeSpectatorCount,
         resumeSession,
         resumeHostSession: resumeHostSessionInfo,
+        soloCheckpoint: soloCheckpointInfo,
         soloCareerStats: loadSoloCareerStats(selectedHomeCountry),
         dailyChallenge: homeDailyState,
         pendingDailyChallenge: activePendingDailyChallenge,
@@ -2493,7 +2523,31 @@ export function mountNamesisApp(
           withSessionController((ctrl) =>
             ctrl.createHostSession({ soloMode: true, initialNickname: nickname }),
           ),
+        onResumeSoloCheckpoint: () => {
+          const latestSoloCheckpoint = loadSoloCheckpoint();
+          if (latestSoloCheckpoint) {
+            withSessionController((ctrl) => ctrl.resumeSoloDailyCheckpoint(latestSoloCheckpoint));
+          } else {
+            unmountHomeView();
+            syncHomeScreenView();
+          }
+        },
+        onDiscardSoloCheckpoint: () => {
+          clearSoloCheckpoint();
+          if (!(sessionController?.isInRoom() ?? false)) {
+            unmountHomeView();
+            syncHomeScreenView();
+          }
+        },
         onStartDailyChallenge: () => startDailyChallengeSession(selectedHomeCountry),
+        onResumeDailyChallenge: () => startDailyChallengeSession(selectedHomeCountry),
+        onDiscardDailyCheckpoint: () => {
+          clearDailyCheckpoint(selectedHomeCountry);
+          if (!(sessionController?.isInRoom() ?? false)) {
+            unmountHomeView();
+            syncHomeScreenView();
+          }
+        },
         onAcceptDailyChallenge: (challenge) =>
           withSessionController((ctrl) => ctrl.acceptDailyChallenge(challenge)),
         onDismissDailyChallenge: () => {
