@@ -691,7 +691,7 @@ export function createPodiumScreen(
     }),
   );
 
-  const getPodiumSharePayload = (): ShareIntentPayload => {
+  const buildPodiumShareContext = () => {
     const cleanShareUrl = sanitizeBaseUrl(shareUrl) ?? CANONICAL_ORIGIN;
     const localPlayerNickname = localPlayerId
       ? getOwnRecordValue(room.players, localPlayerId)?.nickname?.trim()
@@ -706,50 +706,72 @@ export function createPodiumScreen(
         ? localPlayerNickname
         : undefined;
     const activeLocale = options.locale ?? getLocale();
-    const targetUrl = dailyChallenge
-      ? (buildDailyChallengeUrl(cleanShareUrl, {
+    const dailyDeepLinkUrl = dailyChallenge
+      ? buildDailyChallengeUrl(cleanShareUrl, {
           dateKey: dailyChallenge.dateKey,
           country,
           targetScore: dailyChallenge.score,
           challengerName,
           locale: activeLocale,
-        }) ??
-        buildCountryShareUrl(cleanShareUrl, country, activeLocale) ??
-        cleanShareUrl)
-      : (buildCountryShareUrl(cleanShareUrl, country, activeLocale) ?? cleanShareUrl);
+        })
+      : null;
+    const countryShareUrl =
+      buildCountryShareUrl(cleanShareUrl, country, activeLocale) ?? cleanShareUrl;
+    const targetUrl = dailyChallenge ? (dailyDeepLinkUrl ?? countryShareUrl) : countryShareUrl;
+    const scorecardShareUrl = dailyChallenge ? (dailyDeepLinkUrl ?? cleanShareUrl) : cleanShareUrl;
     const isArchiveDaily = Boolean(dailyChallenge?.isArchive);
-    const summary = dailyChallenge
-      ? formatShareSummary(
-          room,
-          targetUrl,
-          {
-            soloMode: true,
-            soloPlayerId: localPlayerId,
-            dailyChallenge: {
-              puzzleNumber: dailyChallenge.puzzleNumber,
-              streak: isArchiveDaily ? 0 : dailyChallenge.streak,
-              rounds: dailyChallenge.rounds,
-              score: dailyChallenge.score,
-              isArchive: isArchiveDaily,
-            },
+
+    const baseDailyOptions = dailyChallenge
+      ? {
+          puzzleNumber: dailyChallenge.puzzleNumber,
+          streak: isArchiveDaily ? 0 : dailyChallenge.streak,
+          rounds: dailyChallenge.rounds,
+          score: dailyChallenge.score,
+        }
+      : null;
+
+    const soloOptions = soloMode
+      ? {
+          soloMode: true,
+          soloPlayerId: localPlayerId,
+          soloRarestName: options.soloMatchRarestName,
+          isNewBestScore: options.isNewBestScore,
+        }
+      : undefined;
+
+    const summaryOptions = baseDailyOptions
+      ? {
+          soloMode: true,
+          soloPlayerId: localPlayerId,
+          dailyChallenge: {
+            ...baseDailyOptions,
+            isArchive: isArchiveDaily,
           },
-          calibration,
-          activeLocale,
-        )
-      : soloMode
-        ? formatShareSummary(
-            room,
-            cleanShareUrl,
-            {
-              soloMode: true,
-              soloPlayerId: localPlayerId,
-              soloRarestName: options.soloMatchRarestName,
-              isNewBestScore: options.isNewBestScore,
-            },
-            calibration,
-            activeLocale,
-          )
-        : formatShareSummary(room, cleanShareUrl, undefined, calibration, activeLocale);
+        }
+      : soloOptions;
+
+    const scorecardOptions = baseDailyOptions
+      ? {
+          soloMode: true,
+          soloPlayerId: localPlayerId,
+          dailyChallenge: baseDailyOptions,
+        }
+      : soloOptions;
+
+    return {
+      activeLocale,
+      cleanShareUrl,
+      targetUrl,
+      scorecardShareUrl,
+      summaryOptions,
+      scorecardOptions,
+    };
+  };
+
+  const getPodiumSharePayload = (): ShareIntentPayload => {
+    const { activeLocale, cleanShareUrl, targetUrl, summaryOptions } = buildPodiumShareContext();
+    const summaryUrl = dailyChallenge ? targetUrl : cleanShareUrl;
+    const summary = formatShareSummary(room, summaryUrl, summaryOptions, calibration, activeLocale);
 
     return {
       title: dailyChallenge
@@ -764,60 +786,14 @@ export function createPodiumScreen(
   };
 
   const shareScorecardImageAction = async (): Promise<void> => {
-    const cleanShareUrl = sanitizeBaseUrl(shareUrl) ?? CANONICAL_ORIGIN;
-    const localPlayerNickname = localPlayerId
-      ? getOwnRecordValue(room.players, localPlayerId)?.nickname?.trim()
-      : undefined;
-    const defaultPlayerNick = t("app.defaultPlayerNick");
-    const heDefaultPlayerNick = tLocale("he", "app.defaultPlayerNick");
-    const challengerName =
-      localPlayerNickname &&
-      localPlayerNickname !== defaultPlayerNick &&
-      localPlayerNickname !== heDefaultPlayerNick &&
-      localPlayerNickname !== "Player"
-        ? localPlayerNickname
-        : undefined;
-    const activeLocale = options.locale ?? getLocale();
-    const dailyShareUrl = dailyChallenge
-      ? (buildDailyChallengeUrl(cleanShareUrl, {
-          dateKey: dailyChallenge.dateKey,
-          country,
-          targetScore: dailyChallenge.score,
-          challengerName,
-          locale: activeLocale,
-        }) ?? cleanShareUrl)
-      : cleanShareUrl;
-    const model = dailyChallenge
-      ? buildRoomScorecardModel(
-          room,
-          dailyShareUrl,
-          {
-            soloMode: true,
-            soloPlayerId: localPlayerId,
-            dailyChallenge: {
-              puzzleNumber: dailyChallenge.puzzleNumber,
-              streak: dailyChallenge.isArchive ? 0 : dailyChallenge.streak,
-              rounds: dailyChallenge.rounds,
-              score: dailyChallenge.score,
-            },
-          },
-          calibration,
-          activeLocale,
-        )
-      : soloMode
-        ? buildRoomScorecardModel(
-            room,
-            cleanShareUrl,
-            {
-              soloMode: true,
-              soloPlayerId: localPlayerId,
-              soloRarestName: options.soloMatchRarestName,
-              isNewBestScore: options.isNewBestScore,
-            },
-            calibration,
-            activeLocale,
-          )
-        : buildRoomScorecardModel(room, cleanShareUrl, undefined, calibration, activeLocale);
+    const { activeLocale, scorecardShareUrl, scorecardOptions } = buildPodiumShareContext();
+    const model = buildRoomScorecardModel(
+      room,
+      scorecardShareUrl,
+      scorecardOptions,
+      calibration,
+      activeLocale,
+    );
 
     const outcome = await shareOrDownloadScorecard(model);
     if (outcome === "shared" || outcome === "aborted") {
