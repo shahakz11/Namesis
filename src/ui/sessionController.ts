@@ -601,6 +601,7 @@ export function createSessionController(shell: AppShellContext): SessionControll
   let resultsAutoAdvancePauseReason: ResultsAutoAdvancePauseReason | null = null;
   let pendingFlushBotsOnRetry = false;
   const pendingBotGuesses = new Map<string, string>();
+  const guestUiLocales = new Map<string, UiLocale>();
   let pendingBotGuessesRound = -1;
   let pendingBotGuessesToken = -1;
   let botsFastForwarding = false;
@@ -2880,6 +2881,7 @@ export function createSessionController(shell: AppShellContext): SessionControll
 
     delete room.players[playerId];
     pendingBotGuesses.delete(playerId);
+    guestUiLocales.delete(playerId);
     const roundSubs = room.submissions[room.round];
     if (roundSubs) {
       delete roundSubs[playerId];
@@ -3166,6 +3168,13 @@ export function createSessionController(shell: AppShellContext): SessionControll
       isPlayerBlockedFromRoom,
       getDefaultSpectatorNickname,
       getActiveUiLocale,
+      getGuestLocale: (playerId) => guestUiLocales.get(playerId),
+      setGuestLocale: (playerId, locale) => {
+        guestUiLocales.set(playerId, locale);
+      },
+      deleteGuestLocale: (playerId) => {
+        guestUiLocales.delete(playerId);
+      },
       playCue,
       recordHostSubmission,
       dispatchHostReactionBurst,
@@ -4339,6 +4348,7 @@ export function createSessionController(shell: AppShellContext): SessionControll
         isReactionPhase,
         pushReactionBurst,
         localizeWireError,
+        getActiveUiLocale,
         onHostPromotion: (promotion) => {
           handleHostPromotion(promotion);
         },
@@ -4739,6 +4749,7 @@ export function createSessionController(shell: AppShellContext): SessionControll
     roundStartGuardGeneration += 1;
     clearBotTimeouts();
     clearPendingBotGuesses();
+    guestUiLocales.clear();
     stopPhaseTimer();
     clearJoinTimeout();
     clearSeatClaimTimeout();
@@ -5213,23 +5224,30 @@ export function createSessionController(shell: AppShellContext): SessionControll
                   const roomEngine = roomEngineLoader.get();
                   for (const p of Object.values(room.players)) {
                     if (p.isHost || p.isBot) continue;
+                    const playerLocale = guestUiLocales.get(p.id) ?? roomLocale;
                     if (typeof p.nicknameRerollsRemaining !== "number") {
                       p.nicknameRerollsRemaining = MAX_NICKNAME_REROLLS;
                     }
-                    if (!isCuratedFriendlyNickname(p.nickname, roomLocale)) {
-                      const candidate = pickUniqueFriendlyNickname(room.players, roomLocale, {
+                    if (!isCuratedFriendlyNickname(p.nickname, playerLocale)) {
+                      const candidate = pickUniqueFriendlyNickname(room.players, playerLocale, {
                         excludePlayerId: p.id,
                       });
                       p.nickname = roomEngine
-                        ? roomEngine.disambiguateNickname(candidate, room.players, p.id, roomLocale)
+                        ? roomEngine.disambiguateNickname(
+                            candidate,
+                            room.players,
+                            p.id,
+                            playerLocale,
+                          )
                         : candidate;
                     }
                   }
                   if (room.spectators) {
                     const specNames: string[] = [];
                     for (const spec of Object.values(room.spectators)) {
-                      if (!isCuratedFriendlyNickname(spec.nickname, roomLocale)) {
-                        const candidate = pickUniqueFriendlyNickname(room.players, roomLocale, {
+                      const specLocale = guestUiLocales.get(spec.id) ?? roomLocale;
+                      if (!isCuratedFriendlyNickname(spec.nickname, specLocale)) {
+                        const candidate = pickUniqueFriendlyNickname(room.players, specLocale, {
                           excludeNicknames: specNames,
                         });
                         spec.nickname = roomEngine
@@ -5237,7 +5255,7 @@ export function createSessionController(shell: AppShellContext): SessionControll
                               candidate,
                               room.players,
                               undefined,
-                              roomLocale,
+                              specLocale,
                             )
                           : candidate;
                       }

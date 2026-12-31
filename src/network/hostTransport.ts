@@ -28,6 +28,7 @@ import type {
   ReactionEmoji,
   RoomState,
   SanitizedRoomState,
+  UiLocale,
 } from "@/types";
 import {
   generateRoomCode,
@@ -104,6 +105,7 @@ export interface HostTransportCallbacks {
     isRejoin: boolean,
     avatar?: Partial<PlayerAvatar>,
     asSpectator?: boolean,
+    locale?: UiLocale,
   ) => JoinDecision;
   onClientUpdateAvatar?: (
     playerId: string,
@@ -111,12 +113,13 @@ export interface HostTransportCallbacks {
     avatarColor: AvatarColor,
   ) => void;
   onClientUpdateNickname?: (playerId: string, nickname: string) => void;
-  onClientRerollNickname?: (playerId: string) => void;
+  onClientRerollNickname?: (playerId: string, locale?: UiLocale) => void;
   onClientSetReady?: (playerId: string, ready: boolean) => void;
   onClientClaimSeat?: (
     playerId: string,
     nickname?: string,
     avatar?: Partial<PlayerAvatar>,
+    locale?: UiLocale,
   ) => JoinDecision;
   onClientSubmit: (playerId: string, round: number, guess: string) => void;
   onClientReaction?: (playerId: string, emoji: ReactionEmoji) => void;
@@ -196,7 +199,7 @@ const DEFAULT_REACTION_WINDOW_MS = 10_000;
 const DEFAULT_REACTION_MAX_PER_WINDOW = 6;
 const DEFAULT_RELAY_MAX_CONCURRENT_SENDS = 6;
 
-function isWithinPeerPayloadLimits(rawData: unknown, maxBytes: number): boolean {
+export function isWithinPeerPayloadLimits(rawData: unknown, maxBytes: number): boolean {
   if (typeof rawData !== "object" || rawData === null || Array.isArray(rawData)) {
     return false;
   }
@@ -2012,17 +2015,33 @@ export function createHostTransport(
             ? { emoji: msg.avatarEmoji, color: msg.avatarColor }
             : undefined;
         const asSpectator = msg.asSpectator === true;
-        const decision = asSpectator
-          ? callbacks.onClientJoin(
-              effectivePlayerId,
-              msg.nickname ?? "",
-              isRejoin,
-              avatarPayload,
-              true,
-            )
-          : avatarPayload
-            ? callbacks.onClientJoin(effectivePlayerId, msg.nickname ?? "", isRejoin, avatarPayload)
-            : callbacks.onClientJoin(effectivePlayerId, msg.nickname ?? "", isRejoin);
+        const locale = msg.locale;
+        const decision =
+          locale !== undefined
+            ? callbacks.onClientJoin(
+                effectivePlayerId,
+                msg.nickname ?? "",
+                isRejoin,
+                avatarPayload,
+                asSpectator ? true : undefined,
+                locale,
+              )
+            : asSpectator
+              ? callbacks.onClientJoin(
+                  effectivePlayerId,
+                  msg.nickname ?? "",
+                  isRejoin,
+                  avatarPayload,
+                  true,
+                )
+              : avatarPayload
+                ? callbacks.onClientJoin(
+                    effectivePlayerId,
+                    msg.nickname ?? "",
+                    isRejoin,
+                    avatarPayload,
+                  )
+                : callbacks.onClientJoin(effectivePlayerId, msg.nickname ?? "", isRejoin);
 
         if (!decision.accepted) {
           rejectJoin(
@@ -2206,7 +2225,7 @@ export function createHostTransport(
         if (latestRoom && latestRoom.settings.friendlyNicknames !== true) {
           sendReply({
             type: "ERROR",
-            code: "FRIENDLY_NICKNAMES_ENFORCED" satisfies HostErrorCode,
+            code: "FRIENDLY_NICKNAMES_INACTIVE" satisfies HostErrorCode,
             message: "Nickname reroll is only available while Friendly Nicknames mode is active",
           });
           return;
@@ -2230,7 +2249,11 @@ export function createHostTransport(
           return;
         }
         lastNicknameUpdateAt.set(boundId, now);
-        callbacks.onClientRerollNickname?.(boundId);
+        if (msg.locale !== undefined) {
+          callbacks.onClientRerollNickname?.(boundId, msg.locale);
+        } else {
+          callbacks.onClientRerollNickname?.(boundId);
+        }
         return;
       }
 
@@ -2296,7 +2319,10 @@ export function createHostTransport(
           msg.avatarEmoji !== undefined || msg.avatarColor !== undefined
             ? { emoji: msg.avatarEmoji, color: msg.avatarColor }
             : undefined;
-        const decision = callbacks.onClientClaimSeat(boundId, msg.nickname, avatarPayload);
+        const decision =
+          msg.locale !== undefined
+            ? callbacks.onClientClaimSeat(boundId, msg.nickname, avatarPayload, msg.locale)
+            : callbacks.onClientClaimSeat(boundId, msg.nickname, avatarPayload);
         if (!decision.accepted) {
           sendReply({
             type: "ERROR",

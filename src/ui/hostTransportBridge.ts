@@ -15,6 +15,7 @@ import {
   isSafeIdentifier,
   isValidAvatarColor,
   isValidAvatarEmoji,
+  isValidUiLocale,
   type JoinRejectReasonCode,
   type KickReasonCode,
   MAX_PLAYERS_PER_ROOM,
@@ -27,6 +28,7 @@ import {
   type RoomState,
   type RoundPhase,
   type Spectator,
+  type UiLocale,
 } from "@/types";
 import { roomEngineLoader } from "./lazyModules";
 
@@ -86,7 +88,10 @@ export interface AppHostTransportContext {
   localizeJoinRejectCode: (code: JoinRejectReasonCode, canSpectate: boolean) => string;
   isPlayerBlockedFromRoom: (playerId: string, nickname: string) => boolean;
   getDefaultSpectatorNickname: () => string;
-  getActiveUiLocale: () => "he" | "en";
+  getActiveUiLocale: () => UiLocale;
+  getGuestLocale?: (playerId: string) => UiLocale | undefined;
+  setGuestLocale?: (playerId: string, locale: UiLocale) => void;
+  deleteGuestLocale?: (playerId: string) => void;
   playCue: (cue: AudioCue) => void;
   recordHostSubmission: (playerId: string, targetRound: number, guess: string) => void;
   dispatchHostReactionBurst: (playerId: string, emoji: ReactionEmoji) => void;
@@ -128,6 +133,18 @@ export function createAppHostTransportWithBridge(
     targetRoom.players[playerId] = player;
     ctx.playCue("join");
     ctx.broadcastHostRoom({ immediateStorage: true });
+  };
+
+  const resolveGuestLocale = (playerId: string, explicitLocale?: UiLocale): UiLocale => {
+    if (isValidUiLocale(explicitLocale)) {
+      ctx.setGuestLocale?.(playerId, explicitLocale);
+      return explicitLocale;
+    }
+    const storedLocale = ctx.getGuestLocale?.(playerId);
+    if (isValidUiLocale(storedLocale)) {
+      return storedLocale;
+    }
+    return ctx.getActiveUiLocale();
   };
 
   const resolveMutableHumanPlayer = (
@@ -217,7 +234,7 @@ export function createAppHostTransportWithBridge(
       if (ctx.isDisposed()) return;
       ctx.onHostSuperseded?.(hostEpoch);
     },
-    onClientJoin: (playerId, nickname, isRejoin, avatar, asSpectator) => {
+    onClientJoin: (playerId, nickname, isRejoin, avatar, asSpectator, requestedLocale) => {
       const reject = (
         reasonCode: JoinRejectReasonCode,
         extra?: { canSpectate?: boolean; spectatorCount?: number },
@@ -250,6 +267,9 @@ export function createAppHostTransportWithBridge(
         ctx.patchActiveRoomView();
         const roomEngine = roomEngineLoader.get();
         if (!roomEngine) return reject("ROOM_INACTIVE");
+        if (isValidUiLocale(requestedLocale)) {
+          ctx.setGuestLocale?.(playerId, requestedLocale);
+        }
         return {
           accepted: true,
           role: "player",
@@ -273,6 +293,9 @@ export function createAppHostTransportWithBridge(
         ctx.patchActiveRoomView();
         const roomEngine = roomEngineLoader.get();
         if (!roomEngine) return reject("ROOM_INACTIVE");
+        if (isValidUiLocale(requestedLocale)) {
+          ctx.setGuestLocale?.(playerId, requestedLocale);
+        }
         return {
           accepted: true,
           role: "spectator",
@@ -307,7 +330,7 @@ export function createAppHostTransportWithBridge(
             spectatorCount: connectedSpectators,
           });
         }
-        const locale = ctx.getActiveUiLocale();
+        const locale = resolveGuestLocale(playerId, requestedLocale);
         const spectatorNicknames = Object.values(room.spectators).map((spec) => spec.nickname);
         const desiredSpectatorNickname =
           room.settings.friendlyNicknames === true
@@ -355,7 +378,7 @@ export function createAppHostTransportWithBridge(
         });
       }
 
-      const locale = ctx.getActiveUiLocale();
+      const locale = resolveGuestLocale(playerId, requestedLocale);
       const desiredNickname =
         room.settings.friendlyNicknames === true
           ? pickUniqueFriendlyNickname(room.players, locale)
@@ -409,7 +432,7 @@ export function createAppHostTransportWithBridge(
       ctx.broadcastHostRoom();
       ctx.patchActiveRoomView();
     },
-    onClientRerollNickname: (playerId) => {
+    onClientRerollNickname: (playerId, requestedLocale) => {
       const resolvedPlayer = resolveMutableHumanPlayer(playerId);
       if (!resolvedPlayer) return;
       const { room, target } = resolvedPlayer;
@@ -421,7 +444,7 @@ export function createAppHostTransportWithBridge(
       if (remaining <= 0) return;
       const roomEngine = roomEngineLoader.get();
       if (!roomEngine) return;
-      const locale = ctx.getActiveUiLocale();
+      const locale = resolveGuestLocale(playerId, requestedLocale);
       const candidate = pickUniqueFriendlyNickname(room.players, locale, {
         excludePlayerId: playerId,
         excludeNicknames: [target.nickname],
@@ -441,7 +464,7 @@ export function createAppHostTransportWithBridge(
       ctx.broadcastHostRoom();
       ctx.patchActiveRoomView();
     },
-    onClientClaimSeat: (playerId, requestedNickname, avatar) => {
+    onClientClaimSeat: (playerId, requestedNickname, avatar, requestedLocale) => {
       const rejectClaim = (reasonCode: JoinRejectReasonCode) => ({
         accepted: false as const,
         reasonCode,
@@ -471,7 +494,7 @@ export function createAppHostTransportWithBridge(
         return rejectClaim("ROOM_FULL");
       }
 
-      const locale = ctx.getActiveUiLocale();
+      const locale = resolveGuestLocale(playerId, requestedLocale);
       const effectiveDesiredNickname =
         room.settings.friendlyNicknames === true
           ? pickUniqueFriendlyNickname(room.players, locale)
@@ -519,6 +542,7 @@ export function createAppHostTransportWithBridge(
       if (isReservedLocalPlayerId(playerId)) return;
       if (room.spectators && getOwnRecordValue(room.spectators, playerId)) {
         delete room.spectators[playerId];
+        ctx.deleteGuestLocale?.(playerId);
         ctx.broadcastHostRoom();
         if (ctx.getHostBatchDepth() === 0) {
           ctx.syncHeaderChrome();
@@ -529,6 +553,7 @@ export function createAppHostTransportWithBridge(
       const leaving = getOwnRecordValue(room.players, playerId);
       if (!leaving || leaving.isHost || leaving.isBot) return;
       delete room.players[playerId];
+      ctx.deleteGuestLocale?.(playerId);
       room.submittedPlayerIds = room.submittedPlayerIds.filter((id) => id !== playerId);
       ctx.syncHostAfterPlayerDeparture();
     },
@@ -614,6 +639,7 @@ export interface AppClientTransportContext {
   isReactionPhase: (phase: RoundPhase) => boolean;
   pushReactionBurst: (burst: ReactionBurst) => void;
   localizeWireError: (errCode: string, message: string, context: "home" | "room") => string;
+  getActiveUiLocale?: () => UiLocale;
   onHostPromotion?: (promotion: HostPromotionPayload) => void;
 }
 
@@ -790,6 +816,7 @@ export function createAppClientTransportWithBridge(
   const diagnosticBridge = createTransportDiagnosticBridge({ role: "client" });
   const transport = createTransport(callbacks, {
     onDiagnostic: diagnosticBridge.onDiagnostic,
+    ...(ctx.getActiveUiLocale ? { getLocale: ctx.getActiveUiLocale } : {}),
   });
   return attachDiagnosticBridgeDisposal(transport, () => diagnosticBridge.dispose());
 }

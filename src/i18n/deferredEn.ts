@@ -1029,6 +1029,11 @@ export const deferredEnCatalog: Record<DeferredTranslationKey, string> = {
   "we.INVALID_PHASE": "This action is not allowed in the current game phase",
   "we.AVATAR_LOBBY_ONLY": "You can only change your avatar in the lobby",
   "we.NICKNAME_LOBBY_ONLY": "You can only change your nickname in the lobby",
+  "we.FRIENDLY_NICKNAMES_ENFORCED":
+    "Custom nicknames are disabled while Friendly Nicknames mode is active",
+  "we.FRIENDLY_NICKNAMES_INACTIVE":
+    "Nickname reroll is only available while Friendly Nicknames mode is active",
+  "we.NICKNAME_REROLLS_EXHAUSTED": "No nickname rerolls remaining",
   "we.READY_LOBBY_ONLY": "You can only toggle ready status in the lobby or on the podium",
   "we.INVALID_ROLE": "Only spectators can claim an open seat",
   "we.CLAIM_SEAT_REJECTED": "Cannot claim a seat right now",

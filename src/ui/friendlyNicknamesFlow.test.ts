@@ -1,13 +1,18 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as roomEngine from "@/engine/room";
-import { resetI18nForTests, setLocale } from "@/i18n";
+import { resetI18nForTests, setLocale, t } from "@/i18n";
 import {
   isCuratedFriendlyNickname,
   MAX_FRIENDLY_NICKNAME_LENGTH,
   MAX_NICKNAME_REROLLS,
   MIN_FRIENDLY_NICKNAME_LENGTH,
 } from "@/i18n/friendlyNicknames";
-import { createHostTransport, type HostTransport } from "@/network/hostTransport";
+import { createClientTransport } from "@/network/clientTransport";
+import {
+  createHostTransport,
+  type HostTransport,
+  isWithinPeerPayloadLimits,
+} from "@/network/hostTransport";
 import { BROADCAST_CHANNEL_NAME } from "@/network/protocol";
 import { clearHostSettings, loadHostSettings, saveHostSettings } from "@/network/storage";
 import {
@@ -18,7 +23,9 @@ import {
   isValidRoomState,
   type Player,
   type RoomState,
+  type UiLocale,
 } from "@/types";
+import { mountNamesisApp } from "./app";
 import {
   type AppHostTransportContext,
   createAppHostTransportWithBridge,
@@ -69,9 +76,10 @@ function makeRoom(overrides: Partial<RoomState> = {}): RoomState {
   };
 }
 
-function createHostBridgeHarness(initialRoom: RoomState, locale: "he" | "en" = "en") {
+function createHostBridgeHarness(initialRoom: RoomState, locale: UiLocale = "en") {
   roomEngineLoader.register(roomEngine);
   const room = initialRoom;
+  const guestLocales = new Map<string, UiLocale>();
   let capturedCallbacks: Parameters<typeof createHostTransport>[0] | null = null;
   const fakeCreateTransport = vi.fn((cbs: Parameters<typeof createHostTransport>[0]) => {
     capturedCallbacks = cbs;
@@ -121,6 +129,13 @@ function createHostBridgeHarness(initialRoom: RoomState, locale: "he" | "en" = "
     isPlayerBlockedFromRoom: vi.fn(() => false),
     getDefaultSpectatorNickname: vi.fn(() => "Spectator"),
     getActiveUiLocale: vi.fn(() => locale),
+    getGuestLocale: vi.fn((playerId) => guestLocales.get(playerId)),
+    setGuestLocale: vi.fn((playerId, nextLocale) => {
+      guestLocales.set(playerId, nextLocale);
+    }),
+    deleteGuestLocale: vi.fn((playerId) => {
+      guestLocales.delete(playerId);
+    }),
     playCue: vi.fn(),
     recordHostSubmission: vi.fn(),
     dispatchHostReactionBurst: vi.fn(),
@@ -134,6 +149,7 @@ function createHostBridgeHarness(initialRoom: RoomState, locale: "he" | "en" = "
   return {
     room,
     ctx,
+    guestLocales,
     callbacks: capturedCallbacks as Parameters<typeof createHostTransport>[0],
   };
 }
@@ -511,5 +527,525 @@ describe("Friendly Nicknames end-to-end flow", () => {
     expect(exhaustedBtn?.getAttribute("aria-label")).toContain("Reroll (0)");
 
     guestLobby.dispose();
+  });
+
+  it("validates optional locale on JOIN, REJOIN, REROLL_NICKNAME, and CLAIM_SEAT and keeps full REJOIN within peer payload limits", () => {
+    const validToken = "A".repeat(32);
+
+    // Valid locales ("he", "en") and omitted locale
+    for (const locale of ["he", "en", undefined] as const) {
+      const opt = locale ? { locale } : {};
+      expect(
+        isValidClientMessage({ type: "JOIN", playerId: "p_guest", nickname: "Alex", ...opt }),
+      ).toBe(true);
+      expect(
+        isValidClientMessage({
+          type: "REJOIN",
+          playerId: "p_guest",
+          nickname: "Alex",
+          reconnectToken: validToken,
+          avatarEmoji: "🦁",
+          avatarColor: "amber",
+          asSpectator: false,
+          ...opt,
+        }),
+      ).toBe(true);
+      expect(isValidClientMessage({ type: "REROLL_NICKNAME", playerId: "p_guest", ...opt })).toBe(
+        true,
+      );
+      expect(
+        isValidClientMessage({
+          type: "CLAIM_SEAT",
+          playerId: "p_guest",
+          nickname: "Alex",
+          avatarEmoji: "🦊",
+          avatarColor: "sky",
+          ...opt,
+        }),
+      ).toBe(true);
+    }
+
+    // Invalid locale values are rejected across all four message types
+    for (const badLocale of ["fr", "", "HE", 123, true, {}]) {
+      expect(
+        isValidClientMessage({
+          type: "JOIN",
+          playerId: "p_guest",
+          nickname: "Alex",
+          locale: badLocale,
+        }),
+      ).toBe(false);
+      expect(isValidClientMessage({ type: "REJOIN", playerId: "p_guest", locale: badLocale })).toBe(
+        false,
+      );
+      expect(
+        isValidClientMessage({ type: "REROLL_NICKNAME", playerId: "p_guest", locale: badLocale }),
+      ).toBe(false);
+      expect(
+        isValidClientMessage({ type: "CLAIM_SEAT", playerId: "p_guest", locale: badLocale }),
+      ).toBe(false);
+    }
+
+    // Full 8-key REJOIN payload with locale passes isWithinPeerPayloadLimits (MAX_PEER_MESSAGE_KEYS = 8)
+    const fullRejoinPayload = {
+      type: "REJOIN",
+      playerId: "p_guest_full",
+      nickname: "Alex",
+      reconnectToken: validToken,
+      avatarEmoji: "🦁",
+      avatarColor: "amber",
+      asSpectator: false,
+      locale: "en",
+    };
+    expect(Object.keys(fullRejoinPayload)).toHaveLength(8);
+    expect(isValidClientMessage(fullRejoinPayload)).toBe(true);
+    expect(isWithinPeerPayloadLimits(fullRejoinPayload, 4_096)).toBe(true);
+  });
+
+  it("emits FRIENDLY_NICKNAMES_INACTIVE on inactive reroll, NICKNAME_REROLLS_EXHAUSTED at 0, and forwards guest locale through transports", () => {
+    class LocalFakeBroadcastChannel {
+      static channels = new Map<string, Set<LocalFakeBroadcastChannel>>();
+      name: string;
+      onmessage: ((ev: MessageEvent) => void) | null = null;
+      constructor(name: string) {
+        this.name = name;
+        const group = LocalFakeBroadcastChannel.channels.get(name) ?? new Set();
+        group.add(this);
+        LocalFakeBroadcastChannel.channels.set(name, group);
+      }
+      postMessage(data: unknown) {
+        const group = LocalFakeBroadcastChannel.channels.get(this.name);
+        if (!group) return;
+        for (const ch of group) {
+          if (ch !== this && ch.onmessage) {
+            ch.onmessage({ data: structuredClone(data) } as MessageEvent);
+          }
+        }
+      }
+      close() {
+        LocalFakeBroadcastChannel.channels.get(this.name)?.delete(this);
+      }
+    }
+
+    vi.stubGlobal("BroadcastChannel", LocalFakeBroadcastChannel);
+
+    const room = makeRoom({
+      settings: { ...DEFAULT_GAME_SETTINGS, friendlyNicknames: false },
+      players: {
+        host_FRND1: makePlayer({ id: "host_FRND1", nickname: "Host", isHost: true }),
+      },
+      spectators: {},
+    });
+
+    const onClientJoin = vi.fn(
+      (
+        playerId: string,
+        _nickname: string,
+        _isRejoin: boolean,
+        _avatar?: Partial<typeof DEFAULT_PLAYER_AVATAR>,
+        asSpectator?: boolean,
+      ) => {
+        if (asSpectator) {
+          room.spectators = {
+            ...room.spectators,
+            [playerId]: { id: playerId, nickname: "Spec", connected: true, joinedAt: Date.now() },
+          };
+          return {
+            accepted: true as const,
+            role: "spectator" as const,
+            assignedNickname: "Spec",
+            room,
+          };
+        }
+        room.players[playerId] = makePlayer({
+          id: playerId,
+          nickname: "Lucky Falcon",
+          nicknameRerollsRemaining: 0,
+        });
+        return {
+          accepted: true as const,
+          role: "player" as const,
+          assignedNickname: "Lucky Falcon",
+          room,
+        };
+      },
+    );
+    const onClientRerollNickname = vi.fn();
+    const onClientClaimSeat = vi.fn((playerId: string) => {
+      room.players[playerId] = makePlayer({ id: playerId, nickname: "Brave Fox" });
+      return {
+        accepted: true as const,
+        role: "player" as const,
+        assignedNickname: "Brave Fox",
+        room,
+      };
+    });
+
+    const host = createHostTransport(
+      {
+        onPeerStatusChange: vi.fn(),
+        onClientJoin,
+        onClientRerollNickname,
+        onClientClaimSeat,
+        onClientSubmit: vi.fn(),
+        onClientLeave: vi.fn(),
+        onPeerDisconnected: vi.fn(),
+      },
+      { nicknameUpdateThrottleMs: 0 },
+    );
+    host.start("FRND1");
+    host.broadcast(room, (r, peerId) => roomEngine.sanitizeRoomForPeer(r, peerId));
+
+    let clientLocale: UiLocale = "en";
+    const clientErrors: Array<{ code: string; message: string }> = [];
+    const client = createClientTransport(
+      {
+        onStatusChange: vi.fn(),
+        onJoinAck: vi.fn(),
+        onRoomSync: vi.fn(),
+        onKicked: vi.fn(),
+        onError: (code, message) => {
+          clientErrors.push({ code, message });
+        },
+        onHostDisconnected: vi.fn(),
+      },
+      {
+        getLocale: () => clientLocale,
+        localProbeTimeoutMs: 50,
+      },
+    );
+
+    // 1. Client joins as spectator with locale "en"
+    client.connect("FRND1", "p_mixed", "Guest", false, undefined, DEFAULT_PLAYER_AVATAR, true);
+    expect(onClientJoin).toHaveBeenCalledWith(
+      "p_mixed",
+      "Guest",
+      false,
+      DEFAULT_PLAYER_AVATAR,
+      true,
+      "en",
+    );
+
+    // 2. Spectator switches UI locale to "he" and claims a seat -> forwards "he"
+    clientLocale = "he";
+    expect(client.claimSeat?.("Guest", DEFAULT_PLAYER_AVATAR)).toBe(true);
+    expect(onClientClaimSeat).toHaveBeenCalledWith("p_mixed", "Guest", DEFAULT_PLAYER_AVATAR, "he");
+
+    // 3. Reroll while friendlyNicknames is false -> emits FRIENDLY_NICKNAMES_INACTIVE (not ENFORCED)
+    expect(client.rerollNickname?.()).toBe(true);
+    expect(clientErrors.some((e) => e.code === "FRIENDLY_NICKNAMES_INACTIVE")).toBe(true);
+    expect(clientErrors.some((e) => e.code === "FRIENDLY_NICKNAMES_ENFORCED")).toBe(false);
+
+    // 4. Enable friendlyNicknames with 0 rerolls remaining -> emits NICKNAME_REROLLS_EXHAUSTED
+    room.settings.friendlyNicknames = true;
+    room.players["p_mixed"] = makePlayer({
+      id: "p_mixed",
+      nickname: "Brave Fox",
+      nicknameRerollsRemaining: 0,
+    });
+    host.broadcast(room, (r, peerId) => roomEngine.sanitizeRoomForPeer(r, peerId));
+    expect(client.rerollNickname?.()).toBe(true);
+    expect(clientErrors.some((e) => e.code === "NICKNAME_REROLLS_EXHAUSTED")).toBe(true);
+
+    // 5. Give player rerolls and switch locale to "en" -> forwards "en" to onClientRerollNickname
+    room.players["p_mixed"].nicknameRerollsRemaining = 2;
+    host.broadcast(room, (r, peerId) => roomEngine.sanitizeRoomForPeer(r, peerId));
+    clientLocale = "en";
+    expect(client.rerollNickname?.()).toBe(true);
+    expect(onClientRerollNickname).toHaveBeenCalledWith("p_mixed", "en");
+
+    client.dispose();
+    host.dispose();
+  });
+
+  it("assigns curated nicknames in each guest's UI locale in mixed-locale rooms and falls back to host locale when omitted", () => {
+    // Host UI is Hebrew ("he")
+    const room = makeRoom({
+      settings: { ...DEFAULT_GAME_SETTINGS, friendlyNicknames: true },
+      players: {
+        host_FRND1: makePlayer({ id: "host_FRND1", nickname: "מארח", isHost: true, ready: true }),
+      },
+      spectators: {},
+    });
+    const { callbacks, guestLocales } = createHostBridgeHarness(room, "he");
+
+    // 1. English guest joins Hebrew host room -> receives English curated nickname
+    const enJoin = callbacks.onClientJoin("p_en_guest", "CustomEn", false, undefined, false, "en");
+    expect(enJoin.accepted).toBe(true);
+    expect(isCuratedFriendlyNickname(enJoin.assignedNickname ?? "", "en")).toBe(true);
+    expect(guestLocales.get("p_en_guest")).toBe("en");
+
+    // 2. Legacy guest omits locale -> falls back to host locale ("he")
+    const legacyJoin = callbacks.onClientJoin("p_legacy", "CustomLegacy", false);
+    expect(legacyJoin.accepted).toBe(true);
+    expect(isCuratedFriendlyNickname(legacyJoin.assignedNickname ?? "", "he")).toBe(true);
+    expect(guestLocales.has("p_legacy")).toBe(false);
+
+    // 3. English spectator joins Hebrew host room -> receives English curated nickname
+    const enSpecJoin = callbacks.onClientJoin(
+      "p_en_spec",
+      "CustomSpec",
+      false,
+      undefined,
+      true,
+      "en",
+    );
+    expect(enSpecJoin.accepted).toBe(true);
+    expect(isCuratedFriendlyNickname(enSpecJoin.assignedNickname ?? "", "en")).toBe(true);
+    expect(guestLocales.get("p_en_spec")).toBe("en");
+
+    // 4. Spectator claims seat without explicit locale -> uses stored "en" locale
+    const claimDecision = callbacks.onClientClaimSeat?.("p_en_spec", "CustomClaim");
+    expect(claimDecision?.accepted).toBe(true);
+    expect(isCuratedFriendlyNickname(claimDecision?.assignedNickname ?? "", "en")).toBe(true);
+
+    // 5. English guest rerolls without explicit locale -> uses stored "en" locale
+    const prevEnNick = room.players["p_en_guest"]?.nickname ?? "";
+    callbacks.onClientRerollNickname?.("p_en_guest");
+    const nextEnNick = room.players["p_en_guest"]?.nickname ?? "";
+    expect(nextEnNick).not.toBe(prevEnNick);
+    expect(isCuratedFriendlyNickname(nextEnNick, "en")).toBe(true);
+
+    // 6. English guest switches to Hebrew on reroll -> receives Hebrew curated nickname & updates stored locale
+    callbacks.onClientRerollNickname?.("p_en_guest", "he");
+    expect(isCuratedFriendlyNickname(room.players["p_en_guest"]?.nickname ?? "", "he")).toBe(true);
+    expect(guestLocales.get("p_en_guest")).toBe("he");
+
+    // 7. Leaving clears stored guest locale
+    callbacks.onClientLeave("p_en_guest");
+    expect(guestLocales.has("p_en_guest")).toBe(false);
+  });
+
+  it("retroactively reassigns lobby nicknames using each guest's tracked UI locale and localizes all three wire error toasts in Hebrew and English", async () => {
+    class SharedBroadcastChannel {
+      static channels = new Map<string, Set<SharedBroadcastChannel>>();
+      name: string;
+      onmessage: ((ev: MessageEvent) => void) | null = null;
+      constructor(name: string) {
+        this.name = name;
+        const group = SharedBroadcastChannel.channels.get(name) ?? new Set();
+        group.add(this);
+        SharedBroadcastChannel.channels.set(name, group);
+      }
+      postMessage(data: unknown) {
+        const group = SharedBroadcastChannel.channels.get(this.name);
+        if (!group) return;
+        for (const ch of group) {
+          if (ch !== this && ch.onmessage) {
+            ch.onmessage({ data: structuredClone(data) } as MessageEvent);
+          }
+        }
+      }
+      close() {
+        SharedBroadcastChannel.channels.get(this.name)?.delete(this);
+      }
+    }
+
+    vi.stubGlobal("BroadcastChannel", SharedBroadcastChannel);
+    window.history.replaceState({}, "", "/");
+
+    // Host mounts in Hebrew ("he") with Friendly Nicknames initially OFF
+    await setLocale("he", { persist: false });
+    const hostRoot = document.createElement("div");
+    document.body.appendChild(hostRoot);
+    const unmountHost = mountNamesisApp(hostRoot);
+
+    try {
+      hostRoot.querySelector<HTMLButtonElement>("#btn-create-room")?.click();
+      await vi.waitFor(() => {
+        expect(hostRoot.querySelector("#btn-toggle-friendly-nicknames")).not.toBeNull();
+      });
+
+      const hostSession = JSON.parse(
+        window.localStorage.getItem("namesis_host_session_v1") ?? "{}",
+      ) as { room?: { code?: string } };
+      const roomCode = hostSession.room?.code ?? "";
+      expect(roomCode.length).toBeGreaterThanOrEqual(4);
+
+      // Connect an English guest ("en") and a legacy guest (no locale) via BroadcastChannel
+      const guestChannel = new SharedBroadcastChannel(BROADCAST_CHANNEL_NAME);
+      const receivedByGuest: Array<{ type?: string; code?: string; room?: RoomState }> = [];
+      guestChannel.onmessage = (ev) => {
+        const env = ev.data as { direction?: string; payload?: unknown };
+        if (env.direction === "h2c" && env.payload && typeof env.payload === "object") {
+          receivedByGuest.push(env.payload as { type?: string; code?: string; room?: RoomState });
+        }
+      };
+
+      guestChannel.postMessage({
+        channel: BROADCAST_CHANNEL_NAME,
+        direction: "c2h",
+        roomCode,
+        senderId: "sender_en",
+        payload: {
+          type: "JOIN",
+          playerId: "p_en_retro",
+          nickname: "CustomEnglish",
+          locale: "en",
+        },
+      });
+      guestChannel.postMessage({
+        channel: BROADCAST_CHANNEL_NAME,
+        direction: "c2h",
+        roomCode,
+        senderId: "sender_legacy",
+        payload: {
+          type: "JOIN",
+          playerId: "p_legacy_retro",
+          nickname: "CustomLegacy",
+        },
+      });
+
+      await vi.waitFor(() => {
+        const latestSync = [...receivedByGuest].reverse().find((m) => m.type === "SYNC_ROOM");
+        expect(latestSync?.room?.players["p_en_retro"]).toBeDefined();
+        expect(latestSync?.room?.players["p_legacy_retro"]).toBeDefined();
+      });
+
+      // Host toggles Friendly Nicknames ON -> retroactive lobby reassignment
+      hostRoot.querySelector<HTMLButtonElement>("#btn-toggle-friendly-nicknames")?.click();
+
+      await vi.waitFor(() => {
+        const latestSync = [...receivedByGuest].reverse().find((m) => m.type === "SYNC_ROOM");
+        const enNick = latestSync?.room?.players["p_en_retro"]?.nickname ?? "";
+        const legacyNick = latestSync?.room?.players["p_legacy_retro"]?.nickname ?? "";
+        expect(isCuratedFriendlyNickname(enNick, "en")).toBe(true);
+        expect(isCuratedFriendlyNickname(legacyNick, "he")).toBe(true);
+      });
+
+      guestChannel.close();
+    } finally {
+      unmountHost();
+      SharedBroadcastChannel.channels.clear();
+    }
+
+    // Verify localizeWireError toast output in Hebrew and English for all 3 codes
+    window.localStorage.clear();
+    window.history.replaceState({}, "", "/?room=ERR11");
+    const errRoom = makeRoom({
+      code: "ERR11",
+      settings: { ...DEFAULT_GAME_SETTINGS, friendlyNicknames: true },
+      players: {
+        host_ERR11: makePlayer({ id: "host_ERR11", nickname: "מארח", isHost: true }),
+      },
+    });
+    const errHost = createHostTransport(
+      {
+        onPeerStatusChange: vi.fn(),
+        onClientJoin: (playerId) => {
+          errRoom.players[playerId] = makePlayer({
+            id: playerId,
+            nickname: "שועל מהיר",
+            nicknameRerollsRemaining: 0,
+          });
+          return {
+            accepted: true,
+            role: "player",
+            assignedNickname: "שועל מהיר",
+            room: errRoom,
+          };
+        },
+        onClientSubmit: vi.fn(),
+        onClientLeave: vi.fn(),
+        onPeerDisconnected: vi.fn(),
+      },
+      { nicknameUpdateThrottleMs: 0 },
+    );
+    errHost.start("ERR11");
+    errHost.broadcast(errRoom, (r, peerId) => roomEngine.sanitizeRoomForPeer(r, peerId));
+
+    const hostCh = new SharedBroadcastChannel(BROADCAST_CHANNEL_NAME);
+    let guestSenderId: string | undefined;
+    let guestPlayerId: string | undefined;
+    hostCh.onmessage = (ev) => {
+      const env = ev.data as {
+        direction?: string;
+        senderId?: string;
+        roomCode?: string;
+        payload?: { playerId?: string };
+      };
+      if (env.roomCode === "ERR11" && env.direction === "c2h" && env.senderId) {
+        guestSenderId = env.senderId;
+        if (env.payload?.playerId) {
+          guestPlayerId = env.payload.playerId;
+        }
+      }
+    };
+    const guestRoot = document.createElement("div");
+    document.body.appendChild(guestRoot);
+    await setLocale("he", { persist: false });
+    const unmountGuest = mountNamesisApp(guestRoot);
+
+    try {
+      const nickInput = guestRoot.querySelector<HTMLInputElement>("#inp-nick");
+      if (nickInput) {
+        nickInput.value = "דני";
+        nickInput.dispatchEvent(new Event("input", { bubbles: true }));
+      }
+      guestRoot.querySelector<HTMLButtonElement>("#btn-join-room")?.click();
+
+      await vi.waitFor(() => {
+        expect(guestRoot.querySelector("#btn-reroll-guest-nickname")).not.toBeNull();
+      });
+
+      const sendFromGuest = (payload: Record<string, unknown>) => {
+        hostCh.postMessage({
+          channel: BROADCAST_CHANNEL_NAME,
+          roomCode: "ERR11",
+          direction: "c2h",
+          senderId: guestSenderId,
+          payload,
+        });
+      };
+
+      for (const locale of ["he", "en"] as const) {
+        await setLocale(locale, { persist: false });
+
+        // 1. FRIENDLY_NICKNAMES_ENFORCED
+        errRoom.settings.friendlyNicknames = true;
+        errHost.broadcast(errRoom, (r, peerId) => roomEngine.sanitizeRoomForPeer(r, peerId));
+        sendFromGuest({
+          type: "UPDATE_NICKNAME",
+          playerId: guestPlayerId,
+          nickname: "BlockedName",
+        });
+        await vi.waitFor(() => {
+          expect(document.querySelector("#toast-banner")?.textContent?.trim()).toBe(
+            t("we.FRIENDLY_NICKNAMES_ENFORCED"),
+          );
+        });
+
+        // 2. NICKNAME_REROLLS_EXHAUSTED
+        sendFromGuest({
+          type: "REROLL_NICKNAME",
+          playerId: guestPlayerId,
+          locale,
+        });
+        await vi.waitFor(() => {
+          expect(document.querySelector("#toast-banner")?.textContent?.trim()).toBe(
+            t("we.NICKNAME_REROLLS_EXHAUSTED"),
+          );
+        });
+
+        // 3. FRIENDLY_NICKNAMES_INACTIVE
+        errRoom.settings.friendlyNicknames = false;
+        errHost.broadcast(errRoom, (r, peerId) => roomEngine.sanitizeRoomForPeer(r, peerId));
+        sendFromGuest({
+          type: "REROLL_NICKNAME",
+          playerId: guestPlayerId,
+          locale,
+        });
+        await vi.waitFor(() => {
+          expect(document.querySelector("#toast-banner")?.textContent?.trim()).toBe(
+            t("we.FRIENDLY_NICKNAMES_INACTIVE"),
+          );
+        });
+      }
+    } finally {
+      unmountGuest();
+      errHost.dispose();
+      hostCh.close();
+      SharedBroadcastChannel.channels.clear();
+    }
   });
 });
