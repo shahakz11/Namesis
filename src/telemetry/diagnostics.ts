@@ -14,6 +14,7 @@
 import { attachDiagnosticsModule, classifyErrorKind } from "@/telemetry/bootBridge";
 import {
   collectKnownSensitiveStrings,
+  registerFatalErrorFlushHook,
   resolveReleaseSha,
   scrubTelemetryPath,
   scrubTelemetryText,
@@ -98,6 +99,9 @@ const MAX_MESSAGE_LENGTH = 300;
 const SAFE_SCOPE_REGEX = /^[A-Za-z0-9._:-]+$/;
 
 const registeredSinks = new Set<DiagnosticSink>();
+const activeDiagnosticFlushers = new Set<() => void>();
+const sinkFlusherMap = new WeakMap<DiagnosticSink, () => void>();
+let unregisterFatalFlushHook: (() => void) | null = null;
 
 function safeReadStringProp(obj: Record<string, unknown>, key: string): string {
   try {
@@ -205,14 +209,37 @@ export function registerDiagnosticSink(sink: DiagnosticSink): () => void {
   registeredSinks.add(sink);
   return () => {
     registeredSinks.delete(sink);
+    const flusher = sinkFlusherMap.get(sink);
+    if (flusher) {
+      activeDiagnosticFlushers.delete(flusher);
+    }
   };
 }
 
 /**
- * Clears all registered diagnostic sinks (primarily for hermetic unit tests).
+ * Drains buffered unsampled warning breadcrumbs from all active production diagnostic sinks.
+ * Enforces per-session caps, deduplicates via `sentFingerprints`, and never throws.
+ */
+export function flushBufferedDiagnosticWarnings(): void {
+  for (const flush of Array.from(activeDiagnosticFlushers)) {
+    try {
+      flush();
+    } catch {
+      // benign-catch: flushing buffered diagnostic warnings must never throw
+    }
+  }
+}
+
+/**
+ * Clears all registered diagnostic sinks and flush hooks (primarily for hermetic unit tests).
  */
 export function __resetDiagnosticsForTests(): void {
   registeredSinks.clear();
+  activeDiagnosticFlushers.clear();
+  if (unregisterFatalFlushHook) {
+    unregisterFatalFlushHook();
+    unregisterFatalFlushHook = null;
+  }
 }
 
 /**
@@ -373,7 +400,42 @@ export function createDiagnosticTelemetrySink(
     };
   };
 
-  return (record: DiagnosticRecord): void => {
+  const flushBuffered = (reserveSlots = 0): void => {
+    try {
+      if (bufferedWarnings.length === 0) {
+        return;
+      }
+      if (isBrowserOffline()) {
+        return;
+      }
+      const limit = Math.max(0, maxEvents - reserveSlots);
+      const availableForWarnings = Math.max(0, limit - sessionEventCount);
+      const toFlush = availableForWarnings > 0 ? bufferedWarnings.slice(-availableForWarnings) : [];
+      const unsentWarnings: typeof bufferedWarnings = [];
+      for (const entry of toFlush) {
+        if (sessionEventCount >= limit) {
+          break;
+        }
+        if (sentFingerprints.has(entry.fingerprint)) {
+          continue;
+        }
+        if (sendTelemetryPayload(endpoint, entry.payload)) {
+          sentFingerprints.add(entry.fingerprint);
+          sessionEventCount += 1;
+        } else {
+          unsentWarnings.push(entry);
+        }
+      }
+      bufferedWarnings.length = 0;
+      if (unsentWarnings.length > 0) {
+        bufferedWarnings.push(...unsentWarnings);
+      }
+    } catch {
+      // benign-catch: flushing buffered warnings must never throw or disrupt callers
+    }
+  };
+
+  const sink: DiagnosticSink = (record: DiagnosticRecord): void => {
     try {
       if (record.level !== "error" && record.level !== "warn") {
         return;
@@ -419,28 +481,7 @@ export function createDiagnosticTelemetrySink(
 
       if (record.level === "error" && bufferedWarnings.length > 0) {
         // Reserve at least 1 slot for the triggering terminal error event.
-        const availableForWarnings = Math.max(0, maxEvents - sessionEventCount - 1);
-        const toFlush =
-          availableForWarnings > 0 ? bufferedWarnings.slice(-availableForWarnings) : [];
-        const unsentWarnings: typeof bufferedWarnings = [];
-        for (const entry of toFlush) {
-          if (sessionEventCount >= maxEvents - 1) {
-            break;
-          }
-          if (sentFingerprints.has(entry.fingerprint)) {
-            continue;
-          }
-          if (sendTelemetryPayload(endpoint, entry.payload)) {
-            sentFingerprints.add(entry.fingerprint);
-            sessionEventCount += 1;
-          } else {
-            unsentWarnings.push(entry);
-          }
-        }
-        bufferedWarnings.length = 0;
-        if (unsentWarnings.length > 0) {
-          bufferedWarnings.push(...unsentWarnings);
-        }
+        flushBuffered(1);
       }
 
       const payload = buildPayload(record, record.level, phase);
@@ -452,6 +493,15 @@ export function createDiagnosticTelemetrySink(
       // benign-catch: diagnostic telemetry sink must never throw or disrupt callers
     }
   };
+
+  const fatalFlusher = (): void => {
+    flushBuffered(0);
+  };
+  activeDiagnosticFlushers.add(fatalFlusher);
+  sinkFlusherMap.set(sink, fatalFlusher);
+  unregisterFatalFlushHook = registerFatalErrorFlushHook(flushBufferedDiagnosticWarnings);
+
+  return sink;
 }
 
 /**

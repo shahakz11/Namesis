@@ -935,6 +935,15 @@ export function createClientTransport(
         connectTimer = clearTimer(connectTimer);
 
         if (!raw.accepted) {
+          const rejectMode: TransportMode = localTabMode ? "local" : relayMode ? "relay" : "peer";
+          const safeReasonCode = raw.reasonCode
+            ? sanitizeDiagnosticCode(raw.reasonCode)
+            : undefined;
+          emitDiagnostic({
+            kind: "join_rejected",
+            mode: rejectMode,
+            ...(safeReasonCode ? { errorCode: safeReasonCode, reason: safeReasonCode } : {}),
+          });
           leftIntentionally = true;
           stopHeartbeat();
           stopRelayPolling();
@@ -1202,16 +1211,15 @@ export function createClientTransport(
       const errType = err?.type ?? "";
       const peerErrorType = sanitizeDiagnosticCode(errType);
 
-      emitDiagnostic({
-        kind: "peer_error",
-        mode: "peer",
-        source: "peer",
-        peerErrorType,
-        reconnectCount: reconnectAttempts,
-      });
-
       if (errType === "peer-unavailable" && !hasJoinedOnce) {
         if (peerUnavailableAttempts < maxPeerUnavailableRetries) {
+          emitDiagnostic({
+            kind: "peer_error",
+            mode: "peer",
+            source: "peer",
+            peerErrorType,
+            reconnectCount: reconnectAttempts,
+          });
           peerUnavailableAttempts += 1;
           connectTimer = clearTimer(connectTimer);
           closePeerResources();
@@ -1232,6 +1240,14 @@ export function createClientTransport(
           }, retryDelay);
           return;
         }
+        emitDiagnostic({
+          kind: "peer_error",
+          mode: "peer",
+          source: "peer",
+          peerErrorType,
+          reconnectCount: reconnectAttempts,
+          terminal: true,
+        });
         connectTimer = clearTimer(connectTimer);
         closePeerResources();
         setStatus("error");
@@ -1241,6 +1257,14 @@ export function createClientTransport(
         );
         return;
       }
+
+      emitDiagnostic({
+        kind: "peer_error",
+        mode: "peer",
+        source: "peer",
+        peerErrorType,
+        reconnectCount: reconnectAttempts,
+      });
 
       handleUnexpectedDisconnect({ mode: "peer", peerErrorType });
     });
