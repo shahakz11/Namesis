@@ -296,6 +296,7 @@ test.describe("Offline PWA reload E2E", () => {
 
     const pageErrors: string[] = [];
     const consoleErrors: string[] = [];
+    let isOffline = false;
     let allowExpectedOfflineHealthConsoleError = false;
 
     page.on("pageerror", (error) => {
@@ -307,6 +308,12 @@ test.describe("Offline PWA reload E2E", () => {
       const locationUrl = message.location().url;
       if (text.startsWith("Failed to load resource:")) {
         if (/\/assets\/name-insights-[a-z]+-shard-\d+/i.test(locationUrl)) {
+          return;
+        }
+        if (isOffline && /\/assets\/canvas-confetti-[^/]+\.js$/i.test(locationUrl)) {
+          return;
+        }
+        if (isOffline && /\/api\/telemetry(?:[?#]|$)/.test(locationUrl)) {
           return;
         }
         if (allowExpectedOfflineHealthConsoleError && /\/api\/health(?:[?#]|$)/.test(locationUrl)) {
@@ -376,6 +383,7 @@ test.describe("Offline PWA reload E2E", () => {
       expect(lazyAssetsUrls.some((pathname) => /\/assets\/[^/]+\.js$/i.test(pathname))).toBe(true);
 
       // 5. Switch browser context offline and execute a full page reload
+      isOffline = true;
       await context.setOffline(true);
       await page.reload({ waitUntil: "load" });
 
@@ -445,6 +453,7 @@ test.describe("Offline PWA reload E2E", () => {
       allowExpectedOfflineHealthConsoleError = false;
 
       // 10. Return online and verify offline UI clears and /api/health recovers
+      isOffline = false;
       await context.setOffline(false);
       await expect(page.locator("#header-offline-pill")).toBeHidden();
       await expect(page.locator("#header-offline-pill")).toHaveAttribute("data-offline", "false");

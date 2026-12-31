@@ -12,6 +12,7 @@
  */
 
 import { spawn } from "node:child_process";
+import { randomBytes, randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import { createServer } from "node:net";
 import { resolve } from "node:path";
@@ -31,6 +32,7 @@ const DEFAULT_REMOTE_TIMEOUT_MS = 10000;
 
 const SHUTDOWN_GRACE_MS = 3000;
 const MAX_OUTPUT_CHARS = 4000;
+const ROOM_CODE_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
 
 function parsePositiveInt(rawValue, flagName) {
   const parsed = Number.parseInt(rawValue, 10);
@@ -253,6 +255,101 @@ async function checkRootHeadEndpoint(fetchImpl, baseUrl, timeoutMs) {
   return { status: response.status, contentType };
 }
 
+function generateSmokeRoomCode() {
+  const bytes = randomBytes(8);
+  let code = "";
+  for (let i = 0; i < 8; i += 1) {
+    code += ROOM_CODE_ALPHABET[bytes[i] % ROOM_CODE_ALPHABET.length];
+  }
+  return code;
+}
+
+async function postRoomAction(fetchImpl, baseUrl, payload, timeoutMs) {
+  const targetUrl = `${baseUrl}/api/room`;
+  const response = await fetchWithTimeout(
+    fetchImpl,
+    targetUrl,
+    {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(payload),
+    },
+    timeoutMs,
+  );
+  if (response.status !== 200) {
+    throw new Error(
+      `POST /api/room (${payload.action}) returned HTTP ${response.status} (expected 200)`,
+    );
+  }
+
+  let body;
+  try {
+    body = await response.json();
+  } catch (err) {
+    throw new Error(
+      `POST /api/room (${payload.action}) returned invalid JSON: ${err instanceof Error ? err.message : String(err)}`,
+    );
+  }
+
+  if (body === null || typeof body !== "object") {
+    throw new Error(`POST /api/room (${payload.action}) returned non-object JSON payload`);
+  }
+
+  if (body.ok !== true) {
+    throw new Error(
+      `POST /api/room (${payload.action}) expected ok === true, got ${JSON.stringify(body.ok)}`,
+    );
+  }
+
+  return body;
+}
+
+async function checkRoomRoundTrip(fetchImpl, baseUrl, timeoutMs) {
+  const code = generateSmokeRoomCode();
+  const hostToken = `smoke-${randomUUID()}`;
+
+  await postRoomAction(fetchImpl, baseUrl, { action: "host_open", code, hostToken }, timeoutMs);
+
+  let pollSucceeded = false;
+  let closeError = null;
+  try {
+    const pollBody = await postRoomAction(
+      fetchImpl,
+      baseUrl,
+      { action: "host_poll", code, hostToken },
+      timeoutMs,
+    );
+    if (!Array.isArray(pollBody.messages)) {
+      throw new Error(
+        `POST /api/room (host_poll) expected messages array, got ${JSON.stringify(pollBody.messages)}`,
+      );
+    }
+    pollSucceeded = true;
+  } finally {
+    try {
+      const closeBody = await postRoomAction(
+        fetchImpl,
+        baseUrl,
+        { action: "host_close", code, hostToken },
+        timeoutMs,
+      );
+      if (closeBody.closed !== true) {
+        closeError = new Error(
+          `POST /api/room (host_close) expected closed === true, got ${JSON.stringify(closeBody.closed)}`,
+        );
+      }
+    } catch (err) {
+      closeError = err instanceof Error ? err : new Error(String(err));
+    }
+  }
+
+  if (pollSucceeded && closeError) {
+    throw closeError;
+  }
+
+  return { ok: true, closed: true };
+}
+
 export async function verifyServerEndpoints(
   baseUrl,
   { fetchImpl = globalThis.fetch, timeoutMs = DEFAULT_REMOTE_TIMEOUT_MS } = {},
@@ -260,7 +357,8 @@ export async function verifyServerEndpoints(
   const health = await checkJsonHealthEndpoint(fetchImpl, baseUrl, "/api/health", timeoutMs);
   const ready = await checkJsonHealthEndpoint(fetchImpl, baseUrl, "/api/ready", timeoutMs);
   const root = await checkRootHeadEndpoint(fetchImpl, baseUrl, timeoutMs);
-  return { health, ready, root };
+  const room = await checkRoomRoundTrip(fetchImpl, baseUrl, timeoutMs);
+  return { health, ready, root, room };
 }
 
 export async function verifyWithRetries(
@@ -437,7 +535,7 @@ export async function runLocalSmokeCheck({
       abortCheck: abortIfChildExited,
     });
     logger.log(
-      `[smoke-check] Passed local smoke check on ${baseUrl} in ${result.attempts} attempt(s) (GET /api/health, GET /api/ready, HEAD / -> ${result.root.contentType})`,
+      `[smoke-check] Passed local smoke check on ${baseUrl} in ${result.attempts} attempt(s) (GET /api/health, GET /api/ready, HEAD / -> ${result.root.contentType}, POST /api/room)`,
     );
     return { mode: "local", baseUrl, ...result };
   } catch (err) {
@@ -473,7 +571,7 @@ export async function runSmokeCheck(options = {}) {
       logger,
     });
     logger.log(
-      `[smoke-check] Passed remote smoke check on ${baseUrl} in ${result.attempts} attempt(s) (GET /api/health, GET /api/ready, HEAD / -> ${result.root.contentType})`,
+      `[smoke-check] Passed remote smoke check on ${baseUrl} in ${result.attempts} attempt(s) (GET /api/health, GET /api/ready, HEAD / -> ${result.root.contentType}, POST /api/room)`,
     );
     return { mode: "remote", baseUrl, ...result };
   }

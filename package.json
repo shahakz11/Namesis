@@ -17,6 +17,7 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "test:e2e": "playwright test",
+    "test:e2e:install": "playwright install chromium",
     "typecheck": "tsc --noEmit && tsc --noEmit -p tsconfig.server.json",
     "check:exports": "node scripts/check-internal-exports.mjs",
     "lint": "biome lint .",
