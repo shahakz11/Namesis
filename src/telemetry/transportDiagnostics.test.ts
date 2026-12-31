@@ -777,4 +777,205 @@ describe("src/telemetry/transportDiagnostics", () => {
     hostTransport.dispose();
     clientTransport.dispose();
   });
+
+  it("maps relay_write_failed and host_failover events with allowlisted metadata and 10s burst throttling", () => {
+    const records: DiagnosticRecord[] = [];
+    registerDiagnosticSink((record) => records.push(record));
+
+    let currentMs = 5_000;
+    const bridge = createTransportDiagnosticBridge({
+      now: () => currentMs,
+      attachLifecycleListeners: false,
+    });
+
+    const writeFailedEvent: TransportDiagnosticEvent = {
+      ts: 5001,
+      role: "host",
+      mode: "relay",
+      hasRoomCode: true,
+      roomIdHash: "r_1234567890abcdef",
+      kind: "relay_write_failed",
+      action: "host_broadcast",
+      httpStatus: 502,
+      errorCode: "BAD_GATEWAY",
+      rttMs: 185.5,
+      requestId: "req-rw-001",
+    };
+
+    bridge.onDiagnostic(writeFailedEvent);
+    // Burst within 10s window is throttled
+    currentMs += 2_000;
+    bridge.onDiagnostic(writeFailedEvent);
+    expect(records).toHaveLength(1);
+
+    // After 10s window elapses, same event emits again
+    currentMs += 10_000;
+    bridge.onDiagnostic(writeFailedEvent);
+    expect(records).toHaveLength(2);
+
+    const failoverErrEvent: TransportDiagnosticEvent = {
+      ts: 17_001,
+      role: "host",
+      mode: "relay",
+      hasRoomCode: true,
+      roomIdHash: "r_1234567890abcdef",
+      kind: "host_failover",
+      action: "host_transfer",
+      ok: false,
+      httpStatus: 503,
+      errorCode: "SERVICE_UNAVAILABLE",
+      rttMs: 92,
+      requestId: "req-hf-001",
+    };
+    const failoverOkEvent: TransportDiagnosticEvent = {
+      ts: 17_050,
+      role: "client",
+      mode: "relay",
+      hasRoomCode: true,
+      roomIdHash: "r_1234567890abcdef",
+      kind: "host_failover",
+      action: "host_promotion",
+      ok: true,
+      httpStatus: 200,
+      rttMs: 44,
+      requestId: "req-hf-002",
+    };
+
+    bridge.onDiagnostic(failoverErrEvent);
+    bridge.onDiagnostic(failoverErrEvent); // throttled
+    bridge.onDiagnostic(failoverOkEvent);
+
+    expect(records).toHaveLength(4);
+    expect(records[0]).toMatchObject({
+      scope: "network.transport.host",
+      level: "warn",
+      errorName: "RelayWriteFailed",
+      metadata: {
+        failureStage: "relay_write_failed",
+        transportMode: "relay",
+        action: "host_broadcast",
+        httpStatus: 502,
+        errorCode: "BAD_GATEWAY",
+        rttMs: 185.5,
+        roomIdHash: "r_1234567890abcdef",
+        requestId: "req-rw-001",
+        recoverable: true,
+      },
+    });
+    expect(records[2]).toMatchObject({
+      scope: "network.transport.host",
+      level: "error",
+      errorName: "HostFailover",
+      metadata: {
+        failureStage: "host_failover",
+        transportMode: "relay",
+        action: "host_transfer",
+        httpStatus: 503,
+        errorCode: "SERVICE_UNAVAILABLE",
+        rttMs: 92,
+        roomIdHash: "r_1234567890abcdef",
+        requestId: "req-hf-001",
+        recoverable: false,
+      },
+    });
+    expect(records[3]).toMatchObject({
+      scope: "network.transport.client",
+      level: "warn",
+      errorName: "HostFailover",
+      metadata: {
+        failureStage: "host_failover",
+        transportMode: "relay",
+        action: "host_promotion",
+        httpStatus: 200,
+        rttMs: 44,
+        roomIdHash: "r_1234567890abcdef",
+        requestId: "req-hf-002",
+        recoverable: true,
+      },
+    });
+
+    for (const record of records) {
+      for (const key of Object.keys(record.metadata)) {
+        expect(ALLOWED_KEY_SET.has(key)).toBe(true);
+      }
+    }
+
+    bridge.dispose();
+  });
+
+  it("flushes aggregated steady-state relay_rtt summaries to RUM after 20 samples and on pagehide", async () => {
+    const sendBeacon = vi.fn(() => true);
+    vi.stubGlobal("navigator", { sendBeacon });
+
+    setRumScreenPhase("room", "input");
+    const disposeRum = initRumTelemetry({
+      allowInTest: true,
+      endpoint: "/api/rum",
+      sampleRate: 1,
+      scheduleIdle: () => () => {},
+    });
+
+    const bridge = createTransportDiagnosticBridge({
+      attachLifecycleListeners: true,
+    });
+
+    for (let i = 1; i <= 20; i += 1) {
+      bridge.onDiagnostic({
+        ts: 1000 + i,
+        role: "client",
+        mode: "relay",
+        hasRoomCode: true,
+        kind: "relay_rtt",
+        action: "client_poll",
+        rttMs: i * 10,
+        ok: true,
+        httpStatus: 200,
+      });
+    }
+
+    const after20 = __getRumQueueSnapshotForTests().filter(
+      (entry) => entry.kind === "transport_rtt",
+    );
+    expect(after20).toHaveLength(1);
+    expect(after20[0]).toMatchObject({
+      kind: "transport_rtt",
+      role: "client",
+      mode: "relay",
+      metric: "relay",
+      count: 20,
+      minMs: 10,
+      maxMs: 200,
+    });
+
+    // Partial window flushes on pagehide via flushRum / sendBeacon
+    bridge.onDiagnostic({
+      ts: 2001,
+      role: "host",
+      mode: "relay",
+      hasRoomCode: true,
+      kind: "relay_rtt",
+      action: "host_poll",
+      rttMs: 55,
+      ok: true,
+      httpStatus: 200,
+    });
+    window.dispatchEvent(new Event("pagehide"));
+
+    expect(sendBeacon).toHaveBeenCalled();
+    const lastBeaconCall = sendBeacon.mock.calls[sendBeacon.mock.calls.length - 1] as
+      | [string, unknown]
+      | undefined;
+    const rawBody = lastBeaconCall?.[1];
+    const beaconPayload =
+      typeof rawBody === "string"
+        ? rawBody
+        : rawBody instanceof Blob
+          ? await rawBody.text()
+          : String(rawBody);
+    expect(beaconPayload).toContain("transport_rtt");
+    expect(beaconPayload).toContain('"role":"host"');
+
+    bridge.dispose();
+    disposeRum();
+  });
 });
