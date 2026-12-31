@@ -95,10 +95,14 @@ export function createDailyChallengeComparisonCard(
 
   const ariaLabel =
     outcome === "win"
-      ? t("dailyComp.winAria", { delta: formattedDelta })
+      ? absDelta === 1
+        ? t("dailyComp.winAriaOne")
+        : t("dailyComp.winAria", { delta: formattedDelta })
       : outcome === "tie"
         ? t("dailyComp.tieAria", { target: formattedTarget })
-        : t("dailyComp.lossAria", { delta: formattedDelta });
+        : absDelta === 1
+          ? t("dailyComp.lossAriaOne")
+          : t("dailyComp.lossAria", { delta: formattedDelta });
 
   return el(
     "div",

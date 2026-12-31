@@ -299,6 +299,8 @@ export function createInputScreen(
       ? Math.max(1, Math.ceil(initialRoom.roundTotalDurationMs / 1000))
       : Math.max(1, Math.round(initialRoom.settings.roundDurationSec));
   const initialSecs = Math.max(0, Math.ceil(initialRoom.roundRemainingMs / 1000));
+  const formatTimerValueText = (secs: number): string =>
+    secs === 1 ? t("input.timerValueTextOne") : t("input.timerValueText", { secs });
 
   const timerProgressBar = el(
     "div",
@@ -311,7 +313,7 @@ export function createInputScreen(
         "aria-valuemin": "0",
         "aria-valuemax": String(initialMaxSecs),
         "aria-valuenow": String(initialSecs),
-        "aria-valuetext": t("input.timerValueText", { secs: initialSecs }),
+        "aria-valuetext": formatTimerValueText(initialSecs),
       },
     },
     timerBarFill,
@@ -2252,7 +2254,7 @@ export function createInputScreen(
     if (secs !== lastAriaSecs) {
       lastAriaSecs = secs;
       timerProgressBar.setAttribute("aria-valuenow", String(secs));
-      timerProgressBar.setAttribute("aria-valuetext", t("input.timerValueText", { secs }));
+      timerProgressBar.setAttribute("aria-valuetext", formatTimerValueText(secs));
     }
 
     const rawScale = totalMs > 0 ? Math.max(0, Math.min(1, latestRemainingMs / totalMs)) : 0;
@@ -2437,10 +2439,12 @@ export function createInputScreen(
       ? displayPlayers.filter((p) => submittedSet.has(p.id)).length
       : submittedCount;
     const nextCounterText = isSoloMode
-      ? t("input.submittedCounterBots", {
-          submitted: displaySubmittedCount,
-          total: displayPlayers.length,
-        })
+      ? displayPlayers.length === 1
+        ? t("input.submittedCounterBotsOne", { submitted: displaySubmittedCount })
+        : t("input.submittedCounterBots", {
+            submitted: displaySubmittedCount,
+            total: displayPlayers.length,
+          })
       : t("input.submittedCounterPlayers", {
           submitted: displaySubmittedCount,
           total: displayPlayers.length,
@@ -2451,10 +2455,12 @@ export function createInputScreen(
     }
 
     latestSubmittedCountHintText = isSoloMode
-      ? t("input.submittedHintBots", {
-          submitted: displaySubmittedCount,
-          total: displayPlayers.length,
-        })
+      ? displayPlayers.length === 1
+        ? t("input.submittedHintBotsOne", { submitted: displaySubmittedCount })
+        : t("input.submittedHintBots", {
+            submitted: displaySubmittedCount,
+            total: displayPlayers.length,
+          })
       : t("input.submittedHintPlayers", {
           submitted: displaySubmittedCount,
           total: displayPlayers.length,

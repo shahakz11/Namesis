@@ -5807,7 +5807,9 @@ export function createSessionController(shell: AppShellContext): SessionControll
         headerSpectatorCountLabel.textContent = t("nav.specs", { count: spectatorCount });
         headerSpectatorPill.setAttribute(
           "aria-label",
-          t("nav.specsAria", { count: spectatorCount }),
+          spectatorCount === 1
+            ? t("nav.specsOneAria")
+            : t("nav.specsAria", { count: spectatorCount }),
         );
       } else {
         headerSpectatorCountLabel.textContent = "";
