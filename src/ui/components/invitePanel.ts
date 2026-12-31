@@ -10,7 +10,15 @@ import { Check, Copy, Eye, EyeOff, Lock, LockOpen, QrCode, Share2, TriangleAlert
 import { getLocale, t } from "@/i18n";
 import { buildInviteUrl, isLocalhostUrl } from "@/network/url";
 import type { GameCountry, UiLocale } from "@/types";
-import { copyToClipboard, el, icon, type LucideIconNode, shareOrCopy } from "../dom";
+import {
+  copyToClipboard,
+  el,
+  icon,
+  type LucideIconNode,
+  renderMaskedValue,
+  shareOrCopy,
+  syncSwitchButton,
+} from "../dom";
 import { createShareActionRow, supportsNativeWebShare } from "../shareIntents";
 
 const COPY_FEEDBACK_MS = 2000;
@@ -148,18 +156,17 @@ export function createInvitePanel(options: InvitePanelOptions): InvitePanelHandl
   });
 
   const syncCodeMaskUi = (): void => {
+    codeText.removeAttribute("aria-label");
     if (currentHideRoomCode) {
-      codeText.textContent = "••••";
+      codeText.replaceChildren(renderMaskedValue("••••", t("vHcMaskA")));
       codeText.className =
         "text-4xl sm:text-5xl font-black tracking-[0.3em] text-amber-300 select-none leading-none";
       codeText.dataset.masked = "true";
-      codeText.setAttribute("aria-label", t("vHcMaskA"));
     } else {
-      codeText.textContent = currentRoomCode;
+      codeText.replaceChildren(currentRoomCode);
       codeText.className =
         "text-4xl sm:text-5xl font-black tracking-[0.22em] text-amber-300 select-all leading-none";
       delete codeText.dataset.masked;
-      codeText.removeAttribute("aria-label");
     }
   };
   syncCodeMaskUi();
@@ -457,8 +464,10 @@ export function createInvitePanel(options: InvitePanelOptions): InvitePanelHandl
   const syncLockToggleUi = (): void => {
     if (lockToggleBtn) {
       const lockLabel = t("nav.lockRoom");
-      lockToggleBtn.setAttribute("aria-checked", String(currentLocked));
-      lockToggleBtn.setAttribute("aria-label", lockLabel);
+      syncSwitchButton(lockToggleBtn, {
+        checked: currentLocked,
+        ariaLabel: lockLabel,
+      });
       lockToggleBtn.dataset.roomLocked = String(currentLocked);
       lockToggleBtn.className = currentLocked
         ? "w-full min-h-[44px] px-3.5 py-2 rounded-2xl border border-amber-400/55 bg-amber-400/15 hover:bg-amber-400/20 text-amber-100 flex items-center justify-between gap-3 transition"
@@ -522,8 +531,11 @@ export function createInvitePanel(options: InvitePanelOptions): InvitePanelHandl
   const syncSpectatorsToggleUi = (): void => {
     if (!spectatorsToggleBtn) return;
     const on = currentAllowSpectators;
-    spectatorsToggleBtn.setAttribute("aria-checked", String(on));
-    spectatorsToggleBtn.setAttribute("aria-label", on ? t("vSp1") : t("vSp0"));
+    const spectatorsLabel = t("vSp");
+    syncSwitchButton(spectatorsToggleBtn, {
+      checked: on,
+      ariaLabel: spectatorsLabel,
+    });
     spectatorsToggleBtn.dataset.allowSpectators = String(on);
     spectatorsToggleBtn.className = `w-full min-h-[44px] px-3.5 py-2 rounded-2xl border flex items-center justify-between gap-3 transition ${
       on
@@ -535,7 +547,7 @@ export function createInvitePanel(options: InvitePanelOptions): InvitePanelHandl
       "span",
       { className: "flex items-center gap-2 text-sm font-bold" },
       icon(on ? Eye : EyeOff, `w-4 h-4 shrink-0 ${on ? "text-cyan-300" : "text-slate-400"}`),
-      el("span", { text: t("vSp") }),
+      el("span", { text: spectatorsLabel }),
     );
     const track = el(
       "span",
@@ -575,8 +587,10 @@ export function createInvitePanel(options: InvitePanelOptions): InvitePanelHandl
   const syncHideCodeToggleUi = (): void => {
     if (hideCodeToggleBtn) {
       const hideLabel = t("vHc");
-      hideCodeToggleBtn.setAttribute("aria-checked", String(currentHideRoomCode));
-      hideCodeToggleBtn.setAttribute("aria-label", hideLabel);
+      syncSwitchButton(hideCodeToggleBtn, {
+        checked: currentHideRoomCode,
+        ariaLabel: hideLabel,
+      });
       hideCodeToggleBtn.dataset.hideRoomCode = String(currentHideRoomCode);
       hideCodeToggleBtn.className = currentHideRoomCode
         ? "w-full min-h-[44px] px-3.5 py-2 rounded-2xl border border-amber-400/55 bg-amber-400/15 hover:bg-amber-400/20 text-amber-100 flex items-center justify-between gap-3 transition"

@@ -90,7 +90,6 @@ export function openStatsBackupModal(
     className: "block font-mono text-xs text-slate-200 truncate select-all",
     attrs: {
       dir: getLocaleDir(),
-      "aria-label": t("modals.backup.transferCodeValueAria"),
     },
     text: t("modals.backup.generatingCode"),
   });
@@ -533,8 +532,12 @@ export function openStatsBackupModal(
         "div",
         {
           className:
-            "flex-1 min-w-0 min-h-[44px] flex items-center bg-[#090B1A] border border-white/10 rounded-xl px-3 py-2 overflow-hidden",
+            "relative flex-1 min-w-0 min-h-[44px] flex items-center bg-[#090B1A] border border-white/10 rounded-xl px-3 py-2 overflow-hidden",
         },
+        el("span", {
+          className: "sr-only",
+          text: t("modals.backup.transferCodeValueAria"),
+        }),
         codeValueEl,
       ),
       copyCodeBtn,

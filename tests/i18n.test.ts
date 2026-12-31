@@ -600,8 +600,6 @@ describe("screens, modals, and country metadata i18n migration", () => {
       { visibleKey: "nav.locked", ariaKey: "nav.lockedAria" },
       { visibleKey: "nav.open", ariaKey: "nav.openAria" },
       { visibleKey: "vCp", ariaKey: "vCpA" },
-      { visibleKey: "vSp", ariaKey: "vSp1" },
-      { visibleKey: "vSp", ariaKey: "vSp0" },
       { visibleKey: "lobby.makeHost", ariaKey: "lobby.makeHostAria" },
       { visibleKey: "lobby.transferConfirmBtn", ariaKey: "lobby.transferConfirmAria" },
       { visibleKey: "lobby.transferCancelBtn", ariaKey: "lobby.transferCancelAria" },
