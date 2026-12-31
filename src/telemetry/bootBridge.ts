@@ -37,6 +37,7 @@ import {
   recordChunkLoad as recordChunkLoadToState,
   setRumScreenPhase as setRumScreenPhaseState,
 } from "./rumState";
+import { collectKnownSensitiveStrings } from "./sensitiveValues";
 import { nowRelativeMs, sendTelemetryPayload } from "./transport";
 
 export const MAX_BOOT_TELEMETRY_QUEUE_SIZE = 20;
@@ -308,7 +309,7 @@ function sendInlineClientErrorBeacon(input: ReportClientErrorInput): boolean {
       return false;
     }
 
-    const sensitiveValues = input.extraSensitiveValues;
+    const sensitiveValues = collectKnownSensitiveStrings(input.extraSensitiveValues);
     const extracted = extractFallbackErrorDetails(input);
     const name =
       scrubTelemetryString(extracted.name, MAX_TELEMETRY_NAME_LENGTH, { sensitiveValues }) ||
@@ -417,11 +418,24 @@ export function reportDiagnostic(
   return null;
 }
 
+export function hasSentInlineClientErrorFingerprint(fingerprint: string): boolean {
+  return fallbackSentFingerprints.has(fingerprint);
+}
+
+function shouldSendInlineClientError(input: ReportClientErrorInput): boolean {
+  return (
+    input.kind === "preload_error" ||
+    input.kind === "mount_error" ||
+    input.kind === "boot_timeout" ||
+    input.phase === "boot"
+  );
+}
+
 export function reportClientError(input: ReportClientErrorInput): boolean {
   if (errorReporterHandler) {
     return errorReporterHandler(input);
   }
-  if (input.kind === "preload_error") {
+  if (shouldSendInlineClientError(input)) {
     return sendInlineClientErrorBeacon(input);
   }
   enqueueBootTelemetry({ kind: "error", input });

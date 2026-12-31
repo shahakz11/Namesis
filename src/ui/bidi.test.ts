@@ -19,7 +19,10 @@ import {
   isolateUiLocaleText,
   renderCanonicalizedName,
 } from "./bidi";
-import { buildNameInsightsBody, createNameInsightsCard } from "./components/nameInsightsCard";
+import {
+  buildNameInsightsBody,
+  createNameInsightsCard,
+} from "./components/nameInsights/nameInsightsCard";
 import { createSoloCareerStrip } from "./components/soloCareerStrip";
 import { decorativeIcon, decorativeSeparator } from "./dom";
 import { createCountdownScreen } from "./screens/countdown";
@@ -729,7 +732,7 @@ describe("bidi helpers split (UI-locale vs. country-name)", () => {
       "screens/countdown.ts",
       "screens/results.ts",
       "screens/podium.ts",
-      "components/nameInsightsCard.ts",
+      "components/nameInsights/nameInsightsCard.ts",
       "components/soloCareerStrip.ts",
     ] as const;
 
@@ -775,7 +778,10 @@ describe("bidi helpers split (UI-locale vs. country-name)", () => {
       }
 
       // nameInsightsCard.ts must not hardcode lang="en" on the role="group" switcher container
-      const insightsSource = readFileSync(resolve(uiDir, "components/nameInsightsCard.ts"), "utf8");
+      const insightsSource = readFileSync(
+        resolve(uiDir, "components/nameInsights/nameInsightsCard.ts"),
+        "utf8",
+      );
       expect(insightsSource).not.toMatch(/role:\s*"group"[\s\S]{0,120}lang:\s*"en"/);
     });
 

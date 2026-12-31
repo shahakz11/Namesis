@@ -6,7 +6,7 @@ import {
   initRumTelemetry,
 } from "@/telemetry/rum";
 import { setRumScreenPhase } from "@/telemetry/rumState";
-import { createLazyModuleLoader } from "@/ui/lazyModules";
+import { createLazyModuleLoader } from "@/ui/lazyLoader";
 
 describe("RUM instrumentation for lazy modules and name-insights shards", () => {
   let disposeRum: (() => void) | null = null;

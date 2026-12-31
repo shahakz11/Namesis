@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { nowRelativeMs, sendTelemetryPayload } from "./transport";
+import { MAX_TELEMETRY_TS_MS } from "../../shared/telemetry.js";
+import { isBrowserOffline, nowRelativeMs, sendTelemetryPayload } from "./transport";
 
 async function readBeaconBlob(data: BodyInit | null | undefined): Promise<string> {
   if (typeof data === "string") return data;
@@ -19,6 +20,7 @@ async function readBeaconBlob(data: BodyInit | null | undefined): Promise<string
 
 describe("src/telemetry/transport", () => {
   const originalSendBeacon = Object.getOwnPropertyDescriptor(navigator, "sendBeacon");
+  const originalOnLine = Object.getOwnPropertyDescriptor(navigator, "onLine");
   const originalFetch = globalThis.fetch;
 
   afterEach(() => {
@@ -28,6 +30,11 @@ describe("src/telemetry/transport", () => {
       Object.defineProperty(navigator, "sendBeacon", originalSendBeacon);
     } else {
       delete (navigator as { sendBeacon?: unknown }).sendBeacon;
+    }
+    if (originalOnLine) {
+      Object.defineProperty(navigator, "onLine", originalOnLine);
+    } else {
+      delete (navigator as { onLine?: unknown }).onLine;
     }
     globalThis.fetch = originalFetch;
   });
@@ -40,6 +47,18 @@ describe("src/telemetry/transport", () => {
 
     it("clamps negative performance.now() values to 0", () => {
       vi.spyOn(performance, "now").mockReturnValue(-42.5);
+      expect(nowRelativeMs()).toBe(0);
+    });
+
+    it("clamps performance.now() values above MAX_TELEMETRY_TS_MS to MAX_TELEMETRY_TS_MS", () => {
+      vi.spyOn(performance, "now").mockReturnValue(MAX_TELEMETRY_TS_MS + 90_000);
+      expect(nowRelativeMs()).toBe(MAX_TELEMETRY_TS_MS);
+    });
+
+    it("returns 0 when performance.now() returns a non-finite value", () => {
+      vi.spyOn(performance, "now").mockReturnValue(Number.NaN);
+      expect(nowRelativeMs()).toBe(0);
+      vi.spyOn(performance, "now").mockReturnValue(Number.POSITIVE_INFINITY);
       expect(nowRelativeMs()).toBe(0);
     });
 
@@ -57,7 +76,62 @@ describe("src/telemetry/transport", () => {
     });
   });
 
+  describe("isBrowserOffline", () => {
+    it("returns true only when navigator.onLine is explicitly false", () => {
+      Object.defineProperty(navigator, "onLine", {
+        configurable: true,
+        value: false,
+      });
+      expect(isBrowserOffline()).toBe(true);
+
+      Object.defineProperty(navigator, "onLine", {
+        configurable: true,
+        value: true,
+      });
+      expect(isBrowserOffline()).toBe(false);
+
+      Object.defineProperty(navigator, "onLine", {
+        configurable: true,
+        value: undefined,
+      });
+      expect(isBrowserOffline()).toBe(false);
+    });
+
+    it("treats missing navigator or throwing navigator.onLine getter as online", () => {
+      vi.stubGlobal("navigator", undefined);
+      expect(isBrowserOffline()).toBe(false);
+      vi.unstubAllGlobals();
+
+      Object.defineProperty(navigator, "onLine", {
+        configurable: true,
+        get: () => {
+          throw new Error("Restricted navigator");
+        },
+      });
+      expect(() => isBrowserOffline()).not.toThrow();
+      expect(isBrowserOffline()).toBe(false);
+    });
+  });
+
   describe("sendTelemetryPayload", () => {
+    it("returns false early when offline without invoking sendBeacon or fetch", () => {
+      Object.defineProperty(navigator, "onLine", {
+        configurable: true,
+        value: false,
+      });
+      const beaconSpy = vi.fn(() => true);
+      const fetchSpy = vi.fn();
+      Object.defineProperty(navigator, "sendBeacon", {
+        configurable: true,
+        value: beaconSpy,
+      });
+      globalThis.fetch = fetchSpy as unknown as typeof fetch;
+
+      expect(sendTelemetryPayload("/api/telemetry", { v: 1 })).toBe(false);
+      expect(beaconSpy).not.toHaveBeenCalled();
+      expect(fetchSpy).not.toHaveBeenCalled();
+    });
+
     it("returns false without throwing for unserializable or circular payloads", () => {
       const beaconSpy = vi.fn(() => true);
       const fetchSpy = vi.fn();

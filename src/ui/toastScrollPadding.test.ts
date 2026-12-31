@@ -5,9 +5,9 @@ import { resolve } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createRoomState } from "@/engine/room";
 import type { Player } from "@/types";
-import { createToastController } from "./app";
 import { openHowToPlayModal } from "./modals";
 import { createLobbyScreen } from "./screens/lobby";
+import { createToastController } from "./shell/toastController";
 
 function makePlayer(overrides: Partial<Player> & { id: string; nickname: string }): Player {
   return {

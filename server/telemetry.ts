@@ -5,6 +5,7 @@ import {
   MAX_TELEMETRY_METADATA_VALUE_LENGTH,
   MAX_TELEMETRY_NAME_LENGTH,
   MAX_TELEMETRY_STACK_LENGTH,
+  MAX_TELEMETRY_TS_MS,
   SAFE_RELEASE_REGEX,
   SAFE_REQUEST_ID_REGEX,
   SAFE_ROOM_ID_HASH_REGEX,
@@ -88,8 +89,6 @@ const ALLOWED_KEYS: ReadonlySet<string> = new Set([
   "metadata",
 ]);
 
-const MAX_TS_MS = 86_400_000 * 7;
-
 const telemetryRateLimiter = createSlidingWindowRateLimiter({
   windowMs: TELEMETRY_RATE_LIMIT_WINDOW_MS,
   maxRequests: TELEMETRY_RATE_LIMIT_MAX_REQUESTS,
@@ -163,11 +162,12 @@ export function validateTelemetryPayload(
     return { ok: false, error: "INVALID_PATH" };
   }
   const rawTs = raw["ts"];
-  if (
-    rawTs !== undefined &&
-    (typeof rawTs !== "number" || !Number.isFinite(rawTs) || rawTs < 0 || rawTs > MAX_TS_MS)
-  ) {
-    return { ok: false, error: "INVALID_TIMESTAMP" };
+  let ts: number | undefined;
+  if (rawTs !== undefined) {
+    if (typeof rawTs !== "number" || !Number.isFinite(rawTs) || rawTs < 0) {
+      return { ok: false, error: "INVALID_TIMESTAMP" };
+    }
+    ts = Math.min(Math.round(rawTs), MAX_TELEMETRY_TS_MS);
   }
 
   const rawScope = raw["scope"];
@@ -268,7 +268,7 @@ export function validateTelemetryPayload(
       phase: phase as TelemetryAppPhase,
       release: release.trim(),
       ...(path ? { path } : {}),
-      ...(rawTs !== undefined ? { ts: Math.round(rawTs) } : {}),
+      ...(ts !== undefined ? { ts } : {}),
       ...(scope !== undefined ? { scope } : {}),
       ...(level !== undefined ? { level } : {}),
       ...(metadata !== undefined ? { metadata } : {}),

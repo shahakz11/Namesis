@@ -27,17 +27,14 @@ import { mountNamesisApp } from "./app";
 import * as avatarPicker from "./components/avatarPicker";
 import * as dailyChallengeBanner from "./components/dailyChallengeBanner";
 import * as hostStatusBanner from "./components/hostStatusBanner";
-import * as nameInsightsCard from "./components/nameInsightsCard";
+import * as nameInsightsCard from "./components/nameInsights/nameInsightsCard";
 import * as reactions from "./components/reactions";
 import * as soloCareerStrip from "./components/soloCareerStrip";
 import { openExitConfirmModal } from "./exitConfirmDialog";
 import * as hostTransportBridge from "./hostTransportBridge";
-import {
-  countdownScreenLoader,
-  modalsLoader,
-  registerLoadedDeferredModules,
-  resetLoadedDeferredModules,
-} from "./lazyModules";
+import { registerLoadedDeferredModules, resetLoadedDeferredModules } from "./lazyModules";
+import { modalsLoader } from "./loaders/componentLoaders";
+import { countdownScreenLoader } from "./loaders/screenLoaders";
 import * as modals from "./modals";
 import * as pwaInstall from "./pwaInstall";
 import * as countdown from "./screens/countdown";

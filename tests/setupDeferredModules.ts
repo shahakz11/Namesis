@@ -95,7 +95,7 @@ beforeAll(async () => {
     import("@/ui/hostTransportBridge"),
     import("@/network/clientTransport"),
     import("@/ui/components/avatarPicker"),
-    import("@/ui/components/nameInsightsCard"),
+    import("@/ui/components/nameInsights/nameInsightsCard"),
     import("@/data/nameInsights"),
     import("@/engine/scoring"),
     import("@/engine/database"),

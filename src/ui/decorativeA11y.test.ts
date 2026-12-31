@@ -16,7 +16,7 @@ import type { RoundResult } from "@/types";
 import { mountNamesisApp } from "./app";
 import { createDailyChallengeComparisonCard } from "./components/dailyChallengeComparison";
 import { createImportedPresetBanner } from "./components/importedPresetBanner";
-import { createNameInsightsCard } from "./components/nameInsightsCard";
+import { createNameInsightsCard } from "./components/nameInsights/nameInsightsCard";
 import { createSoloCareerStrip } from "./components/soloCareerStrip";
 import { decorativeIcon, decorativeSeparator } from "./dom";
 import { openDailyHubModal, openHowToPlayModal } from "./modals";

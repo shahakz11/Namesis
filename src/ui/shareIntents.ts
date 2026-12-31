@@ -215,10 +215,10 @@ export function createShareActionRow(options: ShareActionRowOptions): ShareActio
   let copyResetTimer: number | null = null;
 
   const sizeClasses = compact
-    ? "min-h-[44px] min-w-[44px] rounded-xl px-2.5 py-2 text-xs sm:text-sm font-bold"
-    : "min-h-[48px] min-w-[44px] rounded-2xl px-3.5 py-2.5 text-sm font-bold";
+    ? "min-h-[44px] min-w-[44px] rounded-xl px-2 sm:px-2.5 py-2 gap-1 sm:gap-1.5 text-xs sm:text-sm font-bold"
+    : "min-h-[48px] min-w-[44px] rounded-2xl px-3.5 py-2.5 gap-1.5 text-sm font-bold";
 
-  const baseBtnClasses = `${sizeClasses} inline-flex items-center justify-center gap-1.5 transition active:scale-[0.98] whitespace-nowrap`;
+  const baseBtnClasses = `${sizeClasses} inline-flex items-center justify-center transition active:scale-[0.98] whitespace-nowrap`;
 
   const launchChannel = async (channel: ShareChannel): Promise<void> => {
     const payload = options.getPayload();
@@ -398,7 +398,7 @@ export function createShareActionRow(options: ShareActionRowOptions): ShareActio
     ? options.columns === 2
       ? "w-full grid grid-cols-2 gap-2"
       : "w-full grid grid-cols-2 sm:grid-cols-4 gap-2.5"
-    : "w-full grid grid-cols-3 gap-2";
+    : "w-full grid grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto] sm:grid-cols-3 gap-1.5 sm:gap-2";
 
   const element = el(
     "div",

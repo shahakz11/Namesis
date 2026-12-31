@@ -24,10 +24,11 @@ import {
 } from "@/network/rulePresets";
 import type { RoomState } from "@/types";
 import { getActiveAnnouncerElement } from "./announcer";
-import { mountNamesisApp, type ToastOptions } from "./app";
+import { mountNamesisApp } from "./app";
 import { createImportedPresetBanner } from "./components/importedPresetBanner";
-import { importedPresetBannerLoader } from "./lazyModules";
+import { importedPresetBannerLoader } from "./loaders/componentLoaders";
 import { createLobbyScreen } from "./screens/lobby";
+import type { ToastOptions } from "./shell/toastController";
 
 function makeCustomHostRoom(
   country: "IL" | "US" = "US",

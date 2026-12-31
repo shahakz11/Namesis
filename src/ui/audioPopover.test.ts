@@ -9,7 +9,7 @@ import {
 } from "@/audio";
 import { resetI18nForTests, setLocale } from "@/i18n";
 import { mountNamesisApp } from "./app";
-import { audioLoader } from "./lazyModules";
+import { audioLoader } from "./loaders/engineLoaders";
 
 vi.mock("qrcode", () => ({
   default: { toCanvas: vi.fn(async () => {}) },
@@ -203,6 +203,67 @@ describe("Floating Dual-Channel Audio Popover & Host/Solo Music Phase Wiring", (
       ).toBe("true");
     } finally {
       dispose2();
+    }
+  });
+
+  it("traps Tab and Shift+Tab focus inside #audio-popover, closes on focusout outside audioAnchor, and marks the Alt+M keycap aria-hidden", () => {
+    const dispose = mountNamesisApp(root);
+    try {
+      const muteBtn = root.querySelector<HTMLButtonElement>("#btn-mute")!;
+      const popover = root.querySelector<HTMLElement>("#audio-popover")!;
+      const closeBtn = root.querySelector<HTMLButtonElement>("#btn-audio-popover-close")!;
+      const muteAllBtn = root.querySelector<HTMLButtonElement>("#btn-audio-mute-all")!;
+      const sfxSlider = root.querySelector<HTMLInputElement>("#slider-audio-sfx")!;
+      const helpBtn = root.querySelector<HTMLButtonElement>("#btn-how-to-play")!;
+
+      // Alt+M shortcut badge uses shortcutKeycap with aria-hidden and .host-shortcut-hint
+      const kbd = muteAllBtn.querySelector("kbd");
+      expect(kbd).not.toBeNull();
+      expect(kbd?.textContent).toBe("Alt+M");
+      expect(kbd?.getAttribute("aria-hidden")).toBe("true");
+      expect(kbd?.getAttribute("dir")).toBe("ltr");
+      expect(kbd?.classList.contains("host-shortcut-hint")).toBe(true);
+      expect(kbd?.dataset.singleKeyShortcut).toBeUndefined();
+
+      // Open popover
+      muteBtn.click();
+      expect(popover.hidden).toBe(false);
+      expect(document.activeElement).toBe(muteAllBtn);
+
+      // Tab from last focusable (#slider-audio-sfx) wraps to first (#btn-audio-popover-close)
+      sfxSlider.focus();
+      const tabEv = new KeyboardEvent("keydown", {
+        key: "Tab",
+        bubbles: true,
+        cancelable: true,
+      });
+      sfxSlider.dispatchEvent(tabEv);
+      expect(tabEv.defaultPrevented).toBe(true);
+      expect(document.activeElement).toBe(closeBtn);
+
+      // Shift+Tab from first focusable (#btn-audio-popover-close) wraps to last (#slider-audio-sfx)
+      const shiftTabEv = new KeyboardEvent("keydown", {
+        key: "Tab",
+        shiftKey: true,
+        bubbles: true,
+        cancelable: true,
+      });
+      closeBtn.dispatchEvent(shiftTabEv);
+      expect(shiftTabEv.defaultPrevented).toBe(true);
+      expect(document.activeElement).toBe(sfxSlider);
+
+      // Focusout with null relatedTarget (e.g. clicking non-focusable popover text) keeps popover open
+      popover.dispatchEvent(new FocusEvent("focusout", { bubbles: true, relatedTarget: null }));
+      expect(popover.hidden).toBe(false);
+
+      // Focusout to an element outside audioAnchor closes popover without stealing focus
+      helpBtn.focus();
+      popover.dispatchEvent(new FocusEvent("focusout", { bubbles: true, relatedTarget: helpBtn }));
+      expect(popover.hidden).toBe(true);
+      expect(muteBtn.getAttribute("aria-expanded")).toBe("false");
+      expect(document.activeElement).toBe(helpBtn);
+    } finally {
+      dispose();
     }
   });
 
