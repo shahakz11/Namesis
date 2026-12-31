@@ -116,7 +116,8 @@ describe("Daily Hub Archive unplayed filter, quick-launch, and Archive Podium ch
         'button[data-date-key="2026-01-04"]',
       )!;
       expect(completedCellAfter.dataset["archiveDimmed"]).toBe("true");
-      expect(completedCellAfter.className).toContain("opacity-35");
+      expect(completedCellAfter.className).toContain("namesis-muted-tile");
+      expect(completedCellAfter.className).not.toMatch(/\bopacity-/);
       expect(unplayedCellAfter.dataset["archiveDimmed"]).toBe("false");
       // Selection automatically shifts off completed Jan 5 to unplayed Jan 4
       expect(unplayedCellAfter.getAttribute("aria-pressed")).toBe("true");
