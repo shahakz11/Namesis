@@ -162,6 +162,32 @@
       ]
     },
     {
+      "source": "/sw-offline-pack.js",
+      "headers": [
+        {
+          "key": "Content-Type",
+          "value": "application/javascript; charset=utf-8"
+        },
+        {
+          "key": "Cache-Control",
+          "value": "no-cache"
+        }
+      ]
+    },
+    {
+      "source": "/offline-pack.json",
+      "headers": [
+        {
+          "key": "Content-Type",
+          "value": "application/json; charset=utf-8"
+        },
+        {
+          "key": "Cache-Control",
+          "value": "no-cache"
+        }
+      ]
+    },
+    {
       "source": "/workbox-(.*)\\.js",
       "headers": [
         {
@@ -186,7 +212,7 @@
   ],
   "rewrites": [
     {
-      "source": "/((?!assets/|api(?:/|$)|robots\\.txt$|sitemap\\.xml$|sw\\.js$|workbox(?:-[^/]+)?\\.js$).*)",
+      "source": "/((?!assets/|api(?:/|$)|robots\\.txt$|sitemap\\.xml$|sw\\.js$|sw-offline-pack\\.js$|offline-pack\\.json$|workbox(?:-[^/]+)?\\.js$).*)",
       "destination": "/index.html"
     }
   ]

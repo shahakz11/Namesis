@@ -668,6 +668,176 @@ function releaseShaHtmlPlugin(releaseSha: string): Plugin {
   };
 }
 
+const OFFLINE_PACK_CACHE_NAME = "namesis-offline-pack-v1";
+const OFFLINE_PACK_CACHE_PREFIX = "namesis-offline-pack-";
+const OFFLINE_PACK_FILENAME = "offline-pack.json";
+const SW_OFFLINE_PACK_FILENAME = "sw-offline-pack.js";
+
+const OFFLINE_PACK_PWA_ICONS = ["icon-192.png", "icon-512.png", "apple-touch-icon.png"] as const;
+
+const OFFLINE_PACK_ROOT_CHUNK_PATTERNS: readonly RegExp[] = [
+  /^assets\/sessionController-[^/]+\.js$/,
+  /^assets\/lobby-[^/]+\.js$/,
+  /^assets\/countdown-[^/]+\.js$/,
+  /^assets\/input-[^/]+\.js$/,
+  /^assets\/results-[^/]+\.js$/,
+  /^assets\/podium-[^/]+\.js$/,
+  /^assets\/modals-[^/]+\.js$/,
+  /^assets\/room-[^/]+\.js$/,
+  /^assets\/constraints-[^/]+\.js$/,
+  /^assets\/scoring-[^/]+\.js$/,
+  /^assets\/bots-[^/]+\.js$/,
+  /^assets\/database-[^/]+\.js$/,
+  /^assets\/daily-[^/]+\.js$/,
+  /^assets\/normalize-[^/]+\.js$/,
+  /^assets\/names-db-(?!us-)[^/]+\.js$/,
+  /^assets\/en-[^/]+\.js$/,
+  /^assets\/deferredHe-[^/]+\.js$/,
+  /^assets\/deferredEn-[^/]+\.js$/,
+  /^assets\/dailyChallengeBanner-[^/]+\.js$/,
+  /^assets\/dailyArchive-[^/]+\.js$/,
+  /^assets\/soloCareerStrip-[^/]+\.js$/,
+  /^assets\/scorecardShareButton-[^/]+\.js$/,
+  /^assets\/shareIntents-[^/]+\.js$/,
+  /^assets\/confetti-[^/]+\.js$/,
+  /^assets\/canvas-confetti-[^/]+\.js$/,
+  /^assets\/audio-[^/]+\.js$/,
+  /^assets\/calibration-[^/]+\.js$/,
+  /^assets\/matchRecorder-[^/]+\.js$/,
+  /^assets\/namesLoader-[^/]+\.js$/,
+  /^assets\/countryMeta-[^/]+\.js$/,
+  /^assets\/roundBadges-[^/]+\.js$/,
+  /^assets\/stickyOffsetObserver-[^/]+\.js$/,
+  /^assets\/bidi-[^/]+\.js$/,
+  /^assets\/lucide-deferred-[^/]+\.js$/,
+  /^assets\/rolldown-runtime-[^/]+\.js$/,
+  /^assets\/refresh-cw-[^/]+\.js$/,
+  /^assets\/triangle-exclamation-point-[^/]+\.js$/,
+];
+
+const OFFLINE_PACK_EXCLUDED_PATTERNS: readonly RegExp[] = [
+  /\.map$/i,
+  /\.bin$/i,
+  /^assets\/name-insights-[a-z]+-shard-\d+/i,
+  /^assets\/names-db-us-/i,
+  /^assets\/peerjs-/i,
+  /^assets\/hostTransport(?:Bridge)?-/i,
+  /^assets\/clientTransport-/i,
+  /^assets\/transportHelpers-/i,
+  /^assets\/qrcode-/i,
+  /^assets\/web-vitals-/i,
+  // Already precached in Workbox precacheAndRoute (Home app shell)
+  /^assets\/index-[^/]+\.(?:js|css)$/,
+  /^assets\/types-[^/]+\.js$/,
+  /^assets\/bootBridge-[^/]+\.js$/,
+  /^assets\/storageKeys-[^/]+\.js$/,
+  /^assets\/storage-[^/]+\.js$/,
+  /^assets\/i18n-[^/]+\.js$/,
+  /^assets\/dom-[^/]+\.js$/,
+  /^assets\/announcer-[^/]+\.js$/,
+  /^assets\/engineLoaders-[^/]+\.js$/,
+  /^assets\/hostStatusBanner-[^/]+\.js$/,
+];
+
+function isExcludedFromOfflinePack(fileName: string): boolean {
+  return OFFLINE_PACK_EXCLUDED_PATTERNS.some((pattern) => pattern.test(fileName));
+}
+
+function offlinePackManifestPlugin(): Plugin {
+  let normalizedBase = "/";
+  return {
+    name: "namesis-offline-pack-manifest",
+    configResolved(config) {
+      normalizedBase = config.base.endsWith("/") ? config.base : `${config.base}/`;
+    },
+    generateBundle(_options, bundle) {
+      const includedFiles = new Set<string>();
+      const chunkQueue: string[] = [];
+
+      for (const item of Object.values(bundle)) {
+        if (item.type !== "chunk") continue;
+        if (isExcludedFromOfflinePack(item.fileName)) continue;
+        if (OFFLINE_PACK_ROOT_CHUNK_PATTERNS.some((pattern) => pattern.test(item.fileName))) {
+          chunkQueue.push(item.fileName);
+        }
+      }
+
+      const visitedChunks = new Set<string>();
+      while (chunkQueue.length > 0) {
+        const fileName = chunkQueue.pop();
+        if (!fileName || visitedChunks.has(fileName)) continue;
+        visitedChunks.add(fileName);
+        if (isExcludedFromOfflinePack(fileName)) continue;
+        const item = bundle[fileName];
+        if (item?.type !== "chunk") continue;
+        includedFiles.add(fileName);
+        for (const importedFile of item.imports) {
+          if (!visitedChunks.has(importedFile) && !isExcludedFromOfflinePack(importedFile)) {
+            chunkQueue.push(importedFile);
+          }
+        }
+        const importedCss = (item as { viteMetadata?: { importedCss?: Set<string> } }).viteMetadata
+          ?.importedCss;
+        if (importedCss) {
+          for (const cssFile of importedCss) {
+            if (!isExcludedFromOfflinePack(cssFile)) {
+              includedFiles.add(cssFile);
+            }
+          }
+        }
+      }
+
+      for (const iconFile of OFFLINE_PACK_PWA_ICONS) {
+        includedFiles.add(iconFile);
+      }
+
+      const urls = [...includedFiles]
+        .sort((a, b) => a.localeCompare(b))
+        .map((file) => `${normalizedBase}${file}`);
+
+      const manifestJson = JSON.stringify(
+        {
+          version: 1,
+          cacheName: OFFLINE_PACK_CACHE_NAME,
+          urls,
+        },
+        null,
+        2,
+      );
+
+      this.emitFile({
+        type: "asset",
+        fileName: OFFLINE_PACK_FILENAME,
+        source: `${manifestJson}\n`,
+      });
+
+      const swOfflinePackScript = [
+        "// Purge outdated offline-pack cache versions when a new service worker activates.",
+        'self.addEventListener("activate", (event) => {',
+        "  event.waitUntil(",
+        "    caches.keys().then((cacheNames) =>",
+        "      Promise.all(",
+        "        cacheNames",
+        "          .filter(",
+        `            (name) => name.startsWith(${JSON.stringify(OFFLINE_PACK_CACHE_PREFIX)}) && name !== ${JSON.stringify(OFFLINE_PACK_CACHE_NAME)},`,
+        "          )",
+        "          .map((name) => caches.delete(name)),",
+        "      ),",
+        "    ),",
+        "  );",
+        "});",
+        "",
+      ].join("\n");
+
+      this.emitFile({
+        type: "asset",
+        fileName: SW_OFFLINE_PACK_FILENAME,
+        source: swOfflinePackScript,
+      });
+    },
+  };
+}
+
 const BUILD_RELEASE_SHA = resolveBuildReleaseSha();
 
 export default defineConfig({
@@ -682,6 +852,7 @@ export default defineConfig({
     releaseShaHtmlPlugin(BUILD_RELEASE_SHA),
     nameInsightsShardsPlugin(),
     usaNamesDbAssetPlugin(),
+    offlinePackManifestPlugin(),
     ...guardPwaForInMemoryBuild(
       VitePWA({
         strategies: "generateSW",
@@ -690,6 +861,7 @@ export default defineConfig({
         manifest: false,
         filename: "sw.js",
         workbox: {
+          importScripts: [`/${SW_OFFLINE_PACK_FILENAME}`],
           globPatterns: [
             "index.html",
             "manifest.webmanifest",
@@ -717,15 +889,22 @@ export default defineConfig({
             "**/clientTransport-*.js",
             "**/transportHelpers-*.js",
             "**/web-vitals-*.js",
+            "offline-pack.json",
+            "sw-offline-pack.js",
             "og-image.*",
             "robots.txt",
             "sitemap.xml",
           ],
           cleanupOutdatedCaches: true,
-          clientsClaim: false,
+          clientsClaim: true,
           skipWaiting: false,
           navigateFallback: "/index.html",
-          navigateFallbackDenylist: [/^\/api(?:\/|$)/, /^\/sitemap\.xml$/, /^\/robots\.txt$/],
+          navigateFallbackDenylist: [
+            /^\/api(?:\/|$)/,
+            /^\/sitemap\.xml$/,
+            /^\/robots\.txt$/,
+            /^\/offline-pack\.json$/,
+          ],
           runtimeCaching: [
             {
               urlPattern: /\/assets\/name-insights-[a-z]+-shard-\d+(?:-[^./]+)?\.json$/i,
@@ -775,7 +954,7 @@ export default defineConfig({
               options: {
                 cacheName: "namesis-lazy-assets-v1",
                 expiration: {
-                  maxEntries: 80,
+                  maxEntries: 160,
                   maxAgeSeconds: 2_592_000,
                 },
                 cacheableResponse: {
