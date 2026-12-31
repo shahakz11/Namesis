@@ -582,6 +582,7 @@ export function initAppBootstrap(options: BootstrapOptions = {}): () => void {
           phase: "boot",
         });
       }
+      void loadDiagnosticsModule();
       markBootWatchdogDone();
       const root = document.getElementById("app");
       renderStartupRecoveryCard(root, reload);
@@ -726,6 +727,7 @@ export function initAppBootstrap(options: BootstrapOptions = {}): () => void {
         error: err,
         phase: "boot",
       });
+      void loadDiagnosticsModule();
       markBootWatchdogDone();
       renderStartupRecoveryCard(root, reload);
     }
