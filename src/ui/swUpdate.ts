@@ -51,14 +51,21 @@ export interface SwUpdateCoordinatorOptions {
    * `SKIP_WAITING` before falling back to a direct reload. Defaults to 5000ms.
    */
   activationTimeoutMs?: number;
+  /**
+   * Minimum time in milliseconds between consecutive `registration.update()`
+   * checks. Defaults to 15 minutes.
+   */
+  updateCheckCooldownMs?: number;
 }
 
 const DEFAULT_ACTIVATION_TIMEOUT_MS = 5_000;
+export const DEFAULT_UPDATE_CHECK_COOLDOWN_MS = 15 * 60 * 1_000;
 
 export interface SwUpdateCoordinator {
   getState: () => SwUpdateState;
   subscribe: (listener: SwUpdateListener) => () => void;
   attachRegistration: (registration: ServiceWorkerRegistration | null | undefined) => void;
+  checkForUpdate: () => void;
   setScreenPhase: (screen: AppScreen, phase: RoundPhase | null) => void;
   notifyUpdateAvailable: (options?: SwUpdateNotifyOptions) => void;
   applyUpdate: () => void;
@@ -100,6 +107,10 @@ export function createSwUpdateCoordinator(
     0,
     options.activationTimeoutMs ?? DEFAULT_ACTIVATION_TIMEOUT_MS,
   );
+  const updateCheckCooldownMs = Math.max(
+    0,
+    options.updateCheckCooldownMs ?? DEFAULT_UPDATE_CHECK_COOLDOWN_MS,
+  );
 
   let updateAvailable = false;
   let currentPhase: UpdatePromptPhase = "home";
@@ -108,6 +119,9 @@ export function createSwUpdateCoordinator(
   let awaitingControllerChange = false;
   let hasReloaded = false;
   let disposed = false;
+  let updateCheckInFlight = false;
+  let lastUpdateCheckAt: number | null = null;
+  let updateCheckSeq = 0;
 
   let attachedRegistration: ServiceWorkerRegistration | null = null;
   let trackedInstallingWorker: ServiceWorker | null = null;
@@ -231,6 +245,8 @@ export function createSwUpdateCoordinator(
   const detachRegistration = (): void => {
     detachInstallingWorker();
     clearActivationFallback();
+    updateCheckSeq += 1;
+    updateCheckInFlight = false;
     if (attachedRegistration && typeof attachedRegistration.removeEventListener === "function") {
       attachedRegistration.removeEventListener("updatefound", handleUpdateFound);
     }
@@ -256,6 +272,51 @@ export function createSwUpdateCoordinator(
 
     if (typeof registration.addEventListener === "function") {
       registration.addEventListener("updatefound", handleUpdateFound);
+    }
+  };
+
+  const checkForUpdate = (): void => {
+    if (disposed) return;
+    const registration = attachedRegistration;
+    if (!registration || typeof registration.update !== "function") return;
+    if (typeof navigator !== "undefined" && navigator.onLine === false) return;
+    if (updateAvailable || applyingUpdate || hasReloaded || registration.waiting) return;
+    if (updateCheckInFlight) return;
+
+    const now = Date.now();
+    if (
+      lastUpdateCheckAt !== null &&
+      now - lastUpdateCheckAt >= 0 &&
+      now - lastUpdateCheckAt < updateCheckCooldownMs
+    ) {
+      return;
+    }
+
+    updateCheckInFlight = true;
+    lastUpdateCheckAt = now;
+    const checkSeq = ++updateCheckSeq;
+
+    try {
+      void Promise.resolve(registration.update())
+        .catch((err) => {
+          reportDiagnostic("ui.sw_update", err, {
+            failureStage: "update_check",
+            errorKind: classifyErrorKind(err),
+          });
+        })
+        .finally(() => {
+          if (checkSeq === updateCheckSeq) {
+            updateCheckInFlight = false;
+          }
+        });
+    } catch (err) {
+      if (checkSeq === updateCheckSeq) {
+        updateCheckInFlight = false;
+      }
+      reportDiagnostic("ui.sw_update", err, {
+        failureStage: "update_check",
+        errorKind: classifyErrorKind(err),
+      });
     }
   };
 
@@ -359,6 +420,7 @@ export function createSwUpdateCoordinator(
       };
     },
     attachRegistration,
+    checkForUpdate,
     setScreenPhase,
     notifyUpdateAvailable,
     applyUpdate,

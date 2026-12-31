@@ -19,6 +19,8 @@ import {
   __resetErrorReporterForTests,
   reportClientError as reportClientErrorDirect,
 } from "@/telemetry/errorReporter";
+import { swUpdateLoader } from "@/ui/lazyModules";
+import * as swUpdateMod from "@/ui/swUpdate";
 import {
   canRegisterServiceWorker,
   initAppBootstrap,
@@ -638,6 +640,7 @@ describe("src/main.ts startup & runtime error recovery", () => {
           }),
           subscribe: vi.fn(() => () => {}),
           attachRegistration: attachRegistrationSpy,
+          checkForUpdate: vi.fn(),
           setScreenPhase: vi.fn(),
           notifyUpdateAvailable: vi.fn(),
           applyUpdate: vi.fn(),
@@ -797,38 +800,230 @@ describe("src/main.ts startup & runtime error recovery", () => {
     }
   });
 
-  it("posts SKIP_WAITING to a waiting service worker only when vite:preloadError triggers an allowed reload", async () => {
+  it("posts SKIP_WAITING to a waiting service worker on vite:preloadError and reloads once after controllerchange", async () => {
     const postMessageSpy = vi.fn();
-    const fakeRegistration = {
-      waiting: { postMessage: postMessageSpy },
-    } as unknown as ServiceWorkerRegistration;
-    const reloadSpy = vi.fn();
-    let inActiveRun = true;
-
-    cleanup = initAppBootstrap({
-      mount: vi.fn(() =>
-        Object.assign(() => {}, {
-          hasActiveUnpersistedSession: () => inActiveRun,
-        }),
-      ),
-      reload: reloadSpy,
-      registerServiceWorker: async () => fakeRegistration,
+    const controllerListeners = new Set<() => void>();
+    const originalSw = Object.getOwnPropertyDescriptor(navigator, "serviceWorker");
+    Object.defineProperty(navigator, "serviceWorker", {
+      configurable: true,
+      value: {
+        controller: {},
+        addEventListener: (event: string, fn: () => void) => {
+          if (event === "controllerchange") controllerListeners.add(fn);
+        },
+        removeEventListener: (event: string, fn: () => void) => {
+          if (event === "controllerchange") controllerListeners.delete(fn);
+        },
+      },
     });
 
-    // Wait for registerServiceWorker promise microtask
-    await Promise.resolve();
-    await Promise.resolve();
+    try {
+      const fakeRegistration = {
+        waiting: {
+          state: "installed",
+          postMessage: postMessageSpy,
+          addEventListener: vi.fn(),
+          removeEventListener: vi.fn(),
+        },
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+      } as unknown as ServiceWorkerRegistration;
+      const reloadSpy = vi.fn();
+      let inActiveRun = true;
 
-    // Active Solo/Daily run -> must NOT post SKIP_WAITING or reload
-    window.dispatchEvent(new Event("vite:preloadError", { cancelable: true }));
-    expect(postMessageSpy).not.toHaveBeenCalled();
-    expect(reloadSpy).not.toHaveBeenCalled();
+      cleanup = initAppBootstrap({
+        mount: vi.fn(() =>
+          Object.assign(() => {}, {
+            hasActiveUnpersistedSession: () => inActiveRun,
+          }),
+        ),
+        reload: reloadSpy,
+        registerServiceWorker: async () => fakeRegistration,
+      });
 
-    // Returned to Home -> posts SKIP_WAITING and reloads once
-    inActiveRun = false;
-    window.dispatchEvent(new Event("vite:preloadError", { cancelable: true }));
-    expect(postMessageSpy).toHaveBeenCalledWith({ type: "SKIP_WAITING" });
-    expect(reloadSpy).toHaveBeenCalledTimes(1);
+      // Wait for registerServiceWorker and post-paint hydration microtasks
+      await Promise.resolve();
+      await Promise.resolve();
+
+      // Active Solo/Daily run -> must NOT post SKIP_WAITING or reload
+      window.dispatchEvent(new Event("vite:preloadError", { cancelable: true }));
+      expect(postMessageSpy).not.toHaveBeenCalled();
+      expect(reloadSpy).not.toHaveBeenCalled();
+
+      // Returned to Home -> posts SKIP_WAITING and waits for controllerchange before reloading
+      inActiveRun = false;
+      window.dispatchEvent(new Event("vite:preloadError", { cancelable: true }));
+      expect(postMessageSpy).toHaveBeenCalledWith({ type: "SKIP_WAITING" });
+      expect(reloadSpy).not.toHaveBeenCalled();
+
+      for (const fn of controllerListeners) fn();
+      for (const fn of controllerListeners) fn();
+      expect(reloadSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      if (originalSw) {
+        Object.defineProperty(navigator, "serviceWorker", originalSw);
+      } else {
+        delete (navigator as { serviceWorker?: unknown }).serviceWorker;
+      }
+    }
+  });
+
+  it("reloads on vite:preloadError when waiting worker becomes redundant or activation timeout expires", async () => {
+    vi.useFakeTimers();
+    const originalSw = Object.getOwnPropertyDescriptor(navigator, "serviceWorker");
+    Object.defineProperty(navigator, "serviceWorker", {
+      configurable: true,
+      value: {
+        controller: {},
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+      },
+    });
+
+    try {
+      // 1. Waiting worker transitions to redundant
+      const stateListeners = new Set<() => void>();
+      const waitingWorker = {
+        state: "installed" as ServiceWorkerState,
+        postMessage: vi.fn(),
+        addEventListener: vi.fn((event: string, fn: () => void) => {
+          if (event === "statechange") stateListeners.add(fn);
+        }),
+        removeEventListener: vi.fn((event: string, fn: () => void) => {
+          if (event === "statechange") stateListeners.delete(fn);
+        }),
+      };
+      const reloadRedundant = vi.fn();
+      cleanup = initAppBootstrap({
+        mount: vi.fn(() => () => {}),
+        reload: reloadRedundant,
+        registerServiceWorker: async () =>
+          ({
+            waiting: waitingWorker,
+            addEventListener: vi.fn(),
+            removeEventListener: vi.fn(),
+          }) as unknown as ServiceWorkerRegistration,
+      });
+
+      await Promise.resolve();
+      await Promise.resolve();
+
+      window.dispatchEvent(new Event("vite:preloadError", { cancelable: true }));
+      expect(waitingWorker.postMessage).toHaveBeenCalledWith({ type: "SKIP_WAITING" });
+      expect(reloadRedundant).not.toHaveBeenCalled();
+
+      waitingWorker.state = "redundant";
+      for (const fn of stateListeners) fn();
+      expect(reloadRedundant).toHaveBeenCalledTimes(1);
+
+      cleanup();
+      cleanup = null;
+      window.sessionStorage.clear();
+
+      // 2. Neither controllerchange nor redundant fires -> reloads after 5000ms timeout
+      const stalledWorker = {
+        state: "installed" as ServiceWorkerState,
+        postMessage: vi.fn(),
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+      };
+      const reloadTimeout = vi.fn();
+      cleanup = initAppBootstrap({
+        mount: vi.fn(() => () => {}),
+        reload: reloadTimeout,
+        registerServiceWorker: async () =>
+          ({
+            waiting: stalledWorker,
+            addEventListener: vi.fn(),
+            removeEventListener: vi.fn(),
+          }) as unknown as ServiceWorkerRegistration,
+      });
+
+      await Promise.resolve();
+      await Promise.resolve();
+
+      window.dispatchEvent(new Event("vite:preloadError", { cancelable: true }));
+      expect(stalledWorker.postMessage).toHaveBeenCalledWith({ type: "SKIP_WAITING" });
+      expect(reloadTimeout).not.toHaveBeenCalled();
+
+      vi.advanceTimersByTime(4_999);
+      expect(reloadTimeout).not.toHaveBeenCalled();
+
+      vi.advanceTimersByTime(1);
+      expect(reloadTimeout).toHaveBeenCalledTimes(1);
+    } finally {
+      if (originalSw) {
+        Object.defineProperty(navigator, "serviceWorker", originalSw);
+      } else {
+        delete (navigator as { serviceWorker?: unknown }).serviceWorker;
+      }
+      vi.useRealTimers();
+    }
+  });
+
+  it("handles unhydrated boot vite:preloadError by awaiting controllerchange without triggering swUpdate chunk load", async () => {
+    swUpdateLoader.reset();
+    const loadSpy = vi
+      .spyOn(swUpdateLoader, "load")
+      .mockImplementation(() => new Promise(() => {}));
+
+    const controllerListeners = new Set<() => void>();
+    const originalSw = Object.getOwnPropertyDescriptor(navigator, "serviceWorker");
+    Object.defineProperty(navigator, "serviceWorker", {
+      configurable: true,
+      value: {
+        controller: {},
+        addEventListener: (event: string, fn: () => void) => {
+          if (event === "controllerchange") controllerListeners.add(fn);
+        },
+        removeEventListener: (event: string, fn: () => void) => {
+          if (event === "controllerchange") controllerListeners.delete(fn);
+        },
+      },
+    });
+
+    try {
+      const postMessageSpy = vi.fn();
+      const fakeRegistration = {
+        waiting: {
+          state: "installed",
+          postMessage: postMessageSpy,
+          addEventListener: vi.fn(),
+          removeEventListener: vi.fn(),
+        },
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+      } as unknown as ServiceWorkerRegistration;
+      const reloadSpy = vi.fn();
+
+      cleanup = initAppBootstrap({
+        mount: vi.fn(() => () => {}),
+        reload: reloadSpy,
+        registerServiceWorker: async () => fakeRegistration,
+      });
+
+      await Promise.resolve();
+      await Promise.resolve();
+
+      // Clear count from post-paint hydration attempt; preloadError must not trigger another chunk import
+      const callsBeforePreload = loadSpy.mock.calls.length;
+
+      window.dispatchEvent(new Event("vite:preloadError", { cancelable: true }));
+      expect(loadSpy).toHaveBeenCalledTimes(callsBeforePreload);
+      expect(postMessageSpy).toHaveBeenCalledWith({ type: "SKIP_WAITING" });
+      expect(reloadSpy).not.toHaveBeenCalled();
+
+      for (const fn of controllerListeners) fn();
+      for (const fn of controllerListeners) fn();
+      expect(reloadSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      swUpdateLoader.register(swUpdateMod);
+      if (originalSw) {
+        Object.defineProperty(navigator, "serviceWorker", originalSw);
+      } else {
+        delete (navigator as { serviceWorker?: unknown }).serviceWorker;
+      }
+    }
   });
 
   it("never calls reload on offline vite:preloadError and shows Hebrew connection feedback instead", () => {
