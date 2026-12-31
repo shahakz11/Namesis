@@ -12,6 +12,7 @@ import type { Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { gzipSync } from "node:zlib";
 import { build } from "vite";
 import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
 import { createAppServer } from "../server/index.js";
@@ -19,6 +20,7 @@ import { createAppServer } from "../server/index.js";
 const REPO_ROOT = resolve(import.meta.dirname, "..");
 const VERCEL_JSON_PATH = join(REPO_ROOT, "vercel.json");
 const MAIN_TS_PATH = join(REPO_ROOT, "src", "main.ts");
+const VITE_CONFIG_PATH = join(REPO_ROOT, "vite.config.ts");
 
 async function startTestServer(distDir: string): Promise<{ server: Server; baseUrl: string }> {
   const server = createAppServer({ distDir });
@@ -90,12 +92,75 @@ describe("PWA service worker build output and precache manifest", () => {
     expect(precacheUrls).toContain("index.html");
     expect(precacheUrls).toContain("manifest.webmanifest");
     expect(precacheUrls).toContain("manifest.en.webmanifest");
+    expect(precacheUrls).toContain("favicon.svg");
 
-    // Core CSS/JS entry bundles, Solo & Daily lazy screen chunks, statically imported UI helpers,
-    // and the default Israeli CBS name DB remain precached
-    const requiredSubstrings = [
-      "assets/index-",
-      ".css",
+    // Critical app shell bundles plus hostStatusBanner (for offline host disconnect recovery)
+    const requiredPatterns: ReadonlyArray<{ label: string; pattern: RegExp }> = [
+      { label: "assets/index-*.js", pattern: /^assets\/index-[^/]+\.js$/ },
+      { label: "assets/index-*.css", pattern: /^assets\/index-[^/]+\.css$/ },
+      { label: "assets/types-*.js", pattern: /^assets\/types-[^/]+\.js$/ },
+      { label: "assets/bootBridge-*.js", pattern: /^assets\/bootBridge-[^/]+\.js$/ },
+      { label: "assets/storageKeys-*.js", pattern: /^assets\/storageKeys-[^/]+\.js$/ },
+      { label: "assets/storage-*.js", pattern: /^assets\/storage-[^/]+\.js$/ },
+      { label: "assets/i18n-*.js", pattern: /^assets\/i18n-[^/]+\.js$/ },
+      { label: "assets/dom-*.js", pattern: /^assets\/dom-[^/]+\.js$/ },
+      { label: "assets/announcer-*.js", pattern: /^assets\/announcer-[^/]+\.js$/ },
+      { label: "assets/hostStatusBanner-*.js", pattern: /^assets\/hostStatusBanner-[^/]+\.js$/ },
+    ];
+    for (const { label, pattern } of requiredPatterns) {
+      expect(
+        precacheUrls.some((url) => pattern.test(url)),
+        `Expected precache manifest to include an entry matching "${label}"`,
+      ).toBe(true);
+    }
+
+    // Every critical-path JS/CSS bundle referenced by built index.html must be precached
+    const htmlAssetRefs = [
+      ...new Set(
+        [...indexHtml.matchAll(/(?:src|href)="\/(assets\/[^"]+\.(?:js|css))"/g)].map(
+          (match) => match[1]!,
+        ),
+      ),
+    ];
+    expect(htmlAssetRefs.length).toBeGreaterThanOrEqual(8);
+    for (const assetRef of htmlAssetRefs) {
+      expect(
+        precacheUrls,
+        `Expected critical-path asset "${assetRef}" from index.html to be precached`,
+      ).toContain(assetRef);
+    }
+
+    // Regression ceiling: prevent reintroducing broad assets/*.{js,css} precaching
+    const viteConfigSource = readFileSync(VITE_CONFIG_PATH, "utf8");
+    expect(viteConfigSource).not.toContain('"assets/*.{js,css}"');
+    expect(
+      precacheUrls.length,
+      `Expected scoped precache manifest to stay <= 15 entries, got ${precacheUrls.length}`,
+    ).toBeLessThanOrEqual(15);
+
+    const totalPrecacheGzipBytes = precacheUrls.reduce((sum, url) => {
+      const content = readFileSync(join(buildDir, url));
+      return sum + gzipSync(content).byteLength;
+    }, 0);
+    expect(
+      totalPrecacheGzipBytes,
+      `Expected total gzipped precache size to stay under 110 KiB, got ${(totalPrecacheGzipBytes / 1024).toFixed(2)} KiB`,
+    ).toBeLessThan(110 * 1024);
+
+    // Strictly exclude PNG icons, Israeli & US name datasets, locale catalogs, and lazy feature chunks
+    for (const excludedIcon of ["icon-192.png", "icon-512.png", "apple-touch-icon.png"]) {
+      expect(precacheUrls).not.toContain(excludedIcon);
+    }
+    expect(
+      precacheUrls.some((url) => /^assets\/names-db-/i.test(url)),
+      "Expected precache manifest to exclude all names-db-* datasets",
+    ).toBe(false);
+
+    const excludedLazySubstrings = [
+      "assets/names-db-us-",
+      "assets/deferredHe-",
+      "assets/deferredEn-",
+      "assets/en-",
       "assets/lobby-",
       "assets/countdown-",
       "assets/input-",
@@ -108,22 +173,6 @@ describe("PWA service worker build output and precache manifest", () => {
       "assets/invitePanel-",
       "assets/reactions-",
       "assets/kickPlayerButton-",
-      "assets/hostStatusBanner-",
-    ];
-    for (const substring of requiredSubstrings) {
-      expect(
-        precacheUrls.some((url) => url.includes(substring)),
-        `Expected precache manifest to include an entry matching "${substring}"`,
-      ).toBe(true);
-    }
-    expect(
-      precacheUrls.some((url) => /^assets\/names-db-(?!us-)/.test(url)),
-      "Expected precache manifest to include the default Israel CBS names-db chunk",
-    ).toBe(true);
-
-    // Strictly exclude optional US dataset, online-only multiplayer, and telemetry chunks
-    const excludedOptionalSubstrings = [
-      "assets/names-db-us-",
       "assets/peerjs-",
       "assets/hostTransport-",
       "assets/qrcode-",
@@ -131,10 +180,10 @@ describe("PWA service worker build output and precache manifest", () => {
       "assets/transportHelpers-",
       "assets/web-vitals-",
     ];
-    for (const substring of excludedOptionalSubstrings) {
+    for (const substring of excludedLazySubstrings) {
       expect(
         precacheUrls.some((url) => url.includes(substring)),
-        `Expected precache manifest to exclude optional chunk matching "${substring}"`,
+        `Expected precache manifest to exclude non-critical chunk matching "${substring}"`,
       ).toBe(false);
     }
 
@@ -165,6 +214,12 @@ describe("PWA service worker build output and precache manifest", () => {
       ).toBeDefined();
       return segment!;
     };
+    const extractRouteRegex = (segment: string): RegExp => {
+      const match = segment.match(/^\s*(\/[^,\n]+\/[a-z]*)/);
+      expect(match?.[1]).toBeDefined();
+      const lastSlash = match![1]!.lastIndexOf("/");
+      return new RegExp(match![1]!.slice(1, lastSlash), match![1]!.slice(lastSlash + 1));
+    };
 
     // Bounded runtime caching rule for demographic shards
     const shardRoute = findRouteSegment("namesis-name-insights-shards-v1");
@@ -177,19 +232,53 @@ describe("PWA service worker build output and precache manifest", () => {
     const usDatasetRoute = findRouteSegment("namesis-names-db-us-v1");
     expect(usDatasetRoute).toMatch(/names-db-us-/);
     expect(usDatasetRoute).toMatch(/bin/);
-    const usRouteRegexMatch = usDatasetRoute.match(/^\s*(\/[^,\n]+\/[a-z]*)/);
-    expect(usRouteRegexMatch?.[1]).toBeDefined();
-    const lastSlash = usRouteRegexMatch![1]!.lastIndexOf("/");
-    const usRouteRegex = new RegExp(
-      usRouteRegexMatch![1]!.slice(1, lastSlash),
-      usRouteRegexMatch![1]!.slice(lastSlash + 1),
-    );
+    const usRouteRegex = extractRouteRegex(usDatasetRoute);
     expect(usRouteRegex.test(`/assets/${usBinFiles[0]}`)).toBe(true);
     expect(usRouteRegex.test("/assets/names-db-us-abc123.js")).toBe(true);
     expect(usDatasetRoute).toMatch(/CacheFirst/);
     expect(usDatasetRoute).toMatch(/maxEntries:\s*2\b/);
     expect(usDatasetRoute).toMatch(/maxAgeSeconds:\s*2592e3|maxAgeSeconds:\s*2592000\b/);
     expect(usDatasetRoute).toMatch(/statuses:\s*\[0,\s*200\]/);
+
+    // Bounded runtime caching rule for Israeli CBS dataset
+    const ilDatasetRoute = findRouteSegment("namesis-names-db-il-v1");
+    const ilRouteRegex = extractRouteRegex(ilDatasetRoute);
+    expect(ilRouteRegex.test("/assets/names-db-abc123.js")).toBe(true);
+    expect(ilRouteRegex.test("/assets/names-db-us-abc123.js")).toBe(false);
+    expect(ilDatasetRoute).toMatch(/CacheFirst/);
+    expect(ilDatasetRoute).toMatch(/maxEntries:\s*2\b/);
+    expect(ilDatasetRoute).toMatch(/maxAgeSeconds:\s*2592e3|maxAgeSeconds:\s*2592000\b/);
+    expect(ilDatasetRoute).toMatch(/statuses:\s*\[0,\s*200\]/);
+
+    // Bounded runtime caching rule for hashed lazy scripts and stylesheets
+    const lazyAssetsRoute = findRouteSegment("namesis-lazy-assets-v1");
+    const lazyAssetsRegex = extractRouteRegex(lazyAssetsRoute);
+    expect(lazyAssetsRegex.test("/assets/lobby-abc123.js")).toBe(true);
+    expect(lazyAssetsRegex.test("/assets/theme-abc123.css")).toBe(true);
+    expect(lazyAssetsRegex.test("/assets/name-insights-il-shard-0-abc.json")).toBe(false);
+    expect(lazyAssetsRoute).toMatch(/CacheFirst/);
+    expect(lazyAssetsRoute).toMatch(/maxEntries:\s*80\b/);
+    expect(lazyAssetsRoute).toMatch(/maxAgeSeconds:\s*2592e3|maxAgeSeconds:\s*2592000\b/);
+    expect(lazyAssetsRoute).toMatch(/statuses:\s*\[0,\s*200\]/);
+
+    // Dedicated dataset caches must precede the generic lazy assets route
+    const usRouteIdx = routeSegments.indexOf(usDatasetRoute);
+    const ilRouteIdx = routeSegments.indexOf(ilDatasetRoute);
+    const lazyRouteIdx = routeSegments.indexOf(lazyAssetsRoute);
+    expect(usRouteIdx).toBeLessThan(lazyRouteIdx);
+    expect(ilRouteIdx).toBeLessThan(lazyRouteIdx);
+
+    // Bounded runtime caching rule for PWA icons
+    const pwaIconsRoute = findRouteSegment("namesis-pwa-icons-v1");
+    const pwaIconsRegex = extractRouteRegex(pwaIconsRoute);
+    expect(pwaIconsRegex.test("/icon-192.png")).toBe(true);
+    expect(pwaIconsRegex.test("/icon-512.png")).toBe(true);
+    expect(pwaIconsRegex.test("/apple-touch-icon.png")).toBe(true);
+    expect(pwaIconsRegex.test("/og-image.png")).toBe(false);
+    expect(pwaIconsRoute).toMatch(/StaleWhileRevalidate/);
+    expect(pwaIconsRoute).toMatch(/maxEntries:\s*8\b/);
+    expect(pwaIconsRoute).toMatch(/maxAgeSeconds:\s*2592e3|maxAgeSeconds:\s*2592000\b/);
+    expect(pwaIconsRoute).toMatch(/statuses:\s*\[0,\s*200\]/);
 
     // Bounded runtime caching rule for Google Fonts stylesheets
     const googleFontsStylesheetsRoute = findRouteSegment("namesis-google-fonts-stylesheets-v1");
