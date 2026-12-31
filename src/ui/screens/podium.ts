@@ -1891,7 +1891,6 @@ export function createPodiumScreen(
       id: "podium-ready-counter",
       className:
         "hidden inline-flex items-center justify-center gap-2 px-4 min-h-[52px] rounded-full bg-emerald-950/90 border border-emerald-500/40 text-emerald-300 text-sm font-bold whitespace-nowrap shadow-md shrink-0 tabular-nums",
-      attrs: { role: "status", "aria-live": "polite" },
       dataset: { readyCounter: "true" },
     },
     icon(Check, "w-4 h-4 text-emerald-400 shrink-0"),
@@ -1921,20 +1920,28 @@ export function createPodiumScreen(
       })
     : null;
 
+  let lastReadyCounterKey: string | null = null;
+
   const syncReadyState = (targetRoom: RoomState): void => {
     const playersList = Object.values(targetRoom.players);
     const humanGuests = playersList.filter((p) => !p.isHost && !p.isBot && p.connected);
     const readyGuestsCount = humanGuests.filter((p) => p.ready === true).length;
     const showReadyCounter =
       !soloMode && !dailyChallenge && humanGuests.length > 0 && (isHost || isGuestPlayer);
+    const readyCounterKey = showReadyCounter ? `${readyGuestsCount}/${humanGuests.length}` : "";
     readyCounterPill.hidden = !showReadyCounter;
     readyCounterPill.classList.toggle("hidden", !showReadyCounter);
     if (showReadyCounter) {
-      readyCounterText.textContent = t("podium.readyCounter", {
+      const readyLabel = t("podium.readyCounter", {
         ready: readyGuestsCount,
         total: humanGuests.length,
       });
+      readyCounterText.textContent = readyLabel;
+      if (lastReadyCounterKey !== null && lastReadyCounterKey !== readyCounterKey) {
+        announcePolite(readyLabel);
+      }
     }
+    lastReadyCounterKey = readyCounterKey;
     if (guestReadyBtn) {
       const selfPlayer = localPlayerId
         ? getOwnRecordValue(targetRoom.players, localPlayerId)
