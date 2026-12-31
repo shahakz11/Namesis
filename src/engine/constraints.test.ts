@@ -908,6 +908,72 @@ describe("constraints", () => {
       expect(u1.message).toMatch(/[\u0590-\u05FF]/);
       expect(u1.message).not.toMatch(/[A-Za-z]/);
     });
+
+    it("strips invisible BiDi and zero-width marks in live validation for both IL and US", () => {
+      // Invisible-only inputs are treated as empty (neutral prompt, cannot submit)
+      const emptyIl = validateLiveInput("\u200F\u200E\u2066\u2069\u200B\uFEFF", "none", "IL", "he");
+      expect(emptyIl.validSyntax).toBe(false);
+      expect(emptyIl.canSubmit).toBe(false);
+      expect(emptyIl.level).toBe("neutral");
+      expect(emptyIl.message).toContain("הקלידו שם פרטי");
+
+      const emptyUs = validateLiveInput("\u200F\u200E\u2066\u2069\u200B\uFEFF", "none", "US", "en");
+      expect(emptyUs.validSyntax).toBe(false);
+      expect(emptyUs.canSubmit).toBe(false);
+      expect(emptyUs.level).toBe("neutral");
+      expect(emptyUs.message).toMatch(/Enter an English first name/i);
+
+      // Valid IL names with RLM, LRM, BiDi isolates, ZWSP, and BOM enable submission
+      for (const sample of [
+        "\u200Fאברהם\u200F",
+        "\u200Eאברהם\u200E",
+        "\u2067אברהם\u2069",
+        "אב\u200Bרהם",
+        "\uFEFFאברהם",
+      ]) {
+        const res = validateLiveInput(sample, "starts_alef", "IL", "he");
+        expect(res.validSyntax, sample).toBe(true);
+        expect(res.matchesConstraint, sample).toBe(true);
+        expect(res.canSubmit, sample).toBe(true);
+        expect(res.level, sample).toBe("valid");
+      }
+
+      // Valid US names with RLM, LRM, BiDi isolates, ZWSP, and BOM enable submission
+      for (const sample of [
+        "\u200FAlice\u200F",
+        "\u200EAlice\u200E",
+        "\u2066Alice\u2069",
+        "Al\u200Bice",
+        "\uFEFFAlice",
+      ]) {
+        const res = validateLiveInput(sample, "starts_a", "US", "en");
+        expect(res.validSyntax, sample).toBe(true);
+        expect(res.matchesConstraint, sample).toBe(true);
+        expect(res.canSubmit, sample).toBe(true);
+        expect(res.level, sample).toBe("valid");
+      }
+
+      // Invisible marks do not trigger maxRawLength overflow when visible length is within limit
+      const paddedUs = validateLiveInput(
+        `\u200EMary${" ".repeat(23)}Ann\u200F`,
+        "none",
+        "US",
+        "en",
+      );
+      expect(paddedUs.validSyntax).toBe(true);
+      expect(paddedUs.canSubmit).toBe(true);
+
+      // Visually invalid characters wrapped in invisible marks remain rejected
+      const badIl = validateLiveInput("\u200Fדוד123\u200E", "none", "IL", "he");
+      expect(badIl.validSyntax).toBe(false);
+      expect(badIl.canSubmit).toBe(false);
+      expect(badIl.level).toBe("error");
+
+      const badUs = validateLiveInput("\u2066Alice2\u2069", "none", "US", "en");
+      expect(badUs.validSyntax).toBe(false);
+      expect(badUs.canSubmit).toBe(false);
+      expect(badUs.level).toBe("error");
+    });
   });
 
   describe("reconcileCustomConstraintPoolForCountrySwitch", () => {
