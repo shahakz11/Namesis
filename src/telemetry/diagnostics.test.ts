@@ -3,6 +3,8 @@ import * as namesMeta from "@/data/namesMeta";
 import * as databaseMod from "@/engine/database";
 import * as scoringMod from "@/engine/scoring";
 import { postRelayJson, postRelayJsonWithTiming } from "@/network/protocol";
+import { loadDailyChallengeState, parseSoloCareerStats } from "@/network/storage";
+import { getDailyChallengeStorageKey } from "@/network/storageKeys";
 import {
   __resetDiagnosticsForTests,
   classifyErrorKind,
@@ -405,6 +407,41 @@ describe("src/telemetry/diagnostics", () => {
         errorCode: "INVALID_JSON",
       },
     );
+  });
+
+  it("emits accurate failureStage labels from parseSoloCareerStats and loadDailyChallengeState on malformed JSON", () => {
+    const captured: DiagnosticRecord[] = [];
+    const unsubscribe = registerDiagnosticSink((record) => {
+      captured.push(record);
+    });
+
+    try {
+      expect(parseSoloCareerStats("{malformed-solo-json")).toBeNull();
+
+      window.localStorage.setItem(getDailyChallengeStorageKey("IL"), "{malformed-daily-json");
+      const fallbackDaily = loadDailyChallengeState(1_700_000_000_000, "IL");
+      expect(fallbackDaily.history).toEqual({});
+
+      expect(captured).toHaveLength(2);
+      expect(captured[0]).toMatchObject({
+        scope: "network.storage",
+        level: "debug",
+        metadata: {
+          failureStage: "parse_solo_career_stats",
+          errorKind: "syntax",
+        },
+      });
+      expect(captured[1]).toMatchObject({
+        scope: "network.storage",
+        level: "debug",
+        metadata: {
+          failureStage: "parse_daily_challenge",
+          errorKind: "syntax",
+        },
+      });
+    } finally {
+      unsubscribe();
+    }
   });
 });
 
