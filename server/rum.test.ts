@@ -9,7 +9,9 @@ import handleRumRequest, {
   MAX_RUM_EVENTS_PER_BATCH,
   RUM_RATE_LIMIT_MAX_REQUESTS,
   RUM_RATE_LIMIT_WINDOW_MS,
+  type RumEventLogRecord,
   type RumIngestLogRecord,
+  type RumLogRecord,
   resetRumRateLimitForTests,
   setRumLogLevelForTests,
   setRumLogSinkForTests,
@@ -126,7 +128,7 @@ describe("server/rum ingestion handler", () => {
 
   it("accepts valid RUM batches with 202 and emits structured JSON logs with hashed rightmost trusted-proxy IP only", async () => {
     process.env["K_SERVICE"] = "namesis";
-    const logs: Array<{ line: string; record: RumIngestLogRecord }> = [];
+    const logs: Array<{ line: string; record: RumLogRecord }> = [];
     setRumLogSinkForTests((line, record) => {
       logs.push({ line, record });
     });
@@ -143,23 +145,29 @@ describe("server/rum ingestion handler", () => {
     expect(res.headers.get("X-Request-Id")).toBe("req-rum-001");
     expect(await res.json()).toEqual({ ok: true, accepted: 3 });
 
-    expect(logs).toHaveLength(1);
+    // 1 lightweight rum.ingest summary + 3 flat rum.event records
+    expect(logs).toHaveLength(4);
     const entry = logs[0]!;
     expect(entry.record.event).toBe("rum.ingest");
-    expect(entry.record.level).toBe("info");
-    expect(entry.record.severity).toBe("INFO");
-    expect(entry.record.message).toBe("rum.ingest 202 accepted=3");
-    expect(entry.record.status).toBe(202);
-    expect(entry.record.ok).toBe(true);
-    expect(entry.record.acceptedCount).toBe(3);
-    expect(entry.record.sessionId).toBe("sess_abc1234567");
-    expect(entry.record.deviceClass).toBe("mobile");
-    expect(entry.record.connectionType).toBe("4g");
-    expect(entry.record.ipHash).toMatch(/^[a-f0-9]{12}$/);
-    expect(entry.record.ipHash).toBe(hashRelayIdentifier("ip", "203.0.113.42"));
-    expect(entry.record.ipHash).not.toBe(hashRelayIdentifier("ip", "198.51.100.1"));
-    expect(entry.line).not.toContain("203.0.113.42");
-    expect(entry.line).not.toContain("198.51.100.1");
+    const ingestRecord = entry.record as RumIngestLogRecord;
+    expect(ingestRecord.level).toBe("info");
+    expect(ingestRecord.severity).toBe("INFO");
+    expect(ingestRecord.message).toBe("rum.ingest 202 accepted=3");
+    expect(ingestRecord.status).toBe(202);
+    expect(ingestRecord.ok).toBe(true);
+    expect(ingestRecord.acceptedCount).toBe(3);
+    expect(ingestRecord.sessionId).toBe("sess_abc1234567");
+    expect(ingestRecord.release).toBeNull();
+    expect(ingestRecord.deviceClass).toBe("mobile");
+    expect(ingestRecord.connectionType).toBe("4g");
+    expect("events" in ingestRecord).toBe(false);
+    expect(ingestRecord.ipHash).toMatch(/^[a-f0-9]{12}$/);
+    expect(ingestRecord.ipHash).toBe(hashRelayIdentifier("ip", "203.0.113.42"));
+    expect(ingestRecord.ipHash).not.toBe(hashRelayIdentifier("ip", "198.51.100.1"));
+    for (const log of logs) {
+      expect(log.line).not.toContain("203.0.113.42");
+      expect(log.line).not.toContain("198.51.100.1");
+    }
   });
 
   it("blocks X-Forwarded-For prefix spoofing by rate-limiting on the rightmost trusted-proxy IP", async () => {
@@ -193,7 +201,7 @@ describe("server/rum ingestion handler", () => {
   });
 
   it("ignores X-Forwarded-For when no trusted proxy is configured and uses context.ip", async () => {
-    const logs: Array<{ line: string; record: RumIngestLogRecord }> = [];
+    const logs: Array<{ line: string; record: RumLogRecord }> = [];
     setRumLogSinkForTests((line, record) => {
       logs.push({ line, record });
     });
@@ -204,15 +212,18 @@ describe("server/rum ingestion handler", () => {
     const res = await handleRumRequest(req, { ip: "127.0.0.1" });
 
     expect(res.status).toBe(202);
-    expect(logs).toHaveLength(1);
-    expect(logs[0]!.record.ipHash).toBe(hashRelayIdentifier("ip", "127.0.0.1"));
-    expect(logs[0]!.record.ipHash).not.toBe(hashRelayIdentifier("ip", "203.0.113.50"));
+    const ingestLogs = logs.filter((entry) => entry.record.event === "rum.ingest");
+    expect(ingestLogs).toHaveLength(1);
+    expect(ingestLogs[0]!.record.ipHash).toBe(hashRelayIdentifier("ip", "127.0.0.1"));
+    expect(ingestLogs[0]!.record.ipHash).not.toBe(hashRelayIdentifier("ip", "203.0.113.50"));
   });
 
   it("handles TRUSTED_PROXY_HOPS, whitespace/empty X-Forwarded-For segments, and context.ip/unknown fallbacks", async () => {
-    const logs: Array<{ line: string; record: RumIngestLogRecord }> = [];
+    const ingestLogs: Array<{ line: string; record: RumIngestLogRecord }> = [];
     setRumLogSinkForTests((line, record) => {
-      logs.push({ line, record });
+      if (record.event === "rum.ingest") {
+        ingestLogs.push({ line, record });
+      }
     });
 
     // Empty segments and trailing comma with 1 trusted proxy hop
@@ -224,7 +235,7 @@ describe("server/rum ingestion handler", () => {
       { ip: "10.0.0.2" },
     );
     expect(messyRes.status).toBe(202);
-    expect(logs[0]!.record.ipHash).toBe(hashRelayIdentifier("ip", "203.0.113.50"));
+    expect(ingestLogs[0]!.record.ipHash).toBe(hashRelayIdentifier("ip", "203.0.113.50"));
 
     // Multi-hop trusted proxy selects the entry counting from the right
     process.env["TRUSTED_PROXY_HOPS"] = "2";
@@ -235,7 +246,7 @@ describe("server/rum ingestion handler", () => {
       { ip: "10.0.0.2" },
     );
     expect(multiHopRes.status).toBe(202);
-    expect(logs[1]!.record.ipHash).toBe(hashRelayIdentifier("ip", "203.0.113.60"));
+    expect(ingestLogs[1]!.record.ipHash).toBe(hashRelayIdentifier("ip", "203.0.113.60"));
 
     // Empty/invalid X-Forwarded-For falls back to context.ip
     const fallbackToContextRes = await handleRumRequest(
@@ -245,7 +256,7 @@ describe("server/rum ingestion handler", () => {
       { ip: "10.0.0.2" },
     );
     expect(fallbackToContextRes.status).toBe(202);
-    expect(logs[2]!.record.ipHash).toBe(hashRelayIdentifier("ip", "10.0.0.2"));
+    expect(ingestLogs[2]!.record.ipHash).toBe(hashRelayIdentifier("ip", "10.0.0.2"));
 
     // Explicit TRUSTED_PROXY_HOPS=0 overrides K_SERVICE
     process.env["K_SERVICE"] = "namesis";
@@ -257,12 +268,12 @@ describe("server/rum ingestion handler", () => {
       { ip: "10.0.0.3" },
     );
     expect(disabledOverrideRes.status).toBe(202);
-    expect(logs[3]!.record.ipHash).toBe(hashRelayIdentifier("ip", "10.0.0.3"));
+    expect(ingestLogs[3]!.record.ipHash).toBe(hashRelayIdentifier("ip", "10.0.0.3"));
 
     // Both X-Forwarded-For and context.ip absent falls back to "unknown" (ipHash: null)
     const unknownRes = await handleRumRequest(makeRumRequest(makeValidPayload()));
     expect(unknownRes.status).toBe(202);
-    expect(logs[4]!.record.ipHash).toBeNull();
+    expect(ingestLogs[4]!.record.ipHash).toBeNull();
   });
 
   it("rejects non-POST methods with 405 Method Not Allowed", async () => {
@@ -421,17 +432,26 @@ describe("server/rum ingestion handler", () => {
       );
       expect(oversizedRes.status).toBe(413);
 
-      expect(logSpy).toHaveBeenCalledTimes(2);
+      // 1 rum.ingest + 3 rum.event for okRes, plus 1 rum.ingest for oversizedRes
+      expect(logSpy).toHaveBeenCalledTimes(5);
       expect(warnSpy).not.toHaveBeenCalled();
       expect(errorSpy).not.toHaveBeenCalled();
 
       const okRecord = JSON.parse(String(logSpy.mock.calls[0]?.[0])) as RumIngestLogRecord;
+      expect(okRecord.event).toBe("rum.ingest");
       expect(okRecord.level).toBe("info");
       expect(okRecord.severity).toBe("INFO");
       expect(okRecord.message).toBe("rum.ingest 202 accepted=3");
       expect(okRecord.requestId).toBe("req-rum-stdout-ok");
 
-      const warnRecord = JSON.parse(String(logSpy.mock.calls[1]?.[0])) as RumIngestLogRecord;
+      const firstEventRecord = JSON.parse(String(logSpy.mock.calls[1]?.[0])) as RumEventLogRecord;
+      expect(firstEventRecord.event).toBe("rum.event");
+      expect(firstEventRecord.level).toBe("info");
+      expect(firstEventRecord.severity).toBe("INFO");
+      expect(firstEventRecord.requestId).toBe("req-rum-stdout-ok");
+
+      const warnRecord = JSON.parse(String(logSpy.mock.calls[4]?.[0])) as RumIngestLogRecord;
+      expect(warnRecord.event).toBe("rum.ingest");
       expect(warnRecord.level).toBe("warn");
       expect(warnRecord.severity).toBe("WARNING");
       expect(warnRecord.message).toBe("rum.ingest 413 PAYLOAD_TOO_LARGE");
@@ -579,6 +599,228 @@ describe("server/rum ingestion handler", () => {
       ],
     });
     expect(invalidBounds).toEqual({ ok: false, error: "INVALID_DURATION" });
+  });
+
+  it("validates optional release strings and accepts legacy payloads without release", () => {
+    const withValidRelease = validateRumPayload(makeValidPayload({ release: "v1.4.2-abc123" }));
+    expect(withValidRelease.ok).toBe(true);
+    if (withValidRelease.ok) {
+      expect(withValidRelease.payload.release).toBe("v1.4.2-abc123");
+    }
+
+    const legacyWithoutRelease = validateRumPayload(makeValidPayload());
+    expect(legacyWithoutRelease.ok).toBe(true);
+    if (legacyWithoutRelease.ok) {
+      expect(legacyWithoutRelease.payload.release).toBeUndefined();
+    }
+
+    for (const badRelease of [
+      "",
+      "   ",
+      "bad/release",
+      "a".repeat(65),
+      "__proto__",
+      "constructor",
+      123,
+    ]) {
+      const invalid = validateRumPayload(makeValidPayload({ release: badRelease }));
+      expect(invalid).toEqual({ ok: false, error: "INVALID_RELEASE" });
+    }
+  });
+
+  it("clamps event timestamps exceeding 24 hours to 86_400_000 and returns HTTP 202 instead of INVALID_TIMESTAMP", async () => {
+    const logs: Array<{ line: string; record: RumLogRecord }> = [];
+    setRumLogSinkForTests((line, record) => {
+      logs.push({ line, record });
+    });
+
+    const longLivedPayload = makeValidPayload({
+      release: "rel-2026-longtab",
+      events: [
+        {
+          kind: "vital",
+          name: "INP",
+          value: 140,
+          rating: "good",
+          phase: "room:input",
+          ts: 86_400_000 * 4 + 1234,
+        },
+      ],
+    });
+
+    const res = await handleRumRequest(makeRumRequest(longLivedPayload), {
+      requestId: "req-long-tab",
+    });
+    expect(res.status).toBe(202);
+    expect(await res.json()).toEqual({ ok: true, accepted: 1 });
+
+    const eventLogs = logs.filter(
+      (entry): entry is { line: string; record: RumEventLogRecord } =>
+        entry.record.event === "rum.event",
+    );
+    expect(eventLogs).toHaveLength(1);
+    expect(eventLogs[0]!.record.ts).toBe(86_400_000);
+
+    // Negative timestamps are still rejected with 400 INVALID_TIMESTAMP
+    const negativeTsRes = await handleRumRequest(
+      makeRumRequest(
+        makeValidPayload({
+          events: [
+            {
+              kind: "chunk",
+              chunk: "lobby",
+              durationMs: 15,
+              outcome: "ok",
+              phase: "home",
+              ts: -5,
+            },
+          ],
+        }),
+      ),
+    );
+    expect(negativeTsRes.status).toBe(400);
+    expect(await negativeTsRes.json()).toEqual({ ok: false, error: "INVALID_TIMESTAMP" });
+  });
+
+  it("emits one flat rum.event log record per accepted event alongside a lightweight rum.ingest summary", async () => {
+    const logs: Array<{ line: string; record: RumLogRecord }> = [];
+    setRumLogSinkForTests((line, record) => {
+      logs.push({ line, record });
+    });
+
+    const payload = makeValidPayload({
+      release: "rel-2026.12.30",
+      events: [
+        {
+          kind: "vital",
+          name: "LCP",
+          value: 1850.25,
+          rating: "good",
+          delta: 420.5,
+          navigationType: "navigate",
+          phase: "home",
+          ts: 1900,
+        },
+        {
+          kind: "chunk",
+          chunk: "results",
+          durationMs: 74.5,
+          outcome: "ok",
+          phase: "room:results",
+          ts: 4200,
+        },
+        {
+          kind: "shard",
+          country: "IL",
+          durationMs: 31.2,
+          outcome: "ok",
+          httpStatus: 200,
+          phase: "room:results",
+          ts: 4250,
+        },
+        {
+          kind: "transport_rtt",
+          role: "host",
+          mode: "relay",
+          metric: "relay",
+          count: 10,
+          minMs: 20,
+          maxMs: 120,
+          avgMs: 55.5,
+          p95Ms: 110,
+          phase: "room:input",
+          ts: 5000,
+        },
+      ],
+    });
+
+    const res = await handleRumRequest(makeRumRequest(payload), {
+      requestId: "req-flat-events",
+    });
+    expect(res.status).toBe(202);
+    expect(await res.json()).toEqual({ ok: true, accepted: 4 });
+
+    expect(logs).toHaveLength(5);
+
+    const summary = logs[0]!.record as RumIngestLogRecord;
+    expect(summary).toMatchObject({
+      event: "rum.ingest",
+      requestId: "req-flat-events",
+      sessionId: "sess_abc1234567",
+      release: "rel-2026.12.30",
+      deviceClass: "mobile",
+      connectionType: "4g",
+      acceptedCount: 4,
+      status: 202,
+      ok: true,
+    });
+    expect("events" in summary).toBe(false);
+
+    const eventRecords = logs.slice(1).map((entry) => entry.record as RumEventLogRecord);
+    expect(eventRecords[0]).toMatchObject({
+      event: "rum.event",
+      requestId: "req-flat-events",
+      sessionId: "sess_abc1234567",
+      release: "rel-2026.12.30",
+      deviceClass: "mobile",
+      connectionType: "4g",
+      phase: "home",
+      kind: "vital",
+      name: "LCP",
+      value: 1850.25,
+      delta: 420.5,
+      rating: "good",
+      navigationType: "navigate",
+      ts: 1900,
+    });
+    expect(eventRecords[1]).toMatchObject({
+      event: "rum.event",
+      requestId: "req-flat-events",
+      sessionId: "sess_abc1234567",
+      release: "rel-2026.12.30",
+      deviceClass: "mobile",
+      connectionType: "4g",
+      phase: "room:results",
+      kind: "chunk",
+      chunk: "results",
+      durationMs: 74.5,
+      outcome: "ok",
+      ts: 4200,
+    });
+    expect(eventRecords[2]).toMatchObject({
+      event: "rum.event",
+      requestId: "req-flat-events",
+      sessionId: "sess_abc1234567",
+      release: "rel-2026.12.30",
+      deviceClass: "mobile",
+      connectionType: "4g",
+      phase: "room:results",
+      kind: "shard",
+      country: "IL",
+      durationMs: 31.2,
+      outcome: "ok",
+      httpStatus: 200,
+      ts: 4250,
+    });
+    expect(eventRecords[3]).toMatchObject({
+      event: "rum.event",
+      requestId: "req-flat-events",
+      sessionId: "sess_abc1234567",
+      release: "rel-2026.12.30",
+      deviceClass: "mobile",
+      connectionType: "4g",
+      phase: "room:input",
+      kind: "transport_rtt",
+      role: "host",
+      mode: "relay",
+      metric: "relay",
+      count: 10,
+      minMs: 20,
+      maxMs: 120,
+      avgMs: 55.5,
+      p95Ms: 110,
+      ts: 5000,
+    });
   });
 });
 

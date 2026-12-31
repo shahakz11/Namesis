@@ -82,6 +82,7 @@ export type RumEventPayload =
 export interface RumBatchPayloadBase<TEvent extends RumEventPayload = RumEventPayload> {
   readonly v: 1;
   readonly sessionId: string;
+  readonly release?: string;
   readonly deviceClass: RumDeviceClass;
   readonly connectionType: RumConnectionType;
   readonly events: readonly TEvent[];
@@ -152,3 +153,4 @@ export const VALID_TRANSPORT_RTT_METRICS: ReadonlySet<string> = new Set<RumTrans
 
 export const SAFE_SESSION_ID_REGEX = /^[A-Za-z0-9_-]{8,64}$/;
 export const SAFE_CHUNK_NAME_REGEX = /^[A-Za-z0-9_-]{1,48}$/;
+export const MAX_RUM_TS_MS = 86_400_000; // 24 hours relative page session time
