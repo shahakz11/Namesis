@@ -48,6 +48,7 @@ export interface BootstrapOptions {
   reload?: () => void;
   hasActiveUnpersistedSession?: () => boolean;
   registerServiceWorker?: () => Promise<ServiceWorkerRegistration | null>;
+  deferServiceWorkerRegistration?: boolean;
   swUpdate?: SwUpdateCoordinator;
   diagnosticTelemetry?: DiagnosticTelemetryOptions;
 }
@@ -55,6 +56,12 @@ export interface BootstrapOptions {
 export interface RegisterServiceWorkerOptions {
   readonly allowInTest?: boolean;
   readonly swUrl?: string;
+}
+
+export interface DeferredServiceWorkerScheduleOptions {
+  readonly immediate?: boolean;
+  readonly idleTimeoutMs?: number;
+  readonly fallbackDelayMs?: number;
 }
 
 const isVitest = typeof globalThis === "object" && "__vitest_worker__" in globalThis;
@@ -92,6 +99,91 @@ export async function registerAppServiceWorker(
     });
     return null;
   }
+}
+
+export function scheduleDeferredServiceWorkerRegistration(
+  callback: () => void,
+  options?: DeferredServiceWorkerScheduleOptions,
+): () => void {
+  if (options?.immediate) {
+    callback();
+    return () => {};
+  }
+  if (typeof window === "undefined" || typeof document === "undefined") {
+    return () => {};
+  }
+
+  const idleTimeoutMs = options?.idleTimeoutMs ?? 2_000;
+  const fallbackDelayMs = options?.fallbackDelayMs ?? 200;
+  const win = window as Window & {
+    requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
+    cancelIdleCallback?: (id: number) => void;
+  };
+
+  let cancelled = false;
+  let fired = false;
+  let listeningForLoad = false;
+  let idleHandle: number | null = null;
+  let timerHandle: number | null = null;
+
+  const clearIdleHandles = (): void => {
+    if (idleHandle !== null) {
+      if (typeof win.cancelIdleCallback === "function") {
+        win.cancelIdleCallback(idleHandle);
+      }
+      idleHandle = null;
+    }
+    if (timerHandle !== null) {
+      window.clearTimeout(timerHandle);
+      timerHandle = null;
+    }
+  };
+
+  const runOnce = (): void => {
+    if (cancelled || fired) return;
+    fired = true;
+    clearIdleHandles();
+    callback();
+  };
+
+  const scheduleIdle = (): void => {
+    if (cancelled || fired) return;
+    if (typeof win.requestIdleCallback === "function") {
+      idleHandle = win.requestIdleCallback(
+        () => {
+          idleHandle = null;
+          runOnce();
+        },
+        { timeout: idleTimeoutMs },
+      );
+      return;
+    }
+    timerHandle = window.setTimeout(() => {
+      timerHandle = null;
+      runOnce();
+    }, fallbackDelayMs);
+  };
+
+  const onWindowLoad = (): void => {
+    listeningForLoad = false;
+    scheduleIdle();
+  };
+
+  if (document.readyState === "complete") {
+    scheduleIdle();
+  } else {
+    listeningForLoad = true;
+    window.addEventListener("load", onWindowLoad, { once: true });
+  }
+
+  return () => {
+    cancelled = true;
+    if (listeningForLoad) {
+      window.removeEventListener("load", onWindowLoad);
+      listeningForLoad = false;
+    }
+    clearIdleHandles();
+  };
 }
 
 export const PRELOAD_RELOAD_STORAGE_KEY = "namesis_vite_preload_reload_at";
@@ -528,6 +620,7 @@ export function initAppBootstrap(options: BootstrapOptions = {}): () => void {
     options.diagnosticTelemetry,
   );
   let cancelPostPaintHydration: (() => void) | null = null;
+  let cancelSwRegistration: (() => void) | null = null;
   let preloadGuardClearTimer: number | null = null;
   let swRegistration: ServiceWorkerRegistration | null = null;
 
@@ -734,19 +827,26 @@ export function initAppBootstrap(options: BootstrapOptions = {}): () => void {
             });
           });
       });
-      void registerSw()
-        .then((registration) => {
-          if (!isDisposed) {
-            swRegistration = registration;
-            swUpdate.attachRegistration(registration);
-          }
-        })
-        .catch((err) => {
-          reportDiagnostic("app.sw_register", err, {
-            failureStage: "sw_register",
-            errorKind: classifyErrorKind(err),
-          });
-        });
+      cancelSwRegistration = scheduleDeferredServiceWorkerRegistration(
+        () => {
+          cancelSwRegistration = null;
+          if (isDisposed) return;
+          void registerSw()
+            .then((registration) => {
+              if (!isDisposed) {
+                swRegistration = registration;
+                swUpdate.attachRegistration(registration);
+              }
+            })
+            .catch((err) => {
+              reportDiagnostic("app.sw_register", err, {
+                failureStage: "sw_register",
+                errorKind: classifyErrorKind(err),
+              });
+            });
+        },
+        { immediate: !(options.deferServiceWorkerRegistration ?? !isVitest) },
+      );
     } catch (err) {
       reportClientError({
         kind: "mount_error",
@@ -797,6 +897,8 @@ export function initAppBootstrap(options: BootstrapOptions = {}): () => void {
     clearGuardTimer();
     cancelPostPaintHydration?.();
     cancelPostPaintHydration = null;
+    cancelSwRegistration?.();
+    cancelSwRegistration = null;
     swRegistration = null;
     if (ownsSwUpdate) {
       swUpdate.dispose();
