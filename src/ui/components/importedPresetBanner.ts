@@ -20,7 +20,7 @@ export { extractRulePresetFromUrl } from "@/network/rulePresets";
 
 const PREVIEW_RULES_COLLAPSED_LIMIT = 4;
 
-export interface ImportedPresetBannerOptions {
+interface ImportedPresetBannerOptions {
   preset: RulePresetDeepLink;
   alreadySaved?: boolean;
   onHost: (preset: RulePresetDeepLink) => void;

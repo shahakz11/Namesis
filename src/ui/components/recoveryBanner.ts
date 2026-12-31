@@ -14,11 +14,11 @@
 import { type AnnouncerPoliteness, announceAssertive, announcePolite } from "../announcer";
 import { type DomChild, el, icon, type LucideIconNode } from "../dom";
 
-export type RecoveryActionVariant = "danger" | "primary" | "neutral" | "amber" | "amber-busy";
-export type RecoveryActionShape = "pill" | "rounded";
-export type RecoveryActionSize = "sm" | "md";
+type RecoveryActionVariant = "danger" | "primary" | "neutral" | "amber" | "amber-busy";
+type RecoveryActionShape = "pill" | "rounded";
+type RecoveryActionSize = "sm" | "md";
 
-export interface RecoveryActionButtonOptions {
+interface RecoveryActionButtonOptions {
   id?: string;
   label: string;
   variant: RecoveryActionVariant;
@@ -110,7 +110,7 @@ export function createRecoveryActionButton(
   return button;
 }
 
-export interface RecoveryBannerOptions {
+interface RecoveryBannerOptions {
   id: string;
   tag?: "section" | "div";
   className?: string;
@@ -119,7 +119,7 @@ export interface RecoveryBannerOptions {
   children?: readonly DomChild[];
 }
 
-export interface RecoveryBannerView {
+interface RecoveryBannerView {
   element: HTMLElement;
   setVisible: (visible: boolean) => void;
   setClassName: (className: string) => void;

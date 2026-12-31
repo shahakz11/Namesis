@@ -10,14 +10,14 @@ import {
   type UiLocale,
 } from "@/types";
 
-export interface RarityTierThresholds {
+interface RarityTierThresholds {
   readonly legendaryMaxExclusive: number;
   readonly veryRareMaxExclusive: number;
   readonly rareMaxExclusive: number;
   readonly familiarMaxExclusive: number;
 }
 
-export interface BotBucketThresholds {
+interface BotBucketThresholds {
   readonly commonMinInclusive: number;
   readonly mediumMinInclusive: number;
   readonly uncommonMinInclusive: number;
@@ -61,16 +61,15 @@ const US_BOT_PERSONAS: readonly BotPersona[] = Object.freeze([
 /**
  * UI-locale-keyed bot personas decoupled from dataset `CountryCode`.
  */
-export const BOT_PERSONAS_BY_LOCALE: Readonly<Record<UiLocale, readonly BotPersona[]>> =
-  Object.freeze({
-    he: IL_BOT_PERSONAS,
-    en: US_BOT_PERSONAS,
-  });
+const BOT_PERSONAS_BY_LOCALE: Readonly<Record<UiLocale, readonly BotPersona[]>> = Object.freeze({
+  he: IL_BOT_PERSONAS,
+  en: US_BOT_PERSONAS,
+});
 
 /**
  * UI-locale-keyed bot nickname suffix patterns.
  */
-export const BOT_SUFFIX_PATTERNS: Readonly<Record<UiLocale, RegExp>> = Object.freeze({
+const BOT_SUFFIX_PATTERNS: Readonly<Record<UiLocale, RegExp>> = Object.freeze({
   he: /\s*\(בוט\)$/,
   en: /\s*\(Bot\)$/i,
 });
@@ -89,7 +88,7 @@ export function getBotPersonasForLocale(
 /**
  * Returns the bot suffix pattern for a given UI locale.
  */
-export function getBotSuffixPattern(locale: UiLocale = DEFAULT_UI_LOCALE): RegExp {
+function getBotSuffixPattern(locale: UiLocale = DEFAULT_UI_LOCALE): RegExp {
   return BOT_SUFFIX_PATTERNS[locale] ?? BOT_SUFFIX_PATTERNS[DEFAULT_UI_LOCALE];
 }
 

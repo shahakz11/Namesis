@@ -21,7 +21,7 @@ import { getCountryMeta } from "@/data/countryMeta";
 import { getLocale, getLocaleDir, type UiLocale } from "@/i18n";
 import type { GameCountry, RoundResult } from "@/types";
 
-export interface CountryNameSpanOptions {
+interface CountryNameSpanOptions {
   className?: string;
   /** Wrap in `<bdi>` instead of `<span>` to isolate inline mixed-direction text. */
   isolate?: boolean;

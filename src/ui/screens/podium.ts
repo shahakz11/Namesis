@@ -124,7 +124,7 @@ import {
   type ShareIntentPayload,
 } from "../shareIntents";
 
-export interface PodiumCallbacks {
+interface PodiumCallbacks {
   onPlayAgain: () => void;
   onReturnHome: () => void;
   onNotify: (message: string) => void;
@@ -153,7 +153,7 @@ export interface PodiumDailyChallengeInfo {
   nextUnplayedDateKey?: string | null;
 }
 
-export interface PodiumOptions {
+interface PodiumOptions {
   soloMode?: boolean;
   locale?: UiLocale;
   soloCareerStats?: SoloCareerStats | null;

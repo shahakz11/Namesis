@@ -61,7 +61,7 @@ export type RoundsCount = 3 | 5 | 7;
 
 export type RoundDurationSec = 20 | 30 | 45;
 
-export const RESULTS_AUTO_ADVANCE_OPTIONS = [0, 10, 15, 20] as const;
+const RESULTS_AUTO_ADVANCE_OPTIONS = [0, 10, 15, 20] as const;
 
 export type ResultsAutoAdvanceSec = (typeof RESULTS_AUTO_ADVANCE_OPTIONS)[number];
 
@@ -110,7 +110,7 @@ export function resolveGameCountry(value: unknown): GameCountry {
   return isValidGameCountry(value) ? value : "IL";
 }
 
-export const UI_LOCALES = ["he", "en"] as const;
+const UI_LOCALES = ["he", "en"] as const;
 
 export type UiLocale = (typeof UI_LOCALES)[number];
 
@@ -775,8 +775,4 @@ export function isValidRoomState(value: unknown): value is SanitizedRoomState {
   return true;
 }
 
-export {
-  isValidClientMessage,
-  isValidHostMessage,
-  isValidWireReasonCode,
-} from "./typesWire";
+export { isValidClientMessage, isValidHostMessage } from "./typesWire";

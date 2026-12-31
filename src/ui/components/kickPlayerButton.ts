@@ -13,7 +13,7 @@ export const KICK_CONFIRM_TIMEOUT_MS = 0;
 export const KICK_ARMED_ROW_CLASS =
   "bg-rose-950/25 border-rose-400/50 shadow-[0_0_16px_rgba(244,63,94,0.12)]";
 
-export interface KickPlayerButtonOptions {
+interface KickPlayerButtonOptions {
   nickname: string;
   onClick: () => void;
   dataset: Record<string, string | undefined>;
@@ -56,7 +56,7 @@ export function createKickPlayerButton(options: KickPlayerButtonOptions): HTMLBu
   );
 }
 
-export interface KickConfirmStateChange {
+interface KickConfirmStateChange {
   reason: "arm" | "cancel" | "timeout";
   armedPlayerId: string | null;
   previousPlayerId: string | null;
@@ -64,7 +64,7 @@ export interface KickConfirmStateChange {
   focusKickForId?: string;
 }
 
-export interface KickConfirmationControllerOptions {
+interface KickConfirmationControllerOptions {
   enabled: boolean;
   container: HTMLElement;
   getArmedRow: (playerId: string) => Element | null;
@@ -72,7 +72,7 @@ export interface KickConfirmationControllerOptions {
   timeoutMs?: number;
 }
 
-export interface KickConfirmationController {
+interface KickConfirmationController {
   getArmedPlayerId: () => string | null;
   isArmed: (playerId: string) => boolean;
   arm: (playerId: string) => void;
@@ -239,7 +239,7 @@ export function createKickConfirmationController(
   };
 }
 
-export interface KickPlayerControlsOptions {
+interface KickPlayerControlsOptions {
   player: Player;
   controller: KickConfirmationController;
   onKick: (playerId: string) => void;
@@ -383,7 +383,7 @@ export function getStandingsKickSignature(
     .join("\n")}`;
 }
 
-export interface StandingsKickReconcileOptions {
+interface StandingsKickReconcileOptions {
   players: readonly Player[];
   controller: KickConfirmationController;
   lastSignature: string | null;
@@ -391,7 +391,7 @@ export interface StandingsKickReconcileOptions {
   focusKickForId?: string;
 }
 
-export interface StandingsKickReconcileResult {
+interface StandingsKickReconcileResult {
   shouldRender: boolean;
   signature: string;
 }
@@ -413,14 +413,14 @@ export function reconcileStandingsKickRender(
   return { shouldRender, signature };
 }
 
-export interface StandingsKickControlsOptions {
+interface StandingsKickControlsOptions {
   player: Player;
   canHostKick: boolean;
   controller: KickConfirmationController;
   onKick: (playerId: string) => void;
 }
 
-export interface StandingsKickControlsResult {
+interface StandingsKickControlsResult {
   isArmed: boolean;
   controls: HTMLElement | null;
 }

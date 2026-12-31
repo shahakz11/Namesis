@@ -72,7 +72,7 @@ export type BackupErrorCode =
   | "unsupported_version"
   | "invalid_format";
 
-export interface CountryBackupData {
+interface CountryBackupData {
   daily: DailyChallengeStorage | null;
   solo: SoloCareerStats | null;
   presets: SavedRulePreset[];
@@ -95,7 +95,7 @@ export interface StatsBackupSummary {
   countriesWithData: GameCountry[];
 }
 
-export type ParseBackupResult =
+type ParseBackupResult =
   | {
       ok: true;
       envelope: StatsBackupEnvelopeV1;
@@ -106,7 +106,7 @@ export type ParseBackupResult =
       errorCode: BackupErrorCode;
     };
 
-export interface ApplyBackupResult {
+interface ApplyBackupResult {
   ok: boolean;
   quotaWarning: boolean;
   summary: StatsBackupSummary;

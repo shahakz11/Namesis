@@ -30,9 +30,9 @@ export const AVATAR_EMOJI_LABELS: Readonly<Record<AvatarEmoji, string>> = (() =>
   return Object.freeze(target);
 })();
 
-export type AvatarBadgeSize = "xs" | "sm" | "md" | "lg";
+type AvatarBadgeSize = "xs" | "sm" | "md" | "lg";
 
-export interface AvatarColorStyle {
+interface AvatarColorStyle {
   label: string;
   ringClass: string;
   glowClass: string;
@@ -113,7 +113,7 @@ const SIZE_CLASSES: Readonly<Record<AvatarBadgeSize, string>> = Object.freeze({
   lg: "w-14 h-14 rounded-2xl text-3xl ring-[3px]",
 });
 
-export interface AvatarBadgeOptions {
+interface AvatarBadgeOptions {
   emoji: string;
   color: AvatarColor;
   size?: AvatarBadgeSize;
@@ -121,7 +121,7 @@ export interface AvatarBadgeOptions {
   id?: string;
 }
 
-export function buildAvatarBadgeClass(
+function buildAvatarBadgeClass(
   color: AvatarColor,
   size: AvatarBadgeSize = "md",
   extraClassName = "",

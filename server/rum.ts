@@ -41,24 +41,10 @@ export const RUM_RATE_LIMIT_WINDOW_MS = 60_000; // 1 minute
 export const RUM_RATE_LIMIT_MAX_REQUESTS = 30;
 const MAX_RUM_RATE_LIMIT_BUCKETS = 2_000;
 
-export type {
-  RumBatchPayloadBase as ValidatedRumPayload,
-  RumConnectionType,
-  RumDeviceClass,
-  RumEventPayload as ValidatedRumEvent,
-  RumNavigationType,
-  RumScreenPhase,
-  RumTransportMode,
-  RumTransportRole,
-  RumTransportRttMetric,
-  RumVitalName,
-  RumVitalRating,
-};
-
 type ValidatedRumEvent = RumEventPayload;
 type ValidatedRumPayload = RumBatchPayloadBase<ValidatedRumEvent>;
 
-export interface RumRequestContext {
+interface RumRequestContext {
   readonly ip?: string;
   readonly requestId?: string;
   readonly now?: () => number;
@@ -135,7 +121,7 @@ export type RumEventLogRecord =
 
 export type RumLogRecord = RumIngestLogRecord | RumEventLogRecord;
 
-export type RumLogSink = (line: string, record: RumLogRecord) => void;
+type RumLogSink = (line: string, record: RumLogRecord) => void;
 
 const ALLOWED_TOP_LEVEL_KEYS: ReadonlySet<string> = new Set([
   "v",

@@ -22,7 +22,7 @@ import {
   type TransportRole,
 } from "./protocol";
 
-export const DEFAULT_DIAGNOSTIC_BUFFER_SIZE = 100;
+const DEFAULT_DIAGNOSTIC_BUFFER_SIZE = 100;
 
 const SAFE_DIAGNOSTIC_CODE_RE = /^[A-Za-z0-9_-]{1,48}$/;
 
@@ -48,7 +48,7 @@ export function hashRoomCodeForDiagnostics(roomCode: string): string {
   return `r_${part1}${part2}`;
 }
 
-export interface TransportDiagnosticBus {
+interface TransportDiagnosticBus {
   emit(event: TransportDiagnosticEvent): void;
   snapshot(): readonly TransportDiagnosticEvent[];
   clear(): void;
@@ -105,13 +105,13 @@ export function createTransportDiagnosticBus(
   };
 }
 
-export type TransportDiagnosticPayload = TransportDiagnosticEvent extends infer E
+type TransportDiagnosticPayload = TransportDiagnosticEvent extends infer E
   ? E extends TransportDiagnosticEvent
     ? Omit<E, "ts" | "role" | "hasRoomCode" | "roomIdHash">
     : never
   : never;
 
-export type TransportDiagnosticPayloadWithOptionalMode = TransportDiagnosticEvent extends infer E
+type TransportDiagnosticPayloadWithOptionalMode = TransportDiagnosticEvent extends infer E
   ? E extends TransportDiagnosticEvent
     ? Omit<E, "ts" | "role" | "mode" | "hasRoomCode" | "roomIdHash"> & {
         readonly mode?: TransportMode;
@@ -119,7 +119,7 @@ export type TransportDiagnosticPayloadWithOptionalMode = TransportDiagnosticEven
     : never
   : never;
 
-export interface TransportDiagnosticEmitter<TPayload> {
+interface TransportDiagnosticEmitter<TPayload> {
   emit(payload: TPayload): void;
   snapshot(): readonly TransportDiagnosticEvent[];
   clear(): void;
@@ -189,7 +189,7 @@ export function createTransportDiagnosticEmitter(config: {
   };
 }
 
-export interface RelayPollFailureMeta {
+interface RelayPollFailureMeta {
   httpStatus?: number;
   errorCode?: string;
   rttMs?: number;
@@ -224,7 +224,7 @@ export interface BaseTransportOptions {
   diagnosticBufferSize?: number;
 }
 
-export interface ResolvedTransportOptions {
+interface ResolvedTransportOptions {
   peerFactory?: PeerFactory;
   broadcastChannelFactory: BroadcastChannelFactory;
   relayFetch: FetchLike | null;
@@ -307,7 +307,7 @@ export function trackRelayMessageId(
   return rememberBoundedId(seenMessageIds, id, maxSeenEntries);
 }
 
-export interface RelayPollController {
+interface RelayPollController {
   readonly isInFlight: boolean;
   start(
     pollFn: () => Promise<void>,

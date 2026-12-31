@@ -24,15 +24,7 @@ import {
 } from "@/types";
 import { type CountryCalibrationInput, getCountryCalibration } from "./calibration";
 import { matchesConstraint } from "./constraints";
-import {
-  type DailyRoundOutcome,
-  type FormatDailyRarityGridLabelOptions,
-  formatDailyRarityGrid,
-  formatDailyRarityGridLabel,
-  RARITY_TIER_EMOJI,
-  RARITY_TIER_LABEL,
-  RARITY_TIER_LABELS,
-} from "./dailyRarity";
+import { type DailyRoundOutcome, formatDailyRarityGrid } from "./dailyRarity";
 import type { NameDatabase } from "./database";
 import { getCountryNormalizer } from "./normalize";
 
@@ -80,7 +72,7 @@ const STATUS_SORT_ORDER: Readonly<Record<SubmissionStatus, number>> = {
   no_submission: 4,
 };
 
-export interface ScoreRoundOptions {
+interface ScoreRoundOptions {
   /** Round score multiplier (defaults to 1; e.g. 2 for Final Round 2×). */
   multiplier?: number;
 }
@@ -455,15 +447,7 @@ export function computeMostConsistent(
   };
 }
 
-export {
-  type DailyRoundOutcome,
-  type FormatDailyRarityGridLabelOptions,
-  formatDailyRarityGrid,
-  formatDailyRarityGridLabel,
-  RARITY_TIER_EMOJI,
-  RARITY_TIER_LABEL,
-  RARITY_TIER_LABELS,
-};
+export { type DailyRoundOutcome, formatDailyRarityGrid };
 
 /**
  * Extracts a player's round-by-round rarity outcomes (`RarityTier | "miss"`) from `room.roundResults`

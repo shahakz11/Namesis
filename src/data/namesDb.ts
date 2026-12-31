@@ -20,13 +20,5 @@ export const NAMES_DB: Readonly<Record<string, number>> = Object.freeze(
 
 registerLoadedNamesDb(NAMES_DB);
 
-export {
-  type CountryCode,
-  DEFAULT_COUNTRY_CODE,
-  getLoadedNamesDb,
-  loadNamesDb,
-  NAMES_DB_COUNT,
-  NAMES_DB_META,
-  UNISEX_NAMES_COUNT,
-} from "./namesMeta";
+export { NAMES_DB_COUNT, NAMES_DB_META, UNISEX_NAMES_COUNT } from "./namesMeta";
 export { UNISEX_NAMES } from "./unisexNames";

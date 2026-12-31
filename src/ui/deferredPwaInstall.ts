@@ -21,7 +21,7 @@ import type {
   PwaInstallWindowLike,
 } from "./pwaInstall";
 
-export interface DeferredPwaInstallController extends PwaInstallController {
+interface DeferredPwaInstallController extends PwaInstallController {
   hydrate: () => Promise<void>;
 }
 

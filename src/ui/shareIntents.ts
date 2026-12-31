@@ -12,7 +12,7 @@ import { copyToClipboard, el, icon, type LucideIconNode, shareOrCopy } from "./d
 
 const COPY_FEEDBACK_MS = 2000;
 
-export type ShareChannel = "whatsapp" | "telegram" | "x";
+type ShareChannel = "whatsapp" | "telegram" | "x";
 
 export interface ShareIntentPayload {
   /** Formatted share text (may already end with `url`). */
@@ -163,7 +163,7 @@ export function openShareIntent(url: string): Window | null {
   return window.open(parsed.toString(), "_blank", "noopener,noreferrer");
 }
 
-export interface ShareActionRowIds {
+interface ShareActionRowIds {
   container?: string;
   whatsapp?: string;
   telegram?: string;
@@ -171,7 +171,7 @@ export interface ShareActionRowIds {
   primary?: string;
 }
 
-export interface ShareActionRowOptions {
+interface ShareActionRowOptions {
   /** Lazily resolves the share payload at click time; return `null` when unavailable. */
   getPayload: () => ShareIntentPayload | null;
   /** Called when clipboard copy succeeds on the primary Copy/Share button. */

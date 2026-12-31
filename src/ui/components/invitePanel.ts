@@ -39,7 +39,7 @@ function loadQrCode(): Promise<QrCodeApi> {
   return qrCodeLoaderPromise;
 }
 
-export interface InvitePanelIds {
+interface InvitePanelIds {
   roomCode?: string;
   copyCodeBtn?: string;
   qrImg?: string;
@@ -56,7 +56,7 @@ export interface InvitePanelIds {
   qrRevealBtn?: string;
 }
 
-export interface InvitePanelOptions {
+interface InvitePanelOptions {
   roomCode: string;
   baseUrl: string;
   country?: GameCountry;
@@ -73,7 +73,7 @@ export interface InvitePanelOptions {
   ids?: InvitePanelIds;
 }
 
-export interface InvitePanelHandle {
+interface InvitePanelHandle {
   element: HTMLElement;
   update: (
     roomCode: string,

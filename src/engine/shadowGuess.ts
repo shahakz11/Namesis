@@ -29,7 +29,7 @@ function basePointsForHypotheticalRank(rank: number): number {
   return SHADOW_RANK_BASE_POINTS[3];
 }
 
-export type ShadowGuessStatus = "valid" | "duplicate" | "invalid_constraint" | "not_found";
+type ShadowGuessStatus = "valid" | "duplicate" | "invalid_constraint" | "not_found";
 
 export interface ShadowGuessEvaluation {
   submittedName: string;
@@ -49,7 +49,7 @@ export interface ShadowGuessEvaluation {
   source: LookupSource;
 }
 
-export interface EvaluateShadowGuessOptions {
+interface EvaluateShadowGuessOptions {
   /** Skip remote `data.gov.il` fallback lookup (always skipped for non-IL or offline). */
   skipNetwork?: boolean;
   /** Timeout in ms for optional remote fallback lookup (default: 1200ms). */

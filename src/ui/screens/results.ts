@@ -81,7 +81,7 @@ import { loadShadowGuess } from "../shadowGuessStore";
 
 export type ResultsAutoAdvancePauseReason = "insights" | "kick";
 
-export interface ResultsCallbacks {
+interface ResultsCallbacks {
   onNextRound: () => void;
   onPlayCue: (cue: AudioCue, stepIndex?: number) => void;
   onKickPlayer?: (playerId: string) => void;
@@ -94,7 +94,7 @@ export interface ResultsCallbacks {
   onClaimSeat?: () => boolean | undefined;
 }
 
-export interface ResultsOptions {
+interface ResultsOptions {
   soloMode?: boolean;
   dailyChallenge?: boolean;
   getAutoAdvancePauseReason?: () => ResultsAutoAdvancePauseReason | null;

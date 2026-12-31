@@ -20,7 +20,7 @@ export type RelayStoreMode = "memory" | "test_override";
 
 export type RelayHandoffOutcome = "handoff" | "closed";
 
-export interface RelayRequestLogRecord {
+interface RelayRequestLogRecord {
   timestamp: string;
   level: Exclude<RelayLogLevel, "silent">;
   severity: CloudLogSeverity;
@@ -40,7 +40,7 @@ export interface RelayRequestLogRecord {
   handoffOutcome?: RelayHandoffOutcome;
 }
 
-export const ALLOWED_SERVER_DIAGNOSTIC_KEYS = [
+const ALLOWED_SERVER_DIAGNOSTIC_KEYS = [
   "failureStage",
   "country",
   "httpStatus",
@@ -60,20 +60,20 @@ export const ALLOWED_SERVER_DIAGNOSTIC_KEYS = [
   "limit",
 ] as const;
 
-export type ServerDiagnosticMetadataKey = (typeof ALLOWED_SERVER_DIAGNOSTIC_KEYS)[number];
-export type ServerDiagnosticMetadataValue = string | number | boolean;
-export type ServerDiagnosticMetadata = Partial<
+type ServerDiagnosticMetadataKey = (typeof ALLOWED_SERVER_DIAGNOSTIC_KEYS)[number];
+type ServerDiagnosticMetadataValue = string | number | boolean;
+type ServerDiagnosticMetadata = Partial<
   Record<ServerDiagnosticMetadataKey, ServerDiagnosticMetadataValue>
 >;
 
-export interface RelayDiagnosticContext
+interface RelayDiagnosticContext
   extends Partial<
     Record<ServerDiagnosticMetadataKey, ServerDiagnosticMetadataValue | null | undefined>
   > {
   level?: Exclude<RelayLogLevel, "silent">;
 }
 
-export interface RelayDiagnosticLogRecord {
+interface RelayDiagnosticLogRecord {
   timestamp: string;
   level: Exclude<RelayLogLevel, "silent">;
   severity: CloudLogSeverity;
@@ -88,7 +88,7 @@ export interface RelayDiagnosticLogRecord {
 
 export type RelayLogRecord = RelayRequestLogRecord | RelayDiagnosticLogRecord;
 
-export type RelayLogSink = (line: string, record: RelayLogRecord) => void;
+type RelayLogSink = (line: string, record: RelayLogRecord) => void;
 
 export interface ActiveRelayRequestContext {
   requestId: string;

@@ -70,12 +70,12 @@ const EDGE_LANES = [
   { side: "left", offsetPx: 14, startBottomPct: 30 },
 ] as const;
 
-export interface ReactionTrayHandle {
+interface ReactionTrayHandle {
   element: HTMLElement;
   dispose: () => void;
 }
 
-export interface ReactionTrayOptions {
+interface ReactionTrayOptions {
   id?: string;
   className?: string;
   hiddenUntilReveal?: boolean;

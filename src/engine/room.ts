@@ -149,7 +149,7 @@ export function sanitizeRoomForPeer(
   };
 }
 
-export const DEFAULT_PLAYER_NICKNAME: Readonly<Record<UiLocale, string>> = Object.freeze({
+const DEFAULT_PLAYER_NICKNAME: Readonly<Record<UiLocale, string>> = Object.freeze({
   he: "שחקן",
   en: "Player",
 });

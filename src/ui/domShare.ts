@@ -5,7 +5,7 @@
 /**
  * Returns true when an error thrown by `navigator.share()` represents user cancellation (`AbortError`).
  */
-export function isShareAbortError(err: unknown): boolean {
+function isShareAbortError(err: unknown): boolean {
   return (
     typeof err === "object" &&
     err !== null &&
@@ -95,7 +95,7 @@ export function copyToClipboard(text: string): Promise<boolean> {
   return copyText(text, true, false);
 }
 
-export type ShareOrCopyResult = "shared" | "aborted" | "copied" | "failed";
+type ShareOrCopyResult = "shared" | "aborted" | "copied" | "failed";
 
 /**
  * Attempts native Web Share (`navigator.share(data)`), returning `"shared"` on success or

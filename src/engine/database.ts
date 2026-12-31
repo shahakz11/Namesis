@@ -90,7 +90,7 @@ const EXCLUDED_COUNT_COLUMNS: ReadonlySet<string> = new Set([
 
 const YEAR_COLUMN_REGEX = /^(?:19|20)\d{2}$/;
 
-export type NameDatabaseSource = Readonly<Record<string, number>> | SortedNamesTable;
+type NameDatabaseSource = Readonly<Record<string, number>> | SortedNamesTable;
 
 function isSortedNamesTable(value: unknown): value is SortedNamesTable {
   return (
@@ -238,7 +238,7 @@ interface IndexedEntry {
   source: LookupSource;
 }
 
-export interface CreateNameDatabaseOptions {
+interface CreateNameDatabaseOptions {
   /**
    * Internal optimization when `baseDb` keys are pre-audited canonical names
    * with positive integer counts (e.g. bundled CBS or SSA datasets).

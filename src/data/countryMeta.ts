@@ -22,7 +22,7 @@ import {
 import { type GameCountry, resolveGameCountry, resolveUiLocale } from "@/types";
 import { NAMES_DB_COUNT, US_NAMES_DB_COUNT } from "./namesMeta";
 
-export interface CountryHowToPlayExample {
+interface CountryHowToPlayExample {
   name: string;
   fallbackCount: number;
   badge: string;

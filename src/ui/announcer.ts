@@ -14,7 +14,7 @@
 import { el } from "./dom";
 
 export type AnnouncerPoliteness = "polite" | "assertive";
-export type AnnouncerScopeKind = "root" | "dialog" | "fallback";
+type AnnouncerScopeKind = "root" | "dialog" | "fallback";
 
 interface AnnouncerScope {
   readonly kind: AnnouncerScopeKind;

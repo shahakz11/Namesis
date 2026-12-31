@@ -62,7 +62,7 @@ export const RARITY_TIER_LABELS: Readonly<
  */
 export const RARITY_TIER_LABEL: Readonly<Record<DailyRoundOutcome, string>> = RARITY_TIER_LABELS.he;
 
-export interface FormatDailyRarityGridLabelOptions {
+interface FormatDailyRarityGridLabelOptions {
   /** Optional prefix prepended before the round-by-round summary (default: `"טבלת נדירות"` in `"he"`, `"Rarity grid"` in `"en"`). */
   prefix?: string;
   /** Optional UI locale for default prefix, round labels, empty-state copy, and tier labels (default: `"he"`). */

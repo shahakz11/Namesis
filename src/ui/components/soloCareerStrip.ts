@@ -12,7 +12,7 @@ import type { GameCountry } from "@/types";
 import { isolateCountryNameText } from "../bidi";
 import { decorativeIcon, el, formatNumber, icon } from "../dom";
 
-export interface SoloCareerStripOptions {
+interface SoloCareerStripOptions {
   id: string;
   country?: GameCountry;
   className?: string;

@@ -15,7 +15,7 @@
  * - Counts:      `entryCount` unsigned LEB128 varints (each `1..0xffffffff`)
  */
 
-export interface FrontCodedNamesPayload {
+interface FrontCodedNamesPayload {
   readonly n: string;
   readonly c: readonly number[];
 }
@@ -28,7 +28,7 @@ export interface SortedNamesTable {
 export const BINARY_NAMES_MAGIC = Object.freeze([0x4e, 0x46, 0x43, 0x42] as const);
 export const BINARY_NAMES_VERSION = 1;
 export const BINARY_NAMES_HEADER_BYTES = 9;
-export const BINARY_NAMES_SEPARATOR = 0x00;
+const BINARY_NAMES_SEPARATOR = 0x00;
 
 const utf8Encoder = new TextEncoder();
 const utf8Decoder = new TextDecoder("utf-8", { fatal: true });

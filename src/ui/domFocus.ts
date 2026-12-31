@@ -4,7 +4,7 @@
 
 import { focusFirstAvailable, isElementFocusable } from "./dom";
 
-export interface ListFocusRestoreOptions {
+interface ListFocusRestoreOptions {
   /** CSS selector matching repeatable action items inside `container` (e.g., kick/remove buttons). */
   itemSelector: string;
   /** Ordered fallback targets used when no matching item survives the rebuild. */

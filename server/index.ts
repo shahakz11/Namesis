@@ -42,12 +42,12 @@ const __dirname = fileURLToPath(new URL(".", import.meta.url));
 const DIST_DIR = resolve(__dirname, "..", "..", "dist");
 const PORT = Number(process.env["PORT"]) || 8080;
 
-export const DEFAULT_STATIC_CACHE_MAX_BYTES = 24 * 1024 * 1024;
-export const DEFAULT_SOCIAL_PREVIEW_CACHE_MAX_BYTES = 4 * 1024 * 1024;
-export const DEFAULT_API_COMPRESSION_THRESHOLD_BYTES = 1024;
+const DEFAULT_STATIC_CACHE_MAX_BYTES = 24 * 1024 * 1024;
+const DEFAULT_SOCIAL_PREVIEW_CACHE_MAX_BYTES = 4 * 1024 * 1024;
+const DEFAULT_API_COMPRESSION_THRESHOLD_BYTES = 1024;
 
-export type SupportedEncoding = "br" | "gzip";
-export type CompressionProfile = "static" | "dynamic";
+type SupportedEncoding = "br" | "gzip";
+type CompressionProfile = "static" | "dynamic";
 
 export const BROTLI_QUALITY = 6;
 export const GZIP_LEVEL = 6;
@@ -231,14 +231,14 @@ function appendVaryAcceptEncoding(res: ServerResponse): void {
   }
 }
 
-export interface StaticFileStat {
+interface StaticFileStat {
   isFile(): boolean;
   readonly size: number;
   readonly mtimeMs: number;
   readonly mtime: Date;
 }
 
-export interface StaticAssetMetadata {
+interface StaticAssetMetadata {
   readonly etag: string;
   readonly lastModified: string;
   readonly mtimeMs: number;
@@ -403,10 +403,10 @@ function applySecurityHeaders(res: ServerResponse): void {
 }
 
 export const DEFAULT_MAX_BODY_BYTES = 16 * 1024; // 16 KiB
-export const DEFAULT_SHUTDOWN_TIMEOUT_MS = 10_000;
-export const DEFAULT_INDEX_HTML_CHECK_CACHE_MS = 5_000;
+const DEFAULT_SHUTDOWN_TIMEOUT_MS = 10_000;
+const DEFAULT_INDEX_HTML_CHECK_CACHE_MS = 5_000;
 
-export interface ServerRequestLogRecord {
+interface ServerRequestLogRecord {
   readonly timestamp: string;
   readonly level: ActiveLogLevel;
   readonly severity: CloudLogSeverity;
@@ -422,7 +422,7 @@ export interface ServerRequestLogRecord {
   readonly errorMessage?: string;
 }
 
-export interface ServerLifecycleLogRecord {
+interface ServerLifecycleLogRecord {
   readonly timestamp: string;
   readonly level: ActiveLogLevel;
   readonly severity: CloudLogSeverity;
@@ -447,7 +447,7 @@ export interface ServerLifecycleLogRecord {
 
 export type ServerLogRecord = ServerRequestLogRecord | ServerLifecycleLogRecord;
 
-export type ServerLogSink = (line: string, record: ServerLogRecord) => void;
+type ServerLogSink = (line: string, record: ServerLogRecord) => void;
 
 const serverLogger = createStructuredLogger<ServerLogRecord>([
   "SERVER_LOG_LEVEL",
@@ -1059,7 +1059,7 @@ async function serveFile(
   res.end(body);
 }
 
-export interface AppServerFsOps {
+interface AppServerFsOps {
   readonly stat: (filePath: string) => Promise<StaticFileStat>;
   readonly readFile: ReadFileFn;
   readonly access?: (filePath: string, mode?: number) => Promise<void>;
@@ -1492,7 +1492,7 @@ export function createAppServer(options?: AppServerOptions): Server {
   });
 }
 
-export interface ProcessSignalTarget {
+interface ProcessSignalTarget {
   on(event: "SIGTERM" | "SIGINT", listener: () => void): unknown;
   on(event: "uncaughtException", listener: (err: Error) => void): unknown;
   on(event: "unhandledRejection", listener: (reason: unknown) => void): unknown;
@@ -1501,14 +1501,14 @@ export interface ProcessSignalTarget {
   off(event: "unhandledRejection", listener: (reason: unknown) => void): unknown;
 }
 
-export interface ServerLifecycleOptions {
+interface ServerLifecycleOptions {
   readonly processTarget?: ProcessSignalTarget;
   readonly shutdownTimeoutMs?: number;
   readonly exit?: (code: number) => void;
   readonly onDrainingChange?: (draining: boolean) => void;
 }
 
-export interface ServerLifecycleController {
+interface ServerLifecycleController {
   isDraining(): boolean;
   shutdown(reason: string, exitCode?: number): Promise<void>;
   dispose(): void;

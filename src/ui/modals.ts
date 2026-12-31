@@ -126,7 +126,7 @@ import {
 import type { IosInstallBrowser } from "./pwaInstall";
 import { createShareActionRow } from "./shareIntents";
 
-export { type DialogRole, type ModalHandle, openExitConfirmModal };
+export { openExitConfirmModal };
 
 interface DialogConfig {
   id: string;
@@ -775,7 +775,7 @@ export interface HostReconnectOverlayState {
   reason?: "connection_lost" | "room_closed" | null;
 }
 
-export interface HostReconnectOverlayOptions {
+interface HostReconnectOverlayOptions {
   onReturnHome: () => void;
   onRetry?: () => void;
   initialState?: HostReconnectOverlayState;
@@ -1013,7 +1013,7 @@ export function createHostReconnectingOverlay(
 
 export type DailyHubTab = "stats" | "archive";
 
-export interface DailySummaryModalOptions {
+interface DailySummaryModalOptions {
   result: DailyChallengeResult;
   currentStreak: number;
   bestStreak: number;
@@ -1548,7 +1548,7 @@ export function openDailySummaryModal(
   };
 }
 
-export interface DailyHubModalOptions {
+interface DailyHubModalOptions {
   country?: CountryCode;
   todayDateKey: string;
   storage: DailyChallengeStorage;
@@ -3237,7 +3237,7 @@ export function openIosInstallGuideModal(
   return dialogHandle;
 }
 
-export interface HostShortcutsModalOptions {
+interface HostShortcutsModalOptions {
   showFullscreenShortcut?: boolean;
   isHost?: boolean;
   isSoloSession?: boolean;
@@ -3491,7 +3491,7 @@ export function openHostShortcutsModal(
   });
 }
 
-export interface StatsBackupModalOptions {
+interface StatsBackupModalOptions {
   onBack?: () => void;
   onRestored?: (summary: StatsBackupSummary) => void;
   onNotify?: (message: string) => void;

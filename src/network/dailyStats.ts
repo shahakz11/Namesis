@@ -5,7 +5,7 @@ import {
   sanitizeDailyRoundOutcome,
 } from "./storage";
 
-export interface DailyCareerStats {
+interface DailyCareerStats {
   played: number;
   wins: number;
   winRate: number;

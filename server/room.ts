@@ -51,7 +51,7 @@ export const MAX_INBOX_SIZE = 200;
 export const MAX_INBOX_PER_SENDER = 10;
 export const MAX_OUTBOX_PER_SENDER = 50;
 export const MAX_OUTBOX_PER_ROOM = 400;
-export const MAX_REACTIONS_PER_ROOM = 50;
+const MAX_REACTIONS_PER_ROOM = 50;
 const MAX_STANDARD_REQUEST_BYTES = 16 * 1024; // 16 KB
 const MAX_BROADCAST_REQUEST_BYTES = 256 * 1024; // 256 KB
 const MAX_CLIENT_PAYLOAD_BYTES = 1024; // 1 KB
@@ -197,7 +197,7 @@ export interface BlobGetWithMetadataResult {
   etag?: string;
 }
 
-export interface BlobGetObjectWithMetadataResult<T = unknown> {
+interface BlobGetObjectWithMetadataResult<T = unknown> {
   data: T | null;
   etag?: string;
 }

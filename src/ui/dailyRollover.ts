@@ -14,7 +14,7 @@ import {
 } from "@/engine/dailyDate";
 import { type CountryCode, DEFAULT_COUNTRY_CODE } from "@/types";
 
-export interface DailyRolloverControllerOptions {
+interface DailyRolloverControllerOptions {
   renderedDateKey: string;
   country?: CountryCode;
   onTick: (formattedCountdown: string, remainingMs: number) => void;

@@ -15,12 +15,12 @@ import {
 import { getRumRateLimitEvictionCount } from "./rum.js";
 import { getTelemetryRateLimitEvictionCount } from "./telemetry.js";
 
-export interface HealthRuntimeMetadata {
+interface HealthRuntimeMetadata {
   engine: "node";
   platform: "cloud-run";
 }
 
-export interface ProcessMemoryDiagnostics {
+interface ProcessMemoryDiagnostics {
   rssBytes: number;
   heapUsedBytes: number;
   heapTotalBytes: number;
@@ -41,12 +41,12 @@ export interface ReadyResponseBody extends HealthResponseBody {
   memory: ProcessMemoryDiagnostics;
 }
 
-export interface HealthOperationalCounters extends RelayOperationalCounters {
+interface HealthOperationalCounters extends RelayOperationalCounters {
   readonly rumRateLimitEvictions: number;
   readonly telemetryRateLimitEvictions: number;
 }
 
-export interface HealthHandlerOptions {
+interface HealthHandlerOptions {
   now?: () => number;
   uptimeSeconds?: () => number;
   getStoreMetadata?: () => RoomStoreHealthMetadata;
@@ -80,7 +80,7 @@ export interface HealthLogRecord {
   readonly indexHtmlReadable?: boolean;
 }
 
-export type HealthLogSink = (line: string, record: HealthLogRecord) => void;
+type HealthLogSink = (line: string, record: HealthLogRecord) => void;
 
 const healthLogger = createStructuredLogger<HealthLogRecord>([
   "HEALTH_LOG_LEVEL",

@@ -3,13 +3,13 @@ import { t } from "@/i18n";
 import { MAX_PLAYERS_PER_ROOM, type RoomState } from "@/types";
 import { el, icon, transferFocusIfContained } from "../dom";
 
-export interface SpectatorSeatBannerOptions {
+interface SpectatorSeatBannerOptions {
   layout?: "stacked" | "compact";
   onClaimSeat: () => boolean | undefined;
   getFocusFallback?: () => HTMLElement | null;
 }
 
-export interface SpectatorSeatBannerHandle {
+interface SpectatorSeatBannerHandle {
   element: HTMLElement;
   sync: (room: RoomState) => void;
   resetPending: () => void;

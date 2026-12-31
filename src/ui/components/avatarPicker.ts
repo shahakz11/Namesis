@@ -29,7 +29,7 @@ import {
 
 export { AVATAR_EMOJI_LABELS, describeAvatar, formatAvatarTriggerLabel };
 
-export interface AvatarPickerOptions {
+interface AvatarPickerOptions {
   id?: string;
   value: PlayerAvatar;
   onChange: (next: PlayerAvatar) => void;

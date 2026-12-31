@@ -7,30 +7,30 @@
  */
 
 export const DEFAULT_CANONICAL_ORIGIN = "https://namesis.netlify.app";
-export const MAX_DAILY_CHALLENGE_TARGET_SCORE = 100_000;
-export const MAX_CHALLENGER_NAME_LENGTH = 18;
-export const MAX_RULE_PRESET_NAME_LENGTH = 24;
-export const RULE_PRESET_BIT_COUNT = 17;
-export const MAX_RULE_PRESET_MASK = (1 << RULE_PRESET_BIT_COUNT) - 1;
+const MAX_DAILY_CHALLENGE_TARGET_SCORE = 100_000;
+const MAX_CHALLENGER_NAME_LENGTH = 18;
+const MAX_RULE_PRESET_NAME_LENGTH = 24;
+const RULE_PRESET_BIT_COUNT = 17;
+const MAX_RULE_PRESET_MASK = (1 << RULE_PRESET_BIT_COUNT) - 1;
 
-export type SocialGameCountry = "IL" | "US";
-export type SocialLocale = "he" | "en";
+type SocialGameCountry = "IL" | "US";
+type SocialLocale = "he" | "en";
 
-export interface ParsedDailyChallengeParams {
+interface ParsedDailyChallengeParams {
   readonly dateKey: string;
   readonly country: SocialGameCountry;
   readonly targetScore: number;
   readonly challengerName?: string;
 }
 
-export interface ParsedRulePresetParams {
+interface ParsedRulePresetParams {
   readonly maskHex: string;
   readonly country: SocialGameCountry;
   readonly ruleCount: number;
   readonly name?: string;
 }
 
-export interface ParsedSocialQuery {
+interface ParsedSocialQuery {
   readonly daily: ParsedDailyChallengeParams | null;
   readonly preset: ParsedRulePresetParams | null;
   readonly roomCode: string | null;
@@ -38,7 +38,7 @@ export interface ParsedSocialQuery {
   readonly lang: SocialLocale | null;
 }
 
-export interface SocialPreviewMetadata {
+interface SocialPreviewMetadata {
   readonly locale: SocialLocale;
   readonly title: string;
   readonly description: string;
@@ -396,7 +396,7 @@ function createSocialPreviewMetadata({
  * Returns `null` when no recognized dynamic preview parameters are present so
  * callers can serve the default Hebrew-first HTML verbatim.
  */
-export function buildSocialPreviewMetadataFromQuery(
+function buildSocialPreviewMetadataFromQuery(
   parsed: ParsedSocialQuery,
   origin: string,
 ): SocialPreviewMetadata | null {

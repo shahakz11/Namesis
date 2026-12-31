@@ -799,10 +799,10 @@ export function normalizeCustomConstraintPool(
   return normalized;
 }
 
-export type CountrySwitchPoolReconciliationKind =
+type CountrySwitchPoolReconciliationKind =
   "unchanged" | "all_preserved" | "partial_adjusted" | "fallback_all";
 
-export interface CountrySwitchPoolReconciliation {
+interface CountrySwitchPoolReconciliation {
   nextPool: ConstraintId[];
   kind: CountrySwitchPoolReconciliationKind;
   keptCount: number;

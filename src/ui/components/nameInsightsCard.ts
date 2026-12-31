@@ -54,7 +54,7 @@ export interface NameInsightCandidate {
   subtitleDetail?: DomChild | readonly DomChild[];
 }
 
-export interface NameInsightsCardOptions {
+interface NameInsightsCardOptions {
   candidates: readonly NameInsightCandidate[];
   country?: CountryCode;
   loader?: (rawName: string) => Promise<NameInsights | null>;

@@ -1067,7 +1067,7 @@ export function getEffectiveDailyStreak(
   return 0;
 }
 
-export type StoredUiLanguage = "he" | "en";
+type StoredUiLanguage = "he" | "en";
 
 /**
  * Safely reads the persisted UI language preference (`"he"` | `"en"`) from
@@ -1316,9 +1316,9 @@ export function saveHostSettings(patch: Partial<GameSettings>): boolean {
 /* Solo & Daily Mid-Game Checkpoint Persistence (isolated from Host Session)  */
 /* -------------------------------------------------------------------------- */
 
-export type SoloDailyCheckpointKind = "solo" | "daily";
+type SoloDailyCheckpointKind = "solo" | "daily";
 
-export interface DailyCheckpointMeta {
+interface DailyCheckpointMeta {
   dateKey: string;
   puzzleNumber: number;
   country: GameCountry;

@@ -8,21 +8,12 @@ import type { CountryMetadata } from "@/data/countryMeta";
 import { getLocale, getNumberLocale, type UiLocale } from "@/i18n";
 
 export { stopConfetti, triggerConfetti } from "./confetti";
-export {
-  type ListFocusRestoreOptions,
-  mutateContainerPreservingFocus,
-  replaceChildrenPreservingFocus,
-} from "./domFocus";
-export {
-  copyToClipboard,
-  isShareAbortError,
-  type ShareOrCopyResult,
-  shareOrCopy,
-} from "./domShare";
+export { mutateContainerPreservingFocus, replaceChildrenPreservingFocus } from "./domFocus";
+export { copyToClipboard, shareOrCopy } from "./domShare";
 
 export type DomChild = Node | string | number | null | undefined | false;
 
-export interface ElementOptions {
+interface ElementOptions {
   className?: string;
   id?: string;
   text?: string;
@@ -128,7 +119,7 @@ export function setFieldError(
   }
 }
 
-export interface SyncToggleButtonOptions {
+interface SyncToggleButtonOptions {
   /** Current binary pressed state exposed via `aria-pressed="true"|"false"`. */
   pressed: boolean;
   /** Fixed accessible name preserved across pressed/unpressed transitions (WCAG 4.1.2 / APG). */
@@ -155,7 +146,7 @@ export function syncToggleButton(
   }
 }
 
-export interface SyncActionButtonOptions {
+interface SyncActionButtonOptions {
   /** Dynamic next-action accessible name, or `null` to remove `aria-label` when visible text names the button. */
   ariaLabel?: string | null;
   /** Optional tooltip text, or `null` to remove `title`. */
@@ -227,7 +218,7 @@ export function focusFirstAvailable(
   return null;
 }
 
-export type DisableableElement = HTMLElement & { disabled: boolean };
+type DisableableElement = HTMLElement & { disabled: boolean };
 
 /**
  * Safely transfers focus to the first available fallback target ONLY if `document.activeElement`
@@ -348,7 +339,7 @@ export function formatCount(
   return `${formatNumber(normalized, locale)} ${pluralNoun}`;
 }
 
-export type ShortcutKeycapVariant = "subtle" | "on-accent";
+type ShortcutKeycapVariant = "subtle" | "on-accent";
 
 /**
  * Renders a subtle desktop-only `<kbd dir="ltr" aria-hidden="true">` keycap badge

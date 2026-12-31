@@ -115,7 +115,7 @@ export function formatDailyShareSummary(
   ].join("\n");
 }
 
-export interface FormatShareSummaryOptions extends RoomSummaryOptionsBase {
+interface FormatShareSummaryOptions extends RoomSummaryOptionsBase {
   dailyChallenge?:
     | (DailySummaryOptionsBase & {
         isArchive?: boolean;

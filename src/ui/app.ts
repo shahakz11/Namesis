@@ -126,7 +126,7 @@ import { createHomeScreen, type HomeJoinErrorField, type HomeScreenView } from "
 import type { AppShellContext, HomeErrorDescriptor, SessionController } from "./sessionController";
 import type { SwUpdateCoordinator } from "./swUpdate";
 
-export interface ToastAction {
+interface ToastAction {
   label: string;
   ariaLabel?: string;
   disabled?: boolean;
@@ -154,7 +154,7 @@ export interface ToastController {
   dispose: () => void;
 }
 
-export interface ToastControllerOptions {
+interface ToastControllerOptions {
   onIdle?: (closedTag: string | null) => void;
 }
 
@@ -648,7 +648,7 @@ export function createToastController(
 
 export const SEAT_CLAIM_TIMEOUT_MS = 10_000;
 
-export interface DocumentTitleOptions {
+interface DocumentTitleOptions {
   screen: AppScreen;
   phase?: RoundPhase | null;
   round?: number;
@@ -763,14 +763,14 @@ function clearUrlPresetParams(): void {
   clearUrlParams(["preset", "c", "n"]);
 }
 
-export interface MountNamesisAppOptions {
+interface MountNamesisAppOptions {
   locale?: UiLocale;
   reloadPage?: () => void;
   pwaInstall?: PwaInstallController;
   swUpdate?: SwUpdateCoordinator;
 }
 
-export type NamesisAppHandle = (() => void) & {
+type NamesisAppHandle = (() => void) & {
   hasActiveUnpersistedSession: () => boolean;
   hasActiveRoomSession: () => boolean;
   notifyOfflinePreloadError: () => void;

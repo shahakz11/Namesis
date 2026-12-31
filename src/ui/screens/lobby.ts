@@ -186,7 +186,7 @@ function createHostNickInput(options: HostNickInputOptions): HTMLInputElement {
   return input;
 }
 
-export interface LobbyCallbacks {
+interface LobbyCallbacks {
   onUpdateSettings: (patch: Partial<GameSettings>) => void;
   onToggleHostPlays: (enabled: boolean, nickname: string) => void;
   onHostNicknameChange: (nickname: string) => void;
@@ -209,7 +209,7 @@ export interface LobbyCallbacks {
   onReconnect?: () => void;
 }
 
-export interface LobbyOptions {
+interface LobbyOptions {
   soloMode?: boolean;
   blockedPlayers?: readonly BlockedPlayerInfo[];
   spectatorAvatar?: PlayerAvatar;
@@ -243,9 +243,9 @@ function getDifficultyLabel(difficulty: BotDifficulty): string {
   return t("lobby.diffMedium");
 }
 
-export type LobbyConstraintMode = "classic" | "spicy" | "none" | "custom";
+type LobbyConstraintMode = "classic" | "spicy" | "none" | "custom";
 
-export interface LobbyModePreset {
+interface LobbyModePreset {
   label: string;
   guestBadge: string;
   tierLabel: string;
@@ -305,11 +305,7 @@ export function resolveLobbyMode(mode: ConstraintMode): LobbyConstraintMode {
   return "classic";
 }
 
-export {
-  getAllActiveConstraintIds,
-  normalizeCustomConstraintPool,
-  selectNextConstraint,
-} from "@/engine/constraints";
+export { normalizeCustomConstraintPool } from "@/engine/constraints";
 
 function formatCustomModeBadgeText(count: number): string {
   if (count <= 0) return t("lobby.mode.custom.label");

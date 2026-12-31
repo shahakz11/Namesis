@@ -36,7 +36,7 @@ export interface RumTransportRttSummary {
   readonly p95Ms: number;
 }
 
-export interface RumRecorders {
+interface RumRecorders {
   readonly recordChunkLoad: (chunk: string, durationMs: number, outcome: "ok" | "error") => void;
   readonly recordShardFetch: (
     country: CountryCode,
