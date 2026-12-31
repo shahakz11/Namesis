@@ -167,6 +167,9 @@ const GUESS_SEND_TIMEOUT_MS = 8_000;
 const COMPACT_MOBILE_MAX_WIDTH = 960;
 const COMPACT_MOBILE_MAX_HEIGHT = 520;
 const COMPACT_MOBILE_KEYBOARD_DELTA = 150;
+const SCROLL_PADDING_TOP_VAR = "--namesis-sticky-header-offset";
+const SCROLL_PADDING_TOP_BUFFER_PX = 16;
+const SCROLL_PADDING_TOP_FALLBACK = "calc(6.5rem + env(safe-area-inset-top, 0px))";
 
 export function createInputScreen(
   initialRoom: RoomState,
@@ -311,6 +314,8 @@ export function createInputScreen(
             const nextExpanded = ruleDescriptionEl.dataset.ruleExpanded !== "true";
             ruleDescriptionEl.dataset.ruleExpanded = nextExpanded ? "true" : "false";
             ruleDescriptionEl.setAttribute("aria-expanded", nextExpanded ? "true" : "false");
+            syncScrollPaddingTop();
+            scheduleScrollPaddingTopSync();
           },
         },
       },
@@ -1822,14 +1827,70 @@ export function createInputScreen(
     return viewportHeight <= COMPACT_MOBILE_MAX_HEIGHT || shrunkByKeyboard;
   };
 
+  let disposed = false;
+  let stickyHeaderResizeObserver: ResizeObserver | null = null;
+  let scrollPaddingTopRafId: number | null = null;
+  let lastScrollPaddingTopValue: string | null = null;
+
+  const clearStickyHeaderOffset = (): void => {
+    if (scrollPaddingTopRafId !== null && typeof cancelAnimationFrame === "function") {
+      cancelAnimationFrame(scrollPaddingTopRafId);
+      scrollPaddingTopRafId = null;
+    }
+    stickyHeaderResizeObserver?.disconnect();
+    stickyHeaderResizeObserver = null;
+    lastScrollPaddingTopValue = null;
+    if (typeof document !== "undefined") {
+      document.documentElement.style.removeProperty(SCROLL_PADDING_TOP_VAR);
+    }
+  };
+
+  const syncScrollPaddingTop = (): void => {
+    if (disposed || main.dataset.compactMobile !== "true" || typeof document === "undefined") {
+      return;
+    }
+    const rectHeight = stickyHeader.getBoundingClientRect().height;
+    const headerHeight = rectHeight > 0 ? rectHeight : stickyHeader.offsetHeight;
+    const nextValue =
+      headerHeight > 0
+        ? `${Math.ceil(headerHeight) + SCROLL_PADDING_TOP_BUFFER_PX}px`
+        : SCROLL_PADDING_TOP_FALLBACK;
+    if (nextValue === lastScrollPaddingTopValue) return;
+    lastScrollPaddingTopValue = nextValue;
+    document.documentElement.style.setProperty(SCROLL_PADDING_TOP_VAR, nextValue);
+  };
+
+  const scheduleScrollPaddingTopSync = (): void => {
+    if (disposed || main.dataset.compactMobile !== "true") return;
+    if (typeof requestAnimationFrame !== "function") return;
+    if (scrollPaddingTopRafId !== null && typeof cancelAnimationFrame === "function") {
+      cancelAnimationFrame(scrollPaddingTopRafId);
+    }
+    scrollPaddingTopRafId = requestAnimationFrame(() => {
+      scrollPaddingTopRafId = null;
+      syncScrollPaddingTop();
+    });
+  };
+
   const syncCompactMobileState = (): void => {
+    if (disposed) return;
     const compact = computeCompactMobile();
     main.dataset.compactMobile = compact ? "true" : "false";
     ruleDescriptionEl.disabled = !compact;
     if (!compact) {
       ruleDescriptionEl.dataset.ruleExpanded = "false";
       ruleDescriptionEl.setAttribute("aria-expanded", "false");
+      clearStickyHeaderOffset();
+      return;
     }
+    syncScrollPaddingTop();
+    if (!stickyHeaderResizeObserver && typeof ResizeObserver === "function") {
+      stickyHeaderResizeObserver = new ResizeObserver(() => {
+        syncScrollPaddingTop();
+      });
+      stickyHeaderResizeObserver.observe(stickyHeader);
+    }
+    scheduleScrollPaddingTopSync();
   };
 
   const visualViewport = typeof window !== "undefined" ? window.visualViewport : null;
@@ -2352,6 +2413,8 @@ export function createInputScreen(
       }
     },
     dispose: () => {
+      disposed = true;
+      clearStickyHeaderOffset();
       visualViewport?.removeEventListener("resize", handleViewportResize);
       if (typeof window !== "undefined") {
         window.removeEventListener("resize", handleViewportResize);
