@@ -546,6 +546,7 @@ export type ClientTransportErrorCode =
   | "INVALID_JOIN_PAYLOAD"
   | "PEER_UNAVAILABLE"
   | "ROOM_FULL"
+  | "ROOM_CLOSED"
   | "ROOM_NOT_FOUND"
   | "INVALID_ROOM_CODE";
 
