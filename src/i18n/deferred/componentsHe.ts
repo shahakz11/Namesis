@@ -45,6 +45,16 @@ export const deferredComponentsHe = {
   iErrA: "לא הצלחנו לטעון את נתוני {source} עבור {name}",
   iEmp: "אין נתוני {source} זמינים עבור {name}",
   iEmpH: "ניתן לבחור שם אחר למעלה כדי לצפות בנתונים",
+  iShL: "שתפו את העובדה על השם",
+  iShA: "אפשרויות שיתוף לעובדה על השם",
+  iShOk: "העובדה הועתקה! אפשר להדביק בכל מקום",
+  iShErr: "לא ניתן להעתיק את העובדה אוטומטית",
+  iShTi: "Namesis — {name}",
+  iShIl: "ידעתם? בישראל יש {count} אנשים בשם {name} (למ״ס {range}).",
+  iShUs: "ידעתם? בארה״ב נרשמו {count} לידות בשם {name} (SSA {range}).",
+  iShPk: "שיא פופולריות: {year} ({count})",
+  iShPkY: "שיא פופולריות: {year}",
+  iShCta: "גלו עוד שמות נדירים ב-Namesis:",
 
   // Invite panel (deferred with lobby & modals chunks)
   vH: "קוד החדר להצטרפות",

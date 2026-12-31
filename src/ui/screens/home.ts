@@ -89,6 +89,7 @@ interface HomeScreenState {
   dbCount?: number;
   selectedCountry?: GameCountry;
   isOffline?: boolean;
+  offlinePackReady?: boolean;
   installMode?: PwaInstallMode;
 }
 
@@ -101,6 +102,7 @@ export interface HomeScreenView {
     options?: HomeJoinStatusOptions,
   ) => void;
   setOffline: (offline: boolean) => void;
+  setOfflinePackReady: (ready: boolean) => void;
   setInstallMode: (mode: PwaInstallMode) => void;
   clearResumeSession: () => void;
   clearDeepLink: (options?: { preserveRoomCode?: boolean }) => void;
@@ -148,6 +150,7 @@ export function createHomeScreen(
   const startCardView = createHomeStartCard({
     activeCountry,
     deepLinked: initialDeepLinked,
+    initialOfflinePackReady: initial.offlinePackReady,
     soloCareerStats: initial.soloCareerStats,
     soloCheckpoint: initial.soloCheckpoint,
     getTrimmedNickname: joinCardView.getTrimmedNickname,
@@ -375,6 +378,10 @@ export function createHomeScreen(
     syncOfflineState();
   };
 
+  const setOfflinePackReady = (ready: boolean): void => {
+    startCardView.setOfflinePackReady(ready);
+  };
+
   const setInstallMode = (mode: PwaInstallMode): void => {
     const visible = mode !== "none";
     if (!visible) {
@@ -403,6 +410,7 @@ export function createHomeScreen(
     element: main,
     updateJoinStatus: joinCardView.updateJoinStatus,
     setOffline,
+    setOfflinePackReady,
     setInstallMode,
     clearResumeSession: resumeBannersView.clearResumeSession,
     clearDeepLink: joinCardView.clearDeepLink,

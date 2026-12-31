@@ -896,6 +896,7 @@ export function createScreenRouter(deps: ScreenRouterDeps) {
           onSmartPauseAutoAdvance: (reason) => pauseResultsAutoAdvance(reason),
           onClearAutoAdvanceKickPause: () => clearResultsAutoAdvanceKickPauseReason(),
           onClaimSeat: () => claimOpenSeat(),
+          onNotify: showToast,
         },
         {
           soloMode: state.isSoloSession,
@@ -903,6 +904,7 @@ export function createScreenRouter(deps: ScreenRouterDeps) {
           getAutoAdvancePauseReason: () => getResultsAutoAdvancePauseReason(),
           locale: services.getActiveUiLocale(),
           skipReveal: shouldSkipReveal,
+          shareUrl: sanitizeBaseUrl(services.publicBaseUrl) || CANONICAL_ORIGIN,
         },
       );
       ctx.finishRoomMount(

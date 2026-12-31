@@ -1321,8 +1321,8 @@ dialog::backdrop {
 .namesis-audio-slider::-webkit-slider-runnable-track {
   height: 6px;
   border-radius: 9999px;
-  background: rgba(51, 65, 85, 0.9);
-  border: 1px solid rgba(148, 163, 184, 0.22);
+  background: #5b6d85;
+  border: 1px solid #94a3b8;
 }
 
 .namesis-audio-slider::-webkit-slider-thumb {
@@ -1340,8 +1340,8 @@ dialog::backdrop {
 .namesis-audio-slider::-moz-range-track {
   height: 6px;
   border-radius: 9999px;
-  background: rgba(51, 65, 85, 0.9);
-  border: 1px solid rgba(148, 163, 184, 0.22);
+  background: #5b6d85;
+  border: 1px solid #94a3b8;
 }
 
 .namesis-audio-slider::-moz-range-thumb {
@@ -1357,6 +1357,28 @@ dialog::backdrop {
   outline: 2px solid #fbbf24;
   outline-offset: 2px;
   border-radius: 8px;
+}
+
+@media (forced-colors: active) {
+  .namesis-audio-slider::-webkit-slider-runnable-track {
+    background: Canvas;
+    border: 1px solid CanvasText;
+  }
+
+  .namesis-audio-slider::-webkit-slider-thumb {
+    background: Highlight;
+    border: 2px solid CanvasText;
+  }
+
+  .namesis-audio-slider::-moz-range-track {
+    background: Canvas;
+    border: 1px solid CanvasText;
+  }
+
+  .namesis-audio-slider::-moz-range-thumb {
+    background: Highlight;
+    border: 2px solid CanvasText;
+  }
 }
 
 /* Accessible reduced-motion safeguard */

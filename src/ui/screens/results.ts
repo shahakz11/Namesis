@@ -56,6 +56,7 @@ interface ResultsCallbacks {
   onSmartPauseAutoAdvance?: (reason: ResultsAutoAdvancePauseReason) => void;
   onClearAutoAdvanceKickPause?: () => void;
   onClaimSeat?: () => boolean | undefined;
+  onNotify?: (message: string) => void;
 }
 
 interface ResultsOptions {
@@ -64,6 +65,7 @@ interface ResultsOptions {
   getAutoAdvancePauseReason?: () => ResultsAutoAdvancePauseReason | null;
   locale?: UiLocale;
   skipReveal?: boolean;
+  shareUrl?: string;
 }
 
 export interface ResultsView {
@@ -259,6 +261,12 @@ export function createResultsScreen(
         country,
         id: "winner-insights-card",
         switcherAriaLabel: countryMeta.roundInsightsSwitcherAriaLabel,
+        allowShare: !isDailyChallenge,
+        shareUrl: options.shareUrl,
+        onNotify: callbacks.onNotify,
+        onShareAction: () => {
+          triggerSmartPause("insights");
+        },
         onSelectName: (selectedName) => {
           resultCards.syncInspectButtonStyles(selectedName);
           triggerSmartPause("insights");
@@ -281,6 +289,12 @@ export function createResultsScreen(
             id: "winner-insights-card",
             initialSelectedName: pendingInspectName ?? undefined,
             switcherAriaLabel: countryMeta.roundInsightsSwitcherAriaLabel,
+            allowShare: !isDailyChallenge,
+            shareUrl: options.shareUrl,
+            onNotify: callbacks.onNotify,
+            onShareAction: () => {
+              triggerSmartPause("insights");
+            },
             onSelectName: (selectedName) => {
               resultCards.syncInspectButtonStyles(selectedName);
               triggerSmartPause("insights");

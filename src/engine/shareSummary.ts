@@ -1,5 +1,7 @@
 import { CANONICAL_ORIGIN } from "@/config/site";
 import { getCountryMeta } from "@/data/countryMeta";
+import type { NameInsights } from "@/data/nameInsights";
+import { getLocale, tLocale } from "@/i18n";
 import {
   buildCountryShareUrl,
   buildDailyChallengeUrl,
@@ -305,4 +307,88 @@ export function formatShareSummary(
   lines.push(cleanShareUrl);
 
   return lines.join("\n");
+}
+
+interface FormatNameInsightsTriviaOptions {
+  shareUrl?: string;
+  country?: GameCountry;
+  locale?: UiLocale;
+}
+
+interface NameInsightsTriviaShare {
+  title: string;
+  text: string;
+  url: string;
+  fallbackText: string;
+}
+
+/**
+ * Formats a concise localized trivia snippet for a loaded `NameInsights` record
+ * (IL CBS 1949–2024 residents or US SSA 1880–2025 births), pairing the name,
+ * official total, optional peak year/count, and a sanitized country/locale URL.
+ */
+export function formatNameInsightsTrivia(
+  insights: NameInsights,
+  options?: FormatNameInsightsTriviaOptions,
+): NameInsightsTriviaShare {
+  const country: GameCountry =
+    options?.country ??
+    insights.country ??
+    (insights.attribution?.metricKind === "births" ? "US" : DEFAULT_COUNTRY_CODE);
+  const isUs = country === "US" || insights.attribution?.metricKind === "births";
+  const resolvedLocale: UiLocale = options?.locale ?? getLocale();
+  const numberLocale = getNumberLocale(resolvedLocale);
+  const rawShareUrl =
+    options?.shareUrl ?? (typeof window !== "undefined" ? window.location.href : "");
+  const cleanShareUrl = normalizeShareUrl(rawShareUrl, {
+    country,
+    locale: resolvedLocale,
+  });
+
+  const name = insights.name.trim();
+  const formattedCount = Math.max(0, Math.floor(insights.total)).toLocaleString(numberLocale);
+  const yearRange =
+    insights.attribution?.yearRange ??
+    (insights.decades.length > 0
+      ? `${insights.decades[0]?.startYear}–${insights.decades[insights.decades.length - 1]?.endYear}`
+      : isUs
+        ? "1880–2025"
+        : "1949–2024");
+
+  const lines: string[] = [
+    `📊 ${tLocale(resolvedLocale, isUs ? "iShUs" : "iShIl", {
+      name,
+      count: formattedCount,
+      range: yearRange,
+    })}`,
+  ];
+
+  if (insights.peakYear !== null) {
+    if (insights.peakYearCount > 0) {
+      lines.push(
+        `📈 ${tLocale(resolvedLocale, "iShPk", {
+          year: insights.peakYear,
+          count: Math.floor(insights.peakYearCount).toLocaleString(numberLocale),
+        })}`,
+      );
+    } else {
+      lines.push(
+        `📈 ${tLocale(resolvedLocale, "iShPkY", {
+          year: insights.peakYear,
+        })}`,
+      );
+    }
+  }
+
+  lines.push("");
+  lines.push(tLocale(resolvedLocale, "iShCta"));
+  lines.push(cleanShareUrl);
+
+  const text = lines.join("\n");
+  return {
+    title: tLocale(resolvedLocale, "iShTi", { name }),
+    text,
+    url: cleanShareUrl,
+    fallbackText: text,
+  };
 }
