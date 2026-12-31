@@ -108,6 +108,7 @@ export const deferredMetaHe = {
   "we.INVALID_JOIN_PAYLOAD": "פרטי ההצטרפות אינם תקינים",
   "we.PEER_UNAVAILABLE": "החדר לא נמצא או שהמארח לא מחובר. ודאו שהחדר פתוח ושקוד החדר מדויק.",
   "we.ROOM_FULL": "החדר מלא, לא ניתן להצטרף כרגע",
+  "we.ROOM_CLOSED": "החדר נסגר על ידי המארח",
   "we.ROOM_NOT_FOUND": "החדר לא נמצא או שהמארח סגר את החדר",
   "we.INVALID_ROOM_CODE": "קוד חדר לא תקין",
   "we.UNAUTHORIZED": "חיבור לא מאומת — נסו להצטרף מחדש לחדר",
