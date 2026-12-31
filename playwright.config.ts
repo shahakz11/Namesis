@@ -1,8 +1,11 @@
 import { existsSync } from "node:fs";
-import { chromium, defineConfig } from "@playwright/test";
+import { chromium, defineConfig, devices } from "@playwright/test";
 
-const E2E_PORT = Number(process.env["E2E_PORT"] ?? 4179);
-const BASE_URL = `http://127.0.0.1:${E2E_PORT}`;
+const parsedPort = Number(process.env["E2E_PORT"]);
+const e2ePort =
+  Number.isInteger(parsedPort) && parsedPort > 0 && parsedPort <= 65535 ? parsedPort : 4173;
+const baseURL = `http://127.0.0.1:${e2ePort}`;
+const isCi = Boolean(process.env["CI"]);
 
 function resolveChromiumExecutablePath(): string | undefined {
   const configured = process.env["PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH"];
@@ -29,20 +32,19 @@ const executablePath = resolveChromiumExecutablePath();
 
 export default defineConfig({
   testDir: "./e2e",
-  fullyParallel: false,
-  forbidOnly: Boolean(process.env["CI"]),
-  retries: process.env["CI"] ? 1 : 0,
-  workers: 1,
+  outputDir: "test-results",
+  fullyParallel: true,
+  forbidOnly: isCi,
+  retries: isCi ? 2 : 0,
+  workers: isCi ? 2 : undefined,
   timeout: 60_000,
   expect: {
     timeout: 15_000,
   },
-  reporter: process.env["CI"] ? [["list"], ["html", { open: "never" }]] : [["list"]],
+  reporter: [["list"], ["html", { outputFolder: "playwright-report", open: "never" }]],
   use: {
-    baseURL: BASE_URL,
-    headless: true,
+    baseURL,
     serviceWorkers: "block",
-    viewport: { width: 1280, height: 800 },
     trace: "retain-on-failure",
     screenshot: "only-on-failure",
     launchOptions: {
@@ -53,19 +55,16 @@ export default defineConfig({
   projects: [
     {
       name: "chromium",
-      use: {
-        browserName: "chromium",
-      },
+      use: { ...devices["Desktop Chrome"] },
     },
   ],
   webServer: {
     command: "node dist-server/server/index.js",
-    url: `${BASE_URL}/api/ready`,
+    url: `${baseURL}/api/ready`,
     env: {
-      ...process.env,
-      PORT: String(E2E_PORT),
+      PORT: String(e2ePort),
     },
-    reuseExistingServer: !process.env["CI"],
+    reuseExistingServer: !isCi,
     timeout: 30_000,
   },
 });

@@ -19,6 +19,8 @@ coverage/
 /docs/
 /tests/
 /e2e/
+/playwright-report/
+/test-results/
 /server/
 /public/
 /scripts/
@@ -27,8 +29,6 @@ coverage/
 /index.html
 /vite.config.ts
 /playwright.config.ts
-playwright-report/
-test-results/
 /vercel.json
 /biome.json
 /tsconfig.json
