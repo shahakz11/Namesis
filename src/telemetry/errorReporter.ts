@@ -50,8 +50,32 @@ export interface ReportClientErrorInput {
 export const TELEMETRY_ENDPOINT = "/api/telemetry";
 export const MAX_TELEMETRY_EVENTS_PER_SESSION = 15;
 
+type FatalErrorFlushHook = () => void;
+
 const sentFingerprints = new Set<string>();
+const fatalErrorFlushHooks = new Set<FatalErrorFlushHook>();
 let sessionEventCount = 0;
+
+/**
+ * Registers a best-effort callback invoked before a fatal client error payload is sent.
+ * Keeps `errorReporter.ts` decoupled from `diagnostics.ts` (one-way dependency graph).
+ */
+export function registerFatalErrorFlushHook(hook: FatalErrorFlushHook): () => void {
+  fatalErrorFlushHooks.add(hook);
+  return () => {
+    fatalErrorFlushHooks.delete(hook);
+  };
+}
+
+function runFatalErrorFlushHooks(): void {
+  for (const hook of Array.from(fatalErrorFlushHooks)) {
+    try {
+      hook();
+    } catch {
+      // benign-catch: fatal flush hooks must never block client error reporting
+    }
+  }
+}
 
 export function scrubTelemetryPath(rawPath?: string | null): string {
   const source =
@@ -201,6 +225,8 @@ export function reportClientError(input: ReportClientErrorInput): boolean {
       return false;
     }
 
+    runFatalErrorFlushHooks();
+
     const endpoint = input.endpoint ?? TELEMETRY_ENDPOINT;
     if (!sendTelemetryPayload(endpoint, payload)) {
       return false;
@@ -217,6 +243,7 @@ export function reportClientError(input: ReportClientErrorInput): boolean {
 
 export function __resetErrorReporterForTests(): void {
   sentFingerprints.clear();
+  fatalErrorFlushHooks.clear();
   sessionEventCount = 0;
 }
 

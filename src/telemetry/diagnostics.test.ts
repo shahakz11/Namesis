@@ -10,6 +10,7 @@ import {
   classifyErrorKind,
   createDiagnosticTelemetrySink,
   type DiagnosticRecord,
+  flushBufferedDiagnosticWarnings,
   initDiagnosticTelemetry,
   MAX_DIAGNOSTIC_TELEMETRY_EVENTS_PER_SESSION,
   normalizeDiagnosticError,
@@ -976,5 +977,131 @@ describe("diagnostic telemetry sink forwarding", () => {
     } finally {
       unsubscribe();
     }
+  });
+
+  it("flushes buffered warning breadcrumbs with matching sessionId when reportClientError fires in an unsampled session", async () => {
+    const beacons: Array<{ url: string; data: BodyInit | null | undefined }> = [];
+    Object.defineProperty(navigator, "sendBeacon", {
+      configurable: true,
+      value: vi.fn((url: string, data: BodyInit | null | undefined) => {
+        beacons.push({ url, data });
+        return true;
+      }),
+    });
+
+    const unsubscribe = registerDiagnosticSink(
+      createDiagnosticTelemetrySink({
+        warnSampleRate: 0,
+        warnBreadcrumbBufferSize: 5,
+        maxEvents: 10,
+      }),
+    );
+
+    try {
+      for (let i = 1; i <= 7; i += 1) {
+        reportDiagnostic("network.transport.client", new Error(`Unsampled warn ${i}`), {
+          level: "warn",
+          attempt: i,
+        });
+      }
+      expect(beacons).toHaveLength(0);
+
+      const sent = reportClientError({
+        kind: "error",
+        error: new TypeError("Unhandled fatal crash"),
+      });
+      expect(sent).toBe(true);
+      // 5 most recent buffered warnings + 1 fatal client error = 6 payloads
+      expect(beacons).toHaveLength(6);
+
+      const payloads = await Promise.all(
+        beacons.map(
+          async (b) => JSON.parse(await readBeaconBody(b.data)) as Record<string, unknown>,
+        ),
+      );
+      expect(payloads.slice(0, 5).map((p) => p["message"])).toEqual([
+        "Unsampled warn 3",
+        "Unsampled warn 4",
+        "Unsampled warn 5",
+        "Unsampled warn 6",
+        "Unsampled warn 7",
+      ]);
+      expect(payloads[5]?.["kind"]).toBe("error");
+      expect(payloads[5]?.["message"]).toBe("Unhandled fatal crash");
+
+      const expectedSessionId = getTelemetrySessionId();
+      for (const payload of payloads) {
+        expect(payload["sessionId"]).toBe(expectedSessionId);
+      }
+
+      // Calling flushBufferedDiagnosticWarnings again does not re-send deduplicated warnings
+      flushBufferedDiagnosticWarnings();
+      expect(beacons).toHaveLength(6);
+    } finally {
+      unsubscribe();
+    }
+  });
+
+  it("enforces maxEvents, deduplicates, preserves offline buffer, and never throws in flushBufferedDiagnosticWarnings", async () => {
+    let online = false;
+    Object.defineProperty(navigator, "onLine", {
+      configurable: true,
+      get: () => online,
+    });
+    const beacons: Array<{ url: string; data: BodyInit | null | undefined }> = [];
+    Object.defineProperty(navigator, "sendBeacon", {
+      configurable: true,
+      value: vi.fn((url: string, data: BodyInit | null | undefined) => {
+        beacons.push({ url, data });
+        return true;
+      }),
+    });
+
+    const unsubscribe = registerDiagnosticSink(
+      createDiagnosticTelemetrySink({
+        warnSampleRate: 0,
+        warnBreadcrumbBufferSize: 5,
+        maxEvents: 3,
+      }),
+    );
+
+    try {
+      for (let i = 1; i <= 4; i += 1) {
+        reportDiagnostic("net.retry", new Error(`Buffered warn ${i}`), { level: "warn" });
+      }
+      // Offline flush must be a no-op and preserve the buffer
+      expect(() => flushBufferedDiagnosticWarnings()).not.toThrow();
+      expect(beacons).toHaveLength(0);
+
+      // Come online -> flushes up to maxBufferedWarnings (min(5, maxEvents - 1) = 2)
+      online = true;
+      expect(() => flushBufferedDiagnosticWarnings()).not.toThrow();
+      expect(beacons).toHaveLength(2);
+
+      const payloads = await Promise.all(
+        beacons.map(
+          async (b) => JSON.parse(await readBeaconBody(b.data)) as Record<string, unknown>,
+        ),
+      );
+      expect(payloads.map((p) => p["message"])).toEqual(["Buffered warn 3", "Buffered warn 4"]);
+
+      // Re-reporting an already flushed warning is deduplicated
+      reportDiagnostic("net.retry", new Error("Buffered warn 4"), { level: "warn" });
+      flushBufferedDiagnosticWarnings();
+      expect(beacons).toHaveLength(2);
+
+      // Remaining 1 slot in maxEvents (3) allows 1 more warning
+      reportDiagnostic("net.retry", new Error("Buffered warn 5"), { level: "warn" });
+      reportDiagnostic("net.retry", new Error("Buffered warn 6"), { level: "warn" });
+      flushBufferedDiagnosticWarnings();
+      expect(beacons).toHaveLength(3);
+    } finally {
+      unsubscribe();
+    }
+
+    // Unsubscribed sink no longer flushes on reportClientError
+    __resetErrorReporterForTests();
+    expect(reportClientError({ kind: "error", error: new Error("Post-unsub fatal") })).toBe(true);
+    expect(beacons).toHaveLength(4);
   });
 });

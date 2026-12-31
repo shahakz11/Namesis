@@ -1,10 +1,16 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createClientTransport } from "@/network/clientTransport";
 import { createHostTransport } from "@/network/hostTransport";
-import type { TransportDiagnosticEvent } from "@/network/protocol";
+import type {
+  DataConnectionLike,
+  PeerErrorLike,
+  PeerLike,
+  TransportDiagnosticEvent,
+} from "@/network/protocol";
 import {
   __resetDiagnosticsForTests,
   ALLOWED_DIAGNOSTIC_METADATA_KEYS,
+  createDiagnosticTelemetrySink,
   type DiagnosticRecord,
   registerDiagnosticSink,
 } from "@/telemetry/diagnostics";
@@ -363,6 +369,21 @@ describe("src/telemetry/transportDiagnostics", () => {
         role: "client",
         mode: "peer",
         hasRoomCode: true,
+        kind: "reconnect_attempt",
+        attempt: i,
+        maxAttempts: 4,
+        delayMs: 300,
+      });
+    }
+    expect(records).toHaveLength(2);
+
+    // peer_unavailable_retry IS forwarded as a warn breadcrumb and throttled across bursts
+    for (let i = 1; i <= 4; i += 1) {
+      bridge.onDiagnostic({
+        ts: currentMs + i,
+        role: "client",
+        mode: "peer",
+        hasRoomCode: true,
         kind: "peer_unavailable_retry",
         attempt: i,
         maxAttempts: 4,
@@ -370,7 +391,20 @@ describe("src/telemetry/transportDiagnostics", () => {
         peerErrorType: "peer-unavailable",
       });
     }
-    expect(records).toHaveLength(2);
+    expect(records).toHaveLength(3);
+    expect(records[2]).toMatchObject({
+      scope: "network.transport.client",
+      level: "warn",
+      errorName: "PeerUnavailableRetry",
+      metadata: {
+        failureStage: "peer_unavailable_retry",
+        transportMode: "peer",
+        reason: "peer-unavailable",
+        errorCode: "peer-unavailable",
+        attempt: 1,
+        recoverable: true,
+      },
+    });
 
     // After throttle window passes, another relay_poll_failed is emitted again
     currentMs += 6_000;
@@ -384,7 +418,7 @@ describe("src/telemetry/transportDiagnostics", () => {
       errorCode: "RELAY_HTTP_503",
       consecutiveErrors: 6,
     });
-    expect(records).toHaveLength(3);
+    expect(records).toHaveLength(4);
     bridge.dispose();
   });
 
@@ -977,5 +1011,450 @@ describe("src/telemetry/transportDiagnostics", () => {
 
     bridge.dispose();
     disposeRum();
+  });
+
+  it("maps terminal relay_poll_failed, terminal peer_error, and join_rejected to level: error / recoverable: false without throttling behind prior warns", () => {
+    const records: DiagnosticRecord[] = [];
+    registerDiagnosticSink((record) => records.push(record));
+
+    let currentMs = 5_000;
+    const bridge = createTransportDiagnosticBridge({
+      throttleWindowMs: 10_000,
+      now: () => currentMs,
+      attachLifecycleListeners: false,
+    });
+
+    // Warn-level relay_poll_failed followed immediately by terminal error relay_poll_failed
+    bridge.onDiagnostic({
+      ts: currentMs,
+      role: "host",
+      mode: "relay",
+      hasRoomCode: true,
+      roomIdHash: "r_1234567890abcdef",
+      kind: "relay_poll_failed",
+      httpStatus: 403,
+      errorCode: "FORBIDDEN",
+      consecutiveErrors: 1,
+    });
+    currentMs += 100;
+    bridge.onDiagnostic({
+      ts: currentMs,
+      role: "host",
+      mode: "relay",
+      hasRoomCode: true,
+      roomIdHash: "r_1234567890abcdef",
+      kind: "relay_poll_failed",
+      httpStatus: 403,
+      errorCode: "FORBIDDEN",
+      consecutiveErrors: 2,
+      terminalStatus: "error",
+    });
+
+    // Warn-level peer_error followed immediately by terminal peer_error
+    currentMs += 100;
+    bridge.onDiagnostic({
+      ts: currentMs,
+      role: "client",
+      mode: "peer",
+      hasRoomCode: true,
+      roomIdHash: "r_1234567890abcdef",
+      kind: "peer_error",
+      source: "peer",
+      peerErrorType: "peer-unavailable",
+      reconnectCount: 0,
+    });
+    currentMs += 100;
+    bridge.onDiagnostic({
+      ts: currentMs,
+      role: "client",
+      mode: "peer",
+      hasRoomCode: true,
+      roomIdHash: "r_1234567890abcdef",
+      kind: "peer_error",
+      source: "peer",
+      peerErrorType: "peer-unavailable",
+      reconnectCount: 0,
+      terminal: true,
+    });
+
+    // join_rejected with sensitive text in reason gets scrubbed
+    currentMs += 100;
+    bridge.onDiagnostic({
+      ts: currentMs,
+      role: "client",
+      mode: "relay",
+      hasRoomCode: true,
+      roomIdHash: "r_1234567890abcdef",
+      kind: "join_rejected",
+      errorCode: "ROOM_FULL",
+      reason: "roomCode=ABCDE nickname=SecretUser",
+    });
+
+    expect(records).toHaveLength(5);
+
+    expect(records[0]).toMatchObject({
+      level: "warn",
+      errorName: "RelayPollFailed",
+      metadata: {
+        failureStage: "relay_poll_failed",
+        reason: "relay_poll_failed",
+        recoverable: true,
+      },
+    });
+    expect(records[1]).toMatchObject({
+      level: "error",
+      errorName: "RelayPollFailed",
+      metadata: {
+        failureStage: "relay_poll_failed",
+        reason: "error",
+        httpStatus: 403,
+        errorCode: "FORBIDDEN",
+        recoverable: false,
+      },
+    });
+    expect(records[2]).toMatchObject({
+      level: "warn",
+      errorName: "PeerTransportError",
+      metadata: {
+        failureStage: "peer_error",
+        reason: "peer-unavailable",
+        recoverable: true,
+      },
+    });
+    expect(records[3]).toMatchObject({
+      level: "error",
+      errorName: "PeerTransportError",
+      metadata: {
+        failureStage: "peer_error",
+        reason: "peer-unavailable",
+        recoverable: false,
+      },
+    });
+    expect(records[4]).toMatchObject({
+      scope: "network.transport.client",
+      level: "error",
+      errorName: "JoinRejected",
+      message: "Room join rejected (ROOM_FULL)",
+      metadata: {
+        failureStage: "join_rejected",
+        transportMode: "relay",
+        errorCode: "ROOM_FULL",
+        roomIdHash: "r_1234567890abcdef",
+        recoverable: false,
+      },
+    });
+    const serializedReject = JSON.stringify(records[4]);
+    expect(serializedReject).not.toContain("ABCDE");
+    expect(serializedReject).not.toContain("SecretUser");
+
+    for (const record of records) {
+      for (const key of Object.keys(record.metadata)) {
+        expect(ALLOWED_KEY_SET.has(key)).toBe(true);
+      }
+    }
+
+    bridge.dispose();
+  });
+
+  it("emits level: error diagnostics on all five host and client terminal transport failure paths and flushes peer_unavailable_retry breadcrumbs", async () => {
+    vi.useFakeTimers();
+    try {
+      const createHostCallbacks = () => ({
+        onPeerStatusChange: vi.fn(),
+        onClientJoin: vi.fn(() => ({ accepted: false })),
+        onClientSubmit: vi.fn(),
+        onClientLeave: vi.fn(),
+        onPeerDisconnected: vi.fn(),
+      });
+
+      const createClientCallbacks = () => ({
+        onStatusChange: vi.fn(),
+        onRoomSync: vi.fn(),
+        onJoinAck: vi.fn(),
+        onKicked: vi.fn(),
+        onError: vi.fn(),
+        onHostDisconnected: vi.fn(),
+      });
+
+      const connHolder: {
+        current:
+          | (DataConnectionLike & { emit: (event: string, ...args: unknown[]) => void })
+          | null;
+      } = { current: null };
+      const getCurrentConn = () => connHolder.current;
+
+      // Helper to create controllable mock PeerJS peers
+      const createMockPeer = () => {
+        const handlers = new Map<string, Array<(...args: unknown[]) => void>>();
+        const peer: PeerLike & { emit: (event: string, ...args: unknown[]) => void } = {
+          id: "mock-peer",
+          connect: () => {
+            const connHandlers = new Map<string, Array<(...args: unknown[]) => void>>();
+            const conn: DataConnectionLike & { emit: (event: string, ...args: unknown[]) => void } =
+              {
+                open: true,
+                send: vi.fn(),
+                close: vi.fn(),
+                on(event, cb) {
+                  const list = connHandlers.get(event) ?? [];
+                  list.push(cb as (...args: unknown[]) => void);
+                  connHandlers.set(event, list);
+                  return conn;
+                },
+                emit(event, ...args) {
+                  for (const cb of connHandlers.get(event) ?? []) {
+                    cb(...args);
+                  }
+                },
+              };
+            connHolder.current = conn;
+            return conn;
+          },
+          destroy: vi.fn(),
+          on(event, cb) {
+            const list = handlers.get(event) ?? [];
+            list.push(cb as (...args: unknown[]) => void);
+            handlers.set(event, list);
+            return peer;
+          },
+          emit(event, ...args) {
+            for (const cb of handlers.get(event) ?? []) {
+              cb(...args);
+            }
+          },
+        };
+        return peer;
+      };
+
+      // 1) Host relay poll HTTP 403 when !peerReady
+      {
+        const records: DiagnosticRecord[] = [];
+        const unsub = registerDiagnosticSink((r) => records.push(r));
+        const bridge = createTransportDiagnosticBridge({ attachLifecycleListeners: false });
+        let pollCount = 0;
+        const host = createHostTransport(createHostCallbacks(), {
+          onDiagnostic: bridge.onDiagnostic,
+          broadcastChannelFactory: () => null,
+          peerFactory: () => createMockPeer(),
+          relayPollIntervalMs: 50,
+          relayFetch: async (_url, init) => {
+            const body = JSON.parse(String(init?.body ?? "{}")) as { action?: string };
+            if (body.action === "host_open") {
+              return new Response(
+                JSON.stringify({ ok: true, code: "ABCDE", hostToken: "htok_123456" }),
+                { status: 200, headers: { "Content-Type": "application/json" } },
+              );
+            }
+            pollCount += 1;
+            return new Response(JSON.stringify({ ok: false, error: "INVALID_HOST_TOKEN" }), {
+              status: 403,
+              headers: { "Content-Type": "application/json" },
+            });
+          },
+        });
+        host.start("ABCDE");
+        await vi.advanceTimersByTimeAsync(100);
+        expect(pollCount).toBeGreaterThanOrEqual(1);
+        expect(
+          records.some(
+            (r) =>
+              r.level === "error" &&
+              r.metadata.failureStage === "relay_poll_failed" &&
+              r.metadata.httpStatus === 403 &&
+              r.metadata.recoverable === false,
+          ),
+        ).toBe(true);
+        host.dispose();
+        bridge.dispose();
+        unsub();
+      }
+
+      // 2) Host unavailable-id exhaustion & 3) Host non-offline peer error
+      {
+        const records: DiagnosticRecord[] = [];
+        const unsub = registerDiagnosticSink((r) => records.push(r));
+        const bridge = createTransportDiagnosticBridge({
+          attachLifecycleListeners: false,
+          throttleWindowMs: 10_000,
+        });
+        const peers: Array<ReturnType<typeof createMockPeer>> = [];
+        const host = createHostTransport(createHostCallbacks(), {
+          onDiagnostic: bridge.onDiagnostic,
+          broadcastChannelFactory: () => null,
+          relayFetch: null,
+          maxUnavailableIdRetries: 1,
+          peerFactory: () => {
+            const p = createMockPeer();
+            peers.push(p);
+            return p;
+          },
+        });
+        host.start("ABCDE");
+        await vi.advanceTimersByTimeAsync(0);
+        // First unavailable-id rotates (warn)
+        peers[0]?.emit("error", { type: "unavailable-id" } satisfies PeerErrorLike);
+        await vi.advanceTimersByTimeAsync(0);
+        // Second unavailable-id exhausts retries (terminal error)
+        peers[1]?.emit("error", { type: "unavailable-id" } satisfies PeerErrorLike);
+        expect(
+          records.some(
+            (r) =>
+              r.scope === "network.transport.host" &&
+              r.level === "error" &&
+              r.metadata.failureStage === "peer_error" &&
+              r.metadata.errorCode === "unavailable-id" &&
+              r.metadata.recoverable === false,
+          ),
+        ).toBe(true);
+        host.dispose();
+
+        // Non-offline peer error without active relay
+        records.length = 0;
+        peers.length = 0;
+        const host2 = createHostTransport(createHostCallbacks(), {
+          onDiagnostic: bridge.onDiagnostic,
+          broadcastChannelFactory: () => null,
+          relayFetch: null,
+          peerFactory: () => {
+            const p = createMockPeer();
+            peers.push(p);
+            return p;
+          },
+        });
+        host2.start("FGHIJ");
+        await vi.advanceTimersByTimeAsync(0);
+        peers[0]?.emit("error", { type: "invalid-id" } satisfies PeerErrorLike);
+        expect(
+          records.some(
+            (r) =>
+              r.scope === "network.transport.host" &&
+              r.level === "error" &&
+              r.metadata.failureStage === "peer_error" &&
+              r.metadata.errorCode === "invalid-id" &&
+              r.metadata.recoverable === false,
+          ),
+        ).toBe(true);
+        host2.dispose();
+        bridge.dispose();
+        unsub();
+      }
+
+      // 4) Client rejected JOIN_ACK
+      {
+        const records: DiagnosticRecord[] = [];
+        const unsub = registerDiagnosticSink((r) => records.push(r));
+        const bridge = createTransportDiagnosticBridge({ attachLifecycleListeners: false });
+        const mockPeer = createMockPeer();
+        connHolder.current = null;
+        const client = createClientTransport(createClientCallbacks(), {
+          onDiagnostic: bridge.onDiagnostic,
+          broadcastChannelFactory: () => null,
+          relayFetch: null,
+          localProbeTimeoutMs: 0,
+          peerFactory: () => mockPeer,
+        });
+        client.connect("ABCDE", "p1", "Dana");
+        await vi.advanceTimersByTimeAsync(10);
+        mockPeer.emit("open", "client-peer-1");
+        getCurrentConn()?.emit("data", {
+          type: "JOIN_ACK",
+          playerId: "p1",
+          accepted: false,
+          reasonCode: "ROOM_FULL",
+          reason: "Sensitive raw text for Dana in ABCDE",
+        });
+        expect(
+          records.some(
+            (r) =>
+              r.scope === "network.transport.client" &&
+              r.level === "error" &&
+              r.metadata.failureStage === "join_rejected" &&
+              r.metadata.errorCode === "ROOM_FULL" &&
+              r.metadata.recoverable === false,
+          ),
+        ).toBe(true);
+        expect(JSON.stringify(records)).not.toContain("Sensitive raw text");
+        client.dispose();
+        bridge.dispose();
+        unsub();
+      }
+
+      // 5) Client exhausted peer-unavailable retries flushes buffered peer_unavailable_retry warnings when warnSampleRate is 0
+      {
+        const beacons: Array<{ url: string; data: BodyInit | null | undefined }> = [];
+        Object.defineProperty(navigator, "sendBeacon", {
+          configurable: true,
+          value: vi.fn((url: string, data: BodyInit | null | undefined) => {
+            beacons.push({ url, data });
+            return true;
+          }),
+        });
+        const unsub = registerDiagnosticSink(
+          createDiagnosticTelemetrySink({ warnSampleRate: 0, maxEvents: 10 }),
+        );
+        const bridge = createTransportDiagnosticBridge({
+          attachLifecycleListeners: false,
+          throttleWindowMs: 10_000,
+        });
+        const peers: Array<ReturnType<typeof createMockPeer>> = [];
+        const client = createClientTransport(createClientCallbacks(), {
+          onDiagnostic: bridge.onDiagnostic,
+          broadcastChannelFactory: () => null,
+          relayFetch: null,
+          localProbeTimeoutMs: 0,
+          maxPeerUnavailableRetries: 1,
+          peerUnavailableRetryDelayMs: 50,
+          peerFactory: () => {
+            const p = createMockPeer();
+            peers.push(p);
+            return p;
+          },
+        });
+        client.connect("ABCDE", "p1", "Dana");
+        await vi.advanceTimersByTimeAsync(10);
+        // Attempt 1 -> peer_error (warn) + peer_unavailable_retry (warn) buffered, 0 beacons sent
+        peers[0]?.emit("error", { type: "peer-unavailable" } satisfies PeerErrorLike);
+        expect(beacons).toHaveLength(0);
+
+        // Retry fires and exhausts -> terminal peer_error (level: error) flushes buffered warnings
+        await vi.advanceTimersByTimeAsync(60);
+        peers[1]?.emit("error", { type: "peer-unavailable" } satisfies PeerErrorLike);
+
+        expect(beacons.length).toBeGreaterThanOrEqual(2);
+        const payloads = await Promise.all(
+          beacons.map(async (b) => {
+            const text =
+              typeof b.data === "string"
+                ? b.data
+                : b.data instanceof Blob
+                  ? await b.data.text()
+                  : String(b.data ?? "");
+            return JSON.parse(text) as Record<string, unknown>;
+          }),
+        );
+        expect(
+          payloads.some(
+            (p) =>
+              p["level"] === "warn" &&
+              (p["metadata"] as Record<string, unknown>)?.["failureStage"] ===
+                "peer_unavailable_retry",
+          ),
+        ).toBe(true);
+        expect(
+          payloads.some(
+            (p) =>
+              p["level"] === "error" &&
+              (p["metadata"] as Record<string, unknown>)?.["failureStage"] === "peer_error" &&
+              (p["metadata"] as Record<string, unknown>)?.["recoverable"] === false,
+          ),
+        ).toBe(true);
+
+        client.dispose();
+        bridge.dispose();
+        unsub();
+      }
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

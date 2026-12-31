@@ -184,6 +184,8 @@ function mapFailureEventToDiagnostic(event: TransportDiagnosticEvent): MappedDia
     }
 
     case "relay_poll_failed": {
+      const isTerminal = event.terminalStatus === "offline" || event.terminalStatus === "error";
+      const reason = event.terminalStatus ?? "relay_poll_failed";
       const httpStatus = sanitizeHttpStatus(event.httpStatus);
       const rttMs = sanitizeRttMs(event.rttMs);
       const attempt = sanitizeAttempt(event.consecutiveErrors);
@@ -195,18 +197,18 @@ function mapFailureEventToDiagnostic(event: TransportDiagnosticEvent): MappedDia
           message: errorCode ? `Relay poll failed (${errorCode})` : "Relay poll failed",
         },
         context: {
-          level: "warn",
+          level: isTerminal ? "error" : "warn",
           failureStage: "relay_poll_failed",
           transportMode: event.mode,
-          reason: "relay_poll_failed",
+          reason,
           ...(httpStatus !== undefined ? { httpStatus } : {}),
           ...(errorCode ? { errorCode } : {}),
           ...(rttMs !== undefined ? { rttMs } : {}),
           ...(attempt !== undefined ? { attempt } : {}),
           ...correlationMeta,
-          recoverable: true,
+          recoverable: !isTerminal,
         },
-        burstKey: `${event.role}|${event.mode}|relay_poll_failed|${errorCode ?? ""}|${httpStatus ?? ""}|${roomIdHash ?? ""}`,
+        burstKey: `${event.role}|${event.mode}|relay_poll_failed|${reason}|${errorCode ?? ""}|${httpStatus ?? ""}|${roomIdHash ?? ""}`,
       };
     }
 
@@ -268,6 +270,7 @@ function mapFailureEventToDiagnostic(event: TransportDiagnosticEvent): MappedDia
     }
 
     case "peer_error": {
+      const isTerminal = event.terminal === true;
       const attempt = sanitizeAttempt(event.reconnectCount);
       return {
         scope,
@@ -276,7 +279,7 @@ function mapFailureEventToDiagnostic(event: TransportDiagnosticEvent): MappedDia
           message: `Peer ${event.source} error (${event.peerErrorType})`,
         },
         context: {
-          level: "warn",
+          level: isTerminal ? "error" : "warn",
           failureStage: "peer_error",
           transportMode: event.mode,
           reason: event.peerErrorType,
@@ -284,9 +287,53 @@ function mapFailureEventToDiagnostic(event: TransportDiagnosticEvent): MappedDia
           source: event.source,
           ...(attempt !== undefined ? { attempt } : {}),
           ...correlationMeta,
+          recoverable: !isTerminal,
+        },
+        burstKey: `${event.role}|${event.mode}|peer_error|${event.source}|${event.peerErrorType}|${isTerminal ? "terminal" : "warn"}|${roomIdHash ?? ""}`,
+      };
+    }
+
+    case "join_rejected": {
+      const errorCode = event.errorCode;
+      const reason = event.reason ?? errorCode ?? "join_rejected";
+      return {
+        scope,
+        error: {
+          name: "JoinRejected",
+          message: errorCode ? `Room join rejected (${errorCode})` : "Room join rejected",
+        },
+        context: {
+          level: "error",
+          failureStage: "join_rejected",
+          transportMode: event.mode,
+          reason,
+          ...(errorCode ? { errorCode } : {}),
+          ...correlationMeta,
+          recoverable: false,
+        },
+        burstKey: `${event.role}|${event.mode}|join_rejected|${errorCode ?? reason}|${roomIdHash ?? ""}`,
+      };
+    }
+
+    case "peer_unavailable_retry": {
+      const attempt = sanitizeAttempt(event.attempt);
+      return {
+        scope,
+        error: {
+          name: "PeerUnavailableRetry",
+          message: `Peer unavailable retry (${event.peerErrorType})`,
+        },
+        context: {
+          level: "warn",
+          failureStage: "peer_unavailable_retry",
+          transportMode: event.mode,
+          reason: event.peerErrorType,
+          errorCode: event.peerErrorType,
+          ...(attempt !== undefined ? { attempt } : {}),
+          ...correlationMeta,
           recoverable: true,
         },
-        burstKey: `${event.role}|${event.mode}|peer_error|${event.source}|${event.peerErrorType}|${roomIdHash ?? ""}`,
+        burstKey: `${event.role}|${event.mode}|peer_unavailable_retry|${event.peerErrorType}|${roomIdHash ?? ""}`,
       };
     }
 
