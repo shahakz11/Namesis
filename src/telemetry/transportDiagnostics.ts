@@ -19,13 +19,13 @@ import type {
 } from "@/network/protocol";
 import { type DiagnosticContext, reportDiagnostic } from "@/telemetry/diagnostics";
 import { flushRumQueue, type RumTransportRttSummary, recordTransportRtt } from "@/telemetry/rum";
+import { MAX_RUM_DURATION_MS } from "../../shared/rum.js";
 import { SAFE_REQUEST_ID_REGEX, SAFE_ROOM_ID_HASH_REGEX } from "../../shared/telemetry.js";
 
 const DEFAULT_TRANSPORT_DIAGNOSTIC_THROTTLE_MS = 10_000;
 const DEFAULT_TRANSPORT_RTT_WINDOW_SIZE = 20;
 
 const MAX_THROTTLE_ENTRIES = 64;
-const MAX_RTT_SAMPLE_MS = 300_000;
 
 interface TransportDiagnosticBridgeOptions {
   readonly role?: TransportRole;
@@ -67,7 +67,7 @@ function sanitizeRttMs(value: number | undefined): number | undefined {
   if (typeof value !== "number" || !Number.isFinite(value) || value < 0) {
     return undefined;
   }
-  return roundMs(Math.min(value, MAX_RTT_SAMPLE_MS));
+  return roundMs(Math.min(value, MAX_RUM_DURATION_MS));
 }
 
 function sanitizeAttempt(value: number | undefined): number | undefined {

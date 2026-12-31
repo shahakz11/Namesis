@@ -16,7 +16,12 @@
 import type { CountryCode } from "@/engine/normalize";
 import { nowRelativeMs, sendTelemetryPayload } from "@/telemetry/transport";
 import {
+  MAX_RUM_CLS_VALUE,
+  MAX_RUM_DURATION_MS,
+  MAX_RUM_TRANSPORT_RTT_COUNT,
   MAX_RUM_TS_MS,
+  MAX_RUM_VITAL_MS,
+  RESERVED_KEYS,
   type RumBatchPayloadBase,
   type RumChunkEventPayload,
   type RumConnectionType,
@@ -109,12 +114,6 @@ export const DEFAULT_RUM_SAMPLE_RATE = 0.1;
 export const MAX_RUM_QUEUE_SIZE = 50;
 const AUTO_FLUSH_BATCH_SIZE = 25;
 
-const RESERVED_RELEASE_VALUES: ReadonlySet<string> = new Set([
-  "__proto__",
-  "constructor",
-  "prototype",
-]);
-
 interface NavigatorWithConnection extends Navigator {
   readonly connection?: {
     readonly effectiveType?: string;
@@ -142,6 +141,11 @@ function roundMetricValue(value: number, isCls: boolean): number {
   if (!Number.isFinite(value) || value < 0) return 0;
   const factor = isCls ? 10_000 : 100;
   return Math.round(value * factor) / factor;
+}
+
+function clampAndRoundMetricValue(value: number, max: number, isCls: boolean): number {
+  if (!Number.isFinite(value) || value < 0) return 0;
+  return roundMetricValue(Math.min(value, max), isCls);
 }
 
 export function parseRumSampleRate(
@@ -220,7 +224,7 @@ function resolveRumRelease(override?: string): string {
     (typeof __NAMESIS_RELEASE__ === "string" ? __NAMESIS_RELEASE__ : undefined) ??
     "dev";
   const trimmed = candidate.trim();
-  if (SAFE_RELEASE_REGEX.test(trimmed) && !RESERVED_RELEASE_VALUES.has(trimmed)) {
+  if (SAFE_RELEASE_REGEX.test(trimmed) && !RESERVED_KEYS.has(trimmed)) {
     return trimmed;
   }
   return "dev";
@@ -281,10 +285,11 @@ export function sanitizeRumEvent(raw: unknown): RumEvent | null {
       return null;
     }
     const isCls = name === "CLS";
+    const maxVal = isCls ? MAX_RUM_CLS_VALUE : MAX_RUM_VITAL_MS;
     const event: RumVitalEvent = {
       kind: "vital",
       name: name as RumVitalName,
-      value: roundMetricValue(value, isCls),
+      value: clampAndRoundMetricValue(value, maxVal, isCls),
       rating: rating as RumVitalRating,
       phase,
       ts,
@@ -294,7 +299,7 @@ export function sanitizeRumEvent(raw: unknown): RumEvent | null {
     return {
       ...event,
       ...(typeof delta === "number" && Number.isFinite(delta) && delta >= 0
-        ? { delta: roundMetricValue(delta, isCls) }
+        ? { delta: clampAndRoundMetricValue(delta, maxVal, isCls) }
         : {}),
       ...(typeof navType === "string" && VALID_NAVIGATION_TYPES.has(navType)
         ? { navigationType: navType as RumNavigationType }
@@ -309,6 +314,7 @@ export function sanitizeRumEvent(raw: unknown): RumEvent | null {
     if (
       typeof chunk !== "string" ||
       !SAFE_CHUNK_NAME_REGEX.test(chunk) ||
+      RESERVED_KEYS.has(chunk) ||
       typeof durationMs !== "number" ||
       !Number.isFinite(durationMs) ||
       durationMs < 0 ||
@@ -319,7 +325,7 @@ export function sanitizeRumEvent(raw: unknown): RumEvent | null {
     return {
       kind: "chunk",
       chunk,
-      durationMs: roundMetricValue(durationMs, false),
+      durationMs: clampAndRoundMetricValue(durationMs, MAX_RUM_DURATION_MS, false),
       outcome,
       phase,
       ts,
@@ -349,7 +355,7 @@ export function sanitizeRumEvent(raw: unknown): RumEvent | null {
     return {
       kind: "shard",
       country,
-      durationMs: roundMetricValue(durationMs, false),
+      durationMs: clampAndRoundMetricValue(durationMs, MAX_RUM_DURATION_MS, false),
       outcome,
       ...(validStatus !== undefined ? { httpStatus: validStatus } : {}),
       phase,
@@ -376,7 +382,7 @@ export function sanitizeRumEvent(raw: unknown): RumEvent | null {
       typeof count !== "number" ||
       !Number.isInteger(count) ||
       count < 1 ||
-      count > 10_000 ||
+      count > MAX_RUM_TRANSPORT_RTT_COUNT ||
       typeof minMs !== "number" ||
       !Number.isFinite(minMs) ||
       minMs < 0 ||
@@ -392,16 +398,21 @@ export function sanitizeRumEvent(raw: unknown): RumEvent | null {
     ) {
       return null;
     }
+    const clampedMinMs = clampAndRoundMetricValue(minMs, MAX_RUM_DURATION_MS, false);
+    const clampedMaxMs = Math.max(
+      clampedMinMs,
+      clampAndRoundMetricValue(maxMs, MAX_RUM_DURATION_MS, false),
+    );
     return {
       kind: "transport_rtt",
       role: role as RumTransportRole,
       mode: mode as RumTransportMode,
       metric: metric as RumTransportRttMetric,
       count,
-      minMs: roundMetricValue(minMs, false),
-      maxMs: roundMetricValue(maxMs, false),
-      avgMs: roundMetricValue(avgMs, false),
-      p95Ms: roundMetricValue(p95Ms, false),
+      minMs: clampedMinMs,
+      maxMs: clampedMaxMs,
+      avgMs: clampAndRoundMetricValue(avgMs, MAX_RUM_DURATION_MS, false),
+      p95Ms: clampAndRoundMetricValue(p95Ms, MAX_RUM_DURATION_MS, false),
       phase,
       ts,
     };
