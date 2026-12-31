@@ -592,6 +592,211 @@ describe("src/main.ts startup & runtime error recovery", () => {
     }
   });
 
+  it("defers production SW registration until after window.load and requestIdleCallback", async () => {
+    const fakeRegistration = {} as ServiceWorkerRegistration;
+    const registerSwSpy = vi.fn(async () => fakeRegistration);
+    const attachRegistrationSpy = vi.fn();
+    const originalReadyState = Object.getOwnPropertyDescriptor(document, "readyState");
+    const originalRic = Object.getOwnPropertyDescriptor(window, "requestIdleCallback");
+    const originalCancelRic = Object.getOwnPropertyDescriptor(window, "cancelIdleCallback");
+
+    const queuedIdleCallbacks: Array<() => void> = [];
+    const ricSpy = vi.fn((cb: () => void) => {
+      queuedIdleCallbacks.push(cb);
+      return 77;
+    });
+    const cancelRicSpy = vi.fn();
+
+    Object.defineProperty(document, "readyState", {
+      configurable: true,
+      get: () => "interactive",
+    });
+    Object.defineProperty(window, "requestIdleCallback", {
+      configurable: true,
+      writable: true,
+      value: ricSpy,
+    });
+    Object.defineProperty(window, "cancelIdleCallback", {
+      configurable: true,
+      writable: true,
+      value: cancelRicSpy,
+    });
+
+    try {
+      cleanup = initAppBootstrap({
+        mount: vi.fn(() => () => {}),
+        reload: vi.fn(),
+        registerServiceWorker: registerSwSpy,
+        deferServiceWorkerRegistration: true,
+        swUpdate: {
+          getState: () => ({
+            updateAvailable: false,
+            shouldShowPrompt: false,
+            phase: "home",
+            dismissed: false,
+            applyingUpdate: false,
+          }),
+          subscribe: vi.fn(() => () => {}),
+          attachRegistration: attachRegistrationSpy,
+          setScreenPhase: vi.fn(),
+          notifyUpdateAvailable: vi.fn(),
+          applyUpdate: vi.fn(),
+          dismissPrompt: vi.fn(),
+          dispose: vi.fn(),
+        },
+      });
+
+      // Mounted synchronously, but SW registration has NOT fired before window.load
+      expect(registerSwSpy).not.toHaveBeenCalled();
+      expect(ricSpy).not.toHaveBeenCalled();
+
+      // window.load triggers idle scheduling, still not registering until idle callback runs
+      window.dispatchEvent(new Event("load"));
+      expect(ricSpy).toHaveBeenCalledTimes(1);
+      expect(registerSwSpy).not.toHaveBeenCalled();
+
+      // Idle callback runs -> registers SW and attaches registration
+      expect(queuedIdleCallbacks).toHaveLength(1);
+      queuedIdleCallbacks[0]!();
+      await Promise.resolve();
+      await Promise.resolve();
+
+      expect(registerSwSpy).toHaveBeenCalledTimes(1);
+      expect(attachRegistrationSpy).toHaveBeenCalledWith(fakeRegistration);
+    } finally {
+      if (originalReadyState) {
+        Object.defineProperty(document, "readyState", originalReadyState);
+      } else {
+        Reflect.deleteProperty(document, "readyState");
+      }
+      if (originalRic) {
+        Object.defineProperty(window, "requestIdleCallback", originalRic);
+      } else {
+        Reflect.deleteProperty(window, "requestIdleCallback");
+      }
+      if (originalCancelRic) {
+        Object.defineProperty(window, "cancelIdleCallback", originalCancelRic);
+      } else {
+        Reflect.deleteProperty(window, "cancelIdleCallback");
+      }
+    }
+  });
+
+  it("falls back to setTimeout after window.load when requestIdleCallback is unavailable and schedules immediately when document is already complete", async () => {
+    vi.useFakeTimers();
+    const registerSwSpy = vi.fn(async () => null);
+    const originalReadyState = Object.getOwnPropertyDescriptor(document, "readyState");
+    const originalRic = Object.getOwnPropertyDescriptor(window, "requestIdleCallback");
+    Reflect.deleteProperty(window, "requestIdleCallback");
+
+    Object.defineProperty(document, "readyState", {
+      configurable: true,
+      get: () => "complete",
+    });
+
+    try {
+      cleanup = initAppBootstrap({
+        mount: vi.fn(() => () => {}),
+        reload: vi.fn(),
+        registerServiceWorker: registerSwSpy,
+        deferServiceWorkerRegistration: true,
+      });
+
+      // Even when document.readyState is already "complete", registration yields via setTimeout
+      expect(registerSwSpy).not.toHaveBeenCalled();
+
+      vi.advanceTimersByTime(250);
+      await Promise.resolve();
+      expect(registerSwSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      if (originalReadyState) {
+        Object.defineProperty(document, "readyState", originalReadyState);
+      } else {
+        Reflect.deleteProperty(document, "readyState");
+      }
+      if (originalRic) {
+        Object.defineProperty(window, "requestIdleCallback", originalRic);
+      } else {
+        Reflect.deleteProperty(window, "requestIdleCallback");
+      }
+    }
+  });
+
+  it("cancels pending load listener and idle callback cleanly when initAppBootstrap disposes before firing", () => {
+    const registerSwSpy = vi.fn(async () => null);
+    const originalReadyState = Object.getOwnPropertyDescriptor(document, "readyState");
+    const originalRic = Object.getOwnPropertyDescriptor(window, "requestIdleCallback");
+    const originalCancelRic = Object.getOwnPropertyDescriptor(window, "cancelIdleCallback");
+
+    const queuedIdleCallbacks: Array<() => void> = [];
+    const ricSpy = vi.fn((cb: () => void) => {
+      queuedIdleCallbacks.push(cb);
+      return 91;
+    });
+    const cancelRicSpy = vi.fn();
+
+    Object.defineProperty(document, "readyState", {
+      configurable: true,
+      get: () => "interactive",
+    });
+    Object.defineProperty(window, "requestIdleCallback", {
+      configurable: true,
+      writable: true,
+      value: ricSpy,
+    });
+    Object.defineProperty(window, "cancelIdleCallback", {
+      configurable: true,
+      writable: true,
+      value: cancelRicSpy,
+    });
+
+    try {
+      // Case 1: dispose before window.load fires -> load listener removed, idle never scheduled
+      const disposeBeforeLoad = initAppBootstrap({
+        mount: vi.fn(() => () => {}),
+        reload: vi.fn(),
+        registerServiceWorker: registerSwSpy,
+        deferServiceWorkerRegistration: true,
+      });
+      disposeBeforeLoad();
+      window.dispatchEvent(new Event("load"));
+      expect(ricSpy).not.toHaveBeenCalled();
+      expect(registerSwSpy).not.toHaveBeenCalled();
+
+      // Case 2: dispose after window.load fires but before idle callback runs -> cancelIdleCallback invoked
+      const disposeBeforeIdle = initAppBootstrap({
+        mount: vi.fn(() => () => {}),
+        reload: vi.fn(),
+        registerServiceWorker: registerSwSpy,
+        deferServiceWorkerRegistration: true,
+      });
+      window.dispatchEvent(new Event("load"));
+      expect(ricSpy).toHaveBeenCalledTimes(1);
+      disposeBeforeIdle();
+      expect(cancelRicSpy).toHaveBeenCalledWith(91);
+
+      // Even if a stale idle callback were somehow invoked, registration stays suppressed
+      queuedIdleCallbacks[0]?.();
+      expect(registerSwSpy).not.toHaveBeenCalled();
+    } finally {
+      if (originalReadyState) {
+        Object.defineProperty(document, "readyState", originalReadyState);
+      } else {
+        Reflect.deleteProperty(document, "readyState");
+      }
+      if (originalRic) {
+        Object.defineProperty(window, "requestIdleCallback", originalRic);
+      } else {
+        Reflect.deleteProperty(window, "requestIdleCallback");
+      }
+      if (originalCancelRic) {
+        Object.defineProperty(window, "cancelIdleCallback", originalCancelRic);
+      } else {
+        Reflect.deleteProperty(window, "cancelIdleCallback");
+      }
+    }
+  });
+
   it("posts SKIP_WAITING to a waiting service worker only when vite:preloadError triggers an allowed reload", async () => {
     const postMessageSpy = vi.fn();
     const fakeRegistration = {
