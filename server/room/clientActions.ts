@@ -127,7 +127,7 @@ import {
 } from "./types.js";
 
 export async function handleClientSend(ctx: RoomActionContext): Promise<RoomApiResult> {
-  const { store, code, body, clientIp } = ctx;
+  const { store, isExternal, code, body, clientIp } = ctx;
   const senderId = body["senderId"];
   const clientToken = body["clientToken"];
   const payload = body["payload"];
@@ -156,18 +156,20 @@ export async function handleClientSend(ctx: RoomActionContext): Promise<RoomApiR
   let inboxSlotCommitted = false;
 
   // Synchronously reserve an in-memory slot before any await to prevent single-instance races
-  setBoundedMapEntry(
-    roomInboxPendingCounts,
-    code,
-    (roomInboxPendingCounts.get(code) ?? 0) + 1,
-    MAX_INBOX_COUNT_ENTRIES,
-  );
-  setSenderInboxPendingCount(
-    code,
-    senderCountKey,
-    (senderInboxPendingCounts.get(senderCountKey) ?? 0) + 1,
-  );
-  inboxSlotReserved = true;
+  if (!isExternal) {
+    setBoundedMapEntry(
+      roomInboxPendingCounts,
+      code,
+      (roomInboxPendingCounts.get(code) ?? 0) + 1,
+      MAX_INBOX_COUNT_ENTRIES,
+    );
+    setSenderInboxPendingCount(
+      code,
+      senderCountKey,
+      (senderInboxPendingCounts.get(senderCountKey) ?? 0) + 1,
+    );
+    inboxSlotReserved = true;
+  }
 
   try {
     const tokenKey = clientTokenKey(code, senderId);
@@ -594,7 +596,7 @@ export async function handleClientSend(ctx: RoomActionContext): Promise<RoomApiR
 
     inboxSlotCommitted = true;
     const finalCommittedQuota = committedQuota as RoomInboxQuota | null;
-    if (finalCommittedQuota !== null) {
+    if (!isExternal && finalCommittedQuota !== null) {
       setBoundedMapEntry(
         roomInboxPendingCounts,
         code,

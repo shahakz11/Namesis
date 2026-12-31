@@ -99,6 +99,9 @@ export interface ActiveRelayRequestContext {
 
 const SAFE_REQUEST_ID_REGEX = /^[A-Za-z0-9._-]{1,128}$/;
 const SAFE_SCOPE_REGEX = /^[A-Za-z0-9._:-]+$/;
+const URL_CREDENTIALS_REGEX = /([a-z][a-z0-9+.-]*:\/\/)([^@\s"'`<>]+@)/gi;
+const REDIS_URL_QUERY_OR_HASH_REGEX =
+  /(rediss?:\/\/[^\s"'`<>?#]+)(?:\?[^\s"'`<>#]*)?(?:#[^\s"'`<>]*)?/gi;
 const ALLOWED_SERVER_DIAGNOSTIC_KEY_SET: ReadonlySet<string> = new Set(
   ALLOWED_SERVER_DIAGNOSTIC_KEYS,
 );
@@ -220,7 +223,9 @@ export function sanitizeErrorMessage(err: unknown): { errorName: string; errorMe
         ? err
         : "Unknown error";
   const cleaned = rawMessage
+    .replace(URL_CREDENTIALS_REGEX, `$1${REDACTED}@`)
     .replace(URL_QUERY_OR_HASH_REGEX, "$1")
+    .replace(REDIS_URL_QUERY_OR_HASH_REGEX, "$1")
     .replace(JSON_SECRET_FIELD_REGEX, `$1"${REDACTED}"`)
     .replace(KV_SECRET_FIELD_REGEX, `$1$2${REDACTED}`)
     .replace(/[\r\n\t]+/g, " ")

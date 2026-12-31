@@ -1,4 +1,5 @@
 import { logRelayDiagnostic, recordRelayCasRetry } from "../relayLogger.js";
+import { isRelayStoreAdapter } from "../store.js";
 import {
   type BlobGetObjectWithMetadataResult,
   type BlobListResult,
@@ -771,8 +772,9 @@ export function buildPresenceWriteOps(
 ): Array<Promise<unknown>> {
   const isPoll = options?.isPoll === true;
   const preserveLastPolled = options?.preserveLastPolled === true;
+  const useLocalPresenceCache = !(isRelayStoreAdapter(store) && store.isExternal);
   const cacheKey = `${code}:${senderId}`;
-  const cached = senderPresenceCache.get(cacheKey);
+  const cached = useLocalPresenceCache ? senderPresenceCache.get(cacheKey) : undefined;
   const prevLastSeen = maxOptionalTimestamp(cached?.lastSeen, tokenEntry?.lastPresenceAt);
   const prevLastPolledAt = maxOptionalTimestamp(cached?.lastPolledAt, tokenEntry?.lastPolledAt);
 
@@ -782,7 +784,10 @@ export function buildPresenceWriteOps(
     now - prevLastSeen < throttleMs &&
     (!isPoll || prevLastPolledAt !== undefined)
   ) {
-    if (!cached || cached.lastSeen < prevLastSeen || cached.lastPolledAt !== prevLastPolledAt) {
+    if (
+      useLocalPresenceCache &&
+      (!cached || cached.lastSeen < prevLastSeen || cached.lastPolledAt !== prevLastPolledAt)
+    ) {
       setBoundedMapEntry(
         senderPresenceCache,
         cacheKey,
@@ -807,12 +812,14 @@ export function buildPresenceWriteOps(
       lastSeen: prevLastSeen,
       lastPolledAt: now,
     };
-    setBoundedMapEntry(
-      senderPresenceCache,
-      cacheKey,
-      { lastSeen: prevLastSeen, lastPolledAt: now },
-      MAX_PRESENCE_CACHE_ENTRIES,
-    );
+    if (useLocalPresenceCache) {
+      setBoundedMapEntry(
+        senderPresenceCache,
+        cacheKey,
+        { lastSeen: prevLastSeen, lastPolledAt: now },
+        MAX_PRESENCE_CACHE_ENTRIES,
+      );
+    }
     const ops: Array<Promise<unknown>> = [
       storeSetObject(store, presenceKey(code, senderId, prevLastSeen), entry),
     ];
@@ -840,12 +847,14 @@ export function buildPresenceWriteOps(
     ...(nextLastPolledAt !== undefined ? { lastPolledAt: nextLastPolledAt } : {}),
   };
 
-  setBoundedMapEntry(
-    senderPresenceCache,
-    cacheKey,
-    { lastSeen: now, lastPolledAt: nextLastPolledAt },
-    MAX_PRESENCE_CACHE_ENTRIES,
-  );
+  if (useLocalPresenceCache) {
+    setBoundedMapEntry(
+      senderPresenceCache,
+      cacheKey,
+      { lastSeen: now, lastPolledAt: nextLastPolledAt },
+      MAX_PRESENCE_CACHE_ENTRIES,
+    );
+  }
 
   const ops: Array<Promise<unknown>> = [
     storeSetObject(store, presenceKey(code, senderId, now), entry),

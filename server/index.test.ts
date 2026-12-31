@@ -55,6 +55,7 @@ import {
   setRelayLogSinkForTests,
 } from "./relayLogger.js";
 import { MAX_REQUEST_BODY_BYTES, resetMemoryStoreForTests, setStoreForTests } from "./room.js";
+import { createRedisRelayStore, type RedisClientLike } from "./store.js";
 
 const EXPECTED_PERMISSIONS_POLICY = "camera=(), microphone=(), geolocation=()";
 const EXPECTED_ROOT_IMAGE_CACHE = "public, max-age=86400, stale-while-revalidate=604800";
@@ -1954,6 +1955,62 @@ describe("Cloud Trace correlation, graceful shutdown, readiness, and static erro
           await stopTestServer(started.server);
         }
         activeServer = null;
+      }
+    }
+  });
+
+  it("closes the Redis relay store cleanly during SIGTERM and SIGINT shutdown", async () => {
+    const distDir = createFixtureDist();
+    tempDirs.push(distDir);
+
+    for (const signal of ["SIGTERM", "SIGINT"] as const) {
+      const quitSpy = vi.fn(async () => "OK");
+      const mockRedisClient: RedisClientLike = {
+        status: "ready",
+        async hget() {
+          return null;
+        },
+        async hmget(_key, ...fields) {
+          return fields.map(() => null);
+        },
+        async eval() {
+          return 1;
+        },
+        async ping() {
+          return "PONG";
+        },
+        quit: quitSpy,
+        disconnect() {},
+      };
+      const redisStore = createRedisRelayStore("redis://127.0.0.1:6379", {
+        client: mockRedisClient,
+      });
+      setStoreForTests(redisStore);
+
+      const started = await startTestServer({ distDir });
+      activeServer = started.server;
+
+      const fakeProcess = new EventEmitter();
+      const exitSpy = vi.fn();
+      const lifecycle = registerServerLifecycle(started.server, {
+        processTarget: fakeProcess,
+        shutdownTimeoutMs: 2000,
+        exit: exitSpy,
+      });
+
+      try {
+        fakeProcess.emit(signal);
+        await vi.waitFor(() => {
+          expect(exitSpy).toHaveBeenCalledWith(0);
+        });
+        expect(quitSpy).toHaveBeenCalledTimes(1);
+      } finally {
+        lifecycle.dispose();
+        if (started.server.listening) {
+          await stopTestServer(started.server);
+        }
+        activeServer = null;
+        resetMemoryStoreForTests();
       }
     }
   });
