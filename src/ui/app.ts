@@ -1271,6 +1271,10 @@ export function mountNamesisApp(
     text: "EN",
     attrs: { lang: "en" },
   });
+  const langActionSr = el("span", {
+    className: "sr-only",
+    text: getLocale() === "en" ? t("nav.langHeAria") : t("nav.langEnAria"),
+  });
 
   let isSwitchingLocale = false;
   const clearLocaleSwitchBusyState = (): void => {
@@ -1287,7 +1291,6 @@ export function mountNamesisApp(
       attrs: {
         type: "button",
         dir: "ltr",
-        "aria-label": getLocale() === "en" ? t("nav.langHeAria") : t("nav.langEnAria"),
         title: t("nav.langTitle"),
       },
       dataset: { uiLocale: getLocale() },
@@ -1350,6 +1353,8 @@ export function mountNamesisApp(
     langDivider,
     " ",
     langEnSegment,
+    " ",
+    langActionSr,
   );
 
   const syncLangSwitcherButton = (): void => {
@@ -1358,9 +1363,10 @@ export function mountNamesisApp(
     const inRoom = sessionController?.isInRoom() ?? false;
     langSwitcherBtn.dataset.uiLocale = locale;
     syncActionButton(langSwitcherBtn, {
-      ariaLabel: isEn ? t("nav.langHeAria") : t("nav.langEnAria"),
+      ariaLabel: null,
       title: t("nav.langTitle"),
     });
+    langActionSr.textContent = isEn ? t("nav.langHeAria") : t("nav.langEnAria");
     langSwitcherBtn.className = `min-h-[44px] min-w-[44px] ${inRoom ? "px-0 sm:px-3" : "px-2.5 sm:px-3"} rounded-xl glass-pill hover:bg-slate-800/90 text-xs font-bold inline-flex items-center justify-center gap-1 whitespace-nowrap shrink-0 transition disabled:opacity-60 disabled:cursor-wait`;
     langHeSegment.className = isEn
       ? inRoom
@@ -1375,13 +1381,6 @@ export function mountNamesisApp(
       : inRoom
         ? "hidden sm:inline text-slate-400 font-semibold"
         : "text-slate-400 font-semibold";
-    if (isEn) {
-      langHeSegment.setAttribute("aria-hidden", "true");
-      langEnSegment.removeAttribute("aria-hidden");
-    } else {
-      langHeSegment.removeAttribute("aria-hidden");
-      langEnSegment.setAttribute("aria-hidden", "true");
-    }
   };
   syncLangSwitcherButton();
 
