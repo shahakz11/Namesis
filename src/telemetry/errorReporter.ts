@@ -29,7 +29,7 @@ import { getRumScreenPhase, getTelemetrySessionId } from "./rumState";
 
 export type { TelemetryAppPhase, TelemetryClientErrorKind as TelemetryErrorKind };
 
-export type ClientErrorTelemetryPayload = TelemetryPayloadBase<TelemetryClientErrorKind>;
+type ClientErrorTelemetryPayload = TelemetryPayloadBase<TelemetryClientErrorKind>;
 
 export interface ReportClientErrorInput {
   readonly kind: TelemetryClientErrorKind;

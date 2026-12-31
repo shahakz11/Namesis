@@ -43,7 +43,7 @@ export const MAX_BOOT_TELEMETRY_QUEUE_SIZE = 20;
 export const MAX_FALLBACK_BEACONS_PER_SESSION = 10;
 const TELEMETRY_ENDPOINT = "/api/telemetry";
 
-export interface DiagnosticsBridgeHandlers {
+interface DiagnosticsBridgeHandlers {
   readonly reportDiagnostic: (
     scope: string,
     err: unknown,
@@ -52,7 +52,7 @@ export interface DiagnosticsBridgeHandlers {
   readonly initDiagnosticTelemetry: (options?: DiagnosticTelemetryOptions) => () => void;
 }
 
-export type ErrorReporterBridgeHandler = (input: ReportClientErrorInput) => boolean;
+type ErrorReporterBridgeHandler = (input: ReportClientErrorInput) => boolean;
 
 type BootTelemetryQueueEntry =
   | {

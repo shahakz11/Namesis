@@ -5,23 +5,22 @@
 
 import { type CountryCode, DEFAULT_COUNTRY_CODE, type UiLocale } from "@/types";
 
-export const DAILY_TIMEZONE = "Asia/Jerusalem";
-export const DAILY_TIMEZONES: Readonly<Record<CountryCode, string>> = Object.freeze({
+const DAILY_TIMEZONE = "Asia/Jerusalem";
+const DAILY_TIMEZONES: Readonly<Record<CountryCode, string>> = Object.freeze({
   IL: "Asia/Jerusalem",
   US: "America/New_York",
 });
-export const DAILY_TIMEZONE_LABELS: Readonly<
-  Record<CountryCode, Readonly<Record<UiLocale, string>>>
-> = Object.freeze({
-  IL: Object.freeze({
-    he: "שעון ישראל",
-    en: "Israel Time (IST)",
-  }),
-  US: Object.freeze({
-    he: "שעון החוף המזרחי (ארה״ב)",
-    en: "ET (US Eastern)",
-  }),
-});
+const DAILY_TIMEZONE_LABELS: Readonly<Record<CountryCode, Readonly<Record<UiLocale, string>>>> =
+  Object.freeze({
+    IL: Object.freeze({
+      he: "שעון ישראל",
+      en: "Israel Time (IST)",
+    }),
+    US: Object.freeze({
+      he: "שעון החוף המזרחי (ארה״ב)",
+      en: "ET (US Eastern)",
+    }),
+  });
 export const DAILY_LAUNCH_DATE_KEY = "2026-01-01";
 export const DAILY_ROUNDS_COUNT = 5 as const;
 
@@ -81,7 +80,7 @@ export function isValidDailyDateKey(value: unknown): value is string {
   return dt.getUTCFullYear() === year && dt.getUTCMonth() === month - 1 && dt.getUTCDate() === day;
 }
 
-export type DailyDateValidationStatus = "valid" | "malformed" | "pre_launch" | "future";
+type DailyDateValidationStatus = "valid" | "malformed" | "pre_launch" | "future";
 
 /**
  * Validates whether a daily date key is strictly well-formed and within the playable

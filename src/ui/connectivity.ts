@@ -5,7 +5,7 @@
  * events without polling pings or external health-check requests.
  */
 
-export type ConnectivityListener = (online: boolean) => void;
+type ConnectivityListener = (online: boolean) => void;
 
 export interface ConnectivityController {
   isOnline: () => boolean;

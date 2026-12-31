@@ -23,7 +23,7 @@ export function getAvatarPickerLoadErrorMessage(): string {
   return t("aEr");
 }
 
-export interface AvatarControlGroupOptions {
+interface AvatarControlGroupOptions {
   previewId: string;
   toggleId: string;
   randomId: string;

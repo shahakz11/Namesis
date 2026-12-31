@@ -11,7 +11,7 @@ import { t } from "@/i18n";
 import type { DailyChallengeDeepLink } from "@/network/url";
 import { el, formatNumber, icon } from "../dom";
 
-export interface DailyChallengeBannerOptions {
+interface DailyChallengeBannerOptions {
   challenge: DailyChallengeDeepLink;
   isCompleted: boolean;
   onAccept: (challenge: DailyChallengeDeepLink) => void;

@@ -7,9 +7,9 @@ import { type TranslationKey, t } from "@/i18n";
 import type { RarityTier, SubmissionStatus } from "@/types";
 import { appendChildren, decorativeIcon } from "../dom";
 
-export type BadgeIconPosition = "leading" | "trailing";
+type BadgeIconPosition = "leading" | "trailing";
 
-export interface RarityTierMeta {
+interface RarityTierMeta {
   label: string;
   glyph: string;
   badgeClass: string;
@@ -23,12 +23,12 @@ export interface StatusBadge {
   iconPosition?: BadgeIconPosition;
 }
 
-export interface RarityTierBadgeOptions {
+interface RarityTierBadgeOptions {
   /** Optional border class override for the `legendary` tier (default: `"border-violet-400/55"`). */
   legendaryBorderClass?: string;
 }
 
-export interface NonValidStatusBadgeOptions {
+interface NonValidStatusBadgeOptions {
   /** Optional override for the `duplicate` status badge label and classes. */
   duplicate?: Partial<StatusBadge>;
 }

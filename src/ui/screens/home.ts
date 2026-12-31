@@ -78,12 +78,12 @@ import {
 } from "../lazyModules";
 import type { PwaInstallMode } from "../pwaInstall";
 
-export interface ResumeSessionInfo {
+interface ResumeSessionInfo {
   roomCode: string;
   nickname: string;
 }
 
-export interface ResumeHostSessionInfo {
+interface ResumeHostSessionInfo {
   roomCode: string;
   phase: RoundPhase;
   round: number;
@@ -91,16 +91,16 @@ export interface ResumeHostSessionInfo {
   playerCount: number;
 }
 
-export interface HomeJoinOptions {
+interface HomeJoinOptions {
   asSpectator?: boolean;
 }
 
-export interface HomeJoinStatusOptions {
+interface HomeJoinStatusOptions {
   canSpectate?: boolean;
   spectatorCount?: number;
 }
 
-export interface HomeDailyInProgressInfo {
+interface HomeDailyInProgressInfo {
   round: number;
   roundsCount: number;
   score: number;
@@ -108,14 +108,14 @@ export interface HomeDailyInProgressInfo {
   roundRemainingMs: number;
 }
 
-export interface HomeSoloCheckpointInfo {
+interface HomeSoloCheckpointInfo {
   round: number;
   roundsCount: number;
   score: number;
   roundRemainingMs: number;
 }
 
-export interface HomeDailyChallengeState {
+interface HomeDailyChallengeState {
   country?: CountryCode;
   dateKey: string;
   puzzleNumber: number;
@@ -125,7 +125,7 @@ export interface HomeDailyChallengeState {
   inProgress?: HomeDailyInProgressInfo | null;
 }
 
-export interface HomeScreenCallbacks {
+interface HomeScreenCallbacks {
   onSoloQuickPlay: (nickname?: string) => void;
   onResumeSoloCheckpoint?: () => void;
   onDiscardSoloCheckpoint?: () => void;
@@ -161,7 +161,7 @@ export interface HomeScreenCallbacks {
 
 export type HomeJoinErrorField = "room" | "nick" | "form" | null;
 
-export interface HomeScreenState {
+interface HomeScreenState {
   initialRoomCode: string;
   initialNickname: string;
   initialAvatar?: PlayerAvatar;

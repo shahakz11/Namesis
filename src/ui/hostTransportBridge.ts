@@ -794,7 +794,7 @@ export function createAppClientTransportWithBridge(
   return attachDiagnosticBridgeDisposal(transport, () => diagnosticBridge.dispose());
 }
 
-export interface HydratedPromotedRoom {
+interface HydratedPromotedRoom {
   room: RoomState;
   relayPlayerSenders: Record<string, string>;
   promotedNickname: string;

@@ -36,6 +36,9 @@ jobs:
       - name: Run TypeScript typecheck
         run: npm run typecheck
 
+      - name: Run internal export audit
+        run: npm run check:exports
+
   lint-and-format:
     name: Lint & Format (Biome)
     runs-on: ubuntu-latest

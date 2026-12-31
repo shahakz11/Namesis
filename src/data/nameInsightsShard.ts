@@ -43,7 +43,7 @@ export function getShardIdWidth(shardCount: number = NAME_INSIGHTS_SHARD_COUNT):
  * - `IL`: Hebrew final-letter folding and hyphen -> space normalization.
  * - `US`: ASCII diacritic/separator folding and lowercase normalization.
  */
-export function getNameInsightsShardKey(
+function getNameInsightsShardKey(
   canonicalOrNormalized: string,
   country: CountryCode = DEFAULT_COUNTRY_CODE,
 ): string {
@@ -56,7 +56,7 @@ export function getNameInsightsShardKey(
 /**
  * Deterministic 32-bit FNV-1a hash over UTF-16 code units.
  */
-export function hashNameInsightsShardKey(key: string): number {
+function hashNameInsightsShardKey(key: string): number {
   let hash = FNV1A_32_OFFSET_BASIS;
   for (let i = 0; i < key.length; i += 1) {
     hash ^= key.charCodeAt(i);

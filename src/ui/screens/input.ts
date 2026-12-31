@@ -143,7 +143,7 @@ function getLiveFeedbackToneClass(result: LiveInputValidation): string {
   return "text-slate-300";
 }
 
-export interface InputCallbacks {
+interface InputCallbacks {
   onSubmitGuess: (guess: string) => boolean | Promise<boolean> | undefined;
   onFinishRoundEarly: () => void;
   onKickPlayer: (playerId: string) => void;
@@ -154,13 +154,13 @@ export interface InputCallbacks {
   onClaimSeat?: () => boolean | undefined;
 }
 
-export interface InputDailyChallengeInfo {
+interface InputDailyChallengeInfo {
   dateKey: string;
   puzzleNumber: number;
   isArchive?: boolean;
 }
 
-export interface InputOptions {
+interface InputOptions {
   soloMode?: boolean;
   dailyChallenge?: boolean | InputDailyChallengeInfo | null;
   locale?: UiLocale;

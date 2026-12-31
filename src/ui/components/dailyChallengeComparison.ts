@@ -7,16 +7,16 @@ import { Equal, Flame, Trophy } from "lucide";
 import { t } from "@/i18n";
 import { decorativeSeparator, el, formatNumber, icon } from "../dom";
 
-export interface DailyChallengeComparisonOptions {
+interface DailyChallengeComparisonOptions {
   playerScore: number;
   targetScore: number;
   challengerName?: string;
   id?: string;
 }
 
-export type DailyChallengeOutcome = "win" | "tie" | "loss";
+type DailyChallengeOutcome = "win" | "tie" | "loss";
 
-export function evaluateDailyChallengeOutcome(
+function evaluateDailyChallengeOutcome(
   playerScore: number,
   targetScore: number,
 ): { outcome: DailyChallengeOutcome; delta: number } {

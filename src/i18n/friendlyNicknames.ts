@@ -12,7 +12,7 @@ export const MIN_FRIENDLY_NICKNAME_LENGTH = 2;
 export const MAX_FRIENDLY_NICKNAME_LENGTH = 18;
 export const MAX_NICKNAME_REROLLS = 3;
 
-export interface FriendlyNicknamePool {
+interface FriendlyNicknamePool {
   readonly adjectives: readonly string[];
   readonly nouns: readonly string[];
 }
@@ -113,7 +113,7 @@ export const FRIENDLY_NICKNAME_POOLS: Readonly<Record<UiLocale, FriendlyNickname
     }),
   });
 
-export interface GenerateFriendlyNicknameOptions {
+interface GenerateFriendlyNicknameOptions {
   /** Single nickname or list of nicknames to avoid repeating (case-insensitive). */
   exclude?: string | readonly string[];
   /** Injectable PRNG returning a number in `[0, 1)`. Defaults to `Math.random`. */
@@ -241,7 +241,7 @@ export function isCuratedFriendlyNickname(nickname: string, locale?: UiLocale): 
   return CURATED_NICKNAME_SETS.he.has(base) || CURATED_NICKNAME_SETS.en.has(base);
 }
 
-export interface PickUniqueFriendlyNicknameOptions {
+interface PickUniqueFriendlyNicknameOptions {
   excludePlayerId?: string;
   excludeNicknames?: readonly string[];
   rng?: () => number;

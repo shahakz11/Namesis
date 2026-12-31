@@ -23,7 +23,7 @@ export { isValidClientMessage };
 
 const WIRE_REASON_CODE_REGEX = /^[A-Z][A-Z0-9_]{1,63}$/;
 
-export function isValidWireReasonCode(value: unknown): value is string {
+function isValidWireReasonCode(value: unknown): value is string {
   return (
     typeof value === "string" && WIRE_REASON_CODE_REGEX.test(value) && !isUnsafePropertyKey(value)
   );

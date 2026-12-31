@@ -56,7 +56,7 @@ export function isIosInstallMode(mode: PwaInstallMode): boolean {
 export type PwaInstallStateListener = (state: PwaInstallState) => void;
 export type PwaInstalledListener = () => void;
 
-export interface NavigatorWithStandalone {
+interface NavigatorWithStandalone {
   readonly userAgent?: string;
   readonly platform?: string;
   readonly maxTouchPoints?: number;

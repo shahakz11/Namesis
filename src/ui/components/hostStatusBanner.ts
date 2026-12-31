@@ -9,7 +9,6 @@
 
 import { RefreshCw, Wifi, WifiOff } from "lucide";
 import { subscribeLocale, t } from "@/i18n";
-import type { PeerStatus } from "@/types";
 import { el, icon } from "../dom";
 import {
   createRecoveryActionButton,
@@ -19,7 +18,7 @@ import {
 
 export type HostBannerAlertStatus = "reconnecting" | "offline" | "error";
 
-export interface HostStatusBannerCallbacks {
+interface HostStatusBannerCallbacks {
   onReconnect: () => void;
 }
 
@@ -27,10 +26,6 @@ export interface HostStatusBannerView {
   element: HTMLElement;
   update: (status: HostBannerAlertStatus | null) => void;
   dispose?: () => void;
-}
-
-export function isHostBannerAlertStatus(status: PeerStatus): status is HostBannerAlertStatus {
-  return status === "reconnecting" || status === "offline" || status === "error";
 }
 
 export function createHostStatusBanner(callbacks: HostStatusBannerCallbacks): HostStatusBannerView {

@@ -5,12 +5,12 @@
 
 import { el } from "../dom";
 
-export interface RadioPillOption<T extends string | number> {
+interface RadioPillOption<T extends string | number> {
   value: T;
   label: string;
 }
 
-export interface RadioPillGroupOptions<T extends string | number> {
+interface RadioPillGroupOptions<T extends string | number> {
   legend: string;
   name: string;
   options: readonly RadioPillOption<T>[];

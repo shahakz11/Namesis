@@ -38,19 +38,9 @@ export const TELEMETRY_RATE_LIMIT_WINDOW_MS = 60_000; // 1 minute
 export const TELEMETRY_RATE_LIMIT_MAX_REQUESTS = 30;
 const MAX_TELEMETRY_RATE_LIMIT_BUCKETS = 2_000;
 
-export {
-  ALLOWED_DIAGNOSTIC_METADATA_KEYS,
-  scrubTelemetryString,
-  type TelemetryAppPhase,
-  type TelemetryDiagnosticLevel,
-  type TelemetryDiagnosticMetadata,
-  type TelemetryDiagnosticMetadataKey,
-  type TelemetryDiagnosticMetadataValue,
-  type TelemetryErrorKind,
-  type ValidatedTelemetryPayload,
-};
+export { ALLOWED_DIAGNOSTIC_METADATA_KEYS };
 
-export interface TelemetryRequestContext {
+interface TelemetryRequestContext {
   readonly ip?: string;
   readonly requestId?: string;
   readonly now?: () => number;
@@ -80,7 +70,7 @@ export interface TelemetryLogRecord {
   readonly metadata?: TelemetryDiagnosticMetadata;
 }
 
-export type TelemetryLogSink = (line: string, record: TelemetryLogRecord) => void;
+type TelemetryLogSink = (line: string, record: TelemetryLogRecord) => void;
 
 const ALLOWED_KEYS: ReadonlySet<string> = new Set([
   "v",
@@ -111,7 +101,7 @@ const telemetryLogger = createStructuredLogger<TelemetryLogRecord>([
   "RELAY_LOG_LEVEL",
 ]);
 
-export function scrubTelemetryPathServer(rawPath: string): string {
+function scrubTelemetryPathServer(rawPath: string): string {
   return scrubTelemetryPath(rawPath);
 }
 
@@ -286,7 +276,7 @@ export function validateTelemetryPayload(
   };
 }
 
-export function mapTelemetryCrashLogLevel(
+function mapTelemetryCrashLogLevel(
   kind: TelemetryErrorKind,
   diagnosticLevel?: TelemetryDiagnosticLevel,
 ): "warn" | "error" {

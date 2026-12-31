@@ -22,7 +22,7 @@ const REACTION_BURST_ALLOWED_KEYS: ReadonlySet<string> = new Set([
   "sentAt",
 ]);
 
-export interface ReactionBurstPayload {
+interface ReactionBurstPayload {
   type: "REACTION_BURST";
   playerId: string;
   nickname: string;

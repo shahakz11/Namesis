@@ -21,13 +21,13 @@ import { type DiagnosticContext, reportDiagnostic } from "@/telemetry/diagnostic
 import { flushRumQueue, type RumTransportRttSummary, recordTransportRtt } from "@/telemetry/rum";
 import { SAFE_REQUEST_ID_REGEX, SAFE_ROOM_ID_HASH_REGEX } from "../../shared/telemetry.js";
 
-export const DEFAULT_TRANSPORT_DIAGNOSTIC_THROTTLE_MS = 10_000;
-export const DEFAULT_TRANSPORT_RTT_WINDOW_SIZE = 20;
+const DEFAULT_TRANSPORT_DIAGNOSTIC_THROTTLE_MS = 10_000;
+const DEFAULT_TRANSPORT_RTT_WINDOW_SIZE = 20;
 
 const MAX_THROTTLE_ENTRIES = 64;
 const MAX_RTT_SAMPLE_MS = 300_000;
 
-export interface TransportDiagnosticBridgeOptions {
+interface TransportDiagnosticBridgeOptions {
   readonly role?: TransportRole;
   readonly throttleWindowMs?: number;
   readonly rttWindowSize?: number;
@@ -38,7 +38,7 @@ export interface TransportDiagnosticBridgeOptions {
   readonly flushRum?: () => void;
 }
 
-export interface TransportDiagnosticBridge {
+interface TransportDiagnosticBridge {
   readonly onDiagnostic: TransportDiagnosticSink;
   flush(): void;
   dispose(): void;

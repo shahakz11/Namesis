@@ -18,7 +18,7 @@ import type {
   UpdatePromptPhase,
 } from "./swUpdate";
 
-export interface DeferredSwUpdateCoordinator extends SwUpdateCoordinator {
+interface DeferredSwUpdateCoordinator extends SwUpdateCoordinator {
   hydrate: () => Promise<void>;
   applyPreloadUpdate: () => void;
 }

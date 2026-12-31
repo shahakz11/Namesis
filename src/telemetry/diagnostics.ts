@@ -35,21 +35,15 @@ import {
   VALID_TELEMETRY_APP_PHASES,
 } from "../../shared/telemetry.js";
 
-export type DiagnosticLevel = TelemetryDiagnosticLevel | "debug";
-export type DiagnosticTelemetryLevel = TelemetryDiagnosticLevel;
+type DiagnosticLevel = TelemetryDiagnosticLevel | "debug";
+type DiagnosticTelemetryLevel = TelemetryDiagnosticLevel;
 
 export const MAX_DIAGNOSTIC_TELEMETRY_EVENTS_PER_SESSION = 10;
-export const DEFAULT_DIAGNOSTIC_WARN_SAMPLE_RATE = 0.25;
-export const DEFAULT_DIAGNOSTIC_ERROR_SAMPLE_RATE = 1;
-export const DEFAULT_DIAGNOSTIC_WARN_BREADCRUMB_BUFFER_SIZE = 5;
+const DEFAULT_DIAGNOSTIC_WARN_SAMPLE_RATE = 0.25;
+const DEFAULT_DIAGNOSTIC_ERROR_SAMPLE_RATE = 1;
+const DEFAULT_DIAGNOSTIC_WARN_BREADCRUMB_BUFFER_SIZE = 5;
 
-export {
-  ALLOWED_DIAGNOSTIC_METADATA_KEYS,
-  classifyErrorKind,
-  type TelemetryDiagnosticMetadata as DiagnosticMetadata,
-  type TelemetryDiagnosticMetadataKey as DiagnosticMetadataKey,
-  type TelemetryDiagnosticMetadataValue as DiagnosticMetadataValue,
-};
+export { ALLOWED_DIAGNOSTIC_METADATA_KEYS, classifyErrorKind };
 
 type DiagnosticMetadataKey = TelemetryDiagnosticMetadataKey;
 type DiagnosticMetadataValue = TelemetryDiagnosticMetadataValue;
@@ -70,9 +64,9 @@ export interface DiagnosticRecord {
   readonly metadata: DiagnosticMetadata;
 }
 
-export type DiagnosticSink = (record: DiagnosticRecord) => void;
+type DiagnosticSink = (record: DiagnosticRecord) => void;
 
-export interface DiagnosticTelemetryPayload {
+interface DiagnosticTelemetryPayload {
   readonly v: 1;
   readonly kind: "diagnostic";
   readonly sessionId?: string;

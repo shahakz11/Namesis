@@ -6,7 +6,7 @@ export type ActiveLogLevel = Exclude<LogLevel, "silent">;
 
 export type CloudLogSeverity = "DEBUG" | "INFO" | "WARNING" | "ERROR";
 
-export const LOG_LEVEL_TO_SEVERITY: Readonly<Record<ActiveLogLevel, CloudLogSeverity>> = {
+const LOG_LEVEL_TO_SEVERITY: Readonly<Record<ActiveLogLevel, CloudLogSeverity>> = {
   debug: "DEBUG",
   info: "INFO",
   warn: "WARNING",
@@ -17,7 +17,7 @@ export function mapLogLevelToSeverity(level: ActiveLogLevel): CloudLogSeverity {
   return LOG_LEVEL_TO_SEVERITY[level];
 }
 
-export interface CloudTraceContext {
+interface CloudTraceContext {
   readonly traceId: string;
   readonly spanId?: string;
   readonly traceSampled: boolean;
@@ -160,7 +160,7 @@ function buildCloudTraceLogFields(
   };
 }
 
-export type StructuredLogSink<TRecord> = (line: string, record: TRecord) => void;
+type StructuredLogSink<TRecord> = (line: string, record: TRecord) => void;
 
 export interface StructuredLogger<TRecord extends BaseStructuredLogRecord> {
   shouldEmit(level: ActiveLogLevel): boolean;

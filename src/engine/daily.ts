@@ -12,25 +12,7 @@ import { selectNextConstraint } from "./constraints";
 import { DAILY_ROUNDS_COUNT } from "./dailyDate";
 import { createRoomState } from "./room";
 
-export {
-  DAILY_LAUNCH_DATE_KEY,
-  DAILY_ROUNDS_COUNT,
-  DAILY_TIMEZONE,
-  DAILY_TIMEZONE_LABELS,
-  DAILY_TIMEZONES,
-  type DailyDateValidationStatus,
-  formatDailyCountdown,
-  getDailyDateKey,
-  getDailyPuzzleNumber,
-  getDailyTimezone,
-  getDailyTimezoneLabel,
-  getMsUntilNextDailyReset,
-  getNextDateKey,
-  getPreviousDateKey,
-  isPlayableDailyDateKey,
-  isValidDailyDateKey,
-  validateDailyDateKey,
-} from "./dailyDate";
+export { getDailyDateKey, getDailyPuzzleNumber } from "./dailyDate";
 
 /**
  * Hashes a daily date key and country into an unsigned 32-bit integer seed (FNV-1a).
@@ -56,7 +38,7 @@ export function hashDailySeed(
 /**
  * Pure client-side Mulberry32 PRNG returning deterministic floats in `[0, 1)`.
  */
-export function createMulberry32(seed: number): () => number {
+function createMulberry32(seed: number): () => number {
   let state = seed >>> 0;
   return (): number => {
     state = (state + 0x6d2b79f5) >>> 0;
@@ -69,7 +51,7 @@ export function createMulberry32(seed: number): () => number {
 /**
  * Creates a deterministic PRNG seeded from a `YYYY-MM-DD` date key and country.
  */
-export function createDailyRng(
+function createDailyRng(
   dateKey: string,
   country: CountryCode = DEFAULT_COUNTRY_CODE,
 ): () => number {

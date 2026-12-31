@@ -41,10 +41,10 @@ import {
 export const SCORECARD_WIDTH = 1080;
 export const SCORECARD_HEIGHT = 1350;
 
-export type ScorecardKind = "party" | "solo" | "daily";
-export type ScorecardShareOutcome = "shared" | "downloaded" | "aborted" | "failed";
+type ScorecardKind = "party" | "solo" | "daily";
+type ScorecardShareOutcome = "shared" | "downloaded" | "aborted" | "failed";
 
-export interface ScorecardPodiumItem {
+interface ScorecardPodiumItem {
   readonly rank: number;
   readonly nickname: string;
   readonly score: number;
@@ -53,13 +53,13 @@ export interface ScorecardPodiumItem {
   readonly isMe?: boolean;
 }
 
-export interface ScorecardRarestHighlight {
+interface ScorecardRarestHighlight {
   readonly label: string;
   readonly name: string;
   readonly detail: string;
 }
 
-export interface ScorecardModel {
+interface ScorecardModel {
   readonly kind: ScorecardKind;
   readonly locale: UiLocale;
   readonly dir: "rtl" | "ltr";
@@ -84,7 +84,7 @@ export interface ScorecardModel {
   readonly shareText: string;
 }
 
-export interface DailyScorecardInput {
+interface DailyScorecardInput {
   readonly puzzleNumber: number;
   readonly score: number;
   readonly streak: number;
@@ -94,7 +94,7 @@ export interface DailyScorecardInput {
   readonly isArchive?: boolean;
 }
 
-export interface BuildRoomScorecardOptions extends RoomSummaryOptionsBase {
+interface BuildRoomScorecardOptions extends RoomSummaryOptionsBase {
   readonly dailyChallenge?:
     | (DailySummaryOptionsBase & {
         readonly rank?: number;
@@ -1151,7 +1151,7 @@ async function waitForFontsBestEffort(timeoutMs = 250): Promise<void> {
   ]);
 }
 
-export interface RenderScorecardOptions {
+interface RenderScorecardOptions {
   readonly width?: number;
   readonly height?: number;
   readonly createCanvas?: () => HTMLCanvasElement;
@@ -1160,7 +1160,7 @@ export interface RenderScorecardOptions {
 /**
  * Renders a `ScorecardModel` into a high-DPI `image/png` `Blob` via HTML5 Canvas.
  */
-export async function renderScorecardBlob(
+async function renderScorecardBlob(
   model: ScorecardModel,
   options?: RenderScorecardOptions,
 ): Promise<Blob | null> {
@@ -1233,7 +1233,7 @@ function triggerPngDownload(blob: Blob, filename: string): boolean {
   }
 }
 
-export interface ShareScorecardDeps {
+interface ShareScorecardDeps {
   readonly renderBlob?: (model: ScorecardModel) => Promise<Blob | null>;
   readonly downloadBlob?: (blob: Blob, filename: string) => boolean;
   readonly nav?: Pick<Navigator, "share" | "canShare"> | null;

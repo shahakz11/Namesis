@@ -53,37 +53,27 @@ import {
   VALID_SCREEN_PHASES,
 } from "./rumState";
 
-export type {
-  RumConnectionType,
-  RumDeviceClass,
-  RumNavigationType,
-  RumTransportMode,
-  RumTransportRole,
-  RumTransportRttMetric,
-  RumTransportRttSummary,
-  RumVitalName,
-  RumVitalRating,
-};
-export { getRumScreenPhase, type RumScreenPhase, recordTransportRtt };
+export type { RumTransportRttSummary };
+export { getRumScreenPhase, recordTransportRtt };
 
-export interface RumVitalEvent extends RumVitalEventPayload {
+interface RumVitalEvent extends RumVitalEventPayload {
   readonly ts: number;
 }
 
-export interface RumChunkEvent extends RumChunkEventPayload {
+interface RumChunkEvent extends RumChunkEventPayload {
   readonly ts: number;
 }
 
-export interface RumShardEvent extends RumShardEventPayload {
+interface RumShardEvent extends RumShardEventPayload {
   readonly country: CountryCode;
   readonly ts: number;
 }
 
-export interface RumTransportRttEvent extends RumTransportRttEventPayload {
+interface RumTransportRttEvent extends RumTransportRttEventPayload {
   readonly ts: number;
 }
 
-export type RumEvent = RumVitalEvent | RumChunkEvent | RumShardEvent | RumTransportRttEvent;
+type RumEvent = RumVitalEvent | RumChunkEvent | RumShardEvent | RumTransportRttEvent;
 
 export type RumBatchPayload = RumBatchPayloadBase<RumEvent>;
 
@@ -103,7 +93,7 @@ export interface WebVitalsModuleLike {
   onTTFB: (cb: (metric: WebVitalsMetricLike) => void) => void;
 }
 
-export interface RumInitOptions {
+interface RumInitOptions {
   readonly endpoint?: string | null;
   readonly sampleRate?: number | string | null;
   readonly allowInTest?: boolean;
@@ -117,7 +107,7 @@ export interface RumInitOptions {
 export const DEFAULT_RUM_ENDPOINT = "/api/rum";
 export const DEFAULT_RUM_SAMPLE_RATE = 0.1;
 export const MAX_RUM_QUEUE_SIZE = 50;
-export const AUTO_FLUSH_BATCH_SIZE = 25;
+const AUTO_FLUSH_BATCH_SIZE = 25;
 
 const RESERVED_RELEASE_VALUES: ReadonlySet<string> = new Set([
   "__proto__",
@@ -189,7 +179,7 @@ export function resolveRumEndpoint(raw: string | null | undefined): string | nul
   return null;
 }
 
-export function detectDeviceClass(): RumDeviceClass {
+function detectDeviceClass(): RumDeviceClass {
   try {
     if (typeof window === "undefined") {
       return "desktop";
@@ -209,7 +199,7 @@ export function detectDeviceClass(): RumDeviceClass {
   }
 }
 
-export function detectConnectionType(): RumConnectionType {
+function detectConnectionType(): RumConnectionType {
   try {
     if (typeof navigator === "undefined") {
       return "unknown";
@@ -224,7 +214,7 @@ export function detectConnectionType(): RumConnectionType {
   return "unknown";
 }
 
-export function resolveRumRelease(override?: string): string {
+function resolveRumRelease(override?: string): string {
   const candidate =
     override ??
     (typeof __NAMESIS_RELEASE__ === "string" ? __NAMESIS_RELEASE__ : undefined) ??
@@ -236,7 +226,7 @@ export function resolveRumRelease(override?: string): string {
   return "dev";
 }
 
-export function generateEphemeralSessionId(): string {
+function generateEphemeralSessionId(): string {
   try {
     if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
       return crypto.randomUUID().replace(/-/g, "").slice(0, 24);

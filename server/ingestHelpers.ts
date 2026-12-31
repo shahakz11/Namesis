@@ -46,7 +46,7 @@ export function isContentLengthExceeding(req: Request, maxBytes: number): boolea
   return Number.isFinite(declaredBytes) && declaredBytes > maxBytes;
 }
 
-export interface SlidingWindowRateLimiterOptions {
+interface SlidingWindowRateLimiterOptions {
   readonly windowMs: number;
   readonly maxRequests: number;
   readonly maxBuckets: number;
@@ -54,10 +54,10 @@ export interface SlidingWindowRateLimiterOptions {
   readonly evictionWarnCooldownMs?: number;
 }
 
-export type RateLimitCheckResult =
+type RateLimitCheckResult =
   { readonly allowed: true } | { readonly allowed: false; readonly retryAfterSeconds: number };
 
-export interface SlidingWindowRateLimiter {
+interface SlidingWindowRateLimiter {
   check(clientIp: string, now: number): RateLimitCheckResult;
   getEvictionCount(): number;
   reset(): void;
@@ -151,10 +151,9 @@ export function createSlidingWindowRateLimiter(
   return { check, getEvictionCount, reset };
 }
 
-export type ReadJsonBodyErrorCode =
-  "INVALID_BODY" | "EMPTY_BODY" | "PAYLOAD_TOO_LARGE" | "INVALID_JSON";
+type ReadJsonBodyErrorCode = "INVALID_BODY" | "EMPTY_BODY" | "PAYLOAD_TOO_LARGE" | "INVALID_JSON";
 
-export type ReadJsonBodyResult =
+type ReadJsonBodyResult =
   | { readonly ok: true; readonly data: unknown }
   | { readonly ok: false; readonly status: 400 | 413; readonly error: ReadJsonBodyErrorCode };
 
@@ -187,22 +186,22 @@ export async function readAndParseJsonBody(
   }
 }
 
-export interface IngestRequestContext extends ClientIpContext {
+interface IngestRequestContext extends ClientIpContext {
   readonly requestId?: string;
   readonly now?: () => number;
 }
 
-export type IngestValidationResult<TPayload> =
+type IngestValidationResult<TPayload> =
   | { readonly ok: true; readonly payload: TPayload }
   | { readonly ok: false; readonly error: string };
 
-export interface IngestSuccessResponse {
+interface IngestSuccessResponse {
   readonly status: number;
   readonly body?: Record<string, unknown>;
   readonly extraHeaders?: Record<string, string>;
 }
 
-export interface IngestLogContext<TPayload> {
+interface IngestLogContext<TPayload> {
   readonly timestamp: string;
   readonly now: number;
   readonly requestId: string;
@@ -213,7 +212,7 @@ export interface IngestLogContext<TPayload> {
   readonly payload?: TPayload;
 }
 
-export interface JsonIngestPipelineOptions<TPayload, TLogRecord extends BaseStructuredLogRecord> {
+interface JsonIngestPipelineOptions<TPayload, TLogRecord extends BaseStructuredLogRecord> {
   readonly maxBodyBytes: number;
   readonly rateLimiter: SlidingWindowRateLimiter;
   readonly logger: StructuredLogger<TLogRecord>;

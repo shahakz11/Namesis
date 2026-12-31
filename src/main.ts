@@ -37,13 +37,13 @@ declare global {
   }
 }
 
-export type BootstrapMountCleanup = (() => void) & {
+type BootstrapMountCleanup = (() => void) & {
   hasActiveUnpersistedSession?: () => boolean;
   hasActiveRoomSession?: () => boolean;
   notifyOfflinePreloadError?: () => void;
 };
 
-export interface BootstrapOptions {
+interface BootstrapOptions {
   mount?: (root: HTMLElement) => BootstrapMountCleanup;
   reload?: () => void;
   hasActiveUnpersistedSession?: () => boolean;
@@ -53,12 +53,12 @@ export interface BootstrapOptions {
   diagnosticTelemetry?: DiagnosticTelemetryOptions;
 }
 
-export interface RegisterServiceWorkerOptions {
+interface RegisterServiceWorkerOptions {
   readonly allowInTest?: boolean;
   readonly swUrl?: string;
 }
 
-export interface DeferredServiceWorkerScheduleOptions {
+interface DeferredServiceWorkerScheduleOptions {
   readonly immediate?: boolean;
   readonly idleTimeoutMs?: number;
   readonly fallbackDelayMs?: number;
@@ -101,7 +101,7 @@ export async function registerAppServiceWorker(
   }
 }
 
-export function scheduleDeferredServiceWorkerRegistration(
+function scheduleDeferredServiceWorkerRegistration(
   callback: () => void,
   options?: DeferredServiceWorkerScheduleOptions,
 ): () => void {

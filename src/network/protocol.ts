@@ -16,7 +16,6 @@ import { SAFE_REQUEST_ID_REGEX } from "../../shared/telemetry.js";
 export {
   CUSTOM_RULE_PRESETS_STORAGE_KEY,
   DAILY_CHALLENGE_STORAGE_KEY,
-  DEFAULT_SESSION_TTL_MS,
   getCustomRulePresetsStorageKey,
   getDailyChallengeStorageKey,
   getSoloCareerStatsStorageKey,
@@ -54,7 +53,7 @@ export type FetchLike = (input: string, init?: RequestInit) => Promise<Response>
 export type TransportMode = "local" | "relay" | "peer";
 export type TransportRole = "host" | "client";
 
-export interface TransportDiagnosticBase {
+interface TransportDiagnosticBase {
   readonly ts: number;
   readonly role: TransportRole;
   readonly mode: TransportMode;
@@ -85,7 +84,7 @@ export type TransportOfflineReason =
   | "host_superseded"
   | "heartbeat_timeout";
 
-export type RelayActionKind =
+type RelayActionKind =
   | "host_open"
   | "host_poll"
   | "host_send"
@@ -97,7 +96,7 @@ export type RelayActionKind =
   | "client_send"
   | "client_poll";
 
-export type HostFailoverAction =
+type HostFailoverAction =
   "host_transfer" | "host_leave" | "host_promotion" | "host_migrating" | "host_migration_resolved";
 
 export interface HostPromotionPayload {
@@ -211,7 +210,7 @@ export type TransportDiagnosticEvent =
 
 export type TransportDiagnosticSink = (event: TransportDiagnosticEvent) => void;
 
-export interface RelayJsonResult {
+interface RelayJsonResult {
   readonly response: Response | null;
   readonly rttMs: number;
   readonly httpStatus?: number;
@@ -224,7 +223,7 @@ export function sanitizeRelayRequestId(raw: unknown): string | undefined {
   return trimmed.length > 0 && SAFE_REQUEST_ID_REGEX.test(trimmed) ? trimmed : undefined;
 }
 
-export function createRelayRequestId(): string {
+function createRelayRequestId(): string {
   try {
     if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
       return `req_${crypto.randomUUID()}`;
@@ -319,14 +318,14 @@ export const DEFAULT_LOCAL_PROBE_TIMEOUT_MS = 30;
 export const DEFAULT_HEARTBEAT_INTERVAL_MS = 5000;
 export const DEFAULT_HEARTBEAT_TIMEOUT_MS = 12_000;
 export const DEFAULT_KICK_CLOSE_DELAY_MS = 60;
-export const DEFAULT_PEER_PING_INTERVAL_MS = 5000;
+const DEFAULT_PEER_PING_INTERVAL_MS = 5000;
 
 /**
  * Reliable multi-provider STUN servers.
  * Overrides PeerJS 1.5's default iceServers which include dead NXDOMAIN
  * `eu-0.turn.peerjs.com` / `us-0.turn.peerjs.com` entries that stall ICE gathering.
  */
-export const DEFAULT_ICE_SERVERS: ReadonlyArray<{ urls: string | string[] }> = [
+const DEFAULT_ICE_SERVERS: ReadonlyArray<{ urls: string | string[] }> = [
   { urls: "stun:stun.l.google.com:19302" },
   { urls: "stun:stun1.l.google.com:19302" },
   { urls: "stun:stun2.l.google.com:19302" },

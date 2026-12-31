@@ -10,7 +10,7 @@ import { type CountryCalibrationInput, getCountryCalibration } from "./calibrati
 import type { DailyRoundOutcome } from "./dailyRarity";
 import { extractDailyRoundOutcomes, rankLeaderboard } from "./scoring";
 
-export interface SoloRarestNameSummary {
+interface SoloRarestNameSummary {
   readonly name: string;
   readonly count: number;
 }
@@ -30,12 +30,12 @@ export interface RoomSummaryOptionsBase {
   readonly locale?: UiLocale;
 }
 
-export interface SoloStandingResolution {
+interface SoloStandingResolution {
   readonly standings: RankedLeaderboardEntry[];
   readonly soloEntry: RankedLeaderboardEntry | undefined;
 }
 
-export interface ExtractedDailySummaryData {
+interface ExtractedDailySummaryData {
   readonly soloEntry: RankedLeaderboardEntry | undefined;
   readonly resolvedPlayerId: string;
   readonly rounds: readonly DailyRoundOutcome[];

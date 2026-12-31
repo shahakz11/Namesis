@@ -17,7 +17,7 @@ import {
 import { applyUiLocaleAttributes } from "../bidi";
 import { el, icon } from "../dom";
 
-export interface CountdownOptions {
+interface CountdownOptions {
   locale?: UiLocale;
   dailyChallenge?: boolean;
 }

@@ -44,7 +44,7 @@ type PwaInstallModule = typeof import("./pwaInstall");
 type SwUpdateModule = typeof import("./swUpdate");
 type SessionControllerModule = typeof import("./sessionController");
 
-export interface DeferredModulesRegistry {
+interface DeferredModulesRegistry {
   lobby?: LobbyScreenModule;
   countdown?: CountdownScreenModule;
   input?: InputScreenModule;
@@ -74,7 +74,7 @@ export interface DeferredModulesRegistry {
   sessionController?: SessionControllerModule;
 }
 
-export interface LazyModuleLoader<T> {
+interface LazyModuleLoader<T> {
   readonly requiresDeferredEn?: boolean;
   readonly requiresDeferredHe?: boolean;
   get: () => T | null;
@@ -84,7 +84,7 @@ export interface LazyModuleLoader<T> {
   reset: () => void;
 }
 
-export interface LazyModuleLoaderOptions {
+interface LazyModuleLoaderOptions {
   requiresDeferredEn?: boolean;
   requiresDeferredHe?: boolean;
 }

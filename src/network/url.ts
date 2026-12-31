@@ -245,7 +245,7 @@ export function extractRoomCodeFromUrl(urlOrSearch: string): string | null {
   }
 }
 
-export type LaunchMode = "solo" | "daily";
+type LaunchMode = "solo" | "daily";
 
 /**
  * Safely extracts `URLSearchParams` from a full `http(s)://` URL or query string.

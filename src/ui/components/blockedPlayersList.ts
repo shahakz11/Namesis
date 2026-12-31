@@ -14,9 +14,9 @@ export interface BlockedPlayerInfo {
   expiresAt: number;
 }
 
-export type BlockedPlayersListVariant = "modal" | "banner";
+type BlockedPlayersListVariant = "modal" | "banner";
 
-export interface BlockedPlayersListControllerOptions {
+interface BlockedPlayersListControllerOptions {
   initialBlockedPlayers?: readonly BlockedPlayerInfo[];
   variant: BlockedPlayersListVariant;
   unblockAllButtonId: string;
@@ -28,7 +28,7 @@ export interface BlockedPlayersListControllerOptions {
   onUnblockAllPlayers?: () => void;
 }
 
-export interface BlockedPlayersListController {
+interface BlockedPlayersListController {
   update: (blockedPlayers: readonly BlockedPlayerInfo[]) => void;
   render: () => void;
   dispose: () => void;

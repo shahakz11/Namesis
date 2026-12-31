@@ -46,17 +46,17 @@ export interface SavedRulePreset {
 
 export type RulePresetCollisionPolicy = "error" | "auto_suffix" | "overwrite";
 
-export type SaveRulePresetErrorReason =
+type SaveRulePresetErrorReason =
   "invalid_name" | "empty_rules" | "limit_reached" | "name_collision" | "storage_failed";
 
-export interface SaveRulePresetResult {
+interface SaveRulePresetResult {
   presets: SavedRulePreset[];
   saved: SavedRulePreset | null;
   reason?: SaveRulePresetErrorReason;
   conflictingPreset?: SavedRulePreset;
 }
 
-export interface DeleteRulePresetResult {
+interface DeleteRulePresetResult {
   presets: SavedRulePreset[];
   deleted: SavedRulePreset | null;
   ok: boolean;
@@ -68,7 +68,7 @@ export interface DeleteRulePresetResult {
  * Used for compact stateless bitmask encoding in `?preset=` URLs and localStorage validation
  * without importing the full `src/engine/constraints` module into the entry bundle.
  */
-export const IL_ACTIVE_CONSTRAINT_IDS: readonly ConstraintId[] = Object.freeze([
+const IL_ACTIVE_CONSTRAINT_IDS: readonly ConstraintId[] = Object.freeze([
   "starts_alef",
   "starts_yod",
   "starts_shin",
@@ -91,7 +91,7 @@ export const IL_ACTIVE_CONSTRAINT_IDS: readonly ConstraintId[] = Object.freeze([
 /**
  * Canonical ordered list of the 17 active (non-`none`) US constraints.
  */
-export const US_ACTIVE_CONSTRAINT_IDS: readonly ConstraintId[] = Object.freeze([
+const US_ACTIVE_CONSTRAINT_IDS: readonly ConstraintId[] = Object.freeze([
   "starts_a",
   "starts_j",
   "starts_m",

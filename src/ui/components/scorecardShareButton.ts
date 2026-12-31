@@ -7,7 +7,7 @@ import { ImagePlus } from "lucide";
 import { t } from "@/i18n";
 import { el, icon, isElementFocusable, setDisabledPreservingFocus } from "../dom";
 
-export interface ScorecardShareButtonOptions {
+interface ScorecardShareButtonOptions {
   readonly id: string;
   readonly label: string;
   readonly variant?: "podium" | "daily";
@@ -45,7 +45,7 @@ function buildMiniPreviewBadge(variant: "podium" | "daily"): HTMLElement {
   );
 }
 
-export interface ScorecardShareButtonHandle {
+interface ScorecardShareButtonHandle {
   readonly wrapper: HTMLElement;
   readonly button: HTMLButtonElement;
 }

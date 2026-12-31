@@ -15,9 +15,9 @@ import { getLocale } from "@/i18n";
 import type { UiLocale } from "@/types";
 import { el } from "../dom";
 
-export type DailyRarityGridTag = "span" | "div";
+type DailyRarityGridTag = "span" | "div";
 
-export interface DailyRarityGridOptions {
+interface DailyRarityGridOptions {
   rounds: readonly DailyRoundOutcome[];
   tag?: DailyRarityGridTag;
   id?: string;

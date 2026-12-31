@@ -14,8 +14,6 @@ export {
 } from "./namesLoader";
 export {
   __resetLoadedNamesDbForTests,
-  type CountryCode,
-  DEFAULT_COUNTRY_CODE,
   getLoadedNamesDb,
   getLoadedNamesTable,
   NAMES_DB_COUNT,

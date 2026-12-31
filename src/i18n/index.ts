@@ -16,12 +16,12 @@ import type { DeferredTranslationKey } from "./deferredHe";
 import { type CoreTranslationKey, heCatalog } from "./he";
 
 export type TranslationKey = CoreTranslationKey | DeferredTranslationKey;
-export { isValidUiLocale, type UiLocale };
+export type { UiLocale };
 
-export type UiDir = "rtl" | "ltr";
-export type NumberLocale = "he-IL" | "en-US";
+type UiDir = "rtl" | "ltr";
+type NumberLocale = "he-IL" | "en-US";
 export type TranslationParams = Readonly<Record<string, string | number>>;
-export type LocaleListener = (locale: UiLocale) => void;
+type LocaleListener = (locale: UiLocale) => void;
 
 type TranslationCatalog = Readonly<Record<string, string>>;
 
@@ -128,7 +128,7 @@ function readNavigatorLanguages(): readonly string[] {
   return typeof navigator.language === "string" && navigator.language ? [navigator.language] : [];
 }
 
-export interface ResolveInitialLocaleOptions {
+interface ResolveInitialLocaleOptions {
   urlSearch?: string | null;
   saved?: UiLocale | null;
   browserLanguages?: readonly string[] | null;
@@ -278,7 +278,7 @@ function notifyListeners(locale: UiLocale): void {
   }
 }
 
-export interface SetLocaleOptions {
+interface SetLocaleOptions {
   persist?: boolean;
   includeDeferred?: boolean;
 }

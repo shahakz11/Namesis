@@ -5,16 +5,14 @@ import {
   isValidDailyDateKey,
 } from "./dailyDate";
 
-export const DAILY_ARCHIVE_WINDOW_DAYS = 30 as const;
-
 const MONTH_KEY_PATTERN = /^(\d{4})-(\d{2})$/;
 
-export interface DailyArchiveMonthBounds {
+interface DailyArchiveMonthBounds {
   minMonthKey: string;
   maxMonthKey: string;
 }
 
-export interface DailyArchiveCalendarDay {
+interface DailyArchiveCalendarDay {
   dateKey: string;
   dayOfMonth: number;
   puzzleNumber: number | null;
@@ -22,7 +20,7 @@ export interface DailyArchiveCalendarDay {
   isToday: boolean;
 }
 
-export interface DailyArchiveMonthGrid {
+interface DailyArchiveMonthGrid {
   monthKey: string;
   year: number;
   month: number;
@@ -55,7 +53,7 @@ export function parseArchiveMonthKey(monthKey: unknown): { year: number; month: 
 /**
  * Formats a numeric `(year, month)` pair (`month` is 1..12) into a zero-padded `YYYY-MM` key.
  */
-export function formatArchiveMonthKey(year: number, month: number): string {
+function formatArchiveMonthKey(year: number, month: number): string {
   return `${String(year).padStart(4, "0")}-${String(month).padStart(2, "0")}`;
 }
 
@@ -179,17 +177,17 @@ export function buildDailyArchiveMonthGrid(
   };
 }
 
-export type DailyCompletedDateKeys = ReadonlySet<string> | Readonly<Record<string, unknown>>;
+type DailyCompletedDateKeys = ReadonlySet<string> | Readonly<Record<string, unknown>>;
 
-export interface FindUnplayedDailyOptions {
+interface FindUnplayedDailyOptions {
   excludeDateKey?: string | null;
 }
 
-export interface FindRandomUnplayedDailyOptions extends FindUnplayedDailyOptions {
+interface FindRandomUnplayedDailyOptions extends FindUnplayedDailyOptions {
   random?: () => number;
 }
 
-export interface NearestUnplayedMonthResult {
+interface NearestUnplayedMonthResult {
   monthKey: string;
   dateKey: string;
 }
