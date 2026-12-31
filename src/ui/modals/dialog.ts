@@ -14,11 +14,10 @@ import { type DomChild, el, icon } from "../dom";
 import {
   applyBackgroundInert,
   type DialogRole,
-  getFocusableElements,
   type ModalHandle,
   restoreDialogOverlays,
-  trapFocusOnTab,
 } from "../exitConfirmDialog";
+import { getFocusableElements, trapFocusOnTab } from "../focusTrap";
 
 interface DialogConfig {
   id: string;
