@@ -958,9 +958,13 @@ describe("Home, Podium, iOS guide modal, and app integration", () => {
     expect(bar?.hidden).toBe(false);
 
     btn?.click();
-    await new Promise((resolve) => setTimeout(resolve, 20));
+    await vi.waitFor(
+      () => {
+        expect(document.getElementById("ios-install-guide-dialog")).not.toBeNull();
+      },
+      { timeout: 2000 },
+    );
     const dialog = document.getElementById("ios-install-guide-dialog");
-    expect(dialog).not.toBeNull();
     expect(dialog?.textContent).toContain("Chrome");
     expect(dialog?.textContent).toContain("בשורת הכתובת העליונה");
     expect(dialog?.textContent).not.toContain("Safari");
