@@ -76,6 +76,8 @@ export const enCatalog: Record<TranslationKey, string> = {
   offA: "You are offline. Solo and Daily Challenge remain playable; Party rooms require internet access.",
   onA: "Back online. All game modes are available.",
   offP: "You're offline — Party rooms require internet access. Solo and Daily Challenge are ready to play.",
+  offPInc:
+    "You're offline — Party rooms require internet access. Solo and Daily Challenge need a brief online visit to finish downloading.",
   offJ: "You're offline — joining a room requires internet access.",
 
   // App controller defaults and Home/loader errors

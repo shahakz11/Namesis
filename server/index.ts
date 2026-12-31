@@ -125,7 +125,7 @@ const ROOT_IMAGE_ASSETS: ReadonlySet<string> = new Set([
 
 const SCREENSHOT_IMAGE_PATTERN = /^\/screenshots\/[^/]+\.(?:png|jpe?g|webp)$/i;
 
-const SERVICE_WORKER_ASSET_PATTERN = /^\/(?:sw\.js|workbox(?:-[^/]+)?\.js)$/;
+const SERVICE_WORKER_ASSET_PATTERN = /^\/(?:sw\.js|sw-offline-pack\.js|workbox(?:-[^/]+)?\.js)$/;
 
 function isScreenshotImageAsset(pathname: string): boolean {
   return SCREENSHOT_IMAGE_PATTERN.test(pathname);
@@ -1442,7 +1442,7 @@ function getCacheControlForStaticFile(pathname: string, ext: string): string {
   if (pathname.startsWith("/assets/")) {
     return "public, max-age=31536000, immutable";
   }
-  if (isServiceWorkerAsset(pathname) || ext === ".html") {
+  if (isServiceWorkerAsset(pathname) || pathname === "/offline-pack.json" || ext === ".html") {
     return "no-cache";
   }
   if (ROOT_IMAGE_ASSETS.has(pathname) || isScreenshotImageAsset(pathname)) {

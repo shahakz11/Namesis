@@ -257,7 +257,7 @@ describe("PWA service worker build output and precache manifest", () => {
     expect(lazyAssetsRegex.test("/assets/theme-abc123.css")).toBe(true);
     expect(lazyAssetsRegex.test("/assets/name-insights-il-shard-0-abc.json")).toBe(false);
     expect(lazyAssetsRoute).toMatch(/CacheFirst/);
-    expect(lazyAssetsRoute).toMatch(/maxEntries:\s*80\b/);
+    expect(lazyAssetsRoute).toMatch(/maxEntries:\s*160\b/);
     expect(lazyAssetsRoute).toMatch(/maxAgeSeconds:\s*2592e3|maxAgeSeconds:\s*2592000\b/);
     expect(lazyAssetsRoute).toMatch(/statuses:\s*\[0,\s*200\]/);
 
@@ -300,9 +300,97 @@ describe("PWA service worker build output and precache manifest", () => {
     );
     expect(googleFontsWebfontsRoute).toMatch(/statuses:\s*\[0,\s*200\]/);
 
-    // Prompt update mode: supports SKIP_WAITING message without forced auto-skipWaiting
+    // Prompt update mode: supports SKIP_WAITING message without forced auto-skipWaiting,
+    // while enabling clientsClaim so first-visit pages are controlled immediately on activation.
     expect(swSource).toContain("SKIP_WAITING");
     expect(swSource).toContain("cleanupOutdatedCaches");
+    expect(swSource).toContain("clientsClaim");
+    expect(swSource).toContain('importScripts("/sw-offline-pack.js")');
+
+    // Outdated offline-pack cache cleanup script emitted alongside sw.js
+    const swOfflinePackPath = join(buildDir, "sw-offline-pack.js");
+    expect(existsSync(swOfflinePackPath)).toBe(true);
+    const swOfflinePackSource = readFileSync(swOfflinePackPath, "utf8");
+    expect(swOfflinePackSource).toContain("namesis-offline-pack-v1");
+    expect(swOfflinePackSource).toContain("caches.delete");
+
+    // Build-time offline-pack.json manifest completeness and strict exclusions
+    const offlinePackPath = join(buildDir, "offline-pack.json");
+    expect(existsSync(offlinePackPath)).toBe(true);
+    const offlinePack = JSON.parse(readFileSync(offlinePackPath, "utf8")) as {
+      version: number;
+      cacheName: string;
+      urls: string[];
+    };
+    expect(offlinePack.version).toBe(1);
+    expect(offlinePack.cacheName).toBe("namesis-offline-pack-v1");
+    expect(Array.isArray(offlinePack.urls)).toBe(true);
+
+    // Every listed URL must exist in the production build output
+    for (const url of offlinePack.urls) {
+      expect(url.startsWith("/")).toBe(true);
+      expect(
+        existsSync(join(buildDir, url.slice(1))),
+        `Expected offline-pack.json entry "${url}" to exist in build output`,
+      ).toBe(true);
+    }
+
+    // Required Solo, Daily, gameplay engine, Israel dataset, deferred locale, and PNG icon assets
+    const requiredOfflinePackPatterns: ReadonlyArray<{ label: string; pattern: RegExp }> = [
+      {
+        label: "/assets/sessionController-*.js",
+        pattern: /^\/assets\/sessionController-[^/]+\.js$/,
+      },
+      { label: "/assets/lobby-*.js", pattern: /^\/assets\/lobby-[^/]+\.js$/ },
+      { label: "/assets/countdown-*.js", pattern: /^\/assets\/countdown-[^/]+\.js$/ },
+      { label: "/assets/input-*.js", pattern: /^\/assets\/input-[^/]+\.js$/ },
+      { label: "/assets/results-*.js", pattern: /^\/assets\/results-[^/]+\.js$/ },
+      { label: "/assets/podium-*.js", pattern: /^\/assets\/podium-[^/]+\.js$/ },
+      { label: "/assets/modals-*.js", pattern: /^\/assets\/modals-[^/]+\.js$/ },
+      { label: "/assets/room-*.js", pattern: /^\/assets\/room-[^/]+\.js$/ },
+      { label: "/assets/constraints-*.js", pattern: /^\/assets\/constraints-[^/]+\.js$/ },
+      { label: "/assets/scoring-*.js", pattern: /^\/assets\/scoring-[^/]+\.js$/ },
+      { label: "/assets/bots-*.js", pattern: /^\/assets\/bots-[^/]+\.js$/ },
+      { label: "/assets/database-*.js", pattern: /^\/assets\/database-[^/]+\.js$/ },
+      { label: "/assets/daily-*.js", pattern: /^\/assets\/daily-[^/]+\.js$/ },
+      { label: "/assets/normalize-*.js", pattern: /^\/assets\/normalize-[^/]+\.js$/ },
+      { label: "/assets/names-db-*.js (Israel)", pattern: /^\/assets\/names-db-(?!us-)[^/]+\.js$/ },
+      { label: "/assets/en-*.js", pattern: /^\/assets\/en-[^/]+\.js$/ },
+      { label: "/assets/deferredHe-*.js", pattern: /^\/assets\/deferredHe-[^/]+\.js$/ },
+      { label: "/assets/deferredEn-*.js", pattern: /^\/assets\/deferredEn-[^/]+\.js$/ },
+      { label: "/icon-192.png", pattern: /^\/icon-192\.png$/ },
+      { label: "/icon-512.png", pattern: /^\/icon-512\.png$/ },
+      { label: "/apple-touch-icon.png", pattern: /^\/apple-touch-icon\.png$/ },
+    ];
+    for (const { label, pattern } of requiredOfflinePackPatterns) {
+      expect(
+        offlinePack.urls.some((url) => pattern.test(url)),
+        `Expected offline-pack.json to include an entry matching "${label}"`,
+      ).toBe(true);
+    }
+
+    // Strictly exclude multiplayer, QR code, web-vitals, US dataset, and insight shards
+    const excludedOfflinePackSubstrings = [
+      "/assets/peerjs-",
+      "/assets/hostTransport-",
+      "/assets/hostTransportBridge-",
+      "/assets/clientTransport-",
+      "/assets/transportHelpers-",
+      "/assets/qrcode-",
+      "/assets/web-vitals-",
+      "/assets/names-db-us-",
+      "name-insights-",
+    ];
+    for (const substring of excludedOfflinePackSubstrings) {
+      expect(
+        offlinePack.urls.some((url) => url.includes(substring)),
+        `Expected offline-pack.json to exclude "${substring}"`,
+      ).toBe(false);
+    }
+    expect(offlinePack.urls.some((url) => /\.bin$/i.test(url))).toBe(false);
+    expect(offlinePack.urls.some((url) => /\.map$/i.test(url))).toBe(false);
+    expect(precacheUrls).not.toContain("offline-pack.json");
+    expect(precacheUrls).not.toContain("sw-offline-pack.js");
   }, 30000);
 });
 
@@ -326,12 +414,20 @@ describe("service worker response headers and routing in server/index.ts and ver
     tempDirs.push(tempDir);
     writeFileSync(join(tempDir, "index.html"), "<!DOCTYPE html><html><body>SPA</body></html>");
     writeFileSync(join(tempDir, "sw.js"), "self.addEventListener('fetch', () => {});");
+    writeFileSync(
+      join(tempDir, "sw-offline-pack.js"),
+      "self.addEventListener('activate', () => {});",
+    );
     writeFileSync(join(tempDir, "workbox-abc12345.js"), "/* workbox runtime */");
+    writeFileSync(
+      join(tempDir, "offline-pack.json"),
+      JSON.stringify({ version: 1, cacheName: "namesis-offline-pack-v1", urls: ["/icon-192.png"] }),
+    );
 
     const started = await startTestServer(tempDir);
     activeServer = started.server;
 
-    for (const swPath of ["/sw.js", "/workbox-abc12345.js"]) {
+    for (const swPath of ["/sw.js", "/sw-offline-pack.js", "/workbox-abc12345.js"]) {
       const res = await fetch(`${started.baseUrl}${swPath}`);
       expect(res.status).toBe(200);
       expect(res.headers.get("cache-control")).toBe("no-cache");
@@ -339,6 +435,11 @@ describe("service worker response headers and routing in server/index.ts and ver
       expect(res.headers.get("x-content-type-options")).toBe("nosniff");
       expect(await res.text()).not.toContain("<!DOCTYPE");
     }
+
+    const offlinePackRes = await fetch(`${started.baseUrl}/offline-pack.json`);
+    expect(offlinePackRes.status).toBe(200);
+    expect(offlinePackRes.headers.get("cache-control")).toBe("no-cache");
+    expect(offlinePackRes.headers.get("content-type")).toBe("application/json; charset=utf-8");
 
     const apiHealth = await fetch(`${started.baseUrl}/api/health`);
     expect(apiHealth.status).toBe(200);
@@ -398,6 +499,14 @@ describe("service worker response headers and routing in server/index.ts and ver
     expect(findHeader("/manifest.en.webmanifest", "Cache-Control")).toBe("public, max-age=3600");
     expect(findHeader("/sw.js", "Cache-Control")).toBe("no-cache");
     expect(findHeader("/sw.js", "Content-Type")).toBe("application/javascript; charset=utf-8");
+    expect(findHeader("/sw-offline-pack.js", "Cache-Control")).toBe("no-cache");
+    expect(findHeader("/sw-offline-pack.js", "Content-Type")).toBe(
+      "application/javascript; charset=utf-8",
+    );
+    expect(findHeader("/offline-pack.json", "Cache-Control")).toBe("no-cache");
+    expect(findHeader("/offline-pack.json", "Content-Type")).toBe(
+      "application/json; charset=utf-8",
+    );
     expect(findHeader("/workbox-(.*)\\.js", "Cache-Control")).toBe("no-cache");
     expect(findHeader("/api/(.*)", "Cache-Control")).toBe("no-store");
     expect(findHeader("/screenshots/(.*)", "Cache-Control")).toBe(
@@ -408,6 +517,8 @@ describe("service worker response headers and routing in server/index.ts and ver
     expect(spaRewrite).toBeDefined();
     const rewriteRegex = new RegExp(`^${spaRewrite!.source}$`);
     expect(rewriteRegex.test("/sw.js")).toBe(false);
+    expect(rewriteRegex.test("/sw-offline-pack.js")).toBe(false);
+    expect(rewriteRegex.test("/offline-pack.json")).toBe(false);
     expect(rewriteRegex.test("/workbox-35e397ac.js")).toBe(false);
     expect(rewriteRegex.test("/workbox.js")).toBe(false);
     expect(rewriteRegex.test("/api/health")).toBe(false);
