@@ -59,6 +59,7 @@ import {
 import { createRecoveryActionButton, createRecoveryBanner } from "../components/recoveryBanner";
 import { isBrowserOffline } from "../connectivity";
 import {
+  decorativeIcon,
   el,
   focusFirstAvailable,
   icon,
@@ -930,11 +931,16 @@ export function createInputScreen(
     });
     lastRenderedHintText = latestSubmittedCountHintText;
 
-    const lockedHeading = el("h2", {
-      className: "text-xl font-black text-white",
-      text: t("input.guessLockedHeading"),
-      attrs: { tabindex: "-1" },
-    });
+    const lockedHeading = el(
+      "h2",
+      {
+        className: "text-xl font-black text-white",
+        attrs: { tabindex: "-1" },
+      },
+      t("input.guessLockedHeading"),
+      " ",
+      decorativeIcon("🔒"),
+    );
 
     editGuessBtn = isSoloMode
       ? null

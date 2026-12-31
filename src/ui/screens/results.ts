@@ -56,7 +56,12 @@ import {
 } from "../components/kickPlayerButton";
 import type { NameInsightCandidate, NameInsightsCardHandle } from "../components/nameInsightsCard";
 import { createReactionTray } from "../components/reactions";
-import { getNonValidStatusBadge, RARITY_TIER_META } from "../components/roundBadges";
+import {
+  getNonValidStatusBadge,
+  RARITY_TIER_META,
+  renderStatusBadgeContent,
+  type StatusBadge,
+} from "../components/roundBadges";
 import { triggerConfetti } from "../confetti";
 import {
   decorativeIcon,
@@ -102,23 +107,29 @@ export interface ResultsView {
   dispose: () => void;
 }
 
-function formatRankBadge(result: RoundResult): { text: string; className: string } {
+function formatRankBadge(result: RoundResult): StatusBadge {
   if (result.status === "valid" && result.rank !== null) {
     if (result.rank === 1) {
       return {
         text: t("results.rank1"),
+        glyph: "🥇",
+        iconPosition: "leading",
         className: "border-amber-400/60 bg-amber-400/20 text-amber-200",
       };
     }
     if (result.rank === 2) {
       return {
         text: t("results.rank2"),
+        glyph: "🥈",
+        iconPosition: "leading",
         className: "border-slate-300/45 bg-slate-300/15 text-slate-100",
       };
     }
     if (result.rank === 3) {
       return {
         text: t("results.rank3"),
+        glyph: "🥉",
+        iconPosition: "leading",
         className: "border-orange-400/45 bg-orange-500/15 text-orange-200",
       };
     }
@@ -131,26 +142,29 @@ function formatRankBadge(result: RoundResult): { text: string; className: string
   return getNonValidStatusBadge(result.status);
 }
 
-function formatShadowRankBadge(evaluation: ShadowGuessEvaluation): {
-  text: string;
-  className: string;
-} {
+function formatShadowRankBadge(evaluation: ShadowGuessEvaluation): StatusBadge {
   if (evaluation.status === "valid" && evaluation.hypotheticalRank !== null) {
     if (evaluation.hypotheticalRank === 1) {
       return {
         text: t("results.shadowWouldRank1"),
+        glyph: "🥇",
+        iconPosition: "leading",
         className: "border-amber-400/60 bg-amber-400/20 text-amber-200",
       };
     }
     if (evaluation.hypotheticalRank === 2) {
       return {
         text: t("results.shadowWouldRank2"),
+        glyph: "🥈",
+        iconPosition: "leading",
         className: "border-slate-300/45 bg-slate-300/15 text-slate-100",
       };
     }
     if (evaluation.hypotheticalRank === 3) {
       return {
         text: t("results.shadowWouldRank3"),
+        glyph: "🥉",
+        iconPosition: "leading",
         className: "border-orange-400/45 bg-orange-500/15 text-orange-200",
       };
     }
@@ -414,7 +428,13 @@ export function createResultsScreen(
               "reveal-card rounded-2xl border border-pink-400/50 bg-pink-500/15 px-4 py-3 text-center space-y-1",
           },
           ...duplicateCallouts.map((msg) =>
-            el("p", { className: "text-sm sm:text-base font-black text-pink-100", text: msg }),
+            el(
+              "p",
+              { className: "text-sm sm:text-base font-black text-pink-100" },
+              decorativeIcon("💥"),
+              " ",
+              msg,
+            ),
           ),
         )
       : null;
@@ -460,6 +480,8 @@ export function createResultsScreen(
           className:
             "rounded-2xl border border-slate-700/70 bg-slate-900/70 px-5 py-4 text-center text-base font-bold text-slate-200",
         },
+        decorativeIcon("😅"),
+        " ",
         isFinalRound ? t("results.noValidFinal") : t("results.noValidNext"),
       ),
     );
@@ -612,11 +634,18 @@ export function createResultsScreen(
                   text: countryMeta.formatPeopleInCountry(formatNumber(res.count)),
                 }),
                 tierMeta && res.rarityTier
-                  ? el("span", {
-                      className: `px-2 py-0.5 rounded-full border font-bold whitespace-nowrap shrink-0 ${tierMeta.badgeClass}`,
-                      text: tierMeta.label,
-                      dataset: { rarityTier: res.rarityTier },
-                    })
+                  ? el(
+                      "span",
+                      {
+                        className: `px-2 py-0.5 rounded-full border font-bold whitespace-nowrap shrink-0 ${tierMeta.badgeClass}`,
+                        dataset: { rarityTier: res.rarityTier },
+                      },
+                      renderStatusBadgeContent({
+                        text: tierMeta.label,
+                        glyph: tierMeta.glyph,
+                        iconPosition: "trailing",
+                      }),
+                    )
                   : null,
               ),
               el(
@@ -649,11 +678,14 @@ export function createResultsScreen(
           el(
             "div",
             { className: "flex items-center gap-1.5 flex-wrap" },
-            el("span", {
-              className: `px-2.5 py-0.5 rounded-full border text-xs font-black ${rankBadge.className}`,
-              text: rankBadge.text,
-              dataset: { rankBadge: "true" },
-            }),
+            el(
+              "span",
+              {
+                className: `px-2.5 py-0.5 rounded-full border text-xs font-black ${rankBadge.className}`,
+                dataset: { rankBadge: "true" },
+              },
+              renderStatusBadgeContent(rankBadge),
+            ),
             createPlayerAvatarBadge(player ?? { id: res.playerId, isBot: false }, { size: "sm" }),
             el("span", {
               className: "font-black text-white text-base truncate max-w-[170px]",
@@ -825,14 +857,19 @@ export function createResultsScreen(
 
       const duplicateNotice =
         evaluation.status === "duplicate" && evaluation.duplicateWithNicknames.length > 0
-          ? el("p", {
-              id: "shadow-duplicate-notice",
-              className:
-                "rounded-xl border border-pink-400/40 bg-pink-500/15 px-3 py-2 text-xs sm:text-sm font-bold text-pink-100",
-              text: t("results.shadowDuplicateNotice", {
+          ? el(
+              "p",
+              {
+                id: "shadow-duplicate-notice",
+                className:
+                  "rounded-xl border border-pink-400/40 bg-pink-500/15 px-3 py-2 text-xs sm:text-sm font-bold text-pink-100",
+              },
+              decorativeIcon("💥"),
+              " ",
+              t("results.shadowDuplicateNotice", {
                 names: formatLocalizedList(evaluation.duplicateWithNicknames),
               }),
-            })
+            )
           : null;
 
       const rarityRow =
@@ -848,11 +885,18 @@ export function createResultsScreen(
                   text: countryMeta.formatPeopleInCountry(formatNumber(evaluation.count)),
                 }),
                 tierMeta && evaluation.rarityTier
-                  ? el("span", {
-                      className: `px-2 py-0.5 rounded-full border font-bold ${tierMeta.badgeClass}`,
-                      text: tierMeta.label,
-                      dataset: { shadowRarityTier: evaluation.rarityTier },
-                    })
+                  ? el(
+                      "span",
+                      {
+                        className: `px-2 py-0.5 rounded-full border font-bold ${tierMeta.badgeClass}`,
+                        dataset: { shadowRarityTier: evaluation.rarityTier },
+                      },
+                      renderStatusBadgeContent({
+                        text: tierMeta.label,
+                        glyph: tierMeta.glyph,
+                        iconPosition: "trailing",
+                      }),
+                    )
                   : null,
               ),
               el(
@@ -890,11 +934,14 @@ export function createResultsScreen(
                 icon(Eye, "w-3.5 h-3.5 text-cyan-300 shrink-0"),
                 el("span", { text: t("results.shadowBadge") }),
               ),
-              el("span", {
-                className: `px-2.5 py-0.5 rounded-full border text-xs font-black ${rankBadge.className}`,
-                text: rankBadge.text,
-                dataset: { shadowRankBadge: "true" },
-              }),
+              el(
+                "span",
+                {
+                  className: `px-2.5 py-0.5 rounded-full border text-xs font-black ${rankBadge.className}`,
+                  dataset: { shadowRankBadge: "true" },
+                },
+                renderStatusBadgeContent(rankBadge),
+              ),
             ),
             el(
               "div",

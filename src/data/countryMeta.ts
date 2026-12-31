@@ -26,6 +26,7 @@ export interface CountryHowToPlayExample {
   name: string;
   fallbackCount: number;
   badge: string;
+  badgeGlyph: string;
   tone: string;
   dir: "rtl" | "ltr";
 }
@@ -133,6 +134,7 @@ function buildCountryMeta(code: GameCountry, lang: UiLocale): CountryMetadata {
               name: "James",
               fallbackCount: 5274520,
               badge: tr("country.example.tooCommon"),
+              badgeGlyph: "😅",
               tone: "border-rose-400/30 bg-rose-500/10 text-rose-200",
               dir: "ltr",
             },
@@ -140,6 +142,7 @@ function buildCountryMeta(code: GameCountry, lang: UiLocale): CountryMetadata {
               name: "Calliope",
               fallbackCount: 6098,
               badge: tr("country.example.greatPick"),
+              badgeGlyph: "✨",
               tone: "border-amber-400/35 bg-amber-500/10 text-amber-200",
               dir: "ltr",
             },
@@ -147,6 +150,7 @@ function buildCountryMeta(code: GameCountry, lang: UiLocale): CountryMetadata {
               name: "Methuselah",
               fallbackCount: 5,
               badge: tr("country.example.ultraRare"),
+              badgeGlyph: "💎",
               tone: "border-violet-400/45 bg-violet-500/15 text-violet-200",
               dir: "ltr",
             },
@@ -219,6 +223,7 @@ function buildCountryMeta(code: GameCountry, lang: UiLocale): CountryMetadata {
             name: "דוד",
             fallbackCount: 97354,
             badge: tr("country.example.tooCommon"),
+            badgeGlyph: "😅",
             tone: "border-rose-400/30 bg-rose-500/10 text-rose-200",
             dir: "rtl",
           },
@@ -226,6 +231,7 @@ function buildCountryMeta(code: GameCountry, lang: UiLocale): CountryMetadata {
             name: "עתליה",
             fallbackCount: 615,
             badge: tr("country.example.greatPick"),
+            badgeGlyph: "✨",
             tone: "border-amber-400/35 bg-amber-500/10 text-amber-200",
             dir: "rtl",
           },
@@ -233,6 +239,7 @@ function buildCountryMeta(code: GameCountry, lang: UiLocale): CountryMetadata {
             name: "מתושלח",
             fallbackCount: 5,
             badge: tr("country.example.ultraRare"),
+            badgeGlyph: "💎",
             tone: "border-violet-400/45 bg-violet-500/15 text-violet-200",
             dir: "rtl",
           },

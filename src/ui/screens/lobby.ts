@@ -112,6 +112,7 @@ import { createRadioPillGroup, type RadioPillGroupView } from "../components/rad
 import { createReactionTray } from "../components/reactions";
 import { createRecoveryActionButton } from "../components/recoveryBanner";
 import {
+  decorativeIcon,
   el,
   focusFirstAvailable,
   formatCount,
@@ -243,6 +244,7 @@ export interface LobbyModePreset {
   label: string;
   guestBadge: string;
   tierLabel: string;
+  glyph?: string;
   tierClass: string;
   guestBadgeClass: string;
   preview: string;
@@ -269,6 +271,7 @@ export function getLobbyModePresets(
       label: tr("lobby.mode.spicy.label"),
       guestBadge: tr("lobby.mode.spicy.guestBadge"),
       tierLabel: tr(isUS ? "lobby.mode.spicy.usTier" : "lobby.mode.spicy.ilTier"),
+      glyph: "🌶️",
       tierClass: "bg-rose-500/20 border-rose-400/45 text-rose-200",
       guestBadgeClass: "bg-rose-500/20 border-rose-400/45 text-rose-200",
       preview: tr(isUS ? "lobby.mode.spicy.usPreview" : "lobby.mode.spicy.ilPreview"),
@@ -809,12 +812,17 @@ export function createLobbyScreen(
         }
         if (player.ready && player.connected && !player.isHost && !player.isBot) {
           badges.push(
-            el("span", {
-              className:
-                "inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-emerald-500/20 border border-emerald-500/35 text-emerald-300 text-[11px] font-bold",
-              text: t("lobby.badge.ready"),
-              dataset: { readyBadge: "true" },
-            }),
+            el(
+              "span",
+              {
+                className:
+                  "inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-emerald-500/20 border border-emerald-500/35 text-emerald-300 text-[11px] font-bold",
+                dataset: { readyBadge: "true" },
+              },
+              decorativeIcon("✓"),
+              " ",
+              el("span", { text: t("lobby.badge.ready") }),
+            ),
           );
         }
 
@@ -994,24 +1002,27 @@ export function createLobbyScreen(
 
         const randomAvatarBtn =
           isMe && editableAvatar
-            ? el("button", {
-                id: "btn-lobby-avatar-random",
-                className: `${isEditingThisRow ? "self-start " : ""}min-h-[44px] min-w-[44px] rounded-xl bg-indigo-500/20 hover:bg-indigo-500/30 border border-indigo-400/35 text-lg inline-flex items-center justify-center shrink-0 active:scale-95 transition`,
-                text: "🎲",
-                attrs: {
-                  type: "button",
-                  "aria-label": t("lobby.randomAvatar"),
-                  title: t("lobby.randomAvatar"),
-                },
-                on: {
-                  click: () => {
-                    const next = getRandomAvatar(resolveEditableAvatar(player));
-                    callbacks.onUpdateAvatar?.(next);
-                    lobbyAvatarPicker?.setValue(next);
-                    announcePolite(t("lobby.randomAvatarSr", { desc: describeAvatar(next) }));
+            ? el(
+                "button",
+                {
+                  id: "btn-lobby-avatar-random",
+                  className: `${isEditingThisRow ? "self-start " : ""}min-h-[44px] min-w-[44px] rounded-xl bg-indigo-500/20 hover:bg-indigo-500/30 border border-indigo-400/35 text-lg inline-flex items-center justify-center shrink-0 active:scale-95 transition`,
+                  attrs: {
+                    type: "button",
+                    "aria-label": t("lobby.randomAvatar"),
+                    title: t("lobby.randomAvatar"),
+                  },
+                  on: {
+                    click: () => {
+                      const next = getRandomAvatar(resolveEditableAvatar(player));
+                      callbacks.onUpdateAvatar?.(next);
+                      lobbyAvatarPicker?.setValue(next);
+                      announcePolite(t("lobby.randomAvatarSr", { desc: describeAvatar(next) }));
+                    },
                   },
                 },
-              })
+                decorativeIcon("🎲"),
+              )
             : null;
 
         let guestEditContent: HTMLElement | null = null;
@@ -1838,8 +1849,11 @@ export function createLobbyScreen(
       modePreviewBox.setAttribute("lang", getLocale());
     }
     if (modePreviewTier) {
-      modePreviewTier.textContent = preset.tierLabel;
-      modePreviewTier.className = `inline-flex items-center px-2.5 py-0.5 rounded-full border text-[11px] font-bold shrink-0 ${preset.tierClass}`;
+      modePreviewTier.replaceChildren(
+        preset.tierLabel,
+        ...(preset.glyph ? [" ", decorativeIcon(preset.glyph)] : []),
+      );
+      modePreviewTier.className = `inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full border text-[11px] font-bold shrink-0 ${preset.tierClass}`;
       modePreviewTier.dataset["modeTier"] = mode;
     }
     if (modePreviewText) {
@@ -1863,41 +1877,46 @@ export function createLobbyScreen(
     });
     for (const mode of LOBBY_MODE_ORDER) {
       const active = initialMode === mode;
-      const btn = el("button", {
-        id: `btn-mode-${mode}`,
-        className: pillClass(active),
-        text: initialPresets[mode].label,
-        attrs: {
-          type: "button",
-          "aria-pressed": String(active),
-          ...(mode === "custom"
-            ? {
-                "aria-controls": "custom-rule-pool-drawer",
-                "aria-expanded": String(active),
+      const modePreset = initialPresets[mode];
+      const btn = el(
+        "button",
+        {
+          id: `btn-mode-${mode}`,
+          className: pillClass(active),
+          attrs: {
+            type: "button",
+            "aria-pressed": String(active),
+            ...(mode === "custom"
+              ? {
+                  "aria-controls": "custom-rule-pool-drawer",
+                  "aria-expanded": String(active),
+                }
+              : {}),
+          },
+          dataset: { constraintMode: mode },
+          on: {
+            click: () => {
+              if (mode === "custom") {
+                const roomCountry = getRoomCountry();
+                const existingPool = normalizeCustomConstraintPool(
+                  currentRoom.settings.customConstraintPool,
+                  roomCountry,
+                );
+                const nextPool =
+                  existingPool.length > 0
+                    ? existingPool
+                    : [...getAllActiveConstraintIds(roomCountry)];
+                applyCustomPoolUpdate(nextPool);
+                return;
               }
-            : {}),
-        },
-        dataset: { constraintMode: mode },
-        on: {
-          click: () => {
-            if (mode === "custom") {
-              const roomCountry = getRoomCountry();
-              const existingPool = normalizeCustomConstraintPool(
-                currentRoom.settings.customConstraintPool,
-                roomCountry,
-              );
-              const nextPool =
-                existingPool.length > 0
-                  ? existingPool
-                  : [...getAllActiveConstraintIds(roomCountry)];
-              applyCustomPoolUpdate(nextPool);
-              return;
-            }
-            customGuardrailTriggered = false;
-            callbacks.onUpdateSettings({ constraintMode: mode });
+              customGuardrailTriggered = false;
+              callbacks.onUpdateSettings({ constraintMode: mode });
+            },
           },
         },
-      });
+        modePreset.label,
+        ...(modePreset.glyph ? [" ", decorativeIcon(modePreset.glyph)] : []),
+      );
       modeBtns.set(mode, btn);
       modeGroup.appendChild(btn);
     }
@@ -2144,7 +2163,12 @@ export function createLobbyScreen(
               className: `w-2 h-2 rounded-full ${dotClass}`,
               attrs: { "aria-hidden": "true" },
             }),
-            el("span", { className: `text-xs font-bold ${headingClass}`, text: title }),
+            el(
+              "span",
+              { className: `text-xs font-bold ${headingClass}` },
+              title,
+              ...(tier === "spicy" ? [" ", decorativeIcon("🌶️")] : []),
+            ),
           ),
         ),
         grid,
@@ -2567,9 +2591,13 @@ export function createLobbyScreen(
         });
       }
       if (customPresetSpicyBtn) {
-        customPresetSpicyBtn.textContent = t("lobby.custom.presetSpicy", {
-          count: countrySpicyActiveIds.length,
-        });
+        customPresetSpicyBtn.replaceChildren(
+          t("lobby.custom.presetSpicy", {
+            count: countrySpicyActiveIds.length,
+          }),
+          " ",
+          decorativeIcon("🌶️"),
+        );
       }
 
       if (customRuleListContainer) {
@@ -3870,20 +3898,26 @@ export function createLobbyScreen(
             },
             renderCountryLabel(countryMeta),
           ),
-          el("span", {
-            id: "guest-mode-badge",
-            className: `px-3 py-1 rounded-full border text-xs font-bold ${modePreset.guestBadgeClass}`,
-            text: guestBadgeText,
-            attrs:
-              activeMode === "custom" && customRuleLabels.length > 0
-                ? { title: customRuleLabels.join(" • ") }
-                : undefined,
-            dataset: {
-              guestModeBadge: "true",
-              constraintMode: activeMode,
-              ...(activeMode === "custom" ? { customRuleCount: String(customPool.length) } : {}),
+          el(
+            "span",
+            {
+              id: "guest-mode-badge",
+              className: `px-3 py-1 rounded-full border text-xs font-bold ${modePreset.guestBadgeClass}`,
+              attrs:
+                activeMode === "custom" && customRuleLabels.length > 0
+                  ? { title: customRuleLabels.join(" • ") }
+                  : undefined,
+              dataset: {
+                guestModeBadge: "true",
+                constraintMode: activeMode,
+                ...(activeMode === "custom" ? { customRuleCount: String(customPool.length) } : {}),
+              },
             },
-          }),
+            guestBadgeText,
+            ...(activeMode !== "custom" && modePreset.glyph
+              ? [" ", decorativeIcon(modePreset.glyph)]
+              : []),
+          ),
           ...pills.map((label) =>
             el("span", {
               className:

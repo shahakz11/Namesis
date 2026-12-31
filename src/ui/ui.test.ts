@@ -7927,8 +7927,8 @@ describe("Podium Second-Card Highlight States", () => {
     );
     const secondCard = getSecondHighlightCard(podium.element);
 
-    expect(secondCard.textContent).toContain("השם הכי נפוץ 😅");
-    expect(secondCard.textContent).not.toContain("טלפתיה במשחק 💥");
+    expect(secondCard.textContent).toContain("השם הכי נפוץ");
+    expect(secondCard.textContent).not.toContain("טלפתיה במשחק");
     expect(secondCard.textContent).toContain("דוד");
     expect(secondCard.textContent).toContain("94,200 בישראל • תומר");
   });
@@ -7953,8 +7953,8 @@ describe("Podium Second-Card Highlight States", () => {
     );
     const secondCard = getSecondHighlightCard(podium.element);
 
-    expect(secondCard.textContent).toContain("טלפתיה במשחק 💥");
-    expect(secondCard.textContent).not.toContain("השם הכי נפוץ 😅");
+    expect(secondCard.textContent).toContain("טלפתיה במשחק");
+    expect(secondCard.textContent).not.toContain("השם הכי נפוץ");
     expect(secondCard.textContent).toContain("2 התנגשויות");
     expect(secondCard.textContent).toContain("בחרתם בדיוק את אותם שמות!");
     expect(secondCard.textContent).not.toContain("נועה");
@@ -7980,8 +7980,8 @@ describe("Podium Second-Card Highlight States", () => {
     );
     const secondCard = getSecondHighlightCard(podium.element);
 
-    expect(secondCard.textContent).toContain("השם הכי נפוץ 😅");
-    expect(secondCard.textContent).not.toContain("טלפתיה במשחק 💥");
+    expect(secondCard.textContent).toContain("השם הכי נפוץ");
+    expect(secondCard.textContent).not.toContain("טלפתיה במשחק");
     expect(secondCard.textContent).toContain("עתליה");
     expect(secondCard.textContent).toContain("885 בישראל • יעל");
   });
@@ -8000,8 +8000,8 @@ describe("Podium Second-Card Highlight States", () => {
     );
     const secondCard = getSecondHighlightCard(podium.element);
 
-    expect(secondCard.textContent).toContain("השם הכי נפוץ 😅");
-    expect(secondCard.textContent).not.toContain("טלפתיה במשחק 💥");
+    expect(secondCard.textContent).toContain("השם הכי נפוץ");
+    expect(secondCard.textContent).not.toContain("טלפתיה במשחק");
     expect(secondCard.textContent).toContain("משחק נקי מפדיחות!");
   });
 });
@@ -19483,13 +19483,16 @@ describe("Shared kickPlayerButton & roundBadges helpers", () => {
       "familiar",
       "mainstream",
     ]);
-    expect(RARITY_TIER_META.legendary.label).toBe("אגדי 💎");
+    expect(RARITY_TIER_META.legendary.label).toBe("אגדי");
+    expect(RARITY_TIER_META.legendary.glyph).toBe("💎");
     expect(RARITY_TIER_META.legendary.badgeClass).toContain("border-violet-400/55");
     expect(RARITY_TIER_META.legendary.barClass).toContain("from-amber-300");
 
     const defaultLegendary = getRarityTierBadge("legendary");
     expect(defaultLegendary).toEqual({
-      text: "אגדי 💎",
+      text: "אגדי",
+      glyph: "💎",
+      iconPosition: "trailing",
       className: "border-violet-400/55 bg-violet-500/20 text-violet-200",
     });
 
@@ -19497,7 +19500,9 @@ describe("Shared kickPlayerButton & roundBadges helpers", () => {
       legendaryBorderClass: "border-violet-400/50",
     });
     expect(podiumLegendary).toEqual({
-      text: "אגדי 💎",
+      text: "אגדי",
+      glyph: "💎",
+      iconPosition: "trailing",
       className: "border-violet-400/50 bg-violet-500/20 text-violet-200",
     });
 
@@ -19505,7 +19510,9 @@ describe("Shared kickPlayerButton & roundBadges helpers", () => {
       legendaryBorderClass: "border-violet-400/50",
     });
     expect(nonLegendary).toEqual({
-      text: "נדיר 🌟",
+      text: "נדיר",
+      glyph: "🌟",
+      iconPosition: "trailing",
       className: RARITY_TIER_META.rare.badgeClass,
     });
   });
@@ -19524,18 +19531,23 @@ describe("Shared kickPlayerButton & roundBadges helpers", () => {
       className: "border-slate-600/60 bg-slate-800/80 text-slate-300",
     });
     expect(getNonValidStatusBadge("duplicate")).toEqual({
-      text: "💥 כפילות",
+      text: "כפילות",
+      glyph: "💥",
+      iconPosition: "leading",
       className: "border-pink-400/45 bg-pink-500/15 text-pink-200",
     });
     expect(
       getNonValidStatusBadge("duplicate", {
         duplicate: {
-          text: "כפילות 💥",
+          text: "כפילות",
+          iconPosition: "trailing",
           className: "border-rose-400/45 bg-rose-500/20 text-rose-200",
         },
       }),
     ).toEqual({
-      text: "כפילות 💥",
+      text: "כפילות",
+      glyph: "💥",
+      iconPosition: "trailing",
       className: "border-rose-400/45 bg-rose-500/20 text-rose-200",
     });
   });
@@ -20121,8 +20133,8 @@ describe("Per-country calibration UI integration (IL & US)", () => {
       "https://namesis.app/",
       noopCallbacks,
     );
-    expect(ilAt5k.element.textContent).toContain("השם הכי נפוץ 😅");
-    expect(ilAt5k.element.textContent).not.toContain("טלפתיה במשחק 💥");
+    expect(ilAt5k.element.textContent).toContain("השם הכי נפוץ");
+    expect(ilAt5k.element.textContent).not.toContain("טלפתיה במשחק");
 
     // US at 5,000 (and 49,999) -> below US threshold (50,000), falls back to duplicate telepathy
     const usAt5k = createPodiumScreen(
@@ -20132,8 +20144,8 @@ describe("Per-country calibration UI integration (IL & US)", () => {
       "https://namesis.app/",
       noopCallbacks,
     );
-    expect(usAt5k.element.textContent).toContain("טלפתיה במשחק 💥");
-    expect(usAt5k.element.textContent).not.toContain("השם הכי נפוץ 😅");
+    expect(usAt5k.element.textContent).toContain("טלפתיה במשחק");
+    expect(usAt5k.element.textContent).not.toContain("השם הכי נפוץ");
 
     const usAt49999 = createPodiumScreen(
       makeCalibratedPodiumRoom("US", 49_999),
@@ -20142,7 +20154,7 @@ describe("Per-country calibration UI integration (IL & US)", () => {
       "https://namesis.app/",
       noopCallbacks,
     );
-    expect(usAt49999.element.textContent).toContain("טלפתיה במשחק 💥");
+    expect(usAt49999.element.textContent).toContain("טלפתיה במשחק");
 
     // US at 50,000 -> triggers big blunder
     const usAt50k = createPodiumScreen(
@@ -20152,8 +20164,8 @@ describe("Per-country calibration UI integration (IL & US)", () => {
       "https://namesis.app/",
       noopCallbacks,
     );
-    expect(usAt50k.element.textContent).toContain("השם הכי נפוץ 😅");
-    expect(usAt50k.element.textContent).not.toContain("טלפתיה במשחק 💥");
+    expect(usAt50k.element.textContent).toContain("השם הכי נפוץ");
+    expect(usAt50k.element.textContent).not.toContain("טלפתיה במשחק");
   });
 
   it("displays calibration.ultraRareThreshold in results banner and How-To-Play modal", () => {
