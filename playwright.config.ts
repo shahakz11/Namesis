@@ -15,9 +15,21 @@ export default defineConfig({
   retries: isCi ? 2 : 0,
   workers: isCi ? 2 : undefined,
   reporter: [["list"], ["html", { outputFolder: "playwright-report", open: "never" }]],
+  snapshotPathTemplate:
+    "{testDir}/{testFileDir}/{testFileName}-snapshots/{arg}-{projectName}-{platform}{ext}",
+  expect: {
+    timeout: 10_000,
+    toHaveScreenshot: {
+      animations: "disabled",
+      maxDiffPixelRatio: 0.015,
+    },
+  },
   use: {
     baseURL,
-    trace: "on-first-retry",
+    reducedMotion: "reduce",
+    locale: "he-IL",
+    timezoneId: "UTC",
+    trace: "retain-on-failure",
     screenshot: "only-on-failure",
     ...(executablePath ? { launchOptions: { executablePath } } : {}),
   },
