@@ -8080,4 +8080,239 @@ describe("network module", () => {
       expect(loadUiLanguage()).toBeNull();
     });
   });
+
+  describe("Heartbeat timeout & open DataChannel send error diagnostics", () => {
+    it("preserves HEARTBEAT_TIMEOUT on pongDeadlineTimer disconnects and HEARTBEAT_SEND_FAILED on failed PING send", async () => {
+      vi.useFakeTimers();
+      try {
+        const peerNet = new MockPeerNetwork();
+        const clientEvents: TransportDiagnosticEvent[] = [];
+
+        const host = createHostTransport(
+          {
+            onPeerStatusChange: vi.fn(),
+            onClientJoin: (_id, nick) => ({ accepted: true, assignedNickname: nick }),
+            onClientSubmit: vi.fn(),
+            onClientLeave: vi.fn(),
+            onPeerDisconnected: vi.fn(),
+          },
+          {
+            peerFactory: peerNet.createPeer,
+            broadcastChannelFactory: () => null,
+            relayFetch: null,
+          },
+        );
+
+        host.start("HB001");
+        await flushMicrotasks();
+
+        // maxReconnectAttempts: 0 -> pongDeadlineTimer transitions straight to offline with heartbeat_timeout
+        const client = createClientTransport(
+          {
+            onStatusChange: vi.fn(),
+            onRoomSync: vi.fn(),
+            onJoinAck: vi.fn(),
+            onKicked: vi.fn(),
+            onError: vi.fn(),
+            onHostDisconnected: vi.fn(),
+          },
+          {
+            peerFactory: peerNet.createPeer,
+            broadcastChannelFactory: () => null,
+            relayFetch: null,
+            heartbeatIntervalMs: 500,
+            heartbeatTimeoutMs: 300,
+            maxReconnectAttempts: 0,
+            onDiagnostic: (ev) => clientEvents.push(ev),
+          },
+        );
+
+        client.connect("HB001", "p_hb", "Alice");
+        await flushMicrotasks();
+        expect(client.status).toBe("ready");
+
+        // Block host from replying PONG so pongDeadlineTimer expires
+        const hostPeer = peerNet.getPeer(peerIdForRoom("HB001"))!;
+        for (const conn of hostPeer.connections) {
+          conn.send = vi.fn();
+        }
+
+        // Advance past heartbeatIntervalMs (500) + heartbeatTimeoutMs (300)
+        await vi.advanceTimersByTimeAsync(900);
+        await flushMicrotasks();
+
+        expect(clientEvents).toContainEqual(
+          expect.objectContaining({
+            kind: "offline",
+            role: "client",
+            mode: "peer",
+            reason: "heartbeat_timeout",
+            errorCode: "HEARTBEAT_TIMEOUT",
+          }),
+        );
+
+        client.dispose();
+
+        // Now test HEARTBEAT_SEND_FAILED when PING send throws on an open connection
+        const sendFailEvents: TransportDiagnosticEvent[] = [];
+        let client2Peer: MockPeer | null = null;
+        const client2 = createClientTransport(
+          {
+            onStatusChange: vi.fn(),
+            onRoomSync: vi.fn(),
+            onJoinAck: vi.fn(),
+            onKicked: vi.fn(),
+            onError: vi.fn(),
+            onHostDisconnected: vi.fn(),
+          },
+          {
+            peerFactory: (id) => {
+              const peer = peerNet.createPeer(id);
+              client2Peer = peer;
+              return peer;
+            },
+            broadcastChannelFactory: () => null,
+            relayFetch: null,
+            heartbeatIntervalMs: 500,
+            heartbeatTimeoutMs: 300,
+            maxReconnectAttempts: 1,
+            onDiagnostic: (ev) => sendFailEvents.push(ev),
+          },
+        );
+
+        client2.connect("HB001", "p_hb2", "Bob");
+        await flushMicrotasks();
+        expect(client2.status).toBe("ready");
+
+        // Make the client's active DataConnection throw on send
+        const activeClientConn = (client2Peer as MockPeer | null)?.connections.find((c) => c.open);
+        expect(activeClientConn).toBeDefined();
+        if (activeClientConn) {
+          activeClientConn.send = () => {
+            throw new Error("DataChannel send failed");
+          };
+        }
+
+        await vi.advanceTimersByTimeAsync(550);
+        await flushMicrotasks();
+
+        expect(sendFailEvents).toContainEqual(
+          expect.objectContaining({
+            kind: "peer_error",
+            role: "client",
+            mode: "peer",
+            source: "connection",
+            peerErrorType: "HEARTBEAT_SEND_FAILED",
+          }),
+        );
+
+        client2.dispose();
+        host.dispose();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("emits peer_error when conn.send throws on an open DataChannel in safeSend and flushPendingPeerMessages, while staying silent on closed sockets", async () => {
+      const peerNet = new MockPeerNetwork();
+      const hostEvents: TransportDiagnosticEvent[] = [];
+
+      const host = createHostTransport(
+        {
+          onPeerStatusChange: vi.fn(),
+          onClientJoin: (_id, nick) => ({ accepted: true, assignedNickname: nick }),
+          onClientSubmit: vi.fn(),
+          onClientLeave: vi.fn(),
+          onPeerDisconnected: vi.fn(),
+        },
+        {
+          peerFactory: peerNet.createPeer,
+          broadcastChannelFactory: () => null,
+          relayFetch: null,
+          onDiagnostic: (ev) => hostEvents.push(ev),
+        },
+      );
+
+      host.start("DC001");
+      await flushMicrotasks();
+
+      const hostPeer = peerNet.getPeer(peerIdForRoom("DC001"))!;
+
+      // 1. flushPendingPeerMessages: data arrives before conn.open flips true, then open throws while conn.open === true
+      const pendingConn = new MockDataConnection("remote-pending");
+      pendingConn.open = false;
+      hostPeer.emit("connection", pendingConn);
+      pendingConn.emit("data", { type: "JOIN", playerId: "p_pend", nickname: "Pending" });
+      await flushMicrotasks();
+
+      pendingConn.send = () => {
+        throw new TypeError("DataChannel buffer full");
+      };
+      pendingConn.open = true;
+      pendingConn.emit("open");
+      await flushMicrotasks();
+
+      expect(hostEvents).toContainEqual(
+        expect.objectContaining({
+          kind: "peer_error",
+          role: "host",
+          mode: "peer",
+          source: "connection",
+          peerErrorType: "TypeError",
+        }),
+      );
+      pendingConn.close();
+
+      // 2. safeSend: open conn throws -> emits peer_error
+      hostEvents.length = 0;
+      const openConn = new MockDataConnection("remote-open");
+      openConn.open = true;
+      hostPeer.emit("connection", openConn);
+      openConn.emit("data", { type: "JOIN", playerId: "p_open", nickname: "Open" });
+      await flushMicrotasks();
+
+      openConn.send = () => {
+        throw new RangeError("Packet too large");
+      };
+      host.broadcastReaction?.({
+        playerId: "p_open",
+        nickname: "Open",
+        avatarEmoji: "🦊",
+        avatarColor: "indigo",
+        emoji: "🔥",
+        sentAt: Date.now(),
+      });
+      await flushMicrotasks();
+
+      expect(hostEvents).toContainEqual(
+        expect.objectContaining({
+          kind: "peer_error",
+          role: "host",
+          mode: "peer",
+          source: "connection",
+          peerErrorType: "RangeError",
+        }),
+      );
+
+      // 3. Closed socket: conn.send sets open=false before throwing -> stays silent
+      hostEvents.length = 0;
+      openConn.send = () => {
+        openConn.open = false;
+        throw new Error("Socket closed mid-send");
+      };
+      host.broadcastReaction?.({
+        playerId: "p_open",
+        nickname: "Open",
+        avatarEmoji: "🦊",
+        avatarColor: "indigo",
+        emoji: "🔥",
+        sentAt: Date.now(),
+      });
+      await flushMicrotasks();
+
+      expect(hostEvents.filter((e) => e.kind === "peer_error")).toHaveLength(0);
+
+      host.dispose();
+    });
+  });
 });

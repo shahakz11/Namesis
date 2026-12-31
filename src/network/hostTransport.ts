@@ -514,8 +514,19 @@ export function createHostTransport(
     for (const msg of queue) {
       try {
         conn.send(msg);
-      } catch {
-        // benign-catch: ignore send errors on closing sockets
+      } catch (err) {
+        if (conn.open) {
+          emitDiagnostic({
+            kind: "peer_error",
+            mode: "peer",
+            source: "connection",
+            peerErrorType: sanitizeDiagnosticCode(
+              err instanceof Error && err.name ? err.name : "send_failed",
+              "send_failed",
+            ),
+            reconnectCount: hostReconnectAttempts,
+          });
+        }
       }
     }
   }
@@ -530,8 +541,19 @@ export function createHostTransport(
     try {
       conn.send(msg);
       return true;
-    } catch {
-      // benign-catch: ignore send errors on closing sockets
+    } catch (err) {
+      if (conn.open) {
+        emitDiagnostic({
+          kind: "peer_error",
+          mode: "peer",
+          source: "connection",
+          peerErrorType: sanitizeDiagnosticCode(
+            err instanceof Error && err.name ? err.name : "send_failed",
+            "send_failed",
+          ),
+          reconnectCount: hostReconnectAttempts,
+        });
+      }
       return false;
     }
   }
@@ -686,19 +708,47 @@ export function createHostTransport(
         const acquired = await acquireRelaySendSlot(sessionId);
         if (!acquired) return;
         try {
-          await postRelayJson(transportOptions.relayFetch, transportOptions.relayEndpoint, {
-            action: "host_send",
-            code,
-            hostToken,
-            targetSenderId,
-            payload,
-          });
-        } catch (err) {
-          reportDiagnostic("network.host_transport", err, {
-            failureStage: "relay_send",
-            transportMode: "relay",
-            errorKind: classifyErrorKind(err),
-          });
+          const { response, rttMs, httpStatus, requestId } = await postRelayJsonWithTiming(
+            transportOptions.relayFetch,
+            transportOptions.relayEndpoint,
+            {
+              action: "host_send",
+              code,
+              hostToken,
+              targetSenderId,
+              payload,
+            },
+          );
+          if (disposed || sessionId !== relaySessionId) return;
+          if (response) {
+            emitDiagnostic({
+              kind: "relay_rtt",
+              mode: "relay",
+              action: "host_send",
+              rttMs,
+              ok: response.ok,
+              httpStatus,
+            });
+          }
+          if (!response) {
+            emitDiagnostic({
+              kind: "relay_write_failed",
+              mode: "relay",
+              action: "host_send",
+              errorCode: "NETWORK_ERROR",
+              rttMs,
+              requestId,
+            });
+          } else if (!response.ok) {
+            emitDiagnostic({
+              kind: "relay_write_failed",
+              mode: "relay",
+              action: "host_send",
+              httpStatus,
+              rttMs,
+              requestId,
+            });
+          }
         } finally {
           releaseRelaySendSlot();
         }
@@ -920,7 +970,12 @@ export function createHostTransport(
           continue;
         }
 
-        const broadcastRes = await postRelayJson(
+        const {
+          response: broadcastRes,
+          rttMs,
+          httpStatus,
+          requestId,
+        } = await postRelayJsonWithTiming(
           transportOptions.relayFetch,
           transportOptions.relayEndpoint,
           {
@@ -933,12 +988,32 @@ export function createHostTransport(
             senderToPlayerId,
           },
         );
-        if (
-          broadcastRes &&
-          broadcastRes.status === 403 &&
-          !disposed &&
-          sessionId === relaySessionId
-        ) {
+        if (disposed || sessionId !== relaySessionId) {
+          return;
+        }
+        if (broadcastRes) {
+          emitDiagnostic({
+            kind: "relay_rtt",
+            mode: "relay",
+            action: "host_broadcast",
+            rttMs,
+            ok: broadcastRes.ok,
+            httpStatus,
+          });
+        }
+        if (!broadcastRes) {
+          emitDiagnostic({
+            kind: "relay_write_failed",
+            mode: "relay",
+            action: "host_broadcast",
+            errorCode: "NETWORK_ERROR",
+            rttMs,
+            requestId,
+          });
+          continue;
+        }
+        if (broadcastRes.status === 403) {
+          let errCode: string | undefined;
           try {
             const errBody = (await broadcastRes.json()) as {
               error?: unknown;
@@ -947,12 +1022,34 @@ export function createHostTransport(
             if (errBody?.error === "HOST_SUPERSEDED") {
               handleHostSuperseded(
                 typeof errBody.hostEpoch === "number" ? errBody.hostEpoch : undefined,
+                { httpStatus: 403, rttMs, requestId },
               );
               return;
+            }
+            if (typeof errBody?.error === "string") {
+              errCode = sanitizeDiagnosticCode(errBody.error);
             }
           } catch {
             // benign-catch: ignore non-JSON 403 body on host_broadcast
           }
+          emitDiagnostic({
+            kind: "relay_write_failed",
+            mode: "relay",
+            action: "host_broadcast",
+            httpStatus: 403,
+            ...(errCode ? { errorCode: errCode } : {}),
+            rttMs,
+            requestId,
+          });
+        } else if (!broadcastRes.ok) {
+          emitDiagnostic({
+            kind: "relay_write_failed",
+            mode: "relay",
+            action: "host_broadcast",
+            httpStatus,
+            rttMs,
+            requestId,
+          });
         }
       }
     } finally {
@@ -1005,12 +1102,53 @@ export function createHostTransport(
         const targetCode = currentCode;
         const targetToken = relayHostToken;
 
-        await postRelayJson(transportOptions.relayFetch, transportOptions.relayEndpoint, {
-          action: "host_broadcast_reaction",
-          code: targetCode,
-          hostToken: targetToken,
-          reactions: batch,
-        });
+        const {
+          response: reactionRes,
+          rttMs,
+          httpStatus,
+          requestId,
+        } = await postRelayJsonWithTiming(
+          transportOptions.relayFetch,
+          transportOptions.relayEndpoint,
+          {
+            action: "host_broadcast_reaction",
+            code: targetCode,
+            hostToken: targetToken,
+            reactions: batch,
+          },
+        );
+        if (disposed || sessionId !== relaySessionId) {
+          return;
+        }
+        if (reactionRes) {
+          emitDiagnostic({
+            kind: "relay_rtt",
+            mode: "relay",
+            action: "host_broadcast_reaction",
+            rttMs,
+            ok: reactionRes.ok,
+            httpStatus,
+          });
+        }
+        if (!reactionRes) {
+          emitDiagnostic({
+            kind: "relay_write_failed",
+            mode: "relay",
+            action: "host_broadcast_reaction",
+            errorCode: "NETWORK_ERROR",
+            rttMs,
+            requestId,
+          });
+        } else if (!reactionRes.ok) {
+          emitDiagnostic({
+            kind: "relay_write_failed",
+            mode: "relay",
+            action: "host_broadcast_reaction",
+            httpStatus,
+            rttMs,
+            requestId,
+          });
+        }
       }
     } finally {
       if (sessionId === relaySessionId) {
@@ -1083,8 +1221,20 @@ export function createHostTransport(
     if (!latestRoom || !latestSanitizer) return;
     enqueueRelayBroadcast(latestRoom, latestSanitizer);
   }
-  function handleHostSuperseded(hostEpoch?: number): void {
+  function handleHostSuperseded(
+    hostEpoch?: number,
+    meta?: { httpStatus?: number; rttMs?: number; requestId?: string },
+  ): void {
     if (disposed || !relayActive) return;
+    emitDiagnostic({
+      kind: "offline",
+      mode: "relay",
+      reason: "host_superseded",
+      httpStatus: meta?.httpStatus ?? 403,
+      errorCode: "HOST_SUPERSEDED",
+      rttMs: meta?.rttMs,
+      requestId: meta?.requestId,
+    });
     resetRelaySessionState(true);
     setStatus("offline");
     callbacks.onHostSuperseded?.(hostEpoch);
@@ -1175,6 +1325,14 @@ export function createHostTransport(
           handleRelayPollFailure(undefined, { rttMs, errorCode: "NETWORK_ERROR", requestId });
           return;
         }
+        emitDiagnostic({
+          kind: "relay_rtt",
+          mode: "relay",
+          action: "host_poll",
+          rttMs,
+          ok: res.ok,
+          httpStatus,
+        });
         if (res.status === 403 || res.status === 404) {
           if (res.status === 403) {
             try {
@@ -1182,6 +1340,7 @@ export function createHostTransport(
               if (errBody?.error === "HOST_SUPERSEDED") {
                 handleHostSuperseded(
                   typeof errBody.hostEpoch === "number" ? errBody.hostEpoch : undefined,
+                  { httpStatus: 403, rttMs, requestId },
                 );
                 return;
               }
@@ -1478,6 +1637,15 @@ export function createHostTransport(
           // Only fall back to host_open if the relay room expired or was not found
           if (pollRes.status !== 404 && pollData?.error !== "ROOM_NOT_FOUND") {
             if (pollRes.status === 403 && pollData?.error === "HOST_SUPERSEDED") {
+              emitDiagnostic({
+                kind: "offline",
+                mode: "relay",
+                reason: "host_superseded",
+                httpStatus: pollHttpStatus ?? 403,
+                errorCode: "HOST_SUPERSEDED",
+                rttMs: pollRttMs,
+                requestId: pollRequestId,
+              });
               resetRelaySessionState(true);
               setStatus("offline");
               callbacks.onHostSuperseded?.(
@@ -2828,24 +2996,96 @@ export function createHostTransport(
       }
       const targetCode = currentCode;
       const targetToken = relayHostToken;
-      const res = await postRelayJson(transportOptions.relayFetch, transportOptions.relayEndpoint, {
-        action: "host_transfer",
-        code: targetCode,
-        hostToken: targetToken,
-        targetPlayerId,
-      });
-      if (!res?.ok) {
+      const {
+        response: res,
+        rttMs,
+        httpStatus,
+        requestId,
+      } = await postRelayJsonWithTiming(
+        transportOptions.relayFetch,
+        transportOptions.relayEndpoint,
+        {
+          action: "host_transfer",
+          code: targetCode,
+          hostToken: targetToken,
+          targetPlayerId,
+        },
+      );
+      if (res) {
+        emitDiagnostic({
+          kind: "relay_rtt",
+          mode: "relay",
+          action: "host_transfer",
+          rttMs,
+          ok: res.ok,
+          httpStatus,
+        });
+      }
+      if (!res) {
+        emitDiagnostic({
+          kind: "host_failover",
+          mode: "relay",
+          action: "host_transfer",
+          ok: false,
+          errorCode: "NETWORK_ERROR",
+          rttMs,
+          requestId,
+        });
+        return false;
+      }
+      if (!res.ok) {
+        emitDiagnostic({
+          kind: "host_failover",
+          mode: "relay",
+          action: "host_transfer",
+          ok: false,
+          httpStatus,
+          rttMs,
+          requestId,
+        });
         return false;
       }
       try {
-        const data = (await res.json()) as { ok?: boolean };
+        const data = (await res.json()) as { ok?: boolean; error?: unknown };
         if (!data?.ok) {
+          emitDiagnostic({
+            kind: "host_failover",
+            mode: "relay",
+            action: "host_transfer",
+            ok: false,
+            httpStatus,
+            errorCode:
+              typeof data?.error === "string"
+                ? sanitizeDiagnosticCode(data.error)
+                : "INVALID_RESPONSE",
+            rttMs,
+            requestId,
+          });
           return false;
         }
       } catch {
         // benign-catch: invalid JSON transfer response treated as failure
+        emitDiagnostic({
+          kind: "host_failover",
+          mode: "relay",
+          action: "host_transfer",
+          ok: false,
+          httpStatus,
+          errorCode: "INVALID_JSON",
+          rttMs,
+          requestId,
+        });
         return false;
       }
+      emitDiagnostic({
+        kind: "host_failover",
+        mode: "relay",
+        action: "host_transfer",
+        ok: true,
+        httpStatus,
+        rttMs,
+        requestId,
+      });
       // Clear relay session without sending host_close so the transferred room stays alive
       resetRelaySessionState(true);
       return true;
@@ -2859,12 +3099,64 @@ export function createHostTransport(
       const targetCode = currentCode;
       const targetToken = relayHostToken;
       resetRelaySessionState(true);
-      const res = await postRelayJson(transportOptions.relayFetch, transportOptions.relayEndpoint, {
+      const {
+        response: res,
+        rttMs,
+        httpStatus,
+        requestId,
+      } = await postRelayJsonWithTiming(
+        transportOptions.relayFetch,
+        transportOptions.relayEndpoint,
+        {
+          action: "host_leave",
+          code: targetCode,
+          hostToken: targetToken,
+        },
+      );
+      if (res) {
+        emitDiagnostic({
+          kind: "relay_rtt",
+          mode: "relay",
+          action: "host_leave",
+          rttMs,
+          ok: res.ok,
+          httpStatus,
+        });
+      }
+      if (!res) {
+        emitDiagnostic({
+          kind: "host_failover",
+          mode: "relay",
+          action: "host_leave",
+          ok: false,
+          errorCode: "NETWORK_ERROR",
+          rttMs,
+          requestId,
+        });
+        return false;
+      }
+      if (!res.ok) {
+        emitDiagnostic({
+          kind: "host_failover",
+          mode: "relay",
+          action: "host_leave",
+          ok: false,
+          httpStatus,
+          rttMs,
+          requestId,
+        });
+        return false;
+      }
+      emitDiagnostic({
+        kind: "host_failover",
+        mode: "relay",
         action: "host_leave",
-        code: targetCode,
-        hostToken: targetToken,
+        ok: true,
+        httpStatus,
+        rttMs,
+        requestId,
       });
-      return Boolean(res?.ok);
+      return true;
     },
 
     kickPeer(playerId: string, reason?: string, reasonCode?: KickReasonCode): void {

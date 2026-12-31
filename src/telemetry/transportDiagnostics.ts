@@ -210,6 +210,63 @@ function mapFailureEventToDiagnostic(event: TransportDiagnosticEvent): MappedDia
       };
     }
 
+    case "relay_write_failed": {
+      const httpStatus = sanitizeHttpStatus(event.httpStatus);
+      const rttMs = sanitizeRttMs(event.rttMs);
+      const errorCode = event.errorCode;
+      return {
+        scope,
+        error: {
+          name: "RelayWriteFailed",
+          message: errorCode
+            ? `Relay write failed (${event.action}: ${errorCode})`
+            : `Relay write failed (${event.action})`,
+        },
+        context: {
+          level: "warn",
+          failureStage: "relay_write_failed",
+          transportMode: event.mode,
+          action: event.action,
+          ...(httpStatus !== undefined ? { httpStatus } : {}),
+          ...(errorCode ? { errorCode } : {}),
+          ...(rttMs !== undefined ? { rttMs } : {}),
+          ...correlationMeta,
+          recoverable: true,
+        },
+        burstKey: `${event.role}|${event.mode}|relay_write_failed|${event.action}|${errorCode ?? ""}|${httpStatus ?? ""}|${roomIdHash ?? ""}`,
+      };
+    }
+
+    case "host_failover": {
+      const httpStatus = sanitizeHttpStatus(event.httpStatus);
+      const rttMs = sanitizeRttMs(event.rttMs);
+      const errorCode = event.errorCode;
+      return {
+        scope,
+        error: {
+          name: "HostFailover",
+          message: event.ok
+            ? `Host failover (${event.action})`
+            : errorCode
+              ? `Host failover failed (${event.action}: ${errorCode})`
+              : `Host failover failed (${event.action})`,
+        },
+        context: {
+          level: event.ok ? "warn" : "error",
+          failureStage: "host_failover",
+          transportMode: event.mode,
+          action: event.action,
+          ...(event.reason ? { reason: event.reason } : {}),
+          ...(httpStatus !== undefined ? { httpStatus } : {}),
+          ...(errorCode ? { errorCode } : {}),
+          ...(rttMs !== undefined ? { rttMs } : {}),
+          ...correlationMeta,
+          recoverable: event.ok,
+        },
+        burstKey: `${event.role}|${event.mode}|host_failover|${event.action}|${event.ok ? "ok" : "err"}|${errorCode ?? ""}|${httpStatus ?? ""}|${roomIdHash ?? ""}`,
+      };
+    }
+
     case "peer_error": {
       const attempt = sanitizeAttempt(event.reconnectCount);
       return {
