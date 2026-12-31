@@ -1,5 +1,5 @@
 import { AsyncLocalStorage } from "node:async_hooks";
-import { createHash, randomBytes, randomUUID } from "node:crypto";
+import crypto, { randomBytes, randomUUID } from "node:crypto";
 import {
   JSON_SECRET_FIELD_REGEX,
   KV_SECRET_FIELD_REGEX,
@@ -7,6 +7,7 @@ import {
   URL_QUERY_OR_HASH_REGEX,
 } from "../shared/telemetry.js";
 import {
+  type ActiveLogLevel,
   type CloudLogSeverity,
   createStructuredLogger,
   type LogLevel,
@@ -150,7 +151,11 @@ export function recordRelayErrorCode(errorCode: string | null): void {
 export function hashRelayIdentifier(namespace: "room" | "ip", value: string): string {
   const envSalt = process.env["RELAY_LOG_HASH_SALT"];
   const salt = typeof envSalt === "string" && envSalt.length > 0 ? envSalt : processHashSalt;
-  return createHash("sha256").update(`${salt}:${namespace}:${value}`).digest("hex").slice(0, 12);
+  return crypto
+    .createHash("sha256")
+    .update(`${salt}:${namespace}:${value}`)
+    .digest("hex")
+    .slice(0, 12);
 }
 
 export function mapResponseLogLevel(status: number): "info" | "warn" | "error" {
@@ -161,6 +166,13 @@ export function mapResponseLogLevel(status: number): "info" | "warn" | "error" {
     return "warn";
   }
   return "info";
+}
+
+export function mapRelayRequestLogLevel(status: number, action: string | null): ActiveLogLevel {
+  if (status >= 200 && status < 300 && (action === "client_poll" || action === "host_poll")) {
+    return "debug";
+  }
+  return mapResponseLogLevel(status);
 }
 
 export function sanitizeErrorMessage(err: unknown): { errorName: string; errorMessage: string } {
@@ -203,9 +215,12 @@ export function logRelayRequest(params: {
   handoffOutcome?: RelayHandoffOutcome;
   levelOverride?: Exclude<RelayLogLevel, "silent">;
 }): void {
+  const level = params.levelOverride ?? mapRelayRequestLogLevel(params.status, params.action);
+  if (!relayLogger.shouldEmit(level)) {
+    return;
+  }
   const elapsed = Math.max(0, performance.now() - params.startMs);
   const durationMs = Math.round(elapsed * 100) / 100;
-  const level = params.levelOverride ?? mapResponseLogLevel(params.status);
   const record: RelayRequestLogRecord = {
     timestamp: new Date().toISOString(),
     level,

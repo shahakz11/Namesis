@@ -92,6 +92,50 @@ describe("server/logger", () => {
     expect(records.map((r) => r.event)).toEqual(["emit-warn", "emit-error", "emit-debug"]);
   });
 
+  it("matches shouldEmit with emit across log levels, env vars, sink defaults, and setLevelForTests", () => {
+    const activeLevels: readonly ActiveLogLevel[] = ["debug", "info", "warn", "error"];
+    const logger = createStructuredLogger<TestLogRecord>([
+      "TEST_PRIMARY_LOG_LEVEL",
+      "TEST_FALLBACK_LOG_LEVEL",
+    ]);
+
+    // Default in VITEST with no sink or level override is silent
+    for (const level of activeLevels) {
+      expect(logger.shouldEmit(level)).toBe(false);
+    }
+
+    // Attaching a test sink defaults effective threshold to info
+    const emitted: ActiveLogLevel[] = [];
+    logger.setSinkForTests((_line, record) => emitted.push(record.level));
+    expect(activeLevels.map((l) => logger.shouldEmit(l))).toEqual([false, true, true, true]);
+
+    // Env var precedence and invalid fallback
+    process.env["TEST_FALLBACK_LOG_LEVEL"] = "warn";
+    expect(activeLevels.map((l) => logger.shouldEmit(l))).toEqual([false, false, true, true]);
+
+    process.env["TEST_PRIMARY_LOG_LEVEL"] = "invalid-level";
+    expect(activeLevels.map((l) => logger.shouldEmit(l))).toEqual([false, false, true, true]);
+
+    process.env["TEST_PRIMARY_LOG_LEVEL"] = "debug";
+    expect(activeLevels.map((l) => logger.shouldEmit(l))).toEqual([true, true, true, true]);
+
+    // Explicit setLevelForTests overrides env vars and matches emit() for every threshold
+    const thresholds = ["debug", "info", "warn", "error", "silent"] as const;
+    for (const threshold of thresholds) {
+      logger.setLevelForTests(threshold);
+      for (const level of activeLevels) {
+        const before = emitted.length;
+        const expected = logger.shouldEmit(level);
+        logger.emit({ level, event: `evt-${threshold}-${level}` });
+        const didEmit = emitted.length > before;
+        expect(didEmit).toBe(expected);
+        expect(expected).toBe(
+          threshold !== "silent" && LOG_LEVEL_WEIGHT[level] >= LOG_LEVEL_WEIGHT[threshold],
+        );
+      }
+    }
+  });
+
   it("keeps sink and level overrides strictly isolated across logger instances", () => {
     const loggerA = createStructuredLogger<TestLogRecord>(["TEST_PRIMARY_LOG_LEVEL"]);
     const loggerB = createStructuredLogger<TestLogRecord>(["TEST_FALLBACK_LOG_LEVEL"]);

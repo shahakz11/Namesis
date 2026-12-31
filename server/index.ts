@@ -493,26 +493,28 @@ function sendEarlyApiRejection(
   extraHeaders?: Record<string, string>,
 ): void {
   const method = (req.method ?? "GET").toUpperCase();
-  const safePath = sanitizeLoggedPath(pathname);
   const level: ActiveLogLevel =
     statusCode >= 500
       ? "error"
       : statusCode === 405 || statusCode === 413
         ? "warn"
         : mapResponseLogLevel(statusCode);
-  serverLogger.emit({
-    timestamp: new Date().toISOString(),
-    level,
-    severity: mapLogLevelToSeverity(level),
-    message: `server.request ${method} ${safePath} ${statusCode} ${errorCode}`,
-    event: "server.request",
-    requestId,
-    method,
-    path: safePath,
-    status: statusCode,
-    ok: false,
-    errorCode,
-  });
+  if (serverLogger.shouldEmit(level)) {
+    const safePath = sanitizeLoggedPath(pathname);
+    serverLogger.emit({
+      timestamp: new Date().toISOString(),
+      level,
+      severity: mapLogLevelToSeverity(level),
+      message: `server.request ${method} ${safePath} ${statusCode} ${errorCode}`,
+      event: "server.request",
+      requestId,
+      method,
+      path: safePath,
+      status: statusCode,
+      ok: false,
+      errorCode,
+    });
+  }
 
   req.pause();
   applySecurityHeaders(res);
@@ -711,21 +713,23 @@ function sendApiNotFound(
   pathname: string,
 ): void {
   const method = (req.method ?? "GET").toUpperCase();
-  const safePath = sanitizeLoggedPath(pathname);
   const level: ActiveLogLevel = "info";
-  serverLogger.emit({
-    timestamp: new Date().toISOString(),
-    level,
-    severity: mapLogLevelToSeverity(level),
-    message: `server.request ${method} ${safePath} 404 NOT_FOUND`,
-    event: "server.request",
-    requestId,
-    method,
-    path: safePath,
-    status: 404,
-    ok: false,
-    errorCode: "NOT_FOUND",
-  });
+  if (serverLogger.shouldEmit(level)) {
+    const safePath = sanitizeLoggedPath(pathname);
+    serverLogger.emit({
+      timestamp: new Date().toISOString(),
+      level,
+      severity: mapLogLevelToSeverity(level),
+      message: `server.request ${method} ${safePath} 404 NOT_FOUND`,
+      event: "server.request",
+      requestId,
+      method,
+      path: safePath,
+      status: 404,
+      ok: false,
+      errorCode: "NOT_FOUND",
+    });
+  }
 
   applySecurityHeaders(res);
   res.statusCode = 404;
@@ -1162,7 +1166,7 @@ export function createAppServer(options?: AppServerOptions): Server {
         undefined,
         extractIncomingRequestId(req.headers["x-request-id"]),
       );
-      let loggedPath = sanitizeLoggedPath(req.url);
+      let rawLoggedPath: string | undefined = req.url;
 
       try {
         let pathname: string;
@@ -1170,7 +1174,7 @@ export function createAppServer(options?: AppServerOptions): Server {
         try {
           const url = new URL(req.url ?? "/", `http://localhost:${PORT}`);
           pathname = decodeURIComponent(url.pathname);
-          loggedPath = sanitizeLoggedPath(pathname);
+          rawLoggedPath = pathname;
           searchParams = url.searchParams;
         } catch {
           // benign-catch: malformed request URL or percent-encoding returns HTTP 400
@@ -1333,23 +1337,26 @@ export function createAppServer(options?: AppServerOptions): Server {
         await serveIndexHtml(req, res, searchParams, isHead);
       } catch (err) {
         const method = (req.method ?? "GET").toUpperCase();
-        const { errorName, errorMessage } = sanitizeErrorMessage(err);
         const level: ActiveLogLevel = "error";
-        serverLogger.emit({
-          timestamp: new Date().toISOString(),
-          level,
-          severity: mapLogLevelToSeverity(level),
-          message: `server.error ${method} ${loggedPath} 500 INTERNAL_SERVER_ERROR (${errorName}${errorMessage ? `: ${errorMessage}` : ""})`,
-          event: "server.error",
-          requestId,
-          method,
-          path: loggedPath,
-          status: 500,
-          ok: false,
-          errorCode: "INTERNAL_SERVER_ERROR",
-          errorName,
-          errorMessage,
-        });
+        if (serverLogger.shouldEmit(level)) {
+          const loggedPath = sanitizeLoggedPath(rawLoggedPath);
+          const { errorName, errorMessage } = sanitizeErrorMessage(err);
+          serverLogger.emit({
+            timestamp: new Date().toISOString(),
+            level,
+            severity: mapLogLevelToSeverity(level),
+            message: `server.error ${method} ${loggedPath} 500 INTERNAL_SERVER_ERROR (${errorName}${errorMessage ? `: ${errorMessage}` : ""})`,
+            event: "server.error",
+            requestId,
+            method,
+            path: loggedPath,
+            status: 500,
+            ok: false,
+            errorCode: "INTERNAL_SERVER_ERROR",
+            errorName,
+            errorMessage,
+          });
+        }
         if (!res.headersSent && !res.writableEnded) {
           res.removeHeader("ETag");
           res.removeHeader("Last-Modified");

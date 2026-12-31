@@ -1,4 +1,5 @@
 // @vitest-environment node
+import crypto from "node:crypto";
 import type { Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -6,6 +7,7 @@ import { createAppServer } from "./index";
 import {
   hashRelayIdentifier,
   logRelayDiagnostic,
+  mapRelayRequestLogLevel,
   type RelayLogRecord,
   setRelayLogLevelForTests,
   setRelayLogSinkForTests,
@@ -3290,7 +3292,7 @@ describe("netlify/functions/room Blob-backed client quotas and multi-instance ra
     };
 
     const logs: Array<Extract<RelayLogRecord, { event: "relay.request" }>> = [];
-    setRelayLogLevelForTests("info");
+    setRelayLogLevelForTests("debug");
     setRelayLogSinkForTests((_line, record) => {
       if (tracking && record.event === "relay.request") {
         logs.push(record);
@@ -3797,6 +3799,7 @@ describe("server/room structured relay logging & observability", () => {
   });
 
   it("emits single-line JSON relay.request summaries for all 7 actions, matches X-Request-Id, and redacts all PII/secrets", async () => {
+    setRelayLogLevelForTests("debug");
     const rawCode = "SEC99";
     const rawIp = "198.51.100.77";
     const rawHostToken = "super-secret-host-token-987654";
@@ -3910,8 +3913,10 @@ describe("server/room structured relay logging & observability", () => {
       // Single-line valid JSON
       expect(line).not.toContain("\n");
       const parsed = JSON.parse(line) as Record<string, unknown>;
+      const isPoll = expected.action === "host_poll" || expected.action === "client_poll";
       expect(parsed["event"]).toBe("relay.request");
-      expect(parsed["level"]).toBe("info");
+      expect(parsed["level"]).toBe(isPoll ? "debug" : "info");
+      expect(parsed["severity"]).toBe(isPoll ? "DEBUG" : "INFO");
       expect(parsed["action"]).toBe(expected.action);
       expect(parsed["status"]).toBe(200);
       expect(parsed["ok"]).toBe(true);
@@ -3942,6 +3947,154 @@ describe("server/room structured relay logging & observability", () => {
     ]) {
       expect(allLogs).not.toContain(sensitive);
     }
+  });
+
+  it("maps 2xx client_poll and host_poll to debug while preserving info/warn/error for lifecycle actions and non-2xx polls", () => {
+    expect(mapRelayRequestLogLevel(200, "client_poll")).toBe("debug");
+    expect(mapRelayRequestLogLevel(200, "host_poll")).toBe("debug");
+    expect(mapRelayRequestLogLevel(204, "client_poll")).toBe("debug");
+
+    expect(mapRelayRequestLogLevel(400, "client_poll")).toBe("info");
+    expect(mapRelayRequestLogLevel(403, "host_poll")).toBe("warn");
+    expect(mapRelayRequestLogLevel(409, "client_poll")).toBe("warn");
+    expect(mapRelayRequestLogLevel(413, "host_poll")).toBe("warn");
+    expect(mapRelayRequestLogLevel(429, "client_poll")).toBe("warn");
+    expect(mapRelayRequestLogLevel(500, "client_poll")).toBe("error");
+    expect(mapRelayRequestLogLevel(503, "host_poll")).toBe("error");
+
+    for (const lifecycleAction of [
+      "host_open",
+      "client_send",
+      "host_send",
+      "host_broadcast",
+      "host_broadcast_reaction",
+      "host_transfer",
+      "host_leave",
+      "host_close",
+      null,
+    ]) {
+      expect(mapRelayRequestLogLevel(200, lifecycleAction)).toBe("info");
+    }
+  });
+
+  it("suppresses 200 OK poll logs and skips SHA-256 hashing at default info level while keeping 4xx/5xx polls and lifecycle actions logged", async () => {
+    setRelayLogLevelForTests("info");
+    const code = "DBG01";
+    const hostToken = "host-dbg-token-1";
+    const ip = "198.51.100.88";
+
+    const openRes = await post({ action: "host_open", code, hostToken }, ip);
+    expect(openRes.status).toBe(200);
+
+    const joinRes = await post(
+      {
+        action: "client_send",
+        code,
+        senderId: "dbg-sender-1",
+        payload: { type: "JOIN", playerId: "p1", nickname: "Noa" },
+      },
+      ip,
+    );
+    expect(joinRes.status).toBe(200);
+    const clientToken = String(joinRes.data["clientToken"]);
+
+    const reactionRes = await post(
+      {
+        action: "host_broadcast_reaction",
+        code,
+        hostToken,
+        reactions: [
+          {
+            type: "REACTION_BURST",
+            playerId: "p1",
+            nickname: "Noa",
+            avatarEmoji: "🦊",
+            avatarColor: "orange",
+            emoji: "🔥",
+            sentAt: 1001,
+          },
+        ],
+      },
+      ip,
+    );
+    expect(reactionRes.status).toBe(200);
+
+    expect(
+      capturedRecords
+        .filter((r) => r.event === "relay.request")
+        .map((r) => ({ action: r.action, level: r.level, status: r.status })),
+    ).toEqual([
+      { action: "host_open", level: "info", status: 200 },
+      { action: "client_send", level: "info", status: 200 },
+      { action: "host_broadcast_reaction", level: "info", status: 200 },
+    ]);
+
+    // Routine 200 OK host_poll and client_poll emit no logs and skip SHA-256 hashing
+    capturedRecords = [];
+    capturedLines = [];
+    const createHashSpy = vi.spyOn(crypto, "createHash");
+    try {
+      const hostPollRes = await post({ action: "host_poll", code, hostToken, afterSeq: 0 }, ip);
+      expect(hostPollRes.status).toBe(200);
+
+      const clientPollRes = await post(
+        { action: "client_poll", code, senderId: "dbg-sender-1", clientToken, afterSeq: 0 },
+        ip,
+      );
+      expect(clientPollRes.status).toBe(200);
+
+      expect(capturedRecords).toHaveLength(0);
+      expect(capturedLines).toHaveLength(0);
+      expect(createHashSpy).not.toHaveBeenCalled();
+    } finally {
+      createHashSpy.mockRestore();
+    }
+
+    // 400 and 403 polls still log at info / warn
+    const badClientPoll = await post({ action: "client_poll", code }, ip);
+    expect(badClientPoll.status).toBe(400);
+
+    const forbiddenHostPoll = await post(
+      { action: "host_poll", code, hostToken: "wrong-token" },
+      ip,
+    );
+    expect(forbiddenHostPoll.status).toBe(403);
+
+    expect(
+      capturedRecords
+        .filter((r) => r.event === "relay.request")
+        .map((r) => ({ action: r.action, level: r.level, status: r.status })),
+    ).toEqual([
+      { action: "client_poll", level: "info", status: 400 },
+      { action: "host_poll", level: "warn", status: 403 },
+    ]);
+
+    // Unhandled 500 on client_poll still logs at error via levelOverride
+    capturedRecords = [];
+    setStoreForTests({
+      get: async () => {
+        throw new Error("forced poll fault");
+      },
+      getWithMetadata: async () => {
+        throw new Error("forced poll fault");
+      },
+      set: async () => ({ modified: true }),
+      delete: async () => {},
+      list: async () => ({ blobs: [] }),
+    });
+    await expect(
+      post({ action: "client_poll", code, senderId: "dbg-sender-1", clientToken }, ip),
+    ).rejects.toThrow("forced poll fault");
+
+    const errorRequestLog = capturedRecords.find((r) => r.event === "relay.request");
+    expect(errorRequestLog).toMatchObject({
+      event: "relay.request",
+      level: "error",
+      severity: "ERROR",
+      action: "client_poll",
+      status: 500,
+      errorCode: "INTERNAL_ERROR",
+    });
   });
 
   it("propagates valid inbound X-Request-Id or context.requestId and replaces unsafe values", async () => {
