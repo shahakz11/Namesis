@@ -796,6 +796,20 @@ describe("scoring", () => {
       }
     });
 
+    it("formats Hebrew party podium scores >= 1,000 with he-IL locale separators", () => {
+      const room = createRoomState("HESC1");
+      room.players = {
+        p1: makePlayer({ id: "p1", nickname: "יעל", score: 1250 }),
+        p2: makePlayer({ id: "p2", nickname: "תומר", score: 1040 }),
+        p3: makePlayer({ id: "p3", nickname: "דנה", score: 980 }),
+      };
+
+      const text = formatShareSummary(room, "https://namesis.app/");
+      expect(text).toContain(`🥇 מקום 1: יעל (${(1250).toLocaleString("he-IL")} נק׳)`);
+      expect(text).toContain(`🥈 מקום 2: תומר (${(1040).toLocaleString("he-IL")} נק׳)`);
+      expect(text).toContain(`🥉 מקום 3: דנה (${(980).toLocaleString("he-IL")} נק׳)`);
+    });
+
     it("formats a solo-challenge summary with clean URL, personal best callout, and solo rarest name", () => {
       const room = createRoomState("SOLO1");
       room.players = {

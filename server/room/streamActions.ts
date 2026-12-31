@@ -8,13 +8,16 @@ import {
   loadAuthorizedHostRoom,
   shouldTouchHostLastSeen,
 } from "./hostFailover.js";
-import { buildMissingRoomResponse, resolveStore } from "./memoryStore.js";
+import {
+  buildMissingRoomResponse,
+  checkIpLookupFailureRateLimit,
+  recordIpLookupFailure,
+  resolveStore,
+} from "./memoryStore.js";
 import {
   buildPresenceWriteOps,
-  checkIpLookupFailureRateLimit,
   loadRoomMetaWithEtag,
   pollMessageQueue,
-  recordIpLookupFailure,
   retryCasOperation,
 } from "./runtimeState.js";
 import {
@@ -106,7 +109,10 @@ export async function authenticateRoomStreamBody(
     return { ok: false, response: jsonResponse({ ok: false, error: "INVALID_ROOM_CODE" }, 400) };
   }
 
-  const ipLimitResponse = checkIpLookupFailureRateLimit(clientIp, Date.now());
+  const { store, storeMode } = resolveStore();
+  requestContext.storeMode = storeMode;
+
+  const ipLimitResponse = await checkIpLookupFailureRateLimit(store, clientIp, Date.now());
   if (ipLimitResponse) {
     return { ok: false, response: ipLimitResponse };
   }
@@ -115,9 +121,6 @@ export async function authenticateRoomStreamBody(
     typeof body["afterSeq"] === "number" && Number.isFinite(body["afterSeq"])
       ? body["afterSeq"]
       : 0;
-
-  const { store, storeMode } = resolveStore();
-  requestContext.storeMode = storeMode;
 
   if (role === "host") {
     const hostToken = body["hostToken"];
@@ -172,7 +175,7 @@ export async function authenticateRoomStreamBody(
     !isNonEmptyString(expectedTokenEntry.token) ||
     !tokensMatch(clientToken, expectedTokenEntry.token)
   ) {
-    recordIpLookupFailure(clientIp, Date.now());
+    await recordIpLookupFailure(store, clientIp, Date.now());
     return { ok: false, response: jsonResponse({ ok: false, error: "FORBIDDEN" }, 403) };
   }
 

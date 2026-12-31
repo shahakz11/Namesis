@@ -39,7 +39,11 @@ export interface BlobStoreLike {
     value: T,
     options?: BlobSetOptions,
   ): Promise<BlobWriteResult>;
+  mget?(keys: readonly string[]): Promise<Array<string | null>>;
+  mgetObjects?<T = unknown>(keys: readonly string[]): Promise<Array<T | null>>;
   delete(key: string): Promise<void>;
+  mdel?(keys: readonly string[]): Promise<void>;
+  incrBy?(key: string, delta: number, options?: { ttlMs?: number }): Promise<number>;
   list(options?: { prefix?: string }): Promise<BlobListResult>;
   checkHealth?(): Promise<boolean>;
 }

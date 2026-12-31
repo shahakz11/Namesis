@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createRoomState } from "@/engine/room";
+import { formatShareSummary } from "@/engine/shareSummary";
 import { ensureDeferredEnglishCatalog, setLocale, t } from "@/i18n";
 import { getCustomRulePresetsStorageKey } from "@/network/protocol";
 import { extractRulePresetFromUrl, saveRulePreset } from "@/network/rulePresets";
@@ -14,6 +15,7 @@ import {
   buildWhatsAppShareUrl,
   buildXShareUrl,
   createShareActionRow,
+  measureXWeightedLength,
   openShareIntent,
 } from "./shareIntents";
 
@@ -139,6 +141,190 @@ describe("shareIntents helpers", () => {
     expect(openShareIntent("http://wa.me/?text=Hello")).toBeNull();
     expect(openShareIntent("not a url")).toBeNull();
     expect(openSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it("enforces X's 280 weighted-character budget for 18-char and 24-char Hebrew and English party podium shares while keeping WhatsApp and Telegram uncompacted", () => {
+    const cases = [
+      {
+        label: "hebrew-18",
+        locale: "he" as const,
+        country: "IL" as const,
+        shareUrl: "https://namesis.app/",
+        nicknames: ["אביגיל-שחקנית-ראשונה", "יהונתן-שחקן-שני-אלוף", "שירה-שחקנית-שלישית-ז"].map(
+          (n) => n.slice(0, 18),
+        ),
+        rarestName: "אחיתופל",
+        ctaFragment: "שחקו עכשיו:",
+      },
+      {
+        label: "hebrew-24",
+        locale: "he" as const,
+        country: "IL" as const,
+        shareUrl: "https://namesis.app/",
+        nicknames: [
+          "אביגיל-אלופת-השמות-הנדיר",
+          "יהונתן-שחקן-המסיבה-המצט",
+          "שירה-מלכת-השמות-הנדירים",
+        ],
+        rarestName: "אחיתופל",
+        ctaFragment: "שחקו עכשיו:",
+      },
+      {
+        label: "english-24",
+        locale: "en" as const,
+        country: "US" as const,
+        shareUrl: "https://namesis.app/?country=US",
+        nicknames: [
+          "Alexandria-Champion-0001",
+          "Bartholomew-RunnerUp-002",
+          "Clementine-ThirdPlace-03",
+        ],
+        rarestName: "Zephyrine",
+        ctaFragment: "Play now:",
+      },
+    ];
+
+    for (const tc of cases) {
+      const room = createRoomState("LONG1", { hostPlays: true, country: tc.country });
+      room.phase = "podium";
+      room.players = {
+        p1: makePlayer({ id: "p1", nickname: tc.nicknames[0]!, score: 1240, isHost: true }),
+        p2: makePlayer({ id: "p2", nickname: tc.nicknames[1]!, score: 1150 }),
+        p3: makePlayer({ id: "p3", nickname: tc.nicknames[2]!, score: 980 }),
+      };
+      room.rarestOverall = {
+        name: tc.rarestName,
+        count: 9,
+        playerId: "p1",
+        nickname: tc.nicknames[0]!,
+        round: 2,
+      };
+
+      const summary = formatShareSummary(room, tc.shareUrl, undefined, undefined, tc.locale);
+
+      const xParsed = new URL(buildXShareUrl(summary, tc.shareUrl));
+      const xText = xParsed.searchParams.get("text") ?? "";
+      expect(xParsed.searchParams.get("url")).toBe(tc.shareUrl);
+      expect(measureXWeightedLength(xText) + 24).toBeLessThanOrEqual(280);
+      expect(xText).toContain("🏆 Namesis");
+      for (const nickname of tc.nicknames) {
+        expect(xText).toContain(nickname);
+      }
+      expect(xText).not.toContain(tc.shareUrl);
+
+      // WhatsApp and Telegram stay uncompacted
+      const waParsed = new URL(buildWhatsAppShareUrl(summary, tc.shareUrl));
+      const waText = waParsed.searchParams.get("text") ?? "";
+      expect(waText).toContain(tc.ctaFragment);
+      expect(waText).toContain(tc.rarestName);
+      expect(waText).toContain(tc.shareUrl);
+
+      const tgParsed = new URL(buildTelegramShareUrl(tc.shareUrl, summary));
+      const tgText = tgParsed.searchParams.get("text") ?? "";
+      expect(tgText).toContain(tc.ctaFragment);
+      expect(tgText).toContain(tc.rarestName);
+      expect(tgParsed.searchParams.get("url")).toBe(tc.shareUrl);
+    }
+  });
+
+  it("keeps fitting X text byte-for-byte unchanged and applies the full 280-character budget when url is omitted", () => {
+    const exact256 = "a".repeat(256);
+    const xWithUrl = new URL(buildXShareUrl(exact256, "https://namesis.app/"));
+    expect(xWithUrl.searchParams.get("text")).toBe(exact256);
+    expect(measureXWeightedLength(xWithUrl.searchParams.get("text") ?? "") + 24).toBe(280);
+
+    const exact280 = "b".repeat(280);
+    const xWithoutUrl = new URL(buildXShareUrl(exact280));
+    expect(xWithoutUrl.searchParams.get("text")).toBe(exact280);
+    expect(xWithoutUrl.searchParams.get("url")).toBeNull();
+
+    const over280 = "c".repeat(281);
+    const xOverWithoutUrl = new URL(buildXShareUrl(over280));
+    const compacted = xOverWithoutUrl.searchParams.get("text") ?? "";
+    expect(measureXWeightedLength(compacted)).toBeLessThanOrEqual(280);
+    expect(compacted.endsWith("…")).toBe(true);
+  });
+
+  it("compacts or drops the rarest-name line before truncating podium winners and never splits surrogate pairs or emoji sequences", () => {
+    const emojiNick1 = "🦊".repeat(12); // 12 astral emojis = 24 weighted chars
+    const emojiNick2 = "🐼".repeat(12);
+    const emojiNick3 = "🦁".repeat(12);
+    const heavySummary = [
+      "🏆 Namesis — Game Summary!",
+      `🥇 #1: ${emojiNick1} (1,500 pts)`,
+      `🥈 #2: ${emojiNick2} (1,400 pts)`,
+      `🥉 #3: ${emojiNick3} (1,300 pts)`,
+      `💎 Rarest name: "SuperLongRareNameExample" (only 12 in the United States — ${emojiNick1})`,
+      "",
+      "Think you know rarer names? Play now:",
+    ].join("\n");
+
+    const xHeavy = new URL(buildXShareUrl(heavySummary, "https://namesis.app/"));
+    const xHeavyText = xHeavy.searchParams.get("text") ?? "";
+    expect(measureXWeightedLength(xHeavyText) + 24).toBeLessThanOrEqual(280);
+    expect(xHeavyText).toContain("🏆 Namesis — Game Summary!");
+    expect(xHeavyText).toContain(emojiNick1);
+    expect(xHeavyText).toContain(emojiNick2);
+    expect(xHeavyText).toContain(emojiNick3);
+
+    // Fallback truncation never splits UTF-16 surrogate pairs, ZWJ emoji sequences, or flag pairs
+    const hasLoneSurrogate = (s: string): boolean => {
+      for (let i = 0; i < s.length; i++) {
+        const code = s.charCodeAt(i);
+        if (code >= 0xd800 && code <= 0xdbff) {
+          const next = s.charCodeAt(i + 1);
+          if (!(next >= 0xdc00 && next <= 0xdfff)) return true;
+          i++;
+        } else if (code >= 0xdc00 && code <= 0xdfff) {
+          return true;
+        }
+      }
+      return false;
+    };
+
+    for (const sample of ["🏆".repeat(200), "👨‍👩‍👧‍👦".repeat(100), "🇮🇱".repeat(100)]) {
+      const parsed = new URL(buildXShareUrl(sample, "https://namesis.app/"));
+      const truncated = parsed.searchParams.get("text") ?? "";
+      expect(measureXWeightedLength(truncated) + 24).toBeLessThanOrEqual(280);
+      expect(truncated.endsWith("…")).toBe(true);
+      expect(hasLoneSurrogate(truncated)).toBe(false);
+    }
+
+    const zwjParsed = new URL(buildXShareUrl("👨‍👩‍👧‍👦".repeat(100)));
+    const zwjPrefix = (zwjParsed.searchParams.get("text") ?? "").slice(0, -1);
+    expect(zwjPrefix.length % "👨‍👩‍👧‍👦".length).toBe(0);
+
+    const flagParsed = new URL(buildXShareUrl("🇮🇱".repeat(100)));
+    const flagPrefix = (flagParsed.searchParams.get("text") ?? "").slice(0, -1);
+    expect(flagPrefix.length % "🇮🇱".length).toBe(0);
+  });
+
+  it("deduplicates URLs after trailing-slash normalization in WhatsApp while keeping query and hash differences distinct", () => {
+    const waRootNormalized = new URL(
+      buildWhatsAppShareUrl("Play now:\nhttps://namesis.app", "https://namesis.app/"),
+    );
+    expect(waRootNormalized.searchParams.get("text")).toBe("Play now:\nhttps://namesis.app");
+
+    const waSubpathNormalized = new URL(
+      buildWhatsAppShareUrl("Play now:\nhttps://namesis.app/play/", "https://namesis.app/play"),
+    );
+    expect(waSubpathNormalized.searchParams.get("text")).toBe(
+      "Play now:\nhttps://namesis.app/play/",
+    );
+
+    const waQueryDistinct = new URL(
+      buildWhatsAppShareUrl("Play now:\nhttps://namesis.app/?country=US", "https://namesis.app/"),
+    );
+    expect(waQueryDistinct.searchParams.get("text")).toBe(
+      "Play now:\nhttps://namesis.app/?country=US\nhttps://namesis.app/",
+    );
+
+    const waHashDistinct = new URL(
+      buildWhatsAppShareUrl("Play now:\nhttps://namesis.app/#podium", "https://namesis.app/"),
+    );
+    expect(waHashDistinct.searchParams.get("text")).toBe(
+      "Play now:\nhttps://namesis.app/#podium\nhttps://namesis.app/",
+    );
   });
 });
 
@@ -1143,5 +1329,127 @@ describe("createShareActionRow and multi-channel surface integration", () => {
     });
     expect(twoColRow.element.className).toBe("w-full grid grid-cols-2 gap-2");
     twoColRow.dispose();
+  });
+
+  it("deduplicates trailing-slash URLs in clipboard fallback and navigator.share ShareData while keeping query differences distinct", async () => {
+    await setLocale("en");
+    const shareSpy = vi.fn(async () => undefined);
+    Object.defineProperty(navigator, "share", { value: shareSpy, configurable: true });
+    const writeText = vi.fn(async () => undefined);
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText },
+      configurable: true,
+    });
+    vi.spyOn(window, "open").mockReturnValue(null);
+
+    // 1. Trailing-slash difference -> no duplicate URL in clipboard fallback or ShareData
+    const sameUrlRow = createShareActionRow({
+      getPayload: () => ({
+        title: "Namesis",
+        text: "Play now:\nhttps://namesis.app",
+        url: "https://namesis.app/",
+      }),
+    });
+    root.replaceChildren(sameUrlRow.element);
+
+    sameUrlRow.whatsappButton.click();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(writeText).toHaveBeenLastCalledWith("Play now:\nhttps://namesis.app");
+
+    sameUrlRow.primaryButton!.click();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(shareSpy).toHaveBeenLastCalledWith({
+      title: "Namesis",
+      text: "Play now:\nhttps://namesis.app",
+    });
+    sameUrlRow.dispose();
+
+    // 2. Different query parameter -> URL stays distinct in ShareData and clipboard fallback
+    const distinctUrlRow = createShareActionRow({
+      getPayload: () => ({
+        title: "Namesis",
+        text: "Play now:\nhttps://namesis.app/?country=US",
+        url: "https://namesis.app/",
+      }),
+    });
+    root.replaceChildren(distinctUrlRow.element);
+
+    distinctUrlRow.whatsappButton.click();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(writeText).toHaveBeenLastCalledWith(
+      "Play now:\nhttps://namesis.app/?country=US\nhttps://namesis.app/",
+    );
+
+    distinctUrlRow.primaryButton!.click();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(shareSpy).toHaveBeenLastCalledWith({
+      title: "Namesis",
+      text: "Play now:\nhttps://namesis.app/?country=US",
+      url: "https://namesis.app/",
+    });
+    distinctUrlRow.dispose();
+  });
+
+  it("enforces X 280-character weighted budget on 24-char Hebrew party podium shares while keeping clipboard copy uncompacted", async () => {
+    await setLocale("he");
+    Object.defineProperty(navigator, "share", { value: undefined, configurable: true });
+    const writeText = vi.fn(async (_text: string) => undefined);
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText },
+      configurable: true,
+    });
+    const openSpy = vi.spyOn(window, "open").mockReturnValue({} as Window);
+
+    const room = createRoomState("HE24X", { hostPlays: true, country: "IL" });
+    room.phase = "podium";
+    const nick1 = "אביגיל-אלופת-השמות-הנדיר";
+    const nick2 = "יהונתן-שחקן-המסיבה-המצט";
+    const nick3 = "שירה-מלכת-השמות-הנדירים";
+    room.players = {
+      p1: makePlayer({ id: "p1", nickname: nick1, score: 1240, isHost: true }),
+      p2: makePlayer({ id: "p2", nickname: nick2, score: 1150 }),
+      p3: makePlayer({ id: "p3", nickname: nick3, score: 980 }),
+    };
+    room.rarestOverall = {
+      name: "אחיתופל",
+      count: 9,
+      playerId: "p1",
+      nickname: nick1,
+      round: 2,
+    };
+
+    const podium = createPodiumScreen(
+      room,
+      "host",
+      "p1",
+      "https://namesis.app/?room=HE24X",
+      {
+        onPlayAgain: vi.fn(),
+        onReturnHome: vi.fn(),
+        onNotify: vi.fn(),
+        onPlayCue: vi.fn(),
+      },
+      { locale: "he", suppressCelebration: true },
+    );
+    root.replaceChildren(podium.element);
+
+    root.querySelector<HTMLButtonElement>("#btn-share-summary-x")!.click();
+    const xParsed = new URL(String(openSpy.mock.calls.at(-1)?.[0] ?? ""));
+    const xText = xParsed.searchParams.get("text") ?? "";
+    expect(xParsed.searchParams.get("url")).toBe("https://namesis.app/");
+    expect(measureXWeightedLength(xText) + 24).toBeLessThanOrEqual(280);
+    expect(xText).toContain(nick1);
+    expect(xText).toContain(nick2);
+    expect(xText).toContain(nick3);
+    expect(xText).toContain((1240).toLocaleString("he-IL"));
+
+    root.querySelector<HTMLButtonElement>("#btn-share-summary")!.click();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    const copied = String(writeText.mock.calls.at(-1)?.[0] ?? "");
+    expect(copied).toContain("חושבים שאתם מכירים שמות יותר נדירים? שחקו עכשיו:");
+    expect(copied).toContain((1240).toLocaleString("he-IL"));
+    expect(copied).toContain("https://namesis.app/");
+
+    podium.dispose?.();
   });
 });

@@ -29,7 +29,14 @@ import {
 } from "@/types";
 import { announceAssertive, announcePolite } from "../../announcer";
 import { applyUiLocaleAttributes } from "../../bidi";
-import { decorativeIcon, el, icon, replaceChildrenPreservingFocus, shareOrCopy } from "../../dom";
+import {
+  decorativeIcon,
+  el,
+  icon,
+  replaceChildrenPreservingFocus,
+  shareOrCopy,
+  transferFocusIfContained,
+} from "../../dom";
 import {
   createShareActionRow,
   type ShareActionRowHandle,
@@ -214,6 +221,11 @@ export function createCustomRuleDrawer(options: CustomRuleDrawerOptions): Custom
       on: {
         click: () => {
           customCountrySwitchNotice = null;
+          transferFocusIfContained(
+            customPoolCountryNotice,
+            customPresetAllBtn,
+            customPresetNameInput,
+          );
           customPoolCountryNotice.hidden = true;
           customPoolCountryNotice.classList.add("hidden");
         },
@@ -375,6 +387,7 @@ export function createCustomRuleDrawer(options: CustomRuleDrawerOptions): Custom
   });
 
   const showPresetFeedback = (message: string, isError = false): void => {
+    transferFocusIfContained(customPresetFeedbackEl, customPresetNameInput, saveCustomPresetBtn);
     delete customPresetFeedbackEl.dataset.presetConflict;
     customPresetFeedbackEl.textContent = message;
     customPresetFeedbackEl.className = isError
@@ -1002,6 +1015,7 @@ export function createCustomRuleDrawer(options: CustomRuleDrawerOptions): Custom
       customPoolCountryNotice.hidden = false;
       customPoolCountryNotice.classList.remove("hidden");
     } else {
+      transferFocusIfContained(customPoolCountryNotice, customPresetAllBtn, customPresetNameInput);
       customPoolCountryNotice.hidden = true;
       customPoolCountryNotice.classList.add("hidden");
     }

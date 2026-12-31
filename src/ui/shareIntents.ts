@@ -11,6 +11,13 @@ import { t } from "@/i18n";
 import { copyToClipboard, el, icon, type LucideIconNode, shareOrCopy } from "./dom";
 
 const COPY_FEEDBACK_MS = 2000;
+const X_MAX_WEIGHTED_LENGTH = 280;
+const X_URL_RESERVED_WEIGHT = 24;
+const MIN_TRIMMED_RAREST_LINE_WEIGHT = 16;
+const URL_TOKEN_PATTERN = /https?:\/\/[^\s]+/gi;
+const TRAILING_URL_PUNCTUATION_PATTERN = /[),.;!?]+$/;
+const STRUCTURAL_SUMMARY_LINE_PREFIX = /^[🏆🥇🥈🥉🏅💎]/u;
+const RAREST_NICKNAME_SUFFIX_PATTERN = /\s—\s[^()]+(?=\)\s*$)/;
 
 type ShareChannel = "whatsapp" | "telegram" | "x";
 
@@ -65,6 +72,31 @@ function stripTrailingUrl(text: string, url: string): string {
 }
 
 /**
+ * Returns `true` when `text` already contains `url` after trailing-slash
+ * normalization, while keeping query-parameter and hash differences distinct.
+ */
+function textContainsUrl(text: string, url: string): boolean {
+  const trimmedUrl = url.trim();
+  if (!trimmedUrl) return false;
+  const normalizedTarget = normalizeComparableUrl(trimmedUrl);
+  if (!normalizedTarget) {
+    return text.includes(trimmedUrl);
+  }
+  const matches = text.match(URL_TOKEN_PATTERN);
+  if (!matches) return false;
+  for (const token of matches) {
+    if (normalizeComparableUrl(token) === normalizedTarget) {
+      return true;
+    }
+    const stripped = token.replace(TRAILING_URL_PUNCTUATION_PATTERN, "");
+    if (stripped !== token && normalizeComparableUrl(stripped) === normalizedTarget) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
  * Ensures `url` is included in plain-text payloads (WhatsApp & clipboard fallback)
  * without duplicating it when `text` already contains the URL.
  */
@@ -73,8 +105,140 @@ function ensureUrlInText(text: string, url?: string): string {
   const trimmedUrl = url?.trim() ?? "";
   if (!trimmedUrl) return trimmedText;
   if (!trimmedText) return trimmedUrl;
-  if (trimmedText.includes(trimmedUrl)) return trimmedText;
+  if (textContainsUrl(trimmedText, trimmedUrl)) return trimmedText;
   return `${trimmedText}\n${trimmedUrl}`;
+}
+
+/**
+ * Measures X (Twitter) weighted character length using `twitter-text` v3 rules:
+ * standard BMP script/punctuation ranges count as 1, while astral code points
+ * (including emojis) and other non-Latin/symbol ranges count as 2.
+ */
+export function measureXWeightedLength(text: string): number {
+  let weight = 0;
+  for (const ch of text) {
+    const cp = ch.codePointAt(0);
+    if (cp === undefined) continue;
+    const isSingleWeight =
+      cp <= 0x10ff ||
+      (cp >= 0x2000 && cp <= 0x200d) ||
+      (cp >= 0x2010 && cp <= 0x201f) ||
+      (cp >= 0x2032 && cp <= 0x2037);
+    weight += isSingleWeight ? 1 : 2;
+  }
+  return weight;
+}
+
+const graphemeSegmenter: Intl.Segmenter | null =
+  typeof Intl !== "undefined" && typeof Intl.Segmenter === "function"
+    ? new Intl.Segmenter(undefined, { granularity: "grapheme" })
+    : null;
+
+function splitGraphemes(text: string): string[] {
+  if (graphemeSegmenter) {
+    const segments: string[] = [];
+    for (const { segment } of graphemeSegmenter.segment(text)) {
+      segments.push(segment);
+    }
+    return segments;
+  }
+  return Array.from(text);
+}
+
+/**
+ * Truncates `text` to fit within `maxWeight` X weighted characters, cutting only
+ * on grapheme-cluster / code-point boundaries so UTF-16 surrogate pairs and
+ * multi-code-point emoji sequences are never split.
+ */
+function truncateToXWeightedLength(text: string, maxWeight: number): string {
+  if (maxWeight <= 0) return "";
+  if (measureXWeightedLength(text) <= maxWeight) return text;
+
+  const ellipsis = "…";
+  const ellipsisWeight = measureXWeightedLength(ellipsis);
+  if (maxWeight < ellipsisWeight) return "";
+
+  const contentBudget = maxWeight - ellipsisWeight;
+  let usedWeight = 0;
+  const kept: string[] = [];
+
+  for (const grapheme of splitGraphemes(text)) {
+    const graphemeWeight = measureXWeightedLength(grapheme);
+    if (usedWeight + graphemeWeight > contentBudget) {
+      break;
+    }
+    kept.push(grapheme);
+    usedWeight += graphemeWeight;
+  }
+
+  return `${kept.join("").trimEnd()}${ellipsis}`;
+}
+
+/**
+ * Compacts X share text deterministically to fit within `budget` weighted
+ * characters while preserving the header and podium winners whenever possible.
+ * Returns `text` unchanged when it already fits.
+ */
+function compactXShareText(text: string, budget: number): string {
+  if (!text || measureXWeightedLength(text) <= budget) {
+    return text;
+  }
+
+  // Stage 1: remove blank lines
+  const lines = text.split(/\r?\n/).filter((line) => line.trim().length > 0);
+  const withoutBlanks = lines.join("\n");
+  if (measureXWeightedLength(withoutBlanks) <= budget) {
+    return withoutBlanks;
+  }
+
+  // Stage 2: drop trailing CTA line (ends with ":" and is not a structural header/podium/rarest line)
+  const lastLine = lines.at(-1)?.trim() ?? "";
+  if (
+    lines.length > 1 &&
+    lastLine.endsWith(":") &&
+    !STRUCTURAL_SUMMARY_LINE_PREFIX.test(lastLine)
+  ) {
+    lines.pop();
+    const withoutCta = lines.join("\n");
+    if (measureXWeightedLength(withoutCta) <= budget) {
+      return withoutCta;
+    }
+  }
+
+  // Stage 3: compact or drop the rarest-name line while preserving header & podium winners
+  const rarestIdx = lines.findIndex((line) => line.trimStart().startsWith("💎"));
+  if (rarestIdx >= 0) {
+    const originalRarest = lines[rarestIdx] ?? "";
+    const withoutRepeatedNickname = originalRarest.replace(RAREST_NICKNAME_SUFFIX_PATTERN, "");
+    if (withoutRepeatedNickname !== originalRarest) {
+      lines[rarestIdx] = withoutRepeatedNickname;
+      const compactedRarest = lines.join("\n");
+      if (measureXWeightedLength(compactedRarest) <= budget) {
+        return compactedRarest;
+      }
+    }
+
+    const otherLines = lines.filter((_, idx) => idx !== rarestIdx);
+    const otherWeight = measureXWeightedLength(otherLines.join("\n"));
+    const availableForRarest = budget - otherWeight - (otherLines.length > 0 ? 1 : 0);
+
+    if (availableForRarest >= MIN_TRIMMED_RAREST_LINE_WEIGHT) {
+      lines[rarestIdx] = truncateToXWeightedLength(lines[rarestIdx] ?? "", availableForRarest);
+      const trimmedRarest = lines.join("\n");
+      if (measureXWeightedLength(trimmedRarest) <= budget) {
+        return trimmedRarest;
+      }
+    }
+
+    lines.splice(rarestIdx, 1);
+    const withoutRarest = lines.join("\n");
+    if (measureXWeightedLength(withoutRarest) <= budget) {
+      return withoutRarest;
+    }
+  }
+
+  // Stage 4: fallback grapheme/code-point boundary truncation with ellipsis
+  return truncateToXWeightedLength(lines.join("\n"), budget);
 }
 
 /**
@@ -104,11 +268,16 @@ export function buildTelegramShareUrl(url: string, text?: string): string {
 }
 
 /**
- * Builds an X (Twitter) share intent URL (`https://x.com/intent/tweet?text=...&url=...`).
+ * Builds an X (Twitter) share intent URL (`https://x.com/intent/tweet?text=...&url=...`),
+ * enforcing X's 280 weighted-character budget (reserving 24 weighted characters when `url`
+ * is present for the t.co link and separating space).
  */
 export function buildXShareUrl(text: string, url?: string): string {
   const cleanUrl = url?.trim() ?? "";
-  const cleanText = stripTrailingUrl(text, cleanUrl);
+  const textBudget = cleanUrl
+    ? X_MAX_WEIGHTED_LENGTH - X_URL_RESERVED_WEIGHT
+    : X_MAX_WEIGHTED_LENGTH;
+  const cleanText = compactXShareText(stripTrailingUrl(text, cleanUrl), textBudget);
   const params: string[] = [];
   if (cleanText) {
     params.push(`text=${encodeURIComponent(cleanText)}`);
@@ -370,10 +539,13 @@ export function createShareActionRow(options: ShareActionRowOptions): ShareActio
               options.onUnavailable?.();
               return;
             }
+            const trimmedUrl = payload.url?.trim() ?? "";
             const shareData: ShareData = {
               ...(payload.title ? { title: payload.title } : {}),
               text: payload.text,
-              ...(payload.url && !payload.text.includes(payload.url) ? { url: payload.url } : {}),
+              ...(trimmedUrl && !textContainsUrl(payload.text, trimmedUrl)
+                ? { url: trimmedUrl }
+                : {}),
             };
             const fallbackText = payload.fallbackText ?? ensureUrlInText(payload.text, payload.url);
             const outcome = await shareOrCopy(shareData, fallbackText);

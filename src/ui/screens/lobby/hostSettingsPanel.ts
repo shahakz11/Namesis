@@ -17,7 +17,13 @@ import {
   resolveResultsAutoAdvanceSec,
 } from "@/types";
 import { createRadioPillGroup, type RadioPillGroupView } from "../../components/radioPillGroup";
-import { decorativeIcon, el, icon, renderCountryLabel } from "../../dom";
+import {
+  decorativeIcon,
+  el,
+  icon,
+  renderCountryLabel,
+  setDisabledPreservingFocus,
+} from "../../dom";
 import type { ToastOptions } from "../../shell/toastController";
 import { createCustomRuleDrawer } from "./customRuleDrawer";
 import {
@@ -699,8 +705,19 @@ export function createHostSettingsPanel(
       hostNickRow.classList.toggle("hidden", !room.settings.hostPlays);
     }
 
-    if (addOneBotBtn) addOneBotBtn.disabled = botCount >= 6;
-    if (addThreeBotsBtn) addThreeBotsBtn.disabled = botCount >= 6;
+    const getBotDisabledFocusFallbacks = (): ReadonlyArray<HTMLElement | null | undefined> => [
+      hostPlaysSwitch,
+      hostNickInput,
+      modeBtns.values().next().value ?? null,
+      typeof document !== "undefined" ? document.getElementById("main-content") : null,
+    ];
+    const botsFull = botCount >= 6;
+    if (addOneBotBtn) {
+      setDisabledPreservingFocus(addOneBotBtn, botsFull, ...getBotDisabledFocusFallbacks());
+    }
+    if (addThreeBotsBtn) {
+      setDisabledPreservingFocus(addThreeBotsBtn, botsFull, ...getBotDisabledFocusFallbacks());
+    }
 
     for (const [mode, btn] of modeBtns) {
       const isActive = activeMode === mode;

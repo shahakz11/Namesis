@@ -9,18 +9,27 @@ import {
   isPendingPromotionActive,
   rotateRoomHostMeta,
 } from "./hostFailover.js";
-import { buildMissingRoomResponse, isMemoryStore } from "./memoryStore.js";
+import {
+  buildMissingRoomResponse,
+  isMemoryStore,
+  memoryStoreIncrBySync,
+  readSharedIpLookupFailureRateLimit,
+  recordIpLookupFailure,
+} from "./memoryStore.js";
 import {
   buildPresenceWriteOps,
   bumpInProcessRoomQuotaEpoch,
   bumpInProcessSenderRateEpoch,
-  checkIpLookupFailureRateLimit,
+  checkLocalIpLookupFailureRateLimit,
   clientPollRateBuckets,
   consumeRateLimit,
+  consumeSharedRateLimit,
   createSortableMessageMeta,
   decrementPendingCount,
   decrementSenderInboxPendingCount,
+  decrementSharedCounter,
   extractActiveRateLimitTimestamps,
+  formatSortableMessageMeta,
   incrementClientSendPruneCounter,
   inProcessIpRateLimitLocks,
   inProcessRoomQuotaEpoch,
@@ -30,18 +39,16 @@ import {
   loadRoomMetaWithEtag,
   pollMessageQueue,
   pruneExcessKeys,
-  recordIpLookupFailure,
+  type RateLimitReservation,
   reserveRateLimitSlots,
   retryCasOperation,
   roomInboxPendingCounts,
-  roomOutboxPendingCounts,
   senderInboxPendingCounts,
-  senderOutboxPendingCounts,
   setBoundedMapEntry,
   setSenderInboxPendingCount,
   sleepCasJitter,
-  withInProcessIpRateLimitLock,
-  withInProcessRoomLock,
+  withIpContentionLock,
+  withRoomContentionLock,
 } from "./runtimeState.js";
 import { removeSenderSlot, reserveSenderSlot } from "./senderSlots.js";
 import {
@@ -55,6 +62,7 @@ import {
   CLIENT_REGISTER_RATE_WINDOW_MS,
   CLIENT_SEND_RATE_WINDOW_MS,
   type ClientTokenEntry,
+  clientPollRateLimitKey,
   clientRegisterIpRateLimitKey,
   clientRegisterRoomIpRateLimitKey,
   clientSendRateLimitKey,
@@ -102,14 +110,18 @@ import {
   type RoomInboxQuota,
   type RoomSnapshotEntry,
   reactionsKey,
+  roomOutboxCountKey,
+  roomSeqKey,
   SEND_PRUNE_FALLBACK_INTERVAL,
   type SenderIndexEntry,
   senderInboxTag,
   senderIndexKey,
+  senderOutboxCountKey,
   serializedByteLength,
   snapshotKey,
   storeGetObject,
   storeGetObjectWithMetadata,
+  storeMdel,
   storeSetObject,
   tokensMatch,
 } from "./types.js";
@@ -136,8 +148,8 @@ export async function handleClientSend(ctx: RoomActionContext): Promise<RoomApiR
     return jsonResponse({ ok: false, error: "INVALID_PAYLOAD" }, 400);
   }
 
-  const ipLimitResponse = checkIpLookupFailureRateLimit(clientIp, Date.now());
-  if (ipLimitResponse) return ipLimitResponse;
+  const localIpLimit = checkLocalIpLookupFailureRateLimit(clientIp, Date.now());
+  if (localIpLimit) return localIpLimit;
 
   const senderCountKey = `${code}:${senderId}`;
   let inboxSlotReserved = false;
@@ -182,6 +194,7 @@ export async function handleClientSend(ctx: RoomActionContext): Promise<RoomApiR
       prefetchedRoomIpEntry,
       prefetchedGlobalIpEntry,
       prefetchedSenderIndexEntry,
+      sharedIpLimit,
     ] = await Promise.all([
       loadRoomMeta(store, code),
       storeGetObject<ClientTokenEntry>(store, tokenKey),
@@ -196,7 +209,11 @@ export async function handleClientSend(ctx: RoomActionContext): Promise<RoomApiR
       senderIndexBlobKey !== null
         ? storeGetObjectWithMetadata<SenderIndexEntry>(store, senderIndexBlobKey)
         : Promise.resolve(null),
+      readSharedIpLookupFailureRateLimit(store, clientIp, Date.now()),
     ]);
+    if (sharedIpLimit) {
+      return sharedIpLimit;
+    }
     if (!meta) {
       return buildMissingRoomResponse(store, code, clientIp, true);
     }
@@ -205,19 +222,20 @@ export async function handleClientSend(ctx: RoomActionContext): Promise<RoomApiR
 
     if (isNewSender) {
       if (payload.type !== "JOIN" && payload.type !== "REJOIN") {
-        recordIpLookupFailure(clientIp, Date.now());
+        await recordIpLookupFailure(store, clientIp, Date.now());
         return jsonResponse({ ok: false, error: "FORBIDDEN" }, 403);
       }
     } else if (!tokensMatch(clientToken, existingTokenEntry.token)) {
-      recordIpLookupFailure(clientIp, Date.now());
+      await recordIpLookupFailure(store, clientIp, Date.now());
       return jsonResponse({ ok: false, error: "FORBIDDEN" }, 403);
     }
 
     const now = Date.now();
     if (isNewSender) {
-      const hadIpLockBeforePrefetch = inProcessIpRateLimitLocks.has(clientIp);
+      const hadIpLockBeforePrefetch =
+        isMemoryStore(store) && inProcessIpRateLimitLocks.has(clientIp);
       const [registerReservation, prefetchedClientList] = await Promise.all([
-        withInProcessIpRateLimitLock(clientIp, () =>
+        withIpContentionLock(store, clientIp, () =>
           reserveRateLimitSlots(
             store,
             [
@@ -269,7 +287,9 @@ export async function handleClientSend(ctx: RoomActionContext): Promise<RoomApiR
     }
 
     const senderTag = senderInboxTag(senderId);
-    const { id, seq } = createSortableMessageMeta(now, senderTag);
+    const { id, seq } = isMemoryStore(store)
+      ? formatSortableMessageMeta(memoryStoreIncrBySync(roomSeqKey(code), 1), now, senderTag)
+      : await createSortableMessageMeta(store, code, now, senderTag);
     const entry: InboxMessage = {
       id,
       seq,
@@ -334,9 +354,9 @@ export async function handleClientSend(ctx: RoomActionContext): Promise<RoomApiR
 
     let earlyResponse: RoomApiResult | null = null;
     for (let attempt = 0; attempt < MAX_CAS_RETRIES; attempt += 1) {
-      const attemptOutcome = await withInProcessRoomLock<
+      const attemptOutcome = await withRoomContentionLock<
         { done: true; response?: RoomApiResult } | { done: false }
-      >(code, async () => {
+      >(store, code, async () => {
         const needReloadSendRate =
           !sendRateCommitted &&
           (attempt > 0 ||
@@ -488,7 +508,7 @@ export async function handleClientSend(ctx: RoomActionContext): Promise<RoomApiR
             } else {
               const racedEntry = await storeGetObject<ClientTokenEntry>(store, tokenKey);
               if (!racedEntry || !tokensMatch(clientToken, racedEntry.token)) {
-                recordIpLookupFailure(clientIp, Date.now());
+                await recordIpLookupFailure(store, clientIp, Date.now());
                 await Promise.all([
                   store.delete(inboxItemKey(code, id)),
                   ...(quotaCommitted
@@ -591,9 +611,9 @@ export async function handleClientSend(ctx: RoomActionContext): Promise<RoomApiR
     }
 
     if (incrementClientSendPruneCounter() % SEND_PRUNE_FALLBACK_INTERVAL === 0) {
-      const pruned = await pruneExcessKeys(store, inboxPrefix(code), MAX_INBOX_SIZE);
-      if (pruned) {
-        await withInProcessRoomLock(code, async () => {
+      const { prunedCount } = await pruneExcessKeys(store, inboxPrefix(code), MAX_INBOX_SIZE);
+      if (prunedCount > 0) {
+        await withRoomContentionLock(store, code, async () => {
           await storeSetObject(
             store,
             quotaKey,
@@ -627,7 +647,7 @@ export async function handleClientSend(ctx: RoomActionContext): Promise<RoomApiR
 }
 
 export async function handleClientPoll(ctx: RoomActionContext): Promise<RoomApiResult> {
-  const { store, isExternal, code, body, clientIp, requestContext } = ctx;
+  const { store, code, body, clientIp, requestContext } = ctx;
   const senderId = body["senderId"];
   const clientToken = body["clientToken"];
   const afterSeq =
@@ -650,13 +670,21 @@ export async function handleClientPoll(ctx: RoomActionContext): Promise<RoomApiR
     return jsonResponse({ ok: false, error: "INVALID_SENDER" }, 400);
   }
 
-  const ipLimitResponse = checkIpLookupFailureRateLimit(clientIp, Date.now());
-  if (ipLimitResponse) return ipLimitResponse;
+  const localIpLimit = checkLocalIpLookupFailureRateLimit(clientIp, Date.now());
+  if (localIpLimit) return localIpLimit;
 
-  const [loadedMeta, expectedTokenEntry] = await Promise.all([
-    loadRoomMetaWithEtag(store, code),
-    storeGetObject<ClientTokenEntry>(store, clientTokenKey(code, senderId)),
-  ]);
+  const pollRateBaseKey = clientPollRateLimitKey(code, senderId);
+  const shouldPrefetchPollRate = !isMemoryStore(store) && typeof store.incrBy !== "function";
+  const [loadedMeta, expectedTokenEntry, sharedIpLimit, prefetchedPollRateEntry] =
+    await Promise.all([
+      loadRoomMetaWithEtag(store, code),
+      storeGetObject<ClientTokenEntry>(store, clientTokenKey(code, senderId)),
+      readSharedIpLookupFailureRateLimit(store, clientIp, Date.now()),
+      shouldPrefetchPollRate
+        ? storeGetObjectWithMetadata<RateLimitBucket>(store, pollRateBaseKey)
+        : Promise.resolve(null),
+    ]);
+  if (sharedIpLimit) return sharedIpLimit;
   const meta = loadedMeta?.meta ?? null;
   if (!meta) {
     return buildMissingRoomResponse(store, code, clientIp, true);
@@ -667,30 +695,71 @@ export async function handleClientPoll(ctx: RoomActionContext): Promise<RoomApiR
     !isNonEmptyString(expectedTokenEntry.token) ||
     !tokensMatch(clientToken, expectedTokenEntry.token)
   ) {
-    recordIpLookupFailure(clientIp, Date.now());
+    await recordIpLookupFailure(store, clientIp, Date.now());
     return jsonResponse({ ok: false, error: "FORBIDDEN" }, 403);
   }
 
   const now = Date.now();
-  const pollRateKey = `${code}:${senderId}`;
-  if (
-    !consumeRateLimit(
-      clientPollRateBuckets,
-      pollRateKey,
+  let sharedPollRatePromise: Promise<RateLimitReservation> | null = null;
+  if (isMemoryStore(store)) {
+    const pollRateKey = `${code}:${senderId}`;
+    if (
+      !consumeRateLimit(
+        clientPollRateBuckets,
+        pollRateKey,
+        MAX_CLIENT_POLL_PER_WINDOW,
+        CLIENT_POLL_RATE_WINDOW_MS,
+        now,
+        "client_poll_rate_limit",
+      )
+    ) {
+      const oldest = clientPollRateBuckets.get(pollRateKey)?.[0] ?? now;
+      const retryAfterSeconds = Math.max(
+        1,
+        Math.ceil((oldest + CLIENT_POLL_RATE_WINDOW_MS - now) / 1000),
+      );
+      return jsonResponse({ ok: false, error: "RATE_LIMITED" }, 429, {
+        "Retry-After": String(retryAfterSeconds),
+      });
+    }
+  } else if (shouldPrefetchPollRate) {
+    const activePollTimestamps = prefetchedPollRateEntry
+      ? extractActiveRateLimitTimestamps(
+          prefetchedPollRateEntry.data,
+          now,
+          CLIENT_POLL_RATE_WINDOW_MS,
+        )
+      : [];
+    if (activePollTimestamps.length >= MAX_CLIENT_POLL_PER_WINDOW) {
+      const oldest = activePollTimestamps[0] ?? now;
+      const retryAfterSeconds = Math.max(
+        1,
+        Math.ceil((oldest + CLIENT_POLL_RATE_WINDOW_MS - now) / 1000),
+      );
+      return jsonResponse({ ok: false, error: "RATE_LIMITED" }, 429, {
+        "Retry-After": String(retryAfterSeconds),
+      });
+    }
+    sharedPollRatePromise = reserveRateLimitSlots(
+      store,
+      [
+        {
+          key: pollRateBaseKey,
+          maxRequests: MAX_CLIENT_POLL_PER_WINDOW,
+          windowMs: CLIENT_POLL_RATE_WINDOW_MS,
+        },
+      ],
+      now,
+      [prefetchedPollRateEntry],
+    );
+  } else {
+    sharedPollRatePromise = consumeSharedRateLimit(
+      store,
+      pollRateBaseKey,
       MAX_CLIENT_POLL_PER_WINDOW,
       CLIENT_POLL_RATE_WINDOW_MS,
       now,
-      "client_poll_rate_limit",
-    )
-  ) {
-    const oldest = clientPollRateBuckets.get(pollRateKey)?.[0] ?? now;
-    const retryAfterSeconds = Math.max(
-      1,
-      Math.ceil((oldest + CLIENT_POLL_RATE_WINDOW_MS - now) / 1000),
     );
-    return jsonResponse({ ok: false, error: "RATE_LIMITED" }, 429, {
-      "Retry-After": String(retryAfterSeconds),
-    });
   }
 
   const ackKeySet = new Set(ackIds.map((id) => outboxItemKey(code, senderId, id)));
@@ -741,7 +810,7 @@ export async function handleClientPoll(ctx: RoomActionContext): Promise<RoomApiR
   const shouldReadReactions =
     metaReactionSeq > afterReactionSeq && expectedTokenEntry.rejectedAt === undefined;
 
-  const [outboxList, broadcastState, parsedReactions] = await Promise.all([
+  const [outboxList, broadcastState, parsedReactions, pollRateResult] = await Promise.all([
     store.list({ prefix: outboxPrefix(code, senderId) }),
     skipBroadcastRead
       ? Promise.resolve(null)
@@ -749,8 +818,17 @@ export async function handleClientPoll(ctx: RoomActionContext): Promise<RoomApiR
     shouldReadReactions
       ? storeGetObject<ReactionBufferState>(store, reactionsKey(code))
       : Promise.resolve(null),
+    sharedPollRatePromise ?? Promise.resolve<RateLimitReservation>({ status: "allowed" }),
     ...presenceOps,
   ]);
+  if (pollRateResult.status === "rate_limited") {
+    return jsonResponse({ ok: false, error: "RATE_LIMITED" }, 429, {
+      "Retry-After": String(pollRateResult.retryAfterSeconds),
+    });
+  }
+  if (pollRateResult.status === "conflict") {
+    return jsonResponse({ ok: false, error: "WRITE_CONFLICT" }, 409);
+  }
   if (presenceOps.length > 0) {
     getRoomEventBus().publish(code, {
       type: "presence",
@@ -794,24 +872,19 @@ export async function handleClientPoll(ctx: RoomActionContext): Promise<RoomApiR
   if (shouldRevokeSender) {
     await removeSenderSlot(store, code, senderId);
   } else if (keysToDelete.length > 0) {
-    await Promise.all(keysToDelete.map((key) => store.delete(key)));
-    if (!isMemoryStore(store) && !isExternal) {
-      const senderOutboxKey = `${code}:${senderId}`;
-      const prevSenderCount = senderOutboxPendingCounts.get(senderOutboxKey) ?? 0;
-      const nextSenderCount = Math.max(0, prevSenderCount - keysToDelete.length);
-      if (nextSenderCount === 0) {
-        senderOutboxPendingCounts.delete(senderOutboxKey);
-      } else {
-        senderOutboxPendingCounts.set(senderOutboxKey, nextSenderCount);
-      }
-      const prevRoomCount = roomOutboxPendingCounts.get(code) ?? 0;
-      const nextRoomCount = Math.max(0, prevRoomCount - keysToDelete.length);
-      if (nextRoomCount === 0) {
-        roomOutboxPendingCounts.delete(code);
-      } else {
-        roomOutboxPendingCounts.set(code, nextRoomCount);
-      }
-    }
+    await Promise.all([
+      storeMdel(store, keysToDelete),
+      ...(!isMemoryStore(store)
+        ? [
+            decrementSharedCounter(
+              store,
+              senderOutboxCountKey(code, senderId),
+              keysToDelete.length,
+            ),
+            decrementSharedCounter(store, roomOutboxCountKey(code), keysToDelete.length),
+          ]
+        : []),
+    ]);
   }
 
   let roomSync: RoomSnapshotEntry | null = null;

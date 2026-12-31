@@ -16,6 +16,7 @@ import {
   HOST_OPEN_RATE_LIMIT_WINDOW_MS,
   IDLE_ROOM_TTL_MS,
   IP_LOOKUP_FAILURE_RATE_WINDOW_MS,
+  isPlainObject,
   jsonResponse,
   type LoadedRoomMeta,
   MAX_CAS_RETRIES,
@@ -23,6 +24,7 @@ import {
   MAX_IP_LOOKUP_FAILURES_PER_WINDOW,
   MAX_PRESENCE_CACHE_ENTRIES,
   MAX_RATE_LIMIT_BUCKETS,
+  MAX_SENDER_SLOT_CAS_RETRIES,
   metaKey,
   type PresenceEntry,
   presenceKey,
@@ -35,13 +37,14 @@ import {
   rateLimitKey,
   roomOutboxPrefix,
   roomPrefix,
+  roomSeqKey,
+  type SharedCounterEntry,
   storeGetObject,
   storeGetObjectWithMetadata,
+  storeMdel,
+  storeMgetObjects,
   storeSetObject,
 } from "./types.js";
-
-let sortableCounter = 0;
-let lastGeneratedSeq = 0;
 
 export const clientPollRateBuckets = new Map<string, number[]>();
 export const hostSendRateBuckets = new Map<string, number[]>();
@@ -51,8 +54,6 @@ export const senderPresenceCache = new Map<string, CachedPresenceState>();
 export const roomInboxPendingCounts = new Map<string, number>();
 export const senderInboxPendingCounts = new Map<string, number>();
 const roomSenderInboxCountKeys = new Map<string, Set<string>>();
-export const roomOutboxPendingCounts = new Map<string, number>();
-export const senderOutboxPendingCounts = new Map<string, number>();
 export const inProcessRoomLocks = new Map<string, Promise<void>>();
 export const inProcessIpRateLimitLocks = new Map<string, Promise<void>>();
 export const inProcessRoomQuotaEpoch = new Map<string, number>();
@@ -88,8 +89,6 @@ export function resetInProcessRuntimeCaches(): void {
   roomInboxPendingCounts.clear();
   senderInboxPendingCounts.clear();
   roomSenderInboxCountKeys.clear();
-  roomOutboxPendingCounts.clear();
-  senderOutboxPendingCounts.clear();
   inProcessRoomLocks.clear();
   inProcessIpRateLimitLocks.clear();
   inProcessRoomQuotaEpoch.clear();
@@ -100,8 +99,6 @@ export function resetInProcessRuntimeCaches(): void {
 }
 
 export function resetRuntimeStateForTests(): void {
-  sortableCounter = 0;
-  lastGeneratedSeq = 0;
   clientPollRateBuckets.clear();
   ipLookupFailureRateBuckets.clear();
   rateLimitMapLastSweepAt.clear();
@@ -114,7 +111,7 @@ export function clearPresenceCacheForTests(): void {
   senderPresenceCache.clear();
 }
 
-type RateLimitReservation =
+export type RateLimitReservation =
   | { status: "allowed" }
   | { status: "rate_limited"; retryAfterSeconds: number }
   | { status: "conflict" };
@@ -237,6 +234,104 @@ export async function reserveHostOpenRateLimitSlot(
   );
 }
 
+export function fixedWindowRateLimitKey(baseKey: string, now: number, windowMs: number): string {
+  const windowIdx = Math.floor(now / windowMs);
+  return `${baseKey}:${windowIdx}`;
+}
+
+export function fixedWindowRetryAfterSeconds(now: number, windowMs: number): number {
+  const windowEnd = (Math.floor(now / windowMs) + 1) * windowMs;
+  return Math.max(1, Math.ceil((windowEnd - now) / 1000));
+}
+
+export async function consumeSharedRateLimit(
+  store: BlobStoreLike,
+  baseKey: string,
+  maxRequests: number,
+  windowMs: number,
+  now: number,
+): Promise<RateLimitReservation> {
+  if (typeof store.incrBy === "function") {
+    const windowKey = fixedWindowRateLimitKey(baseKey, now, windowMs);
+    const count = await store.incrBy(windowKey, 1, { ttlMs: windowMs });
+    if (count > maxRequests) {
+      return {
+        status: "rate_limited",
+        retryAfterSeconds: fixedWindowRetryAfterSeconds(now, windowMs),
+      };
+    }
+    return { status: "allowed" };
+  }
+  return reserveRateLimitSlots(store, [{ key: baseKey, maxRequests, windowMs }], now);
+}
+
+export async function storeIncrBy(
+  store: BlobStoreLike,
+  key: string,
+  delta: number,
+  options?: { ttlMs?: number },
+): Promise<number> {
+  if (typeof store.incrBy === "function") {
+    return store.incrBy(key, delta, options);
+  }
+  let fallbackNext = delta;
+  for (let attempt = 0; attempt < MAX_SENDER_SLOT_CAS_RETRIES; attempt += 1) {
+    const existing = await storeGetObjectWithMetadata<SharedCounterEntry | number>(store, key);
+    const now = Date.now();
+    let current = 0;
+    let expiresAt: number | undefined;
+    if (existing !== null) {
+      if (typeof existing.data === "number" && Number.isFinite(existing.data)) {
+        current = existing.data;
+      } else if (
+        isPlainObject(existing.data) &&
+        typeof existing.data["value"] === "number" &&
+        Number.isFinite(existing.data["value"])
+      ) {
+        const rawExpiresAt = existing.data["expiresAt"];
+        const validExpiresAt =
+          typeof rawExpiresAt === "number" && Number.isFinite(rawExpiresAt)
+            ? rawExpiresAt
+            : undefined;
+        if (validExpiresAt === undefined || now < validExpiresAt) {
+          current = existing.data["value"];
+          expiresAt = validExpiresAt;
+        }
+      }
+    }
+    if (expiresAt === undefined && options?.ttlMs !== undefined && options.ttlMs > 0) {
+      expiresAt = now + options.ttlMs;
+    }
+    const next = current + delta;
+    fallbackNext = next;
+    const payload: SharedCounterEntry =
+      expiresAt !== undefined ? { value: next, expiresAt } : { value: next };
+    const writeResult = await storeSetObject(store, key, payload, buildCasWriteOptions(existing));
+    if (writeResult.modified) {
+      return next;
+    }
+    if (attempt < MAX_SENDER_SLOT_CAS_RETRIES - 1) {
+      recordRelayCasRetry();
+      await sleepCasJitter();
+    }
+  }
+  return fallbackNext;
+}
+
+export async function decrementSharedCounter(
+  store: BlobStoreLike,
+  key: string,
+  amount: number,
+): Promise<number> {
+  if (amount <= 0) return 0;
+  const next = await storeIncrBy(store, key, -amount);
+  if (next < 0) {
+    await storeIncrBy(store, key, -next);
+    return 0;
+  }
+  return next;
+}
+
 function nextInProcessEpoch(): number {
   inProcessEpochSeq += 1;
   return inProcessEpochSeq;
@@ -308,11 +403,16 @@ function withInProcessKeyedLock<T>(
   return prev ? prev.then(run) : run();
 }
 
-export function withInProcessRoomLock<T>(code: string, fn: () => Promise<T>): Promise<T> {
+export function withRoomContentionLock<T>(
+  _store: BlobStoreLike,
+  code: string,
+  fn: () => Promise<T>,
+): Promise<T> {
   return withInProcessKeyedLock(inProcessRoomLocks, code, fn);
 }
 
-export function withInProcessIpRateLimitLock<T>(
+export function withIpContentionLock<T>(
+  _store: BlobStoreLike,
   clientIp: string,
   fn: () => Promise<T>,
 ): Promise<T> {
@@ -396,18 +496,12 @@ export function clearRoomSenderInboxPendingCounts(code: string): void {
 function clearRoomCaches(code: string): void {
   const roomKeyPrefix = `${code}:`;
   roomInboxPendingCounts.delete(code);
-  roomOutboxPendingCounts.delete(code);
   hostSendRateBuckets.delete(code);
   inProcessRoomQuotaEpoch.delete(code);
   inProcessSenderIndexEpoch.delete(code);
   for (const key of senderPresenceCache.keys()) {
     if (key.startsWith(roomKeyPrefix)) {
       senderPresenceCache.delete(key);
-    }
-  }
-  for (const key of senderOutboxPendingCounts.keys()) {
-    if (key.startsWith(roomKeyPrefix)) {
-      senderOutboxPendingCounts.delete(key);
     }
   }
   for (const key of inProcessSenderRateEpoch.keys()) {
@@ -425,19 +519,31 @@ function createUniqueSuffix(): string {
   return Math.random().toString(36).slice(2, 14).padEnd(12, "0");
 }
 
-export function createSortableMessageMeta(
+export function formatSortableMessageMeta(
+  seq: number,
   now: number,
   senderTag?: string,
 ): { id: string; seq: number } {
-  sortableCounter = (sortableCounter + 1) % 1_000_000;
-  const seqBase = now * 1000;
-  lastGeneratedSeq = lastGeneratedSeq >= seqBase ? lastGeneratedSeq + 1 : seqBase;
+  const seqPart = String(seq).padStart(15, "0");
   const tsPart = String(now).padStart(15, "0");
-  const counterPart = String(sortableCounter).padStart(6, "0");
   const id = senderTag
-    ? `${tsPart}_${counterPart}_${senderTag}_${createUniqueSuffix()}`
-    : `${tsPart}_${counterPart}_${createUniqueSuffix()}`;
-  return { id, seq: lastGeneratedSeq };
+    ? `${seqPart}_${tsPart}_${senderTag}_${createUniqueSuffix()}`
+    : `${seqPart}_${tsPart}_${createUniqueSuffix()}`;
+  return { id, seq };
+}
+
+export async function createSortableMessageMeta(
+  store: BlobStoreLike,
+  code: string,
+  now: number,
+  senderTag?: string,
+): Promise<{ id: string; seq: number }> {
+  const seqKey = roomSeqKey(code);
+  const seq =
+    typeof store.incrBy === "function"
+      ? await store.incrBy(seqKey, 1)
+      : await withRoomContentionLock(store, code, () => storeIncrBy(store, seqKey, 1));
+  return formatSortableMessageMeta(seq, now, senderTag);
 }
 
 function pruneRateLimitMap(
@@ -510,7 +616,10 @@ export function consumeRateLimit(
   return true;
 }
 
-export function checkIpLookupFailureRateLimit(clientIp: string, now: number): RoomApiResult | null {
+export function checkLocalIpLookupFailureRateLimit(
+  clientIp: string,
+  now: number,
+): RoomApiResult | null {
   const existing = ipLookupFailureRateBuckets.get(clientIp);
   if (!existing) return null;
   const cutoff = now - IP_LOOKUP_FAILURE_RATE_WINDOW_MS;
@@ -536,7 +645,7 @@ export function checkIpLookupFailureRateLimit(clientIp: string, now: number): Ro
   return null;
 }
 
-export function recordIpLookupFailure(clientIp: string, now: number): void {
+export function recordLocalIpLookupFailure(clientIp: string, now: number): void {
   consumeRateLimit(
     ipLookupFailureRateBuckets,
     clientIp,
@@ -551,7 +660,10 @@ export async function deleteRoomKeys(store: BlobStoreLike, code: string): Promis
   clearRoomCaches(code);
   const { blobs } = await store.list({ prefix: roomPrefix(code) });
   if (blobs.length === 0) return;
-  await Promise.all(blobs.map((blob) => store.delete(blob.key)));
+  await storeMdel(
+    store,
+    blobs.map((blob) => blob.key),
+  );
 }
 
 export async function loadRoomMetaWithEtag(
@@ -589,13 +701,15 @@ export async function pruneExcessKeys(
   store: BlobStoreLike,
   prefix: string,
   maxSize: number,
-): Promise<boolean> {
+): Promise<{ prunedCount: number; remainingCount: number }> {
   const { blobs } = await store.list({ prefix });
-  if (blobs.length <= maxSize) return false;
+  if (blobs.length <= maxSize) {
+    return { prunedCount: 0, remainingCount: blobs.length };
+  }
   const sorted = blobs.map((b) => b.key).sort();
   const excess = sorted.slice(0, sorted.length - maxSize);
-  await Promise.all(excess.map((key) => store.delete(key)));
-  return true;
+  await storeMdel(store, excess);
+  return { prunedCount: excess.length, remainingCount: maxSize };
 }
 
 function extractOutboxMessageIdFromKey(key: string): string {
@@ -607,9 +721,11 @@ export async function pruneExcessRoomOutboxKeys(
   store: BlobStoreLike,
   code: string,
   maxSize: number,
-): Promise<number> {
+): Promise<{ prunedCount: number; remainingCount: number }> {
   const { blobs } = await store.list({ prefix: roomOutboxPrefix(code) });
-  if (blobs.length <= maxSize) return 0;
+  if (blobs.length <= maxSize) {
+    return { prunedCount: 0, remainingCount: blobs.length };
+  }
   const sorted = blobs
     .map((b) => b.key)
     .sort((a, b) => {
@@ -619,8 +735,8 @@ export async function pruneExcessRoomOutboxKeys(
       return idCmp !== 0 ? idCmp : a.localeCompare(b);
     });
   const excess = sorted.slice(0, sorted.length - maxSize);
-  await Promise.all(excess.map((key) => store.delete(key)));
-  return excess.length;
+  await storeMdel(store, excess);
+  return { prunedCount: excess.length, remainingCount: maxSize };
 }
 
 function maxOptionalTimestamp(a: number | undefined, b: number | undefined): number | undefined {
@@ -852,14 +968,11 @@ export async function pollMessageQueue<TRaw extends { seq: number }, TProjected,
   let fetchedValues: Array<TRaw | null> = [];
   let extraValue: TExtra | null = null;
   if (keysToFetch.length > 0 && extraFetchKey !== undefined) {
-    const [values, fetchedExtra] = await Promise.all([
-      Promise.all(keysToFetch.map((key) => storeGetObject<TRaw>(store, key))),
-      storeGetObject<TExtra>(store, extraFetchKey),
-    ]);
-    fetchedValues = values;
-    extraValue = fetchedExtra;
+    const batch = await storeMgetObjects<unknown>(store, [...keysToFetch, extraFetchKey]);
+    fetchedValues = batch.slice(0, keysToFetch.length) as Array<TRaw | null>;
+    extraValue = (batch[keysToFetch.length] ?? null) as TExtra | null;
   } else if (keysToFetch.length > 0) {
-    fetchedValues = await Promise.all(keysToFetch.map((key) => storeGetObject<TRaw>(store, key)));
+    fetchedValues = await storeMgetObjects<TRaw>(store, keysToFetch);
   } else if (extraFetchKey !== undefined) {
     extraValue = await storeGetObject<TExtra>(store, extraFetchKey);
   }

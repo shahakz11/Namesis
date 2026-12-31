@@ -24,6 +24,7 @@ import {
   runWithTraceContext,
 } from "./logger.js";
 import {
+  checkRelayHashSaltConfiguration,
   hashRelayIdentifier,
   mapResponseLogLevel,
   resolveRequestId,
@@ -2080,6 +2081,7 @@ export function logServerStartup(port: number, host = "0.0.0.0"): void {
     host,
     port,
   });
+  checkRelayHashSaltConfiguration();
 }
 
 export function registerServerLifecycle(
