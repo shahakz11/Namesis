@@ -3,7 +3,11 @@
  */
 
 import type { ConstraintDefinition, CountryCode, LiveInputValidation, UiLocale } from "@/types";
-import { getCountryNormalizer, stripInvisibleBidiMarks } from "../normalize";
+import {
+  type CountryNormalizer,
+  getCountryNormalizer,
+  stripInvisibleBidiMarks,
+} from "../normalize";
 
 function makeValidation(
   validSyntax: boolean,
@@ -15,10 +19,14 @@ function makeValidation(
   return { validSyntax, matchesConstraint: matchesConstraintValue, level, message, canSubmit };
 }
 
+function indefiniteArticleEn(word: string): string {
+  return /^[AEIOU]/i.test(word) ? "an" : "a";
+}
+
 /**
  * Validates live user typing against a resolved constraint definition.
  *
- * Strictly checks country-specific syntax (Hebrew for `IL`, Latin/English for `US`)
+ * Strictly checks country-specific syntax driven by `CountryNormalizer` metadata
  * and deterministic constraint rules only: NEVER touches NAMES_DB and NEVER evaluates
  * dictionary-backed constraints (`liveClientCheck === false`, such as `unisex`) so zero spoilers leak.
  */
@@ -27,23 +35,24 @@ export function validateLiveInputWithConstraint(
   constraint: ConstraintDefinition,
   country: CountryCode,
   resolvedLocale: UiLocale,
+  normalizerOverride?: CountryNormalizer<string>,
 ): LiveInputValidation {
-  const normalizer = getCountryNormalizer(country);
+  const normalizer = normalizerOverride ?? getCountryNormalizer(country);
   const raw = stripInvisibleBidiMarks(rawInput);
-  const isUs = normalizer.country === "US";
   const isEn = resolvedLocale === "en";
-  const scriptName = isEn ? (isUs ? "English" : "Hebrew") : isUs ? "באנגלית" : "בעברית";
+  const scriptName = normalizer.scriptLabels[resolvedLocale];
+  const isHebrew = normalizer.script === "hebrew";
 
   const norm = normalizer.normalize(raw);
-  const checkTarget = isUs ? raw : norm;
+  const checkTarget = normalizer.preservesSeparators ? norm : raw;
 
-  if (isUs ? !raw.trim() : !norm) {
+  if (normalizer.preservesSeparators ? !norm : !raw.trim()) {
     return makeValidation(
       false,
       constraint.liveClientCheck ? true : "deferred",
       "neutral",
       isEn
-        ? `Enter ${isUs ? "an English" : "a Hebrew"} first name`
+        ? `Enter ${indefiniteArticleEn(scriptName)} ${scriptName} first name`
         : `הקלידו שם פרטי ${scriptName}`,
       false,
     );
@@ -67,12 +76,12 @@ export function validateLiveInputWithConstraint(
       false,
       "error",
       isEn
-        ? isUs
-          ? "Use English letters only (no numbers or symbols)"
-          : "Use Hebrew letters only (no numbers or English)"
-        : isUs
-          ? "אותיות באנגלית בלבד (ללא מספרים או סמלים)"
-          : "אותיות בעברית בלבד (ללא מספרים או אנגלית)",
+        ? isHebrew
+          ? "Use Hebrew letters only (no numbers or English)"
+          : `Use ${scriptName} letters only (no numbers or symbols)`
+        : isHebrew
+          ? "אותיות בעברית בלבד (ללא מספרים או אנגלית)"
+          : `אותיות ${scriptName} בלבד (ללא מספרים או סמלים)`,
       false,
     );
   }
@@ -90,7 +99,7 @@ export function validateLiveInputWithConstraint(
     );
   }
 
-  if (isUs && letters.length > normalizer.maxLetters) {
+  if (letters.length > normalizer.maxLetters) {
     return makeValidation(
       false,
       false,
@@ -103,17 +112,22 @@ export function validateLiveInputWithConstraint(
   }
 
   if (!normalizer.isValid(checkTarget)) {
+    const hasQuotes = normalizer.allowedSeparators.includes('"');
     return makeValidation(
       false,
       false,
       "error",
       isEn
-        ? isUs
-          ? "Invalid name format — use English letters only"
-          : "Invalid name format — check spaces, hyphens, and quotes"
-        : isUs
-          ? "פורמט שם לא תקין — אותיות באנגלית בלבד"
-          : "פורמט שם לא תקין — בדקו רווחים, מקפים וגרשיים",
+        ? normalizer.preservesSeparators
+          ? hasQuotes
+            ? "Invalid name format — check spaces, hyphens, and quotes"
+            : "Invalid name format — check spaces, hyphens, and apostrophes"
+          : `Invalid name format — use ${scriptName} letters only`
+        : normalizer.preservesSeparators
+          ? hasQuotes
+            ? "פורמט שם לא תקין — בדקו רווחים, מקפים וגרשיים"
+            : "פורמט שם לא תקין — בדקו רווחים, מקפים וגרש"
+          : `פורמט שם לא תקין — אותיות ${scriptName} בלבד`,
       false,
     );
   }

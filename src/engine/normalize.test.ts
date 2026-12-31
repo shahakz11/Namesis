@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { NAMES_DB, NAMES_DB_COUNT } from "@/data/namesDb";
 import {
+  createLatinNormalizer,
   foldLatinForMatching,
   getCountryNormalizer,
   getFuzzyHebrewNameVariants,
@@ -228,8 +229,27 @@ describe("normalize", () => {
   });
 
   describe("foldLatinForMatching & latinLettersOnly", () => {
+    const nonNfdFold: Record<string, string> = {
+      æ: "ae",
+      Æ: "AE",
+      œ: "oe",
+      Œ: "OE",
+      ø: "o",
+      Ø: "O",
+      ł: "l",
+      Ł: "L",
+      ß: "ss",
+      ẞ: "SS",
+      ð: "d",
+      Ð: "D",
+      þ: "th",
+      Þ: "TH",
+      đ: "d",
+      Đ: "D",
+    };
     const refFoldLatin = (input: string): string =>
       String(input ?? "")
+        .replace(/[æÆœŒøØłŁßẞðÐþÞđĐ]/g, (ch) => nonNfdFold[ch] ?? ch)
         .normalize("NFD")
         .replace(/[\u0300-\u036f]/g, "")
         .toLowerCase();
@@ -268,6 +288,31 @@ describe("normalize", () => {
       expect(latinLettersOnly("Mary-Ann")).toBe("maryann");
       expect(latinLettersOnly("O'Brien")).toBe("obrien");
       expect(latinLettersOnly("Anne Marie")).toBe("annemarie");
+    });
+
+    it("folds non-NFD Latin ligatures and stroked letters (lowercase and uppercase)", () => {
+      expect(foldLatinForMatching("Lætitia")).toBe("laetitia");
+      expect(foldLatinForMatching("Ægir")).toBe("aegir");
+      expect(foldLatinForMatching("Cœur")).toBe("coeur");
+      expect(foldLatinForMatching("Œdipe")).toBe("oedipe");
+      expect(foldLatinForMatching("Søren")).toBe("soren");
+      expect(foldLatinForMatching("Øyvind")).toBe("oyvind");
+      expect(foldLatinForMatching("Łukasz")).toBe("lukasz");
+      expect(foldLatinForMatching("Michał")).toBe("michal");
+      expect(foldLatinForMatching("Weiß")).toBe("weiss");
+      expect(foldLatinForMatching("WEIẞ")).toBe("weiss");
+      expect(foldLatinForMatching("Þór")).toBe("thor");
+      expect(foldLatinForMatching("þór")).toBe("thor");
+      expect(foldLatinForMatching("Ðorđe")).toBe("dorde");
+      expect(foldLatinForMatching("Đorđe")).toBe("dorde");
+      expect(foldLatinForMatching("Guðrún")).toBe("gudrun");
+
+      expect(latinLettersOnly("Lætitia")).toBe("laetitia");
+      expect(latinLettersOnly("Søren")).toBe("soren");
+      expect(latinLettersOnly("Łukasz")).toBe("lukasz");
+      expect(latinLettersOnly("Þór")).toBe("thor");
+      expect(latinLettersOnly("Ðorđe")).toBe("dorde");
+      expect(latinLettersOnly("Weiß")).toBe("weiss");
     });
 
     it("matches reference NFD behavior on empty, punctuation, decomposed, and non-Latin inputs", () => {
@@ -457,6 +502,228 @@ describe("normalize", () => {
       expect(fuzzySpy).toHaveBeenCalledWith("oconnor");
 
       expect(us.resolve("", (v) => exact.get(v), fuzzySpy)).toBeNull();
+    });
+
+    it("exposes script and policy metadata on IL and US normalizers", () => {
+      const il = getCountryNormalizer("IL");
+      expect(il.script).toBe("hebrew");
+      expect(il.scriptLabels).toEqual({ en: "Hebrew", he: "בעברית" });
+      expect(il.preservesSeparators).toBe(true);
+      expect(il.allowedSeparators).toEqual([" ", "-", "'", '"']);
+      expect(il.maxRawLength).toBe(30);
+      expect(il.maxLetters).toBe(30);
+
+      const us = getCountryNormalizer("US");
+      expect(us.script).toBe("latin");
+      expect(us.scriptLabels).toEqual({ en: "English", he: "באנגלית" });
+      expect(us.preservesSeparators).toBe(false);
+      expect(us.allowedSeparators).toEqual([" ", "-", "'"]);
+      expect(us.maxRawLength).toBe(30);
+      expect(us.maxLetters).toBe(15);
+    });
+  });
+
+  describe("createLatinNormalizer (NFC-preserving European profile)", () => {
+    const euLatin = createLatinNormalizer({
+      country: "EU",
+      canonicalMode: "nfc",
+      preserveSeparators: true,
+      minLetters: 2,
+      maxLetters: 30,
+      maxRawLength: 35,
+      scriptLabels: { en: "Latin", he: "בלטינית" },
+    });
+
+    it("preserves Unicode NFC diacritics, hyphens, apostrophes, and spaces", () => {
+      expect(euLatin.country).toBe("EU");
+      expect(euLatin.script).toBe("latin");
+      expect(euLatin.preservesSeparators).toBe(true);
+      expect(euLatin.maxLetters).toBe(30);
+      expect(euLatin.maxRawLength).toBe(35);
+
+      expect(euLatin.normalize("Chloé")).toBe("Chloé");
+      expect(euLatin.normalize("Chlo\u0065\u0301")).toBe("Chloé");
+      expect(euLatin.normalize("José")).toBe("José");
+      expect(euLatin.normalize("Íñigo")).toBe("Íñigo");
+      expect(euLatin.normalize("Jean-Luc")).toBe("Jean-Luc");
+      expect(euLatin.normalize("  Jean — Luc  ")).toBe("Jean-Luc");
+      expect(euLatin.normalize("Marie-Antoinette")).toBe("Marie-Antoinette");
+      expect(euLatin.normalize("Lætitia")).toBe("Lætitia");
+      expect(euLatin.normalize("Søren")).toBe("Søren");
+      expect(euLatin.normalize("Łukasz")).toBe("Łukasz");
+      expect(euLatin.normalize("Þór")).toBe("Þór");
+      expect(euLatin.normalize("Ðorđe")).toBe("Ðorđe");
+      expect(euLatin.normalize("Weiß")).toBe("Weiß");
+    });
+
+    it("folds diacritics and non-NFD letters deterministically for dedupe keys and lettersOnly", () => {
+      expect(euLatin.toDedupeKey("Chloé")).toBe("chloe");
+      expect(euLatin.toDedupeKey("Chloe")).toBe("chloe");
+      expect(euLatin.toDedupeKey("José")).toBe("jose");
+      expect(euLatin.toDedupeKey("Íñigo")).toBe("inigo");
+      expect(euLatin.toDedupeKey("Jean-Luc")).toBe("jean-luc");
+      expect(euLatin.toDedupeKey("Marie-Antoinette")).toBe("marie-antoinette");
+      expect(euLatin.toDedupeKey("Lætitia")).toBe("laetitia");
+      expect(euLatin.toDedupeKey("Søren")).toBe("soren");
+      expect(euLatin.toDedupeKey("Łukasz")).toBe("lukasz");
+      expect(euLatin.toDedupeKey("Þór")).toBe("thor");
+      expect(euLatin.toDedupeKey("Ðorđe")).toBe("dorde");
+      expect(euLatin.toDedupeKey("Weiß")).toBe("weiss");
+
+      expect(euLatin.lettersOnly("Marie-Antoinette")).toBe("marieantoinette");
+      expect(euLatin.lettersOnly("Lætitia")).toBe("laetitia");
+      expect(euLatin.lettersOnly("Þór")).toBe("thor");
+    });
+
+    it("validates accented, compound (>15 letters), and non-NFD Latin names while rejecting invalid inputs", () => {
+      const validNames = [
+        "Chloé",
+        "José",
+        "Íñigo",
+        "Jean-Luc",
+        "Marie-Antoinette",
+        "Jean-Baptiste-Marie",
+        "Lætitia",
+        "Søren",
+        "Łukasz",
+        "Þór",
+        "Ðorđe",
+        "Weiß",
+        "O'Connor",
+        "\u200EChloé\u200F",
+      ];
+
+      for (const name of validNames) {
+        expect(euLatin.hasInvalidChars(name), `hasInvalidChars("${name}")`).toBe(false);
+        expect(euLatin.isValid(name), `isValid("${name}")`).toBe(true);
+      }
+
+      const invalidNames = [
+        "",
+        "   ",
+        "A",
+        "-Jean",
+        "Jean-",
+        "Jean--Luc",
+        "Jean' 'Luc",
+        "Chloé2",
+        "12345",
+        "דוד",
+        "Иван",
+        "Chloé@fr",
+        "Chloé\u0007",
+        "Chloé😀",
+        "A".repeat(31),
+      ];
+
+      for (const name of invalidNames) {
+        expect(euLatin.isValid(name), `expected invalid: "${name}"`).toBe(false);
+      }
+
+      expect(euLatin.hasInvalidChars("Chloé2")).toBe(true);
+      expect(euLatin.hasInvalidChars("דוד")).toBe(true);
+      expect(euLatin.hasInvalidChars("Chloé\u0000")).toBe(true);
+    });
+
+    it("resolves multi-stage NFC exact -> space/hyphen exact -> folded fuzzy without premature fuzzyLookup", () => {
+      const input = "Jean-Luc André";
+      const exactEntries = new Map<string, string>([
+        ["Jean-Luc André", "stage1-exact-nfc"],
+        ["Jean-Luc-André", "stage2a-space-to-hyphen"],
+        ["Jean Luc André", "stage2b-hyphen-to-space"],
+      ]);
+      const fuzzyEntries = new Map<string, string>([
+        ["jean-luc andre", "stage3a-folded-exact"],
+        ["jean-luc-andre", "stage3b-folded-space-to-hyphen"],
+        ["jean luc andre", "stage3c-folded-hyphen-to-space"],
+      ]);
+
+      const fuzzySpy = vi.fn((variant: string) => fuzzyEntries.get(variant));
+
+      // Stage 1: exact NFC hit
+      expect(euLatin.resolve(input, (v) => exactEntries.get(v), fuzzySpy)).toBe("stage1-exact-nfc");
+      expect(fuzzySpy).not.toHaveBeenCalled();
+
+      // Stage 2a: space-to-hyphen exact hit
+      exactEntries.delete("Jean-Luc André");
+      expect(euLatin.resolve(input, (v) => exactEntries.get(v), fuzzySpy)).toBe(
+        "stage2a-space-to-hyphen",
+      );
+      expect(fuzzySpy).not.toHaveBeenCalled();
+
+      // Stage 2b: hyphen-to-space exact hit
+      exactEntries.delete("Jean-Luc-André");
+      expect(euLatin.resolve(input, (v) => exactEntries.get(v), fuzzySpy)).toBe(
+        "stage2b-hyphen-to-space",
+      );
+      expect(fuzzySpy).not.toHaveBeenCalled();
+
+      // Stage 3a: folded fuzzy match
+      exactEntries.delete("Jean Luc André");
+      expect(euLatin.resolve(input, (v) => exactEntries.get(v), fuzzySpy)).toBe(
+        "stage3a-folded-exact",
+      );
+      expect(fuzzySpy).toHaveBeenCalledTimes(1);
+
+      // Stage 3b: folded space-to-hyphen fuzzy match
+      fuzzyEntries.delete("jean-luc andre");
+      expect(euLatin.resolve(input, (v) => exactEntries.get(v), fuzzySpy)).toBe(
+        "stage3b-folded-space-to-hyphen",
+      );
+
+      // Stage 3c: folded hyphen-to-space fuzzy match
+      fuzzyEntries.delete("jean-luc-andre");
+      expect(euLatin.resolve(input, (v) => exactEntries.get(v), fuzzySpy)).toBe(
+        "stage3c-folded-hyphen-to-space",
+      );
+
+      // All stages miss
+      fuzzyEntries.delete("jean luc andre");
+      expect(euLatin.resolve(input, (v) => exactEntries.get(v), fuzzySpy)).toBeNull();
+
+      // Non-NFD ligature fuzzy resolution
+      const ligatureFuzzy = new Map([
+        ["laetitia", "Lætitia"],
+        ["soren", "Søren"],
+        ["lukasz", "Łukasz"],
+        ["thor", "Þór"],
+        ["dorde", "Ðorđe"],
+        ["weiss", "Weiß"],
+      ]);
+      expect(
+        euLatin.resolve(
+          "Lætitia",
+          () => undefined,
+          (v) => ligatureFuzzy.get(v),
+        ),
+      ).toBe("Lætitia");
+      expect(
+        euLatin.resolve(
+          "Þór",
+          () => undefined,
+          (v) => ligatureFuzzy.get(v),
+        ),
+      ).toBe("Þór");
+      expect(
+        euLatin.resolve(
+          "Weiß",
+          () => undefined,
+          (v) => ligatureFuzzy.get(v),
+        ),
+      ).toBe("Weiß");
+
+      // Empty input and falsy non-nullish hits
+      expect(euLatin.resolve("", () => "hit", fuzzySpy)).toBeNull();
+      const numericFuzzySpy = vi.fn(() => 99);
+      expect(euLatin.resolve("Chloé", () => 0, numericFuzzySpy)).toBe(0);
+      expect(numericFuzzySpy).not.toHaveBeenCalled();
+      expect(
+        euLatin.resolve(
+          "Chloé",
+          () => undefined,
+          () => "",
+        ),
+      ).toBe("");
     });
   });
 
