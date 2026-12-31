@@ -4,7 +4,7 @@
  */
 
 import { recordDailyChallengeResult, recordSoloGameResult } from "@/network/matchRecorder";
-import type { SoloRarestNameRecord } from "@/network/storage";
+import type { DailyRoundDetail, SoloRarestNameRecord } from "@/network/storage";
 import {
   type ConstraintId,
   type CountryCode,
@@ -490,6 +490,61 @@ export function extractDailyRoundOutcomes(
     }
   }
   return outcomes;
+}
+
+/**
+ * Extracts compact per-round answer details for the local player from `room.roundResults`
+ * and `room.roundConstraints`, omitting bot submissions to keep persisted storage bounded.
+ */
+export function extractDailyRoundDetails(
+  room: RoomState,
+  playerId: string,
+  totalRounds: number = room.settings.roundsCount,
+  calibration?: CountryCalibrationInput,
+): DailyRoundDetail[] {
+  const cal = getCountryCalibration(calibration ?? room.settings.country);
+  const details: DailyRoundDetail[] = [];
+  for (let roundNum = 1; roundNum <= totalRounds; roundNum += 1) {
+    const key = String(roundNum);
+    const constraintId =
+      (room.roundConstraints
+        ? getOwnRecordValue(room.roundConstraints as Record<string, ConstraintId>, key)
+        : undefined) ?? "none";
+    const results = getOwnRecordValue(room.roundResults as Record<string, RoundResult[]>, key);
+    const mine = results?.find((entry) => entry.playerId === playerId);
+    if (mine) {
+      const safeCount =
+        typeof mine.count === "number" && Number.isFinite(mine.count) && mine.count > 0
+          ? Math.floor(mine.count)
+          : 0;
+      const safePoints =
+        typeof mine.points === "number" && Number.isFinite(mine.points) && mine.points > 0
+          ? Math.floor(mine.points)
+          : 0;
+      const outcome: DailyRoundOutcome =
+        mine.status === "valid" && safeCount > 0 ? getRarityTier(safeCount, cal) : "miss";
+      details.push({
+        constraintId,
+        submittedName: mine.submittedName,
+        canonicalName: mine.canonicalName,
+        count: safeCount,
+        status: mine.status,
+        points: safePoints,
+        outcome,
+      });
+    } else {
+      details.push({
+        constraintId,
+        submittedName: "",
+        canonicalName: "",
+        count: 0,
+        status: "no_submission",
+        points: 0,
+        outcome: "miss",
+      });
+    }
+  }
+  return details;
 }
 
 function createNameHighlightRecord(res: RoundResult, round: number): NameHighlightRecord {

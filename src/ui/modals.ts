@@ -14,6 +14,7 @@ import {
   Calendar,
   ChartColumn,
   Check,
+  ChevronDown,
   ChevronLeft,
   ChevronRight,
   CircleHelp,
@@ -36,6 +37,7 @@ import {
 import { getCountryMeta } from "@/data/countryMeta";
 import { getLoadedNameCount } from "@/data/namesMeta";
 import { type CountryCalibrationInput, getCountryCalibration } from "@/engine/calibration";
+import { getConstraintById } from "@/engine/constraints";
 import {
   buildDailyArchiveMonthGrid,
   getDailyArchiveMonthBounds,
@@ -59,11 +61,13 @@ import { computeDailyCareerStats } from "@/network/dailyStats";
 import {
   type DailyChallengeResult,
   type DailyChallengeStorage,
+  type DailyRoundDetail,
   getDailyResultForDate,
 } from "@/network/storage";
 import type { DailyChallengeDeepLink } from "@/network/url";
 import { type CountryCode, DEFAULT_COUNTRY_CODE, type GameCountry, type UiLocale } from "@/types";
 import { announceAssertive, announcePolite, mountAnnouncerScope } from "./announcer";
+import { applyCountryNameAttributes, renderCanonicalizedName } from "./bidi";
 import {
   type BlockedPlayerInfo,
   createBlockedPlayersListController,
@@ -71,6 +75,7 @@ import {
 import { createDailyChallengeComparisonCard } from "./components/dailyChallengeComparison";
 import { createDailyRarityGrid } from "./components/dailyRarityGrid";
 import { createInvitePanel } from "./components/invitePanel";
+import { getNonValidStatusBadge, getRarityTierBadge } from "./components/roundBadges";
 import { createScorecardShareButton } from "./components/scorecardShareButton";
 import {
   appendChildren,
@@ -962,6 +967,212 @@ export interface DailySummaryModalOptions {
   onClose?: () => void;
 }
 
+function formatDailyReviewPopulation(
+  count: number,
+  country: GameCountry,
+  locale: UiLocale,
+): string {
+  if (count <= 0) return "";
+  const countryMeta = getCountryMeta(country, locale);
+  if (count < 100) {
+    return countryMeta.formatOnlyInCountry(formatNumber(count), locale);
+  }
+  return countryMeta.formatCountInCountry(formatNumber(count));
+}
+
+function getDailyReviewBadge(detail: DailyRoundDetail): { text: string; className: string } {
+  if (detail.status === "valid" && detail.outcome !== "miss") {
+    return getRarityTierBadge(detail.outcome, {
+      legendaryBorderClass: "border-violet-400/50",
+    });
+  }
+  if (detail.status === "no_submission") {
+    return {
+      text: t("modals.daily.tierMiss"),
+      className: "border-slate-700 bg-slate-800 text-slate-400",
+    };
+  }
+  return getNonValidStatusBadge(detail.status);
+}
+
+function createDailyRoundBreakdownSection(
+  result: DailyChallengeResult,
+  country: GameCountry,
+  activeLocale: UiLocale,
+): HTMLElement {
+  const details = result.roundDetails;
+  const hasDetails = Array.isArray(details) && details.length > 0;
+  const chevron = icon(
+    ChevronDown,
+    "w-4 h-4 text-slate-400 transition-transform duration-200 shrink-0",
+  );
+
+  const panelContent: HTMLElement = hasDetails
+    ? el(
+        "ul",
+        {
+          id: "daily-modal-review-list",
+          className: "divide-y divide-slate-800/90 text-start",
+        },
+        ...details.map((detail, index) => {
+          const roundNum = index + 1;
+          const constraintLabel = getConstraintById(
+            detail.constraintId,
+            country,
+            activeLocale,
+          ).label;
+          const populationText = formatDailyReviewPopulation(detail.count, country, activeLocale);
+          const badge = getDailyReviewBadge(detail);
+          const nameColorClass =
+            detail.status === "valid" && detail.outcome === "legendary"
+              ? "text-amber-300"
+              : detail.status === "valid"
+                ? "text-slate-100"
+                : "text-slate-300";
+
+          const nameNode =
+            detail.status === "no_submission"
+              ? el("span", {
+                  className: "italic text-slate-500 truncate",
+                  text: t("modals.daily.noSubmission"),
+                })
+              : applyCountryNameAttributes(
+                  el(
+                    "span",
+                    { className: `font-bold truncate ${nameColorClass}` },
+                    renderCanonicalizedName(
+                      detail.submittedName,
+                      detail.canonicalName,
+                      detail.status,
+                      country,
+                    ),
+                  ),
+                  country,
+                );
+
+          return el(
+            "li",
+            {
+              className:
+                "px-3.5 py-1.5 flex flex-wrap sm:flex-nowrap items-center justify-between gap-2 text-xs",
+              dataset: {
+                dailyReviewRound: String(roundNum),
+                dailyReviewStatus: detail.status,
+                dailyReviewOutcome: detail.outcome,
+              },
+            },
+            el(
+              "div",
+              { className: "flex flex-wrap sm:flex-nowrap items-center gap-1.5 sm:gap-2 min-w-0" },
+              el("span", {
+                className:
+                  "px-1.5 py-0.5 rounded bg-slate-800 text-slate-300 font-semibold text-[11px] shrink-0 whitespace-nowrap",
+                text: t("modals.daily.roundShort", { round: formatNumber(roundNum) }),
+              }),
+              el("span", {
+                className:
+                  "px-2 py-0.5 rounded bg-indigo-500/15 text-indigo-300 text-[11px] font-medium shrink-0 whitespace-nowrap",
+                text: constraintLabel,
+              }),
+              nameNode,
+              populationText
+                ? el("span", {
+                    className: "text-[11px] text-slate-400 shrink-0 whitespace-nowrap",
+                    text: populationText,
+                  })
+                : null,
+            ),
+            el(
+              "div",
+              { className: "flex items-center gap-2 shrink-0 ms-auto" },
+              el("span", {
+                className: `px-2 py-0.5 rounded-full border text-[11px] font-semibold whitespace-nowrap ${badge.className}`,
+                text: badge.text,
+              }),
+              detail.points > 0
+                ? el(
+                    "span",
+                    {
+                      className:
+                        "min-w-[3.5rem] text-end font-bold text-slate-100 tabular-nums whitespace-nowrap",
+                    },
+                    el("bdi", {
+                      attrs: { dir: "ltr" },
+                      text: `+${formatNumber(detail.points)}`,
+                    }),
+                    t("podium.pointsSuffix"),
+                  )
+                : el("span", {
+                    className:
+                      "min-w-[3.5rem] text-end font-medium text-slate-500 tabular-nums whitespace-nowrap",
+                    text: t("podium.zeroPoints"),
+                  }),
+            ),
+          );
+        }),
+      )
+    : el("p", {
+        id: "daily-modal-review-legacy",
+        className: "px-4 py-3 text-xs text-slate-400 text-start",
+        text: t("modals.daily.legacyDetailsUnavailable"),
+      });
+
+  const panel = el(
+    "div",
+    {
+      id: "daily-modal-review-panel",
+      className: "hidden border-t border-slate-800/90",
+    },
+    panelContent,
+  );
+
+  const toggleBtn = el(
+    "button",
+    {
+      id: "btn-daily-modal-review-toggle",
+      className:
+        "w-full px-4 py-2.5 flex items-center justify-between gap-3 text-start hover:bg-white/[0.03] transition-colors",
+      attrs: {
+        type: "button",
+        "aria-expanded": "false",
+        "aria-controls": "daily-modal-review-panel",
+      },
+      on: {
+        click: () => {
+          const isExpanded = toggleBtn.getAttribute("aria-expanded") === "true";
+          const nextExpanded = !isExpanded;
+          toggleBtn.setAttribute("aria-expanded", String(nextExpanded));
+          panel.classList.toggle("hidden", !nextExpanded);
+          chevron.classList.toggle("rotate-180", nextExpanded);
+        },
+      },
+    },
+    el(
+      "div",
+      { className: "min-w-0 flex-1 text-start" },
+      el("div", {
+        className: "text-xs font-bold text-slate-100 tracking-wide",
+        text: t("modals.daily.reviewTitle", { count: formatNumber(result.rounds.length) }),
+      }),
+      el("div", {
+        className: "text-[11px] text-slate-400",
+        text: t("modals.daily.reviewSubtitle"),
+      }),
+    ),
+    chevron,
+  );
+
+  return el(
+    "section",
+    {
+      id: "daily-modal-review-card",
+      className: "rounded-xl bg-slate-950/75 border border-slate-700/60 overflow-hidden text-start",
+    },
+    toggleBtn,
+    panel,
+  );
+}
+
 /**
  * Opens an accessible modal displaying a completed Daily Challenge result,
  * spoiler-free 5-tile rarity emoji grid, streak, countdown to next midnight,
@@ -1127,7 +1338,7 @@ export function openDailySummaryModal(
 
   const body = el(
     "div",
-    { className: "space-y-4 text-center" },
+    { className: "space-y-3 text-center" },
     el(
       "div",
       { className: "flex items-center justify-center gap-2 flex-wrap" },
@@ -1156,7 +1367,7 @@ export function openDailySummaryModal(
     el(
       "div",
       {
-        className: "rounded-2xl bg-slate-900/75 border border-amber-400/30 p-4 space-y-2.5",
+        className: "rounded-2xl bg-slate-900/75 border border-amber-400/30 p-3.5 space-y-2",
       },
       el("div", {
         className: "text-xs font-bold text-slate-300",
@@ -1202,6 +1413,7 @@ export function openDailySummaryModal(
           challengerName: challenger.challengerName,
         })
       : null,
+    createDailyRoundBreakdownSection(result, country, activeLocale),
     countdownBox,
   );
 
@@ -1231,7 +1443,7 @@ export function openDailySummaryModal(
     body,
     footer,
     closeLabel: t("modals.daily.closeSummaryAria"),
-    maxWidthClass: "max-w-md",
+    maxWidthClass: "max-w-[560px]",
     initialFocus: shareRow.whatsappButton,
     onClose: () => {
       stopTimer();

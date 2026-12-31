@@ -2307,6 +2307,11 @@ export function createSessionController(shell: AppShellContext): SessionControll
             localPlayerId,
             DAILY_ROUNDS_COUNT,
           );
+          const roundDetails = activeScoring.extractDailyRoundDetails(
+            room,
+            localPlayerId,
+            DAILY_ROUNDS_COUNT,
+          );
           const recorded = activeScoring.recordDailyChallengeResult(
             {
               dateKey: activeDailyChallenge.dateKey,
@@ -2314,6 +2319,7 @@ export function createSessionController(shell: AppShellContext): SessionControll
               score: soloPlayer.score,
               rank: soloEntry?.rank ?? 1,
               rounds,
+              roundDetails,
             },
             undefined,
             activeCountry,
