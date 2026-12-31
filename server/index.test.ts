@@ -2828,11 +2828,493 @@ describe("Cloud Trace correlation, graceful shutdown, readiness, and static erro
             r.event === "server.shutdown" &&
             "timedOut" in r &&
             r.timedOut === false &&
-            r.exitCode === 0,
+            r.exitCode === 0 &&
+            r.closedStreams === 2,
+        ),
+      ).toBe(true);
+
+      const shutdownCloseLogs = serverRecords.filter(
+        (r) => r.event === "server.sse" && r.action === "shutdown_close",
+      );
+      expect(shutdownCloseLogs).toHaveLength(2);
+      for (const log of shutdownCloseLogs) {
+        expect(log.event === "server.sse" ? log.durationMs : undefined).toBeGreaterThanOrEqual(0);
+      }
+    } finally {
+      lifecycle.dispose();
+      activeServer = null;
+    }
+  });
+
+  it("cleans up dead sockets detected during keepalive ticks idempotently with listener teardown, onClose once, metrics, and durationMs", async () => {
+    const distDir = createFixtureDist();
+    tempDirs.push(distDir);
+    const serverRecords: ServerLogRecord[] = [];
+    setServerLogSinkForTests((_line, rec) => serverRecords.push(rec));
+
+    let activeStream: SseStreamContext | null = null;
+    const onCloseSpy = vi.fn();
+    let resolveOpened!: () => void;
+    const streamOpened = new Promise<void>((r) => {
+      resolveOpened = r;
+    });
+
+    const registry = new SseStreamRegistry({
+      maxGlobalStreams: 10,
+      maxPerIpStreams: 4,
+      keepaliveIntervalMs: 25,
+    });
+
+    const started = await startTestServer({
+      distDir,
+      sseStreamRegistry: registry,
+      sseRoutes: {
+        "/api/stream": (stream) => {
+          activeStream = stream;
+          stream.onClose(onCloseSpy);
+          stream.sendEvent("connected", { ok: true });
+          resolveOpened();
+        },
+      },
+    });
+    activeServer = started.server;
+
+    let clientReq: ReturnType<typeof httpRequest> | null = null;
+    try {
+      clientReq = await new Promise<ReturnType<typeof httpRequest>>(
+        (resolveConnected, rejectConnected) => {
+          const req = httpRequest(
+            {
+              hostname: "127.0.0.1",
+              port: started.port,
+              path: "/api/stream",
+              method: "GET",
+              headers: { "X-Forwarded-For": "198.51.100.55" },
+            },
+            (res) => {
+              res.setEncoding("utf8");
+              res.once("data", () => {
+                resolveConnected(req);
+              });
+            },
+          );
+          req.on("error", (err) => {
+            if (!req.destroyed) {
+              rejectConnected(err);
+            }
+          });
+          req.end();
+        },
+      );
+
+      await streamOpened;
+      expect(activeStream).not.toBeNull();
+      const stream = activeStream as unknown as SseStreamContext;
+      expect(registry.activeCount).toBe(1);
+      expect(stream.res.listenerCount("close")).toBeGreaterThanOrEqual(1);
+      expect(stream.req.listenerCount("error")).toBeGreaterThanOrEqual(1);
+      expect(stream.res.listenerCount("error")).toBeGreaterThanOrEqual(1);
+
+      // Simulate a dead socket where res.destroyed becomes true without firing res.on("close")
+      Object.defineProperty(stream.res, "destroyed", {
+        value: true,
+        configurable: true,
+      });
+
+      await vi.waitFor(() => {
+        expect(registry.activeCount).toBe(0);
+      });
+
+      expect(registry.getIpStreamCount("198.51.100.55")).toBe(0);
+      expect(onCloseSpy).toHaveBeenCalledTimes(1);
+      expect(stream.isClosed()).toBe(true);
+      expect(stream.res.listenerCount("close")).toBe(0);
+      expect(stream.req.listenerCount("error")).toBe(0);
+      expect(stream.res.listenerCount("error")).toBe(0);
+
+      // Racing write, close event, handler close, and shutdown must remain strictly idempotent
+      expect(stream.write("data: after-dead\n\n")).toBe(false);
+      stream.res.emit("close");
+      stream.close();
+      expect(registry.closeAllForShutdown("SIGTERM")).toBe(0);
+      expect(onCloseSpy).toHaveBeenCalledTimes(1);
+
+      const snapshot = registry.getMetricsSnapshot();
+      expect(snapshot).toEqual({
+        activeStreams: 0,
+        maxGlobalStreams: 10,
+        maxPerIpStreams: 4,
+        utilizationPercent: 0,
+        openedStreams: 1,
+        globalRejections: 0,
+        perIpRejections: 0,
+        drainingRejections: 0,
+        deadSocketCleanups: 1,
+      });
+
+      const closeLogs = serverRecords.filter(
+        (rec) => rec.event === "server.sse" && rec.action === "close",
+      );
+      expect(closeLogs).toHaveLength(1);
+      expect(closeLogs[0]).toMatchObject({
+        event: "server.sse",
+        action: "close",
+        reason: "keepalive_dead_socket",
+        activeStreams: 0,
+      });
+      const closeLog = closeLogs[0];
+      expect(
+        closeLog?.event === "server.sse" ? closeLog.durationMs : undefined,
+      ).toBeGreaterThanOrEqual(0);
+      expect(JSON.stringify(closeLogs)).not.toContain("198.51.100.55");
+    } finally {
+      clientReq?.destroy();
+    }
+  });
+
+  it("cleans up dead sockets detected during writeChunk when res.writableEnded is true before closed is set", async () => {
+    const distDir = createFixtureDist();
+    tempDirs.push(distDir);
+    const serverRecords: ServerLogRecord[] = [];
+    setServerLogSinkForTests((_line, rec) => serverRecords.push(rec));
+
+    let activeStream: SseStreamContext | null = null;
+    const onCloseSpy = vi.fn();
+    let resolveOpened!: () => void;
+    const streamOpened = new Promise<void>((r) => {
+      resolveOpened = r;
+    });
+
+    const registry = new SseStreamRegistry({
+      maxGlobalStreams: 10,
+      maxPerIpStreams: 4,
+      keepaliveIntervalMs: 0,
+    });
+
+    const started = await startTestServer({
+      distDir,
+      sseStreamRegistry: registry,
+      sseRoutes: {
+        "/api/stream": (stream) => {
+          activeStream = stream;
+          stream.onClose(onCloseSpy);
+          stream.sendEvent("connected", { ok: true });
+          resolveOpened();
+        },
+      },
+    });
+    activeServer = started.server;
+
+    let clientReq: ReturnType<typeof httpRequest> | null = null;
+    try {
+      clientReq = await new Promise<ReturnType<typeof httpRequest>>(
+        (resolveConnected, rejectConnected) => {
+          const req = httpRequest(
+            {
+              hostname: "127.0.0.1",
+              port: started.port,
+              path: "/api/stream",
+              method: "GET",
+              headers: { "X-Forwarded-For": "198.51.100.66" },
+            },
+            (res) => {
+              res.setEncoding("utf8");
+              res.once("data", () => {
+                resolveConnected(req);
+              });
+            },
+          );
+          req.on("error", (err) => {
+            if (!req.destroyed) {
+              rejectConnected(err);
+            }
+          });
+          req.end();
+        },
+      );
+
+      await streamOpened;
+      const stream = activeStream as unknown as SseStreamContext;
+      expect(registry.activeCount).toBe(1);
+
+      // Simulate ended response before closed flag is set
+      Object.defineProperty(stream.res, "writableEnded", {
+        value: true,
+        configurable: true,
+      });
+
+      expect(stream.write("data: ping\n\n")).toBe(false);
+      // Repeated write must be a no-op
+      expect(stream.write("data: ping-2\n\n")).toBe(false);
+
+      expect(registry.activeCount).toBe(0);
+      expect(registry.getIpStreamCount("198.51.100.66")).toBe(0);
+      expect(onCloseSpy).toHaveBeenCalledTimes(1);
+      expect(stream.res.listenerCount("close")).toBe(0);
+      expect(stream.req.listenerCount("error")).toBe(0);
+      expect(stream.res.listenerCount("error")).toBe(0);
+      expect(registry.getMetricsSnapshot().deadSocketCleanups).toBe(1);
+
+      const closeLogs = serverRecords.filter(
+        (rec) => rec.event === "server.sse" && rec.action === "close",
+      );
+      expect(closeLogs).toHaveLength(1);
+      expect(closeLogs[0]).toMatchObject({
+        event: "server.sse",
+        action: "close",
+        reason: "write_closed_socket",
+        activeStreams: 0,
+      });
+      const closeLog = closeLogs[0];
+      expect(
+        closeLog?.event === "server.sse" ? closeLog.durationMs : undefined,
+      ).toBeGreaterThanOrEqual(0);
+    } finally {
+      clientReq?.destroy();
+    }
+  });
+
+  it("wires sseStreamRegistry telemetry into /api/health and /api/ready logs including rejection counters without exposing raw IPs", async () => {
+    const distDir = createFixtureDist();
+    tempDirs.push(distDir);
+    const healthLogs: HealthLogRecord[] = [];
+    setHealthLogSinkForTests((_line, rec) => healthLogs.push(rec));
+
+    let draining = false;
+    const registry = new SseStreamRegistry({
+      maxGlobalStreams: 2,
+      maxPerIpStreams: 1,
+      keepaliveIntervalMs: 0,
+    });
+
+    const started = await startTestServer({
+      distDir,
+      isDraining: () => draining,
+      sseStreamRegistry: registry,
+      sseRoutes: {
+        "/api/stream": (stream) => {
+          stream.sendEvent("connected", { ok: true });
+        },
+      },
+    });
+    activeServer = started.server;
+
+    const openClient = (ip: string) =>
+      new Promise<ReturnType<typeof httpRequest>>((resolveClient, rejectClient) => {
+        const req = httpRequest(
+          {
+            hostname: "127.0.0.1",
+            port: started.port,
+            path: "/api/stream",
+            method: "GET",
+            headers: { "X-Forwarded-For": ip },
+          },
+          (res) => {
+            res.setEncoding("utf8");
+            res.once("data", () => resolveClient(req));
+          },
+        );
+        req.on("error", (err) => {
+          if (!req.destroyed) rejectClient(err);
+        });
+        req.end();
+      });
+
+    const client1 = await openClient("203.0.113.101");
+    const client2 = await openClient("203.0.113.102");
+    try {
+      // Trigger global rejection (503) since global cap = 2 is full
+      const globalReject = await requestRaw(started.port, "/api/stream", {
+        headers: { "X-Forwarded-For": "203.0.113.103" },
+      });
+      expect(globalReject.status).toBe(503);
+
+      // Free 1 slot, then trigger per-IP rejection (429) for IP 1
+      client2.destroy();
+      await vi.waitFor(() => {
+        expect(registry.activeCount).toBe(1);
+      });
+      const perIpReject = await requestRaw(started.port, "/api/stream", {
+        headers: { "X-Forwarded-For": "203.0.113.101" },
+      });
+      expect(perIpReject.status).toBe(429);
+
+      // Probe /api/health and /api/ready while healthy
+      const healthRes = await fetch(`${started.baseUrl}/api/health`);
+      expect(healthRes.status).toBe(200);
+      const readyRes = await fetch(`${started.baseUrl}/api/ready`);
+      expect(readyRes.status).toBe(200);
+
+      // Trigger draining rejection (503), then probe /api/health (200) and /api/ready (503)
+      draining = true;
+      const drainingReject = await requestRaw(started.port, "/api/stream", {
+        headers: { "X-Forwarded-For": "203.0.113.104" },
+      });
+      expect(drainingReject.status).toBe(503);
+
+      const healthDrainingRes = await fetch(`${started.baseUrl}/api/health`);
+      expect(healthDrainingRes.status).toBe(200);
+      const readyDrainingRes = await fetch(`${started.baseUrl}/api/ready`);
+      expect(readyDrainingRes.status).toBe(503);
+
+      expect(healthLogs).toHaveLength(4);
+      expect(healthLogs[0]).toMatchObject({
+        event: "health.check",
+        status: 200,
+        activeStreams: 1,
+        maxGlobalStreams: 2,
+        maxPerIpStreams: 1,
+        streamUtilizationPercent: 50,
+        sseOpenedStreams: 2,
+        sseGlobalRejections: 1,
+        ssePerIpRejections: 1,
+        sseDrainingRejections: 0,
+        sseDeadSocketCleanups: 0,
+      });
+      expect(healthLogs[1]).toMatchObject({
+        event: "ready.check",
+        status: 200,
+        activeStreams: 1,
+        maxGlobalStreams: 2,
+        maxPerIpStreams: 1,
+        streamUtilizationPercent: 50,
+        sseOpenedStreams: 2,
+        sseGlobalRejections: 1,
+        ssePerIpRejections: 1,
+        sseDrainingRejections: 0,
+        sseDeadSocketCleanups: 0,
+      });
+      expect(healthLogs[2]).toMatchObject({
+        event: "health.check",
+        status: 200,
+        sseDrainingRejections: 1,
+      });
+      expect(healthLogs[3]).toMatchObject({
+        event: "ready.check",
+        status: 503,
+        draining: true,
+        sseDrainingRejections: 1,
+      });
+
+      const serializedHealthLogs = JSON.stringify(healthLogs);
+      expect(serializedHealthLogs).not.toContain("203.0.113.101");
+      expect(serializedHealthLogs).not.toContain("203.0.113.102");
+      expect(serializedHealthLogs).not.toContain("203.0.113.103");
+      expect(serializedHealthLogs).not.toContain("203.0.113.104");
+    } finally {
+      client1.destroy();
+      client2.destroy();
+      await vi.waitFor(() => {
+        expect(registry.activeCount).toBe(0);
+      });
+    }
+  });
+
+  it("reports exact closedStreams in server.shutdown logs for both non-listening and timed-out shutdown paths", async () => {
+    const distDir = createFixtureDist();
+    tempDirs.push(distDir);
+    const serverRecords: ServerLogRecord[] = [];
+    setServerLogSinkForTests((_line, rec) => serverRecords.push(rec));
+
+    // 1. Non-listening server path
+    const nonListeningRegistry = new SseStreamRegistry({ keepaliveIntervalMs: 0 });
+    const nonListeningServer = createAppServer({
+      distDir,
+      sseStreamRegistry: nonListeningRegistry,
+    });
+    const fakeProcess1 = new EventEmitter();
+    const exitSpy1 = vi.fn();
+    const lifecycle1 = registerServerLifecycle(nonListeningServer, {
+      processTarget: fakeProcess1,
+      exit: exitSpy1,
+      sseStreamRegistry: nonListeningRegistry,
+    });
+    try {
+      await lifecycle1.shutdown("SIGTERM", 0);
+      expect(exitSpy1).toHaveBeenCalledWith(0);
+      expect(
+        serverRecords.some(
+          (r) =>
+            r.event === "server.shutdown" &&
+            "timedOut" in r &&
+            r.timedOut === false &&
+            r.closedStreams === 0,
         ),
       ).toBe(true);
     } finally {
-      lifecycle.dispose();
+      lifecycle1.dispose();
+    }
+
+    // 2. Listening server timeout path with an active SSE stream
+    serverRecords.length = 0;
+    const timeoutRegistry = new SseStreamRegistry({ keepaliveIntervalMs: 0 });
+    const started = await startTestServer({
+      distDir,
+      sseStreamRegistry: timeoutRegistry,
+      sseRoutes: {
+        "/api/stream": (stream) => {
+          stream.sendEvent("ready", { ok: true });
+        },
+      },
+    });
+    activeServer = started.server;
+
+    // Override server.close so it never invokes its callback, forcing the shutdown timeout branch
+    const originalClose = started.server.close.bind(started.server);
+    vi.spyOn(started.server, "close").mockImplementation(() => started.server);
+
+    const fakeProcess2 = new EventEmitter();
+    const exitSpy2 = vi.fn();
+    const lifecycle2 = registerServerLifecycle(started.server, {
+      processTarget: fakeProcess2,
+      shutdownTimeoutMs: 40,
+      exit: exitSpy2,
+      sseStreamRegistry: timeoutRegistry,
+    });
+
+    let clientReq: ReturnType<typeof httpRequest> | null = null;
+    try {
+      clientReq = await new Promise<ReturnType<typeof httpRequest>>(
+        (resolveConnected, rejectConnected) => {
+          const req = httpRequest(
+            {
+              hostname: "127.0.0.1",
+              port: started.port,
+              path: "/api/stream",
+              method: "GET",
+            },
+            (res) => {
+              res.setEncoding("utf8");
+              res.once("data", () => resolveConnected(req));
+            },
+          );
+          req.on("error", (err) => {
+            if (!req.destroyed) rejectConnected(err);
+          });
+          req.end();
+        },
+      );
+
+      expect(timeoutRegistry.activeCount).toBe(1);
+      await lifecycle2.shutdown("SIGTERM", 0);
+      expect(exitSpy2).toHaveBeenCalledWith(1);
+      expect(timeoutRegistry.activeCount).toBe(0);
+      expect(
+        serverRecords.some(
+          (r) =>
+            r.event === "server.shutdown" &&
+            "timedOut" in r &&
+            r.timedOut === true &&
+            r.closedStreams === 1,
+        ),
+      ).toBe(true);
+    } finally {
+      clientReq?.destroy();
+      lifecycle2.dispose();
+      vi.restoreAllMocks();
+      await new Promise<void>((resolveClose) => {
+        originalClose(() => resolveClose());
+      });
       activeServer = null;
     }
   });
