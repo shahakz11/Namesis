@@ -87,7 +87,6 @@ import {
   resolveResultsAutoAdvanceSec,
 } from "@/types";
 import { announceAssertive, announcePolite } from "../announcer";
-import type { ToastOptions } from "../app";
 import { applyUiLocaleAttributes, isolateUiLocaleText } from "../bidi";
 import {
   createPlayerAvatarBadge,
@@ -129,12 +128,14 @@ import {
   syncToggleButton,
   transferFocusIfContained,
 } from "../dom";
-import { avatarPickerLoader, constraintsLoader } from "../lazyModules";
+import { avatarPickerLoader } from "../loaders/componentLoaders";
+import { constraintsLoader } from "../loaders/engineLoaders";
 import {
   createShareActionRow,
   type ShareActionRowHandle,
   type ShareIntentPayload,
 } from "../shareIntents";
+import type { ToastOptions } from "../toastController";
 
 function formatPlayersHeading(count: number, maxPlayers?: number): string {
   return maxPlayers != null

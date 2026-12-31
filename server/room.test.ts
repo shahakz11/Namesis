@@ -21,6 +21,7 @@ import handler, {
   CLIENT_POLL_RATE_WINDOW_MS,
   CLIENT_REGISTER_RATE_WINDOW_MS,
   CLIENT_SEND_RATE_WINDOW_MS,
+  CLOSED_ROOM_TOMBSTONE_TTL_MS,
   DIAGNOSTIC_WARN_COOLDOWN_MS,
   getRelayOperationalCounters,
   getRoomStoreHealthMetadata,
@@ -8016,5 +8017,166 @@ describe("BlobStoreLike batch operations, fallback wrappers, and multi-instance 
       instanceA.resetMemoryStoreForTests();
       instanceB.resetMemoryStoreForTests();
     }
+  });
+});
+
+describe("closed-room tombstones and HTTP 410 ROOM_CLOSED", () => {
+  beforeEach(() => {
+    resetMemoryStoreForTests();
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    resetMemoryStoreForTests();
+  });
+
+  it("returns HTTP 410 ROOM_CLOSED on client_poll, client_send, and host_poll after host_close until tombstone TTL expires, then 404 ROOM_NOT_FOUND", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-06-01T12:00:00Z"));
+
+    const code = "TMB01";
+    const hostToken = "host-token-tmb01";
+    expect((await post({ action: "host_open", code, hostToken }, "203.0.113.10")).status).toBe(200);
+
+    const joinRes = await post(
+      {
+        action: "client_send",
+        code,
+        senderId: "sender_guest",
+        payload: { type: "JOIN", playerId: "p_guest", nickname: "Guest" },
+      },
+      "203.0.113.11",
+    );
+    expect(joinRes.status).toBe(200);
+    const clientToken = String(joinRes.data["clientToken"] ?? "");
+    expect(clientToken.length).toBeGreaterThan(0);
+
+    // Host closes room with no eligible polled takeover guest -> writes closed tombstone
+    const closeRes = await post({ action: "host_close", code, hostToken }, "203.0.113.10");
+    expect(closeRes.status).toBe(200);
+    expect(closeRes.data).toEqual({ ok: true, closed: true });
+    expect(listMemoryStoreKeysForTests(`room:${code}:`)).toEqual([]);
+    expect(listMemoryStoreKeysForTests("closed:")).toContain(`closed:${code}`);
+
+    // Subsequent client_poll, client_send, and host_poll receive HTTP 410 ROOM_CLOSED
+    const pollAfterClose = await post(
+      { action: "client_poll", code, senderId: "sender_guest", clientToken },
+      "203.0.113.11",
+    );
+    expect(pollAfterClose.status).toBe(410);
+    expect(pollAfterClose.data).toEqual({ ok: false, error: "ROOM_CLOSED" });
+
+    const sendAfterClose = await post(
+      {
+        action: "client_send",
+        code,
+        senderId: "sender_guest",
+        clientToken,
+        payload: { type: "SUBMIT_GUESS", playerId: "p_guest", round: 1, guess: "נועה" },
+      },
+      "203.0.113.11",
+    );
+    expect(sendAfterClose.status).toBe(410);
+    expect(sendAfterClose.data).toEqual({ ok: false, error: "ROOM_CLOSED" });
+
+    const hostPollAfterClose = await post(
+      { action: "host_poll", code, hostToken, afterSeq: 0 },
+      "203.0.113.10",
+    );
+    expect(hostPollAfterClose.status).toBe(410);
+    expect(hostPollAfterClose.data).toEqual({ ok: false, error: "ROOM_CLOSED" });
+
+    // Just before TTL expiry: still 410 ROOM_CLOSED
+    vi.advanceTimersByTime(CLOSED_ROOM_TOMBSTONE_TTL_MS - 1_000);
+    const stillClosed = await post(
+      { action: "client_poll", code, senderId: "sender_guest", clientToken },
+      "203.0.113.11",
+    );
+    expect(stillClosed.status).toBe(410);
+    expect(stillClosed.data).toEqual({ ok: false, error: "ROOM_CLOSED" });
+
+    // After TTL expires: tombstone is cleared and endpoints return 404 ROOM_NOT_FOUND
+    vi.advanceTimersByTime(1_000);
+    const afterExpiryClientPoll = await post(
+      { action: "client_poll", code, senderId: "sender_guest", clientToken },
+      "203.0.113.11",
+    );
+    expect(afterExpiryClientPoll.status).toBe(404);
+    expect(afterExpiryClientPoll.data).toEqual({ ok: false, error: "ROOM_NOT_FOUND" });
+    expect(listMemoryStoreKeysForTests("closed:")).not.toContain(`closed:${code}`);
+
+    const afterExpiryHostPoll = await post(
+      { action: "host_poll", code, hostToken, afterSeq: 0 },
+      "203.0.113.10",
+    );
+    expect(afterExpiryHostPoll.status).toBe(404);
+    expect(afterExpiryHostPoll.data).toEqual({ ok: false, error: "ROOM_NOT_FOUND" });
+  });
+
+  it("writes a tombstone on host_leave with no eligible guests and clears it when the room code opens again", async () => {
+    const code = "TMB02";
+    const hostToken = "host-token-tmb02";
+    expect((await post({ action: "host_open", code, hostToken }, "203.0.113.20")).status).toBe(200);
+
+    const leaveRes = await post({ action: "host_leave", code, hostToken }, "203.0.113.20");
+    expect(leaveRes.status).toBe(200);
+    expect(leaveRes.data).toEqual({ ok: true, closed: true });
+    expect(listMemoryStoreKeysForTests("closed:")).toContain(`closed:${code}`);
+
+    const pollClosed = await post(
+      { action: "host_poll", code, hostToken, afterSeq: 0 },
+      "203.0.113.20",
+    );
+    expect(pollClosed.status).toBe(410);
+    expect(pollClosed.data).toEqual({ ok: false, error: "ROOM_CLOSED" });
+
+    // Re-opening the same code clears the tombstone
+    const reopenRes = await post(
+      { action: "host_open", code, hostToken: "host-token-tmb02-new" },
+      "203.0.113.21",
+    );
+    expect(reopenRes.status).toBe(200);
+    expect(listMemoryStoreKeysForTests("closed:")).not.toContain(`closed:${code}`);
+
+    const pollActive = await post(
+      { action: "host_poll", code, hostToken: "host-token-tmb02-new", afterSeq: 0 },
+      "203.0.113.21",
+    );
+    expect(pollActive.status).toBe(200);
+  });
+
+  it("returns 404 ROOM_NOT_FOUND (not 410) when memory store is cleared to simulate a container restart", async () => {
+    const code = "RST01";
+    const hostToken = "host-token-rst01";
+    expect((await post({ action: "host_open", code, hostToken }, "203.0.113.30")).status).toBe(200);
+
+    const joinRes = await post(
+      {
+        action: "client_send",
+        code,
+        senderId: "sender_rst",
+        payload: { type: "JOIN", playerId: "p_rst", nickname: "RestartGuest" },
+      },
+      "203.0.113.31",
+    );
+    expect(joinRes.status).toBe(200);
+    const clientToken = String(joinRes.data["clientToken"] ?? "");
+
+    // Simulate relay container restart (clears memoryStoreMap without writing any tombstone)
+    resetMemoryStoreForTests();
+
+    const hostPoll = await post(
+      { action: "host_poll", code, hostToken, afterSeq: 0 },
+      "203.0.113.30",
+    );
+    expect(hostPoll.status).toBe(404);
+    expect(hostPoll.data).toEqual({ ok: false, error: "ROOM_NOT_FOUND" });
+
+    const clientPoll = await post(
+      { action: "client_poll", code, senderId: "sender_rst", clientToken },
+      "203.0.113.31",
+    );
+    expect(clientPoll.status).toBe(404);
+    expect(clientPoll.data).toEqual({ ok: false, error: "ROOM_NOT_FOUND" });
   });
 });

@@ -12,7 +12,7 @@ import {
 import type { NameInsights } from "../data/nameInsights";
 import { getActiveAnnouncerElement, mountAnnouncerScope } from "./announcer";
 import { mountNamesisApp } from "./app";
-import { nameInsightsDataLoader } from "./lazyModules";
+import { nameInsightsDataLoader } from "./loaders/engineLoaders";
 import { createLobbyScreen } from "./screens/lobby";
 import { createResultsScreen } from "./screens/results";
 

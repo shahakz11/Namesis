@@ -12,6 +12,7 @@ import { extname, join, normalize, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { brotliCompress, gzip, constants as zlibConstants } from "node:zlib";
+import { extractClientIpFromHeaders } from "./clientIp.js";
 import handleHealthRequest, { handleReadyRequest } from "./health.js";
 import {
   type ActiveLogLevel,
@@ -24,6 +25,7 @@ import {
 } from "./logger.js";
 import {
   checkRelayHashSaltConfiguration,
+  hashRelayIdentifier,
   mapResponseLogLevel,
   resolveRequestId,
   sanitizeErrorMessage,
@@ -127,9 +129,12 @@ function isCompressibleExtension(ext: string): boolean {
   return COMPRESSIBLE_EXTENSIONS.has(ext.toLowerCase());
 }
 
-function isCompressibleContentType(contentType: string | null): boolean {
+export function isCompressibleContentType(contentType: string | null): boolean {
   if (!contentType) return false;
   const mediaType = contentType.split(";", 1)[0]?.trim().toLowerCase() ?? "";
+  if (mediaType === "text/event-stream") {
+    return false;
+  }
   return (
     mediaType === "application/json" ||
     mediaType === "application/javascript" ||
@@ -410,6 +415,11 @@ function applySecurityHeaders(res: ServerResponse): void {
 export const DEFAULT_MAX_BODY_BYTES = 16 * 1024; // 16 KiB
 const DEFAULT_SHUTDOWN_TIMEOUT_MS = 10_000;
 const DEFAULT_INDEX_HTML_CHECK_CACHE_MS = 5_000;
+const DEFAULT_SSE_MAX_GLOBAL_STREAMS = 200;
+const DEFAULT_SSE_MAX_PER_IP_STREAMS = 8;
+const DEFAULT_SSE_KEEPALIVE_INTERVAL_MS = 25_000;
+const DEFAULT_SSE_RECONNECT_RETRY_MS = 1_500;
+const SSE_KEEPALIVE_FRAME = ": keepalive\n\n";
 
 interface ServerRequestLogRecord {
   readonly timestamp: string;
@@ -450,7 +460,26 @@ interface ServerLifecycleLogRecord {
   readonly errorMessage?: string;
 }
 
-export type ServerLogRecord = ServerRequestLogRecord | ServerLifecycleLogRecord;
+interface ServerStreamLogRecord {
+  readonly timestamp: string;
+  readonly level: ActiveLogLevel;
+  readonly severity: CloudLogSeverity;
+  readonly message: string;
+  readonly event: "server.sse";
+  readonly requestId: string;
+  readonly method: string;
+  readonly path: string;
+  readonly action: "open" | "close" | "shutdown_close" | "error";
+  readonly ok: boolean;
+  readonly activeStreams: number;
+  readonly ipHash: string;
+  readonly reason?: string;
+  readonly errorName?: string;
+  readonly errorMessage?: string;
+}
+
+export type ServerLogRecord =
+  ServerRequestLogRecord | ServerLifecycleLogRecord | ServerStreamLogRecord;
 
 type ServerLogSink = (line: string, record: ServerLogRecord) => void;
 
@@ -824,6 +853,448 @@ async function handleDirectJsonApiHandler(
   res.end(responseBuffer);
 }
 
+interface SseStreamRegistryOptions {
+  readonly maxGlobalStreams?: number;
+  readonly maxPerIpStreams?: number;
+  readonly keepaliveIntervalMs?: number;
+  readonly reconnectRetryMs?: number;
+}
+
+export interface SseStreamContext {
+  readonly req: IncomingMessage;
+  readonly res: ServerResponse;
+  readonly requestId: string;
+  readonly pathname: string;
+  readonly searchParams: URLSearchParams;
+  readonly clientIp: string;
+  readonly write: (chunk: string) => boolean;
+  readonly sendEvent: (
+    event: string,
+    data: string | Record<string, unknown>,
+    options?: { readonly id?: string; readonly retryMs?: number },
+  ) => boolean;
+  readonly sendComment: (comment: string) => boolean;
+  readonly close: () => void;
+  readonly isClosed: () => boolean;
+  readonly onClose: (listener: () => void) => void;
+}
+
+export type SseRouteHandler = (stream: SseStreamContext) => void | Promise<void>;
+
+interface RegisteredSseStream {
+  readonly requestId: string;
+  readonly ipKey: string;
+  readonly ipHash: string;
+  readonly path: string;
+  readonly res: ServerResponse;
+  readonly write: (chunk: string) => boolean;
+  readonly closeForShutdown: (reconnectFrame: string, reason: string) => void;
+}
+
+function sanitizeSseFieldLine(value: string): string {
+  return value.replace(/[\r\n]+/g, " ").trim();
+}
+
+function formatSseEventFrame(
+  event: string,
+  data: string | Record<string, unknown>,
+  options?: { readonly id?: string; readonly retryMs?: number },
+): string {
+  const lines: string[] = [];
+  const safeEvent = sanitizeSseFieldLine(event);
+  if (safeEvent.length > 0) {
+    lines.push(`event: ${safeEvent}`);
+  }
+  if (options?.id !== undefined) {
+    const safeId = sanitizeSseFieldLine(options.id);
+    if (safeId.length > 0) {
+      lines.push(`id: ${safeId}`);
+    }
+  }
+  if (options?.retryMs !== undefined && Number.isFinite(options.retryMs) && options.retryMs >= 0) {
+    lines.push(`retry: ${Math.trunc(options.retryMs)}`);
+  }
+  const serialized = typeof data === "string" ? data : JSON.stringify(data);
+  const dataLines = serialized.split(/\r?\n/);
+  for (const line of dataLines) {
+    lines.push(`data: ${line}`);
+  }
+  return `${lines.join("\n")}\n\n`;
+}
+
+export class SseStreamRegistry {
+  private readonly activeStreams = new Set<RegisteredSseStream>();
+  private readonly perIpCounts = new Map<string, number>();
+  private keepaliveTimer: ReturnType<typeof setInterval> | null = null;
+  readonly maxGlobalStreams: number;
+  readonly maxPerIpStreams: number;
+  readonly keepaliveIntervalMs: number;
+  readonly reconnectRetryMs: number;
+
+  constructor(options?: SseStreamRegistryOptions) {
+    this.maxGlobalStreams = Math.max(
+      1,
+      Math.trunc(options?.maxGlobalStreams ?? DEFAULT_SSE_MAX_GLOBAL_STREAMS),
+    );
+    this.maxPerIpStreams = Math.max(
+      1,
+      Math.trunc(options?.maxPerIpStreams ?? DEFAULT_SSE_MAX_PER_IP_STREAMS),
+    );
+    this.keepaliveIntervalMs = Math.max(
+      0,
+      Math.trunc(options?.keepaliveIntervalMs ?? DEFAULT_SSE_KEEPALIVE_INTERVAL_MS),
+    );
+    this.reconnectRetryMs = Math.max(
+      0,
+      Math.trunc(options?.reconnectRetryMs ?? DEFAULT_SSE_RECONNECT_RETRY_MS),
+    );
+  }
+
+  get activeCount(): number {
+    return this.activeStreams.size;
+  }
+
+  getIpStreamCount(ipKey: string): number {
+    return this.perIpCounts.get(ipKey) ?? 0;
+  }
+
+  checkCapacity(ipKey: string): "ok" | "global_limit" | "per_ip_limit" {
+    if (this.activeStreams.size >= this.maxGlobalStreams) {
+      return "global_limit";
+    }
+    if ((this.perIpCounts.get(ipKey) ?? 0) >= this.maxPerIpStreams) {
+      return "per_ip_limit";
+    }
+    return "ok";
+  }
+
+  register(stream: RegisteredSseStream): void {
+    if (this.activeStreams.has(stream)) {
+      return;
+    }
+    this.activeStreams.add(stream);
+    this.perIpCounts.set(stream.ipKey, (this.perIpCounts.get(stream.ipKey) ?? 0) + 1);
+    this.ensureKeepaliveTimer();
+  }
+
+  unregister(stream: RegisteredSseStream): boolean {
+    if (!this.activeStreams.delete(stream)) {
+      return false;
+    }
+    const nextCount = (this.perIpCounts.get(stream.ipKey) ?? 1) - 1;
+    if (nextCount <= 0) {
+      this.perIpCounts.delete(stream.ipKey);
+    } else {
+      this.perIpCounts.set(stream.ipKey, nextCount);
+    }
+    if (this.activeStreams.size === 0) {
+      this.stopKeepaliveTimer();
+    }
+    return true;
+  }
+
+  closeAllForShutdown(reason = "SIGTERM"): number {
+    this.stopKeepaliveTimer();
+    const snapshot = [...this.activeStreams];
+    if (snapshot.length === 0) {
+      return 0;
+    }
+    const reconnectFrame = formatSseEventFrame(
+      "reconnect",
+      { reason: "server_shutdown" },
+      { retryMs: this.reconnectRetryMs },
+    );
+    for (const stream of snapshot) {
+      stream.closeForShutdown(reconnectFrame, reason);
+    }
+    return snapshot.length;
+  }
+
+  private ensureKeepaliveTimer(): void {
+    if (this.keepaliveTimer !== null || this.keepaliveIntervalMs <= 0) {
+      return;
+    }
+    this.keepaliveTimer = setInterval(() => {
+      for (const stream of [...this.activeStreams]) {
+        if (
+          stream.res.writableEnded ||
+          stream.res.destroyed ||
+          !stream.write(SSE_KEEPALIVE_FRAME)
+        ) {
+          this.unregister(stream);
+        }
+      }
+    }, this.keepaliveIntervalMs);
+    this.keepaliveTimer.unref?.();
+  }
+
+  private stopKeepaliveTimer(): void {
+    if (this.keepaliveTimer !== null) {
+      clearInterval(this.keepaliveTimer);
+      this.keepaliveTimer = null;
+    }
+  }
+}
+
+const serverStreamRegistries = new WeakMap<Server, SseStreamRegistry>();
+
+async function handleSseStreamRoute(
+  req: IncomingMessage,
+  res: ServerResponse,
+  pathname: string,
+  searchParams: URLSearchParams,
+  requestId: string,
+  handler: SseRouteHandler,
+  options: {
+    readonly isDraining: () => boolean;
+    readonly streamRegistry: SseStreamRegistry;
+    readonly allowedMethods?: readonly string[];
+  },
+): Promise<void> {
+  const method = (req.method ?? "GET").toUpperCase();
+  const allowedMethods = options.allowedMethods ?? ["GET"];
+  if (!allowedMethods.includes(method)) {
+    sendEarlyApiRejection(req, res, 405, "METHOD_NOT_ALLOWED", requestId, pathname, {
+      Allow: allowedMethods.join(", "),
+    });
+    return;
+  }
+
+  if (options.isDraining()) {
+    sendEarlyApiRejection(req, res, 503, "SERVER_DRAINING", requestId, pathname, {
+      "Retry-After": "2",
+    });
+    return;
+  }
+
+  const clientIp = extractClientIpFromHeaders(req.headers, {
+    ip: req.socket.remoteAddress ?? undefined,
+  });
+  const capacity = options.streamRegistry.checkCapacity(clientIp);
+  if (capacity === "global_limit") {
+    sendEarlyApiRejection(req, res, 503, "SSE_CAPACITY_EXCEEDED", requestId, pathname, {
+      "Retry-After": "5",
+    });
+    return;
+  }
+  if (capacity === "per_ip_limit") {
+    sendEarlyApiRejection(req, res, 429, "SSE_TOO_MANY_STREAMS", requestId, pathname, {
+      "Retry-After": "5",
+    });
+    return;
+  }
+
+  // Disable per-request Node timeouts and Nagle buffering for long-lived SSE streams.
+  req.setTimeout(0);
+  res.setTimeout(0);
+  req.socket?.setTimeout?.(0);
+  req.socket?.setNoDelay?.(true);
+
+  applySecurityHeaders(res);
+  res.removeHeader("Content-Encoding");
+  res.removeHeader("Content-Length");
+  res.statusCode = 200;
+  res.setHeader("Content-Type", "text/event-stream");
+  res.setHeader("Cache-Control", "no-cache, no-transform");
+  res.setHeader("Connection", "keep-alive");
+  res.setHeader("X-Accel-Buffering", "no");
+  res.setHeader("X-Request-Id", requestId);
+  res.flushHeaders();
+
+  const safePath = sanitizeLoggedPath(pathname);
+  const ipHash = hashRelayIdentifier("ip", clientIp);
+  const closeListeners = new Set<() => void>();
+  let closed = false;
+
+  const writeChunk = (chunk: string): boolean => {
+    if (closed || res.writableEnded || res.destroyed) {
+      return false;
+    }
+    try {
+      res.write(chunk);
+      return true;
+    } catch {
+      // benign-catch: broken client socket triggers stream cleanup
+      cleanup("write_error", false);
+      return false;
+    }
+  };
+
+  const registeredStream: RegisteredSseStream = {
+    requestId,
+    ipKey: clientIp,
+    ipHash,
+    path: safePath,
+    res,
+    write: writeChunk,
+    closeForShutdown: (reconnectFrame: string, reason: string) => {
+      if (closed) {
+        return;
+      }
+      if (!res.writableEnded && !res.destroyed) {
+        try {
+          res.write(reconnectFrame);
+        } catch {
+          // benign-catch: best-effort reconnect event before ending socket
+        }
+      }
+      cleanup(reason, true, "shutdown_close");
+    },
+  };
+
+  const detachSocketListeners = (): void => {
+    req.off("error", onStreamError);
+    res.off("close", onDisconnect);
+    res.off("error", onStreamError);
+  };
+
+  const cleanup = (
+    reason: string,
+    endResponse: boolean,
+    logAction: "close" | "shutdown_close" = "close",
+  ): void => {
+    if (closed) {
+      return;
+    }
+    closed = true;
+    detachSocketListeners();
+    options.streamRegistry.unregister(registeredStream);
+
+    if (endResponse && !res.writableEnded && !res.destroyed) {
+      try {
+        res.end();
+      } catch {
+        // benign-catch: socket may already be closed during teardown
+      }
+    }
+
+    for (const listener of [...closeListeners]) {
+      try {
+        listener();
+      } catch {
+        // benign-catch: isolate individual stream cleanup listeners
+      }
+    }
+    closeListeners.clear();
+
+    const level: ActiveLogLevel = "info";
+    if (serverLogger.shouldEmit(level)) {
+      serverLogger.emit({
+        timestamp: new Date().toISOString(),
+        level,
+        severity: mapLogLevelToSeverity(level),
+        message: `server.sse ${logAction} ${method} ${safePath} (${reason})`,
+        event: "server.sse",
+        requestId,
+        method,
+        path: safePath,
+        action: logAction,
+        ok: true,
+        activeStreams: options.streamRegistry.activeCount,
+        ipHash,
+        reason,
+      });
+    }
+  };
+
+  const onDisconnect = (): void => {
+    cleanup("client_disconnect", false);
+  };
+
+  const onStreamError = (err: Error): void => {
+    const { errorName, errorMessage } = sanitizeErrorMessage(err);
+    const level: ActiveLogLevel = "warn";
+    if (serverLogger.shouldEmit(level)) {
+      serverLogger.emit({
+        timestamp: new Date().toISOString(),
+        level,
+        severity: mapLogLevelToSeverity(level),
+        message: `server.sse error ${method} ${safePath} (${errorName}${errorMessage ? `: ${errorMessage}` : ""})`,
+        event: "server.sse",
+        requestId,
+        method,
+        path: safePath,
+        action: "error",
+        ok: false,
+        activeStreams: options.streamRegistry.activeCount,
+        ipHash,
+        errorName,
+        errorMessage,
+      });
+    }
+    cleanup("stream_error", false);
+  };
+
+  options.streamRegistry.register(registeredStream);
+  req.on("error", onStreamError);
+  res.on("close", onDisconnect);
+  res.on("error", onStreamError);
+
+  if (serverLogger.shouldEmit("info")) {
+    serverLogger.emit({
+      timestamp: new Date().toISOString(),
+      level: "info",
+      severity: mapLogLevelToSeverity("info"),
+      message: `server.sse open ${method} ${safePath}`,
+      event: "server.sse",
+      requestId,
+      method,
+      path: safePath,
+      action: "open",
+      ok: true,
+      activeStreams: options.streamRegistry.activeCount,
+      ipHash,
+    });
+  }
+
+  const streamContext: SseStreamContext = {
+    req,
+    res,
+    requestId,
+    pathname,
+    searchParams,
+    clientIp,
+    write: writeChunk,
+    sendEvent: (event, data, eventOptions) =>
+      writeChunk(formatSseEventFrame(event, data, eventOptions)),
+    sendComment: (comment) => writeChunk(`: ${sanitizeSseFieldLine(comment)}\n\n`),
+    close: () => cleanup("handler_close", true),
+    isClosed: () => closed || res.writableEnded || res.destroyed,
+    onClose: (listener) => {
+      if (closed) {
+        listener();
+        return;
+      }
+      closeListeners.add(listener);
+    },
+  };
+
+  try {
+    await handler(streamContext);
+  } catch (err) {
+    const { errorName, errorMessage } = sanitizeErrorMessage(err);
+    if (serverLogger.shouldEmit("error")) {
+      serverLogger.emit({
+        timestamp: new Date().toISOString(),
+        level: "error",
+        severity: mapLogLevelToSeverity("error"),
+        message: `server.sse error ${method} ${safePath} (${errorName}${errorMessage ? `: ${errorMessage}` : ""})`,
+        event: "server.sse",
+        requestId,
+        method,
+        path: safePath,
+        action: "error",
+        ok: false,
+        activeStreams: options.streamRegistry.activeCount,
+        ipHash,
+        errorName,
+        errorMessage,
+      });
+    }
+    cleanup("handler_error", true);
+  }
+}
+
 function sendApiNotFound(
   req: IncomingMessage,
   res: ServerResponse,
@@ -1082,6 +1553,8 @@ export interface AppServerOptions {
   readonly isDraining?: () => boolean;
   readonly checkIndexHtmlReadable?: () => Promise<boolean> | boolean;
   readonly indexHtmlCheckCacheMs?: number;
+  readonly sseStreamRegistry?: SseStreamRegistry;
+  readonly sseRoutes?: Readonly<Record<string, SseRouteHandler>>;
 }
 
 export function createAppServer(options?: AppServerOptions): Server {
@@ -1100,6 +1573,8 @@ export function createAppServer(options?: AppServerOptions): Server {
   const readFileFn: ReadFileFn = options?.fsOps?.readFile ?? options?.readFile ?? readFile;
   const accessFn = options?.fsOps?.access ?? access;
   const isDrainingFn = options?.isDraining ?? (() => false);
+  const sseStreamRegistry = options?.sseStreamRegistry ?? new SseStreamRegistry();
+  const sseRoutes = options?.sseRoutes;
   const indexHtmlPath = join(staticRoot, "index.html");
   const indexHtmlCheckCacheMs = Math.max(0, options?.indexHtmlCheckCacheMs ?? 0);
   let cachedIndexHtmlCheck: { readonly readable: boolean; readonly checkedAtMs: number } | null =
@@ -1277,7 +1752,7 @@ export function createAppServer(options?: AppServerOptions): Server {
     res.end(body);
   }
 
-  return createServer((req, res) => {
+  const server = createServer((req, res) => {
     const traceContext = parseCloudTraceContext(req.headers["x-cloud-trace-context"]);
     return runWithTraceContext(traceContext, async () => {
       const requestId = resolveRequestId(
@@ -1321,7 +1796,7 @@ export function createAppServer(options?: AppServerOptions): Server {
             requestId,
             async (webReq) => {
               const indexHtmlReadable = await checkIndexHtmlReadable();
-              return handleReadyRequest(webReq, {
+              return await handleReadyRequest(webReq, {
                 requestId,
                 isDraining: isDrainingFn,
                 isIndexHtmlReadable: () => indexHtmlReadable,
@@ -1383,6 +1858,17 @@ export function createAppServer(options?: AppServerOptions): Server {
             { allowedMethods: ["POST"], maxBodyBytes: MAX_TELEMETRY_BODY_BYTES },
           );
           return;
+        }
+
+        if (sseRoutes && Object.hasOwn(sseRoutes, pathname)) {
+          const sseHandler = sseRoutes[pathname];
+          if (sseHandler) {
+            await handleSseStreamRoute(req, res, pathname, searchParams, requestId, sseHandler, {
+              isDraining: isDrainingFn,
+              streamRegistry: sseStreamRegistry,
+            });
+            return;
+          }
         }
 
         if (pathname === "/api" || pathname.startsWith("/api/")) {
@@ -1495,6 +1981,9 @@ export function createAppServer(options?: AppServerOptions): Server {
       }
     });
   });
+
+  serverStreamRegistries.set(server, sseStreamRegistry);
+  return server;
 }
 
 interface ProcessSignalTarget {
@@ -1511,6 +2000,7 @@ interface ServerLifecycleOptions {
   readonly shutdownTimeoutMs?: number;
   readonly exit?: (code: number) => void;
   readonly onDrainingChange?: (draining: boolean) => void;
+  readonly sseStreamRegistry?: SseStreamRegistry;
 }
 
 interface ServerLifecycleController {
@@ -1542,6 +2032,7 @@ export function registerServerLifecycle(
   const shutdownTimeoutMs = Math.max(1, options?.shutdownTimeoutMs ?? DEFAULT_SHUTDOWN_TIMEOUT_MS);
   const exitFn = options?.exit ?? ((code: number) => process.exit(code));
   const onDrainingChange = options?.onDrainingChange;
+  const activeStreamRegistry = options?.sseStreamRegistry ?? serverStreamRegistries.get(server);
 
   let draining = false;
   let shutdownPromise: Promise<void> | null = null;
@@ -1637,6 +2128,7 @@ export function registerServerLifecycle(
       };
 
       if (!server.listening) {
+        activeStreamRegistry?.closeAllForShutdown(reason);
         finalize(exitCode, false);
         return;
       }
@@ -1650,6 +2142,7 @@ export function registerServerLifecycle(
       server.close((closeErr) => {
         finalize(closeErr ? 1 : exitCode, false, closeErr ?? undefined);
       });
+      activeStreamRegistry?.closeAllForShutdown(reason);
       server.closeIdleConnections?.();
     });
 
@@ -1737,11 +2230,14 @@ const isMainModule =
 
 if (isMainModule) {
   let draining = false;
+  const sseStreamRegistry = new SseStreamRegistry();
   const server = createAppServer({
     isDraining: () => draining,
     indexHtmlCheckCacheMs: DEFAULT_INDEX_HTML_CHECK_CACHE_MS,
+    sseStreamRegistry,
   });
   registerServerLifecycle(server, {
+    sseStreamRegistry,
     onDrainingChange: (nextDraining) => {
       draining = nextDraining;
     },

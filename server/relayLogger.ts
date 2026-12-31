@@ -16,7 +16,7 @@ import {
 
 export type RelayLogLevel = LogLevel;
 
-export type RelayStoreMode = "memory" | "test_override";
+export type RelayStoreMode = "memory" | "redis" | "firestore" | "test_override";
 
 export type RelayHandoffOutcome = "handoff" | "closed";
 

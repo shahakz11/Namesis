@@ -409,6 +409,8 @@ jobs:
             --region="${GCP_REGION}" \
             --allow-unauthenticated \
             --max=1 \
+            --concurrency=250 \
+            --timeout=3600s \
             --no-cpu-boost \
             --update-env-vars="GOOGLE_CLOUD_PROJECT=${GCP_PROJECT_ID}" \
             --update-secrets="RELAY_LOG_HASH_SALT=RELAY_LOG_HASH_SALT:latest" \

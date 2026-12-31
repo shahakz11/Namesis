@@ -273,7 +273,7 @@ describe("Netlify HTTPS Relay (/api/room)", () => {
     expect(keysBeforeClose.some((k) => k.startsWith("room:AB12C:inbox:"))).toBe(true);
     expect(keysBeforeClose.some((k) => k.startsWith("room:AB12C:presence:"))).toBe(true);
 
-    // 8. host_close -> deletes all partitioned keys & subsequent client_poll returns 404 ROOM_NOT_FOUND
+    // 8. host_close -> deletes all partitioned keys & subsequent client_poll returns 410 ROOM_CLOSED
     const closeRes = await post({
       action: "host_close",
       code: "AB12C",
@@ -289,8 +289,8 @@ describe("Netlify HTTPS Relay (/api/room)", () => {
       clientToken: aliceClientToken,
       afterSeq: 1,
     });
-    expect(afterClose.status).toBe(404);
-    expect(afterClose.data).toEqual({ ok: false, error: "ROOM_NOT_FOUND" });
+    expect(afterClose.status).toBe(410);
+    expect(afterClose.data).toEqual({ ok: false, error: "ROOM_CLOSED" });
   });
 
   it("wires hostTransport + clientTransport end-to-end over HTTPS Relay (JOIN, sanitized broadcast, SUBMIT_GUESS, KICKED)", async () => {
@@ -1518,9 +1518,9 @@ describe("Netlify HTTPS Relay (/api/room)", () => {
     host.dispose();
   });
 
-  it("escalates 403, 404, and consecutive 5xx host_poll failures away from ready when PeerJS is inactive, and recovers on healthy poll", async () => {
+  it("escalates 403, 410, and consecutive 5xx host_poll failures away from ready when PeerJS is inactive, and recovers on healthy poll", async () => {
     // 1. Consecutive 5xx -> reconnecting (2) -> offline (5) -> healthy 200 -> ready
-    let pollMode: "ok" | "503" | "404" | "403" = "ok";
+    let pollMode: "ok" | "503" | "404" | "410" | "403" = "ok";
     let pollCalls = 0;
 
     const controlledFetch: FetchLike = async (_input, init) => {
@@ -1538,6 +1538,11 @@ describe("Netlify HTTPS Relay (/api/room)", () => {
         if (pollMode === "404") {
           return new Response(JSON.stringify({ ok: false, error: "ROOM_NOT_FOUND" }), {
             status: 404,
+          });
+        }
+        if (pollMode === "410") {
+          return new Response(JSON.stringify({ ok: false, error: "ROOM_CLOSED" }), {
+            status: 410,
           });
         }
         if (pollMode === "403") {
@@ -1595,15 +1600,15 @@ describe("Netlify HTTPS Relay (/api/room)", () => {
     await flushAsync();
     expect(host.status).toBe("ready");
 
-    // 404 is terminal -> clears relayActive, stops polling, transitions to offline
-    pollMode = "404";
+    // 410 ROOM_CLOSED is terminal -> clears relayActive, stops polling, transitions to offline
+    pollMode = "410";
     await vi.advanceTimersByTimeAsync(200);
     await flushAsync();
     expect(host.status).toBe("offline");
-    const pollsAfter404 = pollCalls;
+    const pollsAfter410 = pollCalls;
     await vi.advanceTimersByTimeAsync(1_000);
     await flushAsync();
-    expect(pollCalls).toBe(pollsAfter404);
+    expect(pollCalls).toBe(pollsAfter410);
     host.dispose();
 
     // 2. 403 is terminal -> transitions to error and stops polling
@@ -2853,9 +2858,9 @@ describe("Netlify HTTPS Relay (/api/room)", () => {
     client.dispose();
   });
 
-  it("awaits relayPost in submitGuess and returns false on network error, 500, or 404 ROOM_NOT_FOUND", async () => {
+  it("awaits relayPost in submitGuess and returns false on network error, 500, 404 ROOM_NOT_FOUND, or 410 ROOM_CLOSED", async () => {
     const baseRelayFetch = makeRelayFetch();
-    let mode: "ok" | "network_fail" | "server_500" | "room_404" = "ok";
+    let mode: "ok" | "network_fail" | "server_500" | "room_404" | "room_410" = "ok";
     const controlledFetch: FetchLike = async (url, init) => {
       const body = typeof init?.body === "string" ? JSON.parse(init.body) : {};
       if (body.action === "client_send" && body.payload?.type === "SUBMIT_GUESS") {
@@ -2868,6 +2873,11 @@ describe("Netlify HTTPS Relay (/api/room)", () => {
         if (mode === "room_404") {
           return new Response(JSON.stringify({ ok: false, error: "ROOM_NOT_FOUND" }), {
             status: 404,
+          });
+        }
+        if (mode === "room_410") {
+          return new Response(JSON.stringify({ ok: false, error: "ROOM_CLOSED" }), {
+            status: 410,
           });
         }
       }
@@ -2936,7 +2946,7 @@ describe("Netlify HTTPS Relay (/api/room)", () => {
     mode = "ok";
     expect(await client.submitGuess(1, "עתליה")).toBe(true);
 
-    mode = "room_404";
+    mode = "room_410";
     expect(await client.submitGuess(1, "עתליה")).toBe(false);
     expect(client.status).toBe("offline");
     expect(client.reconnectState.reason).toBe("room_closed");
@@ -4310,9 +4320,9 @@ describe("Visibility-aware relay polling backoff", () => {
     host.dispose();
   });
 
-  it("HostTransport.reconnect() re-opens an expired relay room after terminal 404 using the existing roomCode and relayHostToken", async () => {
+  it("HostTransport.reconnect() re-opens an expired relay room after terminal 410 using the existing roomCode and relayHostToken", async () => {
     const baseFetch = makeRelayFetch();
-    let force404 = false;
+    let force410 = false;
     let hostOpenCalls = 0;
 
     const controlledFetch: FetchLike = async (input, init) => {
@@ -4320,9 +4330,9 @@ describe("Visibility-aware relay polling backoff", () => {
       if (body.action === "host_open") {
         hostOpenCalls += 1;
       }
-      if (body.action === "host_poll" && force404) {
-        return new Response(JSON.stringify({ ok: false, error: "ROOM_NOT_FOUND" }), {
-          status: 404,
+      if (body.action === "host_poll" && force410) {
+        return new Response(JSON.stringify({ ok: false, error: "ROOM_CLOSED" }), {
+          status: 410,
         });
       }
       return baseFetch(input, init);
@@ -4352,15 +4362,15 @@ describe("Visibility-aware relay polling backoff", () => {
     const originalToken = host.relayHostToken;
     expect(hostOpenCalls).toBe(1);
 
-    // Terminal 404 stops relay polling and sets offline
-    force404 = true;
+    // Terminal 410 stops relay polling and sets offline
+    force410 = true;
     await vi.advanceTimersByTimeAsync(200);
     await flushAsync();
     expect(host.status).toBe("offline");
 
     // Clear store so host_poll returns 404 and reconnect falls back to host_open with same code & token
     resetMemoryStoreForTests();
-    force404 = false;
+    force410 = false;
     host.reconnect();
     await flushAsync(80);
 
@@ -7592,7 +7602,7 @@ describe("Host relay-first startup with lazy PeerJS fallback", () => {
       expect(client.status).toBe("ready");
       expect(capturedClientToken.length).toBeGreaterThan(0);
 
-      // Host closes the room -> client poll receives 404 ROOM_NOT_FOUND -> offline
+      // Host closes the room -> client poll receives 410 ROOM_CLOSED -> offline
       host.dispose();
       await flushAsync();
       await vi.advanceTimersByTimeAsync(80);
@@ -7605,8 +7615,8 @@ describe("Host relay-first startup with lazy PeerJS fallback", () => {
           role: "client",
           mode: "relay",
           reason: "room_closed",
-          httpStatus: 404,
-          errorCode: "ROOM_NOT_FOUND",
+          httpStatus: 410,
+          errorCode: "ROOM_CLOSED",
         }),
       );
       const serialized = JSON.stringify(clientEvents);
@@ -8379,7 +8389,10 @@ describe("Host relay-first startup with lazy PeerJS fallback", () => {
   describe("Relay write failures, failover diagnostics, and steady-state relay_rtt", () => {
     it("emits relay_write_failed and steady-state relay_rtt for host_send, host_broadcast, host_broadcast_reaction, client_send, and submitGuess", async () => {
       const baseFetch = makeRelayFetch();
-      const modeByAction: Record<string, "ok" | "502" | "null" | "404_not_found"> = {};
+      const modeByAction: Record<
+        string,
+        "ok" | "502" | "null" | "404_not_found" | "410_room_closed"
+      > = {};
 
       const controlledFetch: FetchLike = async (input, init) => {
         const body = JSON.parse(String(init?.body ?? "{}")) as { action?: string };
@@ -8394,6 +8407,11 @@ describe("Host relay-first startup with lazy PeerJS fallback", () => {
         if (mode === "404_not_found") {
           return new Response(JSON.stringify({ ok: false, error: "ROOM_NOT_FOUND" }), {
             status: 404,
+          });
+        }
+        if (mode === "410_room_closed") {
+          return new Response(JSON.stringify({ ok: false, error: "ROOM_CLOSED" }), {
+            status: 410,
           });
         }
         return baseFetch(input, init);
@@ -8602,16 +8620,16 @@ describe("Host relay-first startup with lazy PeerJS fallback", () => {
       );
       modeByAction["host_send"] = "ok";
 
-      // 6. submitGuess 404 ROOM_NOT_FOUND goes offline WITHOUT emitting relay_write_failed
+      // 6. submitGuess 410 ROOM_CLOSED goes offline WITHOUT emitting relay_write_failed
       clientEvents.length = 0;
-      modeByAction["client_send"] = "404_not_found";
+      modeByAction["client_send"] = "410_room_closed";
       expect(await client.submitGuess(1, "תמר")).toBe(false);
       expect(clientEvents).toContainEqual(
         expect.objectContaining({
           kind: "offline",
           reason: "room_closed",
-          httpStatus: 404,
-          errorCode: "ROOM_NOT_FOUND",
+          httpStatus: 410,
+          errorCode: "ROOM_CLOSED",
         }),
       );
       expect(clientEvents.filter((e) => e.kind === "relay_write_failed")).toHaveLength(0);
@@ -9017,6 +9035,463 @@ describe("Host relay-first startup with lazy PeerJS fallback", () => {
 
       cPromo.dispose();
       hPromo.dispose();
+    });
+  });
+
+  describe("Container restart recovery: host auto-rehydration, client grace retries, and terminal 410 ROOM_CLOSED", () => {
+    it("recovers an active match automatically after simulated container restart (memory store reset) with zero player action", async () => {
+      const relayFetch = makeRelayFetch();
+      const hostStatuses: string[] = [];
+      const clientStatuses: string[] = [];
+      const receivedVersions: number[] = [];
+      const onClientSubmit = vi.fn();
+      const onHostDisconnected = vi.fn();
+
+      const room = makeRoom("REC99");
+      const host = createHostTransport(
+        {
+          onPeerStatusChange: (status) => hostStatuses.push(status),
+          onClientJoin: (playerId, nick) => ({
+            accepted: true,
+            assignedNickname: nick || "אליס",
+            room: sanitizeRoomForPeer(room, playerId),
+          }),
+          onClientSubmit,
+          onClientLeave: vi.fn(),
+          onPeerDisconnected: vi.fn(),
+        },
+        {
+          peerFactory: () => {
+            throw new Error("PeerJS disabled");
+          },
+          broadcastChannelFactory: () => null,
+          relayFetch,
+          relayPollIntervalMs: 100,
+          relayRehydrateBaseDelayMs: 150,
+          maxRelayRehydrateAttempts: 4,
+        },
+      );
+
+      host.start("REC99");
+      await flushAsync();
+      expect(host.status).toBe("ready");
+      const originalHostToken = host.relayHostToken;
+
+      const client = createClientTransport(
+        {
+          onStatusChange: (status) => clientStatuses.push(status),
+          onRoomSync: (synced) => receivedVersions.push(synced.version),
+          onJoinAck: vi.fn(),
+          onKicked: vi.fn(),
+          onError: vi.fn(),
+          onHostDisconnected,
+        },
+        {
+          peerFactory: () => {
+            throw new Error("PeerJS disabled");
+          },
+          broadcastChannelFactory: () => null,
+          relayFetch,
+          relayPollIntervalMs: 100,
+          reconnectBaseDelayMs: 250,
+          maxReconnectAttempts: 4,
+        },
+      );
+
+      client.connect("REC99", "p_alice", "אליס");
+      await flushAsync();
+      await vi.advanceTimersByTimeAsync(150);
+      await flushAsync();
+      await vi.advanceTimersByTimeAsync(150);
+      await flushAsync();
+      expect(client.status).toBe("ready");
+
+      // Publish an active snapshot before restart (makeRoom starts at version 5)
+      room.version = 6;
+      room.updatedAt = Date.now();
+      host.broadcast(room, sanitizeRoomForPeer);
+      await flushAsync();
+      await vi.advanceTimersByTimeAsync(120);
+      await flushAsync();
+      expect(receivedVersions).toContain(6);
+
+      hostStatuses.length = 0;
+      clientStatuses.length = 0;
+
+      // Simulate relay container restart: wipe memoryStoreMap mid-match (no tombstone)
+      resetMemoryStoreForTests();
+
+      // Next poll cycle: both host and client receive 404 ROOM_NOT_FOUND -> both enter "reconnecting"
+      await vi.advanceTimersByTimeAsync(120);
+      await flushAsync();
+      expect(hostStatuses).toContain("reconnecting");
+      expect(clientStatuses).toContain("reconnecting");
+      expect(onHostDisconnected).not.toHaveBeenCalled();
+
+      // Advance past host re-hydration backoff (150ms): host re-opens room with same code & hostToken
+      await vi.advanceTimersByTimeAsync(200);
+      await flushAsync(80);
+      expect(host.status).toBe("ready");
+      expect(host.roomCode).toBe("REC99");
+      expect(host.relayHostToken).toBe(originalHostToken);
+
+      // Advance past client grace retry backoff (250ms) and handshake polls: client rejoins & resumes
+      await vi.advanceTimersByTimeAsync(300);
+      await flushAsync(80);
+      await vi.advanceTimersByTimeAsync(200);
+      await flushAsync(80);
+      await vi.advanceTimersByTimeAsync(200);
+      await flushAsync(80);
+      expect(client.status).toBe("ready");
+      expect(onHostDisconnected).not.toHaveBeenCalled();
+
+      // Verify post-recovery gameplay still works end-to-end
+      room.version = 7;
+      room.updatedAt = Date.now();
+      host.broadcast(room, sanitizeRoomForPeer);
+      await flushAsync();
+      await vi.advanceTimersByTimeAsync(150);
+      await flushAsync();
+      expect(receivedVersions).toContain(7);
+
+      expect(await client.submitGuess(1, "עתליה")).toBe(true);
+      await vi.advanceTimersByTimeAsync(150);
+      await flushAsync();
+      expect(onClientSubmit).toHaveBeenCalledWith("p_alice", 1, "עתליה");
+
+      client.dispose();
+      host.dispose();
+    });
+
+    it("bounds host re-hydration attempts with exponential backoff and settles in offline on permanent 404", async () => {
+      let openCalls = 0;
+      let pollCalls = 0;
+      let force404 = false;
+      const hostEvents: TransportDiagnosticEvent[] = [];
+
+      const always404PollFetch: FetchLike = async (_input, init) => {
+        const body = JSON.parse(String(init?.body ?? "{}")) as { action?: string };
+        if (body.action === "host_open") {
+          openCalls += 1;
+          if (openCalls === 1) {
+            return new Response(JSON.stringify({ ok: true }), { status: 200 });
+          }
+          return new Response(JSON.stringify({ ok: false, error: "UPSTREAM_DOWN" }), {
+            status: 503,
+          });
+        }
+        if (body.action === "host_poll") {
+          pollCalls += 1;
+          if (force404) {
+            return new Response(JSON.stringify({ ok: false, error: "ROOM_NOT_FOUND" }), {
+              status: 404,
+            });
+          }
+          return new Response(JSON.stringify({ ok: true, messages: [], presence: {} }), {
+            status: 200,
+          });
+        }
+        return new Response(JSON.stringify({ ok: true }), { status: 200 });
+      };
+
+      const host = createHostTransport(
+        {
+          onPeerStatusChange: vi.fn(),
+          onClientJoin: (_id, nick) => ({ accepted: true, assignedNickname: nick }),
+          onClientSubmit: vi.fn(),
+          onClientLeave: vi.fn(),
+          onPeerDisconnected: vi.fn(),
+        },
+        {
+          peerFactory: () => {
+            throw new Error("PeerJS disabled");
+          },
+          broadcastChannelFactory: () => null,
+          relayFetch: always404PollFetch,
+          relayPollIntervalMs: 100,
+          relayRehydrateBaseDelayMs: 100,
+          maxRelayRehydrateAttempts: 2,
+          onDiagnostic: (ev) => hostEvents.push(ev),
+        },
+      );
+
+      host.start("CAP01");
+      await flushAsync();
+      expect(host.status).toBe("ready");
+
+      // Poll returns 404 -> attempt 1 (delay 100ms) -> status reconnecting
+      force404 = true;
+      await vi.advanceTimersByTimeAsync(100);
+      await flushAsync();
+      expect(host.status).toBe("reconnecting");
+
+      // Attempt 1 fires at 100ms -> host_open 503 -> attempt 2 scheduled (delay 200ms)
+      await vi.advanceTimersByTimeAsync(100);
+      await flushAsync();
+      expect(host.status).toBe("reconnecting");
+
+      // Attempt 2 fires at 200ms -> host_open 503 -> cap reached -> offline
+      await vi.advanceTimersByTimeAsync(200);
+      await flushAsync();
+      expect(host.status).toBe("offline");
+
+      const callsAfterOffline = openCalls + pollCalls;
+      await vi.advanceTimersByTimeAsync(2_000);
+      await flushAsync();
+      expect(openCalls + pollCalls).toBe(callsAfterOffline);
+
+      const reconnectEvents = hostEvents.filter((e) => e.kind === "reconnect_attempt");
+      expect(reconnectEvents).toHaveLength(2);
+      expect(reconnectEvents[0]).toMatchObject({ attempt: 1, maxAttempts: 2, delayMs: 100 });
+      expect(reconnectEvents[1]).toMatchObject({ attempt: 2, maxAttempts: 2, delayMs: 200 });
+      expect(hostEvents).toContainEqual(
+        expect.objectContaining({
+          kind: "offline",
+          reason: "relay_room_not_found",
+        }),
+      );
+
+      host.dispose();
+    });
+
+    it("respects HTTP 409 ROOM_CONFLICT and 403 HOST_SUPERSEDED during host re-hydration without rotating or overwriting another host's room", async () => {
+      // 1. 409 ROOM_CONFLICT during re-hydration -> terminal error, roomCode unchanged
+      let stage: "initial" | "rehydrate_409" = "initial";
+      const onRoomCodeChanged = vi.fn();
+      const conflictFetch: FetchLike = async (_input, init) => {
+        const body = JSON.parse(String(init?.body ?? "{}")) as { action?: string };
+        if (stage === "initial" && body.action === "host_open") {
+          return new Response(JSON.stringify({ ok: true }), { status: 200 });
+        }
+        if (stage === "rehydrate_409" && body.action === "host_poll") {
+          return new Response(JSON.stringify({ ok: false, error: "ROOM_NOT_FOUND" }), {
+            status: 404,
+          });
+        }
+        if (stage === "rehydrate_409" && body.action === "host_open") {
+          return new Response(JSON.stringify({ ok: false, error: "ROOM_ALREADY_EXISTS" }), {
+            status: 409,
+          });
+        }
+        return new Response(JSON.stringify({ ok: true, messages: [], presence: {} }), {
+          status: 200,
+        });
+      };
+
+      const hostConflict = createHostTransport(
+        {
+          onPeerStatusChange: vi.fn(),
+          onClientJoin: (_id, nick) => ({ accepted: true, assignedNickname: nick }),
+          onClientSubmit: vi.fn(),
+          onClientLeave: vi.fn(),
+          onPeerDisconnected: vi.fn(),
+          onRoomCodeChanged,
+        },
+        {
+          peerFactory: () => {
+            throw new Error("PeerJS disabled");
+          },
+          broadcastChannelFactory: () => null,
+          relayFetch: conflictFetch,
+          relayPollIntervalMs: 100,
+          relayRehydrateBaseDelayMs: 100,
+          maxRelayRehydrateAttempts: 3,
+        },
+      );
+
+      hostConflict.start("CNF01");
+      await flushAsync();
+      expect(hostConflict.status).toBe("ready");
+
+      stage = "rehydrate_409";
+      await vi.advanceTimersByTimeAsync(100);
+      await flushAsync();
+      expect(hostConflict.status).toBe("reconnecting");
+
+      await vi.advanceTimersByTimeAsync(100);
+      await flushAsync();
+      expect(hostConflict.status).toBe("error");
+      expect(hostConflict.roomCode).toBe("CNF01");
+      expect(onRoomCodeChanged).not.toHaveBeenCalled();
+      hostConflict.dispose();
+
+      // 2. 403 HOST_SUPERSEDED during re-hydration -> terminal offline + onHostSuperseded
+      let supersededStage: "initial" | "rehydrate_superseded" = "initial";
+      const onHostSuperseded = vi.fn();
+      const supersededFetch: FetchLike = async (_input, init) => {
+        const body = JSON.parse(String(init?.body ?? "{}")) as { action?: string };
+        if (supersededStage === "initial" && body.action === "host_open") {
+          return new Response(JSON.stringify({ ok: true }), { status: 200 });
+        }
+        if (supersededStage === "rehydrate_superseded" && body.action === "host_poll") {
+          return new Response(JSON.stringify({ ok: false, error: "ROOM_NOT_FOUND" }), {
+            status: 404,
+          });
+        }
+        if (supersededStage === "rehydrate_superseded" && body.action === "host_open") {
+          return new Response(
+            JSON.stringify({ ok: false, error: "HOST_SUPERSEDED", hostEpoch: 2 }),
+            { status: 403 },
+          );
+        }
+        return new Response(JSON.stringify({ ok: true, messages: [], presence: {} }), {
+          status: 200,
+        });
+      };
+
+      const hostSuperseded = createHostTransport(
+        {
+          onPeerStatusChange: vi.fn(),
+          onClientJoin: (_id, nick) => ({ accepted: true, assignedNickname: nick }),
+          onClientSubmit: vi.fn(),
+          onClientLeave: vi.fn(),
+          onPeerDisconnected: vi.fn(),
+          onHostSuperseded,
+        },
+        {
+          peerFactory: () => {
+            throw new Error("PeerJS disabled");
+          },
+          broadcastChannelFactory: () => null,
+          relayFetch: supersededFetch,
+          relayPollIntervalMs: 100,
+          relayRehydrateBaseDelayMs: 100,
+          maxRelayRehydrateAttempts: 3,
+        },
+      );
+
+      hostSuperseded.start("SUP01");
+      await flushAsync();
+      expect(hostSuperseded.status).toBe("ready");
+
+      supersededStage = "rehydrate_superseded";
+      await vi.advanceTimersByTimeAsync(100);
+      await flushAsync();
+      expect(hostSuperseded.status).toBe("reconnecting");
+
+      await vi.advanceTimersByTimeAsync(100);
+      await flushAsync();
+      expect(hostSuperseded.status).toBe("offline");
+      expect(onHostSuperseded).toHaveBeenCalledWith(2);
+      hostSuperseded.dispose();
+    });
+
+    it("disconnects joined client immediately on 410 ROOM_CLOSED with zero retries while first-time joiners fail fast on 404 ROOM_NOT_FOUND", async () => {
+      const baseFetch = makeRelayFetch();
+      let clientSendCalls = 0;
+      const countingFetch: FetchLike = async (input, init) => {
+        const body = JSON.parse(String(init?.body ?? "{}")) as { action?: string };
+        if (body.action === "client_send") {
+          clientSendCalls += 1;
+        }
+        return baseFetch(input, init);
+      };
+
+      // 1. First-time joiner to unknown room code -> fast fail with ROOM_NOT_FOUND, zero retries
+      const onError = vi.fn();
+      const firstJoinClient = createClientTransport(
+        {
+          onStatusChange: vi.fn(),
+          onRoomSync: vi.fn(),
+          onJoinAck: vi.fn(),
+          onKicked: vi.fn(),
+          onError,
+          onHostDisconnected: vi.fn(),
+        },
+        {
+          peerFactory: () => {
+            throw new Error("PeerJS disabled");
+          },
+          broadcastChannelFactory: () => null,
+          relayFetch: countingFetch,
+          relayPollIntervalMs: 100,
+          reconnectBaseDelayMs: 100,
+          maxReconnectAttempts: 3,
+        },
+      );
+
+      firstJoinClient.connect("NOPE1", "p_new", "Newbie");
+      await flushAsync();
+      expect(firstJoinClient.status).toBe("error");
+      expect(onError).toHaveBeenCalledWith("ROOM_NOT_FOUND", expect.any(String));
+      const sendsAfterFirstFail = clientSendCalls;
+      await vi.advanceTimersByTimeAsync(1_000);
+      await flushAsync();
+      expect(clientSendCalls).toBe(sendsAfterFirstFail);
+      firstJoinClient.dispose();
+
+      // 2. Joined client receiving 410 ROOM_CLOSED on host_close -> immediate terminal offline, zero retries
+      const host = createHostTransport(
+        {
+          onPeerStatusChange: vi.fn(),
+          onClientJoin: (_id, nick) => ({
+            accepted: true,
+            assignedNickname: nick || "בוב",
+            room: sanitizeRoomForPeer(makeRoom("CLS41"), _id),
+          }),
+          onClientSubmit: vi.fn(),
+          onClientLeave: vi.fn(),
+          onPeerDisconnected: vi.fn(),
+        },
+        {
+          peerFactory: () => {
+            throw new Error("PeerJS disabled");
+          },
+          broadcastChannelFactory: () => null,
+          relayFetch: baseFetch,
+          relayPollIntervalMs: 100,
+        },
+      );
+
+      host.start("CLS41");
+      await flushAsync();
+
+      const onHostDisconnected = vi.fn();
+      const joinedClient = createClientTransport(
+        {
+          onStatusChange: vi.fn(),
+          onRoomSync: vi.fn(),
+          onJoinAck: vi.fn(),
+          onKicked: vi.fn(),
+          onError: vi.fn(),
+          onHostDisconnected,
+        },
+        {
+          peerFactory: () => {
+            throw new Error("PeerJS disabled");
+          },
+          broadcastChannelFactory: () => null,
+          relayFetch: baseFetch,
+          relayPollIntervalMs: 100,
+          reconnectBaseDelayMs: 100,
+          maxReconnectAttempts: 3,
+        },
+      );
+
+      joinedClient.connect("CLS41", "p_bob", "בוב");
+      await flushAsync();
+      await vi.advanceTimersByTimeAsync(150);
+      await flushAsync();
+      await vi.advanceTimersByTimeAsync(150);
+      await flushAsync();
+      expect(joinedClient.status).toBe("ready");
+
+      // Host explicitly closes room -> 410 ROOM_CLOSED -> immediate offline, 0 retries
+      host.dispose();
+      await flushAsync();
+      await vi.advanceTimersByTimeAsync(120);
+      await flushAsync();
+
+      expect(joinedClient.status).toBe("offline");
+      expect(joinedClient.reconnectState).toEqual({
+        state: "offline",
+        attempt: 0,
+        maxAttempts: 3,
+        reason: "room_closed",
+      });
+      expect(onHostDisconnected).toHaveBeenCalledTimes(1);
+
+      joinedClient.dispose();
     });
   });
 });
