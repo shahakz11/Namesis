@@ -22,6 +22,7 @@ import {
 import {
   canRegisterServiceWorker,
   initAppBootstrap,
+  isBackgroundTelemetryPreloadError,
   isBenignRuntimeError,
   type NamesisBootController,
   PRELOAD_RELOAD_COOLDOWN_MS,
@@ -648,6 +649,116 @@ describe("src/main.ts startup & runtime error recovery", () => {
         Object.defineProperty(navigator, "onLine", originalOnLine);
       } else {
         delete (navigator as { onLine?: unknown }).onLine;
+      }
+    }
+  });
+
+  it("classifies background telemetry preload errors accurately", () => {
+    expect(
+      isBackgroundTelemetryPreloadError(
+        new TypeError(
+          "Failed to fetch dynamically imported module: https://namesis.app/assets/web-vitals-Bx12ab34.js",
+        ),
+      ),
+    ).toBe(true);
+    expect(
+      isBackgroundTelemetryPreloadError(
+        new Error(
+          "Failed to fetch dynamically imported module: https://namesis.app/assets/rum-Ab12cd34.js",
+        ),
+      ),
+    ).toBe(true);
+    expect(
+      isBackgroundTelemetryPreloadError(
+        "Unable to preload CSS for /assets/diagnostics-99aa88bb.css",
+      ),
+    ).toBe(true);
+    expect(
+      isBackgroundTelemetryPreloadError({
+        message: "Importing a module script failed.",
+        stack: "at https://namesis.app/assets/errorReporter-1234abcd.js:1:1",
+      }),
+    ).toBe(true);
+
+    expect(
+      isBackgroundTelemetryPreloadError(
+        new TypeError(
+          "Failed to fetch dynamically imported module: https://namesis.app/assets/names-db-us-abc123.js",
+        ),
+      ),
+    ).toBe(false);
+    expect(
+      isBackgroundTelemetryPreloadError(
+        new TypeError(
+          "Failed to fetch dynamically imported module: https://namesis.app/assets/hostTransport-abc123.js",
+        ),
+      ),
+    ).toBe(false);
+    expect(
+      isBackgroundTelemetryPreloadError(
+        new TypeError(
+          "Failed to fetch dynamically imported module: https://namesis.app/assets/forum-abc123.js",
+        ),
+      ),
+    ).toBe(false);
+    expect(isBackgroundTelemetryPreloadError(undefined)).toBe(false);
+  });
+
+  it("ignores non-critical background telemetry vite:preloadError while offline without toast or client error report", () => {
+    const reloadSpy = vi.fn();
+    const originalOnLine = Object.getOwnPropertyDescriptor(navigator, "onLine");
+    const originalSendBeacon = Object.getOwnPropertyDescriptor(navigator, "sendBeacon");
+    const sendBeaconSpy = vi.fn(() => true);
+    Object.defineProperty(navigator, "onLine", {
+      configurable: true,
+      get: () => false,
+    });
+    Object.defineProperty(navigator, "sendBeacon", {
+      configurable: true,
+      value: sendBeaconSpy,
+    });
+
+    try {
+      cleanup = initAppBootstrap({ reload: reloadSpy });
+
+      // Background telemetry chunk failure while offline -> prevented, no reload, no toast, no beacon
+      const telemetryEvent = new Event("vite:preloadError", { cancelable: true }) as Event & {
+        payload?: unknown;
+      };
+      telemetryEvent.payload = new TypeError(
+        "Failed to fetch dynamically imported module: https://namesis.app/assets/web-vitals-abc123.js",
+      );
+      window.dispatchEvent(telemetryEvent);
+
+      expect(telemetryEvent.defaultPrevented).toBe(true);
+      expect(reloadSpy).not.toHaveBeenCalled();
+      expect(sendBeaconSpy).not.toHaveBeenCalled();
+      const toastBanner = root.querySelector<HTMLElement>("#toast-banner");
+      expect(toastBanner?.classList.contains("opacity-100")).toBeFalsy();
+      expect(toastBanner?.textContent ?? "").not.toContain("אין חיבור לאינטרנט");
+
+      // User-initiated uncached chunk failure while offline still shows offline feedback without reload
+      const userChunkEvent = new Event("vite:preloadError", { cancelable: true }) as Event & {
+        payload?: unknown;
+      };
+      userChunkEvent.payload = new TypeError(
+        "Failed to fetch dynamically imported module: https://namesis.app/assets/names-db-us-abc123.js",
+      );
+      window.dispatchEvent(userChunkEvent);
+
+      expect(userChunkEvent.defaultPrevented).toBe(true);
+      expect(reloadSpy).not.toHaveBeenCalled();
+      expect(root.querySelector("#toast-banner")?.textContent).toContain("אין חיבור לאינטרנט");
+    } finally {
+      if (originalOnLine) {
+        Object.defineProperty(navigator, "onLine", originalOnLine);
+      } else {
+        delete (navigator as { onLine?: unknown }).onLine;
+      }
+      if (originalSendBeacon) {
+        Object.defineProperty(navigator, "sendBeacon", originalSendBeacon);
+      } else {
+        delete (navigator as { sendBeacon?: unknown }).sendBeacon;
       }
     }
   });
