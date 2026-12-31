@@ -472,7 +472,7 @@ export const deferredEnCatalog: Record<DeferredTranslationKey, string> = {
   "lobby.kickConfirmPrompt": "Remove from room?",
   "lobby.autoFailoverActive": "Auto-failover active",
   "lobby.makeHost": "Make Host",
-  "lobby.makeHostAria": "Make {nickname} the host",
+  "lobby.makeHostAria": "Make Host — transfer host to {nickname}",
   "lobby.transferConfirmPrompt": "Transfer host to {nickname}?",
   "lobby.transferConfirmBtn": "Confirm",
   "lobby.transferConfirmAria": "Confirm transferring host to {nickname}",
