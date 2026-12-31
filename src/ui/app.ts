@@ -68,6 +68,7 @@ import { createHeaderBar } from "./shell/headerBar";
 import { createIdlePrefetchController } from "./shell/idlePrefetch";
 import { createLazySoundController } from "./shell/lazySoundController";
 import { createModalLaunchers } from "./shell/modalLaunchers";
+import { checkOfflinePackReadiness } from "./shell/offlinePack";
 import {
   createToastController,
   type ToastController,
@@ -264,10 +265,32 @@ export function mountNamesisApp(
     toastController.dismissToastByTag(SW_UPDATE_TOAST_TAG);
   };
 
+  let offlinePackReady = false;
+  let offlinePackReadinessSeq = 0;
+
+  const setOfflinePackReady = (ready: boolean): void => {
+    if (disposed) return;
+    offlinePackReady = ready;
+    mountedHomeView?.setOfflinePackReady(ready);
+  };
+
+  const refreshOfflinePackReadiness = (): void => {
+    const seq = ++offlinePackReadinessSeq;
+    void checkOfflinePackReadiness()
+      .then((ready) => {
+        if (disposed || seq !== offlinePackReadinessSeq) return;
+        setOfflinePackReady(ready);
+      })
+      .catch(() => {
+        // benign-catch: preserve current readiness flag if CacheStorage check fails
+      });
+  };
+
   const idlePrefetch = createIdlePrefetchController({
     isDisposed: () => disposed,
     getSelectedHomeCountry: () => selectedHomeCountry,
     isOnline: () => connectivity.isOnline(),
+    onOfflinePackReady: setOfflinePackReady,
   });
 
   const audioPopover = createAudioPopover({
@@ -604,6 +627,7 @@ export function mountNamesisApp(
 
     if (mountedHomeView) {
       mountedHomeView.setOffline(connectivity.isOffline());
+      mountedHomeView.setOfflinePackReady(offlinePackReady);
       mountedHomeView.updateJoinStatus(isJoining, resolveHomeErrorMessage(), homeErrorField, {
         canSpectate: homeCanSpectate,
         spectatorCount: homeSpectatorCount,
@@ -705,6 +729,7 @@ export function mountNamesisApp(
         dbCount: sessionController?.getDefaultDbCount() ?? NAMES_DB_COUNT,
         selectedCountry: selectedHomeCountry,
         isOffline: connectivity.isOffline(),
+        offlinePackReady,
         installMode: pwaInstall.getState().canInstallOnHome ? pwaInstall.getState().mode : "none",
       },
       {
@@ -922,6 +947,8 @@ export function mountNamesisApp(
   idlePrefetch.scheduleDeferredEnglishIdlePrefetch();
   idlePrefetch.scheduleUsDatasetIdlePrefetch();
   idlePrefetch.scheduleAudioIdlePrefetch();
+  idlePrefetch.scheduleOfflinePackIdleWarm();
+  refreshOfflinePackReadiness();
 
   // Lazily parse ?preset= deep links in production so preset storage & bitmask logic stay out of the initial entry bundle
   if (invalidPresetQuerySync) {
@@ -1005,12 +1032,15 @@ export function mountNamesisApp(
     if (online) {
       swUpdate.checkForUpdate();
       idlePrefetch.scheduleAudioIdlePrefetch();
+      idlePrefetch.scheduleOfflinePackIdleWarm();
       if (!(sessionController?.isInRoom() ?? false) && selectedHomeCountry === "US") {
         idlePrefetch.scheduleUsDatasetIdlePrefetch();
       }
     } else {
       idlePrefetch.cancelUsDatasetIdlePrefetch();
       idlePrefetch.cancelAudioIdlePrefetch();
+      idlePrefetch.cancelOfflinePackIdleWarm();
+      refreshOfflinePackReadiness();
     }
   });
 

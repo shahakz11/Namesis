@@ -7,11 +7,13 @@ import { getLoadedNamesDb, getLoadedNamesTable } from "@/data/namesMeta";
 import { ensureDeferredEnglishCatalog, getLocale, isDeferredEnglishCatalogLoaded } from "@/i18n";
 import type { GameCountry } from "@/types";
 import { audioLoader, databaseLoader } from "../loaders/engineLoaders";
+import { isSaveDataEnabled, warmOfflinePack } from "./offlinePack";
 
 interface IdlePrefetchDeps {
   isDisposed: () => boolean;
   getSelectedHomeCountry: () => GameCountry;
   isOnline: () => boolean;
+  onOfflinePackReady?: (ready: boolean) => void;
 }
 
 interface IdlePrefetchController {
@@ -21,20 +23,9 @@ interface IdlePrefetchController {
   cancelUsDatasetIdlePrefetch: () => void;
   scheduleAudioIdlePrefetch: () => void;
   cancelAudioIdlePrefetch: () => void;
+  scheduleOfflinePackIdleWarm: () => void;
+  cancelOfflinePackIdleWarm: () => void;
   dispose: () => void;
-}
-
-function isSaveDataEnabled(): boolean {
-  try {
-    return (
-      typeof navigator !== "undefined" &&
-      (navigator as Navigator & { connection?: { saveData?: boolean } }).connection?.saveData ===
-        true
-    );
-  } catch {
-    // benign-catch: ignore unsupported navigator.connection
-    return false;
-  }
 }
 
 function isUsDatasetLoaded(): boolean {
@@ -49,6 +40,9 @@ export function createIdlePrefetchController(deps: IdlePrefetchDeps): IdlePrefet
   let deferredEnIdleCancel: (() => void) | null = null;
   let usDatasetIdleCancel: (() => void) | null = null;
   let audioIdleCancel: (() => void) | null = null;
+  let offlinePackIdleCancel: (() => void) | null = null;
+  let offlinePackWarmInFlight = false;
+  let offlinePackWarmed = false;
 
   const prefetchDeferredEnglishIfNeeded = (): void => {
     if (getLocale() !== "en" || isDeferredEnglishCatalogLoaded()) {
@@ -190,10 +184,73 @@ export function createIdlePrefetchController(deps: IdlePrefetchDeps): IdlePrefet
     };
   };
 
+  const cancelOfflinePackIdleWarm = (): void => {
+    offlinePackIdleCancel?.();
+    offlinePackIdleCancel = null;
+  };
+
+  const scheduleOfflinePackIdleWarm = (): void => {
+    if (
+      deps.isDisposed() ||
+      offlinePackIdleCancel ||
+      offlinePackWarmInFlight ||
+      offlinePackWarmed ||
+      !deps.isOnline() ||
+      isSaveDataEnabled() ||
+      typeof caches === "undefined"
+    ) {
+      return;
+    }
+    const run = (): void => {
+      offlinePackIdleCancel = null;
+      if (
+        deps.isDisposed() ||
+        offlinePackWarmInFlight ||
+        offlinePackWarmed ||
+        !deps.isOnline() ||
+        isSaveDataEnabled()
+      ) {
+        return;
+      }
+      offlinePackWarmInFlight = true;
+      void warmOfflinePack({
+        isOnline: deps.isOnline,
+        isDisposed: deps.isDisposed,
+      })
+        .then((result) => {
+          if (deps.isDisposed()) return;
+          if (result.ready) {
+            offlinePackWarmed = true;
+            deps.onOfflinePackReady?.(true);
+          }
+        })
+        .catch(() => {
+          // benign-catch: best-effort background warming retries on next online idle window
+        })
+        .finally(() => {
+          offlinePackWarmInFlight = false;
+        });
+    };
+    const ric = window.requestIdleCallback;
+    const cic = window.cancelIdleCallback;
+    if (typeof ric === "function" && typeof cic === "function") {
+      const idleId = ric(run, { timeout: 3000 });
+      offlinePackIdleCancel = () => {
+        cic(idleId);
+      };
+      return;
+    }
+    const timerId = window.setTimeout(run, 1500);
+    offlinePackIdleCancel = () => {
+      window.clearTimeout(timerId);
+    };
+  };
+
   const dispose = (): void => {
     cancelDeferredEnglishIdlePrefetch();
     cancelUsDatasetIdlePrefetch();
     cancelAudioIdlePrefetch();
+    cancelOfflinePackIdleWarm();
   };
 
   return {
@@ -203,6 +260,8 @@ export function createIdlePrefetchController(deps: IdlePrefetchDeps): IdlePrefet
     cancelUsDatasetIdlePrefetch,
     scheduleAudioIdlePrefetch,
     cancelAudioIdlePrefetch,
+    scheduleOfflinePackIdleWarm,
+    cancelOfflinePackIdleWarm,
     dispose,
   };
 }

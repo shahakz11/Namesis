@@ -6,6 +6,7 @@
  */
 
 import { ChartColumn, Trophy } from "lucide";
+import { formatNameInsightsTrivia } from "@/engine/shareSummary";
 import { getLocale, getLocaleDir, t } from "@/i18n";
 import { classifyErrorKind, reportDiagnostic } from "@/telemetry/diagnostics";
 import type { CountryCode } from "@/types";
@@ -15,6 +16,7 @@ import { announceAssertive, announcePolite } from "../../announcer";
 import { applyCountryNameAttributes, isolateCountryNameText } from "../../bidi";
 import { isBrowserOffline } from "../../connectivity";
 import { appendChildren, type DomChild, decorativeSeparator, el, icon } from "../../dom";
+import { createShareActionRow, type ShareActionRowHandle } from "../../shareIntents";
 import {
   buildInsightsEmptyState,
   buildInsightsErrorState,
@@ -53,6 +55,14 @@ interface NameInsightsCardOptions {
   isOffline?: () => boolean;
   /** Keep the empty-state card visible when a single candidate has no dataset match (defaults to `false`). */
   showEmptyStateForSingleCandidate?: boolean;
+  /** Opt-in inline trivia share footer (defaults to `false` to preserve Daily Challenge spoiler safety). */
+  allowShare?: boolean;
+  /** Base URL used to build clean country/locale share links. */
+  shareUrl?: string;
+  /** Optional toast/status notification callback for clipboard feedback. */
+  onNotify?: (message: string) => void;
+  /** Optional interaction hook fired when a share button is activated (e.g. pause Results auto-advance). */
+  onShareAction?: () => void;
 }
 
 export interface NameInsightsCardHandle {
@@ -112,6 +122,10 @@ export function createNameInsightsCard(options: NameInsightsCardOptions): NameIn
     switcherAriaLabel,
     onSelectName,
     showEmptyStateForSingleCandidate = false,
+    allowShare = false,
+    shareUrl,
+    onNotify,
+    onShareAction,
   } = options;
   const isUs = country === "US";
   const loader =
@@ -257,6 +271,67 @@ export function createNameInsightsCard(options: NameInsightsCardOptions): NameIn
 
   const bodySlot = el("div", { className: "min-w-0" });
 
+  let loadedInsights: NameInsights | null = null;
+  let shareRow: ShareActionRowHandle | null = null;
+  let shareFooter: HTMLElement | null = null;
+
+  if (allowShare) {
+    shareRow = createShareActionRow({
+      compact: true,
+      columns: "auto",
+      ariaLabel: t("iShA"),
+      ids: {
+        container: `${id}-share-row`,
+        whatsapp: `${id}-share-whatsapp`,
+        telegram: `${id}-share-telegram`,
+        x: `${id}-share-x`,
+        primary: `${id}-share-primary`,
+      },
+      getPayload: () => {
+        if (!loadedInsights || loadedInsights.total <= 0) {
+          return null;
+        }
+        onShareAction?.();
+        return formatNameInsightsTrivia(loadedInsights, {
+          shareUrl,
+          country,
+          locale: getLocale(),
+        });
+      },
+      onCopied: () => {
+        onNotify?.(t("iShOk"));
+      },
+      onPopupBlockedCopied: (message) => {
+        onNotify?.(message);
+      },
+      onFailed: () => {
+        onNotify?.(t("iShErr"));
+      },
+    });
+
+    shareFooter = el(
+      "div",
+      {
+        className: "pt-3.5 border-t border-slate-700/50 space-y-2.5",
+        attrs: { hidden: true },
+        dataset: { insightsShareFooter: "true" },
+      },
+      el("p", {
+        className: "text-xs font-bold text-slate-300",
+        text: t("iShL"),
+      }),
+      shareRow.element,
+    );
+  }
+
+  const syncShareFooter = (insights: NameInsights | null): void => {
+    const valid = Boolean(allowShare && insights && insights.total > 0);
+    loadedInsights = valid ? insights : null;
+    if (shareFooter) {
+      shareFooter.hidden = !valid;
+    }
+  };
+
   const card = el(
     "section",
     {
@@ -267,6 +342,7 @@ export function createNameInsightsCard(options: NameInsightsCardOptions): NameIn
     headerRow,
     switcherRow,
     bodySlot,
+    shareFooter,
   );
 
   const renderLoading = (candidate: NameInsightCandidate): HTMLElement => {
@@ -328,12 +404,14 @@ export function createNameInsightsCard(options: NameInsightsCardOptions): NameIn
   const loadCandidate = async (idx: number): Promise<void> => {
     const candidate = candidates[idx];
     if (!candidate) {
+      syncShareFooter(null);
       card.hidden = true;
       return;
     }
 
     const source = getDatasetShortName();
     offlineFailedIndex = null;
+    syncShareFooter(null);
     renderToken += 1;
     const myToken = renderToken;
     const shouldRestoreFocus =
@@ -369,6 +447,7 @@ export function createNameInsightsCard(options: NameInsightsCardOptions): NameIn
       bodySlot.contains(document.activeElement);
 
     if (loadFailed) {
+      syncShareFooter(null);
       const offline = checkOffline();
       offlineFailedIndex = offline ? idx : null;
       card.hidden = false;
@@ -386,6 +465,7 @@ export function createNameInsightsCard(options: NameInsightsCardOptions): NameIn
     }
 
     if (!insights || insights.total <= 0) {
+      syncShareFooter(null);
       if (candidates.length <= 1 && !showEmptyStateForSingleCandidate) {
         card.hidden = true;
         bodySlot.replaceChildren();
@@ -402,6 +482,7 @@ export function createNameInsightsCard(options: NameInsightsCardOptions): NameIn
     const displayName = insights.name || candidate.name;
     syncHeaderForCandidate(candidate, displayName);
     bodySlot.replaceChildren(buildNameInsightsBody(insights));
+    syncShareFooter(insights);
     if (stillFocusedInBody) {
       headingTitle.focus({ preventScroll: true });
     }
@@ -461,7 +542,9 @@ export function createNameInsightsCard(options: NameInsightsCardOptions): NameIn
     dispose: () => {
       disposed = true;
       offlineFailedIndex = null;
+      loadedInsights = null;
       renderToken += 1;
+      shareRow?.dispose();
       if (typeof window !== "undefined") {
         window.removeEventListener("online", handleWindowOnline);
       }
