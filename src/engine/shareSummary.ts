@@ -280,7 +280,7 @@ export function formatShareSummary(
       );
     } else {
       lines.push(
-        `${medalForRank(entry.rank)} מקום ${entry.rank}: ${entry.player.nickname} (${entry.player.score} נק׳)`,
+        `${medalForRank(entry.rank)} מקום ${entry.rank}: ${entry.player.nickname} (${entry.player.score.toLocaleString(numberLocale)} נק׳)`,
       );
     }
   }
