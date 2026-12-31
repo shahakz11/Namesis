@@ -59,11 +59,11 @@ import {
   type PeerErrorLike,
   type PeerLike,
   peerIdForRoom,
-  postRelayJson,
   postRelayJsonWithTiming,
   type TransportDiagnosticEvent,
   type TransportFallbackReason,
   type TransportMode,
+  type TransportOfflineReason,
 } from "./protocol";
 import {
   type BaseTransportOptions,
@@ -274,6 +274,7 @@ export function createClientTransport(
 
   interface DisconnectDiagnosticMeta {
     mode?: TransportMode;
+    offlineReason?: TransportOfflineReason;
     peerErrorType?: string;
     httpStatus?: number;
     errorCode?: string;
@@ -289,7 +290,7 @@ export function createClientTransport(
     emitDiagnostic({
       kind: "offline",
       mode,
-      reason,
+      reason: meta?.offlineReason ?? reason,
       reconnectCount: reconnectAttempts,
       peerErrorType: meta?.peerErrorType,
       httpStatus: meta?.httpStatus,
@@ -456,12 +457,44 @@ export function createClientTransport(
 
     if (relayMode) {
       if (!transportOptions.relayFetch || !roomCode || !relayClientToken) return false;
-      void postRelayJson(transportOptions.relayFetch, transportOptions.relayEndpoint, {
+      const targetCode = roomCode;
+      void postRelayJsonWithTiming(transportOptions.relayFetch, transportOptions.relayEndpoint, {
         action: "client_send",
-        code: roomCode,
+        code: targetCode,
         senderId: tabSenderId,
         clientToken: relayClientToken,
         payload: msg,
+      }).then(({ response, rttMs, httpStatus, requestId }) => {
+        if (disposed || kicked || leftIntentionally || targetCode !== roomCode) return;
+        if (response) {
+          emitDiagnostic({
+            kind: "relay_rtt",
+            mode: "relay",
+            action: "client_send",
+            rttMs,
+            ok: response.ok,
+            httpStatus,
+          });
+        }
+        if (!response) {
+          emitDiagnostic({
+            kind: "relay_write_failed",
+            mode: "relay",
+            action: "client_send",
+            errorCode: "NETWORK_ERROR",
+            rttMs,
+            requestId,
+          });
+        } else if (!response.ok) {
+          emitDiagnostic({
+            kind: "relay_write_failed",
+            mode: "relay",
+            action: "client_send",
+            httpStatus,
+            rttMs,
+            requestId,
+          });
+        }
       });
       return true;
     }
@@ -497,7 +530,7 @@ export function createClientTransport(
       });
 
       if (!sent) {
-        handleUnexpectedDisconnect();
+        handleUnexpectedDisconnect({ errorCode: "HEARTBEAT_SEND_FAILED" });
         return;
       }
 
@@ -505,7 +538,10 @@ export function createClientTransport(
         pongDeadlineTimer = setTimeout(() => {
           pongDeadlineTimer = null;
           if (!disposed && currentStatus === "ready") {
-            handleUnexpectedDisconnect();
+            handleUnexpectedDisconnect({
+              offlineReason: "heartbeat_timeout",
+              errorCode: "HEARTBEAT_TIMEOUT",
+            });
           }
         }, heartbeatTimeoutMs);
       }
@@ -552,6 +588,15 @@ export function createClientTransport(
     if (reconnectAttempts < maxReconnectAttempts) {
       reconnectAttempts += 1;
       const delay = reconnectBaseDelayMs * 2 ** (reconnectAttempts - 1);
+      if (meta?.errorCode === "HEARTBEAT_TIMEOUT" || meta?.errorCode === "HEARTBEAT_SEND_FAILED") {
+        emitDiagnostic({
+          kind: "peer_error",
+          mode: disconnectMode,
+          source: "connection",
+          peerErrorType: meta.errorCode,
+          reconnectCount: reconnectAttempts,
+        });
+      }
       emitDiagnostic({
         kind: "reconnect_attempt",
         mode: disconnectMode,
@@ -1043,6 +1088,15 @@ export function createClientTransport(
           return;
         }
 
+        emitDiagnostic({
+          kind: "relay_rtt",
+          mode: "relay",
+          action: "client_poll",
+          rttMs,
+          ok: res.ok,
+          httpStatus,
+        });
+
         if (res.status === 404) {
           try {
             const errBody = (await res.json()) as { ok?: boolean; error?: string };
@@ -1075,7 +1129,15 @@ export function createClientTransport(
           hostPromotion?: HostPromotionPayload | null;
           hostMigrating?: boolean;
         };
-        if (!data?.ok) return;
+        if (!data?.ok) {
+          recordRelayPollFailure({
+            httpStatus,
+            rttMs,
+            errorCode: "INVALID_RESPONSE",
+            requestId,
+          });
+          return;
+        }
 
         relayPendingAckIds = pruneAcknowledgedRelayIds(relayPendingAckIds, ackBatch);
 
@@ -1090,6 +1152,15 @@ export function createClientTransport(
           typeof data.hostPromotion.baseRoom.room === "object" &&
           data.hostPromotion.baseRoom.room !== null
         ) {
+          emitDiagnostic({
+            kind: "host_failover",
+            mode: "relay",
+            action: "host_promotion",
+            ok: true,
+            httpStatus,
+            rttMs,
+            requestId,
+          });
           stopRelayPolling();
           relayMode = false;
           setReconnectState({
@@ -1103,6 +1174,17 @@ export function createClientTransport(
         }
 
         if (data.hostMigrating === true) {
+          if (currentReconnectState.state !== "migrating") {
+            emitDiagnostic({
+              kind: "host_failover",
+              mode: "relay",
+              action: "host_migrating",
+              ok: true,
+              httpStatus,
+              rttMs,
+              requestId,
+            });
+          }
           setReconnectState({
             state: "migrating",
             attempt: 0,
@@ -1110,6 +1192,15 @@ export function createClientTransport(
             reason: null,
           });
         } else if (currentReconnectState.state === "migrating" && data.roomSync?.room) {
+          emitDiagnostic({
+            kind: "host_failover",
+            mode: "relay",
+            action: "host_migration_resolved",
+            ok: true,
+            httpStatus,
+            rttMs,
+            requestId,
+          });
           setReconnectState({
             state: "idle",
             attempt: 0,
@@ -1685,7 +1776,12 @@ export function createClientTransport(
       if (relayMode) {
         if (!transportOptions.relayFetch || !roomCode || !relayClientToken) return false;
         const targetCode = roomCode;
-        const { response: res, rttMs } = await postRelayJsonWithTiming(
+        const {
+          response: res,
+          rttMs,
+          httpStatus,
+          requestId,
+        } = await postRelayJsonWithTiming(
           transportOptions.relayFetch,
           transportOptions.relayEndpoint,
           {
@@ -1696,17 +1792,42 @@ export function createClientTransport(
             payload: msg,
           },
         );
-        if (!res) return false;
+        const isStillActiveRoom =
+          !disposed && !kicked && !leftIntentionally && targetCode === roomCode;
+        if (!res) {
+          if (isStillActiveRoom) {
+            emitDiagnostic({
+              kind: "relay_write_failed",
+              mode: "relay",
+              action: "client_send",
+              errorCode: "NETWORK_ERROR",
+              rttMs,
+              requestId,
+            });
+          }
+          return false;
+        }
+        if (isStillActiveRoom) {
+          emitDiagnostic({
+            kind: "relay_rtt",
+            mode: "relay",
+            action: "client_send",
+            rttMs,
+            ok: res.ok,
+            httpStatus,
+          });
+        }
         if (res.status === 404) {
           try {
             const errBody = (await res.json()) as { ok?: boolean; error?: string };
             if (errBody?.error === "ROOM_NOT_FOUND") {
-              if (!disposed && !kicked && !leftIntentionally && targetCode === roomCode) {
+              if (isStillActiveRoom) {
                 enterTerminalOffline("room_closed", {
                   mode: "relay",
                   httpStatus: 404,
                   errorCode: "ROOM_NOT_FOUND",
                   rttMs,
+                  requestId,
                 });
               }
               return false;
@@ -1715,7 +1836,20 @@ export function createClientTransport(
             // benign-catch: non-JSON 404 body falls through to res.ok return
           }
         }
-        return Boolean(res.ok);
+        if (!res.ok) {
+          if (isStillActiveRoom) {
+            emitDiagnostic({
+              kind: "relay_write_failed",
+              mode: "relay",
+              action: "client_send",
+              httpStatus,
+              rttMs,
+              requestId,
+            });
+          }
+          return false;
+        }
+        return true;
       }
 
       return sendClientMessage(msg);

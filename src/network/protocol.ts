@@ -81,7 +81,9 @@ export type TransportOfflineReason =
   | "peer_closed"
   | "peer_error"
   | "peer_init_failed"
-  | "host_reconnect_exhausted";
+  | "host_reconnect_exhausted"
+  | "host_superseded"
+  | "heartbeat_timeout";
 
 export type RelayActionKind =
   | "host_open"
@@ -94,6 +96,9 @@ export type RelayActionKind =
   | "host_close"
   | "client_send"
   | "client_poll";
+
+export type HostFailoverAction =
+  "host_transfer" | "host_leave" | "host_promotion" | "host_migrating" | "host_migration_resolved";
 
 export interface HostPromotionPayload {
   readonly hostToken: string;
@@ -130,6 +135,24 @@ export type TransportDiagnosticEvent =
       readonly rttMs?: number;
       readonly requestId?: string;
       readonly consecutiveErrors: number;
+    })
+  | (TransportDiagnosticBase & {
+      readonly kind: "relay_write_failed";
+      readonly action: RelayActionKind;
+      readonly httpStatus?: number;
+      readonly errorCode?: string;
+      readonly rttMs?: number;
+      readonly requestId?: string;
+    })
+  | (TransportDiagnosticBase & {
+      readonly kind: "host_failover";
+      readonly action: HostFailoverAction;
+      readonly ok: boolean;
+      readonly reason?: string;
+      readonly httpStatus?: number;
+      readonly errorCode?: string;
+      readonly rttMs?: number;
+      readonly requestId?: string;
     })
   | (TransportDiagnosticBase & {
       readonly kind: "peer_error";

@@ -8371,4 +8371,648 @@ describe("Host relay-first startup with lazy PeerJS fallback", () => {
       expect(Math.max(...afterSubsequentClientPolls)).toBeLessThanOrEqual(5);
     });
   });
+
+  describe("Relay write failures, failover diagnostics, and steady-state relay_rtt", () => {
+    it("emits relay_write_failed and steady-state relay_rtt for host_send, host_broadcast, host_broadcast_reaction, client_send, and submitGuess", async () => {
+      const baseFetch = makeRelayFetch();
+      const modeByAction: Record<string, "ok" | "502" | "null" | "404_not_found"> = {};
+
+      const controlledFetch: FetchLike = async (input, init) => {
+        const body = JSON.parse(String(init?.body ?? "{}")) as { action?: string };
+        const action = body.action ?? "";
+        const mode = modeByAction[action] ?? "ok";
+        if (mode === "null") {
+          throw new TypeError("Simulated network error");
+        }
+        if (mode === "502") {
+          return new Response(JSON.stringify({ ok: false, error: "BAD_GATEWAY" }), { status: 502 });
+        }
+        if (mode === "404_not_found") {
+          return new Response(JSON.stringify({ ok: false, error: "ROOM_NOT_FOUND" }), {
+            status: 404,
+          });
+        }
+        return baseFetch(input, init);
+      };
+
+      const hostEvents: TransportDiagnosticEvent[] = [];
+      const clientEvents: TransportDiagnosticEvent[] = [];
+
+      const host = createHostTransport(
+        {
+          onPeerStatusChange: vi.fn(),
+          onClientJoin: (_id, nick) => ({ accepted: true, assignedNickname: nick }),
+          onClientSubmit: vi.fn(),
+          onClientLeave: vi.fn(),
+          onPeerDisconnected: vi.fn(),
+        },
+        {
+          peerFactory: () => {
+            throw new Error("PeerJS disabled");
+          },
+          broadcastChannelFactory: () => null,
+          relayFetch: controlledFetch,
+          relayPollIntervalMs: 100,
+          onDiagnostic: (ev) => hostEvents.push(ev),
+        },
+      );
+
+      const client = createClientTransport(
+        {
+          onStatusChange: vi.fn(),
+          onRoomSync: vi.fn(),
+          onJoinAck: vi.fn(),
+          onKicked: vi.fn(),
+          onError: vi.fn(),
+          onHostDisconnected: vi.fn(),
+        },
+        {
+          peerFactory: () => {
+            throw new Error("PeerJS disabled");
+          },
+          broadcastChannelFactory: () => null,
+          relayFetch: controlledFetch,
+          relayPollIntervalMs: 100,
+          onDiagnostic: (ev) => clientEvents.push(ev),
+        },
+      );
+
+      host.start("WRT01");
+      await flushAsync();
+      client.connect("WRT01", "p_alice", "אליס");
+      await flushAsync();
+      await vi.advanceTimersByTimeAsync(250);
+      await flushAsync();
+      expect(client.status).toBe("ready");
+
+      // Steady-state polls emit relay_rtt
+      expect(hostEvents).toContainEqual(
+        expect.objectContaining({ kind: "relay_rtt", action: "host_poll", ok: true }),
+      );
+      expect(clientEvents).toContainEqual(
+        expect.objectContaining({ kind: "relay_rtt", action: "client_poll", ok: true }),
+      );
+
+      // 1. host_broadcast 502 and null
+      hostEvents.length = 0;
+      const room = makeRoom("WRT01");
+      modeByAction["host_broadcast"] = "502";
+      host.broadcast(room, sanitizeRoomForPeer);
+      await flushAsync();
+      expect(hostEvents).toContainEqual(
+        expect.objectContaining({
+          kind: "relay_write_failed",
+          action: "host_broadcast",
+          httpStatus: 502,
+        }),
+      );
+      expect(hostEvents).toContainEqual(
+        expect.objectContaining({
+          kind: "relay_rtt",
+          action: "host_broadcast",
+          ok: false,
+          httpStatus: 502,
+        }),
+      );
+
+      hostEvents.length = 0;
+      modeByAction["host_broadcast"] = "null";
+      host.broadcast(room, sanitizeRoomForPeer);
+      await flushAsync();
+      expect(hostEvents).toContainEqual(
+        expect.objectContaining({
+          kind: "relay_write_failed",
+          action: "host_broadcast",
+          errorCode: "NETWORK_ERROR",
+        }),
+      );
+      modeByAction["host_broadcast"] = "ok";
+
+      // 2. host_broadcast_reaction 502 and null
+      hostEvents.length = 0;
+      modeByAction["host_broadcast_reaction"] = "502";
+      host.broadcastReaction?.({
+        playerId: "p_alice",
+        nickname: "אליס",
+        avatarEmoji: "🦊",
+        avatarColor: "indigo",
+        emoji: "🔥",
+        sentAt: Date.now(),
+      });
+      await flushAsync();
+      expect(hostEvents).toContainEqual(
+        expect.objectContaining({
+          kind: "relay_write_failed",
+          action: "host_broadcast_reaction",
+          httpStatus: 502,
+        }),
+      );
+
+      hostEvents.length = 0;
+      modeByAction["host_broadcast_reaction"] = "null";
+      host.broadcastReaction?.({
+        playerId: "p_alice",
+        nickname: "אליס",
+        avatarEmoji: "🦊",
+        avatarColor: "indigo",
+        emoji: "🔥",
+        sentAt: Date.now(),
+      });
+      await flushAsync();
+      expect(hostEvents).toContainEqual(
+        expect.objectContaining({
+          kind: "relay_write_failed",
+          action: "host_broadcast_reaction",
+          errorCode: "NETWORK_ERROR",
+        }),
+      );
+      modeByAction["host_broadcast_reaction"] = "ok";
+
+      // 3. client_send (sendClientMessage via sendReaction) 502 and null
+      clientEvents.length = 0;
+      modeByAction["client_send"] = "502";
+      expect(client.sendReaction?.("🔥")).toBe(true);
+      await flushAsync();
+      expect(clientEvents).toContainEqual(
+        expect.objectContaining({
+          kind: "relay_write_failed",
+          action: "client_send",
+          httpStatus: 502,
+        }),
+      );
+
+      clientEvents.length = 0;
+      modeByAction["client_send"] = "null";
+      expect(client.sendReaction?.("🔥")).toBe(true);
+      await flushAsync();
+      expect(clientEvents).toContainEqual(
+        expect.objectContaining({
+          kind: "relay_write_failed",
+          action: "client_send",
+          errorCode: "NETWORK_ERROR",
+        }),
+      );
+
+      // 4. submitGuess 502, null, and handled 404 ROOM_NOT_FOUND
+      clientEvents.length = 0;
+      modeByAction["client_send"] = "502";
+      expect(await client.submitGuess(1, "נועה")).toBe(false);
+      expect(clientEvents).toContainEqual(
+        expect.objectContaining({
+          kind: "relay_write_failed",
+          action: "client_send",
+          httpStatus: 502,
+        }),
+      );
+      expect(clientEvents).toContainEqual(
+        expect.objectContaining({
+          kind: "relay_rtt",
+          action: "client_send",
+          ok: false,
+          httpStatus: 502,
+        }),
+      );
+
+      clientEvents.length = 0;
+      modeByAction["client_send"] = "null";
+      expect(await client.submitGuess(1, "נועה")).toBe(false);
+      expect(clientEvents).toContainEqual(
+        expect.objectContaining({
+          kind: "relay_write_failed",
+          action: "client_send",
+          errorCode: "NETWORK_ERROR",
+        }),
+      );
+
+      // 5. host_send 502 and null (triggered via kickPeer)
+      hostEvents.length = 0;
+      modeByAction["host_send"] = "502";
+      host.kickPeer("p_alice", "test");
+      await flushAsync();
+      expect(hostEvents).toContainEqual(
+        expect.objectContaining({
+          kind: "relay_write_failed",
+          action: "host_send",
+          httpStatus: 502,
+        }),
+      );
+      modeByAction["host_send"] = "ok";
+
+      // 6. submitGuess 404 ROOM_NOT_FOUND goes offline WITHOUT emitting relay_write_failed
+      clientEvents.length = 0;
+      modeByAction["client_send"] = "404_not_found";
+      expect(await client.submitGuess(1, "תמר")).toBe(false);
+      expect(clientEvents).toContainEqual(
+        expect.objectContaining({
+          kind: "offline",
+          reason: "room_closed",
+          httpStatus: 404,
+          errorCode: "ROOM_NOT_FOUND",
+        }),
+      );
+      expect(clientEvents.filter((e) => e.kind === "relay_write_failed")).toHaveLength(0);
+
+      client.dispose();
+      host.dispose();
+    });
+
+    it("records relay_poll_failed with INVALID_RESPONSE when pollRelayOutbox receives { ok: false }", async () => {
+      const baseFetch = makeRelayFetch();
+      let returnOkFalse = false;
+
+      const controlledFetch: FetchLike = async (input, init) => {
+        const body = JSON.parse(String(init?.body ?? "{}")) as { action?: string };
+        if (body.action === "client_poll" && returnOkFalse) {
+          return new Response(JSON.stringify({ ok: false }), {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          });
+        }
+        return baseFetch(input, init);
+      };
+
+      const clientEvents: TransportDiagnosticEvent[] = [];
+      const host = createHostTransport(
+        {
+          onPeerStatusChange: vi.fn(),
+          onClientJoin: (_id, nick) => ({ accepted: true, assignedNickname: nick }),
+          onClientSubmit: vi.fn(),
+          onClientLeave: vi.fn(),
+          onPeerDisconnected: vi.fn(),
+        },
+        {
+          peerFactory: () => {
+            throw new Error("PeerJS disabled");
+          },
+          broadcastChannelFactory: () => null,
+          relayFetch: controlledFetch,
+          relayPollIntervalMs: 100,
+        },
+      );
+      const client = createClientTransport(
+        {
+          onStatusChange: vi.fn(),
+          onRoomSync: vi.fn(),
+          onJoinAck: vi.fn(),
+          onKicked: vi.fn(),
+          onError: vi.fn(),
+          onHostDisconnected: vi.fn(),
+        },
+        {
+          peerFactory: () => {
+            throw new Error("PeerJS disabled");
+          },
+          broadcastChannelFactory: () => null,
+          relayFetch: controlledFetch,
+          relayPollIntervalMs: 100,
+          onDiagnostic: (ev) => clientEvents.push(ev),
+        },
+      );
+
+      host.start("OKF01");
+      await flushAsync();
+      client.connect("OKF01", "p_alice", "אליס");
+      await flushAsync();
+      await vi.advanceTimersByTimeAsync(250);
+      await flushAsync();
+      expect(client.status).toBe("ready");
+
+      clientEvents.length = 0;
+      returnOkFalse = true;
+      await vi.advanceTimersByTimeAsync(150);
+      await flushAsync();
+
+      expect(clientEvents).toContainEqual(
+        expect.objectContaining({
+          kind: "relay_poll_failed",
+          role: "client",
+          mode: "relay",
+          errorCode: "INVALID_RESPONSE",
+          consecutiveErrors: 1,
+        }),
+      );
+
+      client.dispose();
+      host.dispose();
+    });
+
+    it("emits offline (host_superseded) and host_failover diagnostics for supersession, resume supersession, transferHost, leaveRoom, hostMigrating, and hostPromotion", async () => {
+      const baseFetch = makeRelayFetch();
+      let transferMode: "ok" | "503" | "null" | "bad_json" = "503";
+      let leaveMode: "ok" | "500" | "null" = "500";
+      let pollSuperseded = false;
+
+      const controlledFetch: FetchLike = async (input, init) => {
+        const body = JSON.parse(String(init?.body ?? "{}")) as { action?: string };
+        if (body.action === "host_transfer") {
+          if (transferMode === "null") throw new TypeError("Network error");
+          if (transferMode === "503") {
+            return new Response(JSON.stringify({ ok: false }), { status: 503 });
+          }
+          if (transferMode === "bad_json") {
+            return new Response("not-json", { status: 200 });
+          }
+          return new Response(JSON.stringify({ ok: true }), { status: 200 });
+        }
+        if (body.action === "host_leave") {
+          if (leaveMode === "null") throw new TypeError("Network error");
+          if (leaveMode === "500") {
+            return new Response(JSON.stringify({ ok: false }), { status: 500 });
+          }
+          return new Response(JSON.stringify({ ok: true }), { status: 200 });
+        }
+        if (body.action === "host_poll" && pollSuperseded) {
+          return new Response(
+            JSON.stringify({ ok: false, error: "HOST_SUPERSEDED", hostEpoch: 2 }),
+            { status: 403 },
+          );
+        }
+        return baseFetch(input, init);
+      };
+
+      // 1. transferHost failures (503, null, invalid JSON) + success
+      const hostEvents: TransportDiagnosticEvent[] = [];
+      const host = createHostTransport(
+        {
+          onPeerStatusChange: vi.fn(),
+          onClientJoin: (_id, nick) => ({ accepted: true, assignedNickname: nick }),
+          onClientSubmit: vi.fn(),
+          onClientLeave: vi.fn(),
+          onPeerDisconnected: vi.fn(),
+          onHostSuperseded: vi.fn(),
+        },
+        {
+          peerFactory: () => {
+            throw new Error("PeerJS disabled");
+          },
+          broadcastChannelFactory: () => null,
+          relayFetch: controlledFetch,
+          relayPollIntervalMs: 100,
+          onDiagnostic: (ev) => hostEvents.push(ev),
+        },
+      );
+
+      host.start("FLV01");
+      await flushAsync();
+      expect(host.status).toBe("ready");
+
+      expect(await host.transferHost?.("p_alice")).toBe(false);
+      expect(hostEvents).toContainEqual(
+        expect.objectContaining({
+          kind: "host_failover",
+          action: "host_transfer",
+          ok: false,
+          httpStatus: 503,
+        }),
+      );
+
+      transferMode = "null";
+      expect(await host.transferHost?.("p_alice")).toBe(false);
+      expect(hostEvents).toContainEqual(
+        expect.objectContaining({
+          kind: "host_failover",
+          action: "host_transfer",
+          ok: false,
+          errorCode: "NETWORK_ERROR",
+        }),
+      );
+
+      transferMode = "bad_json";
+      expect(await host.transferHost?.("p_alice")).toBe(false);
+      expect(hostEvents).toContainEqual(
+        expect.objectContaining({
+          kind: "host_failover",
+          action: "host_transfer",
+          ok: false,
+          errorCode: "INVALID_JSON",
+        }),
+      );
+
+      transferMode = "ok";
+      expect(await host.transferHost?.("p_alice")).toBe(true);
+      expect(hostEvents).toContainEqual(
+        expect.objectContaining({
+          kind: "host_failover",
+          action: "host_transfer",
+          ok: true,
+          httpStatus: 200,
+        }),
+      );
+      host.dispose();
+
+      // 2. leaveRoom({ handoff: true }) 500, null, and success
+      for (const [mode, expected] of [
+        ["500", { ok: false, httpStatus: 500 }],
+        ["null", { ok: false, errorCode: "NETWORK_ERROR" }],
+        ["ok", { ok: true, httpStatus: 200 }],
+      ] as const) {
+        leaveMode = mode;
+        const leaveEvents: TransportDiagnosticEvent[] = [];
+        const h = createHostTransport(
+          {
+            onPeerStatusChange: vi.fn(),
+            onClientJoin: (_id, nick) => ({ accepted: true, assignedNickname: nick }),
+            onClientSubmit: vi.fn(),
+            onClientLeave: vi.fn(),
+            onPeerDisconnected: vi.fn(),
+          },
+          {
+            peerFactory: () => {
+              throw new Error("PeerJS disabled");
+            },
+            broadcastChannelFactory: () => null,
+            relayFetch: controlledFetch,
+            relayPollIntervalMs: 100,
+            onDiagnostic: (ev) => leaveEvents.push(ev),
+          },
+        );
+        h.start(`LV0${mode === "ok" ? "1" : mode === "500" ? "2" : "3"}`);
+        await flushAsync();
+        expect(await h.leaveRoom?.({ handoff: true })).toBe(mode === "ok");
+        expect(leaveEvents).toContainEqual(
+          expect.objectContaining({
+            kind: "host_failover",
+            action: "host_leave",
+            ...expected,
+          }),
+        );
+        h.dispose();
+      }
+
+      // 3. handleHostSuperseded via steady-state poll + resume-mode HOST_SUPERSEDED
+      const supersededEvents: TransportDiagnosticEvent[] = [];
+      const hSup = createHostTransport(
+        {
+          onPeerStatusChange: vi.fn(),
+          onClientJoin: (_id, nick) => ({ accepted: true, assignedNickname: nick }),
+          onClientSubmit: vi.fn(),
+          onClientLeave: vi.fn(),
+          onPeerDisconnected: vi.fn(),
+          onHostSuperseded: vi.fn(),
+        },
+        {
+          peerFactory: () => {
+            throw new Error("PeerJS disabled");
+          },
+          broadcastChannelFactory: () => null,
+          relayFetch: controlledFetch,
+          relayPollIntervalMs: 100,
+          onDiagnostic: (ev) => supersededEvents.push(ev),
+        },
+      );
+      hSup.start("SUP01");
+      await flushAsync();
+      pollSuperseded = true;
+      await vi.advanceTimersByTimeAsync(150);
+      await flushAsync();
+      expect(supersededEvents).toContainEqual(
+        expect.objectContaining({
+          kind: "offline",
+          mode: "relay",
+          reason: "host_superseded",
+          httpStatus: 403,
+          errorCode: "HOST_SUPERSEDED",
+        }),
+      );
+      hSup.dispose();
+
+      // Resume-mode HOST_SUPERSEDED
+      const resumeEvents: TransportDiagnosticEvent[] = [];
+      const hResume = createHostTransport(
+        {
+          onPeerStatusChange: vi.fn(),
+          onClientJoin: (_id, nick) => ({ accepted: true, assignedNickname: nick }),
+          onClientSubmit: vi.fn(),
+          onClientLeave: vi.fn(),
+          onPeerDisconnected: vi.fn(),
+          onHostSuperseded: vi.fn(),
+        },
+        {
+          peerFactory: () => {
+            throw new Error("PeerJS disabled");
+          },
+          broadcastChannelFactory: () => null,
+          relayFetch: controlledFetch,
+          onDiagnostic: (ev) => resumeEvents.push(ev),
+        },
+      );
+      hResume.start("SUP01", "stale-host-token");
+      await flushAsync();
+      expect(resumeEvents).toContainEqual(
+        expect.objectContaining({
+          kind: "offline",
+          mode: "relay",
+          reason: "host_superseded",
+          httpStatus: 403,
+          errorCode: "HOST_SUPERSEDED",
+        }),
+      );
+      hResume.dispose();
+      pollSuperseded = false;
+
+      // 4. Client hostMigrating + hostPromotion diagnostics in pollRelayOutbox
+      let clientPollStage: "normal" | "migrating" | "promoted" = "normal";
+      const promoFetch: FetchLike = async (input, init) => {
+        const body = JSON.parse(String(init?.body ?? "{}")) as { action?: string };
+        if (body.action === "client_poll" && clientPollStage === "migrating") {
+          return new Response(JSON.stringify({ ok: true, messages: [], hostMigrating: true }), {
+            status: 200,
+          });
+        }
+        if (body.action === "client_poll" && clientPollStage === "promoted") {
+          return new Response(
+            JSON.stringify({
+              ok: true,
+              messages: [],
+              hostPromotion: {
+                hostToken: "new-host-tok",
+                hostEpoch: 2,
+                promotedPlayerId: "p_alice",
+                baseRoom: { room: makeRoom("PRM01"), serverNow: Date.now() },
+                playerSubmissions: {},
+                senderToPlayer: {},
+              },
+            }),
+            { status: 200 },
+          );
+        }
+        return baseFetch(input, init);
+      };
+
+      const promoClientEvents: TransportDiagnosticEvent[] = [];
+      const hPromo = createHostTransport(
+        {
+          onPeerStatusChange: vi.fn(),
+          onClientJoin: (_id, nick) => ({ accepted: true, assignedNickname: nick }),
+          onClientSubmit: vi.fn(),
+          onClientLeave: vi.fn(),
+          onPeerDisconnected: vi.fn(),
+        },
+        {
+          peerFactory: () => {
+            throw new Error("PeerJS disabled");
+          },
+          broadcastChannelFactory: () => null,
+          relayFetch: promoFetch,
+          relayPollIntervalMs: 100,
+        },
+      );
+      const cPromo = createClientTransport(
+        {
+          onStatusChange: vi.fn(),
+          onRoomSync: vi.fn(),
+          onJoinAck: vi.fn(),
+          onKicked: vi.fn(),
+          onError: vi.fn(),
+          onHostDisconnected: vi.fn(),
+          onHostPromotion: vi.fn(),
+        },
+        {
+          peerFactory: () => {
+            throw new Error("PeerJS disabled");
+          },
+          broadcastChannelFactory: () => null,
+          relayFetch: promoFetch,
+          relayPollIntervalMs: 100,
+          onDiagnostic: (ev) => promoClientEvents.push(ev),
+        },
+      );
+
+      hPromo.start("PRM01");
+      await flushAsync();
+      cPromo.connect("PRM01", "p_alice", "אליס");
+      await flushAsync();
+      await vi.advanceTimersByTimeAsync(250);
+      await flushAsync();
+
+      clientPollStage = "migrating";
+      await vi.advanceTimersByTimeAsync(150);
+      await flushAsync();
+      expect(promoClientEvents).toContainEqual(
+        expect.objectContaining({
+          kind: "host_failover",
+          role: "client",
+          mode: "relay",
+          action: "host_migrating",
+          ok: true,
+        }),
+      );
+
+      clientPollStage = "promoted";
+      await vi.advanceTimersByTimeAsync(150);
+      await flushAsync();
+      expect(promoClientEvents).toContainEqual(
+        expect.objectContaining({
+          kind: "host_failover",
+          role: "client",
+          mode: "relay",
+          action: "host_promotion",
+          ok: true,
+        }),
+      );
+
+      cPromo.dispose();
+      hPromo.dispose();
+    });
+  });
 });
