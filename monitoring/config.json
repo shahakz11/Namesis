@@ -1,0 +1,9 @@
+{
+  "projectId": "famous-continuum-5c43l",
+  "region": "europe-west3",
+  "serviceName": "namesis",
+  "managedDisplayNamePrefix": "[Namesis]",
+  "managedLabelKey": "managed_by",
+  "managedLabelValue": "namesis-monitoring-sync",
+  "managedMetricPrefix": "namesis_"
+}

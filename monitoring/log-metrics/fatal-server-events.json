@@ -1,0 +1,20 @@
+{
+  "name": "namesis_fatal_server_events",
+  "description": "[Namesis] Count of fatal server events (server.error, server.uncaught_exception, server.unhandled_rejection, and failed server.shutdown with ok=false).",
+  "filter": "resource.type=\"cloud_run_revision\" AND resource.labels.service_name=\"namesis\" AND resource.labels.location=\"europe-west3\" AND ((jsonPayload.event=(\"server.error\" OR \"server.uncaught_exception\" OR \"server.unhandled_rejection\") AND severity=\"ERROR\") OR (jsonPayload.event=\"server.shutdown\" AND jsonPayload.ok=false))",
+  "metricDescriptor": {
+    "metricKind": "DELTA",
+    "valueType": "INT64",
+    "unit": "1",
+    "labels": [
+      {
+        "key": "event",
+        "valueType": "STRING",
+        "description": "Structured server lifecycle or fatal error event name"
+      }
+    ]
+  },
+  "labelExtractors": {
+    "event": "EXTRACT(jsonPayload.event)"
+  }
+}

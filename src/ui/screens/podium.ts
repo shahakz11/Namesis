@@ -85,7 +85,10 @@ import {
   KICK_ARMED_ROW_CLASS,
   reconcileStandingsKickRender,
 } from "../components/kickPlayerButton";
-import type { NameInsightCandidate, NameInsightsCardHandle } from "../components/nameInsightsCard";
+import type {
+  NameInsightCandidate,
+  NameInsightsCardHandle,
+} from "../components/nameInsights/nameInsightsCard";
 import { createReactionTray } from "../components/reactions";
 import {
   getNonValidStatusBadge,
@@ -115,7 +118,8 @@ import {
   transferFocusIfContained,
 } from "../dom";
 import { mutateContainerPreservingFocus } from "../domFocus";
-import { nameInsightsCardLoader, nameInsightsDataLoader } from "../lazyModules";
+import { nameInsightsCardLoader } from "../loaders/componentLoaders";
+import { nameInsightsDataLoader } from "../loaders/engineLoaders";
 import type { DailyHubTab } from "../modals";
 import { isIosInstallMode, type PwaInstallMode } from "../pwaInstall";
 import {
@@ -1353,7 +1357,7 @@ export function createPodiumScreen(
 
   const mountOrSelectPodiumInsights = (
     name: string,
-    createCard: typeof import("../components/nameInsightsCard").createNameInsightsCard,
+    createCard: typeof import("../components/nameInsights/nameInsightsCard").createNameInsightsCard,
     restoreFocusAnchor: HTMLElement | null = null,
   ): void => {
     const shouldRestoreFocus = Boolean(

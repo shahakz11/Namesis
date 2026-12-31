@@ -5,7 +5,8 @@ import {
   type DiagnosticRecord,
   registerDiagnosticSink,
 } from "@/telemetry/diagnostics";
-import { createToastController, mountNamesisApp } from "./app";
+import { mountNamesisApp } from "./app";
+import { createToastController } from "./shell/toastController";
 import {
   createSwUpdateCoordinator,
   DEFAULT_UPDATE_CHECK_COOLDOWN_MS,

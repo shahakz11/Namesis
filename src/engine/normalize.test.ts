@@ -14,7 +14,9 @@ import {
   lettersOnly,
   normalizeEnglishName,
   normalizeHebrewName,
+  normalizeLatinName,
   resolveHebrewName,
+  stripInvisibleBidiMarks,
   unifyFinalLetters,
 } from "./normalize";
 
@@ -455,6 +457,123 @@ describe("normalize", () => {
       expect(fuzzySpy).toHaveBeenCalledWith("oconnor");
 
       expect(us.resolve("", (v) => exact.get(v), fuzzySpy)).toBeNull();
+    });
+  });
+
+  describe("invisible BiDi and zero-width format characters", () => {
+    const ALL_INVISIBLE_MARKS = [
+      ["ALM (U+061C)", "\u061C"],
+      ["ZWSP (U+200B)", "\u200B"],
+      ["ZWNJ (U+200C)", "\u200C"],
+      ["ZWJ (U+200D)", "\u200D"],
+      ["LRM (U+200E)", "\u200E"],
+      ["RLM (U+200F)", "\u200F"],
+      ["LRE (U+202A)", "\u202A"],
+      ["RLE (U+202B)", "\u202B"],
+      ["PDF (U+202C)", "\u202C"],
+      ["LRO (U+202D)", "\u202D"],
+      ["RLO (U+202E)", "\u202E"],
+      ["WJ (U+2060)", "\u2060"],
+      ["LRI (U+2066)", "\u2066"],
+      ["RLI (U+2067)", "\u2067"],
+      ["FSI (U+2068)", "\u2068"],
+      ["PDI (U+2069)", "\u2069"],
+      ["BOM (U+FEFF)", "\uFEFF"],
+    ] as const;
+
+    it("stripInvisibleBidiMarks removes all BiDi control and zero-width format marks", () => {
+      for (const [label, mark] of ALL_INVISIBLE_MARKS) {
+        expect(stripInvisibleBidiMarks(`${mark}דוד${mark}`), label).toBe("דוד");
+        expect(stripInvisibleBidiMarks(`ד${mark}וד`), label).toBe("דוד");
+        expect(stripInvisibleBidiMarks(`${mark}Alice${mark}`), label).toBe("Alice");
+        expect(stripInvisibleBidiMarks(`Al${mark}ice`), label).toBe("Alice");
+        expect(stripInvisibleBidiMarks(mark), label).toBe("");
+      }
+      expect(stripInvisibleBidiMarks("\uFEFF\u2066\u200Fדוד\u200E\u2069\u200B")).toBe("דוד");
+    });
+
+    it("accepts Hebrew names wrapped in or split by invisible BiDi/zero-width marks", () => {
+      const il = getCountryNormalizer("IL");
+      const samples = [
+        "\u200Fדוד\u200F",
+        "\u200Eדוד\u200E",
+        "\u2067דוד\u2069",
+        "\u2066דוד\u2069",
+        "\u2068דוד\u2069",
+        "ד\u200Bוד",
+        "\uFEFFדוד",
+        "\u061Cד\u2060וד\u202B\u202C",
+        "\u200F  דוד  \u200E",
+      ];
+
+      for (const sample of samples) {
+        expect(normalizeHebrewName(sample)).toBe("דוד");
+        expect(hasInvalidHebrewChars(sample)).toBe(false);
+        expect(isValidHebrewName(sample)).toBe(true);
+        expect(il.normalize(sample)).toBe("דוד");
+        expect(il.hasInvalidChars(sample)).toBe(false);
+        expect(il.isValid(sample)).toBe(true);
+      }
+
+      // Preserves existing nikud, punctuation, and whitespace rules alongside BiDi marks
+      expect(normalizeHebrewName("\u200F  דָּוִד  \u200E")).toBe("דוד");
+      expect(isValidHebrewName("\u200F  דָּוִד  \u200E")).toBe(true);
+      expect(normalizeHebrewName("\u200Fבת \u200B־\u200E שבע\u2069")).toBe("בת-שבע");
+      expect(normalizeHebrewName("\u200Fבן \u200F ציון\u200E")).toBe("בן ציון");
+      expect(isValidHebrewName(`\u200F${"א".repeat(30)}\u200E`)).toBe(true);
+    });
+
+    it("accepts English names wrapped in or split by invisible BiDi/zero-width marks", () => {
+      const us = getCountryNormalizer("US");
+      const samples = [
+        "\u200FAlice\u200F",
+        "\u200EAlice\u200E",
+        "\u2066Alice\u2069",
+        "\u2067Alice\u2069",
+        "\u2068Alice\u2069",
+        "Al\u200Bice",
+        "\uFEFFAlice",
+        "\u061CAl\u2060ice\u202A\u202C",
+        "\u200E  Alice  \u200F",
+      ];
+
+      for (const sample of samples) {
+        expect(normalizeEnglishName(sample)).toBe("Alice");
+        expect(normalizeLatinName(sample)).toBe("Alice");
+        expect(hasInvalidEnglishChars(sample)).toBe(false);
+        expect(isValidEnglishName(sample)).toBe(true);
+        expect(us.normalize(sample)).toBe("Alice");
+        expect(us.hasInvalidChars(sample)).toBe(false);
+        expect(us.isValid(sample)).toBe(true);
+      }
+
+      // Preserves diacritics, apostrophes, and hyphens alongside BiDi marks
+      expect(normalizeEnglishName("\u200EJosé\u200F")).toBe("Jose");
+      expect(normalizeEnglishName("\u2066Mary\u200B-\u200EAnn\u2069")).toBe("Maryann");
+      expect(normalizeLatinName("\u200FMary \u200B—\u200E Ann\u2069")).toBe("Mary-Ann");
+      // Invisible marks do not push a 30-char raw string over MAX_NAME_LENGTH
+      expect(isValidEnglishName(`\u200EMary${" ".repeat(23)}Ann\u200F`)).toBe(true);
+    });
+
+    it("treats invisible-only inputs as empty and still rejects digits, emojis, and cross-script letters", () => {
+      const invisibleOnly = "\u200F\u200E\u2066\u2069\u200B\uFEFF\u061C\u2060";
+      expect(normalizeHebrewName(invisibleOnly)).toBe("");
+      expect(normalizeEnglishName(invisibleOnly)).toBe("");
+      expect(isValidHebrewName(invisibleOnly)).toBe(false);
+      expect(isValidEnglishName(invisibleOnly)).toBe(false);
+
+      // Visually invalid characters remain rejected even when wrapped in BiDi marks
+      expect(hasInvalidHebrewChars("\u200Fדוד123\u200E")).toBe(true);
+      expect(hasInvalidHebrewChars("\u200FDavid\u200E")).toBe(true);
+      expect(hasInvalidHebrewChars("\u200Fדוד😀\u200E")).toBe(true);
+      expect(isValidHebrewName("\u200Fדוד123\u200E")).toBe(false);
+      expect(isValidHebrewName("\u200FDavid\u200E")).toBe(false);
+
+      expect(hasInvalidEnglishChars("\u200EAlice2\u200F")).toBe(true);
+      expect(hasInvalidEnglishChars("\u200Eדוד\u200F")).toBe(true);
+      expect(hasInvalidEnglishChars("\u200EAlice😀\u200F")).toBe(true);
+      expect(isValidEnglishName("\u200EAlice2\u200F")).toBe(false);
+      expect(isValidEnglishName("\u200Eדוד\u200F")).toBe(false);
     });
   });
 });

@@ -8,10 +8,16 @@
  *   blocks rendering, or interrupts gameplay.
  */
 
+import { MAX_TELEMETRY_TS_MS } from "../../shared/telemetry.js";
+
 export function nowRelativeMs(): number {
   try {
     if (typeof performance !== "undefined" && typeof performance.now === "function") {
-      return Math.max(0, Math.round(performance.now()));
+      const now = performance.now();
+      if (!Number.isFinite(now)) {
+        return 0;
+      }
+      return Math.min(Math.max(0, Math.round(now)), MAX_TELEMETRY_TS_MS);
     }
   } catch {
     // benign-catch: ignore restricted performance environments
@@ -19,7 +25,20 @@ export function nowRelativeMs(): number {
   return 0;
 }
 
+export function isBrowserOffline(): boolean {
+  try {
+    return typeof navigator !== "undefined" && navigator.onLine === false;
+  } catch {
+    // benign-catch: treat restricted navigator environments as online
+    return false;
+  }
+}
+
 export function sendTelemetryPayload(endpoint: string, payload: unknown): boolean {
+  if (isBrowserOffline()) {
+    return false;
+  }
+
   let body: string | undefined;
   try {
     body = JSON.stringify(payload);

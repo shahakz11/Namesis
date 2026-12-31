@@ -55,7 +55,10 @@ import {
   KICK_ARMED_ROW_CLASS,
   reconcileStandingsKickRender,
 } from "../components/kickPlayerButton";
-import type { NameInsightCandidate, NameInsightsCardHandle } from "../components/nameInsightsCard";
+import type {
+  NameInsightCandidate,
+  NameInsightsCardHandle,
+} from "../components/nameInsights/nameInsightsCard";
 import { createReactionTray } from "../components/reactions";
 import {
   getNonValidStatusBadge,
@@ -76,7 +79,8 @@ import {
   syncActionButton,
 } from "../dom";
 import { replaceChildrenPreservingFocus } from "../domFocus";
-import { nameInsightsCardLoader, nameInsightsDataLoader } from "../lazyModules";
+import { nameInsightsCardLoader } from "../loaders/componentLoaders";
+import { nameInsightsDataLoader } from "../loaders/engineLoaders";
 import { loadShadowGuess } from "../shadowGuessStore";
 
 export type ResultsAutoAdvancePauseReason = "insights" | "kick";

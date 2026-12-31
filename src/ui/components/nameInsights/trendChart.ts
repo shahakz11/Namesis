@@ -1,0 +1,295 @@
+/**
+ * Chronological inline SVG trend chart (`dir="ltr"`) for Name Insights.
+ * Built 100% with `document.createElementNS` (zero `innerHTML`).
+ */
+
+import { getLocale, getLocaleDir, t } from "@/i18n";
+import type { NameInsightsDecade } from "../../../data/nameInsights";
+import { el, formatNumber } from "../../dom";
+
+const SVG_NS = "http://www.w3.org/2000/svg";
+
+let chartUidCounter = 0;
+
+function svgEl<K extends keyof SVGElementTagNameMap>(
+  tag: K,
+  attrs: Record<string, string | number> = {},
+  text?: string,
+): SVGElementTagNameMap[K] {
+  const node = document.createElementNS(SVG_NS, tag);
+  for (const [key, value] of Object.entries(attrs)) {
+    node.setAttribute(key, String(value));
+  }
+  if (text !== undefined) {
+    node.textContent = text;
+  }
+  return node;
+}
+
+/**
+ * Builds a smooth cubic Bezier SVG path through a list of points using
+ * Catmull-Rom-to-Bezier tangents clamped cleanly to avoid overshooting below the baseline.
+ */
+function buildSmoothLinePath(
+  points: readonly { x: number; y: number }[],
+  minY: number,
+  maxY: number,
+): string {
+  const first = points[0];
+  if (!first) return "";
+  if (points.length === 1) {
+    return `M ${first.x.toFixed(1)} ${first.y.toFixed(1)}`;
+  }
+
+  const clampY = (y: number): number => Math.max(minY, Math.min(maxY, y));
+  let d = `M ${first.x.toFixed(1)} ${first.y.toFixed(1)}`;
+
+  for (let i = 0; i < points.length - 1; i += 1) {
+    const p1 = points[i];
+    const p2 = points[i + 1];
+    if (!p1 || !p2) continue;
+    const p0 = points[Math.max(0, i - 1)] ?? p1;
+    const p3 = points[Math.min(points.length - 1, i + 2)] ?? p2;
+
+    const cp1x = p1.x + (p2.x - p0.x) / 6;
+    const cp1y = clampY(p1.y + (p2.y - p0.y) / 6);
+    const cp2x = p2.x - (p3.x - p1.x) / 6;
+    const cp2y = clampY(p2.y - (p3.y - p1.y) / 6);
+
+    d += ` C ${cp1x.toFixed(1)} ${cp1y.toFixed(1)}, ${cp2x.toFixed(1)} ${cp2y.toFixed(1)}, ${p2.x.toFixed(1)} ${p2.y.toFixed(1)}`;
+  }
+
+  return d;
+}
+
+export function buildTrendChart(
+  decades: readonly NameInsightsDecade[],
+  name: string,
+  isUs = false,
+): HTMLElement | null {
+  const maxCount = decades.reduce((acc, d) => Math.max(acc, d.count), 0);
+
+  if (decades.length === 0 || maxCount <= 0) {
+    return null;
+  }
+
+  chartUidCounter += 1;
+  const uid = chartUidCounter;
+  const areaGradId = `insights-area-grad-${uid}`;
+  const lineGradId = `insights-line-grad-${uid}`;
+  const summaryId = `insights-trend-summary-${uid}`;
+
+  const startYear = decades[0]?.startYear ?? (isUs ? 1880 : 1949);
+  const endYear = decades[decades.length - 1]?.endYear ?? (isUs ? 2025 : 2024);
+
+  const width = 360;
+  const height = 160;
+  const padLeft = 22;
+  const padRight = 22;
+  const padTop = 30;
+  const plotBottom = 124;
+  const plotHeight = plotBottom - padTop;
+  const plotWidth = width - padLeft - padRight;
+
+  const stepX = decades.length > 1 ? plotWidth / (decades.length - 1) : 0;
+
+  let peakIndex = 0;
+  let peakDecadeCount = decades[0]?.count ?? 0;
+  for (let i = 1; i < decades.length; i += 1) {
+    const entry = decades[i];
+    if (entry && entry.count > peakDecadeCount) {
+      peakIndex = i;
+      peakDecadeCount = entry.count;
+    }
+  }
+
+  const points = decades.map((d, idx) => {
+    const x = decades.length === 1 ? width / 2 : padLeft + idx * stepX;
+    const ratio = maxCount > 0 ? d.count / maxCount : 0;
+    const y = plotBottom - ratio * plotHeight;
+    return { x, y, decade: d };
+  });
+
+  const locale = getLocale();
+  const dir = getLocaleDir(locale);
+
+  const svg = svgEl("svg", {
+    viewBox: `0 0 ${width} ${height}`,
+    class: "insights-chart-svg w-full h-auto block",
+    role: "img",
+    lang: locale,
+    "aria-label": t("iTA", { start: startYear, end: endYear, name }),
+    "aria-describedby": summaryId,
+  });
+
+  // Gradients
+  const defs = svgEl("defs");
+
+  const areaGrad = svgEl("linearGradient", {
+    id: areaGradId,
+    x1: "0",
+    y1: "0",
+    x2: "0",
+    y2: "1",
+  });
+  areaGrad.append(
+    svgEl("stop", { offset: "0%", "stop-color": "#fbbf24", "stop-opacity": "0.38" }),
+    svgEl("stop", { offset: "55%", "stop-color": "#a78bfa", "stop-opacity": "0.18" }),
+    svgEl("stop", { offset: "100%", "stop-color": "#a78bfa", "stop-opacity": "0.0" }),
+  );
+
+  const lineGrad = svgEl("linearGradient", {
+    id: lineGradId,
+    x1: "0",
+    y1: "0",
+    x2: "1",
+    y2: "0",
+  });
+  lineGrad.append(
+    svgEl("stop", { offset: "0%", "stop-color": "#a78bfa" }),
+    svgEl("stop", { offset: "50%", "stop-color": "#f472b6" }),
+    svgEl("stop", { offset: "100%", "stop-color": "#fbbf24" }),
+  );
+
+  defs.append(areaGrad, lineGrad);
+  svg.appendChild(defs);
+
+  // Subtle horizontal gridlines (100%, 50%, baseline 0%)
+  for (const frac of [0, 0.5, 1]) {
+    const gy = plotBottom - frac * plotHeight;
+    svg.appendChild(
+      svgEl("line", {
+        x1: padLeft,
+        y1: gy.toFixed(1),
+        x2: width - padRight,
+        y2: gy.toFixed(1),
+        stroke: frac === 0 ? "rgba(148, 163, 184, 0.28)" : "rgba(148, 163, 184, 0.14)",
+        "stroke-width": "1",
+        "stroke-dasharray": frac === 0 ? "none" : "3 4",
+      }),
+    );
+  }
+
+  // Smooth curve + area fill
+  const linePathD = buildSmoothLinePath(points, padTop, plotBottom);
+  const firstPt = points[0];
+  const lastPt = points[points.length - 1];
+  if (firstPt && lastPt) {
+    const areaPathD = `${linePathD} L ${lastPt.x.toFixed(1)} ${plotBottom.toFixed(1)} L ${firstPt.x.toFixed(1)} ${plotBottom.toFixed(1)} Z`;
+
+    svg.appendChild(
+      svgEl("path", {
+        d: areaPathD,
+        fill: `url(#${areaGradId})`,
+        class: "insights-chart-area",
+      }),
+    );
+  }
+
+  svg.appendChild(
+    svgEl("path", {
+      d: linePathD,
+      fill: "none",
+      stroke: `url(#${lineGradId})`,
+      "stroke-width": "2.75",
+      "stroke-linecap": "round",
+      "stroke-linejoin": "round",
+      class: "insights-chart-line",
+    }),
+  );
+
+  // Data points & X-axis decade labels
+  points.forEach((pt, idx) => {
+    const isPeak = idx === peakIndex;
+
+    if (isPeak) {
+      svg.appendChild(
+        svgEl("circle", {
+          cx: pt.x.toFixed(1),
+          cy: pt.y.toFixed(1),
+          r: "8.5",
+          fill: "rgba(251, 191, 36, 0.22)",
+          class: "insights-peak-halo",
+        }),
+      );
+    }
+
+    const dot = svgEl("circle", {
+      cx: pt.x.toFixed(1),
+      cy: pt.y.toFixed(1),
+      r: isPeak ? "4.6" : "3.2",
+      fill: isPeak ? "#fbbf24" : "#e2e8f0",
+      stroke: isPeak ? "#0f172a" : "#6366f1",
+      "stroke-width": isPeak ? "2" : "1.5",
+      "data-decade-point": pt.decade.shortLabel,
+    });
+    dot.appendChild(svgEl("title", {}, `${pt.decade.label}: ${formatNumber(pt.decade.count)}`));
+    svg.appendChild(dot);
+
+    if (isPeak) {
+      const labelHalfMargin = 54;
+      const labelX = Math.max(labelHalfMargin, Math.min(width - labelHalfMargin, pt.x));
+      const labelY = Math.max(15, pt.y - 12);
+      svg.appendChild(
+        svgEl(
+          "text",
+          {
+            x: labelX.toFixed(1),
+            y: labelY.toFixed(1),
+            "text-anchor": "middle",
+            direction: dir,
+            fill: "#fde68a",
+            "font-size": "11",
+            "font-weight": "800",
+            "data-peak-decade-label": "true",
+          },
+          t("iTP", { count: formatNumber(pt.decade.count) }),
+        ),
+      );
+    }
+
+    const showXAxisTick = decades.length <= 10 || idx % 2 === 0 || idx === decades.length - 1;
+    if (showXAxisTick) {
+      svg.appendChild(
+        svgEl(
+          "text",
+          {
+            x: pt.x.toFixed(1),
+            y: String(height - 12),
+            "text-anchor": "middle",
+            fill: isPeak ? "#fde68a" : "#94a3b8",
+            "font-size": decades.length > 10 ? "9" : "10",
+            "font-weight": isPeak ? "800" : "600",
+          },
+          pt.decade.shortLabel,
+        ),
+      );
+    }
+  });
+
+  const srSummary = el(
+    "ul",
+    {
+      id: summaryId,
+      className: "sr-only",
+      attrs: { dir, lang: locale },
+      dataset: { insightsTrendSummary: "true" },
+    },
+    ...decades.map((d) =>
+      el("li", {
+        text: `${d.label}: ${formatNumber(d.count)}`,
+      }),
+    ),
+  );
+
+  return el(
+    "div",
+    {
+      className:
+        "rounded-2xl border border-slate-700/60 bg-slate-950/65 px-2.5 pt-2 pb-1.5 w-full overflow-hidden",
+      attrs: { dir: "ltr", lang: locale },
+    },
+    svg,
+    srSummary,
+  );
+}

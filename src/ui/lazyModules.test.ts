@@ -7,18 +7,18 @@ import { mountNamesisApp } from "@/ui/app";
 import * as avatarPicker from "@/ui/components/avatarPicker";
 import * as dailyChallengeBanner from "@/ui/components/dailyChallengeBanner";
 import * as hostStatusBanner from "@/ui/components/hostStatusBanner";
-import * as nameInsightsCard from "@/ui/components/nameInsightsCard";
+import * as nameInsightsCard from "@/ui/components/nameInsights/nameInsightsCard";
 import * as reactions from "@/ui/components/reactions";
 import * as soloCareerStrip from "@/ui/components/soloCareerStrip";
+import { registerLoadedDeferredModules } from "@/ui/lazyModules";
 import {
   avatarPickerLoader,
   dailyChallengeBannerLoader,
   hostStatusBannerLoader,
   nameInsightsCardLoader,
   reactionsLoader,
-  registerLoadedDeferredModules,
   soloCareerStripLoader,
-} from "@/ui/lazyModules";
+} from "@/ui/loaders/componentLoaders";
 
 const HEBREW_CHAR_RE = /[\u0590-\u05FF]/;
 

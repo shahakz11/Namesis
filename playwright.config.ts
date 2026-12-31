@@ -38,13 +38,22 @@ export default defineConfig({
   retries: isCi ? 2 : 0,
   workers: isCi ? 2 : undefined,
   timeout: 60_000,
+  reporter: [["list"], ["html", { outputFolder: "playwright-report", open: "never" }]],
+  snapshotPathTemplate:
+    "{testDir}/{testFileDir}/{testFileName}-snapshots/{arg}-{projectName}-{platform}{ext}",
   expect: {
     timeout: 15_000,
+    toHaveScreenshot: {
+      animations: "disabled",
+      maxDiffPixelRatio: 0.015,
+    },
   },
-  reporter: [["list"], ["html", { outputFolder: "playwright-report", open: "never" }]],
   use: {
     baseURL,
     serviceWorkers: "block",
+    reducedMotion: "reduce",
+    locale: "he-IL",
+    timezoneId: "UTC",
     trace: "retain-on-failure",
     screenshot: "only-on-failure",
     launchOptions: {

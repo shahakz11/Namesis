@@ -30,7 +30,7 @@ import {
   type Spectator,
   type UiLocale,
 } from "@/types";
-import { roomEngineLoader } from "./lazyModules";
+import { roomEngineLoader } from "./loaders/engineLoaders";
 
 type HostCallbacks = Parameters<typeof import("@/network/hostTransport").createHostTransport>[0];
 type ClientCallbacks = Parameters<

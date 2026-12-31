@@ -101,7 +101,7 @@ jobs:
         run: npm run test:e2e
 
       - name: Upload Playwright failure diagnostics
-        if: failure()
+        if: ${{ !cancelled() && failure() }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: playwright-e2e-diagnostics-${{ github.run_id }}-${{ github.run_attempt }}

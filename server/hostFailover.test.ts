@@ -371,7 +371,8 @@ describe("relay host failover & manual transfer", () => {
       hostToken: emptyToken,
     });
     expect(closeRes.status).toBe(200);
-    expect(listMemoryStoreKeysForTests().some((k) => k.includes(emptyCode))).toBe(false);
+    expect(listMemoryStoreKeysForTests(`room:${emptyCode}:`)).toEqual([]);
+    expect(listMemoryStoreKeysForTests("closed:")).toContain(`closed:${emptyCode}`);
   });
 
   it("transfers host explicitly via host_transfer to the selected connected guest and rejects stale host", async () => {
