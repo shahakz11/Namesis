@@ -65,7 +65,7 @@ import {
   savePlayerSession,
   saveSoloCheckpoint,
 } from "@/network/storage";
-import { INVALID_REJOIN_REASON } from "@/network/storageKeys";
+import { INVALID_REJOIN_REASON, STREAMER_MODE_STORAGE_KEY } from "@/network/storageKeys";
 import { type DailyChallengeDeepLink, sanitizeBaseUrl } from "@/network/url";
 import { classifyErrorKind, reportDiagnostic, setRumScreenPhase } from "@/telemetry/bootBridge";
 import {
@@ -609,6 +609,23 @@ export function createSessionController(shell: AppShellContext): SessionControll
   let roundStartGuardGeneration = 0;
   let pendingHostStorageSave = false;
   let activeInviteModal: RoomInviteModalHandle | null = null;
+  let hideRoomCode = (() => {
+    try {
+      const raw = window.localStorage.getItem(STREAMER_MODE_STORAGE_KEY);
+      return raw === "true" || raw === "1";
+    } catch {
+      // benign-catch: private browsing or blocked storage defaults to showing room code
+      return false;
+    }
+  })();
+
+  const saveHideRoomCodePreference = (enabled: boolean): void => {
+    try {
+      window.localStorage.setItem(STREAMER_MODE_STORAGE_KEY, enabled ? "true" : "false");
+    } catch {
+      // benign-catch: ignore private browsing or quota errors when persisting hide-room-code preference
+    }
+  };
   let activeBlockedPlayersModal: BlockedPlayersModalHandle | null = null;
   let blockedPlayersExpiryTimer: number | null = null;
   let reconnectOverlay: HostReconnectOverlayHandle | null = null;
@@ -737,6 +754,8 @@ export function createSessionController(shell: AppShellContext): SessionControll
           canToggleSpectators: role === "host" && !isSoloSession,
           allowSpectators: room.settings.allowSpectators !== false,
           onToggleSpectators: () => toggleAllowSpectators(),
+          hideRoomCode,
+          onToggleHideRoomCode: () => toggleHideRoomCode(),
           onClose: () => {
             if (activeInviteModal === inviteModal) {
               activeInviteModal = null;
@@ -2827,6 +2846,19 @@ export function createSessionController(shell: AppShellContext): SessionControll
     showToast(nextAllowed ? t("app.spectatorsEnabled") : t("app.spectatorsDisabled"));
   };
 
+  const toggleHideRoomCode = (): void => {
+    hideRoomCode = !hideRoomCode;
+    saveHideRoomCodePreference(hideRoomCode);
+    if (hideRoomCode) {
+      updateUrlRoomParam(null);
+    } else if (room && !isSoloSession && role !== "host") {
+      updateUrlRoomParam(room.code);
+    }
+    syncRoomHeaderChrome();
+    mountedView?.lobby?.setHideRoomCode?.(hideRoomCode);
+    activeInviteModal?.updateHideRoomCode(hideRoomCode);
+  };
+
   const kickPlayerFromRoom = (playerId: string): void => {
     if (!room || role !== "host") return;
     if (isSoloSession && room.phase !== "lobby") return;
@@ -4253,6 +4285,7 @@ export function createSessionController(shell: AppShellContext): SessionControll
           });
         },
         updateUrlRoomParam,
+        shouldHideRoomCode: () => hideRoomCode,
         clearDeepLinkState: () => {
           shell.clearDeepLinkState();
         },
@@ -5312,6 +5345,7 @@ export function createSessionController(shell: AppShellContext): SessionControll
               unblockAllPlayersFromRoom();
             },
             onToggleRoomLock: () => toggleRoomLock(),
+            onToggleHideRoomCode: () => toggleHideRoomCode(),
             onStartGame: () => startRound(),
             onSendReaction: isSoloSession ? undefined : (emoji) => sendLocalReaction(emoji),
             onNotify: showToast,
@@ -5337,6 +5371,7 @@ export function createSessionController(shell: AppShellContext): SessionControll
             locale: getActiveUiLocale(),
             initialPresetName: activeLobbyPresetName || undefined,
             relayFailoverActive: isRelayFailoverActive(),
+            hideRoomCode,
           },
         );
         finishRoomMount(
@@ -5691,9 +5726,16 @@ export function createSessionController(shell: AppShellContext): SessionControll
       }
     }
     if (inRoom && room && !isSoloSession) {
-      headerRoomCodeLabel.textContent = room.code;
-      headerRoomPill.setAttribute("aria-label", t("nav.inviteCodeAria", { code: room.code }));
+      headerRoomCodeLabel.textContent = hideRoomCode ? "••••" : room.code;
+      headerRoomPill.setAttribute(
+        "aria-label",
+        hideRoomCode ? t("nav.inviteAria") : t("nav.inviteCodeAria", { code: room.code }),
+      );
+      headerRoomPill.dataset.roomCodeHidden = String(hideRoomCode);
       headerRoomPill.setAttribute("title", t("nav.inviteTitle"));
+      if (hideRoomCode && new URLSearchParams(window.location.search).has("room")) {
+        updateUrlRoomParam(null);
+      }
       const roomEngine = roomEngineLoader.get();
       const spectatorCount = roomEngine
         ? roomEngine.getConnectedSpectatorCount(room)

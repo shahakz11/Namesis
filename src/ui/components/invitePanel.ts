@@ -52,6 +52,8 @@ export interface InvitePanelIds {
   xBtn?: string;
   lockToggleBtn?: string;
   spectatorsToggleBtn?: string;
+  hideCodeToggleBtn?: string;
+  qrRevealBtn?: string;
 }
 
 export interface InvitePanelOptions {
@@ -66,6 +68,8 @@ export interface InvitePanelOptions {
   canToggleSpectators?: boolean;
   allowSpectators?: boolean;
   onToggleSpectators?: () => void;
+  hideRoomCode?: boolean;
+  onToggleHideRoomCode?: () => void;
   ids?: InvitePanelIds;
 }
 
@@ -77,6 +81,7 @@ export interface InvitePanelHandle {
     isLocked?: boolean,
     allowSpectators?: boolean,
     country?: GameCountry,
+    hideRoomCode?: boolean,
   ) => void;
   dispose: () => void;
 }
@@ -89,6 +94,9 @@ export function createInvitePanel(options: InvitePanelOptions): InvitePanelHandl
   const getActiveLocale = (): UiLocale => options.locale ?? getLocale();
   let currentLocked = Boolean(options.isLocked);
   let currentAllowSpectators = options.allowSpectators !== false;
+  let currentHideRoomCode = Boolean(options.hideRoomCode);
+  let qrTemporarilyRevealed = false;
+  let hasValidInviteUrl = false;
   let lastQrInviteUrl = "";
   let qrRequestSeq = 0;
   let disposed = false;
@@ -138,6 +146,23 @@ export function createInvitePanel(options: InvitePanelOptions): InvitePanelHandl
     text: currentRoomCode,
     attrs: { dir: "ltr" },
   });
+
+  const syncCodeMaskUi = (): void => {
+    if (currentHideRoomCode) {
+      codeText.textContent = "••••";
+      codeText.className =
+        "text-4xl sm:text-5xl font-black tracking-[0.3em] text-amber-300 select-none leading-none";
+      codeText.dataset.masked = "true";
+      codeText.setAttribute("aria-label", t("vHcMaskA"));
+    } else {
+      codeText.textContent = currentRoomCode;
+      codeText.className =
+        "text-4xl sm:text-5xl font-black tracking-[0.22em] text-amber-300 select-all leading-none";
+      delete codeText.dataset.masked;
+      codeText.removeAttribute("aria-label");
+    }
+  };
+  syncCodeMaskUi();
 
   const copyCodeLabel = el("span", { text: t("vCp") });
   const copyCodeBtn = el(
@@ -190,6 +215,43 @@ export function createInvitePanel(options: InvitePanelOptions): InvitePanelHandl
     el("span", { text: t("vQrP") }),
   );
 
+  const qrRevealBtn = el(
+    "button",
+    {
+      id: ids.qrRevealBtn,
+      className:
+        "absolute inset-0 z-10 rounded-2xl bg-slate-900/80 hover:bg-slate-900/70 backdrop-blur-md border border-slate-600/70 flex flex-col items-center justify-center gap-2 px-3 text-center transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-300 cursor-pointer",
+      attrs: { type: "button", hidden: true },
+      dataset: { qrVeil: "true" },
+      on: {
+        click: () => {
+          qrTemporarilyRevealed = true;
+          syncQrMaskUi();
+          copyLinkBtn.focus({ preventScroll: true });
+        },
+      },
+    },
+    icon(EyeOff, "w-6 h-6 text-amber-300 shrink-0"),
+    el("span", {
+      className: "text-xs font-bold text-slate-100 leading-snug",
+      text: t("vQrV"),
+    }),
+  );
+
+  const syncQrMaskUi = (): void => {
+    const shouldVeil = currentHideRoomCode && !qrTemporarilyRevealed && hasValidInviteUrl;
+    qrRevealBtn.hidden = !shouldVeil;
+    qrImg.alt = currentHideRoomCode ? t("vQrAH") : t("vQrA", { code: currentRoomCode });
+    if (shouldVeil) {
+      qrImg.className =
+        "w-[168px] h-[168px] rounded-2xl bg-white p-2 shadow-lg blur-md opacity-25 pointer-events-none select-none";
+      qrImg.setAttribute("aria-hidden", "true");
+    } else {
+      qrImg.className = "w-[168px] h-[168px] rounded-2xl bg-white p-2 shadow-lg";
+      qrImg.removeAttribute("aria-hidden");
+    }
+  };
+
   const localOriginWarning = el(
     "div",
     {
@@ -212,18 +274,21 @@ export function createInvitePanel(options: InvitePanelOptions): InvitePanelHandl
     localOriginWarning.hidden = !localWarn;
 
     if (!inviteUrl) {
+      hasValidInviteUrl = false;
       qrRequestSeq += 1;
       qrImg.hidden = true;
       qrPlaceholder.hidden = false;
       lastQrInviteUrl = "";
+      syncQrMaskUi();
       return;
     }
 
+    hasValidInviteUrl = true;
+    syncQrMaskUi();
     if (inviteUrl === lastQrInviteUrl) return;
     lastQrInviteUrl = inviteUrl;
     const reqSeq = ++qrRequestSeq;
 
-    qrImg.alt = t("vQrA", { code: roomCode });
     const renderQrWithApi = (api: QrCodeApi): Promise<string> =>
       api.toDataURL(inviteUrl, {
         width: 168,
@@ -248,12 +313,15 @@ export function createInvitePanel(options: InvitePanelOptions): InvitePanelHandl
         qrImg.src = dataUrl;
         qrImg.hidden = false;
         qrPlaceholder.hidden = true;
+        syncQrMaskUi();
       })
       .catch(() => {
         // benign-catch: QR code render failure falls back to placeholder
         if (disposed || reqSeq !== qrRequestSeq || lastQrInviteUrl !== inviteUrl) return;
+        hasValidInviteUrl = false;
         qrImg.hidden = true;
         qrPlaceholder.hidden = false;
+        syncQrMaskUi();
       });
   };
 
@@ -500,6 +568,74 @@ export function createInvitePanel(options: InvitePanelOptions): InvitePanelHandl
     syncSpectatorsToggleUi();
   }
 
+  const showHideCodeToggle = Boolean(options.onToggleHideRoomCode);
+  let hideCodeToggleBtn: HTMLButtonElement | null = null;
+  let hideCodeStatusHint: HTMLElement | null = null;
+
+  const syncHideCodeToggleUi = (): void => {
+    if (hideCodeToggleBtn) {
+      const hideLabel = t("vHc");
+      hideCodeToggleBtn.setAttribute("aria-checked", String(currentHideRoomCode));
+      hideCodeToggleBtn.setAttribute("aria-label", hideLabel);
+      hideCodeToggleBtn.dataset.hideRoomCode = String(currentHideRoomCode);
+      hideCodeToggleBtn.className = currentHideRoomCode
+        ? "w-full min-h-[44px] px-3.5 py-2 rounded-2xl border border-amber-400/55 bg-amber-400/15 hover:bg-amber-400/20 text-amber-100 flex items-center justify-between gap-3 transition"
+        : "w-full min-h-[44px] px-3.5 py-2 rounded-2xl border border-slate-400/80 bg-slate-900/65 hover:bg-slate-800/80 text-slate-200 flex items-center justify-between gap-3 transition";
+
+      const labelWrap = el(
+        "span",
+        { className: "flex items-center gap-2 text-sm font-bold" },
+        icon(
+          currentHideRoomCode ? EyeOff : Eye,
+          currentHideRoomCode
+            ? "w-4 h-4 text-amber-300 shrink-0"
+            : "w-4 h-4 text-slate-300 shrink-0",
+        ),
+        el("span", { text: hideLabel }),
+      );
+      const track = el(
+        "span",
+        {
+          className:
+            "namesis-switch-track w-11 h-6 rounded-full inline-flex items-center justify-start transition-colors shrink-0",
+          dataset: { switchTrack: "true", checked: String(currentHideRoomCode) },
+        },
+        el("span", {
+          className: `inline-block w-5 h-5 rounded-full bg-white shadow transition-transform duration-200 ${currentHideRoomCode ? "rtl:-translate-x-5 ltr:translate-x-5" : "translate-x-0"}`,
+        }),
+      );
+      hideCodeToggleBtn.replaceChildren(labelWrap, track);
+    }
+
+    if (hideCodeStatusHint) {
+      hideCodeStatusHint.hidden = !currentHideRoomCode;
+    }
+  };
+
+  if (showHideCodeToggle) {
+    hideCodeToggleBtn = el("button", {
+      id: ids.hideCodeToggleBtn,
+      attrs: {
+        type: "button",
+        role: "switch",
+        "aria-checked": String(currentHideRoomCode),
+      },
+      on: {
+        click: () => {
+          options.onToggleHideRoomCode?.();
+        },
+      },
+    });
+
+    hideCodeStatusHint = el("p", {
+      className: "text-[11px] font-semibold text-amber-200/90 leading-relaxed",
+      text: t("vHcH"),
+      attrs: { hidden: !currentHideRoomCode },
+    });
+
+    syncHideCodeToggleUi();
+  }
+
   const element = el(
     "div",
     { className: "w-full flex flex-col items-center text-center gap-4" },
@@ -512,7 +648,16 @@ export function createInvitePanel(options: InvitePanelOptions): InvitePanelHandl
       }),
       el("div", { className: "flex items-center justify-center gap-2.5" }, codeText, copyCodeBtn),
     ),
-    el("div", { className: "flex items-center justify-center" }, qrImg, qrPlaceholder),
+    el(
+      "div",
+      {
+        className:
+          "relative w-[168px] h-[168px] flex items-center justify-center rounded-2xl overflow-hidden",
+      },
+      qrImg,
+      qrPlaceholder,
+      qrRevealBtn,
+    ),
     localOriginWarning,
     el("div", { className: "w-full flex items-center gap-2.5" }, copyLinkBtn, shareLinkBtn),
     directShareRow.element,
@@ -520,6 +665,9 @@ export function createInvitePanel(options: InvitePanelOptions): InvitePanelHandl
       ? el("div", { className: "w-full space-y-1.5" }, lockToggleBtn, lockStatusHint)
       : null,
     spectatorsToggleBtn,
+    hideCodeToggleBtn
+      ? el("div", { className: "w-full space-y-1.5" }, hideCodeToggleBtn, hideCodeStatusHint)
+      : null,
   );
 
   const update = (
@@ -528,6 +676,7 @@ export function createInvitePanel(options: InvitePanelOptions): InvitePanelHandl
     isLocked?: boolean,
     allowSpectators?: boolean,
     country?: GameCountry,
+    hideRoomCode?: boolean,
   ): void => {
     if (disposed) return;
     currentRoomCode = roomCode;
@@ -543,9 +692,14 @@ export function createInvitePanel(options: InvitePanelOptions): InvitePanelHandl
       currentAllowSpectators = allowSpectators;
       syncSpectatorsToggleUi();
     }
-    if (codeText.textContent !== roomCode) {
-      codeText.textContent = roomCode;
+    if (hideRoomCode !== undefined && currentHideRoomCode !== hideRoomCode) {
+      currentHideRoomCode = hideRoomCode;
+      if (currentHideRoomCode) {
+        qrTemporarilyRevealed = false;
+      }
+      syncHideCodeToggleUi();
     }
+    syncCodeMaskUi();
     refreshQr(roomCode, baseUrl, currentCountry);
   };
 

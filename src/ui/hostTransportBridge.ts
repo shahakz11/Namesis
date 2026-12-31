@@ -596,6 +596,7 @@ export interface AppClientTransportContext {
   teardownTransports: () => void;
   retryFreshJoin: () => void;
   updateUrlRoomParam: (roomCode: string | null) => void;
+  shouldHideRoomCode?: () => boolean;
   clearDeepLinkState: () => void;
   setJoinRejectError: (ack: {
     reasonCode?: JoinRejectReasonCode;
@@ -707,7 +708,11 @@ export function createAppClientTransportWithBridge(
           ack.reconnectToken ?? existingSession?.reconnectToken ?? ctx.savedReconnectToken,
         savedAt: Date.now(),
       });
-      ctx.updateUrlRoomParam(ctx.code);
+      if (ctx.shouldHideRoomCode?.()) {
+        ctx.updateUrlRoomParam(null);
+      } else {
+        ctx.updateUrlRoomParam(ctx.code);
+      }
 
       if (promotedFromSpectator) {
         ctx.syncHeaderChrome();

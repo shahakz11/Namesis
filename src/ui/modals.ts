@@ -565,6 +565,7 @@ export function openHowToPlayModal(
 export interface RoomInviteModalHandle extends ModalHandle {
   updateLockState: (isLocked: boolean) => void;
   updateSpectatorsAllowed: (allowSpectators: boolean) => void;
+  updateHideRoomCode: (hideRoomCode: boolean) => void;
 }
 
 /**
@@ -584,6 +585,8 @@ export function openRoomInviteModal(
     canToggleSpectators?: boolean;
     allowSpectators?: boolean;
     onToggleSpectators?: () => void;
+    hideRoomCode?: boolean;
+    onToggleHideRoomCode?: () => void;
     onClose?: () => void;
   },
 ): RoomInviteModalHandle {
@@ -598,11 +601,14 @@ export function openRoomInviteModal(
     canToggleSpectators: options.canToggleSpectators,
     allowSpectators: options.allowSpectators,
     onToggleSpectators: options.onToggleSpectators,
+    hideRoomCode: options.hideRoomCode,
+    onToggleHideRoomCode: options.onToggleHideRoomCode,
     ids: {
       roomCode: "modal-invite-room-code",
       copyCodeBtn: "btn-modal-copy-code",
       qrImg: "modal-invite-qr-img",
       qrPlaceholder: "modal-invite-qr-placeholder",
+      qrRevealBtn: "btn-modal-reveal-qr",
       localWarning: "modal-invite-local-warning",
       copyLinkBtn: "btn-modal-copy-invite",
       shareLinkBtn: "btn-modal-share-invite",
@@ -611,6 +617,7 @@ export function openRoomInviteModal(
       xBtn: "btn-modal-invite-x",
       lockToggleBtn: "btn-modal-room-lock",
       spectatorsToggleBtn: "btn-modal-allow-spectators",
+      hideCodeToggleBtn: "btn-modal-hide-room-code",
     },
   });
 
@@ -662,6 +669,16 @@ export function openRoomInviteModal(
         undefined,
         allowSpectators,
         options.country,
+      );
+    },
+    updateHideRoomCode: (hideRoomCode: boolean) => {
+      invitePanel.update(
+        options.roomCode,
+        options.baseUrl,
+        undefined,
+        undefined,
+        options.country,
+        hideRoomCode,
       );
     },
   };
