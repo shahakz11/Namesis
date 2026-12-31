@@ -107,7 +107,7 @@ export function writeStorageItem(storage: Storage | null, key: string, value: st
   }
 }
 
-function removeStorageItem(storage: Storage | null, key: string): void {
+export function removeStorageItem(storage: Storage | null, key: string): void {
   if (!storage) {
     return;
   }
@@ -396,7 +396,7 @@ export function clearHostSession(): void {
   removeStorageItem(getBrowserStorage("localStorage"), HOST_SESSION_STORAGE_KEY);
 }
 
-interface PlayerProfile {
+export interface PlayerProfile {
   nickname: string | null;
   avatar: PlayerAvatar | null;
 }
@@ -406,13 +406,13 @@ interface PlayerProfilePatch {
   avatar?: PlayerAvatar | null;
 }
 
-function sanitizeProfileNickname(raw: unknown): string | null {
+export function sanitizeProfileNickname(raw: unknown): string | null {
   if (typeof raw !== "string") return null;
   const trimmed = raw.trim().slice(0, 18);
   return trimmed.length > 0 ? trimmed : null;
 }
 
-function parseAvatarObject(raw: unknown): PlayerAvatar | null {
+export function parseAvatarObject(raw: unknown): PlayerAvatar | null {
   if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
     return null;
   }
@@ -808,7 +808,7 @@ export interface DailyChallengeRecordOutput {
   alreadyCompleted: boolean;
 }
 
-function createEmptyDailyChallengeStorage(now: number = Date.now()): DailyChallengeStorage {
+export function createEmptyDailyChallengeStorage(now: number = Date.now()): DailyChallengeStorage {
   return {
     version: 1,
     currentStreak: 0,
@@ -942,7 +942,7 @@ export function pruneDailyHistory(
   return pruned;
 }
 
-function parseDailyChallengeStorage(raw: string): DailyChallengeStorage | null {
+export function parseDailyChallengeStorage(raw: string): DailyChallengeStorage | null {
   let parsed: unknown;
   try {
     parsed = JSON.parse(raw);
