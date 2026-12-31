@@ -294,6 +294,9 @@ export function createPodiumScreen(
     country,
     countryMeta,
     showDuplicateTelepathy,
+    allowShare: !dailyChallenge,
+    shareUrl,
+    onNotify: callbacks.onNotify,
   });
 
   const highlightsGrid = createHighlightsGrid({

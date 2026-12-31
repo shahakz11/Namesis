@@ -33,6 +33,9 @@ interface PodiumInsightsControllerOptions {
   country: GameCountry;
   countryMeta: ReturnType<typeof getCountryMeta>;
   showDuplicateTelepathy: boolean;
+  allowShare?: boolean;
+  shareUrl?: string;
+  onNotify?: (message: string) => void;
 }
 
 export interface PodiumInsightsController {
@@ -60,7 +63,15 @@ function renderInlineBullets(text: string): DomChild[] {
 export function createPodiumInsightsController(
   options: PodiumInsightsControllerOptions,
 ): PodiumInsightsController {
-  const { room, country, countryMeta, showDuplicateTelepathy } = options;
+  const {
+    room,
+    country,
+    countryMeta,
+    showDuplicateTelepathy,
+    allowShare = false,
+    shareUrl,
+    onNotify,
+  } = options;
 
   // Build lazy podium highlight insight candidates (zero shard fetches until first click)
   const podiumInsightCandidates: NameInsightCandidate[] = [];
@@ -356,6 +367,9 @@ export function createPodiumInsightsController(
         initialSelectedName: name,
         switcherAriaLabel: countryMeta.podiumInsightsSwitcherAriaLabel,
         showEmptyStateForSingleCandidate: true,
+        allowShare,
+        shareUrl,
+        onNotify,
         onSelectName: (selectedName) => {
           activeHighlightName = selectedName;
           syncInspectButtons();
