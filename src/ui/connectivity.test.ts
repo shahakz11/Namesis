@@ -7,16 +7,38 @@
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { NameInsights } from "@/data/nameInsights";
+import { createRoomState } from "@/engine/room";
 import { resetI18nForTests, setLocale, t } from "@/i18n";
+import type { ClientReconnectState, createClientTransport } from "@/network/clientTransport";
 import { getActiveAnnouncerElement } from "./announcer";
 import { mountNamesisApp } from "./app";
 import { createNameInsightsCard } from "./components/nameInsightsCard";
 import { createConnectivityController, isBrowserOffline } from "./connectivity";
 import { createHomeScreen } from "./screens/home";
 
+type MockClientCallbacks = Parameters<typeof createClientTransport>[0];
+
 const hostTransportStartMock = vi.fn();
 const hostTransportReconnectMock = vi.fn();
 const clientTransportJoinMock = vi.fn();
+const clientTransportConnectMock = vi.fn();
+let currentClientReconnectState: ClientReconnectState = {
+  state: "idle",
+  attempt: 0,
+  maxAttempts: 3,
+  reason: null,
+};
+let latestClientCallbacks: MockClientCallbacks | null = null;
+const clientTransportReconnectMock = vi.fn(() => {
+  currentClientReconnectState = {
+    state: "reconnecting",
+    attempt: 1,
+    maxAttempts: 3,
+    reason: null,
+  };
+  latestClientCallbacks?.onReconnectStateChange?.(currentClientReconnectState);
+  return true;
+});
 let latestHostCallbacks: {
   onPeerStatusChange?: (status: string, activeCode?: string) => void;
 } | null = null;
@@ -39,14 +61,28 @@ vi.mock("@/network/hostTransport", () => ({
 }));
 
 vi.mock("@/network/clientTransport", () => ({
-  createClientTransport: vi.fn(() => ({
-    join: clientTransportJoinMock,
-    sendGuess: vi.fn(),
-    sendReady: vi.fn(),
-    sendReaction: vi.fn(),
-    leave: vi.fn(),
-    dispose: vi.fn(),
-  })),
+  createClientTransport: vi.fn((callbacks?: MockClientCallbacks) => {
+    latestClientCallbacks = callbacks ?? null;
+    return {
+      get status() {
+        return "ready" as const;
+      },
+      get isLocalTab() {
+        return false;
+      },
+      get reconnectState() {
+        return currentClientReconnectState;
+      },
+      connect: clientTransportConnectMock,
+      reconnect: clientTransportReconnectMock,
+      join: clientTransportJoinMock,
+      sendGuess: vi.fn(),
+      sendReady: vi.fn(),
+      sendReaction: vi.fn(),
+      leave: vi.fn(),
+      dispose: vi.fn(),
+    };
+  }),
 }));
 
 vi.mock("qrcode", () => ({
@@ -100,6 +136,15 @@ describe("Connectivity Controller, Offline Gating & Insights Recovery", () => {
     hostTransportStartMock.mockClear();
     hostTransportReconnectMock.mockClear();
     clientTransportJoinMock.mockClear();
+    clientTransportConnectMock.mockClear();
+    clientTransportReconnectMock.mockClear();
+    currentClientReconnectState = {
+      state: "idle",
+      attempt: 0,
+      maxAttempts: 3,
+      reason: null,
+    };
+    latestClientCallbacks = null;
     latestHostCallbacks = null;
     document.body.replaceChildren();
   });
@@ -580,6 +625,211 @@ describe("Connectivity Controller, Offline Gating & Insights Recovery", () => {
         expect(root.querySelector<HTMLElement>("#header-offline-pill")?.hidden).toBe(true);
         expect(badge?.textContent).toContain(t("lobby.peer.readyHost"));
         expect(bannerWrap?.hidden).toBe(true);
+
+        disposeApp();
+      },
+    );
+
+    async function mountAndJoinAsRole(
+      root: HTMLElement,
+      joinRole: "player" | "spectator",
+    ): Promise<() => void> {
+      const disposeApp = mountNamesisApp(root);
+
+      const codeInput = root.querySelector<HTMLInputElement>("#inp-room");
+      const nickInput = root.querySelector<HTMLInputElement>("#inp-nick");
+      expect(codeInput).not.toBeNull();
+      expect(nickInput).not.toBeNull();
+      if (!codeInput || !nickInput) {
+        throw new Error("Expected room code and nickname inputs on home screen");
+      }
+      codeInput.value = "ROOM1";
+      nickInput.value = joinRole === "spectator" ? "צופה" : "יעל";
+      codeInput
+        .closest("form")
+        ?.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+      await flushMicrotasks(16);
+
+      expect(latestClientCallbacks).not.toBeNull();
+      const joinedRoom = createRoomState("ROOM1", { hostPlays: false, roundDurationSec: 30 });
+      joinedRoom.phase = "lobby";
+      if (joinRole === "player") {
+        joinedRoom.players.p_guest = {
+          id: "p_guest",
+          nickname: "יעל",
+          score: 0,
+          connected: true,
+          isHost: false,
+          isBot: false,
+          joinedMidRound: false,
+          streak: 0,
+          validRounds: 0,
+          firstPlaceCount: 0,
+          bestRarityCount: null,
+        };
+      } else {
+        joinedRoom.spectators = {
+          s_guest: {
+            id: "s_guest",
+            nickname: "צופה",
+            connected: true,
+            joinedAt: Date.now(),
+          },
+        };
+      }
+
+      latestClientCallbacks?.onJoinAck({
+        type: "JOIN_ACK",
+        playerId: joinRole === "spectator" ? "s_guest" : "p_guest",
+        accepted: true,
+        role: joinRole,
+        assignedNickname: joinRole === "spectator" ? "צופה" : "יעל",
+        room: joinedRoom,
+      });
+      latestClientCallbacks?.onStatusChange("ready");
+      await flushMicrotasks(12);
+
+      return disposeApp;
+    }
+
+    it.each(["player", "spectator"] as const)(
+      "auto-reconnects %s when browser returns online after connection_lost and closes overlay once idle",
+      async (joinRole) => {
+        const root = document.createElement("div");
+        document.body.appendChild(root);
+        const disposeApp = await mountAndJoinAsRole(root, joinRole);
+
+        // Browser drops offline and client transport exhausts retries into connection_lost
+        setNavigatorOnLine(false);
+        window.dispatchEvent(new Event("offline"));
+        currentClientReconnectState = {
+          state: "offline",
+          attempt: 3,
+          maxAttempts: 3,
+          reason: "connection_lost",
+        };
+        latestClientCallbacks?.onReconnectStateChange?.(currentClientReconnectState);
+        await flushMicrotasks(16);
+
+        const overlay = root.querySelector<HTMLElement>("#overlay-host-reconnecting");
+        expect(overlay).not.toBeNull();
+        expect(overlay?.getAttribute("data-reconnect-state")).toBe("offline");
+        expect(clientTransportReconnectMock).not.toHaveBeenCalled();
+
+        // Browser returns online -> automatically calls clientTransport.reconnect()
+        setNavigatorOnLine(true);
+        window.dispatchEvent(new Event("online"));
+        await flushMicrotasks(16);
+
+        expect(clientTransportReconnectMock).toHaveBeenCalledTimes(1);
+        expect(
+          root
+            .querySelector<HTMLElement>("#overlay-host-reconnecting")
+            ?.getAttribute("data-reconnect-state"),
+        ).toBe("reconnecting");
+
+        // Once transport returns to idle, overlay closes cleanly
+        currentClientReconnectState = {
+          state: "idle",
+          attempt: 0,
+          maxAttempts: 3,
+          reason: null,
+        };
+        latestClientCallbacks?.onReconnectStateChange?.(currentClientReconnectState);
+        await flushMicrotasks(8);
+
+        expect(root.querySelector("#overlay-host-reconnecting")).toBeNull();
+
+        disposeApp();
+      },
+    );
+
+    it("triggers immediate clientTransport.reconnect() on browser online while already reconnecting", async () => {
+      const root = document.createElement("div");
+      document.body.appendChild(root);
+      const disposeApp = await mountAndJoinAsRole(root, "player");
+
+      setNavigatorOnLine(false);
+      window.dispatchEvent(new Event("offline"));
+      currentClientReconnectState = {
+        state: "reconnecting",
+        attempt: 2,
+        maxAttempts: 3,
+        reason: null,
+      };
+      latestClientCallbacks?.onReconnectStateChange?.(currentClientReconnectState);
+      await flushMicrotasks(16);
+
+      expect(
+        root
+          .querySelector<HTMLElement>("#overlay-host-reconnecting")
+          ?.getAttribute("data-reconnect-state"),
+      ).toBe("reconnecting");
+
+      setNavigatorOnLine(true);
+      window.dispatchEvent(new Event("online"));
+      await flushMicrotasks(12);
+
+      expect(clientTransportReconnectMock).toHaveBeenCalledTimes(1);
+
+      disposeApp();
+    });
+
+    it.each([
+      {
+        label: "room_closed",
+        reconnectState: {
+          state: "offline",
+          attempt: 3,
+          maxAttempts: 3,
+          reason: "room_closed",
+        } satisfies ClientReconnectState,
+        expectedOverlayState: "offline",
+      },
+      {
+        label: "migrating",
+        reconnectState: {
+          state: "migrating",
+          attempt: 1,
+          maxAttempts: 3,
+          reason: null,
+        } satisfies ClientReconnectState,
+        expectedOverlayState: "migrating",
+      },
+      {
+        label: "idle",
+        reconnectState: {
+          state: "idle",
+          attempt: 0,
+          maxAttempts: 3,
+          reason: null,
+        } satisfies ClientReconnectState,
+        expectedOverlayState: null,
+      },
+    ])(
+      "does not call clientTransport.reconnect() on browser online when state is $label",
+      async ({ reconnectState, expectedOverlayState }) => {
+        const root = document.createElement("div");
+        document.body.appendChild(root);
+        const disposeApp = await mountAndJoinAsRole(root, "player");
+
+        setNavigatorOnLine(false);
+        window.dispatchEvent(new Event("offline"));
+        currentClientReconnectState = reconnectState;
+        latestClientCallbacks?.onReconnectStateChange?.(currentClientReconnectState);
+        await flushMicrotasks(16);
+
+        setNavigatorOnLine(true);
+        window.dispatchEvent(new Event("online"));
+        await flushMicrotasks(12);
+
+        expect(clientTransportReconnectMock).not.toHaveBeenCalled();
+        const overlay = root.querySelector<HTMLElement>("#overlay-host-reconnecting");
+        if (expectedOverlayState === null) {
+          expect(overlay).toBeNull();
+        } else {
+          expect(overlay?.getAttribute("data-reconnect-state")).toBe(expectedOverlayState);
+        }
 
         disposeApp();
       },
