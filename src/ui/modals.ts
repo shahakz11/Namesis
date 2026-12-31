@@ -2657,7 +2657,7 @@ export function openHostShortcutsModal(
           className:
             "px-2 py-1 rounded-md bg-white/10 border border-white/15 font-mono text-xs font-semibold text-slate-100 whitespace-nowrap shrink-0",
           text: row.keys,
-          attrs: { dir: "ltr" },
+          attrs: { dir: "ltr", lang: "en" },
         }),
         el("span", {
           className: "text-sm font-medium text-slate-200 text-end",
