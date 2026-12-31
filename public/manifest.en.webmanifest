@@ -74,14 +74,14 @@
   ],
   "screenshots": [
     {
-      "src": "/screenshots/mobile-home.png",
+      "src": "/screenshots/mobile-home-en.png",
       "sizes": "390x844",
       "type": "image/png",
       "form_factor": "narrow",
       "label": "Namesis mobile home screen — Daily Challenge and Solo Play"
     },
     {
-      "src": "/screenshots/desktop-home.png",
+      "src": "/screenshots/desktop-home-en.png",
       "sizes": "1280x800",
       "type": "image/png",
       "form_factor": "wide",
