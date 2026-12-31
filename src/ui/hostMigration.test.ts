@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as botsEngine from "@/engine/bots";
+import * as databaseMod from "@/engine/database";
 import { loadNameDatabaseForCountry } from "@/engine/database";
 import { areAllActiveSubmitted, createRoomState, disambiguateNickname } from "@/engine/room";
 import { setLocale, t } from "@/i18n";
@@ -7,6 +8,11 @@ import * as clientTransportMod from "@/network/clientTransport";
 import * as hostTransportMod from "@/network/hostTransport";
 import { createHostTransport } from "@/network/hostTransport";
 import type { HostPromotionPayload } from "@/network/protocol";
+import {
+  __resetDiagnosticsForTests,
+  type DiagnosticRecord,
+  registerDiagnosticSink,
+} from "@/telemetry/diagnostics";
 import type { RoomState } from "@/types";
 import { mountNamesisApp } from "./app";
 import { hydratePromotedRoomState } from "./hostTransportBridge";
@@ -16,8 +22,12 @@ import { createLobbyScreen } from "./screens/lobby";
 
 vi.mock("canvas-confetti", () => ({ default: vi.fn() }));
 vi.mock("qrcode", () => ({
-  default: { toCanvas: vi.fn(async () => {}) },
+  default: {
+    toCanvas: vi.fn(async () => {}),
+    toDataURL: vi.fn(async () => "data:image/png;base64,"),
+  },
   toCanvas: vi.fn(async () => {}),
+  toDataURL: vi.fn(async () => "data:image/png;base64,"),
 }));
 
 function buildLobbyRoom(): RoomState {
@@ -772,5 +782,162 @@ describe("host migration, manual transfer UI, and failover overlays", () => {
     expect(getLastBroadcastRoom()?.submissions[1]?.["bot-1"]?.rawName).toBe("Tamar");
 
     dispose();
+  });
+
+  it("reports ui.db_preload diagnostic when ensureHostDb fails during handleHostPromotion and ui.host_failover when exitRoomToHome handoff fails", async () => {
+    __resetDiagnosticsForTests();
+    const records: DiagnosticRecord[] = [];
+    const unsubscribe = registerDiagnosticSink((record) => records.push(record));
+
+    try {
+      const base = buildLobbyRoom();
+      base.phase = "lobby";
+      base.settings.country = "US";
+      base.players["p-omer"] = {
+        id: "p-omer",
+        nickname: "Omer",
+        avatarEmoji: "🐸",
+        avatarColor: "sky",
+        score: 50,
+        streak: 0,
+        isHost: false,
+        isBot: false,
+        connected: true,
+        ready: true,
+        joinedMidRound: false,
+        validRounds: 1,
+        firstPlaceCount: 0,
+        bestRarityCount: 30,
+      };
+
+      const dbSpy = vi
+        .spyOn(databaseMod, "loadNameDatabaseForCountry")
+        .mockRejectedValueOnce(new Error("Simulated dataset network error"));
+
+      const leaveRoomMock = vi.fn(async () => false);
+      const fakeHost = {
+        status: "ready" as const,
+        roomCode: base.code,
+        isRelayActive: true,
+        relayHostToken: "rotated-host-token",
+        start: vi.fn(),
+        broadcast: vi.fn(),
+        sendReactionBurst: vi.fn(),
+        kickPeer: vi.fn(),
+        reconnect: vi.fn(),
+        leaveRoom: leaveRoomMock,
+        dispose: vi.fn(),
+      };
+      vi.spyOn(hostTransportLoader, "get").mockReturnValue(hostTransportMod);
+      vi.spyOn(hostTransportLoader, "load").mockResolvedValue(hostTransportMod);
+      vi.spyOn(hostTransportMod, "createHostTransport").mockReturnValue(
+        fakeHost as unknown as ReturnType<typeof createHostTransport>,
+      );
+
+      const clientHolder: {
+        callbacks: Parameters<typeof clientTransportMod.createClientTransport>[0] | null;
+      } = { callbacks: null };
+      const fakeClient = {
+        status: "ready" as const,
+        isLocalTab: false,
+        reconnectState: { state: "idle" as const, attempt: 0, maxAttempts: 3, reason: null },
+        connect: vi.fn(),
+        reconnect: vi.fn(() => true),
+        submitGuess: vi.fn(async () => true),
+        leave: vi.fn(),
+        dispose: vi.fn(),
+      };
+      vi.spyOn(clientTransportLoader, "get").mockReturnValue(clientTransportMod);
+      vi.spyOn(clientTransportLoader, "load").mockResolvedValue(clientTransportMod);
+      vi.spyOn(clientTransportMod, "createClientTransport").mockImplementation((cb) => {
+        clientHolder.callbacks = cb;
+        return fakeClient as unknown as ReturnType<typeof clientTransportMod.createClientTransport>;
+      });
+
+      const root = document.createElement("div");
+      document.body.appendChild(root);
+      const dispose = mountNamesisApp(root);
+
+      const roomInput = root.querySelector<HTMLInputElement>("#inp-room");
+      const nickInput = root.querySelector<HTMLInputElement>("#inp-nick");
+      const joinBtn = root.querySelector<HTMLButtonElement>("#btn-join-room");
+      if (roomInput) {
+        roomInput.value = base.code;
+        roomInput.dispatchEvent(new Event("input", { bubbles: true }));
+      }
+      if (nickInput) {
+        nickInput.value = "Maya";
+        nickInput.dispatchEvent(new Event("input", { bubbles: true }));
+      }
+      joinBtn?.click();
+
+      await vi.waitFor(() => {
+        expect(clientHolder.callbacks).not.toBeNull();
+      });
+
+      clientHolder.callbacks?.onJoinAck({
+        type: "JOIN_ACK",
+        accepted: true,
+        playerId: "p-maya",
+        reconnectToken: "tok-maya",
+      });
+      clientHolder.callbacks?.onRoomSync(base, Date.now());
+
+      // Promote Maya to host with US dataset preload rejecting
+      clientHolder.callbacks?.onHostPromotion?.({
+        hostToken: "rotated-host-token",
+        hostEpoch: 2,
+        promotedPlayerId: "p-maya",
+        baseRoom: {
+          room: base as unknown as Record<string, unknown>,
+          serverNow: Date.now(),
+        },
+        playerSubmissions: {},
+        senderToPlayer: { "sender-maya": "p-maya" },
+      });
+
+      await vi.waitFor(() => {
+        expect(records).toContainEqual(
+          expect.objectContaining({
+            scope: "ui.db_preload",
+            metadata: expect.objectContaining({
+              failureStage: "host_promotion",
+              country: "US",
+              action: "host_promotion",
+            }),
+          }),
+        );
+      });
+      expect(dbSpy).toHaveBeenCalled();
+
+      // Trigger exitRoomToHome via exit button + confirm modal while a connected human guest exists
+      const exitBtn = root.querySelector<HTMLButtonElement>("#btn-exit-room");
+      expect(exitBtn).not.toBeNull();
+      exitBtn?.click();
+      const confirmExitBtn = document.querySelector<HTMLButtonElement>("#btn-confirm-exit");
+      expect(confirmExitBtn).not.toBeNull();
+      confirmExitBtn?.click();
+
+      await vi.waitFor(() => {
+        expect(leaveRoomMock).toHaveBeenCalledWith({ handoff: true });
+        expect(records).toContainEqual(
+          expect.objectContaining({
+            scope: "ui.host_failover",
+            level: "warn",
+            metadata: expect.objectContaining({
+              failureStage: "host_leave",
+              transportMode: "relay",
+              action: "host_leave",
+              recoverable: true,
+            }),
+          }),
+        );
+      });
+
+      dispose();
+    } finally {
+      unsubscribe();
+      __resetDiagnosticsForTests();
+    }
   });
 });

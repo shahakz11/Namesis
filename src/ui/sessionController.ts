@@ -2729,8 +2729,13 @@ export function createSessionController(shell: AppShellContext): SessionControll
     peerStatus = "connecting";
     previousRanks = buildRankMap(promotedRoom);
 
-    void ensureHostDb(promotedRoom.settings.country).catch(() => {
-      // benign-catch: best-effort dataset preload during automatic host failover
+    void ensureHostDb(promotedRoom.settings.country).catch((err) => {
+      reportDiagnostic("ui.db_preload", err, {
+        failureStage: "host_promotion",
+        country: promotedRoom.settings.country,
+        action: "host_promotion",
+        errorKind: classifyErrorKind(err),
+      });
     });
 
     roomEngineLoader.prefetch();
@@ -4235,7 +4240,31 @@ export function createSessionController(shell: AppShellContext): SessionControll
     }
     if (role === "host" && !isSoloSession) {
       if (isRelayFailoverActive() && hasConnectedHumanGuests()) {
-        void hostTransport?.leaveRoom?.({ handoff: true });
+        const leavePromise = hostTransport?.leaveRoom?.({ handoff: true });
+        if (leavePromise) {
+          void leavePromise
+            .then((ok) => {
+              if (!ok) {
+                reportDiagnostic("ui.host_failover", new Error("Host handoff leave failed"), {
+                  level: "warn",
+                  failureStage: "host_leave",
+                  transportMode: "relay",
+                  action: "host_leave",
+                  recoverable: true,
+                });
+              }
+            })
+            .catch((err) => {
+              reportDiagnostic("ui.host_failover", err, {
+                level: "warn",
+                failureStage: "host_leave",
+                transportMode: "relay",
+                action: "host_leave",
+                errorKind: classifyErrorKind(err),
+                recoverable: true,
+              });
+            });
+        }
       }
       clearHostSessionAndCancel();
     }
