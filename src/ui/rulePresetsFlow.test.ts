@@ -19,6 +19,7 @@ import { setLocale, t } from "@/i18n";
 import {
   buildRulePresetUrl,
   loadRulePresets,
+  MAX_SAVED_RULE_PRESETS_PER_COUNTRY,
   type SavedRulePreset,
   saveRulePreset,
 } from "@/network/rulePresets";
@@ -442,5 +443,142 @@ describe("Rule presets UX flows (Home banner, broken links, Lobby conflict & und
 
       lobby.dispose?.();
     }
+  });
+
+  it("links #custom-preset-feedback to #inp-custom-preset-name on invalid preset names, returns focus, clears on edit, and isolates non-field errors", async () => {
+    const onNotify = vi.fn();
+    const room = makeCustomHostRoom("US", ["starts_a", "unisex"]);
+    const lobby = createLobbyScreen(
+      room,
+      "host",
+      "host_1",
+      "ready",
+      "https://namesis.app/",
+      "Host",
+      {
+        onUpdateSettings: vi.fn(),
+        onToggleHostPlays: vi.fn(),
+        onHostNicknameChange: vi.fn(),
+        onAddBot: vi.fn(),
+        onKickPlayer: vi.fn(),
+        onStartGame: vi.fn(),
+        onNotify,
+      },
+      { soloMode: true },
+    );
+    root.appendChild(lobby.element);
+
+    const nameInput = lobby.element.querySelector<HTMLInputElement>("#inp-custom-preset-name")!;
+    const saveBtn = lobby.element.querySelector<HTMLButtonElement>("#btn-save-custom-preset")!;
+    const feedbackEl = lobby.element.querySelector<HTMLElement>("#custom-preset-feedback")!;
+    const copyLinkBtn = lobby.element.querySelector<HTMLButtonElement>(
+      "#btn-copy-custom-preset-link",
+    )!;
+
+    // 1. Empty preset name links error, preserves unrelated aria-describedby token, and focuses input
+    nameInput.setAttribute("aria-describedby", "preset-hint");
+    saveBtn.focus();
+    nameInput.value = "   ";
+    saveBtn.click();
+
+    expect(feedbackEl.hidden).toBe(false);
+    expect(feedbackEl.textContent).toBe(t("lobby.custom.invalidNameError"));
+    expect(nameInput.getAttribute("aria-invalid")).toBe("true");
+    expect(nameInput.getAttribute("aria-describedby")).toBe("preset-hint custom-preset-feedback");
+    expect(document.activeElement).toBe(nameInput);
+
+    // Editing input clears banner and removes only the error token
+    nameInput.value = "A";
+    nameInput.dispatchEvent(new Event("input", { bubbles: true }));
+    expect(feedbackEl.hidden).toBe(true);
+    expect(feedbackEl.textContent).toBe("");
+    expect(nameInput.getAttribute("aria-invalid")).toBeNull();
+    expect(nameInput.getAttribute("aria-describedby")).toBe("preset-hint");
+
+    // 2. Invalid characters without unrelated tokens -> clears aria-describedby completely on edit
+    nameInput.removeAttribute("aria-describedby");
+    saveBtn.focus();
+    nameInput.value = "<script>";
+    saveBtn.click();
+
+    expect(feedbackEl.hidden).toBe(false);
+    expect(nameInput.getAttribute("aria-invalid")).toBe("true");
+    expect(nameInput.getAttribute("aria-describedby")).toBe("custom-preset-feedback");
+    expect(document.activeElement).toBe(nameInput);
+
+    nameInput.value = "Party Mix";
+    nameInput.dispatchEvent(new Event("input", { bubbles: true }));
+    expect(feedbackEl.hidden).toBe(true);
+    expect(nameInput.getAttribute("aria-invalid")).toBeNull();
+    expect(nameInput.getAttribute("aria-describedby")).toBeNull();
+
+    // Successful save keeps field error attributes clean
+    saveBtn.click();
+    expect(feedbackEl.hidden).toBe(true);
+    expect(nameInput.getAttribute("aria-invalid")).toBeNull();
+    expect(nameInput.getAttribute("aria-describedby")).toBeNull();
+
+    // 3. Collision prompt clears any prior invalid state on the input
+    nameInput.value = "";
+    saveBtn.click();
+    expect(nameInput.getAttribute("aria-invalid")).toBe("true");
+
+    nameInput.value = "Party Mix";
+    saveBtn.click();
+    expect(feedbackEl.hidden).toBe(false);
+    expect(feedbackEl.dataset.presetConflict).toBe("true");
+    expect(nameInput.getAttribute("aria-invalid")).toBeNull();
+    expect(nameInput.getAttribute("aria-describedby")).toBeNull();
+
+    // 4. Non-field share copy failure displays feedback without marking nameInput invalid
+    nameInput.value = "";
+    saveBtn.click();
+    expect(nameInput.getAttribute("aria-invalid")).toBe("true");
+
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText: vi.fn().mockRejectedValue(new Error("Clipboard denied")) },
+      configurable: true,
+    });
+    Object.defineProperty(navigator, "share", {
+      value: undefined,
+      configurable: true,
+    });
+    const origExecCommand = document.execCommand;
+    document.execCommand = vi.fn().mockReturnValue(false);
+    try {
+      copyLinkBtn.click();
+      await vi.waitFor(() => {
+        expect(feedbackEl.textContent).toBe(t("lobby.custom.linkCopyError"));
+      });
+    } finally {
+      document.execCommand = origExecCommand;
+    }
+
+    expect(feedbackEl.hidden).toBe(false);
+    expect(nameInput.getAttribute("aria-invalid")).toBeNull();
+    expect(nameInput.getAttribute("aria-describedby")).toBeNull();
+
+    // 5. Non-field preset limit reached displays feedback without marking nameInput invalid
+    for (let i = loadRulePresets("US").length; i < MAX_SAVED_RULE_PRESETS_PER_COUNTRY; i += 1) {
+      saveRulePreset({
+        name: `Seeded Pack ${i + 1}`,
+        country: "US",
+        ruleIds: ["starts_a"],
+      });
+    }
+    nameInput.value = "";
+    saveBtn.click();
+    expect(nameInput.getAttribute("aria-invalid")).toBe("true");
+
+    nameInput.value = "Overflow Pack";
+    saveBtn.click();
+    expect(feedbackEl.hidden).toBe(false);
+    expect(feedbackEl.textContent).toBe(
+      t("lobby.custom.limitReachedError", { max: MAX_SAVED_RULE_PRESETS_PER_COUNTRY }),
+    );
+    expect(nameInput.getAttribute("aria-invalid")).toBeNull();
+    expect(nameInput.getAttribute("aria-describedby")).toBeNull();
+
+    lobby.dispose?.();
   });
 });

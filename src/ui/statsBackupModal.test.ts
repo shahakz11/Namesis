@@ -574,4 +574,101 @@ describe("Backup & Transfer modal and triggers", () => {
     expect(codeValueEl.dir).toBe("rtl");
     handle.close();
   });
+
+  it("links #backup-error-banner to #backup-restore-code-input on decode errors, returns focus, clears on edit, and isolates non-input errors", async () => {
+    const handle = openStatsBackupModal(root, {});
+    await flushMicrotasks();
+
+    const input = handle.element.querySelector<HTMLInputElement>("#backup-restore-code-input")!;
+    const previewBtn = handle.element.querySelector<HTMLButtonElement>(
+      "#btn-backup-preview-restore",
+    )!;
+    const copyBtn = handle.element.querySelector<HTMLButtonElement>("#btn-backup-copy-code")!;
+    const fileInput = handle.element.querySelector<HTMLInputElement>("#backup-import-file-input")!;
+    const errorBanner = handle.element.querySelector<HTMLElement>("#backup-error-banner")!;
+
+    // Preserve unrelated aria-describedby tokens when linking and clearing errors
+    input.setAttribute("aria-describedby", "custom-hint");
+    previewBtn.focus();
+    input.value = "";
+    previewBtn.click();
+    await flushMicrotasks();
+
+    expect(errorBanner.hidden).toBe(false);
+    expect(input.getAttribute("aria-invalid")).toBe("true");
+    expect(input.getAttribute("aria-describedby")).toBe("custom-hint backup-error-banner");
+    expect(document.activeElement).toBe(input);
+
+    // Editing input hides banner and removes only the error token
+    input.value = "N";
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    expect(errorBanner.hidden).toBe(true);
+    expect(errorBanner.textContent?.trim()).toBe("");
+    expect(input.getAttribute("aria-invalid")).toBeNull();
+    expect(input.getAttribute("aria-describedby")).toBe("custom-hint");
+
+    // Without unrelated tokens, clearing removes aria-describedby completely
+    input.removeAttribute("aria-describedby");
+    previewBtn.focus();
+    input.value = "INVALID-CODE";
+    previewBtn.click();
+    await flushMicrotasks();
+
+    expect(errorBanner.hidden).toBe(false);
+    expect(input.getAttribute("aria-invalid")).toBe("true");
+    expect(input.getAttribute("aria-describedby")).toBe("backup-error-banner");
+    expect(document.activeElement).toBe(input);
+
+    input.value = "NMS1-";
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    expect(errorBanner.hidden).toBe(true);
+    expect(input.getAttribute("aria-invalid")).toBeNull();
+    expect(input.getAttribute("aria-describedby")).toBeNull();
+
+    // Non-input error (clipboard copy failure) shows banner without marking restoreInput invalid
+    input.value = "INVALID-CODE";
+    previewBtn.click();
+    await flushMicrotasks();
+    expect(input.getAttribute("aria-invalid")).toBe("true");
+
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText: vi.fn().mockRejectedValue(new Error("Clipboard denied")) },
+      configurable: true,
+    });
+    const origExecCommand = document.execCommand;
+    document.execCommand = vi.fn().mockReturnValue(false);
+    try {
+      copyBtn.click();
+      await flushMicrotasks();
+    } finally {
+      document.execCommand = origExecCommand;
+    }
+
+    expect(errorBanner.hidden).toBe(false);
+    expect(input.getAttribute("aria-invalid")).toBeNull();
+    expect(input.getAttribute("aria-describedby")).toBeNull();
+
+    // Non-input error (JSON file import failure) shows banner without marking restoreInput invalid
+    input.value = "INVALID-CODE";
+    previewBtn.click();
+    await flushMicrotasks();
+    expect(input.getAttribute("aria-invalid")).toBe("true");
+
+    const invalidJsonFile = {
+      size: 16,
+      text: vi.fn().mockResolvedValue("{bad-json"),
+    };
+    Object.defineProperty(fileInput, "files", {
+      value: [invalidJsonFile],
+      configurable: true,
+    });
+    fileInput.dispatchEvent(new Event("change"));
+    await flushMicrotasks();
+
+    expect(errorBanner.hidden).toBe(false);
+    expect(input.getAttribute("aria-invalid")).toBeNull();
+    expect(input.getAttribute("aria-describedby")).toBeNull();
+
+    handle.close();
+  });
 });
