@@ -316,13 +316,13 @@ export function createModalLaunchers(deps: ModalLaunchersDeps): ModalLaunchersCo
           onBack: returnCountry
             ? () => openDailyHubModalForCountry(returnCountry, "stats")
             : undefined,
-          onRestored: () => {
+          onRestored: (_summary, status) => {
             const restoredAvatar = loadPlayerProfile().avatar;
             if (restoredAvatar) {
               deps.setPreferredAvatar(restoredAvatar);
             }
             deps.syncHomeScreenIfMounted();
-            if (returnCountry) {
+            if (returnCountry && status !== "partial") {
               openDailyHubModalForCountry(returnCountry, "stats");
             }
           },

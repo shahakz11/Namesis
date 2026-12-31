@@ -169,7 +169,11 @@ export const deferredModalsHe = {
   "modals.backup.cancelPreviewBtn": "ביטול",
   "modals.backup.restoreSuccess": "הנתונים שוחזרו בהצלחה!",
   "modals.backup.restoreQuotaWarning":
-    "הנתונים שוחזרו, אך אחסון הדפדפן כמעט מלא ולכן רשומות ישנות עשויות להיחתך.",
+    "חלק מהנתונים נשמרו, אך אחסון הדפדפן מלא ולכן חלק מהגיבוי לא נשמר. פנו מקום ונסו שוב.",
+  "modals.backup.errStorageUnavailable":
+    "אחסון הדפדפן אינו זמין בחלון זה (למשל בגלישה פרטית או כשהאחסון חסום). לא ניתן היה לשמור את הנתונים.",
+  "modals.backup.errStorageWriteFailed":
+    "לא ניתן היה לשמור את הנתונים כי אחסון הדפדפן מלא או חסום. פנו מקום ונסו שוב.",
   "modals.backup.errEmpty": "הדביקו קוד העברה או בחרו קובץ גיבוי תחילה.",
   "modals.backup.errInvalidPrefix": "קוד העברה לא מזוהה. קוד תקין מתחיל ב-NMS1-.",
   "modals.backup.errInvalidCode": "קוד ההעברה חלקי או פגום. העתיקו את הקוד המלא ונסו שוב.",

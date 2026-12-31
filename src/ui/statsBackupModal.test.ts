@@ -5,9 +5,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createRoomState } from "@/engine/room";
 import { setLocale } from "@/i18n";
 import { saveDailyChallengeState, saveSoloCareerStats } from "@/network/matchRecorder";
+import * as statsBackup from "@/network/statsBackup";
 import {
+  BACKUP_TRANSFER_CODE_PREFIX,
   collectLocalStatsBackup,
   encodeTransferCode,
+  MAX_BACKUP_PAYLOAD_BYTES,
   serializeBackupJson,
 } from "@/network/statsBackup";
 import {
@@ -276,5 +279,299 @@ describe("Backup & Transfer modal and triggers", () => {
     expect(backupBtn?.hidden).toBe(true);
 
     view.dispose?.();
+  });
+
+  it("keeps modal open, preserves input, and skips onRestored when storage writes fail with QuotaExceededError", async () => {
+    saveDailyChallengeState(makePopulatedDailyStorage(), "IL");
+    const validCode = await encodeTransferCode(collectLocalStatsBackup());
+    window.localStorage.clear();
+
+    const onRestored = vi.fn();
+    const onNotify = vi.fn();
+    const handle = openStatsBackupModal(root, { onRestored, onNotify });
+    await flushMicrotasks();
+
+    const input = handle.element.querySelector<HTMLInputElement>("#backup-restore-code-input")!;
+    const previewBtn = handle.element.querySelector<HTMLButtonElement>(
+      "#btn-backup-preview-restore",
+    )!;
+    const confirmBtn = handle.element.querySelector<HTMLButtonElement>(
+      "#btn-backup-confirm-restore",
+    )!;
+    const errorBanner = handle.element.querySelector<HTMLElement>("#backup-error-banner")!;
+    const successBanner = handle.element.querySelector<HTMLElement>("#backup-success-banner")!;
+
+    input.value = validCode;
+    previewBtn.click();
+    await flushMicrotasks();
+
+    vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
+      throw new DOMException("Quota exceeded", "QuotaExceededError");
+    });
+
+    confirmBtn.click();
+    await flushMicrotasks();
+
+    expect(handle.element.isConnected).toBe(true);
+    expect(input.value).toBe(validCode);
+    expect(errorBanner.hidden).toBe(false);
+    expect(errorBanner.getAttribute("role")).toBe("alert");
+    expect(errorBanner.textContent).toContain("browser storage is full or blocked");
+    expect(successBanner.hidden).toBe(true);
+    expect(onRestored).not.toHaveBeenCalled();
+    expect(onNotify).not.toHaveBeenCalled();
+    handle.close();
+  });
+
+  it("displays storage-unavailable error and skips onRestored when localStorage is blocked", async () => {
+    saveDailyChallengeState(makePopulatedDailyStorage(), "IL");
+    const validCode = await encodeTransferCode(collectLocalStatsBackup());
+    window.localStorage.clear();
+
+    const onRestored = vi.fn();
+    const handle = openStatsBackupModal(root, { onRestored });
+    await flushMicrotasks();
+
+    const input = handle.element.querySelector<HTMLInputElement>("#backup-restore-code-input")!;
+    const previewBtn = handle.element.querySelector<HTMLButtonElement>(
+      "#btn-backup-preview-restore",
+    )!;
+    const confirmBtn = handle.element.querySelector<HTMLButtonElement>(
+      "#btn-backup-confirm-restore",
+    )!;
+    const errorBanner = handle.element.querySelector<HTMLElement>("#backup-error-banner")!;
+
+    input.value = validCode;
+    previewBtn.click();
+    await flushMicrotasks();
+
+    const localStorageDesc = Object.getOwnPropertyDescriptor(window, "localStorage");
+    Object.defineProperty(window, "localStorage", {
+      configurable: true,
+      get() {
+        throw new DOMException("Blocked", "SecurityError");
+      },
+    });
+
+    try {
+      confirmBtn.click();
+      await flushMicrotasks();
+
+      expect(handle.element.isConnected).toBe(true);
+      expect(input.value).toBe(validCode);
+      expect(errorBanner.hidden).toBe(false);
+      expect(errorBanner.textContent).toContain("Browser storage is unavailable");
+      expect(onRestored).not.toHaveBeenCalled();
+    } finally {
+      if (localStorageDesc) {
+        Object.defineProperty(window, "localStorage", localStorageDesc);
+      }
+      handle.close();
+    }
+  });
+
+  it("shows partial-restore warning, preserves input, and passes partial status to onRestored", async () => {
+    saveDailyChallengeState(makePopulatedDailyStorage(), "IL");
+    saveSoloCareerStats(
+      {
+        version: 1,
+        gamesPlayed: 4,
+        wins: 2,
+        currentStreak: 1,
+        bestStreak: 2,
+        bestScore: 300,
+        rarestName: null,
+        updatedAt: 1_775_000_000_000,
+      },
+      "IL",
+    );
+    const validCode = await encodeTransferCode(collectLocalStatsBackup());
+    window.localStorage.clear();
+
+    const onRestored = vi.fn();
+    const handle = openStatsBackupModal(root, { onRestored });
+    await flushMicrotasks();
+
+    const input = handle.element.querySelector<HTMLInputElement>("#backup-restore-code-input")!;
+    const previewBtn = handle.element.querySelector<HTMLButtonElement>(
+      "#btn-backup-preview-restore",
+    )!;
+    const confirmBtn = handle.element.querySelector<HTMLButtonElement>(
+      "#btn-backup-confirm-restore",
+    )!;
+    const errorBanner = handle.element.querySelector<HTMLElement>("#backup-error-banner")!;
+    const successBanner = handle.element.querySelector<HTMLElement>("#backup-success-banner")!;
+
+    input.value = validCode;
+    previewBtn.click();
+    await flushMicrotasks();
+
+    const origSetItem = Storage.prototype.setItem;
+    vi.spyOn(Storage.prototype, "setItem").mockImplementation(function (
+      this: Storage,
+      key: string,
+      value: string,
+    ) {
+      if (key.includes("solo_career_stats")) {
+        throw new DOMException("Quota exceeded", "QuotaExceededError");
+      }
+      origSetItem.call(this, key, value);
+    });
+
+    confirmBtn.click();
+    await flushMicrotasks();
+
+    expect(handle.element.isConnected).toBe(true);
+    expect(input.value).toBe(validCode);
+    expect(errorBanner.hidden).toBe(false);
+    expect(errorBanner.textContent).toContain("Some stats were saved");
+    expect(successBanner.hidden).toBe(true);
+    expect(onRestored).toHaveBeenCalledTimes(1);
+    expect(onRestored.mock.calls[0]?.[1]).toBe("partial");
+    handle.close();
+  });
+
+  it("rejects oversized JSON files before calling file.text()", async () => {
+    const handle = openStatsBackupModal(root, {});
+    await flushMicrotasks();
+
+    const fileInput = handle.element.querySelector<HTMLInputElement>("#backup-import-file-input")!;
+    const errorBanner = handle.element.querySelector<HTMLElement>("#backup-error-banner")!;
+    const mockFile = {
+      size: MAX_BACKUP_PAYLOAD_BYTES + 1,
+      text: vi.fn().mockResolvedValue("{}"),
+    };
+    Object.defineProperty(fileInput, "files", {
+      value: [mockFile],
+      configurable: true,
+    });
+    fileInput.dispatchEvent(new Event("change"));
+    await flushMicrotasks();
+
+    expect(mockFile.text).not.toHaveBeenCalled();
+    expect(errorBanner.hidden).toBe(false);
+    expect(errorBanner.textContent).toContain("512 KB");
+    handle.close();
+  });
+
+  it("drops stale out-of-order async previews when a newer preview completes first", async () => {
+    saveDailyChallengeState(makePopulatedDailyStorage(), "IL");
+    const firstJson = serializeBackupJson(collectLocalStatsBackup());
+    window.localStorage.clear();
+
+    const handle = openStatsBackupModal(root, {});
+    await flushMicrotasks();
+
+    const fileInput = handle.element.querySelector<HTMLInputElement>("#backup-import-file-input")!;
+    const input = handle.element.querySelector<HTMLInputElement>("#backup-restore-code-input")!;
+    const previewBtn = handle.element.querySelector<HTMLButtonElement>(
+      "#btn-backup-preview-restore",
+    )!;
+    const previewCard = handle.element.querySelector<HTMLElement>("#backup-preview-card")!;
+    const errorBanner = handle.element.querySelector<HTMLElement>("#backup-error-banner")!;
+
+    let resolveFirstFile!: (value: string) => void;
+    const firstFilePromise = new Promise<string>((resolve) => {
+      resolveFirstFile = resolve;
+    });
+    const slowFile = {
+      size: firstJson.length,
+      text: vi.fn().mockReturnValue(firstFilePromise),
+    };
+    Object.defineProperty(fileInput, "files", {
+      value: [slowFile],
+      configurable: true,
+    });
+    fileInput.dispatchEvent(new Event("change"));
+
+    // Trigger a second preview (invalid prefix) while the first file read is still pending
+    input.value = "BAD-PREFIX";
+    previewBtn.click();
+    await flushMicrotasks();
+
+    expect(errorBanner.hidden).toBe(false);
+    expect(previewCard.hidden).toBe(true);
+
+    // Now resolve the stale first file read — it must be ignored
+    resolveFirstFile(firstJson);
+    await flushMicrotasks();
+
+    expect(previewCard.hidden).toBe(true);
+    expect(errorBanner.hidden).toBe(false);
+    handle.close();
+  });
+
+  it("syncs RTL dir attributes and isolates NMS1- prefix in Hebrew locale", async () => {
+    await setLocale("he");
+    saveDailyChallengeState(makePopulatedDailyStorage(), "IL");
+    const validCode = await encodeTransferCode(collectLocalStatsBackup());
+    window.localStorage.clear();
+
+    let resolveInitialCode!: (code: string) => void;
+    const encodeSpy = vi.spyOn(statsBackup, "encodeTransferCode").mockImplementationOnce(
+      () =>
+        new Promise<string>((resolve) => {
+          resolveInitialCode = resolve;
+        }),
+    );
+
+    const handle = openStatsBackupModal(root, {});
+    const codeValueEl = handle.element.querySelector<HTMLElement>("#backup-transfer-code-value")!;
+    const input = handle.element.querySelector<HTMLInputElement>("#backup-restore-code-input")!;
+    const previewBtn = handle.element.querySelector<HTMLButtonElement>(
+      "#btn-backup-preview-restore",
+    )!;
+    const confirmBtn = handle.element.querySelector<HTMLButtonElement>(
+      "#btn-backup-confirm-restore",
+    )!;
+    const errorTextEl = handle.element.querySelector<HTMLElement>("#backup-error-text")!;
+
+    // While generating Hebrew loading copy, transfer code value is RTL
+    expect(codeValueEl.dir).toBe("rtl");
+    // Empty restore input starts RTL for Hebrew placeholder
+    expect(input.dir).toBe("rtl");
+
+    // Once code resolves, transfer code value switches to LTR
+    resolveInitialCode(validCode);
+    await flushMicrotasks();
+    expect(codeValueEl.dir).toBe("ltr");
+    expect(codeValueEl.textContent).toBe(validCode);
+
+    // Typing switches restore input to LTR; clearing reverts to RTL
+    input.value = "BAD-CODE";
+    input.dispatchEvent(new Event("input"));
+    expect(input.dir).toBe("ltr");
+
+    // Invalid prefix error wraps NMS1- inside <bdi dir="ltr"> while preserving textContent
+    previewBtn.click();
+    await flushMicrotasks();
+    const bdi = errorTextEl.querySelector("bdi");
+    expect(bdi).not.toBeNull();
+    expect(bdi?.getAttribute("dir")).toBe("ltr");
+    expect(bdi?.textContent).toBe(BACKUP_TRANSFER_CODE_PREFIX);
+    expect(errorTextEl.textContent).toContain(BACKUP_TRANSFER_CODE_PREFIX);
+
+    // Clearing input reverts to RTL and a non-prefix error replaces prior <bdi> cleanly
+    input.value = "";
+    input.dispatchEvent(new Event("input"));
+    expect(input.dir).toBe("rtl");
+    previewBtn.click();
+    await flushMicrotasks();
+    expect(errorTextEl.querySelector("bdi")).toBeNull();
+
+    // Successful restore clears input programmatically and reverts dir to RTL; encoding error reverts codeValueEl to RTL
+    encodeSpy.mockRejectedValueOnce(new Error("too large"));
+    input.value = validCode;
+    input.dispatchEvent(new Event("input"));
+    expect(input.dir).toBe("ltr");
+    previewBtn.click();
+    await flushMicrotasks();
+    confirmBtn.click();
+    await flushMicrotasks();
+
+    expect(input.value).toBe("");
+    expect(input.dir).toBe("rtl");
+    expect(codeValueEl.dir).toBe("rtl");
+    handle.close();
   });
 });

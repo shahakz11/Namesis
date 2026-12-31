@@ -38,7 +38,7 @@ import {
   removeStorageItem,
   type SoloCareerStats,
   sanitizeProfileNickname,
-  savePlayerProfile,
+  savePlayerProfileWithStatus,
   writeStorageItem,
 } from "./storage";
 import {
@@ -106,8 +106,16 @@ type ParseBackupResult =
       errorCode: BackupErrorCode;
     };
 
+export type ApplyBackupStatus = "restored" | "partial" | "failed";
+
+type ApplyBackupFailureReason = "storage_unavailable" | "quota_exceeded" | null;
+
 interface ApplyBackupResult {
   ok: boolean;
+  status: ApplyBackupStatus;
+  failureReason: ApplyBackupFailureReason;
+  attemptedWrites: number;
+  persistedWrites: number;
   quotaWarning: boolean;
   summary: StatsBackupSummary;
 }
@@ -757,21 +765,52 @@ export function applyStatsBackup(
 ): ApplyBackupResult {
   const safeNow = Number.isFinite(now) && now >= 0 ? Math.floor(now) : Date.now();
   const local = getBrowserStorage("localStorage");
-  let allSucceeded = Boolean(local);
-  let quotaWarning = false;
+  if (!local) {
+    return {
+      ok: false,
+      status: "failed",
+      failureReason: "storage_unavailable",
+      attemptedWrites: 0,
+      persistedWrites: 0,
+      quotaWarning: false,
+      summary: summarizeBackupEnvelope(collectLocalStatsBackup(safeNow)),
+    };
+  }
+
+  let attemptedWrites = 0;
+  let persistedWrites = 0;
+
+  const recordWrite = (ok: boolean): void => {
+    attemptedWrites += 1;
+    if (ok) {
+      persistedWrites += 1;
+    }
+  };
 
   // 1. Player profile (nickname + avatar)
   const currentProfile = loadPlayerProfile();
   if (mode === "replace") {
-    savePlayerProfile({
+    const hasIncomingProfile = Boolean(
+      envelope.profile && (envelope.profile.nickname !== null || envelope.profile.avatar !== null),
+    );
+    const { persisted } = savePlayerProfileWithStatus({
       nickname: envelope.profile?.nickname ?? null,
       avatar: envelope.profile?.avatar ?? null,
     });
+    if (hasIncomingProfile) {
+      recordWrite(persisted);
+    } else if (!persisted) {
+      recordWrite(false);
+    }
   } else if (envelope.profile) {
     const nextNickname = currentProfile.nickname ?? envelope.profile.nickname;
     const nextAvatar = currentProfile.avatar ?? envelope.profile.avatar;
     if (nextNickname !== currentProfile.nickname || nextAvatar !== currentProfile.avatar) {
-      savePlayerProfile({ nickname: nextNickname, avatar: nextAvatar });
+      const { persisted } = savePlayerProfileWithStatus({
+        nickname: nextNickname,
+        avatar: nextAvatar,
+      });
+      recordWrite(persisted);
     }
   }
 
@@ -783,13 +822,9 @@ export function applyStatsBackup(
     // Daily Challenge state
     if (mode === "replace") {
       if (incoming.daily && hasAnyDailyData(incoming.daily)) {
-        const ok = saveDailyChallengeState(incoming.daily, country);
-        if (!ok) {
-          allSucceeded = false;
-          quotaWarning = true;
-        }
-      } else {
-        removeStorageItem(local, getDailyChallengeStorageKey(country));
+        recordWrite(saveDailyChallengeState(incoming.daily, country));
+      } else if (!removeStorageItem(local, getDailyChallengeStorageKey(country))) {
+        recordWrite(false);
       }
     } else if (incoming.daily && hasAnyDailyData(incoming.daily)) {
       const currentDaily = loadDailyChallengeState(safeNow, country);
@@ -798,33 +833,21 @@ export function applyStatsBackup(
         incoming.daily,
         safeNow,
       );
-      const ok = saveDailyChallengeState(mergedDaily, country);
-      if (!ok) {
-        allSucceeded = false;
-        quotaWarning = true;
-      }
+      recordWrite(saveDailyChallengeState(mergedDaily, country));
     }
 
     // Solo Career stats
     if (mode === "replace") {
       if (incoming.solo) {
-        const ok = saveSoloCareerStats(incoming.solo, country);
-        if (!ok) {
-          allSucceeded = false;
-          quotaWarning = true;
-        }
-      } else {
-        removeStorageItem(local, getSoloCareerStatsStorageKey(country));
+        recordWrite(saveSoloCareerStats(incoming.solo, country));
+      } else if (!removeStorageItem(local, getSoloCareerStatsStorageKey(country))) {
+        recordWrite(false);
       }
     } else if (incoming.solo) {
       const currentSolo = loadSoloCareerStats(country);
       const mergedSolo = mergeSoloCareerStats(currentSolo, incoming.solo, safeNow);
       if (mergedSolo) {
-        const ok = saveSoloCareerStats(mergedSolo, country);
-        if (!ok) {
-          allSucceeded = false;
-          quotaWarning = true;
-        }
+        recordWrite(saveSoloCareerStats(mergedSolo, country));
       }
     }
 
@@ -832,30 +855,34 @@ export function applyStatsBackup(
     const presetKey = getCustomRulePresetsStorageKey(country);
     if (mode === "replace") {
       if (incoming.presets.length > 0) {
-        const ok = writeStorageItem(local, presetKey, JSON.stringify(incoming.presets));
-        if (!ok) {
-          allSucceeded = false;
-          quotaWarning = true;
-        }
-      } else {
-        removeStorageItem(local, presetKey);
+        recordWrite(writeStorageItem(local, presetKey, JSON.stringify(incoming.presets)));
+      } else if (!removeStorageItem(local, presetKey)) {
+        recordWrite(false);
       }
     } else if (incoming.presets.length > 0) {
       const currentPresets = loadRulePresets(country);
       const mergedPresets = mergeRulePresets(currentPresets, incoming.presets);
       if (mergedPresets.length > 0) {
-        const ok = writeStorageItem(local, presetKey, JSON.stringify(mergedPresets));
-        if (!ok) {
-          allSucceeded = false;
-          quotaWarning = true;
-        }
+        recordWrite(writeStorageItem(local, presetKey, JSON.stringify(mergedPresets)));
       }
     }
   }
 
+  const allSucceeded = attemptedWrites === persistedWrites;
+  const status: ApplyBackupStatus = allSucceeded
+    ? "restored"
+    : persistedWrites > 0
+      ? "partial"
+      : "failed";
+  const failureReason: ApplyBackupFailureReason = allSucceeded ? null : "quota_exceeded";
+
   return {
     ok: allSucceeded,
-    quotaWarning,
+    status,
+    failureReason,
+    attemptedWrites,
+    persistedWrites,
+    quotaWarning: !allSucceeded,
     summary: summarizeBackupEnvelope(collectLocalStatsBackup(safeNow)),
   };
 }
