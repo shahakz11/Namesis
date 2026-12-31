@@ -1,6 +1,6 @@
 import { type ClientIpContext, type ExtractClientIpOptions, extractClientIp } from "./clientIp.js";
 import type { BaseStructuredLogRecord, StructuredLogger } from "./logger.js";
-import { hashRelayIdentifier, resolveRequestId } from "./relayLogger.js";
+import { hashRelayIdentifier, logRelayDiagnostic, resolveRequestId } from "./relayLogger.js";
 
 export const RESERVED_KEYS: ReadonlySet<string> = new Set([
   "__proto__",
@@ -50,6 +50,8 @@ export interface SlidingWindowRateLimiterOptions {
   readonly windowMs: number;
   readonly maxRequests: number;
   readonly maxBuckets: number;
+  readonly subsystem?: string;
+  readonly evictionWarnCooldownMs?: number;
 }
 
 export type RateLimitCheckResult =
@@ -57,18 +59,27 @@ export type RateLimitCheckResult =
 
 export interface SlidingWindowRateLimiter {
   check(clientIp: string, now: number): RateLimitCheckResult;
+  getEvictionCount(): number;
   reset(): void;
 }
 
 const RATE_LIMIT_SWEEP_MIN_INTERVAL_MS = 1_000;
+export const INGEST_RATE_LIMIT_EVICT_WARN_COOLDOWN_MS = 60_000;
 
 export function createSlidingWindowRateLimiter(
   options: SlidingWindowRateLimiterOptions,
 ): SlidingWindowRateLimiter {
   const { windowMs, maxRequests, maxBuckets } = options;
+  const subsystem = options.subsystem ?? "ingest_rate_limit";
+  const evictionWarnCooldownMs = Math.max(
+    0,
+    options.evictionWarnCooldownMs ?? INGEST_RATE_LIMIT_EVICT_WARN_COOLDOWN_MS,
+  );
   const evictBatchSize = Math.max(1, Math.floor(maxBuckets * 0.1));
   const ipRateBuckets = new Map<string, number[]>();
   let lastSweepAt = -Infinity;
+  let evictionCount = 0;
+  let lastEvictionWarnAt = -Infinity;
 
   function check(clientIp: string, now: number): RateLimitCheckResult {
     const cutoff = now - windowMs;
@@ -103,18 +114,41 @@ export function createSlidingWindowRateLimiter(
             break;
           }
         }
+        if (evicted > 0) {
+          evictionCount += evicted;
+          if (now < lastEvictionWarnAt || now - lastEvictionWarnAt >= evictionWarnCooldownMs) {
+            lastEvictionWarnAt = now;
+            logRelayDiagnostic(
+              "server.ingest.rate_limit_eviction",
+              "Evicted oldest ingest rate-limit buckets at capacity",
+              {
+                level: "warn",
+                subsystem,
+                evictedCount: evicted,
+                totalCount: evictionCount,
+                limit: maxBuckets,
+              },
+            );
+          }
+        }
       }
     }
     ipRateBuckets.set(clientIp, recent);
     return { allowed: true };
   }
 
+  function getEvictionCount(): number {
+    return evictionCount;
+  }
+
   function reset(): void {
     ipRateBuckets.clear();
     lastSweepAt = -Infinity;
+    evictionCount = 0;
+    lastEvictionWarnAt = -Infinity;
   }
 
-  return { check, reset };
+  return { check, getEvictionCount, reset };
 }
 
 export type ReadJsonBodyErrorCode =

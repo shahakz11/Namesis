@@ -104,6 +104,7 @@ const telemetryRateLimiter = createSlidingWindowRateLimiter({
   windowMs: TELEMETRY_RATE_LIMIT_WINDOW_MS,
   maxRequests: TELEMETRY_RATE_LIMIT_MAX_REQUESTS,
   maxBuckets: MAX_TELEMETRY_RATE_LIMIT_BUCKETS,
+  subsystem: "telemetry_rate_limit",
 });
 const telemetryLogger = createStructuredLogger<TelemetryLogRecord>([
   "TELEMETRY_LOG_LEVEL",
@@ -355,6 +356,10 @@ export default async function handleTelemetryRequest(
       };
     },
   });
+}
+
+export function getTelemetryRateLimitEvictionCount(): number {
+  return telemetryRateLimiter.getEvictionCount();
 }
 
 export function resetTelemetryRateLimitForTests(): void {

@@ -6,7 +6,14 @@ import {
   mapLogLevelToSeverity,
 } from "./logger.js";
 import { resolveRequestId } from "./relayLogger.js";
-import { getRoomStoreHealthMetadata, type RoomStoreHealthMetadata } from "./room.js";
+import {
+  getRelayOperationalCounters,
+  getRoomStoreHealthMetadata,
+  type RelayOperationalCounters,
+  type RoomStoreHealthMetadata,
+} from "./room.js";
+import { getRumRateLimitEvictionCount } from "./rum.js";
+import { getTelemetryRateLimitEvictionCount } from "./telemetry.js";
 
 export interface HealthRuntimeMetadata {
   engine: "node";
@@ -34,10 +41,16 @@ export interface ReadyResponseBody extends HealthResponseBody {
   memory: ProcessMemoryDiagnostics;
 }
 
+export interface HealthOperationalCounters extends RelayOperationalCounters {
+  readonly rumRateLimitEvictions: number;
+  readonly telemetryRateLimitEvictions: number;
+}
+
 export interface HealthHandlerOptions {
   now?: () => number;
   uptimeSeconds?: () => number;
   getStoreMetadata?: () => RoomStoreHealthMetadata;
+  getOperationalCounters?: () => HealthOperationalCounters;
   getMemoryUsage?: () => NodeJS.MemoryUsage;
   isDraining?: () => boolean;
   isIndexHtmlReadable?: () => boolean;
@@ -57,6 +70,12 @@ export interface HealthLogRecord {
   readonly errorCode: string | null;
   readonly storeType?: RoomStoreHealthMetadata["type"];
   readonly storeReady?: boolean;
+  readonly activeRooms?: number;
+  readonly maxRooms?: number;
+  readonly utilizationPercent?: number;
+  readonly counters?: HealthOperationalCounters;
+  readonly rssBytes?: number;
+  readonly heapUsedBytes?: number;
   readonly draining?: boolean;
   readonly indexHtmlReadable?: boolean;
 }
@@ -97,6 +116,17 @@ function readProcessMemoryDiagnostics(
 function resolveUptimeSeconds(options?: HealthHandlerOptions): number {
   const rawUptime = options?.uptimeSeconds ? options.uptimeSeconds() : process.uptime();
   return Number.isFinite(rawUptime) ? Math.max(0, Math.floor(rawUptime)) : 0;
+}
+
+function readOperationalCounters(options?: HealthHandlerOptions): HealthOperationalCounters {
+  if (options?.getOperationalCounters) {
+    return options.getOperationalCounters();
+  }
+  return {
+    ...getRelayOperationalCounters(),
+    rumRateLimitEvictions: getRumRateLimitEvictionCount(),
+    telemetryRateLimitEvictions: getTelemetryRateLimitEvictionCount(),
+  };
 }
 
 function emitMethodNotAllowed(
@@ -141,6 +171,7 @@ export default function handleHealthRequest(
   const store = options?.getStoreMetadata
     ? options.getStoreMetadata()
     : getRoomStoreHealthMetadata(nowMs);
+  const counters = readOperationalCounters(options);
   const level: ActiveLogLevel = "info";
 
   healthLogger.emit({
@@ -156,6 +187,10 @@ export default function handleHealthRequest(
     errorCode: null,
     storeType: store.type,
     storeReady: store.ready,
+    activeRooms: store.activeRooms,
+    maxRooms: store.maxRooms,
+    utilizationPercent: store.utilizationPercent,
+    counters,
   });
 
   const body: HealthResponseBody = {
@@ -191,6 +226,8 @@ export function handleReadyRequest(req: Request, options?: HealthHandlerOptions)
   const store = options?.getStoreMetadata
     ? options.getStoreMetadata()
     : getRoomStoreHealthMetadata(nowMs);
+  const counters = readOperationalCounters(options);
+  const memory = readProcessMemoryDiagnostics(options?.getMemoryUsage);
   const draining = options?.isDraining ? options.isDraining() : false;
   const indexHtmlReadable = options?.isIndexHtmlReadable ? options.isIndexHtmlReadable() : true;
   const ready = store.ready && !draining && indexHtmlReadable;
@@ -211,6 +248,12 @@ export function handleReadyRequest(req: Request, options?: HealthHandlerOptions)
     errorCode,
     storeType: store.type,
     storeReady: store.ready,
+    activeRooms: store.activeRooms,
+    maxRooms: store.maxRooms,
+    utilizationPercent: store.utilizationPercent,
+    counters,
+    rssBytes: memory.rssBytes,
+    heapUsedBytes: memory.heapUsedBytes,
     draining,
     indexHtmlReadable,
   });
@@ -226,7 +269,7 @@ export function handleReadyRequest(req: Request, options?: HealthHandlerOptions)
       platform: "cloud-run",
     },
     store,
-    memory: readProcessMemoryDiagnostics(options?.getMemoryUsage),
+    memory,
   };
 
   return new Response(method === "HEAD" ? null : JSON.stringify(body), {

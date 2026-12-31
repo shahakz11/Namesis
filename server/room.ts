@@ -4,8 +4,10 @@ import { isValidClientMessage, isValidReactionBurstPayload } from "./clientMessa
 import {
   type ActiveRelayRequestContext,
   getActiveRelayRequestContext,
+  hashRelayIdentifier,
   logRelayDiagnostic,
   logRelayRequest,
+  type RelayHandoffOutcome,
   type RelayStoreMode,
   recordRelayCasRetry,
   recordRelayErrorCode,
@@ -78,6 +80,7 @@ export const DEFAULT_MAX_MEMORY_ROOMS = 250;
 const MAX_MEMORY_RATE_LIMIT_KEYS = 2000;
 const MEMORY_RATE_LIMIT_EVICT_BATCH = Math.max(1, Math.floor(MAX_MEMORY_RATE_LIMIT_KEYS * 0.1));
 const MEMORY_SWEEP_MIN_INTERVAL_MS = 1_000;
+export const DIAGNOSTIC_WARN_COOLDOWN_MS = 60_000;
 const ROOM_KEY_PREFIX = "room:";
 const RATE_LIMIT_GLOBAL_PREFIX = "ratelimit:";
 const RATE_LIMIT_KEY_PREFIX = "ratelimit:host_open:";
@@ -592,22 +595,79 @@ function extractRoomOutboxKeyInfo(key: string): { code: string; bucketKey: strin
   };
 }
 
-function enforceMemoryRoomOutboxLimits(code: string, bucketKey: string): void {
+let outboxSenderDropCount = 0;
+let outboxRoomDropCount = 0;
+let memoryRateLimitKeyEvictionCount = 0;
+let rateLimitBucketEvictionCount = 0;
+const subsystemWarnLastAt = new Map<string, number>();
+
+function shouldEmitThrottledWarning(subsystem: string, now: number): boolean {
+  const lastAt = subsystemWarnLastAt.get(subsystem);
+  if (lastAt !== undefined && now >= lastAt && now - lastAt < DIAGNOSTIC_WARN_COOLDOWN_MS) {
+    return false;
+  }
+  subsystemWarnLastAt.set(subsystem, now);
+  return true;
+}
+
+function resolveRoomHostEpoch(meta: RoomMeta): number {
+  return typeof meta.hostEpoch === "number" && Number.isFinite(meta.hostEpoch) ? meta.hostEpoch : 1;
+}
+
+function enforceMemoryRoomOutboxLimits(code: string, bucketKey: string, now: number): void {
   const roomIndex = roomKeyIndexes.get(code);
   if (!roomIndex) return;
   const senderKeys = roomIndex.outboxBySender.get(bucketKey);
+  let droppedPerSender = 0;
   if (senderKeys && senderKeys.size > MAX_OUTBOX_PER_SENDER) {
     while (senderKeys.size > MAX_OUTBOX_PER_SENDER) {
       const oldestKey = senderKeys.values().next().value;
       if (oldestKey === undefined) break;
       deleteMemoryEntry(oldestKey);
+      droppedPerSender += 1;
     }
   }
+  if (droppedPerSender > 0) {
+    outboxSenderDropCount += droppedPerSender;
+    if (shouldEmitThrottledWarning("outbox_per_sender", now)) {
+      logRelayDiagnostic(
+        "server.room.outbox_drop",
+        "Dropped oldest queued outbox messages due to per-sender limit",
+        {
+          level: "warn",
+          subsystem: "outbox_per_sender",
+          roomHash: hashRelayIdentifier("room", code),
+          droppedCount: droppedPerSender,
+          totalCount: outboxSenderDropCount,
+          limit: MAX_OUTBOX_PER_SENDER,
+        },
+      );
+    }
+  }
+  let droppedPerRoom = 0;
   if (roomIndex.outboxKeys.size > MAX_OUTBOX_PER_ROOM) {
     while (roomIndex.outboxKeys.size > MAX_OUTBOX_PER_ROOM) {
       const oldestKey = roomIndex.outboxKeys.values().next().value;
       if (oldestKey === undefined) break;
       deleteMemoryEntry(oldestKey);
+      droppedPerRoom += 1;
+    }
+  }
+  if (droppedPerRoom > 0) {
+    outboxRoomDropCount += droppedPerRoom;
+    if (shouldEmitThrottledWarning("outbox_per_room", now)) {
+      logRelayDiagnostic(
+        "server.room.outbox_drop",
+        "Dropped oldest queued outbox messages due to per-room limit",
+        {
+          level: "warn",
+          subsystem: "outbox_per_room",
+          roomHash: hashRelayIdentifier("room", code),
+          droppedCount: droppedPerRoom,
+          totalCount: outboxRoomDropCount,
+          limit: MAX_OUTBOX_PER_ROOM,
+        },
+      );
     }
   }
 }
@@ -762,13 +822,29 @@ function writeMemoryBlobEntry(
           break;
         }
       }
+      if (evicted > 0) {
+        memoryRateLimitKeyEvictionCount += evicted;
+        if (shouldEmitThrottledWarning("room_memory_rate_limit", now)) {
+          logRelayDiagnostic(
+            "server.room.rate_limit_eviction",
+            "Evicted oldest memory rate-limit keys at capacity",
+            {
+              level: "warn",
+              subsystem: "room_memory_rate_limit",
+              evictedCount: evicted,
+              totalCount: memoryRateLimitKeyEvictionCount,
+              limit: MAX_MEMORY_RATE_LIMIT_KEYS,
+            },
+          );
+        }
+      }
     }
   }
   memoryStoreSetCount += 1;
   setMemoryEntry(key, { ...entryData, etag: nextMemoryEtag() });
   const outboxInfo = extractRoomOutboxKeyInfo(key);
   if (outboxInfo) {
-    enforceMemoryRoomOutboxLimits(outboxInfo.code, outboxInfo.bucketKey);
+    enforceMemoryRoomOutboxLimits(outboxInfo.code, outboxInfo.bucketKey, now);
   }
   return { modified: true };
 }
@@ -886,7 +962,28 @@ export function resetMemoryStoreForTests(): void {
   clientPollRateBuckets.clear();
   ipLookupFailureRateBuckets.clear();
   rateLimitMapLastSweepAt.clear();
+  outboxSenderDropCount = 0;
+  outboxRoomDropCount = 0;
+  memoryRateLimitKeyEvictionCount = 0;
+  rateLimitBucketEvictionCount = 0;
+  subsystemWarnLastAt.clear();
   resetInProcessRuntimeCaches();
+}
+
+export interface RelayOperationalCounters {
+  readonly outboxSenderDrops: number;
+  readonly outboxRoomDrops: number;
+  readonly memoryRateLimitKeyEvictions: number;
+  readonly rateLimitBucketEvictions: number;
+}
+
+export function getRelayOperationalCounters(): RelayOperationalCounters {
+  return {
+    outboxSenderDrops: outboxSenderDropCount,
+    outboxRoomDrops: outboxRoomDropCount,
+    memoryRateLimitKeyEvictions: memoryRateLimitKeyEvictionCount,
+    rateLimitBucketEvictions: rateLimitBucketEvictionCount,
+  };
 }
 
 export function setStoreForTests(store: BlobStoreLike | null): void {
@@ -2116,7 +2213,12 @@ function serializedByteLength(raw: string): number {
   return Buffer.byteLength(raw, "utf8");
 }
 
-function pruneRateLimitMap(buckets: Map<string, number[]>, cutoff: number, now: number): void {
+function pruneRateLimitMap(
+  buckets: Map<string, number[]>,
+  cutoff: number,
+  now: number,
+  subsystem: string,
+): void {
   if (buckets.size <= MAX_RATE_LIMIT_BUCKETS) return;
   const lastSweepAt = rateLimitMapLastSweepAt.get(buckets) ?? -Infinity;
   if (now < lastSweepAt || now - lastSweepAt >= RATE_LIMIT_SWEEP_MIN_INTERVAL_MS) {
@@ -2138,6 +2240,22 @@ function pruneRateLimitMap(buckets: Map<string, number[]>, cutoff: number, now: 
         break;
       }
     }
+    if (evicted > 0) {
+      rateLimitBucketEvictionCount += evicted;
+      if (shouldEmitThrottledWarning(subsystem, now)) {
+        logRelayDiagnostic(
+          "server.room.rate_limit_eviction",
+          "Evicted oldest in-memory rate-limit buckets at capacity",
+          {
+            level: "warn",
+            subsystem,
+            evictedCount: evicted,
+            totalCount: rateLimitBucketEvictionCount,
+            limit: MAX_RATE_LIMIT_BUCKETS,
+          },
+        );
+      }
+    }
   }
 }
 
@@ -2147,6 +2265,7 @@ function consumeRateLimit(
   maxRequests: number,
   windowMs: number,
   now: number,
+  subsystem: string,
 ): boolean {
   const cutoff = now - windowMs;
   const existing = buckets.get(key);
@@ -2159,7 +2278,7 @@ function consumeRateLimit(
 
   recent.push(now);
   buckets.set(key, recent);
-  pruneRateLimitMap(buckets, cutoff, now);
+  pruneRateLimitMap(buckets, cutoff, now, subsystem);
 
   return true;
 }
@@ -2197,6 +2316,7 @@ function recordIpLookupFailure(clientIp: string, now: number): void {
     MAX_IP_LOOKUP_FAILURES_PER_WINDOW,
     IP_LOOKUP_FAILURE_RATE_WINDOW_MS,
     now,
+    "ip_lookup_failure_rate_limit",
   );
 }
 type BoundedBodyResult =
@@ -3135,6 +3255,8 @@ async function executeHandler(
   const clientIp = extractClientIp(req, context);
   let loggedAction: string | null = null;
   let loggedCode: string | null = null;
+  let loggedHostEpoch: number | undefined;
+  let loggedHandoffOutcome: RelayHandoffOutcome | undefined;
 
   const logOutcome = (status: number, errorCode: string | null, levelOverride?: "error"): void => {
     if (req.method === "POST") {
@@ -3148,6 +3270,8 @@ async function executeHandler(
         storeMode: requestContext.storeMode,
         roomCode: loggedCode,
         clientIp,
+        ...(loggedHostEpoch !== undefined ? { hostEpoch: loggedHostEpoch } : {}),
+        ...(loggedHandoffOutcome !== undefined ? { handoffOutcome: loggedHandoffOutcome } : {}),
         levelOverride,
       });
     }
@@ -3531,6 +3655,7 @@ async function executeHandler(
               MAX_HOST_SEND_PER_WINDOW,
               HOST_SEND_RATE_WINDOW_MS,
               now,
+              "host_send_rate_limit",
             )
           ) {
             const oldest = hostSendRateBuckets.get(code)?.[0] ?? now;
@@ -4080,6 +4205,8 @@ async function executeHandler(
                 return { committed: false };
               }
 
+              loggedHostEpoch = rotation.nextEpoch;
+              loggedHandoffOutcome = "handoff";
               return {
                 committed: true,
                 response: jsonResponse({
@@ -4099,9 +4226,10 @@ async function executeHandler(
           const ipLimitResponse = checkIpLookupFailureRateLimit(clientIp, Date.now());
           if (ipLimitResponse) return ipLimitResponse;
 
-          const auth = await loadAuthorizedHostRoom(store, code, hostToken, clientIp, () =>
-            jsonResponse({ ok: true, closed: true }),
-          );
+          const auth = await loadAuthorizedHostRoom(store, code, hostToken, clientIp, () => {
+            loggedHandoffOutcome = "closed";
+            return jsonResponse({ ok: true, closed: true });
+          });
           if (!auth.ok) return auth.response;
 
           const now = Date.now();
@@ -4117,12 +4245,16 @@ async function executeHandler(
 
           if (eligible.length === 0) {
             await deleteRoomKeys(store, code);
+            loggedHostEpoch = resolveRoomHostEpoch(auth.meta);
+            loggedHandoffOutcome = "closed";
             return jsonResponse({ ok: true, closed: true });
           }
 
           const elected = eligible[0];
           if (!elected) {
             await deleteRoomKeys(store, code);
+            loggedHostEpoch = resolveRoomHostEpoch(auth.meta);
+            loggedHandoffOutcome = "closed";
             return jsonResponse({ ok: true, closed: true });
           }
 
@@ -4134,7 +4266,11 @@ async function executeHandler(
               clientIp,
               checkSuperseded: true,
               recordFailureOnReload: false,
-              onMissingMeta: () => jsonResponse({ ok: true, closed: true }),
+              onMissingMeta: () => {
+                loggedHostEpoch = resolveRoomHostEpoch(auth.meta);
+                loggedHandoffOutcome = "closed";
+                return jsonResponse({ ok: true, closed: true });
+              },
             },
             async (currentMeta, currentEtag) => {
               const rotation = await rotateRoomHostMeta({
@@ -4150,6 +4286,8 @@ async function executeHandler(
                 return { committed: false };
               }
 
+              loggedHostEpoch = rotation.nextEpoch;
+              loggedHandoffOutcome = "handoff";
               return {
                 committed: true,
                 response: jsonResponse({
@@ -4728,6 +4866,7 @@ async function executeHandler(
               MAX_CLIENT_POLL_PER_WINDOW,
               CLIENT_POLL_RATE_WINDOW_MS,
               now,
+              "client_poll_rate_limit",
             )
           ) {
             const oldest = clientPollRateBuckets.get(pollRateKey)?.[0] ?? now;
@@ -4943,6 +5082,7 @@ async function executeHandler(
 
           if (!shouldRevokeSender && expectedTokenEntry.rejectedAt === undefined) {
             if (pendingForThisSender && broadcastState?.baseRoom) {
+              let claimCasExhausted = false;
               const claimed = await retryCasOperation<PendingHostPromotion | null>(
                 async () => {
                   const reloaded = await loadRoomMetaWithEtag(store, code);
@@ -4962,11 +5102,35 @@ async function executeHandler(
                   }
                   return { done: true, value: promotionToClaim };
                 },
-                () => null,
+                () => {
+                  claimCasExhausted = true;
+                  return null;
+                },
               );
               if (claimed) {
                 hostPromotion = buildHostPromotionPayload(claimed, broadcastState);
                 hostMigrating = false;
+                logRelayDiagnostic("server.room.host_failover", "Pending host promotion claimed", {
+                  level: "info",
+                  action: "client_poll",
+                  roomHash: hashRelayIdentifier("room", code),
+                  hostEpoch: claimed.hostEpoch,
+                  reason: "pending_promotion_claimed",
+                  casRetries: requestContext.casRetries,
+                });
+              } else if (claimCasExhausted) {
+                logRelayDiagnostic(
+                  "server.room.host_failover",
+                  "Pending host promotion claim exhausted CAS retries",
+                  {
+                    level: "warn",
+                    action: "client_poll",
+                    roomHash: hashRelayIdentifier("room", code),
+                    failureStage: "pending_promotion_claim",
+                    reason: "cas_exhausted",
+                    casRetries: requestContext.casRetries,
+                  },
+                );
               }
             } else if (hostGraceExpired && broadcastState?.baseRoom) {
               const eligible = await findEligibleHumanGuests(
@@ -4980,9 +5144,17 @@ async function executeHandler(
               const elected = eligible[0];
               if (elected) {
                 const electionOutcome = await retryCasOperation<
-                  | { kind: "promoted"; promotion: PendingHostPromotion }
-                  | { kind: "migrating" }
+                  | {
+                      kind: "promoted";
+                      promotion: PendingHostPromotion;
+                      reason: "pending_promotion_claimed" | "auto_failover_self_promoted";
+                    }
+                  | {
+                      kind: "migrating";
+                      rotatedHostEpoch?: number;
+                    }
                   | { kind: "none" }
+                  | { kind: "cas_exhausted" }
                 >(
                   async () => {
                     const reloaded = await loadRoomMetaWithEtag(store, code);
@@ -5002,7 +5174,11 @@ async function executeHandler(
                       if (!modified) return { done: false };
                       return {
                         done: true,
-                        value: { kind: "promoted", promotion: promotionToClaim },
+                        value: {
+                          kind: "promoted",
+                          promotion: promotionToClaim,
+                          reason: "pending_promotion_claimed",
+                        },
                       };
                     }
                     if (isPendingPromotionActive(reloaded.meta, checkNow)) {
@@ -5036,11 +5212,15 @@ async function executeHandler(
                     return {
                       done: true,
                       value: isSelfElected
-                        ? { kind: "promoted", promotion: rotation.promotion }
-                        : { kind: "migrating" },
+                        ? {
+                            kind: "promoted",
+                            promotion: rotation.promotion,
+                            reason: "auto_failover_self_promoted",
+                          }
+                        : { kind: "migrating", rotatedHostEpoch: rotation.nextEpoch },
                     };
                   },
-                  () => ({ kind: "none" }),
+                  () => ({ kind: "cas_exhausted" }),
                 );
 
                 if (electionOutcome.kind === "promoted") {
@@ -5049,8 +5229,49 @@ async function executeHandler(
                     broadcastState,
                   );
                   hostMigrating = false;
+                  logRelayDiagnostic(
+                    "server.room.host_failover",
+                    electionOutcome.reason === "pending_promotion_claimed"
+                      ? "Pending host promotion claimed"
+                      : "Automatic host failover rotated room host",
+                    {
+                      level: "info",
+                      action: "client_poll",
+                      roomHash: hashRelayIdentifier("room", code),
+                      hostEpoch: electionOutcome.promotion.hostEpoch,
+                      reason: electionOutcome.reason,
+                      casRetries: requestContext.casRetries,
+                    },
+                  );
                 } else if (electionOutcome.kind === "migrating") {
                   hostMigrating = true;
+                  if (electionOutcome.rotatedHostEpoch !== undefined) {
+                    logRelayDiagnostic(
+                      "server.room.host_failover",
+                      "Automatic host failover rotated room host",
+                      {
+                        level: "info",
+                        action: "client_poll",
+                        roomHash: hashRelayIdentifier("room", code),
+                        hostEpoch: electionOutcome.rotatedHostEpoch,
+                        reason: "auto_failover_rotated",
+                        casRetries: requestContext.casRetries,
+                      },
+                    );
+                  }
+                } else if (electionOutcome.kind === "cas_exhausted") {
+                  logRelayDiagnostic(
+                    "server.room.host_failover",
+                    "Automatic host failover exhausted CAS retries",
+                    {
+                      level: "warn",
+                      action: "client_poll",
+                      roomHash: hashRelayIdentifier("room", code),
+                      failureStage: "auto_host_failover",
+                      reason: "cas_exhausted",
+                      casRetries: requestContext.casRetries,
+                    },
+                  );
                 }
               }
             }

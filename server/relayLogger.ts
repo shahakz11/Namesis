@@ -17,6 +17,8 @@ export type RelayLogLevel = LogLevel;
 
 export type RelayStoreMode = "memory" | "test_override";
 
+export type RelayHandoffOutcome = "handoff" | "closed";
+
 export interface RelayRequestLogRecord {
   timestamp: string;
   level: Exclude<RelayLogLevel, "silent">;
@@ -33,6 +35,8 @@ export interface RelayRequestLogRecord {
   storeMode: RelayStoreMode;
   roomHash: string | null;
   ipHash: string | null;
+  hostEpoch?: number;
+  handoffOutcome?: RelayHandoffOutcome;
 }
 
 export const ALLOWED_SERVER_DIAGNOSTIC_KEYS = [
@@ -45,6 +49,14 @@ export const ALLOWED_SERVER_DIAGNOSTIC_KEYS = [
   "action",
   "reason",
   "source",
+  "roomHash",
+  "hostEpoch",
+  "casRetries",
+  "subsystem",
+  "droppedCount",
+  "evictedCount",
+  "totalCount",
+  "limit",
 ] as const;
 
 export type ServerDiagnosticMetadataKey = (typeof ALLOWED_SERVER_DIAGNOSTIC_KEYS)[number];
@@ -187,6 +199,8 @@ export function logRelayRequest(params: {
   storeMode: RelayStoreMode;
   roomCode: string | null;
   clientIp: string | null;
+  hostEpoch?: number;
+  handoffOutcome?: RelayHandoffOutcome;
   levelOverride?: Exclude<RelayLogLevel, "silent">;
 }): void {
   const elapsed = Math.max(0, performance.now() - params.startMs);
@@ -211,6 +225,8 @@ export function logRelayRequest(params: {
       params.clientIp && params.clientIp !== "unknown"
         ? hashRelayIdentifier("ip", params.clientIp)
         : null,
+    ...(params.hostEpoch !== undefined ? { hostEpoch: params.hostEpoch } : {}),
+    ...(params.handoffOutcome !== undefined ? { handoffOutcome: params.handoffOutcome } : {}),
   };
   relayLogger.emit(record);
 }

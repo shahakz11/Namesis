@@ -248,7 +248,7 @@ describe("openHostShortcutsModal", () => {
     resetI18nForTests();
   });
 
-  it("renders LTR keycap badges in Hebrew RTL and includes F only when fullscreen shortcut is enabled", async () => {
+  it("renders LTR keycap badges with lang=en in Hebrew RTL and includes F only when fullscreen shortcut is enabled", async () => {
     await setLocale("he");
     const modal = openHostShortcutsModal(modalRoot, { showFullscreenShortcut: true });
     const kbds = Array.from(modal.element.querySelectorAll("kbd"));
@@ -262,6 +262,14 @@ describe("openHostShortcutsModal", () => {
     ]);
     for (const kbd of kbds) {
       expect(kbd.getAttribute("dir")).toBe("ltr");
+      expect(kbd.getAttribute("lang")).toBe("en");
+    }
+    const descriptions = Array.from(
+      modal.element.querySelectorAll("#host-shortcuts-list li > span"),
+    );
+    expect(descriptions).toHaveLength(kbds.length);
+    for (const desc of descriptions) {
+      expect(desc.getAttribute("lang")).toBeNull();
     }
     modal.close();
 
@@ -274,6 +282,17 @@ describe("openHostShortcutsModal", () => {
       "Alt + M",
       "?",
     ]);
+    for (const kbd of kbdsNoFs) {
+      expect(kbd.getAttribute("dir")).toBe("ltr");
+      expect(kbd.getAttribute("lang")).toBe("en");
+    }
+    const descriptionsNoFs = Array.from(
+      modalNoFs.element.querySelectorAll("#host-shortcuts-list li > span"),
+    );
+    expect(descriptionsNoFs).toHaveLength(kbdsNoFs.length);
+    for (const desc of descriptionsNoFs) {
+      expect(desc.getAttribute("lang")).toBeNull();
+    }
     modalNoFs.close();
   });
 });
