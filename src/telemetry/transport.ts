@@ -8,10 +8,16 @@
  *   blocks rendering, or interrupts gameplay.
  */
 
+import { MAX_TELEMETRY_TS_MS } from "../../shared/telemetry.js";
+
 export function nowRelativeMs(): number {
   try {
     if (typeof performance !== "undefined" && typeof performance.now === "function") {
-      return Math.max(0, Math.round(performance.now()));
+      const now = performance.now();
+      if (!Number.isFinite(now)) {
+        return 0;
+      }
+      return Math.min(Math.max(0, Math.round(now)), MAX_TELEMETRY_TS_MS);
     }
   } catch {
     // benign-catch: ignore restricted performance environments

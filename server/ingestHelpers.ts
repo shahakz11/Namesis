@@ -1,12 +1,9 @@
+import { RESERVED_KEYS } from "../shared/rum.js";
 import { type ClientIpContext, type ExtractClientIpOptions, extractClientIp } from "./clientIp.js";
 import type { BaseStructuredLogRecord, StructuredLogger } from "./logger.js";
 import { hashRelayIdentifier, logRelayDiagnostic, resolveRequestId } from "./relayLogger.js";
 
-export const RESERVED_KEYS: ReadonlySet<string> = new Set([
-  "__proto__",
-  "constructor",
-  "prototype",
-]);
+export { RESERVED_KEYS };
 
 export function isPlainObject(raw: unknown): raw is Record<string, unknown> {
   return Boolean(raw) && typeof raw === "object" && !Array.isArray(raw);

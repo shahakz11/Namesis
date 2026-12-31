@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { MAX_TELEMETRY_TS_MS } from "../../shared/telemetry.js";
 import { nowRelativeMs, sendTelemetryPayload } from "./transport";
 
 async function readBeaconBlob(data: BodyInit | null | undefined): Promise<string> {
@@ -40,6 +41,18 @@ describe("src/telemetry/transport", () => {
 
     it("clamps negative performance.now() values to 0", () => {
       vi.spyOn(performance, "now").mockReturnValue(-42.5);
+      expect(nowRelativeMs()).toBe(0);
+    });
+
+    it("clamps performance.now() values above MAX_TELEMETRY_TS_MS to MAX_TELEMETRY_TS_MS", () => {
+      vi.spyOn(performance, "now").mockReturnValue(MAX_TELEMETRY_TS_MS + 90_000);
+      expect(nowRelativeMs()).toBe(MAX_TELEMETRY_TS_MS);
+    });
+
+    it("returns 0 when performance.now() returns a non-finite value", () => {
+      vi.spyOn(performance, "now").mockReturnValue(Number.NaN);
+      expect(nowRelativeMs()).toBe(0);
+      vi.spyOn(performance, "now").mockReturnValue(Number.POSITIVE_INFINITY);
       expect(nowRelativeMs()).toBe(0);
     });
 

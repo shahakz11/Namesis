@@ -18,7 +18,7 @@ import {
 } from "@/types";
 import { createRadioPillGroup, type RadioPillGroupView } from "../../components/radioPillGroup";
 import { decorativeIcon, el, icon, renderCountryLabel } from "../../dom";
-import type { ToastOptions } from "../../toastController";
+import type { ToastOptions } from "../../shell/toastController";
 import { createCustomRuleDrawer } from "./customRuleDrawer";
 import {
   getDifficultyLabel,

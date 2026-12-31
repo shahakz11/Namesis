@@ -6,13 +6,13 @@ import {
   registerDiagnosticSink,
 } from "@/telemetry/diagnostics";
 import { mountNamesisApp } from "./app";
+import { createToastController } from "./shell/toastController";
 import {
   createSwUpdateCoordinator,
   DEFAULT_UPDATE_CHECK_COOLDOWN_MS,
   isResurfaceUpdatePhase,
   isSafeUpdatePhase,
 } from "./swUpdate";
-import { createToastController } from "./toastController";
 
 vi.mock("canvas-confetti", () => {
   const confettiFn = Object.assign(

@@ -41,8 +41,8 @@ import type { LobbyView } from "../screens/lobby";
 import type { PodiumDailyChallengeInfo, PodiumView } from "../screens/podium";
 import type { ResultsView } from "../screens/results";
 import type { HomeJoinErrorField } from "../sessionTypes";
+import type { ToastController } from "../shell/toastController";
 import type { SwUpdateCoordinator } from "../swUpdate";
-import type { ToastController } from "../toastController";
 
 export type HomeJoinRejectDescriptor = Pick<
   Extract<HostToClientMessage, { type: "JOIN_ACK" }>,
@@ -491,7 +491,6 @@ export function createInitialSessionState(): SessionState {
 /* -------------------------------------------------------------------------- */
 
 export const JOIN_TIMEOUT_MS = 18_000;
-export const SEAT_CLAIM_TIMEOUT_MS = 10_000;
 export const ROUND_EXTENSION_MS = 15_000;
 export const MAX_ROUND_EXTENSIONS = 3;
 export const HOST_STORAGE_DEBOUNCE_MS = 250;

@@ -135,8 +135,8 @@ import {
 } from "./screens/lobby";
 import { createPodiumScreen } from "./screens/podium";
 import { createResultsScreen } from "./screens/results";
+import { createToastController } from "./shell/toastController";
 import { createSwUpdateCoordinator } from "./swUpdate";
-import { createToastController } from "./toastController";
 
 // Mock qrcode & canvas-confetti for fast hermetic jsdom tests
 vi.mock("qrcode", () => ({

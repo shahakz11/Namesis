@@ -59,8 +59,8 @@ import {
   syncToggleButton,
 } from "../dom";
 import { constraintsLoader } from "../loaders/engineLoaders";
+import type { ToastOptions } from "../shell/toastController";
 import { createStickyOffsetObserver } from "../stickyOffsetObserver";
-import type { ToastOptions } from "../toastController";
 import { createHostSettingsPanel } from "./lobby/hostSettingsPanel";
 import {
   formatCustomModeBadgeText,

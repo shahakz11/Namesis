@@ -40,7 +40,7 @@ import {
   transferFocusIfContained,
 } from "../../dom";
 import { avatarPickerLoader } from "../../loaders/componentLoaders";
-import type { ToastOptions } from "../../toastController";
+import type { ToastOptions } from "../../shell/toastController";
 
 const TRANSFER_ARMED_ROW_CLASS =
   "bg-amber-950/20 border-amber-400/50 shadow-[0_0_16px_rgba(245,158,11,0.12)]";
