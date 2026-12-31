@@ -85,6 +85,8 @@ export const heCatalog = {
   "app.dailyArchiveLoadErr": "שגיאה בטעינת הארכיון והסטטיסטיקה — נסו שוב",
   "app.screenLoadErr": "שגיאה בטעינת המסך — בדקו את החיבור ונסו שוב",
   "app.presetInvalidLink": "קישור חבילת החוקים אינו תקין או שפג תוקפו",
+  "app.dailyDateFuture": "האתגר היומי של תאריך זה עדיין לא זמין באזור הזמן שלך",
+  "app.dailyDatePreLaunch": "האתגר היומי של תאריך זה קדם להשקת המשחק ואינו זמין",
   "app.presetLoadErr": "שגיאה בטעינת חבילת החוקים המשותפת — בדקו את החיבור ונסו שוב",
 
   // Screen load recovery card (entry bundle)

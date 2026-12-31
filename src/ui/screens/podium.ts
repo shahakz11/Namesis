@@ -96,6 +96,7 @@ import { createScorecardShareButton } from "../components/scorecardShareButton";
 import { createSoloCareerStrip } from "../components/soloCareerStrip";
 import { triggerConfetti } from "../confetti";
 import { isBrowserOffline } from "../connectivity";
+import { createDailyRolloverController, type DailyRolloverController } from "../dailyRollover";
 import {
   type DomChild,
   decorativeIcon,
@@ -127,6 +128,7 @@ export interface PodiumCallbacks {
   onNotify: (message: string) => void;
   onPlayCue: (cue: AudioCue) => void;
   onOpenDailyHub?: (initialTab: DailyHubTab) => void;
+  onPlayTodayDaily?: () => void;
   onKickPlayer?: (playerId: string) => void;
   onToggleReady?: (ready: boolean) => void;
   onSendReaction?: (emoji: ReactionEmoji) => void;
@@ -683,7 +685,7 @@ export function createPodiumScreen(
   }
 
   const dailyChallenge = options.dailyChallenge ?? null;
-  let dailyCountdownInterval: number | null = null;
+  let dailyRolloverController: DailyRolloverController | null = null;
 
   const header = el(
     "header",
@@ -846,14 +848,6 @@ export function createPodiumScreen(
         text: formatDailyCountdown(getMsUntilNextDailyReset(undefined, country)),
       });
 
-      if (typeof window !== "undefined") {
-        dailyCountdownInterval = window.setInterval(() => {
-          countdownEl.textContent = formatDailyCountdown(
-            getMsUntilNextDailyReset(undefined, country),
-          );
-        }, 1_000);
-      }
-
       countdownRow = el(
         "span",
         {
@@ -869,6 +863,38 @@ export function createPodiumScreen(
           attrs: { lang: activeUiLocale, dir: getLocaleDir(activeUiLocale) },
         }),
       );
+
+      const initialCountdownRow = countdownRow;
+      dailyRolloverController = createDailyRolloverController({
+        renderedDateKey: dailyChallenge.dateKey,
+        country,
+        onTick: (formatted) => {
+          countdownEl.textContent = formatted;
+        },
+        onRollover: () => {
+          const rolloverBtn = el(
+            "button",
+            {
+              id: "btn-podium-daily-rollover",
+              className:
+                "inline-flex items-center justify-center gap-2 min-h-[44px] px-4 py-2 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 font-black text-sm shadow-lg shadow-amber-500/20 transition cursor-pointer",
+              attrs: { type: "button" },
+              on: {
+                click: () => {
+                  if (callbacks.onPlayTodayDaily) {
+                    callbacks.onPlayTodayDaily();
+                  } else {
+                    callbacks.onReturnHome();
+                  }
+                },
+              },
+            },
+            icon(Sparkles, "w-4 h-4 shrink-0"),
+            el("span", { text: t("modals.daily.rolloverPlayBtn") }),
+          );
+          initialCountdownRow.replaceWith(rolloverBtn);
+        },
+      });
     }
 
     const dailyStatusPill = isArchiveDaily
@@ -2233,10 +2259,8 @@ export function createPodiumScreen(
         window.removeEventListener("online", handleWindowOnline);
       }
       kickConfirmController.dispose();
-      if (dailyCountdownInterval !== null && typeof window !== "undefined") {
-        window.clearInterval(dailyCountdownInterval);
-        dailyCountdownInterval = null;
-      }
+      dailyRolloverController?.dispose();
+      dailyRolloverController = null;
       podiumInsightsHandle?.dispose();
       podiumInsightsHandle = null;
       reactionTray?.dispose();

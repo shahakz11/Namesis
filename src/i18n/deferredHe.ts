@@ -258,6 +258,7 @@ export const deferredHeCatalog = {
   "modals.daily.rarityGridTitle": "טבלת הנדירות שלך (ללא ספוילרים)",
   "modals.daily.rankVsBots": "מקום {rank} מול הבוטים",
   "modals.daily.bestStreak": "שיא רצף: {count}",
+  "modals.daily.rolloverPlayBtn": "שחק/י את האתגר של היום",
   "modals.daily.closeSummaryAria": "סגירת סיכום האתגר היומי",
   "modals.daily.reviewTitle": "צפייה בתשובות ({count} סיבובים)",
   "modals.daily.reviewSubtitle": "תצוגה פרטית — לא נכללת בשיתוף",

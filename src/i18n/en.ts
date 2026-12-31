@@ -89,6 +89,8 @@ export const enCatalog: Record<TranslationKey, string> = {
   "app.dailyArchiveLoadErr": "Failed to load archive and stats — please try again",
   "app.screenLoadErr": "Failed to load screen — check your connection and try again",
   "app.presetInvalidLink": "This shared rule pack link is invalid or incomplete",
+  "app.dailyDateFuture": "This Daily Challenge date isn't available yet in your timezone",
+  "app.dailyDatePreLaunch": "This Daily Challenge date predates launch and isn't available",
   "app.presetLoadErr": "Failed to load shared rule pack — check your connection and try again",
 
   // Screen load recovery card (entry bundle)

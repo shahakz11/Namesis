@@ -99,6 +99,7 @@ import {
   type StatusBadge,
 } from "./components/roundBadges";
 import { createScorecardShareButton } from "./components/scorecardShareButton";
+import { createDailyRolloverController, type DailyRolloverController } from "./dailyRollover";
 import {
   appendChildren,
   type DomChild,
@@ -1003,6 +1004,7 @@ export interface DailySummaryModalOptions {
   isArchive?: boolean;
   onNotify: (message: string) => void;
   onOpenDailyHub?: (initialTab?: DailyHubTab) => void;
+  onPlayTodayDaily?: () => void;
   onClose?: () => void;
 }
 
@@ -1243,7 +1245,8 @@ export function openDailySummaryModal(
       : t("home.dailyStreakMany", { count: formatNumber(currentStreak) });
   const timezoneLabel = getDailyTimezoneLabel(country, locale);
 
-  let countdownTimer: number | null = null;
+  let handle: ModalHandle | null = null;
+  let rolloverController: DailyRolloverController | null = null;
   let countdownBox: HTMLElement | null = null;
   if (!isArchive) {
     const countdownTextEl = el("bdi", {
@@ -1252,15 +1255,6 @@ export function openDailySummaryModal(
       attrs: { dir: "ltr" },
       text: formatDailyCountdown(getMsUntilNextDailyReset(undefined, country)),
     });
-
-    countdownTimer =
-      typeof window !== "undefined"
-        ? window.setInterval(() => {
-            countdownTextEl.textContent = formatDailyCountdown(
-              getMsUntilNextDailyReset(undefined, country),
-            );
-          }, 1_000)
-        : null;
 
     countdownBox = el(
       "div",
@@ -1277,12 +1271,40 @@ export function openDailySummaryModal(
         attrs: { lang: activeLocale, dir: getLocaleDir(activeLocale) },
       }),
     );
+
+    const initialCountdownBox = countdownBox;
+    rolloverController = createDailyRolloverController({
+      renderedDateKey: result.dateKey,
+      country,
+      onTick: (formatted) => {
+        countdownTextEl.textContent = formatted;
+      },
+      onRollover: () => {
+        const rolloverBtn = el(
+          "button",
+          {
+            id: "btn-daily-modal-rollover",
+            className:
+              "w-full min-h-[44px] rounded-2xl bg-amber-400 hover:bg-amber-300 text-slate-950 font-black text-sm px-4 inline-flex items-center justify-center gap-2 shadow-lg shadow-amber-500/20 transition cursor-pointer",
+            attrs: { type: "button" },
+            on: {
+              click: () => {
+                handle?.close();
+                options.onPlayTodayDaily?.();
+              },
+            },
+          },
+          icon(Sparkles, "w-4 h-4 shrink-0"),
+          el("span", { text: t("modals.daily.rolloverPlayBtn") }),
+        );
+        initialCountdownBox.replaceWith(rolloverBtn);
+      },
+    });
   }
 
   const stopTimer = (): void => {
-    if (countdownTimer !== null && typeof window !== "undefined") {
-      window.clearInterval(countdownTimer);
-    }
+    rolloverController?.dispose();
+    rolloverController = null;
   };
 
   const shareImageBtn = createScorecardShareButton({
@@ -1355,7 +1377,6 @@ export function openDailySummaryModal(
     },
   });
 
-  let handle: ModalHandle | null = null;
   const hubShortcutBtn = onOpenDailyHub
     ? el(
         "button",
@@ -1440,8 +1461,8 @@ export function openDailySummaryModal(
           className: "text-xs font-bold text-slate-300 whitespace-nowrap",
           text: t("modals.daily.rankVsBots", { rank: formatRankOrdinal(result.rank) }),
         }),
-        bestStreak > 1 ? decorativeSeparator() : null,
-        bestStreak > 1
+        !isArchive && bestStreak > 1 ? decorativeSeparator() : null,
+        !isArchive && bestStreak > 1
           ? el("span", {
               className: "text-xs font-semibold text-slate-300 whitespace-nowrap",
               text: t("modals.daily.bestStreak", { count: formatNumber(bestStreak) }),

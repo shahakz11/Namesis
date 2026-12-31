@@ -26,7 +26,12 @@ import type {
 } from "@/audio";
 import { CANONICAL_ORIGIN } from "@/config/site";
 import { getLoadedNamesDb, getLoadedNamesTable, NAMES_DB_COUNT } from "@/data/namesMeta";
-import { getDailyDateKey, getDailyPuzzleNumber, isValidDailyDateKey } from "@/engine/dailyDate";
+import {
+  getDailyDateKey,
+  getDailyPuzzleNumber,
+  isValidDailyDateKey,
+  validateDailyDateKey,
+} from "@/engine/dailyDate";
 import {
   applyDocumentLocale,
   ensureDeferredEnglishCatalog,
@@ -905,9 +910,22 @@ export function mountNamesisApp(
   // Deep-link & saved session hints (?room= takes priority over ?daily=, ?preset=, and ?mode=)
   const rawInitialSearch = window.location.search;
   const urlRoomCode = extractRoomCodeFromUrl(rawInitialSearch) ?? "";
-  let pendingDailyChallenge: DailyChallengeDeepLink | null = urlRoomCode
+  const rawInitialDailyChallenge: DailyChallengeDeepLink | null = urlRoomCode
     ? null
     : extractDailyChallengeFromUrl(rawInitialSearch);
+  const initialDailyDateStatus = rawInitialDailyChallenge
+    ? validateDailyDateKey(
+        rawInitialDailyChallenge.dateKey,
+        undefined,
+        rawInitialDailyChallenge.country,
+      )
+    : null;
+  let pendingDailyChallenge: DailyChallengeDeepLink | null =
+    initialDailyDateStatus === "valid" ? rawInitialDailyChallenge : null;
+  const rejectedInitialDailyDateStatus: "pre_launch" | "future" | null =
+    initialDailyDateStatus === "pre_launch" || initialDailyDateStatus === "future"
+      ? initialDailyDateStatus
+      : null;
   const hasPresetQuery =
     !urlRoomCode && !pendingDailyChallenge && /[?&]preset=/.test(rawInitialSearch);
   const cachedPresetBannerMod = hasPresetQuery ? importedPresetBannerLoader.get() : null;
@@ -922,7 +940,9 @@ export function mountNamesisApp(
     urlRoomCode || pendingDailyChallenge || pendingRulePreset
       ? null
       : extractLaunchModeFromUrl(window.location.search);
-  const urlCountry = extractCountryFromUrl(window.location.search);
+  const urlCountry = rejectedInitialDailyDateStatus
+    ? null
+    : extractCountryFromUrl(window.location.search);
   const savedHomeCountry = loadHomeCountry() ?? loadHostSettings()?.country ?? null;
   if (pendingDailyChallenge) {
     selectedHomeCountry = pendingDailyChallenge.country;
@@ -2133,6 +2153,7 @@ export function mountNamesisApp(
           isArchive: dateKey !== todayDateKey,
           onNotify: showToast,
           onOpenDailyHub: (initialTab) => openDailyHubModalForCountry(country, initialTab),
+          onPlayTodayDaily: () => startDailyChallengeSession(country),
           onClose: () => {
             activeModal = null;
             reopenActiveModalForLocale = null;
@@ -2725,6 +2746,18 @@ export function mountNamesisApp(
           showToast(t("app.presetLoadErr"));
         }
       });
+  }
+
+  // If opened via an out-of-range ?daily= deep link, clear URL params and inform the player on Home
+  if (rejectedInitialDailyDateStatus) {
+    clearUrlDailyParams();
+    showToast(
+      t(
+        rejectedInitialDailyDateStatus === "future"
+          ? "app.dailyDateFuture"
+          : "app.dailyDatePreLaunch",
+      ),
+    );
   }
 
   // If opened via a ?daily= deep link that the player already completed, open the comparison modal directly
