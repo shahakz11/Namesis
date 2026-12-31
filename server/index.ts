@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
-import { readFile, stat } from "node:fs/promises";
+import { constants as fsConstants } from "node:fs";
+import { access, readFile, stat } from "node:fs/promises";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { extname, join, normalize, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -12,6 +13,8 @@ import {
   createStructuredLogger,
   type LogLevel,
   mapLogLevelToSeverity,
+  parseCloudTraceContext,
+  runWithTraceContext,
 } from "./logger.js";
 import { mapResponseLogLevel, resolveRequestId, sanitizeErrorMessage } from "./relayLogger.js";
 import handleRoomRequest, { MAX_REQUEST_BODY_BYTES } from "./room.js";
@@ -385,8 +388,10 @@ function applySecurityHeaders(res: ServerResponse): void {
 }
 
 export const DEFAULT_MAX_BODY_BYTES = 16 * 1024; // 16 KiB
+export const DEFAULT_SHUTDOWN_TIMEOUT_MS = 10_000;
+export const DEFAULT_INDEX_HTML_CHECK_CACHE_MS = 5_000;
 
-export interface ServerLogRecord {
+export interface ServerRequestLogRecord {
   readonly timestamp: string;
   readonly level: ActiveLogLevel;
   readonly severity: CloudLogSeverity;
@@ -401,6 +406,31 @@ export interface ServerLogRecord {
   readonly errorName?: string;
   readonly errorMessage?: string;
 }
+
+export interface ServerLifecycleLogRecord {
+  readonly timestamp: string;
+  readonly level: ActiveLogLevel;
+  readonly severity: CloudLogSeverity;
+  readonly message: string;
+  readonly event:
+    | "server.startup"
+    | "server.shutdown"
+    | "server.error"
+    | "server.uncaught_exception"
+    | "server.unhandled_rejection";
+  readonly ok: boolean;
+  readonly host?: string;
+  readonly port?: number;
+  readonly signal?: string;
+  readonly reason?: string;
+  readonly draining?: boolean;
+  readonly exitCode?: number;
+  readonly timedOut?: boolean;
+  readonly errorName?: string;
+  readonly errorMessage?: string;
+}
+
+export type ServerLogRecord = ServerRequestLogRecord | ServerLifecycleLogRecord;
 
 export type ServerLogSink = (line: string, record: ServerLogRecord) => void;
 
@@ -915,23 +945,28 @@ async function serveFile(
 export interface AppServerFsOps {
   readonly stat: (filePath: string) => Promise<StaticFileStat>;
   readonly readFile: ReadFileFn;
+  readonly access?: (filePath: string, mode?: number) => Promise<void>;
 }
 
 export interface AppServerOptions {
   readonly distDir?: string;
   readonly staticCacheMaxBytes?: number;
+  readonly staticCache?: StaticAssetCache;
   readonly socialPreviewCacheMaxBytes?: number;
   readonly socialPreviewCache?: StaticAssetCache;
   readonly apiCompressionThresholdBytes?: number;
   readonly fsOps?: AppServerFsOps;
   readonly readFile?: ReadFileFn;
+  readonly isDraining?: () => boolean;
+  readonly checkIndexHtmlReadable?: () => Promise<boolean> | boolean;
+  readonly indexHtmlCheckCacheMs?: number;
 }
 
 export function createAppServer(options?: AppServerOptions): Server {
   const staticRoot = resolve(options?.distDir ?? DIST_DIR);
-  const staticCache = new StaticAssetCache(
-    options?.staticCacheMaxBytes ?? DEFAULT_STATIC_CACHE_MAX_BYTES,
-  );
+  const staticCache =
+    options?.staticCache ??
+    new StaticAssetCache(options?.staticCacheMaxBytes ?? DEFAULT_STATIC_CACHE_MAX_BYTES);
   const socialPreviewCache =
     options?.socialPreviewCache ??
     new StaticAssetCache(
@@ -941,9 +976,63 @@ export function createAppServer(options?: AppServerOptions): Server {
     options?.apiCompressionThresholdBytes ?? DEFAULT_API_COMPRESSION_THRESHOLD_BYTES;
   const statFn = options?.fsOps?.stat ?? stat;
   const readFileFn: ReadFileFn = options?.fsOps?.readFile ?? options?.readFile ?? readFile;
+  const accessFn = options?.fsOps?.access ?? access;
+  const isDrainingFn = options?.isDraining ?? (() => false);
   const indexHtmlPath = join(staticRoot, "index.html");
+  const indexHtmlCheckCacheMs = Math.max(0, options?.indexHtmlCheckCacheMs ?? 0);
+  let cachedIndexHtmlCheck: { readonly readable: boolean; readonly checkedAtMs: number } | null =
+    null;
+  let indexHtmlCheckPending: Promise<boolean> | null = null;
   let cachedCompiledTemplate: CompiledSocialPreviewTemplate | null = null;
   let compiledTemplatePending: Promise<CompiledSocialPreviewTemplate> | null = null;
+
+  async function checkIndexHtmlReadable(): Promise<boolean> {
+    if (options?.checkIndexHtmlReadable) {
+      try {
+        return Boolean(await options.checkIndexHtmlReadable());
+      } catch {
+        // benign-catch: readiness check failure treats dist/index.html as unreadable
+        return false;
+      }
+    }
+
+    if (
+      indexHtmlCheckCacheMs > 0 &&
+      cachedIndexHtmlCheck !== null &&
+      Date.now() - cachedIndexHtmlCheck.checkedAtMs < indexHtmlCheckCacheMs
+    ) {
+      return cachedIndexHtmlCheck.readable;
+    }
+
+    if (indexHtmlCheckPending !== null) {
+      return indexHtmlCheckPending;
+    }
+
+    const checkPromise = (async (): Promise<boolean> => {
+      try {
+        const info = await statFn(indexHtmlPath);
+        if (!info.isFile()) {
+          return false;
+        }
+        await accessFn(indexHtmlPath, fsConstants.R_OK);
+        return true;
+      } catch {
+        // benign-catch: missing or unreadable dist/index.html reports not ready
+        return false;
+      }
+    })();
+
+    indexHtmlCheckPending = checkPromise;
+    try {
+      const readable = await checkPromise;
+      if (indexHtmlCheckCacheMs > 0) {
+        cachedIndexHtmlCheck = { readable, checkedAtMs: Date.now() };
+      }
+      return readable;
+    } finally {
+      indexHtmlCheckPending = null;
+    }
+  }
 
   async function loadCompiledIndexHtmlTemplate(): Promise<CompiledSocialPreviewTemplate> {
     if (cachedCompiledTemplate !== null) {
@@ -1066,141 +1155,161 @@ export function createAppServer(options?: AppServerOptions): Server {
     res.end(body);
   }
 
-  return createServer(async (req, res) => {
-    const requestId = resolveRequestId(
-      undefined,
-      extractIncomingRequestId(req.headers["x-request-id"]),
-    );
-    let loggedPath = sanitizeLoggedPath(req.url);
+  return createServer((req, res) => {
+    const traceContext = parseCloudTraceContext(req.headers["x-cloud-trace-context"]);
+    return runWithTraceContext(traceContext, async () => {
+      const requestId = resolveRequestId(
+        undefined,
+        extractIncomingRequestId(req.headers["x-request-id"]),
+      );
+      let loggedPath = sanitizeLoggedPath(req.url);
 
-    try {
-      let pathname: string;
-      let searchParams: URLSearchParams;
       try {
-        const url = new URL(req.url ?? "/", `http://localhost:${PORT}`);
-        pathname = decodeURIComponent(url.pathname);
-        loggedPath = sanitizeLoggedPath(pathname);
-        searchParams = url.searchParams;
-      } catch {
-        // benign-catch: malformed request URL or percent-encoding returns HTTP 400
-        sendBadRequest(req, res);
-        return;
-      }
+        let pathname: string;
+        let searchParams: URLSearchParams;
+        try {
+          const url = new URL(req.url ?? "/", `http://localhost:${PORT}`);
+          pathname = decodeURIComponent(url.pathname);
+          loggedPath = sanitizeLoggedPath(pathname);
+          searchParams = url.searchParams;
+        } catch {
+          // benign-catch: malformed request URL or percent-encoding returns HTTP 400
+          sendBadRequest(req, res);
+          return;
+        }
 
-      if (pathname.includes("\0")) {
-        sendBadRequest(req, res);
-        return;
-      }
+        if (pathname.includes("\0")) {
+          sendBadRequest(req, res);
+          return;
+        }
 
-      if (pathname === "/api/health") {
-        await handleWebApiHandler(req, res, "/api/health", requestId, handleHealthRequest, {
-          allowedMethods: ["GET", "HEAD"],
-          maxBodyBytes: 0,
-        });
-        return;
-      }
+        if (pathname === "/api/health") {
+          await handleWebApiHandler(req, res, "/api/health", requestId, handleHealthRequest, {
+            allowedMethods: ["GET", "HEAD"],
+            maxBodyBytes: 0,
+          });
+          return;
+        }
 
-      if (pathname === "/api/ready") {
-        await handleWebApiHandler(req, res, "/api/ready", requestId, handleReadyRequest, {
-          allowedMethods: ["GET", "HEAD"],
-          maxBodyBytes: 0,
-        });
-        return;
-      }
-
-      if (pathname === "/api/room") {
-        await handleWebApiHandler(
-          req,
-          res,
-          "/api/room",
-          requestId,
-          (webReq) =>
-            handleRoomRequest(webReq, { ip: req.socket.remoteAddress ?? undefined, requestId }),
-          {
-            allowedMethods: ["POST"],
-            maxBodyBytes: MAX_REQUEST_BODY_BYTES,
-            compress: true,
-            compressThresholdBytes: apiCompressionThresholdBytes,
-          },
-        );
-        return;
-      }
-
-      if (pathname === "/api/rum") {
-        await handleWebApiHandler(
-          req,
-          res,
-          "/api/rum",
-          requestId,
-          (webReq) =>
-            handleRumRequest(webReq, { ip: req.socket.remoteAddress ?? undefined, requestId }),
-          { allowedMethods: ["POST"], maxBodyBytes: MAX_RUM_BODY_BYTES },
-        );
-        return;
-      }
-
-      if (pathname === "/api/telemetry") {
-        await handleWebApiHandler(
-          req,
-          res,
-          "/api/telemetry",
-          requestId,
-          (webReq) =>
-            handleTelemetryRequest(webReq, {
-              ip: req.socket.remoteAddress ?? undefined,
-              requestId,
-            }),
-          { allowedMethods: ["POST"], maxBodyBytes: MAX_TELEMETRY_BODY_BYTES },
-        );
-        return;
-      }
-
-      if (pathname === "/api" || pathname.startsWith("/api/")) {
-        sendApiNotFound(req, res, requestId, pathname);
-        return;
-      }
-
-      if (pathname.toLowerCase().endsWith(".map")) {
-        sendStaticFileNotFound(req, res);
-        return;
-      }
-
-      if (req.method !== "GET" && req.method !== "HEAD") {
-        applySecurityHeaders(res);
-        res.statusCode = 405;
-        res.end("Method Not Allowed");
-        return;
-      }
-
-      const isHead = req.method === "HEAD";
-
-      if (pathname === "/index.html") {
-        await serveIndexHtml(req, res, searchParams, isHead);
-        return;
-      }
-
-      const safeRelPath = normalize(pathname)
-        .replace(/^(\.\.[/\\])+/, "")
-        .replace(/^[/\\]+/, "");
-      const candidatePath = resolve(staticRoot, safeRelPath);
-
-      if (safeRelPath.length > 0 && isPathWithinRoot(staticRoot, candidatePath)) {
-        if (staticCache.get(candidatePath) !== undefined) {
-          await serveFile(
+        if (pathname === "/api/ready") {
+          await handleWebApiHandler(
             req,
             res,
-            candidatePath,
-            pathname,
-            staticCache,
-            statFn,
-            readFileFn,
-            isHead,
+            "/api/ready",
+            requestId,
+            async (webReq) => {
+              const indexHtmlReadable = await checkIndexHtmlReadable();
+              return handleReadyRequest(webReq, {
+                requestId,
+                isDraining: isDrainingFn,
+                isIndexHtmlReadable: () => indexHtmlReadable,
+              });
+            },
+            {
+              allowedMethods: ["GET", "HEAD"],
+              maxBodyBytes: 0,
+            },
           );
           return;
         }
-        try {
-          const info = await statFn(candidatePath);
-          if (info.isFile()) {
+
+        if (pathname === "/api/room") {
+          await handleWebApiHandler(
+            req,
+            res,
+            "/api/room",
+            requestId,
+            (webReq) =>
+              handleRoomRequest(webReq, { ip: req.socket.remoteAddress ?? undefined, requestId }),
+            {
+              allowedMethods: ["POST"],
+              maxBodyBytes: MAX_REQUEST_BODY_BYTES,
+              compress: true,
+              compressThresholdBytes: apiCompressionThresholdBytes,
+            },
+          );
+          return;
+        }
+
+        if (pathname === "/api/rum") {
+          await handleWebApiHandler(
+            req,
+            res,
+            "/api/rum",
+            requestId,
+            (webReq) =>
+              handleRumRequest(webReq, { ip: req.socket.remoteAddress ?? undefined, requestId }),
+            { allowedMethods: ["POST"], maxBodyBytes: MAX_RUM_BODY_BYTES },
+          );
+          return;
+        }
+
+        if (pathname === "/api/telemetry") {
+          await handleWebApiHandler(
+            req,
+            res,
+            "/api/telemetry",
+            requestId,
+            (webReq) =>
+              handleTelemetryRequest(webReq, {
+                ip: req.socket.remoteAddress ?? undefined,
+                requestId,
+              }),
+            { allowedMethods: ["POST"], maxBodyBytes: MAX_TELEMETRY_BODY_BYTES },
+          );
+          return;
+        }
+
+        if (pathname === "/api" || pathname.startsWith("/api/")) {
+          sendApiNotFound(req, res, requestId, pathname);
+          return;
+        }
+
+        if (pathname.toLowerCase().endsWith(".map")) {
+          sendStaticFileNotFound(req, res);
+          return;
+        }
+
+        if (req.method !== "GET" && req.method !== "HEAD") {
+          applySecurityHeaders(res);
+          res.statusCode = 405;
+          res.end("Method Not Allowed");
+          return;
+        }
+
+        const isHead = req.method === "HEAD";
+
+        if (pathname === "/index.html") {
+          await serveIndexHtml(req, res, searchParams, isHead);
+          return;
+        }
+
+        const safeRelPath = normalize(pathname)
+          .replace(/^(\.\.[/\\])+/, "")
+          .replace(/^[/\\]+/, "");
+        const candidatePath = resolve(staticRoot, safeRelPath);
+
+        if (safeRelPath.length > 0 && isPathWithinRoot(staticRoot, candidatePath)) {
+          if (staticCache.get(candidatePath) !== undefined) {
+            await serveFile(
+              req,
+              res,
+              candidatePath,
+              pathname,
+              staticCache,
+              statFn,
+              readFileFn,
+              isHead,
+            );
+            return;
+          }
+          let info: StaticFileStat | null = null;
+          try {
+            info = await statFn(candidatePath);
+          } catch {
+            // benign-catch: missing static asset falls through to 404 for asset paths or SPA index.html fallback
+          }
+          if (info?.isFile()) {
             await serveFile(
               req,
               res,
@@ -1214,48 +1323,283 @@ export function createAppServer(options?: AppServerOptions): Server {
             );
             return;
           }
-        } catch {
-          // benign-catch: missing static asset falls through to 404 for asset paths or SPA index.html fallback
+        }
+
+        if (isNonSpaAssetPath(pathname)) {
+          sendStaticFileNotFound(req, res);
+          return;
+        }
+
+        await serveIndexHtml(req, res, searchParams, isHead);
+      } catch (err) {
+        const method = (req.method ?? "GET").toUpperCase();
+        const { errorName, errorMessage } = sanitizeErrorMessage(err);
+        const level: ActiveLogLevel = "error";
+        serverLogger.emit({
+          timestamp: new Date().toISOString(),
+          level,
+          severity: mapLogLevelToSeverity(level),
+          message: `server.error ${method} ${loggedPath} 500 INTERNAL_SERVER_ERROR (${errorName}${errorMessage ? `: ${errorMessage}` : ""})`,
+          event: "server.error",
+          requestId,
+          method,
+          path: loggedPath,
+          status: 500,
+          ok: false,
+          errorCode: "INTERNAL_SERVER_ERROR",
+          errorName,
+          errorMessage,
+        });
+        if (!res.headersSent && !res.writableEnded) {
+          res.removeHeader("ETag");
+          res.removeHeader("Last-Modified");
+          res.removeHeader("Content-Encoding");
+          res.removeHeader("Content-Length");
+          applySecurityHeaders(res);
+          res.statusCode = 500;
+          res.setHeader("Content-Type", "application/json; charset=utf-8");
+          res.setHeader("Cache-Control", "no-store");
+          res.setHeader("X-Request-Id", requestId);
+          res.end(JSON.stringify({ ok: false, error: "INTERNAL_SERVER_ERROR" }));
+        } else if (!res.writableEnded) {
+          res.end();
         }
       }
+    });
+  });
+}
 
-      if (isNonSpaAssetPath(pathname)) {
-        sendStaticFileNotFound(req, res);
+export interface ProcessSignalTarget {
+  on(event: "SIGTERM" | "SIGINT", listener: () => void): unknown;
+  on(event: "uncaughtException", listener: (err: Error) => void): unknown;
+  on(event: "unhandledRejection", listener: (reason: unknown) => void): unknown;
+  off(event: "SIGTERM" | "SIGINT", listener: () => void): unknown;
+  off(event: "uncaughtException", listener: (err: Error) => void): unknown;
+  off(event: "unhandledRejection", listener: (reason: unknown) => void): unknown;
+}
+
+export interface ServerLifecycleOptions {
+  readonly processTarget?: ProcessSignalTarget;
+  readonly shutdownTimeoutMs?: number;
+  readonly exit?: (code: number) => void;
+  readonly onDrainingChange?: (draining: boolean) => void;
+}
+
+export interface ServerLifecycleController {
+  isDraining(): boolean;
+  shutdown(reason: string, exitCode?: number): Promise<void>;
+  dispose(): void;
+}
+
+export function logServerStartup(port: number, host = "0.0.0.0"): void {
+  const level: ActiveLogLevel = "info";
+  serverLogger.emit({
+    timestamp: new Date().toISOString(),
+    level,
+    severity: mapLogLevelToSeverity(level),
+    message: `server.startup listening on http://${host}:${port}`,
+    event: "server.startup",
+    ok: true,
+    host,
+    port,
+  });
+}
+
+export function registerServerLifecycle(
+  server: Server,
+  options?: ServerLifecycleOptions,
+): ServerLifecycleController {
+  const processTarget: ProcessSignalTarget = options?.processTarget ?? process;
+  const shutdownTimeoutMs = Math.max(1, options?.shutdownTimeoutMs ?? DEFAULT_SHUTDOWN_TIMEOUT_MS);
+  const exitFn = options?.exit ?? ((code: number) => process.exit(code));
+  const onDrainingChange = options?.onDrainingChange;
+
+  let draining = false;
+  let shutdownPromise: Promise<void> | null = null;
+
+  function setDraining(next: boolean): void {
+    if (draining === next) return;
+    draining = next;
+    onDrainingChange?.(next);
+  }
+
+  function shutdown(reason: string, exitCode = 0): Promise<void> {
+    if (shutdownPromise !== null) {
+      return shutdownPromise;
+    }
+
+    setDraining(true);
+    const signal = reason === "SIGTERM" || reason === "SIGINT" ? reason : undefined;
+    const startLevel: ActiveLogLevel = exitCode === 0 ? "info" : "error";
+    serverLogger.emit({
+      timestamp: new Date().toISOString(),
+      level: startLevel,
+      severity: mapLogLevelToSeverity(startLevel),
+      message: `server.shutdown initiated (${reason})`,
+      event: "server.shutdown",
+      ok: exitCode === 0,
+      signal,
+      reason,
+      draining: true,
+      exitCode,
+    });
+
+    shutdownPromise = new Promise<void>((resolveShutdown) => {
+      let finished = false;
+      let timeoutHandle: ReturnType<typeof setTimeout> | null = null;
+
+      const finalize = (finalExitCode: number, timedOut: boolean, closeErr?: Error): void => {
+        if (finished) return;
+        finished = true;
+        if (timeoutHandle !== null) {
+          clearTimeout(timeoutHandle);
+          timeoutHandle = null;
+        }
+
+        if (closeErr) {
+          const { errorName, errorMessage } = sanitizeErrorMessage(closeErr);
+          serverLogger.emit({
+            timestamp: new Date().toISOString(),
+            level: "error",
+            severity: mapLogLevelToSeverity("error"),
+            message: `server.shutdown close failed (${reason}): ${errorName}${errorMessage ? `: ${errorMessage}` : ""}`,
+            event: "server.shutdown",
+            ok: false,
+            signal,
+            reason,
+            draining: true,
+            exitCode: finalExitCode,
+            timedOut,
+            errorName,
+            errorMessage,
+          });
+        } else if (timedOut) {
+          serverLogger.emit({
+            timestamp: new Date().toISOString(),
+            level: "warn",
+            severity: mapLogLevelToSeverity("warn"),
+            message: `server.shutdown timed out after ${shutdownTimeoutMs}ms (${reason}); forcing exit`,
+            event: "server.shutdown",
+            ok: false,
+            signal,
+            reason,
+            draining: true,
+            exitCode: finalExitCode,
+            timedOut: true,
+          });
+        } else {
+          serverLogger.emit({
+            timestamp: new Date().toISOString(),
+            level: "info",
+            severity: mapLogLevelToSeverity("info"),
+            message: `server.shutdown completed cleanly (${reason})`,
+            event: "server.shutdown",
+            ok: finalExitCode === 0,
+            signal,
+            reason,
+            draining: true,
+            exitCode: finalExitCode,
+            timedOut: false,
+          });
+        }
+
+        exitFn(finalExitCode);
+        resolveShutdown();
+      };
+
+      if (!server.listening) {
+        finalize(exitCode, false);
         return;
       }
 
-      await serveIndexHtml(req, res, searchParams, isHead);
-    } catch (err) {
-      const method = (req.method ?? "GET").toUpperCase();
-      const { errorName, errorMessage } = sanitizeErrorMessage(err);
-      const level: ActiveLogLevel = "error";
-      serverLogger.emit({
-        timestamp: new Date().toISOString(),
-        level,
-        severity: mapLogLevelToSeverity(level),
-        message: `server.error ${method} ${loggedPath} 500 INTERNAL_SERVER_ERROR (${errorName}${errorMessage ? `: ${errorMessage}` : ""})`,
-        event: "server.error",
-        requestId,
-        method,
-        path: loggedPath,
-        status: 500,
-        ok: false,
-        errorCode: "INTERNAL_SERVER_ERROR",
-        errorName,
-        errorMessage,
+      timeoutHandle = setTimeout(() => {
+        server.closeAllConnections?.();
+        finalize(exitCode === 0 ? 1 : exitCode, true);
+      }, shutdownTimeoutMs);
+      timeoutHandle.unref?.();
+
+      server.close((closeErr) => {
+        finalize(closeErr ? 1 : exitCode, false, closeErr ?? undefined);
       });
-      if (!res.headersSent && !res.writableEnded) {
-        applySecurityHeaders(res);
-        res.statusCode = 500;
-        res.setHeader("Content-Type", "application/json; charset=utf-8");
-        res.setHeader("Cache-Control", "no-store");
-        res.setHeader("X-Request-Id", requestId);
-        res.end(JSON.stringify({ ok: false, error: "INTERNAL_SERVER_ERROR" }));
-      } else if (!res.writableEnded) {
-        res.end();
-      }
-    }
-  });
+      server.closeIdleConnections?.();
+    });
+
+    return shutdownPromise;
+  }
+
+  const onSigterm = (): void => {
+    void shutdown("SIGTERM", 0);
+  };
+
+  const onSigint = (): void => {
+    void shutdown("SIGINT", 0);
+  };
+
+  const onServerError = (err: Error): void => {
+    const { errorName, errorMessage } = sanitizeErrorMessage(err);
+    serverLogger.emit({
+      timestamp: new Date().toISOString(),
+      level: "error",
+      severity: mapLogLevelToSeverity("error"),
+      message: `server.error listener fault (${errorName}${errorMessage ? `: ${errorMessage}` : ""})`,
+      event: "server.error",
+      ok: false,
+      reason: "server.error",
+      errorName,
+      errorMessage,
+    });
+    void shutdown("server.error", 1);
+  };
+
+  const onUncaughtException = (err: Error): void => {
+    const { errorName, errorMessage } = sanitizeErrorMessage(err);
+    serverLogger.emit({
+      timestamp: new Date().toISOString(),
+      level: "error",
+      severity: mapLogLevelToSeverity("error"),
+      message: `server.uncaught_exception (${errorName}${errorMessage ? `: ${errorMessage}` : ""})`,
+      event: "server.uncaught_exception",
+      ok: false,
+      reason: "uncaughtException",
+      errorName,
+      errorMessage,
+    });
+    void shutdown("uncaughtException", 1);
+  };
+
+  const onUnhandledRejection = (reason: unknown): void => {
+    const { errorName, errorMessage } = sanitizeErrorMessage(reason);
+    serverLogger.emit({
+      timestamp: new Date().toISOString(),
+      level: "error",
+      severity: mapLogLevelToSeverity("error"),
+      message: `server.unhandled_rejection (${errorName}${errorMessage ? `: ${errorMessage}` : ""})`,
+      event: "server.unhandled_rejection",
+      ok: false,
+      reason: "unhandledRejection",
+      errorName,
+      errorMessage,
+    });
+    void shutdown("unhandledRejection", 1);
+  };
+
+  processTarget.on("SIGTERM", onSigterm);
+  processTarget.on("SIGINT", onSigint);
+  processTarget.on("uncaughtException", onUncaughtException);
+  processTarget.on("unhandledRejection", onUnhandledRejection);
+  server.on("error", onServerError);
+
+  return {
+    isDraining: () => draining,
+    shutdown,
+    dispose: () => {
+      processTarget.off("SIGTERM", onSigterm);
+      processTarget.off("SIGINT", onSigint);
+      processTarget.off("uncaughtException", onUncaughtException);
+      processTarget.off("unhandledRejection", onUnhandledRejection);
+      server.off("error", onServerError);
+    },
+  };
 }
 
 const isMainModule =
@@ -1263,8 +1607,17 @@ const isMainModule =
   resolve(process.argv[1]) === resolve(fileURLToPath(import.meta.url));
 
 if (isMainModule) {
-  const server = createAppServer();
+  let draining = false;
+  const server = createAppServer({
+    isDraining: () => draining,
+    indexHtmlCheckCacheMs: DEFAULT_INDEX_HTML_CHECK_CACHE_MS,
+  });
+  registerServerLifecycle(server, {
+    onDrainingChange: (nextDraining) => {
+      draining = nextDraining;
+    },
+  });
   server.listen(PORT, "0.0.0.0", () => {
-    console.log(`Namesis server listening on http://0.0.0.0:${PORT}`);
+    logServerStartup(PORT, "0.0.0.0");
   });
 }
