@@ -36,28 +36,62 @@ export function createDeferredSwUpdateCoordinator(
   let disposed = false;
   let realCoordinator: SwUpdateCoordinator | null = null;
   let hydratePromise: Promise<void> | null = null;
+  let hydrateFailed = false;
+  let fallbackReloaded = false;
 
   let currentScreen: AppScreen = "home";
   let currentRoundPhase: RoundPhase | null = null;
+  let currentPhase: UpdatePromptPhase = "home";
   let hasScreenPhaseUpdate = false;
   let pendingRegistration: ServiceWorkerRegistration | null | undefined;
   let hasRegistrationUpdate = false;
-  let pendingNotifyOptions: SwUpdateNotifyOptions | null = null;
+  let updateAvailable = false;
+  let pendingForceResurface = false;
   let pendingDismiss = false;
   let pendingApply = false;
 
   const listeners = new Map<SwUpdateListener, () => void>();
 
-  const getFallbackState = (): SwUpdateState => {
-    const phase: UpdatePromptPhase =
-      currentScreen === "home" || !currentRoundPhase ? "home" : currentRoundPhase;
-    return {
-      updateAvailable: pendingNotifyOptions !== null,
-      shouldShowPrompt: false,
-      phase,
-      dismissed: pendingDismiss,
-      applyingUpdate: false,
-    };
+  const getFallbackState = (): SwUpdateState => ({
+    updateAvailable,
+    shouldShowPrompt:
+      updateAvailable && !pendingDismiss && /^(home|lobby|results|podium)$/.test(currentPhase),
+    phase: currentPhase,
+    dismissed: pendingDismiss,
+    applyingUpdate: pendingApply,
+  });
+
+  let lastEmittedKey = JSON.stringify(getFallbackState());
+
+  const emitIfChanged = (state: SwUpdateState = getFallbackState()): void => {
+    const key = JSON.stringify(state);
+    if (key === lastEmittedKey) return;
+    lastEmittedKey = key;
+    for (const listener of [...listeners.keys()]) {
+      listener(state);
+    }
+  };
+
+  const runFallbackReload = (): void => {
+    if (disposed || fallbackReloaded) return;
+    try {
+      const waiting = pendingRegistration?.waiting;
+      if (waiting && waiting.state !== "redundant") {
+        waiting.postMessage?.({ type: "SKIP_WAITING" });
+      }
+    } catch {
+      // benign-catch: best-effort SKIP_WAITING during fallback reload
+    }
+    const fallbackReload = options.fallbackReload;
+    fallbackReloaded = pendingApply = fallbackReload ? fallbackReload() : true;
+    emitIfChanged();
+    if (!fallbackReload) {
+      if (options.reload) {
+        options.reload();
+      } else {
+        globalThis.location?.reload();
+      }
+    }
   };
 
   const hydrate = (): Promise<void> => {
@@ -69,7 +103,6 @@ export function createDeferredSwUpdateCoordinator(
         .load()
         .then((mod) => {
           if (disposed || realCoordinator) return;
-          const prevState = getFallbackState();
           const coordinator = mod.createSwUpdateCoordinator(options);
           realCoordinator = coordinator;
 
@@ -79,41 +112,35 @@ export function createDeferredSwUpdateCoordinator(
           if (hasRegistrationUpdate) {
             coordinator.attachRegistration(pendingRegistration);
           }
-          if (pendingNotifyOptions !== null) {
-            coordinator.notifyUpdateAvailable(pendingNotifyOptions);
-            pendingNotifyOptions = null;
+          if (updateAvailable) {
+            coordinator.notifyUpdateAvailable({ forceResurface: pendingForceResurface });
+            updateAvailable = false;
+            pendingForceResurface = false;
           }
           if (pendingDismiss) {
             pendingDismiss = false;
             coordinator.dismissPrompt();
           }
-          if (pendingApply) {
-            pendingApply = false;
+          if (pendingApply && !fallbackReloaded) {
             coordinator.applyUpdate();
           }
+          pendingApply = false;
 
-          for (const listener of Array.from(listeners.keys())) {
+          for (const listener of [...listeners.keys()]) {
             listeners.set(listener, coordinator.subscribe(listener));
           }
 
-          const nextState = coordinator.getState();
-          if (
-            nextState.updateAvailable !== prevState.updateAvailable ||
-            nextState.shouldShowPrompt !== prevState.shouldShowPrompt ||
-            nextState.phase !== prevState.phase ||
-            nextState.dismissed !== prevState.dismissed ||
-            nextState.applyingUpdate !== prevState.applyingUpdate
-          ) {
-            for (const listener of Array.from(listeners.keys())) {
-              listener(nextState);
-            }
-          }
+          emitIfChanged(coordinator.getState());
         })
         .catch((err) => {
+          hydrateFailed = true;
           reportDiagnostic("ui.sw_update", err, {
             failureStage: "chunk_load",
             errorKind: classifyErrorKind(err),
           });
+          if (pendingApply) {
+            runFallbackReload();
+          }
         })
         .finally(() => {
           hydratePromise = null;
@@ -154,8 +181,18 @@ export function createDeferredSwUpdateCoordinator(
       currentScreen = screen;
       currentRoundPhase = phase;
       hasScreenPhaseUpdate = true;
+      const nextPhase: UpdatePromptPhase = screen === "home" || !phase ? "home" : phase;
       if (realCoordinator) {
+        currentPhase = nextPhase;
         realCoordinator.setScreenPhase(screen, phase);
+        return;
+      }
+      if (nextPhase !== currentPhase) {
+        currentPhase = nextPhase;
+        if (updateAvailable && pendingDismiss && (nextPhase === "home" || nextPhase === "podium")) {
+          pendingDismiss = false;
+        }
+        emitIfChanged();
       }
     },
 
@@ -165,7 +202,12 @@ export function createDeferredSwUpdateCoordinator(
         realCoordinator.notifyUpdateAvailable(notifyOptions);
         return;
       }
-      pendingNotifyOptions = notifyOptions ?? {};
+      updateAvailable = true;
+      if (notifyOptions?.forceResurface) {
+        pendingForceResurface = true;
+        pendingDismiss = false;
+      }
+      emitIfChanged();
       void hydrate();
     },
 
@@ -175,7 +217,13 @@ export function createDeferredSwUpdateCoordinator(
         realCoordinator.applyUpdate();
         return;
       }
+      if (fallbackReloaded || pendingApply) return;
+      if (hydrateFailed) {
+        runFallbackReload();
+        return;
+      }
       pendingApply = true;
+      emitIfChanged();
       void hydrate();
     },
 
@@ -185,14 +233,17 @@ export function createDeferredSwUpdateCoordinator(
         realCoordinator.dismissPrompt();
         return;
       }
+      if (!updateAvailable) return;
       pendingDismiss = true;
+      emitIfChanged();
     },
 
     dispose: (): void => {
       if (disposed) return;
       disposed = true;
       pendingRegistration = null;
-      pendingNotifyOptions = null;
+      updateAvailable = false;
+      pendingApply = false;
       for (const unsub of listeners.values()) {
         unsub();
       }

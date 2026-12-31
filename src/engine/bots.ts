@@ -246,6 +246,46 @@ function getCalibrationCacheKey(calibration: CountryCalibration): string {
   return `${calibration.country}|${commonMinInclusive}|${mediumMinInclusive}|${uncommonMinInclusive}|${calibration.bigBlunderThreshold}`;
 }
 
+const US_PREFIX_RANGES: Readonly<
+  Partial<Record<ConstraintId, readonly (readonly [string, string])[]>>
+> = Object.freeze({
+  starts_a: [["A", "B"]],
+  starts_j: [["J", "K"]],
+  starts_m: [["M", "N"]],
+  starts_s: [["S", "T"]],
+  starts_c: [["C", "D"]],
+  starts_rare_letter: [
+    ["Q", "R"],
+    ["U", "W"],
+    ["X", "["],
+  ],
+});
+
+function lowerBound(keys: readonly string[], target: string): number {
+  let lo = 0;
+  let hi = keys.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1;
+    const midVal = keys[mid];
+    if (midVal !== undefined && midVal < target) {
+      lo = mid + 1;
+    } else {
+      hi = mid;
+    }
+  }
+  return lo;
+}
+
+function isAsciiUpperSortedKeys(keys: readonly string[]): boolean {
+  if (keys.length === 0) return true;
+  const firstKey = keys[0];
+  const lastKey = keys[keys.length - 1];
+  if (!firstKey || !lastKey) return false;
+  const firstCode = firstKey.charCodeAt(0);
+  const lastCode = lastKey.charCodeAt(0);
+  return firstCode >= 65 && firstCode <= 90 && lastCode >= 65 && lastCode <= 90;
+}
+
 function getBucketedPool(
   db: NameDatabase,
   constraintId: ConstraintId,
@@ -272,21 +312,40 @@ function getBucketedPool(
   const buckets: [string[], string[], string[], string[]] = [[], [], [], []];
   const allCounts = db.getAllCounts?.();
   const hasAlignedCounts = allCounts !== undefined && allCounts.length === allKeys.length;
+  const { commonMinInclusive, mediumMinInclusive, uncommonMinInclusive } =
+    calibration.botBucketThresholds;
+  const bigBlunderThreshold = calibration.bigBlunderThreshold;
 
   if (constraint.id === "none") {
     if (hasAlignedCounts) {
       for (let i = 0; i < allKeys.length; i += 1) {
         const key = allKeys[i];
         if (key === undefined) continue;
-        const count = allCounts[i] ?? calibration.bigBlunderThreshold;
-        buckets[classifyBucket(count, calibration)].push(key);
+        const count = allCounts[i] ?? bigBlunderThreshold;
+        const bucketIdx =
+          count >= commonMinInclusive
+            ? 0
+            : count >= mediumMinInclusive
+              ? 1
+              : count >= uncommonMinInclusive
+                ? 2
+                : 3;
+        buckets[bucketIdx].push(key);
       }
     } else {
       for (let i = 0; i < allKeys.length; i += 1) {
         const key = allKeys[i];
         if (key === undefined) continue;
-        const count = db.getCountForKey(key) ?? calibration.bigBlunderThreshold;
-        buckets[classifyBucket(count, calibration)].push(key);
+        const count = db.getCountForKey(key) ?? bigBlunderThreshold;
+        const bucketIdx =
+          count >= commonMinInclusive
+            ? 0
+            : count >= mediumMinInclusive
+              ? 1
+              : count >= uncommonMinInclusive
+                ? 2
+                : 3;
+        buckets[bucketIdx].push(key);
       }
     }
 
@@ -296,6 +355,10 @@ function getBucketedPool(
   }
 
   const matching: string[] = [];
+  const usPrefixRanges =
+    calibration.country === "US" && hasAlignedCounts && isAsciiUpperSortedKeys(allKeys)
+      ? US_PREFIX_RANGES[constraint.id]
+      : undefined;
 
   if (
     constraint.id === "unisex" &&
@@ -308,7 +371,15 @@ function getBucketedPool(
       const count = db.getCountForKey(key);
       if (count !== undefined) {
         matching.push(key);
-        buckets[classifyBucket(count, calibration)].push(key);
+        const bucketIdx =
+          count >= commonMinInclusive
+            ? 0
+            : count >= mediumMinInclusive
+              ? 1
+              : count >= uncommonMinInclusive
+                ? 2
+                : 3;
+        buckets[bucketIdx].push(key);
       }
     }
   } else if (
@@ -320,7 +391,37 @@ function getBucketedPool(
       const count = db.getCountForKey(key);
       if (count !== undefined) {
         matching.push(key);
-        buckets[classifyBucket(count, calibration)].push(key);
+        const bucketIdx =
+          count >= commonMinInclusive
+            ? 0
+            : count >= mediumMinInclusive
+              ? 1
+              : count >= uncommonMinInclusive
+                ? 2
+                : 3;
+        buckets[bucketIdx].push(key);
+      }
+    }
+  } else if (usPrefixRanges && hasAlignedCounts) {
+    for (let r = 0; r < usPrefixRanges.length; r += 1) {
+      const range = usPrefixRanges[r];
+      if (!range) continue;
+      const start = lowerBound(allKeys, range[0]);
+      const end = lowerBound(allKeys, range[1]);
+      for (let i = start; i < end; i += 1) {
+        const key = allKeys[i];
+        if (key === undefined) continue;
+        matching.push(key);
+        const count = allCounts[i] ?? bigBlunderThreshold;
+        const bucketIdx =
+          count >= commonMinInclusive
+            ? 0
+            : count >= mediumMinInclusive
+              ? 1
+              : count >= uncommonMinInclusive
+                ? 2
+                : 3;
+        buckets[bucketIdx].push(key);
       }
     }
   } else {
@@ -331,8 +432,16 @@ function getBucketedPool(
         if (key === undefined) continue;
         if (matcher(key)) {
           matching.push(key);
-          const count = allCounts[i] ?? calibration.bigBlunderThreshold;
-          buckets[classifyBucket(count, calibration)].push(key);
+          const count = allCounts[i] ?? bigBlunderThreshold;
+          const bucketIdx =
+            count >= commonMinInclusive
+              ? 0
+              : count >= mediumMinInclusive
+                ? 1
+                : count >= uncommonMinInclusive
+                  ? 2
+                  : 3;
+          buckets[bucketIdx].push(key);
         }
       }
     } else {
@@ -341,8 +450,16 @@ function getBucketedPool(
         if (key === undefined) continue;
         if (matcher(key)) {
           matching.push(key);
-          const count = db.getCountForKey(key) ?? calibration.bigBlunderThreshold;
-          buckets[classifyBucket(count, calibration)].push(key);
+          const count = db.getCountForKey(key) ?? bigBlunderThreshold;
+          const bucketIdx =
+            count >= commonMinInclusive
+              ? 0
+              : count >= mediumMinInclusive
+                ? 1
+                : count >= uncommonMinInclusive
+                  ? 2
+                  : 3;
+          buckets[bucketIdx].push(key);
         }
       }
     }

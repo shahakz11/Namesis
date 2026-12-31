@@ -128,9 +128,16 @@ export function createAppHostTransportWithBridge(
 
   const resolveMutableHumanPlayer = (
     playerId: string,
+    allowPodium = false,
   ): { room: RoomState; target: Player } | null => {
     const room = ctx.getRoom();
-    if (!room || ctx.getRole() !== "host" || room.phase !== "lobby") return null;
+    if (
+      !room ||
+      ctx.getRole() !== "host" ||
+      (room.phase !== "lobby" && (!allowPodium || room.phase !== "podium"))
+    ) {
+      return null;
+    }
     if (isReservedLocalPlayerId(playerId)) return null;
     if (getOwnRecordValue(room.spectators, playerId)) return null;
     const target = getOwnRecordValue(room.players, playerId);
@@ -385,7 +392,7 @@ export function createAppHostTransportWithBridge(
       ctx.patchActiveRoomView();
     },
     onClientSetReady: (playerId, ready) => {
-      const resolved = resolveMutableHumanPlayer(playerId);
+      const resolved = resolveMutableHumanPlayer(playerId, true);
       if (!resolved?.target.connected) return;
       const { target } = resolved;
       if (Boolean(target.ready) === ready) return;

@@ -163,4 +163,192 @@ describe("deferred PWA install and SW update boot stubs", () => {
       injectedSwUpdate.dispose();
     }
   });
+
+  it("surfaces the update toast and reloads once when swUpdateLoader.load() rejects in a safe phase", async () => {
+    swUpdateLoader.reset();
+    vi.spyOn(swUpdateLoader, "load").mockRejectedValue(
+      new TypeError("Failed to fetch swUpdate chunk"),
+    );
+
+    const reloadSpy = vi.fn();
+    const postMessageSpy = vi.fn();
+    const fakeRegistration = {
+      waiting: { postMessage: postMessageSpy, state: "installed" },
+    } as unknown as ServiceWorkerRegistration;
+
+    const swUpdate = createDeferredSwUpdateCoordinator({ reload: reloadSpy });
+    const listener = vi.fn();
+    const unsub = swUpdate.subscribe(listener);
+    const disposeApp = mountNamesisApp(root, { reloadPage: reloadSpy, swUpdate });
+
+    try {
+      swUpdate.attachRegistration(fakeRegistration);
+      swUpdate.notifyUpdateAvailable({ forceResurface: true });
+      await Promise.resolve();
+      await Promise.resolve();
+
+      expect(swUpdate.getState().updateAvailable).toBe(true);
+      expect(swUpdate.getState().shouldShowPrompt).toBe(true);
+      expect(listener).toHaveBeenCalledWith(
+        expect.objectContaining({
+          updateAvailable: true,
+          shouldShowPrompt: true,
+          phase: "home",
+        }),
+      );
+
+      const toastBanner = root.querySelector<HTMLElement>("#toast-banner")!;
+      expect(toastBanner.classList.contains("opacity-100")).toBe(true);
+      expect(toastBanner.dataset.toastTag).toBe("sw-update");
+
+      // Clicking Update invokes SKIP_WAITING best-effort and reloads exactly once
+      toastBanner.querySelector<HTMLButtonElement>('[data-toast-action="true"]')?.click();
+      expect(postMessageSpy).toHaveBeenCalledWith({ type: "SKIP_WAITING" });
+      expect(reloadSpy).toHaveBeenCalledTimes(1);
+
+      // Duplicate applyUpdate calls are ignored
+      swUpdate.applyUpdate();
+      expect(reloadSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      unsub();
+      disposeApp();
+      swUpdate.dispose();
+    }
+  });
+
+  it("keeps toast hidden during active gameplay phases and handles dismiss/resurface in fallback mode", async () => {
+    swUpdateLoader.reset();
+    vi.spyOn(swUpdateLoader, "load").mockRejectedValue(
+      new TypeError("Failed to fetch swUpdate chunk"),
+    );
+
+    const swUpdate = createDeferredSwUpdateCoordinator({ reload: vi.fn() });
+    const disposeApp = mountNamesisApp(root, { swUpdate });
+
+    try {
+      swUpdate.setScreenPhase("room", "input");
+      swUpdate.notifyUpdateAvailable({ forceResurface: true });
+      await Promise.resolve();
+      await Promise.resolve();
+
+      expect(swUpdate.getState().updateAvailable).toBe(true);
+      expect(swUpdate.getState().shouldShowPrompt).toBe(false);
+      expect(root.querySelector<HTMLElement>("#toast-banner")?.dataset.toastTag).not.toBe(
+        "sw-update",
+      );
+
+      // Still hidden in countdown and finalizing
+      swUpdate.setScreenPhase("room", "countdown");
+      expect(swUpdate.getState().shouldShowPrompt).toBe(false);
+      swUpdate.setScreenPhase("room", "finalizing");
+      expect(swUpdate.getState().shouldShowPrompt).toBe(false);
+
+      // Safe phase ("results") surfaces the toast
+      swUpdate.setScreenPhase("room", "results");
+      expect(swUpdate.getState().shouldShowPrompt).toBe(true);
+      expect(root.querySelector<HTMLElement>("#toast-banner")?.dataset.toastTag).toBe("sw-update");
+
+      // Dismiss hides the toast and persists across non-resurface safe phases ("lobby")
+      swUpdate.dismissPrompt();
+      expect(swUpdate.getState().dismissed).toBe(true);
+      expect(swUpdate.getState().shouldShowPrompt).toBe(false);
+
+      swUpdate.setScreenPhase("room", "lobby");
+      expect(swUpdate.getState().dismissed).toBe(true);
+      expect(swUpdate.getState().shouldShowPrompt).toBe(false);
+
+      // Resurface phase ("podium") clears dismissed and shows prompt again
+      swUpdate.setScreenPhase("room", "podium");
+      expect(swUpdate.getState().dismissed).toBe(false);
+      expect(swUpdate.getState().shouldShowPrompt).toBe(true);
+
+      // Dismiss again, then return to "home" -> resurfaces
+      swUpdate.dismissPrompt();
+      expect(swUpdate.getState().shouldShowPrompt).toBe(false);
+      swUpdate.setScreenPhase("home", null);
+      expect(swUpdate.getState().dismissed).toBe(false);
+      expect(swUpdate.getState().shouldShowPrompt).toBe(true);
+
+      // Dismiss again, then forceResurface: true -> resurfaces immediately
+      swUpdate.dismissPrompt();
+      expect(swUpdate.getState().shouldShowPrompt).toBe(false);
+      swUpdate.notifyUpdateAvailable({ forceResurface: true });
+      expect(swUpdate.getState().dismissed).toBe(false);
+      expect(swUpdate.getState().shouldShowPrompt).toBe(true);
+    } finally {
+      disposeApp();
+      swUpdate.dispose();
+    }
+  });
+
+  it("invokes fallbackReload when applyUpdate triggers hydration that rejects and guards against duplicates", async () => {
+    swUpdateLoader.reset();
+    let rejectLoad!: (err: unknown) => void;
+    vi.spyOn(swUpdateLoader, "load").mockImplementation(
+      () =>
+        new Promise((_resolve, reject) => {
+          rejectLoad = reject;
+        }),
+    );
+
+    const fallbackReloadSpy = vi.fn().mockReturnValueOnce(false).mockReturnValueOnce(true);
+    const swUpdate = createDeferredSwUpdateCoordinator({ fallbackReload: fallbackReloadSpy });
+
+    try {
+      swUpdate.notifyUpdateAvailable();
+      swUpdate.applyUpdate();
+      // Duplicate call while hydration is still in-flight is ignored
+      swUpdate.applyUpdate();
+      expect(swUpdate.getState().applyingUpdate).toBe(true);
+      expect(fallbackReloadSpy).not.toHaveBeenCalled();
+
+      rejectLoad(new TypeError("Chunk 404"));
+      await Promise.resolve();
+      await Promise.resolve();
+
+      // First fallbackReload returned false -> applyingUpdate resets so user can retry
+      expect(fallbackReloadSpy).toHaveBeenCalledTimes(1);
+      expect(swUpdate.getState().applyingUpdate).toBe(false);
+
+      // Retry after hydrateFailed runs synchronously and guards against further calls
+      swUpdate.applyUpdate();
+      expect(fallbackReloadSpy).toHaveBeenCalledTimes(2);
+      expect(swUpdate.getState().applyingUpdate).toBe(true);
+
+      swUpdate.applyUpdate();
+      expect(fallbackReloadSpy).toHaveBeenCalledTimes(2);
+    } finally {
+      swUpdate.dispose();
+    }
+  });
+
+  it("hands off cleanly to realCoordinator without redundant listener emission when state matches fallback", async () => {
+    swUpdateLoader.reset();
+
+    const swUpdate = createDeferredSwUpdateCoordinator({ reload: vi.fn() });
+    const listener = vi.fn();
+    const unsub = swUpdate.subscribe(listener);
+
+    try {
+      swUpdate.notifyUpdateAvailable({ forceResurface: true });
+      expect(listener).toHaveBeenCalledTimes(1);
+      expect(listener).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          updateAvailable: true,
+          shouldShowPrompt: true,
+          phase: "home",
+          dismissed: false,
+          applyingUpdate: false,
+        }),
+      );
+
+      await swUpdate.hydrate();
+
+      // Hydrated state matches the already-emitted fallback state -> no duplicate notification
+      expect(listener).toHaveBeenCalledTimes(1);
+    } finally {
+      unsub();
+      swUpdate.dispose();
+    }
+  });
 });

@@ -512,7 +512,7 @@ describe("createAppHostTransportWithBridge host room callbacks", () => {
       expect(ctx.broadcastHostRoom).toHaveBeenCalledTimes(1);
       expect(ctx.patchActiveRoomView).toHaveBeenCalledTimes(1);
 
-      // Unchanged, invalid, bot, spectator, host, and non-lobby calls are ignored
+      // Unchanged, invalid, bot, spectator, host, and non-lobby (including podium) calls are ignored
       callbacks.onClientUpdateAvatar("p_alice", altEmoji, altColor);
       callbacks.onClientUpdateAvatar(
         "p_alice",
@@ -522,13 +522,15 @@ describe("createAppHostTransportWithBridge host room callbacks", () => {
       callbacks.onClientUpdateAvatar("p_bot", validEmoji, validColor);
       callbacks.onClientUpdateAvatar("s_one", validEmoji, validColor);
       callbacks.onClientUpdateAvatar("host_ABCDE", validEmoji, validColor);
+      room.phase = "podium";
+      callbacks.onClientUpdateAvatar("p_alice", validEmoji, validColor);
       room.phase = "input";
       callbacks.onClientUpdateAvatar("p_alice", validEmoji, validColor);
 
       expect(ctx.broadcastHostRoom).toHaveBeenCalledTimes(1);
     });
 
-    it("updates nickname in lobby, disambiguates collisions, and ignores unloaded roomEngine", () => {
+    it("updates nickname in lobby, disambiguates collisions, and ignores podium or unloaded roomEngine", () => {
       const { callbacks, ctx, getRoom } = createHostHarness();
       const room = getRoom();
       if (!room) throw new Error("expected room");
@@ -544,6 +546,13 @@ describe("createAppHostTransportWithBridge host room callbacks", () => {
       callbacks.onClientUpdateNickname("p_alice", "A");
       expect(ctx.broadcastHostRoom).toHaveBeenCalledTimes(1);
 
+      // Podium phase keeps nickname updates lobby-only
+      room.phase = "podium";
+      callbacks.onClientUpdateNickname("p_alice", "PodiumName");
+      expect(room.players.p_alice.nickname).toContain("Bob");
+      expect(ctx.broadcastHostRoom).toHaveBeenCalledTimes(1);
+      room.phase = "lobby";
+
       // Unloaded roomEngineLoader is safely ignored
       roomEngineLoader.reset();
       callbacks.onClientUpdateNickname("p_alice", "Charlie");
@@ -551,12 +560,16 @@ describe("createAppHostTransportWithBridge host room callbacks", () => {
       expect(ctx.broadcastHostRoom).toHaveBeenCalledTimes(1);
     });
 
-    it("accepts onClientSetReady toggles in lobby phase and ignores toggles in podium phase", () => {
+    it("accepts onClientSetReady toggles in lobby and podium phases while rejecting gameplay phases and ineligible targets", () => {
       const { callbacks, ctx, getRoom } = createHostHarness();
       const room = getRoom();
       if (!room) throw new Error("expected room");
       room.players.p_alice = createPlayer({ id: "p_alice", connected: true, ready: false });
       room.players.p_offline = createPlayer({ id: "p_offline", connected: false, ready: false });
+      room.players.p_bot = createPlayer({ id: "p_bot", isBot: true, connected: true, ready: true });
+      room.spectators = {
+        s_one: { id: "s_one", nickname: "Spec", connected: true, joinedAt: 1 },
+      };
 
       callbacks.onClientSetReady("p_alice", true);
       expect(room.players.p_alice.ready).toBe(true);
@@ -566,17 +579,48 @@ describe("createAppHostTransportWithBridge host room callbacks", () => {
       callbacks.onClientSetReady("p_alice", false);
       expect(room.players.p_alice.ready).toBe(false);
       expect(ctx.broadcastHostRoom).toHaveBeenCalledTimes(2);
+      expect(ctx.patchActiveRoomView).toHaveBeenCalledTimes(2);
 
       // Disconnected player cannot toggle ready
       callbacks.onClientSetReady("p_offline", true);
       expect(room.players.p_offline.ready).toBe(false);
       expect(ctx.broadcastHostRoom).toHaveBeenCalledTimes(2);
 
-      // Podium phase must ignore ready toggles (lobby-only)
+      // Podium phase accepts ready toggles for connected human guests
       room.phase = "podium";
       callbacks.onClientSetReady("p_alice", true);
+      expect(room.players.p_alice.ready).toBe(true);
+      expect(ctx.broadcastHostRoom).toHaveBeenCalledTimes(3);
+      expect(ctx.patchActiveRoomView).toHaveBeenCalledTimes(3);
+
+      // Duplicate value in podium is a no-op
+      callbacks.onClientSetReady("p_alice", true);
+      expect(ctx.broadcastHostRoom).toHaveBeenCalledTimes(3);
+
+      // Toggle back off in podium
+      callbacks.onClientSetReady("p_alice", false);
       expect(room.players.p_alice.ready).toBe(false);
-      expect(ctx.broadcastHostRoom).toHaveBeenCalledTimes(2);
+      expect(ctx.broadcastHostRoom).toHaveBeenCalledTimes(4);
+      expect(ctx.patchActiveRoomView).toHaveBeenCalledTimes(4);
+
+      // Guards still apply in podium (disconnected, bots, spectators, host/reserved IDs)
+      callbacks.onClientSetReady("p_offline", true);
+      callbacks.onClientSetReady("p_bot", false);
+      callbacks.onClientSetReady("s_one", true);
+      callbacks.onClientSetReady("host_ABCDE", false);
+      expect(room.players.p_offline.ready).toBe(false);
+      expect(room.players.p_bot.ready).toBe(true);
+      expect(room.players.host_ABCDE?.ready).toBe(true);
+      expect(ctx.broadcastHostRoom).toHaveBeenCalledTimes(4);
+
+      // Active gameplay phases must ignore ready toggles
+      for (const gameplayPhase of ["countdown", "input", "finalizing", "results"] as const) {
+        room.phase = gameplayPhase;
+        callbacks.onClientSetReady("p_alice", true);
+        expect(room.players.p_alice.ready).toBe(false);
+      }
+      expect(ctx.broadcastHostRoom).toHaveBeenCalledTimes(4);
+      expect(ctx.patchActiveRoomView).toHaveBeenCalledTimes(4);
     });
   });
 

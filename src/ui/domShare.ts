@@ -14,9 +14,8 @@ export function isShareAbortError(err: unknown): boolean {
   );
 }
 
-function getClipboardWriteText(text: string): ((value: string) => Promise<void>) | null {
+function getClipboardWriteText(): ((value: string) => Promise<void>) | null {
   if (
-    !text ||
     typeof navigator === "undefined" ||
     !navigator.clipboard ||
     typeof navigator.clipboard.writeText !== "function"
@@ -26,19 +25,74 @@ function getClipboardWriteText(text: string): ((value: string) => Promise<void>)
   return navigator.clipboard.writeText.bind(navigator.clipboard);
 }
 
-/**
- * Copies text to clipboard using the Navigator Clipboard API.
- */
-export async function copyToClipboard(text: string): Promise<boolean> {
-  const writeText = getClipboardWriteText(text);
-  if (!writeText) return false;
-  try {
-    await writeText(text);
-    return true;
-  } catch {
-    // benign-catch: clipboard API denied or unavailable; caller handles false return
+function copyWithExecCommand(text: string): boolean {
+  if (
+    typeof document === "undefined" ||
+    !document.body ||
+    typeof document.execCommand !== "function"
+  ) {
     return false;
   }
+
+  const prevFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+  const selection = typeof window !== "undefined" ? window.getSelection?.() : null;
+  const prevRanges: Range[] = [];
+  if (selection) {
+    for (let i = 0; i < selection.rangeCount; i++) {
+      prevRanges.push(selection.getRangeAt(i).cloneRange());
+    }
+  }
+
+  const textarea = document.createElement("textarea");
+  textarea.value = text;
+  textarea.readOnly = true;
+  textarea.tabIndex = -1;
+  textarea.setAttribute("aria-hidden", "true");
+  textarea.style.cssText =
+    "position:fixed;top:0;left:0;width:1px;height:1px;padding:0;border:0;opacity:0;pointer-events:none;";
+
+  document.body.appendChild(textarea);
+  try {
+    textarea.select();
+    textarea.setSelectionRange(0, text.length);
+    return document.execCommand("copy");
+  } catch {
+    // benign-catch: legacy execCommand("copy") may throw in restricted browsers or webviews
+    return false;
+  } finally {
+    textarea.remove();
+    if (selection) {
+      selection.removeAllRanges();
+      for (const range of prevRanges) {
+        selection.addRange(range);
+      }
+    }
+    if (prevFocus?.isConnected) {
+      prevFocus.focus({ preventScroll: true });
+    }
+  }
+}
+
+async function copyText<T>(text: string, ok: T, fail: T): Promise<T> {
+  if (!text) return fail;
+  const writeText = getClipboardWriteText();
+  if (writeText) {
+    try {
+      await writeText(text);
+      return ok;
+    } catch {
+      // benign-catch: clipboard API denied or unavailable; fall through to execCommand fallback
+    }
+  }
+  return copyWithExecCommand(text) ? ok : fail;
+}
+
+/**
+ * Copies text to clipboard using the Navigator Clipboard API, falling back to a hidden
+ * textarea and `document.execCommand("copy")` when the Clipboard API is unavailable or rejects.
+ */
+export function copyToClipboard(text: string): Promise<boolean> {
+  return copyText(text, true, false);
 }
 
 export type ShareOrCopyResult = "shared" | "aborted" | "copied" | "failed";
@@ -48,28 +102,19 @@ export type ShareOrCopyResult = "shared" | "aborted" | "copied" | "failed";
  * `"aborted"` when the user cancels the share sheet (`AbortError`). Otherwise falls back
  * to clipboard copy of `fallbackText` and returns `"copied"` or `"failed"`.
  */
-export async function shareOrCopy(
-  data: ShareData,
-  fallbackText: string,
-): Promise<ShareOrCopyResult> {
+export function shareOrCopy(data: ShareData, fallbackText: string): Promise<ShareOrCopyResult> {
   if (typeof navigator !== "undefined" && typeof navigator.share === "function") {
     try {
-      await navigator.share(data);
-      return "shared";
+      return navigator.share(data).then(
+        () => "shared",
+        (err) => (isShareAbortError(err) ? "aborted" : copyText(fallbackText, "copied", "failed")),
+      );
     } catch (err) {
       if (isShareAbortError(err)) {
-        return "aborted";
+        return Promise.resolve("aborted");
       }
       // Fall back to clipboard
     }
   }
-  const writeText = getClipboardWriteText(fallbackText);
-  if (!writeText) return "failed";
-  try {
-    await writeText(fallbackText);
-    return "copied";
-  } catch {
-    // benign-catch: clipboard fallback denied or unavailable; caller handles failed status
-    return "failed";
-  }
+  return copyText(fallbackText, "copied", "failed");
 }

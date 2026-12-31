@@ -999,7 +999,7 @@ export function createResultsScreen(
         entry.rankDelta > 0
           ? el(
               "span",
-              { className: "inline-flex items-center text-emerald-300 text-xs font-bold" },
+              { className: "inline-flex items-center text-emerald-300 text-xs font-bold shrink-0" },
               icon(ArrowUp, "w-3.5 h-3.5"),
               el("span", {
                 attrs: { "aria-hidden": "true" },
@@ -1016,7 +1016,7 @@ export function createResultsScreen(
           : entry.rankDelta < 0
             ? el(
                 "span",
-                { className: "inline-flex items-center text-rose-300 text-xs font-bold" },
+                { className: "inline-flex items-center text-rose-300 text-xs font-bold shrink-0" },
                 icon(ArrowDown, "w-3.5 h-3.5"),
                 el("span", {
                   attrs: { "aria-hidden": "true" },
@@ -1032,7 +1032,7 @@ export function createResultsScreen(
               )
             : el(
                 "span",
-                { className: "inline-flex items-center text-slate-500 text-xs" },
+                { className: "inline-flex items-center text-slate-500 text-xs shrink-0" },
                 icon(Minus, "w-3.5 h-3.5"),
                 el("span", {
                   className: "sr-only",
@@ -1044,7 +1044,7 @@ export function createResultsScreen(
         el(
           "li",
           {
-            className: `flex flex-wrap items-center justify-between gap-2 rounded-2xl px-3.5 py-2.5 border transition ${
+            className: `flex ${isArmed ? "flex-wrap" : "flex-nowrap"} items-center justify-between gap-2 rounded-2xl px-3.5 py-2.5 border transition ${
               isArmed
                 ? KICK_ARMED_ROW_CLASS
                 : isMe
@@ -1058,7 +1058,7 @@ export function createResultsScreen(
           },
           el(
             "div",
-            { className: "flex items-center gap-2.5 min-w-0" },
+            { className: "flex-1 flex items-center gap-2.5 min-w-0" },
             el("span", {
               className:
                 "w-8 h-8 rounded-xl bg-slate-800 border border-slate-700 flex items-center justify-center font-black text-sm text-amber-300 shrink-0",

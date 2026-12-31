@@ -465,19 +465,22 @@ describe("bots", () => {
     expect(sparsePool.buckets.map((b) => b.length)).toEqual([1, 0, 1, 0]);
   });
 
-  it("reads counts directly from SortedNamesTable in getBucketedPool with exact Record parity", async () => {
+  it("reads counts directly from SortedNamesTable in getBucketedPool with exact Record parity across all 18 US constraints", async () => {
     const [usaTable, usaRecord] = await Promise.all([loadNamesTable("US"), loadNamesDb("US")]);
     const tableDb = createNameDatabase(usaTable, { preNormalized: true, country: "US" });
     const recordDb = createNameDatabase(usaRecord, { preNormalized: true, country: "US" });
 
     const countSpy = vi.spyOn(tableDb, "getCountForKey");
-    for (const constraintId of ["none", "starts_a", "len_4"] as const) {
-      const tablePool = __getBucketedPoolForTests(tableDb, constraintId, "US");
-      const recordPool = __getBucketedPoolForTests(recordDb, constraintId, "US");
-      expect(tablePool.all).toEqual(recordPool.all);
-      expect(tablePool.buckets).toEqual(recordPool.buckets);
+    for (const constraint of US_ROUND_CONSTRAINTS) {
+      if (constraint.id === "unisex") continue;
+      const tablePool = __getBucketedPoolForTests(tableDb, constraint.id, "US");
+      const recordPool = __getBucketedPoolForTests(recordDb, constraint.id, "US");
+      expect(tablePool.all, `all mismatch for ${constraint.id}`).toEqual(recordPool.all);
+      expect(tablePool.buckets, `buckets mismatch for ${constraint.id}`).toEqual(
+        recordPool.buckets,
+      );
     }
-    // Direct Uint32Array count access avoids per-key getCountForKey lookups on none and matcher scans
+    // Direct Uint32Array count access avoids per-key getCountForKey lookups on none, prefix, and matcher scans
     expect(countSpy).not.toHaveBeenCalled();
 
     // Unisex fast path still matches Record parity
@@ -486,6 +489,59 @@ describe("bots", () => {
     expect(tableUnisex.all).toEqual(recordUnisex.all);
     expect(tableUnisex.buckets).toEqual(recordUnisex.buckets);
     countSpy.mockRestore();
+  });
+
+  it("falls back to full linear scan on custom SortedNamesTable keys outside A-Z", () => {
+    const entries: readonly (readonly [string, number])[] = [
+      ["-Aaron", 5_000],
+      ["Alice", 250_000],
+      ["Bob", 120_000],
+      ["Quincy", 12_000],
+      ["Zoe", 90_000],
+      ["aaron", 40_000],
+      ["quinn", 20_000],
+      ["Ángel", 60_000],
+      ["Ürsula", 8_000],
+    ];
+    const sortedEntries = [...entries].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+    const customTable = {
+      names: sortedEntries.map(([name]) => name),
+      counts: Uint32Array.from(sortedEntries.map(([, count]) => count)),
+    };
+    const customRecord = Object.fromEntries(sortedEntries);
+
+    const tableDb = createNameDatabase(customTable, { preNormalized: true, country: "US" });
+    const recordDb = createNameDatabase(customRecord, { preNormalized: true, country: "US" });
+
+    for (const constraintId of [
+      "starts_a",
+      "starts_j",
+      "starts_m",
+      "starts_s",
+      "starts_c",
+      "starts_rare_letter",
+    ] as const) {
+      const tablePool = __getBucketedPoolForTests(tableDb, constraintId, "US");
+      const recordPool = __getBucketedPoolForTests(recordDb, constraintId, "US");
+      expect(tablePool.all, `fallback all mismatch for ${constraintId}`).toEqual(recordPool.all);
+      expect(tablePool.buckets, `fallback buckets mismatch for ${constraintId}`).toEqual(
+        recordPool.buckets,
+      );
+    }
+
+    // Verify lowercase, leading-separator, and diacritic keys are matched via fallback
+    expect(__getBucketedPoolForTests(tableDb, "starts_a", "US").all).toEqual([
+      "-Aaron",
+      "Alice",
+      "aaron",
+      "Ángel",
+    ]);
+    expect(__getBucketedPoolForTests(tableDb, "starts_rare_letter", "US").all).toEqual([
+      "Quincy",
+      "Zoe",
+      "quinn",
+      "Ürsula",
+    ]);
   });
 
   describe("UI locale decoupling for bot personas", () => {
