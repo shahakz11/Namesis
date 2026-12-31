@@ -4,6 +4,7 @@ import type { AddressInfo } from "node:net";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createAppServer } from "./index";
 import {
+  hashRelayIdentifier,
   logRelayDiagnostic,
   type RelayLogRecord,
   setRelayLogLevelForTests,
@@ -18,7 +19,10 @@ import handler, {
   CLIENT_POLL_RATE_WINDOW_MS,
   CLIENT_REGISTER_RATE_WINDOW_MS,
   CLIENT_SEND_RATE_WINDOW_MS,
+  DIAGNOSTIC_WARN_COOLDOWN_MS,
+  getRelayOperationalCounters,
   getRoomStoreHealthMetadata,
+  HOST_FAILOVER_GRACE_MS,
   HOST_OPEN_RATE_LIMIT_MAX,
   HOST_SEND_RATE_WINDOW_MS,
   IP_LOOKUP_FAILURE_RATE_WINDOW_MS,
@@ -6223,5 +6227,714 @@ describe("saturated rate limiter batch eviction and throttled sweeps", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+});
+
+describe("relay operational diagnostics, counters, and handoff telemetry", () => {
+  let capturedLines: string[] = [];
+  let capturedRecords: RelayLogRecord[] = [];
+
+  beforeEach(() => {
+    resetMemoryStoreForTests();
+    capturedLines = [];
+    capturedRecords = [];
+    setRelayLogLevelForTests("info");
+    setRelayLogSinkForTests((line, record) => {
+      capturedLines.push(line);
+      capturedRecords.push(record);
+    });
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    setRelayLogSinkForTests(null);
+    setRelayLogLevelForTests(null);
+    resetMemoryStoreForTests();
+  });
+
+  async function setupFailoverRoom(
+    code: string,
+    hostToken: string,
+    guests: Array<{ senderId: string; playerId: string; nickname: string }>,
+  ): Promise<Record<string, { senderId: string; playerId: string; clientToken: string }>> {
+    expect((await post({ action: "host_open", code, hostToken }, "198.51.100.1")).status).toBe(200);
+
+    const players: Record<string, Record<string, unknown>> = {
+      [`host_${code}`]: {
+        id: `host_${code}`,
+        nickname: "Host",
+        isHost: true,
+        isBot: false,
+        connected: true,
+        score: 0,
+        streak: 0,
+      },
+    };
+    const senderToPlayerId: Record<string, string> = {};
+    const byPlayer: Record<string, { senderId: string; playerId: string; clientToken: string }> =
+      {};
+
+    for (const guest of guests) {
+      const joinRes = await post(
+        {
+          action: "client_send",
+          code,
+          senderId: guest.senderId,
+          payload: { type: "JOIN", playerId: guest.playerId, nickname: guest.nickname },
+        },
+        "198.51.100.2",
+      );
+      expect(joinRes.status).toBe(200);
+      const clientToken = String(joinRes.data["clientToken"]);
+      byPlayer[guest.playerId] = {
+        senderId: guest.senderId,
+        playerId: guest.playerId,
+        clientToken,
+      };
+      senderToPlayerId[guest.senderId] = guest.playerId;
+      players[guest.playerId] = {
+        id: guest.playerId,
+        nickname: guest.nickname,
+        isHost: false,
+        isBot: false,
+        connected: true,
+        score: 0,
+        streak: 0,
+      };
+    }
+
+    const bcastRes = await post(
+      {
+        action: "host_broadcast",
+        code,
+        hostToken,
+        baseRoom: {
+          code,
+          phase: "lobby",
+          round: 1,
+          version: 1,
+          players,
+          spectators: {},
+          submissions: {},
+          submittedPlayerIds: [],
+          settings: { hostPlays: true, country: "IL", roundsCount: 5, roundDurationSec: 45 },
+        },
+        playerCurrentSubmissions: {},
+        senderToPlayerId,
+        serverNow: Date.now(),
+      },
+      "198.51.100.1",
+    );
+    expect(bcastRes.status).toBe(200);
+
+    for (const guest of guests) {
+      const g = byPlayer[guest.playerId]!;
+      const pollRes = await post(
+        {
+          action: "client_poll",
+          code,
+          senderId: g.senderId,
+          clientToken: g.clientToken,
+        },
+        "198.51.100.2",
+      );
+      expect(pollRes.status).toBe(200);
+    }
+
+    return byPlayer;
+  }
+
+  it("records hostEpoch and close-vs-handoff outcome on relay.request for host_transfer, host_leave, and host_close", async () => {
+    const code = "HND01";
+    const hostToken = "htok_handoff_secret_1";
+    const guests = await setupFailoverRoom(code, hostToken, [
+      { senderId: "sender_a", playerId: "p_a", nickname: "Alice" },
+      { senderId: "sender_b", playerId: "p_b", nickname: "Bob" },
+    ]);
+
+    // 1. host_transfer -> handoff, hostEpoch=2
+    capturedRecords = [];
+    capturedLines = [];
+    const transferRes = await post(
+      { action: "host_transfer", code, hostToken, targetPlayerId: "p_a" },
+      "198.51.100.1",
+    );
+    expect(transferRes.status).toBe(200);
+    expect(transferRes.data["hostEpoch"]).toBe(2);
+    expect(capturedRecords[0]).toMatchObject({
+      event: "relay.request",
+      action: "host_transfer",
+      status: 200,
+      ok: true,
+      roomHash: hashRelayIdentifier("room", code),
+      hostEpoch: 2,
+      handoffOutcome: "handoff",
+    });
+    expect(capturedLines[0]).not.toContain(code);
+    expect(capturedLines[0]).not.toContain(hostToken);
+
+    // Alice claims promotion to become new host
+    const claimRes = await post(
+      {
+        action: "client_poll",
+        code,
+        senderId: guests["p_a"]!.senderId,
+        clientToken: guests["p_a"]!.clientToken,
+      },
+      "198.51.100.2",
+    );
+    expect(claimRes.status).toBe(200);
+    const aliceHostToken = String(
+      (claimRes.data["hostPromotion"] as Record<string, unknown>)["hostToken"],
+    );
+
+    // 2. host_leave with eligible guest Bob -> handoff, hostEpoch=3
+    capturedRecords = [];
+    const leaveHandoffRes = await post(
+      { action: "host_leave", code, hostToken: aliceHostToken },
+      "198.51.100.2",
+    );
+    expect(leaveHandoffRes.status).toBe(200);
+    expect(leaveHandoffRes.data["closed"]).toBe(false);
+    expect(leaveHandoffRes.data["hostEpoch"]).toBe(3);
+    expect(capturedRecords[0]).toMatchObject({
+      event: "relay.request",
+      action: "host_leave",
+      status: 200,
+      ok: true,
+      hostEpoch: 3,
+      handoffOutcome: "handoff",
+    });
+
+    // 3. host_close on room with no eligible guests -> closed, hostEpoch=1
+    const closeCode = "CLS01";
+    const closeHostToken = "htok_close_secret_1";
+    expect(
+      (
+        await post(
+          { action: "host_open", code: closeCode, hostToken: closeHostToken },
+          "198.51.100.3",
+        )
+      ).status,
+    ).toBe(200);
+    capturedRecords = [];
+    const closeRes = await post(
+      { action: "host_close", code: closeCode, hostToken: closeHostToken },
+      "198.51.100.3",
+    );
+    expect(closeRes.status).toBe(200);
+    expect(closeRes.data["closed"]).toBe(true);
+    expect(capturedRecords[0]).toMatchObject({
+      event: "relay.request",
+      action: "host_close",
+      status: 200,
+      ok: true,
+      hostEpoch: 1,
+      handoffOutcome: "closed",
+    });
+
+    // 4. host_leave on empty room -> closed, hostEpoch=1
+    const leaveEmptyCode = "LVE01";
+    const leaveEmptyToken = "htok_leave_empty_1";
+    expect(
+      (
+        await post(
+          { action: "host_open", code: leaveEmptyCode, hostToken: leaveEmptyToken },
+          "198.51.100.4",
+        )
+      ).status,
+    ).toBe(200);
+    capturedRecords = [];
+    const leaveEmptyRes = await post(
+      { action: "host_leave", code: leaveEmptyCode, hostToken: leaveEmptyToken },
+      "198.51.100.4",
+    );
+    expect(leaveEmptyRes.status).toBe(200);
+    expect(leaveEmptyRes.data["closed"]).toBe(true);
+    expect(capturedRecords[0]).toMatchObject({
+      event: "relay.request",
+      action: "host_leave",
+      status: 200,
+      ok: true,
+      hostEpoch: 1,
+      handoffOutcome: "closed",
+    });
+  });
+
+  it("emits relay.diagnostic events in client_poll for pending promotion claims and automatic host failover rotations", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-06-01T12:00:00.000Z"));
+
+    // Pending promotion claim
+    const claimCode = "CLM01";
+    const claimHostToken = "htok_claim_secret";
+    const claimGuests = await setupFailoverRoom(claimCode, claimHostToken, [
+      { senderId: "sender_claim", playerId: "p_claim", nickname: "Claimer" },
+    ]);
+    expect(
+      (
+        await post(
+          {
+            action: "host_transfer",
+            code: claimCode,
+            hostToken: claimHostToken,
+            targetPlayerId: "p_claim",
+          },
+          "198.51.100.1",
+        )
+      ).status,
+    ).toBe(200);
+
+    capturedRecords = [];
+    capturedLines = [];
+    const claimPoll = await post(
+      {
+        action: "client_poll",
+        code: claimCode,
+        senderId: claimGuests["p_claim"]!.senderId,
+        clientToken: claimGuests["p_claim"]!.clientToken,
+      },
+      "198.51.100.2",
+    );
+    expect(claimPoll.status).toBe(200);
+    expect(claimPoll.data["hostPromotion"]).toBeTruthy();
+    const claimDiag = capturedRecords.find(
+      (r) => r.event === "relay.diagnostic" && r.scope === "server.room.host_failover",
+    );
+    expect(claimDiag).toMatchObject({
+      event: "relay.diagnostic",
+      level: "info",
+      scope: "server.room.host_failover",
+      metadata: {
+        action: "client_poll",
+        roomHash: hashRelayIdentifier("room", claimCode),
+        hostEpoch: 2,
+        reason: "pending_promotion_claimed",
+        casRetries: 0,
+      },
+    });
+    expect(capturedLines.join("\n")).not.toContain(claimCode);
+    expect(capturedLines.join("\n")).not.toContain(claimHostToken);
+
+    // Automatic host failover rotation after HOST_FAILOVER_GRACE_MS
+    const autoCode = "AUT01";
+    const autoHostToken = "htok_auto_secret";
+    const autoGuests = await setupFailoverRoom(autoCode, autoHostToken, [
+      { senderId: "sender_auto1", playerId: "p_auto1", nickname: "First" },
+    ]);
+    vi.advanceTimersByTime(HOST_FAILOVER_GRACE_MS + 100);
+
+    capturedRecords = [];
+    const autoPoll = await post(
+      {
+        action: "client_poll",
+        code: autoCode,
+        senderId: autoGuests["p_auto1"]!.senderId,
+        clientToken: autoGuests["p_auto1"]!.clientToken,
+      },
+      "198.51.100.2",
+    );
+    expect(autoPoll.status).toBe(200);
+    expect(autoPoll.data["hostPromotion"]).toBeTruthy();
+    const autoDiag = capturedRecords.find(
+      (r) => r.event === "relay.diagnostic" && r.scope === "server.room.host_failover",
+    );
+    expect(autoDiag).toMatchObject({
+      event: "relay.diagnostic",
+      level: "info",
+      scope: "server.room.host_failover",
+      metadata: {
+        action: "client_poll",
+        roomHash: hashRelayIdentifier("room", autoCode),
+        hostEpoch: 2,
+        reason: "auto_failover_self_promoted",
+        casRetries: 0,
+      },
+    });
+  });
+
+  it("emits warn relay.diagnostic events when client_poll promotion claim or auto-failover exhausts CAS retries", async () => {
+    const now = Date.now();
+    const makeCasFailingStore = (
+      code: string,
+      meta: Record<string, unknown>,
+      senderId: string,
+      clientToken: string,
+      playerId: string,
+    ): BlobStoreLike => {
+      const entries = new Map<string, string>();
+      entries.set(`room:${code}:meta`, JSON.stringify(meta));
+      entries.set(
+        `room:${code}:client:${senderId}`,
+        JSON.stringify({ token: clientToken, createdAt: now, lastPolledAt: now }),
+      );
+      entries.set(
+        `room:${code}:broadcast`,
+        JSON.stringify({
+          baseRoom: {
+            room: {
+              code,
+              phase: "lobby",
+              round: 1,
+              version: 1,
+              players: {
+                [playerId]: {
+                  id: playerId,
+                  nickname: "Guest",
+                  isHost: false,
+                  isBot: false,
+                  connected: true,
+                  score: 0,
+                  streak: 0,
+                },
+              },
+              spectators: {},
+              submissions: {},
+              submittedPlayerIds: [],
+              settings: { hostPlays: true, country: "IL", roundsCount: 5, roundDurationSec: 45 },
+            },
+            serverNow: now,
+          },
+          playerSubmissions: {},
+          senderToPlayer: { [senderId]: playerId },
+        }),
+      );
+      return {
+        async get(key: string): Promise<string | null> {
+          return entries.get(key) ?? null;
+        },
+        async getWithMetadata(key: string): Promise<BlobGetWithMetadataResult | null> {
+          const data = entries.get(key);
+          return data !== undefined ? { data, etag: '"etag-1"' } : null;
+        },
+        async set(key: string, value: string, options?: BlobSetOptions): Promise<BlobWriteResult> {
+          if (key === `room:${code}:meta` && options?.onlyIfMatch !== undefined) {
+            return { modified: false };
+          }
+          entries.set(key, value);
+          return { modified: true };
+        },
+        async delete(key: string): Promise<void> {
+          entries.delete(key);
+        },
+        async list(options?: { prefix?: string }): Promise<BlobListResult> {
+          const prefix = options?.prefix ?? "";
+          return {
+            blobs: [...entries.keys()].filter((k) => k.startsWith(prefix)).map((key) => ({ key })),
+          };
+        },
+      };
+    };
+
+    // 1. Pending promotion claim CAS exhaustion
+    const claimCode = "CAS01";
+    setStoreForTests(
+      makeCasFailingStore(
+        claimCode,
+        {
+          hostToken: "htok-cas-1",
+          hostEpoch: 2,
+          createdAt: now,
+          updatedAt: now,
+          hostLastSeen: now,
+          pendingPromotion: {
+            targetSenderId: "sender_cas1",
+            targetPlayerId: "p_cas1",
+            hostToken: "htok-cas-2",
+            hostEpoch: 2,
+            createdAt: now,
+          },
+        },
+        "sender_cas1",
+        "ctok-cas1",
+        "p_cas1",
+      ),
+    );
+    capturedRecords = [];
+    const claimCasRes = await post(
+      {
+        action: "client_poll",
+        code: claimCode,
+        senderId: "sender_cas1",
+        clientToken: "ctok-cas1",
+      },
+      "198.51.100.5",
+    );
+    expect(claimCasRes.status).toBe(200);
+    expect(claimCasRes.data["hostPromotion"]).toBeUndefined();
+    const claimCasDiag = capturedRecords.find(
+      (r) => r.event === "relay.diagnostic" && r.scope === "server.room.host_failover",
+    );
+    expect(claimCasDiag).toMatchObject({
+      event: "relay.diagnostic",
+      level: "warn",
+      scope: "server.room.host_failover",
+      metadata: {
+        action: "client_poll",
+        roomHash: hashRelayIdentifier("room", claimCode),
+        failureStage: "pending_promotion_claim",
+        reason: "cas_exhausted",
+        casRetries: 4,
+      },
+    });
+
+    // 2. Automatic host failover CAS exhaustion
+    const autoCode = "CAS02";
+    setStoreForTests(
+      makeCasFailingStore(
+        autoCode,
+        {
+          hostToken: "htok-cas-auto",
+          hostEpoch: 1,
+          createdAt: now - HOST_FAILOVER_GRACE_MS - 5_000,
+          updatedAt: now - HOST_FAILOVER_GRACE_MS - 5_000,
+          hostLastSeen: now - HOST_FAILOVER_GRACE_MS - 5_000,
+        },
+        "sender_cas2",
+        "ctok-cas2",
+        "p_cas2",
+      ),
+    );
+    capturedRecords = [];
+    const autoCasRes = await post(
+      {
+        action: "client_poll",
+        code: autoCode,
+        senderId: "sender_cas2",
+        clientToken: "ctok-cas2",
+      },
+      "198.51.100.6",
+    );
+    expect(autoCasRes.status).toBe(200);
+    expect(autoCasRes.data["hostPromotion"]).toBeUndefined();
+    const autoCasDiag = capturedRecords.find(
+      (r) => r.event === "relay.diagnostic" && r.scope === "server.room.host_failover",
+    );
+    expect(autoCasDiag).toMatchObject({
+      event: "relay.diagnostic",
+      level: "warn",
+      scope: "server.room.host_failover",
+      metadata: {
+        action: "client_poll",
+        roomHash: hashRelayIdentifier("room", autoCode),
+        failureStage: "auto_host_failover",
+        reason: "cas_exhausted",
+        casRetries: 4,
+      },
+    });
+  });
+
+  it("increments separate per-sender and per-room outbox drop counters and emits throttled warn diagnostics", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-06-01T12:00:00.000Z"));
+    setRelayLogLevelForTests("warn");
+
+    const code = "OBX01";
+    const hostToken = "htok_obx_1";
+    expect((await post({ action: "host_open", code, hostToken }, "198.51.100.20")).status).toBe(
+      200,
+    );
+
+    // Register 9 senders so we can trigger both per-sender (50) and per-room (400) drops
+    for (let s = 0; s < 9; s += 1) {
+      const joinRes = await post(
+        {
+          action: "client_send",
+          code,
+          senderId: `sender_${s}`,
+          payload: { type: "JOIN", playerId: `p_${s}`, nickname: `P${s}` },
+        },
+        `198.51.100.${30 + s}`,
+      );
+      expect(joinRes.status).toBe(200);
+    }
+
+    expect(getRelayOperationalCounters()).toEqual({
+      outboxSenderDrops: 0,
+      outboxRoomDrops: 0,
+      memoryRateLimitKeyEvictions: 0,
+      rateLimitBucketEvictions: 0,
+    });
+
+    // Send 52 messages to sender_0 -> 2 per-sender drops, 1 throttled warn log
+    for (let i = 0; i < MAX_OUTBOX_PER_SENDER + 2; i += 1) {
+      const res = await post(
+        {
+          action: "host_send",
+          code,
+          hostToken,
+          targetSenderId: "sender_0",
+          payload: { type: "PONG", i },
+        },
+        "198.51.100.20",
+      );
+      expect(res.status).toBe(200);
+    }
+
+    expect(getRelayOperationalCounters().outboxSenderDrops).toBe(2);
+    expect(getRelayOperationalCounters().outboxRoomDrops).toBe(0);
+    const senderDropWarns = capturedRecords.filter(
+      (r) =>
+        r.event === "relay.diagnostic" &&
+        r.scope === "server.room.outbox_drop" &&
+        r.metadata.subsystem === "outbox_per_sender",
+    );
+    expect(senderDropWarns).toHaveLength(1);
+    expect(senderDropWarns[0]).toMatchObject({
+      level: "warn",
+      metadata: {
+        subsystem: "outbox_per_sender",
+        roomHash: hashRelayIdentifier("room", code),
+        droppedCount: 1,
+        totalCount: 1,
+        limit: MAX_OUTBOX_PER_SENDER,
+      },
+    });
+
+    // Advance past cooldown -> another per-sender drop emits a second warning
+    vi.advanceTimersByTime(DIAGNOSTIC_WARN_COOLDOWN_MS + 100);
+    expect(
+      (
+        await post(
+          {
+            action: "host_send",
+            code,
+            hostToken,
+            targetSenderId: "sender_0",
+            payload: { type: "PONG", afterCooldown: true },
+          },
+          "198.51.100.20",
+        )
+      ).status,
+    ).toBe(200);
+    expect(getRelayOperationalCounters().outboxSenderDrops).toBe(3);
+    expect(
+      capturedRecords.filter(
+        (r) =>
+          r.event === "relay.diagnostic" &&
+          r.scope === "server.room.outbox_drop" &&
+          r.metadata.subsystem === "outbox_per_sender",
+      ),
+    ).toHaveLength(2);
+
+    // Fill senders 1..7 with 50 each (= 400 total in room), then send 2 to sender_8 -> 2 per-room drops
+    for (let s = 1; s <= 7; s += 1) {
+      vi.advanceTimersByTime(HOST_SEND_RATE_WINDOW_MS + 100);
+      for (let i = 0; i < MAX_OUTBOX_PER_SENDER; i += 1) {
+        const res = await post(
+          {
+            action: "host_send",
+            code,
+            hostToken,
+            targetSenderId: `sender_${s}`,
+            payload: { type: "PONG", s, i },
+          },
+          "198.51.100.20",
+        );
+        expect(res.status).toBe(200);
+      }
+    }
+    vi.advanceTimersByTime(HOST_SEND_RATE_WINDOW_MS + 100);
+    for (let i = 0; i < 2; i += 1) {
+      const res = await post(
+        {
+          action: "host_send",
+          code,
+          hostToken,
+          targetSenderId: "sender_8",
+          payload: { type: "PONG", overflow: i },
+        },
+        "198.51.100.20",
+      );
+      expect(res.status).toBe(200);
+    }
+
+    expect(getRelayOperationalCounters().outboxRoomDrops).toBe(2);
+    const roomDropWarns = capturedRecords.filter(
+      (r) =>
+        r.event === "relay.diagnostic" &&
+        r.scope === "server.room.outbox_drop" &&
+        r.metadata.subsystem === "outbox_per_room",
+    );
+    expect(roomDropWarns).toHaveLength(1);
+    expect(roomDropWarns[0]).toMatchObject({
+      level: "warn",
+      metadata: {
+        subsystem: "outbox_per_room",
+        roomHash: hashRelayIdentifier("room", code),
+        droppedCount: 1,
+        totalCount: 1,
+        limit: MAX_OUTBOX_PER_ROOM,
+      },
+    });
+
+    // resetMemoryStoreForTests clears counters and cooldowns
+    resetMemoryStoreForTests();
+    expect(getRelayOperationalCounters()).toEqual({
+      outboxSenderDrops: 0,
+      outboxRoomDrops: 0,
+      memoryRateLimitKeyEvictions: 0,
+      rateLimitBucketEvictions: 0,
+    });
+  });
+
+  it("increments rate-limiter eviction counters and emits throttled warn diagnostics on 10% batch evictions", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-06-01T12:00:00.000Z"));
+    setRelayLogLevelForTests("warn");
+
+    // 1. Trigger MAX_MEMORY_RATE_LIMIT_KEYS (2000) 10% batch eviction via host_open from 2001 unique IPs
+    setMaxMemoryRoomsForTests(1);
+    expect(
+      (await post({ action: "host_open", code: "RLK00", hostToken: "htok-0" }, "10.0.0.0")).status,
+    ).toBe(200);
+    for (let i = 1; i <= 2000; i += 1) {
+      const ip = `10.${Math.floor(i / 65536)}.${Math.floor((i % 65536) / 256)}.${i % 256}`;
+      const res = await post({ action: "host_open", code: `RLK${i}`, hostToken: `htok-${i}` }, ip);
+      expect(res.status).toBe(503);
+    }
+
+    expect(getRelayOperationalCounters().memoryRateLimitKeyEvictions).toBe(200);
+    const memoryEvictWarns = capturedRecords.filter(
+      (r) =>
+        r.event === "relay.diagnostic" &&
+        r.scope === "server.room.rate_limit_eviction" &&
+        r.metadata.subsystem === "room_memory_rate_limit",
+    );
+    expect(memoryEvictWarns).toHaveLength(1);
+    expect(memoryEvictWarns[0]).toMatchObject({
+      level: "warn",
+      metadata: {
+        subsystem: "room_memory_rate_limit",
+        evictedCount: 200,
+        totalCount: 200,
+        limit: 2000,
+      },
+    });
+
+    // 2. Trigger MAX_RATE_LIMIT_BUCKETS (1000) 10% batch eviction via ip_lookup_failure_rate_limit
+    for (let i = 0; i < 1001; i += 1) {
+      const ip = `192.0.${Math.floor(i / 256)}.${i % 256}`;
+      const res = await post({ action: "host_open", code: "RLK00", hostToken: "wrong-token" }, ip);
+      expect(res.status).toBe(409);
+    }
+
+    expect(getRelayOperationalCounters().rateLimitBucketEvictions).toBe(100);
+    const bucketEvictWarns = capturedRecords.filter(
+      (r) =>
+        r.event === "relay.diagnostic" &&
+        r.scope === "server.room.rate_limit_eviction" &&
+        r.metadata.subsystem === "ip_lookup_failure_rate_limit",
+    );
+    expect(bucketEvictWarns).toHaveLength(1);
+    expect(bucketEvictWarns[0]).toMatchObject({
+      level: "warn",
+      metadata: {
+        subsystem: "ip_lookup_failure_rate_limit",
+        evictedCount: 100,
+        totalCount: 100,
+        limit: 1000,
+      },
+    });
   });
 });
