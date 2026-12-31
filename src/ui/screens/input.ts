@@ -242,12 +242,6 @@ export function createInputScreen(
     el("span", { className: "text-xs font-bold text-slate-300", text: t("input.secShort") }),
   );
 
-  // Separate polite/assertive sr-only announcement for 5s warning so screen readers don't spam every second
-  const timerSrAlert = el("div", {
-    className: "sr-only",
-    attrs: { "aria-live": "assertive", "aria-atomic": "true" },
-  });
-
   const timerBarFill = el("div", {
     id: "timer-bar-fill",
     className: TIMER_BAR_NORMAL_CLASS,
@@ -294,7 +288,6 @@ export function createInputScreen(
       timerPill,
     ),
     timerProgressBar,
-    timerSrAlert,
   );
 
   const ruleDescriptionText =
@@ -2006,7 +1999,7 @@ export function createInputScreen(
     }
     if (isUrgent && !alertedUrgent) {
       alertedUrgent = true;
-      timerSrAlert.textContent = t("input.fiveSecsLeftSr");
+      announceAssertive(t("input.fiveSecsLeftSr"));
     }
 
     lastElapsedMs = Math.max(0, totalMs - latestRemainingMs);
