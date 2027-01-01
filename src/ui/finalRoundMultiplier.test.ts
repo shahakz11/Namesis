@@ -1,59 +1,14 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { createRoomState } from "@/engine/room";
 import { resetI18nForTests, setLocale } from "@/i18n";
 import { loadHostSession } from "@/network/storage/sessions";
-import type { Player, RoomState, RoundResult } from "@/types";
+import type { RoomState, RoundResult } from "@/types";
+import { makeRoom as makeBaseRoom, makePlayer } from "../../tests/helpers/roomFixtures";
 import { mountNamesisApp } from "./app";
 import { createCountdownScreen } from "./screens/countdown";
 import { createInputScreen } from "./screens/input";
 import { createLobbyScreen } from "./screens/lobby";
 import { createResultsScreen } from "./screens/results";
 import { clearShadowGuess, saveShadowGuess } from "./shadowGuessStore";
-
-vi.mock("qrcode", () => ({
-  default: {
-    toDataURL: vi.fn(async () => "data:image/png;base64,MOCK_QR"),
-  },
-}));
-
-vi.mock("canvas-confetti", () => {
-  const confettiFn = Object.assign(
-    vi.fn(() => null),
-    { reset: vi.fn() },
-  );
-  const confettiMock = Object.assign(confettiFn, {
-    create: vi.fn(() => confettiFn),
-  });
-  return {
-    default: confettiMock,
-  };
-});
-
-vi.mock("peerjs", () => ({
-  default: class MockPeer {
-    readonly id: string;
-    destroyed = false;
-    disconnected = false;
-    constructor(idOrOptions?: string | Record<string, unknown>) {
-      this.id = typeof idOrOptions === "string" ? idOrOptions : "mock-peer";
-    }
-    on(): this {
-      return this;
-    }
-    connect() {
-      return {
-        open: false,
-        send: vi.fn(),
-        close: vi.fn(),
-        on: vi.fn(),
-      };
-    }
-    reconnect(): void {}
-    destroy(): void {
-      this.destroyed = true;
-    }
-  },
-}));
 
 class MockBroadcastChannel {
   static channels = new Map<string, Set<MockBroadcastChannel>>();
@@ -82,44 +37,24 @@ class MockBroadcastChannel {
   }
 }
 
-function makePlayer(overrides: Partial<Player> = {}): Player {
-  return {
-    id: overrides.id ?? "p1",
-    nickname: overrides.nickname ?? "Maya",
-    score: overrides.score ?? 100,
-    isBot: overrides.isBot ?? false,
-    isHost: overrides.isHost ?? false,
-    connected: overrides.connected ?? true,
-    joinedMidRound: overrides.joinedMidRound ?? false,
-    streak: overrides.streak ?? 0,
-    validRounds: overrides.validRounds ?? 1,
-    firstPlaceCount: overrides.firstPlaceCount ?? 0,
-    bestRarityCount: overrides.bestRarityCount ?? null,
-    ...overrides,
-  };
-}
-
 function makeRoom(overrides: Partial<RoomState> = {}): RoomState {
-  const room = createRoomState("FIN2X", {
-    country: "IL",
-    roundsCount: 5,
-    roundDurationSec: 30,
-    finalRoundMultiplier: true,
-    ...overrides.settings,
-  });
-  room.players = overrides.players ?? {
-    p1: makePlayer({ id: "p1", nickname: "Maya", isHost: true, score: 340 }),
-    p2: makePlayer({ id: "p2", nickname: "Noam", score: 300, streak: 2 }),
-    p3: makePlayer({ id: "p3", nickname: "Tamar", score: 180 }),
-  };
-  return {
-    ...room,
-    ...overrides,
+  const { settings, players, code = "FIN2X", ...rest } = overrides;
+  return makeBaseRoom({
+    code,
     settings: {
-      ...room.settings,
-      ...overrides.settings,
+      country: "IL",
+      roundsCount: 5,
+      roundDurationSec: 30,
+      finalRoundMultiplier: true,
+      ...settings,
     },
-  };
+    players: players ?? {
+      p1: makePlayer({ id: "p1", nickname: "Maya", isHost: true, score: 340, validRounds: 1 }),
+      p2: makePlayer({ id: "p2", nickname: "Noam", score: 300, streak: 2, validRounds: 1 }),
+      p3: makePlayer({ id: "p3", nickname: "Tamar", score: 180, validRounds: 1 }),
+    },
+    ...rest,
+  });
 }
 
 describe("Final Round 2× Double Points UI", () => {
