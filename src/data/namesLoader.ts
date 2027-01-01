@@ -98,7 +98,9 @@ export function loadNamesDb(
  * Lazily loads and caches the sorted parallel-array names table for `country`
  * without materializing a plain dictionary object.
  */
-export function loadNamesTable(country: CountryCode = "US"): Promise<SortedNamesTable> {
+export function loadNamesTable(
+  country: CountryCode = DEFAULT_COUNTRY_CODE,
+): Promise<SortedNamesTable> {
   return loadCachedCountryAsset(
     country,
     loadedNamesTableByCountry,

@@ -16,6 +16,16 @@ import { gzipSync } from "node:zlib";
 import { build } from "vite";
 import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
 import { createAppServer } from "../server/index.js";
+import {
+  buildCountryCodeSplittingGroups,
+  buildCountryOfflinePackRules,
+  buildCountryWorkboxGlobIgnores,
+  buildCountryWorkboxRuntimeCaching,
+  COUNTRY_DATASET_LIST,
+  type CountryDatasetManifestEntry,
+  DATASET_CACHE_VERSION,
+  getCountryDatasetCacheName,
+} from "../src/data/countryDatasetManifest.js";
 
 const REPO_ROOT = resolve(import.meta.dirname, "..");
 const VERCEL_JSON_PATH = join(REPO_ROOT, "vercel.json");
@@ -248,24 +258,30 @@ describe("PWA service worker build output and precache manifest", () => {
     expect(shardRoute).toMatch(/statuses:\s*\[0,\s*200\]/);
 
     // Bounded runtime caching rule for optional US dataset (.js loader + .bin data asset)
-    const usDatasetRoute = findRouteSegment("namesis-names-db-us-v1");
+    const usDatasetRoute = findRouteSegment(getCountryDatasetCacheName("US"));
+    expect(usDatasetRoute).toContain(`namesis-names-db-us-${DATASET_CACHE_VERSION}`);
     expect(usDatasetRoute).toMatch(/names-db-us-/);
     expect(usDatasetRoute).toMatch(/bin/);
     const usRouteRegex = extractRouteRegex(usDatasetRoute);
     expect(usRouteRegex.test(`/assets/${usBinFiles[0]}`)).toBe(true);
     expect(usRouteRegex.test("/assets/names-db-us-abc123.js")).toBe(true);
+    expect(usRouteRegex.test("/assets/names-db-uk-abc123.js")).toBe(false);
+    expect(usRouteRegex.test("/assets/names-db-uk-def456.bin")).toBe(false);
     expect(usDatasetRoute).toMatch(/CacheFirst/);
     expect(usDatasetRoute).toMatch(/maxEntries:\s*2\b/);
     expect(usDatasetRoute).toMatch(/maxAgeSeconds:\s*2592e3|maxAgeSeconds:\s*2592000\b/);
     expect(usDatasetRoute).toMatch(/statuses:\s*\[0,\s*200\]/);
 
     // Bounded runtime caching rule for Israeli CBS dataset (.js loader + .bin data asset)
-    const ilDatasetRoute = findRouteSegment("namesis-names-db-il-v1");
+    const ilDatasetRoute = findRouteSegment(getCountryDatasetCacheName("IL"));
+    expect(ilDatasetRoute).toContain(`namesis-names-db-il-${DATASET_CACHE_VERSION}`);
     const ilRouteRegex = extractRouteRegex(ilDatasetRoute);
     expect(ilRouteRegex.test("/assets/names-db-abc123.js")).toBe(true);
     expect(ilRouteRegex.test(`/assets/${ilBinFiles[0]}`)).toBe(true);
     expect(ilRouteRegex.test("/assets/names-db-us-abc123.js")).toBe(false);
     expect(ilRouteRegex.test(`/assets/${usBinFiles[0]}`)).toBe(false);
+    expect(ilRouteRegex.test("/assets/names-db-uk-def456.bin")).toBe(false);
+    expect(ilRouteRegex.test("/assets/names-db-ca-def456.bin")).toBe(false);
     expect(ilDatasetRoute).toMatch(/CacheFirst/);
     expect(ilDatasetRoute).toMatch(/maxEntries:\s*2\b/);
     expect(ilDatasetRoute).toMatch(/maxAgeSeconds:\s*2592e3|maxAgeSeconds:\s*2592000\b/);
@@ -437,6 +453,136 @@ describe("PWA service worker build output and precache manifest", () => {
     expect(precacheUrls).not.toContain("offline-pack.json");
     expect(precacheUrls).not.toContain("sw-offline-pack.js");
   }, 30000);
+
+  it("derives isolated Workbox routes, cache bounds, globIgnores, codeSplitting groups, and offline-pack exclusions for IL, US, and synthetic third-country slugs (uk, ca)", () => {
+    const syntheticDatasets: readonly CountryDatasetManifestEntry<string>[] = [
+      ...COUNTRY_DATASET_LIST,
+      {
+        code: "UK",
+        slug: "uk",
+        datasetFormat: "binary",
+        sourceFilePath: "src/data/uk/namesDbData.bin",
+        virtualModuleId: "virtual:names-db-uk",
+        binaryAssetName: "names-db-uk.bin",
+        chunkName: "names-db-uk",
+        chunkModuleMatchers: ["src/data/uk/"],
+        offlinePackPolicy: "on-demand",
+        idlePrefetchEligible: true,
+        fuzzyStrategy: "none",
+        insights: {
+          ...COUNTRY_DATASET_LIST[1]!.insights,
+          shardCount: 128,
+          sourceFilePath: "src/data/uk/nameInsightsData.json.br",
+        },
+      },
+      {
+        code: "CA",
+        slug: "ca",
+        datasetFormat: "json",
+        sourceFilePath: "src/data/ca/namesDbData.json",
+        virtualModuleId: "virtual:names-db-ca",
+        binaryAssetName: "names-db-ca.bin",
+        chunkName: "names-db-ca",
+        chunkModuleMatchers: ["src/data/ca/"],
+        offlinePackPolicy: "on-demand",
+        idlePrefetchEligible: false,
+        fuzzyStrategy: "none",
+        insights: {
+          ...COUNTRY_DATASET_LIST[1]!.insights,
+          shardCount: 64,
+          sourceFilePath: "src/data/ca/nameInsightsData.json",
+          compression: "none",
+        },
+      },
+    ];
+
+    // 1. Rolldown codeSplitting groups isolate every country dataset
+    const splitGroups = buildCountryCodeSplittingGroups(syntheticDatasets);
+    expect(splitGroups.map((g) => g.name)).toEqual([
+      "names-db",
+      "names-db-us",
+      "names-db-uk",
+      "names-db-ca",
+    ]);
+    const ukGroup = splitGroups.find((g) => g.name === "names-db-uk")!;
+    expect(ukGroup.test.test("src/data/uk/loadUkNamesDb.ts")).toBe(true);
+    expect(ukGroup.test.test("virtual:names-db-uk")).toBe(true);
+    expect(ukGroup.test.test("src/data/usa/loadUsaNamesDb.ts")).toBe(false);
+
+    // 2. offline-pack.json rules include ONLY default IL assets and exclude US, UK, and CA loaders + .bin payloads
+    const offlineRules = buildCountryOfflinePackRules(syntheticDatasets);
+    const isExcluded = (fileName: string): boolean =>
+      offlineRules.excludedPatterns.some((p) => p.test(fileName));
+    const isIncludedRoot = (fileName: string): boolean =>
+      !isExcluded(fileName) && offlineRules.rootChunkPatterns.some((p) => p.test(fileName));
+    const isIncludedAsset = (fileName: string): boolean =>
+      !isExcluded(fileName) && offlineRules.assetPatterns.some((p) => p.test(fileName));
+
+    expect(isIncludedRoot("assets/names-db-abc123.js")).toBe(true);
+    expect(isIncludedAsset("assets/names-db-il-abc123.bin")).toBe(true);
+    for (const onDemandFile of [
+      "assets/names-db-us-abc123.js",
+      "assets/names-db-us-def456.bin",
+      "assets/names-db-uk-abc123.js",
+      "assets/names-db-uk-def456.bin",
+      "assets/names-db-ca-abc123.js",
+      "assets/names-db-ca-def456.bin",
+    ]) {
+      expect(isExcluded(onDemandFile), `Expected ${onDemandFile} to be excluded`).toBe(true);
+      expect(isIncludedRoot(onDemandFile)).toBe(false);
+      expect(isIncludedAsset(onDemandFile)).toBe(false);
+    }
+
+    // 3. Workbox globIgnores excludes every country's .js and .bin assets
+    const globIgnores = buildCountryWorkboxGlobIgnores(syntheticDatasets);
+    expect(globIgnores).toContain("**/names-db-*.js");
+    expect(globIgnores).toContain("**/names-db-il-*.bin");
+    expect(globIgnores).toContain("**/names-db-us-*.js");
+    expect(globIgnores).toContain("**/names-db-us-*.bin");
+    expect(globIgnores).toContain("**/names-db-uk-*.js");
+    expect(globIgnores).toContain("**/names-db-uk-*.bin");
+    expect(globIgnores).toContain("**/names-db-ca-*.js");
+    expect(globIgnores).not.toContain("**/names-db-ca-*.bin");
+
+    // 4. Workbox runtimeCaching routes each country to its own CacheFirst bucket with bounded capacity and zero collisions
+    const runtimeRules = buildCountryWorkboxRuntimeCaching(syntheticDatasets);
+    expect(runtimeRules).toHaveLength(4);
+    const ilRule = runtimeRules.find((r) => r.options.cacheName === "namesis-names-db-il-v2")!;
+    const usRule = runtimeRules.find((r) => r.options.cacheName === "namesis-names-db-us-v2")!;
+    const ukRule = runtimeRules.find((r) => r.options.cacheName === "namesis-names-db-uk-v2")!;
+    const caRule = runtimeRules.find((r) => r.options.cacheName === "namesis-names-db-ca-v2")!;
+    expect(ilRule.options.expiration.maxEntries).toBe(2);
+    expect(usRule.options.expiration.maxEntries).toBe(2);
+    expect(ukRule.options.expiration.maxEntries).toBe(2);
+    expect(caRule.options.expiration.maxEntries).toBe(1);
+
+    const resolveMatchingCache = (url: string): string[] =>
+      runtimeRules.filter((r) => r.urlPattern.test(url)).map((r) => r.options.cacheName);
+
+    expect(resolveMatchingCache("/assets/names-db-abc123.js")).toEqual(["namesis-names-db-il-v2"]);
+    expect(resolveMatchingCache("/assets/names-db-il-def456.bin")).toEqual([
+      "namesis-names-db-il-v2",
+    ]);
+    expect(resolveMatchingCache("/assets/names-db-us-abc123.js")).toEqual([
+      "namesis-names-db-us-v2",
+    ]);
+    expect(resolveMatchingCache("/assets/names-db-us-def456.bin")).toEqual([
+      "namesis-names-db-us-v2",
+    ]);
+    expect(resolveMatchingCache("/assets/names-db-uk-abc123.js")).toEqual([
+      "namesis-names-db-uk-v2",
+    ]);
+    expect(resolveMatchingCache("/assets/names-db-uk-def456.bin")).toEqual([
+      "namesis-names-db-uk-v2",
+    ]);
+    expect(resolveMatchingCache("/assets/names-db-ca-abc123.js")).toEqual([
+      "namesis-names-db-ca-v2",
+    ]);
+    // Non-IL .js and .bin assets must never collide with the IL cache rule
+    expect(ilRule.urlPattern.test("/assets/names-db-uk-abc123.js")).toBe(false);
+    expect(ilRule.urlPattern.test("/assets/names-db-uk-def456.bin")).toBe(false);
+    expect(ilRule.urlPattern.test("/assets/names-db-ca-abc123.js")).toBe(false);
+  });
 });
 
 describe("service worker response headers and routing in server/index.ts and vercel.json", () => {

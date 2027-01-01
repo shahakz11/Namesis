@@ -7,9 +7,17 @@ import { VitePWA } from "vite-plugin-pwa";
 import type { ViteUserConfig } from "vitest/config";
 import { resolveCanonicalOrigin } from "./src/config/site.ts";
 import {
+  buildCountryCodeSplittingGroups,
+  buildCountryOfflinePackRules,
+  buildCountryWorkboxGlobIgnores,
+  buildCountryWorkboxRuntimeCaching,
+  COUNTRY_DATASET_LIST,
+  type CountryDatasetManifestEntry,
+  type InsightsSourceCompression,
+} from "./src/data/countryDatasetManifest.ts";
+import {
   formatShardId,
   getShardIdWidth,
-  NAME_INSIGHTS_SHARD_COUNTS,
   partitionNameInsightsData,
 } from "./src/data/nameInsightsShard.ts";
 import type { CountryCode } from "./src/engine/normalize.ts";
@@ -23,41 +31,25 @@ declare module "vite" {
 const VIRTUAL_SHARDS_ID = "virtual:name-insights-shards";
 const RESOLVED_VIRTUAL_SHARDS_ID = `\0${VIRTUAL_SHARDS_ID}`;
 const DEV_SHARD_PREFIX = "__name-insights-shards/";
-
-const VIRTUAL_IL_NAMES_DB_ID = "virtual:il-names-db";
-const RESOLVED_VIRTUAL_IL_NAMES_DB_ID = `\0${VIRTUAL_IL_NAMES_DB_ID}`;
-const DEV_IL_NAMES_DB_PATH = "__il-names-db/names-db-il.bin";
-const IL_NAMES_DB_BIN_PATH = resolve(import.meta.dirname, "src/data/namesDbData.bin");
-
-const VIRTUAL_USA_NAMES_DB_ID = "virtual:usa-names-db";
-const RESOLVED_VIRTUAL_USA_NAMES_DB_ID = `\0${VIRTUAL_USA_NAMES_DB_ID}`;
-const DEV_USA_NAMES_DB_PATH = "__usa-names-db/names-db-us.bin";
-const USA_NAMES_DB_BIN_PATH = resolve(import.meta.dirname, "src/data/usa/namesDbData.bin");
+const DEV_NAMES_DB_PREFIX = "__names-db/";
 
 interface CountryInsightsDatasetConfig {
   readonly country: CountryCode;
   readonly slug: string;
   readonly shardCount: number;
   readonly dataPath: string;
-  readonly compression: "none" | "br";
+  readonly compression: InsightsSourceCompression;
 }
 
-const INSIGHTS_DATASETS: readonly CountryInsightsDatasetConfig[] = [
-  {
-    country: "IL",
-    slug: "il",
-    shardCount: NAME_INSIGHTS_SHARD_COUNTS.IL,
-    dataPath: resolve(import.meta.dirname, "src/data/nameInsightsData.json"),
-    compression: "none",
-  },
-  {
-    country: "US",
-    slug: "us",
-    shardCount: NAME_INSIGHTS_SHARD_COUNTS.US,
-    dataPath: resolve(import.meta.dirname, "src/data/usa/nameInsightsData.json.br"),
-    compression: "br",
-  },
-];
+const INSIGHTS_DATASETS: readonly CountryInsightsDatasetConfig[] = COUNTRY_DATASET_LIST.map(
+  (entry) => ({
+    country: entry.code,
+    slug: entry.slug,
+    shardCount: entry.insights.shardCount,
+    dataPath: resolve(import.meta.dirname, entry.insights.sourceFilePath),
+    compression: entry.insights.compression,
+  }),
+);
 
 const DATASET_BY_SLUG = new Map(INSIGHTS_DATASETS.map((cfg) => [cfg.slug, cfg]));
 
@@ -252,33 +244,50 @@ function nameInsightsShardsPlugin(): Plugin {
   };
 }
 
-interface NamesDbBinaryAssetPluginOptions {
-  readonly pluginName: string;
+interface ResolvedBinaryDatasetAsset {
+  readonly slug: string;
   readonly virtualId: string;
   readonly resolvedVirtualId: string;
   readonly devPath: string;
   readonly binPath: string;
   readonly assetName: string;
-  readonly urlExportName: string;
-  readonly testLoaderExportName: string;
 }
 
-function createNamesDbAssetPlugin(options: NamesDbBinaryAssetPluginOptions): Plugin {
+function countryNamesDbAssetsPlugin(
+  datasets: readonly CountryDatasetManifestEntry[] = COUNTRY_DATASET_LIST,
+): Plugin {
   let isBuild = false;
   let isTest = false;
   let normalizedBase = "/";
-  let cachedBinary: Uint8Array | null = null;
 
-  const getBinary = (): Uint8Array => {
-    if (!cachedBinary) {
-      const buf = readFileSync(options.binPath);
-      cachedBinary = new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength);
+  const binaryAssets: ResolvedBinaryDatasetAsset[] = datasets
+    .filter((entry) => entry.datasetFormat === "binary")
+    .map((entry) => ({
+      slug: entry.slug,
+      virtualId: entry.virtualModuleId,
+      resolvedVirtualId: `\0${entry.virtualModuleId}`,
+      devPath: `${DEV_NAMES_DB_PREFIX}${entry.slug}/${entry.binaryAssetName}`,
+      binPath: resolve(import.meta.dirname, entry.sourceFilePath),
+      assetName: entry.binaryAssetName,
+    }));
+
+  const byVirtualId = new Map(binaryAssets.map((asset) => [asset.virtualId, asset]));
+  const byResolvedId = new Map(binaryAssets.map((asset) => [asset.resolvedVirtualId, asset]));
+  const byBinPath = new Map(binaryAssets.map((asset) => [asset.binPath, asset]));
+  const cachedBinaries = new Map<string, Uint8Array>();
+
+  const getBinary = (asset: ResolvedBinaryDatasetAsset): Uint8Array => {
+    let cached = cachedBinaries.get(asset.slug);
+    if (!cached) {
+      const buf = readFileSync(asset.binPath);
+      cached = new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength);
+      cachedBinaries.set(asset.slug, cached);
     }
-    return cachedBinary;
+    return cached;
   };
 
   return {
-    name: options.pluginName,
+    name: "namesis-country-names-db-assets",
 
     configResolved(config) {
       isBuild = config.command === "build";
@@ -287,38 +296,36 @@ function createNamesDbAssetPlugin(options: NamesDbBinaryAssetPluginOptions): Plu
     },
 
     resolveId(id) {
-      if (id === options.virtualId) {
-        return options.resolvedVirtualId;
-      }
-      return null;
+      return byVirtualId.get(id)?.resolvedVirtualId ?? null;
     },
 
     load(id) {
-      if (id !== options.resolvedVirtualId) {
+      const asset = byResolvedId.get(id);
+      if (!asset) {
         return null;
       }
 
       if (isBuild) {
         const refId = this.emitFile({
           type: "asset",
-          name: options.assetName,
-          source: getBinary(),
+          name: asset.assetName,
+          source: getBinary(asset),
         });
         return [
-          `export const ${options.urlExportName} = import.meta.ROLLUP_FILE_URL_${refId};`,
-          `export const ${options.testLoaderExportName} = undefined;`,
+          `export const NAMES_DB_URL = import.meta.ROLLUP_FILE_URL_${refId};`,
+          "export const loadNamesDbBinaryInTest = undefined;",
         ].join("\n");
       }
 
-      const devUrl = `${normalizedBase}${options.devPath}`;
+      const devUrl = `${normalizedBase}${asset.devPath}`;
 
       if (isTest) {
         return [
           'import { readFileSync } from "node:fs";',
-          `export const ${options.urlExportName} = ${JSON.stringify(devUrl)};`,
-          `const NAMES_DB_PATH = ${JSON.stringify(options.binPath)};`,
+          `export const NAMES_DB_URL = ${JSON.stringify(devUrl)};`,
+          `const NAMES_DB_PATH = ${JSON.stringify(asset.binPath)};`,
           "let cachedTestBinary;",
-          `export async function ${options.testLoaderExportName}() {`,
+          "export async function loadNamesDbBinaryInTest() {",
           "  if (!cachedTestBinary) {",
           "    const buf = readFileSync(NAMES_DB_PATH);",
           "    cachedTestBinary = new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength);",
@@ -329,13 +336,15 @@ function createNamesDbAssetPlugin(options: NamesDbBinaryAssetPluginOptions): Plu
       }
 
       return [
-        `export const ${options.urlExportName} = ${JSON.stringify(devUrl)};`,
-        `export const ${options.testLoaderExportName} = undefined;`,
+        `export const NAMES_DB_URL = ${JSON.stringify(devUrl)};`,
+        "export const loadNamesDbBinaryInTest = undefined;",
       ].join("\n");
     },
 
     configureServer(server) {
-      const routePath = `${normalizedBase}${options.devPath}`;
+      const byRoutePath = new Map(
+        binaryAssets.map((asset) => [`${normalizedBase}${asset.devPath}`, asset]),
+      );
       server.middlewares.use((req, res, next) => {
         const method = (req.method ?? "GET").toUpperCase();
         if (method !== "GET" && method !== "HEAD") {
@@ -343,11 +352,12 @@ function createNamesDbAssetPlugin(options: NamesDbBinaryAssetPluginOptions): Plu
           return;
         }
         const reqPath = (req.url ?? "").split("?")[0] ?? "";
-        if (reqPath !== routePath) {
+        const asset = byRoutePath.get(reqPath);
+        if (!asset) {
           next();
           return;
         }
-        const data = getBinary();
+        const data = getBinary(asset);
         res.statusCode = 200;
         res.setHeader("Content-Type", "application/octet-stream");
         res.setHeader("Content-Length", String(data.byteLength));
@@ -361,37 +371,12 @@ function createNamesDbAssetPlugin(options: NamesDbBinaryAssetPluginOptions): Plu
     },
 
     handleHotUpdate(ctx) {
-      if (resolve(ctx.file) === options.binPath) {
-        cachedBinary = null;
+      const asset = byBinPath.get(resolve(ctx.file));
+      if (asset) {
+        cachedBinaries.delete(asset.slug);
       }
     },
   };
-}
-
-function ilNamesDbAssetPlugin(): Plugin {
-  return createNamesDbAssetPlugin({
-    pluginName: "namesis-il-names-db-asset",
-    virtualId: VIRTUAL_IL_NAMES_DB_ID,
-    resolvedVirtualId: RESOLVED_VIRTUAL_IL_NAMES_DB_ID,
-    devPath: DEV_IL_NAMES_DB_PATH,
-    binPath: IL_NAMES_DB_BIN_PATH,
-    assetName: "names-db-il.bin",
-    urlExportName: "IL_NAMES_DB_URL",
-    testLoaderExportName: "loadIlNamesDbBinaryInTest",
-  });
-}
-
-function usaNamesDbAssetPlugin(): Plugin {
-  return createNamesDbAssetPlugin({
-    pluginName: "namesis-usa-names-db-asset",
-    virtualId: VIRTUAL_USA_NAMES_DB_ID,
-    resolvedVirtualId: RESOLVED_VIRTUAL_USA_NAMES_DB_ID,
-    devPath: DEV_USA_NAMES_DB_PATH,
-    binPath: USA_NAMES_DB_BIN_PATH,
-    assetName: "names-db-us.bin",
-    urlExportName: "USA_NAMES_DB_URL",
-    testLoaderExportName: "loadUsaNamesDbBinaryInTest",
-  });
 }
 
 function guardPwaForInMemoryBuild(plugins: readonly Plugin[]): Plugin[] {
@@ -714,6 +699,8 @@ const OFFLINE_PACK_CACHE_PREFIX = "namesis-offline-pack-";
 const OFFLINE_PACK_FILENAME = "offline-pack.json";
 const SW_OFFLINE_PACK_FILENAME = "sw-offline-pack.js";
 
+const COUNTRY_OFFLINE_PACK_RULES = buildCountryOfflinePackRules(COUNTRY_DATASET_LIST);
+
 const OFFLINE_PACK_ROOT_CHUNK_PATTERNS: readonly RegExp[] = [
   /^assets\/sessionController-[^/]+\.js$/,
   /^assets\/lobby-[^/]+\.js$/,
@@ -736,7 +723,7 @@ const OFFLINE_PACK_ROOT_CHUNK_PATTERNS: readonly RegExp[] = [
   /^assets\/database-[^/]+\.js$/,
   /^assets\/daily-[^/]+\.js$/,
   /^assets\/normalize-[^/]+\.js$/,
-  /^assets\/names-db-(?!us-)[^/]+\.js$/,
+  ...COUNTRY_OFFLINE_PACK_RULES.rootChunkPatterns,
   /^assets\/deferredHe-[^/]+\.js$/,
   /^assets\/deferredEn-[^/]+\.js$/,
   /^assets\/dailyChallengeBanner-[^/]+\.js$/,
@@ -761,12 +748,14 @@ const OFFLINE_PACK_ROOT_CHUNK_PATTERNS: readonly RegExp[] = [
   /^assets\/triangle-exclamation-point-[^/]+\.js$/,
 ];
 
-const OFFLINE_PACK_ASSET_PATTERNS: readonly RegExp[] = [/^assets\/names-db-il-[^/]+\.bin$/];
+const OFFLINE_PACK_ASSET_PATTERNS: readonly RegExp[] = [
+  ...COUNTRY_OFFLINE_PACK_RULES.assetPatterns,
+];
 
 const OFFLINE_PACK_EXCLUDED_PATTERNS: readonly RegExp[] = [
   /\.map$/i,
   /^assets\/name-insights-[a-z]+-shard-\d+/i,
-  /^assets\/names-db-us-/i,
+  ...COUNTRY_OFFLINE_PACK_RULES.excludedPatterns,
   /^assets\/peerjs-/i,
   /^assets\/hostTransport(?:Bridge)?-/i,
   /^assets\/clientTransport-/i,
@@ -864,13 +853,13 @@ function offlinePackManifestPlugin(): Plugin {
       });
 
       const swOfflinePackScript = [
-        "// Purge legacy duplicate offline-pack cache buckets when a new service worker activates.",
+        "// Purge legacy duplicate offline-pack and v1 dataset cache buckets when a new service worker activates.",
         'self.addEventListener("activate", (event) => {',
         "  event.waitUntil(",
         "    caches.keys().then((cacheNames) =>",
         "      Promise.all(",
         "        cacheNames",
-        `          .filter((name) => name.startsWith(${JSON.stringify(OFFLINE_PACK_CACHE_PREFIX)}))`,
+        `          .filter((name) => name.startsWith(${JSON.stringify(OFFLINE_PACK_CACHE_PREFIX)}) || /^namesis-names-db-[a-z0-9-]+-v1$/.test(name))`,
         "          .map((name) => caches.delete(name)),",
         "      ),",
         "    ),",
@@ -901,8 +890,7 @@ export default defineConfig({
     englishBootPreloadHtmlPlugin(),
     releaseShaHtmlPlugin(BUILD_RELEASE_SHA),
     nameInsightsShardsPlugin(),
-    ilNamesDbAssetPlugin(),
-    usaNamesDbAssetPlugin(),
+    countryNamesDbAssetsPlugin(),
     offlinePackManifestPlugin(),
     ...guardPwaForInMemoryBuild(
       VitePWA({
@@ -934,8 +922,7 @@ export default defineConfig({
           globIgnores: [
             "**/*.map",
             "**/name-insights-*-shard-*.json",
-            "**/names-db-us-*.js",
-            "**/names-db-us-*.bin",
+            ...buildCountryWorkboxGlobIgnores(COUNTRY_DATASET_LIST),
             "**/peerjs-*.js",
             "**/hostTransport-*.js",
             "**/qrcode-*.js",
@@ -987,34 +974,7 @@ export default defineConfig({
                 },
               },
             },
-            {
-              urlPattern: /\/assets\/names-db-us-[^/]+\.(?:js|bin)$/i,
-              handler: "CacheFirst",
-              options: {
-                cacheName: "namesis-names-db-us-v1",
-                expiration: {
-                  maxEntries: 2,
-                  maxAgeSeconds: 2_592_000,
-                },
-                cacheableResponse: {
-                  statuses: [0, 200],
-                },
-              },
-            },
-            {
-              urlPattern: /\/assets\/names-db-(?!us-)[^/]+\.(?:js|bin)$/i,
-              handler: "CacheFirst",
-              options: {
-                cacheName: "namesis-names-db-il-v1",
-                expiration: {
-                  maxEntries: 2,
-                  maxAgeSeconds: 2_592_000,
-                },
-                cacheableResponse: {
-                  statuses: [0, 200],
-                },
-              },
-            },
+            ...buildCountryWorkboxRuntimeCaching(COUNTRY_DATASET_LIST),
             {
               urlPattern: /\/assets\/[^/]+\.(?:js|css)$/i,
               handler: "CacheFirst",
@@ -1093,7 +1053,7 @@ export default defineConfig({
       treeshake: {
         moduleSideEffects: [
           {
-            test: /src[\\/]data[\\/](?:countryBootMeta|countryRegistry|namesMeta|namesStore|namesLoader)\.ts$/,
+            test: /src[\\/]data[\\/](?:countryBootMeta|countryDatasetManifest|countryRegistry|namesMeta|namesStore|namesLoader)\.ts$/,
             sideEffects: false,
           },
           {
@@ -1122,16 +1082,7 @@ export default defineConfig({
               test: /(?:src[\\/]types|shared[\\/](?:countries|clientPrimitives)|src[\\/]data[\\/]countryBootMeta|src[\\/]engine[\\/]activeConstraintIds)\.ts$/,
               includeDependenciesRecursively: false,
             },
-            {
-              name: "names-db",
-              test: /src[\\/]data[\\/](?:namesDbData|namesDb\.ts$|loadIlNamesDb\.ts$)|virtual:il-names-db/,
-              includeDependenciesRecursively: false,
-            },
-            {
-              name: "names-db-us",
-              test: /src[\\/]data[\\/]usa[\\/]|virtual:usa-names-db/,
-              includeDependenciesRecursively: false,
-            },
+            ...buildCountryCodeSplittingGroups(COUNTRY_DATASET_LIST),
             {
               name: "peerjs",
               test: /node_modules[\\/]peerjs[\\/]/,

@@ -20,7 +20,15 @@ import {
   type SharedCountryConfig,
 } from "../../shared/countries";
 import { getCountryBootMeta } from "./countryBootMeta";
+import {
+  COUNTRY_DATASET_MANIFEST,
+  type CountryFuzzyStrategy,
+  type CountryInsightsDecadeSpec,
+  type InsightsTupleLayout,
+} from "./countryDatasetManifest";
 import type { SortedNamesTable } from "./namesStore";
+
+export type { CountryInsightsDecadeSpec };
 
 interface CountryHowToPlayExampleSpec {
   readonly name: string;
@@ -29,15 +37,6 @@ interface CountryHowToPlayExampleSpec {
   readonly badgeGlyph: string;
   readonly tone: string;
   readonly dir: "rtl" | "ltr";
-}
-
-export interface CountryInsightsDecadeSpec {
-  readonly heToken?: string;
-  readonly enToken?: string;
-  readonly fixedLabel?: string;
-  readonly fixedShortLabel?: string;
-  readonly startYear: number;
-  readonly endYear: number;
 }
 
 interface CountryInsightsDescriptor {
@@ -50,7 +49,7 @@ interface CountryInsightsDescriptor {
   readonly hebrewDefiniteArticlePrefix: boolean;
   readonly shareTriviaKey: TranslationKey;
   readonly totalBadgeKey: TranslationKey;
-  readonly packedLayout: "il_sectors" | "us_births";
+  readonly tupleLayout: InsightsTupleLayout;
   readonly decadeSpecs: readonly CountryInsightsDecadeSpec[];
 }
 
@@ -97,8 +96,6 @@ interface CountryUiDescriptor {
   readonly lobbyModeKeys: CountryLobbyModeKeys;
 }
 
-type CountryFuzzyStrategy = "hebrew_final_letters" | "dedupe_key" | "none";
-
 interface CountryDatabaseCapabilities {
   readonly defaultSkipNetwork: boolean;
   readonly supportsRemoteFallback: boolean;
@@ -121,37 +118,10 @@ export interface CountryDescriptor {
   readonly ui: CountryUiDescriptor;
 }
 
-const IL_DECADE_SPECS: readonly CountryInsightsDecadeSpec[] = Object.freeze([
-  { heToken: "50", enToken: "1950", startYear: 1949, endYear: 1959 },
-  { heToken: "60", enToken: "1960", startYear: 1960, endYear: 1969 },
-  { heToken: "70", enToken: "1970", startYear: 1970, endYear: 1979 },
-  { heToken: "80", enToken: "1980", startYear: 1980, endYear: 1989 },
-  { heToken: "90", enToken: "1990", startYear: 1990, endYear: 1999 },
-  { heToken: "2000", enToken: "2000", startYear: 2000, endYear: 2009 },
-  { heToken: "2010", enToken: "2010", startYear: 2010, endYear: 2019 },
-  { fixedLabel: "2020–2024", fixedShortLabel: "2020+", startYear: 2020, endYear: 2024 },
-]);
-
-const US_DECADE_SPECS: readonly CountryInsightsDecadeSpec[] = Object.freeze([
-  { fixedLabel: "1880s", fixedShortLabel: "1880s", startYear: 1880, endYear: 1889 },
-  { fixedLabel: "1890s", fixedShortLabel: "1890s", startYear: 1890, endYear: 1899 },
-  { fixedLabel: "1900s", fixedShortLabel: "1900s", startYear: 1900, endYear: 1909 },
-  { fixedLabel: "1910s", fixedShortLabel: "1910s", startYear: 1910, endYear: 1919 },
-  { fixedLabel: "1920s", fixedShortLabel: "1920s", startYear: 1920, endYear: 1929 },
-  { fixedLabel: "1930s", fixedShortLabel: "1930s", startYear: 1930, endYear: 1939 },
-  { fixedLabel: "1940s", fixedShortLabel: "1940s", startYear: 1940, endYear: 1949 },
-  { fixedLabel: "1950s", fixedShortLabel: "1950s", startYear: 1950, endYear: 1959 },
-  { fixedLabel: "1960s", fixedShortLabel: "1960s", startYear: 1960, endYear: 1969 },
-  { fixedLabel: "1970s", fixedShortLabel: "1970s", startYear: 1970, endYear: 1979 },
-  { fixedLabel: "1980s", fixedShortLabel: "1980s", startYear: 1980, endYear: 1989 },
-  { fixedLabel: "1990s", fixedShortLabel: "1990s", startYear: 1990, endYear: 1999 },
-  { fixedLabel: "2000s", fixedShortLabel: "2000s", startYear: 2000, endYear: 2009 },
-  { fixedLabel: "2010s", fixedShortLabel: "2010s", startYear: 2010, endYear: 2019 },
-  { fixedLabel: "2020–2025", fixedShortLabel: "2020s", startYear: 2020, endYear: 2025 },
-]);
-
 const IL_BOOT = getCountryBootMeta("IL");
 const US_BOOT = getCountryBootMeta("US");
+const IL_MANIFEST = COUNTRY_DATASET_MANIFEST.IL;
+const US_MANIFEST = COUNTRY_DATASET_MANIFEST.US;
 
 export const COUNTRY_REGISTRY: Readonly<Record<GameCountry, CountryDescriptor>> = Object.freeze({
   IL: Object.freeze({
@@ -163,25 +133,25 @@ export const COUNTRY_REGISTRY: Readonly<Record<GameCountry, CountryDescriptor>> 
     database: Object.freeze({
       defaultSkipNetwork: false,
       supportsRemoteFallback: true,
-      fuzzyStrategy: "hebrew_final_letters",
+      fuzzyStrategy: IL_MANIFEST.fuzzyStrategy,
       supportsLatinCaseFallback: true,
-      hasBundledOfflineCoreDataset: true,
-      supportsIdleDatasetPrefetch: IL_BOOT.prefetch,
+      hasBundledOfflineCoreDataset: IL_MANIFEST.offlinePackPolicy === "default",
+      supportsIdleDatasetPrefetch: IL_MANIFEST.idlePrefetchEligible,
     }),
     loadDb: async () => (await import("./loadIlNamesDb")).loadIlNamesDbData(),
     loadTable: async () => (await import("./loadIlNamesDb")).loadIlNamesDbTable(),
     insights: Object.freeze({
       available: true,
-      sourceNameKey: "iIlS",
-      shortNameKey: "iIlN",
-      yearRange: "1949–2024",
-      metricKind: "residents",
-      hasSectors: true,
+      sourceNameKey: IL_MANIFEST.insights.sourceNameKey,
+      shortNameKey: IL_MANIFEST.insights.shortNameKey,
+      yearRange: IL_MANIFEST.insights.yearRange,
+      metricKind: IL_MANIFEST.insights.metricKind,
+      hasSectors: IL_MANIFEST.insights.tupleLayout === "sectors",
       hebrewDefiniteArticlePrefix: true,
-      shareTriviaKey: "iShIl",
-      totalBadgeKey: "iTIl",
-      packedLayout: "il_sectors",
-      decadeSpecs: IL_DECADE_SPECS,
+      shareTriviaKey: IL_MANIFEST.insights.shareTriviaKey,
+      totalBadgeKey: IL_MANIFEST.insights.totalBadgeKey,
+      tupleLayout: IL_MANIFEST.insights.tupleLayout,
+      decadeSpecs: IL_MANIFEST.insights.decadeSpecs,
     }),
     ui: Object.freeze({
       flag: IL_BOOT.flag,
@@ -258,25 +228,25 @@ export const COUNTRY_REGISTRY: Readonly<Record<GameCountry, CountryDescriptor>> 
     database: Object.freeze({
       defaultSkipNetwork: true,
       supportsRemoteFallback: false,
-      fuzzyStrategy: "none",
+      fuzzyStrategy: US_MANIFEST.fuzzyStrategy,
       supportsLatinCaseFallback: false,
-      hasBundledOfflineCoreDataset: false,
-      supportsIdleDatasetPrefetch: US_BOOT.prefetch,
+      hasBundledOfflineCoreDataset: US_MANIFEST.offlinePackPolicy === "default",
+      supportsIdleDatasetPrefetch: US_MANIFEST.idlePrefetchEligible,
     }),
     loadDb: async () => (await import("./usa/loadUsaNamesDb")).loadUsaNamesDbData(),
     loadTable: async () => (await import("./usa/loadUsaNamesDb")).loadUsaNamesDbTable(),
     insights: Object.freeze({
       available: true,
-      sourceNameKey: "iUsS",
-      shortNameKey: "iUsN",
-      yearRange: "1880–2025",
-      metricKind: "births",
-      hasSectors: false,
+      sourceNameKey: US_MANIFEST.insights.sourceNameKey,
+      shortNameKey: US_MANIFEST.insights.shortNameKey,
+      yearRange: US_MANIFEST.insights.yearRange,
+      metricKind: US_MANIFEST.insights.metricKind,
+      hasSectors: US_MANIFEST.insights.tupleLayout === "sectors",
       hebrewDefiniteArticlePrefix: false,
-      shareTriviaKey: "iShUs",
-      totalBadgeKey: "iTUs",
-      packedLayout: "us_births",
-      decadeSpecs: US_DECADE_SPECS,
+      shareTriviaKey: US_MANIFEST.insights.shareTriviaKey,
+      totalBadgeKey: US_MANIFEST.insights.totalBadgeKey,
+      tupleLayout: US_MANIFEST.insights.tupleLayout,
+      decadeSpecs: US_MANIFEST.insights.decadeSpecs,
     }),
     ui: Object.freeze({
       flag: US_BOOT.flag,

@@ -24,6 +24,7 @@ import {
 import { getLocale, t } from "@/i18n";
 import { recordShardFetch } from "@/telemetry/rumState";
 import { GAME_COUNTRIES } from "@/types";
+import type { InsightsTupleLayout } from "./countryDatasetManifest";
 import { type CountryInsightsDecadeSpec, getCountryDescriptor } from "./countryRegistry";
 import { getNameInsightsShardIndex } from "./nameInsightsShard";
 
@@ -85,9 +86,9 @@ export function getNameInsightsAttribution(country: CountryCode): NameInsightsAt
 }
 
 /**
- * Packed tuple layouts:
- * - il_sectors (16 ints): [male, female, jewish, muslim, christian, druze, peakYearOr0, peakYearCount, ...8 decades 1949-2024]
- * - us_births (19 ints): [male, female, peakYearOr0, peakYearCount, ...15 decades 1880s-2020s]
+ * Packed tuple layouts declared by `COUNTRY_DATASET_MANIFEST`:
+ * - `sectors`: [male, female, jewish, muslim, christian, druze, peakYearOr0, peakYearCount, ...decades]
+ * - `decades-only`: [male, female, peakYearOr0, peakYearCount, ...decades]
  */
 type PackedInsightRow = readonly number[];
 
@@ -234,39 +235,45 @@ function getShardFuzzyIndex(
   return shard.fuzzy;
 }
 
-function unpackInsight(
+export interface InsightUnpackSpec {
+  readonly tupleLayout: InsightsTupleLayout;
+  readonly decadeSpecs: readonly CountryInsightsDecadeSpec[];
+  readonly attribution?: NameInsightsAttribution;
+}
+
+export function unpackInsightTuple(
   canonical: string,
   row: PackedInsightRow,
-  country: CountryCode,
+  spec: InsightUnpackSpec,
+  country?: CountryCode,
 ): NameInsights {
   const male = row[0] ?? 0;
   const female = row[1] ?? 0;
-  const { packedLayout, decadeSpecs } = getCountryDescriptor(country).insights;
-  const attribution = getNameInsightsAttribution(country);
+  const { tupleLayout, decadeSpecs, attribution } = spec;
 
-  if (packedLayout === "us_births") {
+  if (tupleLayout === "decades-only") {
     const peakYearOr0 = row[2] ?? 0;
     const peakYearCount = peakYearOr0 > 0 ? (row[3] ?? 0) : 0;
-    const decades: NameInsightsDecade[] = decadeSpecs.map((spec, idx) => {
-      const { label, shortLabel } = resolveDecadeMeta(spec);
+    const decades: NameInsightsDecade[] = decadeSpecs.map((decadeSpec, idx) => {
+      const { label, shortLabel } = resolveDecadeMeta(decadeSpec);
       return {
         label,
         shortLabel,
-        startYear: spec.startYear,
-        endYear: spec.endYear,
+        startYear: decadeSpec.startYear,
+        endYear: decadeSpec.endYear,
         count: row[4 + idx] ?? 0,
       };
     });
 
     return {
       name: canonical,
-      country,
+      ...(country ? { country } : {}),
       total: male + female,
       gender: { male, female },
       decades,
       peakYear: peakYearOr0 > 0 ? peakYearOr0 : null,
       peakYearCount,
-      attribution,
+      ...(attribution ? { attribution } : {}),
     };
   }
 
@@ -277,28 +284,46 @@ function unpackInsight(
   const peakYearOr0 = row[6] ?? 0;
   const peakYearCount = peakYearOr0 > 0 ? (row[7] ?? 0) : 0;
 
-  const decades: NameInsightsDecade[] = decadeSpecs.map((spec, idx) => {
-    const { label, shortLabel } = resolveDecadeMeta(spec);
+  const decades: NameInsightsDecade[] = decadeSpecs.map((decadeSpec, idx) => {
+    const { label, shortLabel } = resolveDecadeMeta(decadeSpec);
     return {
       label,
       shortLabel,
-      startYear: spec.startYear,
-      endYear: spec.endYear,
+      startYear: decadeSpec.startYear,
+      endYear: decadeSpec.endYear,
       count: row[8 + idx] ?? 0,
     };
   });
 
   return {
     name: canonical,
-    country,
+    ...(country ? { country } : {}),
     total: male + female,
     gender: { male, female },
     sectors: { jewish, muslim, christian, druze },
     decades,
     peakYear: peakYearOr0 > 0 ? peakYearOr0 : null,
     peakYearCount,
-    attribution,
+    ...(attribution ? { attribution } : {}),
   };
+}
+
+function unpackInsight(
+  canonical: string,
+  row: PackedInsightRow,
+  country: CountryCode,
+): NameInsights {
+  const { tupleLayout, decadeSpecs } = getCountryDescriptor(country).insights;
+  return unpackInsightTuple(
+    canonical,
+    row,
+    {
+      tupleLayout,
+      decadeSpecs,
+      attribution: getNameInsightsAttribution(country),
+    },
+    country,
+  );
 }
 
 function resolveInShard(shard: ShardEntry, norm: string, country: CountryCode): FuzzyHit | null {

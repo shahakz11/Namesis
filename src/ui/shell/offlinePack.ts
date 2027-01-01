@@ -3,6 +3,11 @@
  * offline asset pack (`offline-pack.json` -> Workbox runtime caches).
  */
 
+import {
+  COUNTRY_DATASET_MANIFEST,
+  getCountryDatasetAssetMatchers,
+  getCountryDatasetCacheName,
+} from "@/data/countryDatasetManifest";
 import { getCountryDescriptor } from "@/data/countryRegistry";
 import { getLoadedNamesDb, getLoadedNamesTable } from "@/data/namesStore";
 import { getLocale, type UiLocale } from "@/i18n";
@@ -12,13 +17,16 @@ import { isSaveDataEnabled } from "./saveData";
 
 const OFFLINE_PACK_CACHE_PREFIX = "namesis-offline-pack-";
 export const OFFLINE_PACK_MANIFEST_URL = "/offline-pack.json";
-export const US_NAMES_DB_CACHE_NAME = "namesis-names-db-us-v1";
+export const US_NAMES_DB_CACHE_NAME = getCountryDatasetCacheName("US");
 
 const DEFERRED_HE_CHUNK_PATTERN = /\/assets\/deferredHe-[^/]+\.js$/i;
 const DEFERRED_EN_CHUNK_PATTERN = /\/assets\/deferredEn-[^/]+\.js$/i;
-const IL_NAMES_DB_ASSET_PATTERN = /\/assets\/names-db-(?!us-)[^/]+\.(?:js|bin)$/i;
-const US_NAMES_DB_CHUNK_PATTERN = /\/assets\/names-db-us-[^/]+\.js$/i;
-const US_NAMES_DB_BINARY_PATTERN = /\/assets\/names-db-us-[^/]+\.bin$/i;
+const IL_DATASET_MATCHERS = getCountryDatasetAssetMatchers(COUNTRY_DATASET_MANIFEST.IL);
+const US_DATASET_MATCHERS = getCountryDatasetAssetMatchers(COUNTRY_DATASET_MANIFEST.US);
+const IL_NAMES_DB_ASSET_PATTERN = IL_DATASET_MATCHERS.anyAssetPattern;
+const US_NAMES_DB_CHUNK_PATTERN = US_DATASET_MATCHERS.chunkPattern;
+const US_NAMES_DB_BINARY_PATTERN =
+  US_DATASET_MATCHERS.binaryPattern ?? US_DATASET_MATCHERS.chunkPattern;
 
 const WARM_BATCH_CONCURRENCY = 4;
 const SW_CONTROLLER_WAIT_TIMEOUT_MS = 2_000;

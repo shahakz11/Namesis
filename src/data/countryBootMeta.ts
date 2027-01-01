@@ -11,9 +11,7 @@
 import { IL_ACTIVE_CONSTRAINT_IDS, US_ACTIVE_CONSTRAINT_IDS } from "@/engine/activeConstraintIds";
 import type { TranslationKey } from "@/i18n";
 import type { ConstraintId } from "@/types";
-import { type GameCountry, resolveGameCountry } from "../../shared/countries";
-
-type CountryKeySlug = "il" | "us";
+import { type GameCountry, resolveGameCountry, SHARED_COUNTRIES } from "../../shared/countries";
 
 interface CountryBootMeta {
   readonly nameCount: number;
@@ -29,14 +27,12 @@ interface CountryBootMeta {
 type BootMetaTuple = readonly [
   nameCount: number,
   constraints: readonly ConstraintId[],
-  prefetch: boolean,
   flag: string,
-  slug: CountryKeySlug,
 ];
 
 const BOOT_META_TUPLES: Readonly<Record<GameCountry, BootMetaTuple>> = {
-  IL: [19_734, IL_ACTIVE_CONSTRAINT_IDS, false, "🇮🇱", "il"],
-  US: [105_940, US_ACTIVE_CONSTRAINT_IDS, true, "🇺🇸", "us"],
+  IL: [19_734, IL_ACTIVE_CONSTRAINT_IDS, "🇮🇱"],
+  US: [105_940, US_ACTIVE_CONSTRAINT_IDS, "🇺🇸"],
 };
 
 const bootMetaCache = new Map<GameCountry, CountryBootMeta>();
@@ -45,12 +41,13 @@ export function getCountryBootMeta(country?: GameCountry | null): CountryBootMet
   const code = resolveGameCountry(country);
   let cached = bootMetaCache.get(code);
   if (!cached) {
-    const [nameCount, constraints, prefetch, flag, slug] = BOOT_META_TUPLES[code];
+    const [nameCount, constraints, flag] = BOOT_META_TUPLES[code];
+    const { slug, idlePrefetchEligible } = SHARED_COUNTRIES[code];
     cached = {
       nameCount,
       constraints,
       constraintSet: new Set<string>(constraints),
-      prefetch,
+      prefetch: idlePrefetchEligible,
       flag,
       shortKey: `country.${slug}.short`,
       badgeKey: `country.${slug}.homeBadge`,

@@ -7,7 +7,7 @@
  */
 
 import { type CountryCode, DEFAULT_COUNTRY_CODE } from "@/types";
-import type { SortedNamesTable } from "./frontCode";
+import type { SortedNamesTable } from "./binaryNamesCodec";
 
 export { type CountryCode, DEFAULT_COUNTRY_CODE, type SortedNamesTable };
 

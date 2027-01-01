@@ -6,18 +6,18 @@
  * compact `NFCB` v1 binary payload is fetched as a hashed static `.bin` asset.
  */
 
-import { IL_NAMES_DB_URL, loadIlNamesDbBinaryInTest } from "virtual:il-names-db";
+import { loadNamesDbBinaryInTest, NAMES_DB_URL } from "virtual:names-db-il";
 import {
   decodeFrontCodedBinaryNames,
   decodeFrontCodedBinaryTable,
   type SortedNamesTable,
-} from "./frontCode";
+} from "./binaryNamesCodec";
 
 async function fetchIlNamesDbBinary(): Promise<Uint8Array> {
-  if (loadIlNamesDbBinaryInTest) {
-    return loadIlNamesDbBinaryInTest();
+  if (loadNamesDbBinaryInTest) {
+    return loadNamesDbBinaryInTest();
   }
-  const response = await fetch(IL_NAMES_DB_URL);
+  const response = await fetch(NAMES_DB_URL);
   if (!response.ok) {
     throw new Error(`Failed to fetch Israel names database: HTTP ${response.status}`);
   }
