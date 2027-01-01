@@ -21,6 +21,7 @@ import {
   Sparkles,
   Trophy,
   Users,
+  Zap,
 } from "lucide";
 import { getCountryMeta } from "@/data/countryMeta";
 import { getCountryCalibration } from "@/engine/calibration";
@@ -49,6 +50,7 @@ import {
 } from "@/types";
 import { announcePolite } from "../announcer";
 import { createPlayerAvatarBadge } from "../components/avatarBadge";
+import { createDailyChallengeComparisonCard } from "../components/dailyChallengeComparison";
 import {
   createKickConfirmationController,
   createStandingsKickControls,
@@ -75,7 +77,7 @@ import { createDailySummaryCard, type PodiumDailyChallengeInfo } from "./podium/
 import { createHighlightsGrid } from "./podium/highlightsGrid";
 import { createInstallPromptCard } from "./podium/installPromptCard";
 import { createPodiumInsightsController } from "./podium/podiumInsightsController";
-import { createPodiumShare } from "./podium/podiumShare";
+import { createPodiumShare, type PodiumSoloChallengeInfo } from "./podium/podiumShare";
 import { buildRoundRecapAccordion } from "./podium/roundRecapAccordion";
 
 export type { PodiumDailyChallengeInfo };
@@ -106,6 +108,7 @@ interface PodiumOptions {
   isNewRarestName?: boolean;
   soloMatchRarestName?: SoloRarestNameRecord | null;
   dailyChallenge?: PodiumDailyChallengeInfo | null;
+  soloChallenge?: PodiumSoloChallengeInfo | null;
   /** Suppress mount-time fanfare audio and confetti (e.g. during live UI language switch). */
   suppressCelebration?: boolean;
   installMode?: PwaInstallMode;
@@ -284,6 +287,7 @@ export function createPodiumScreen(
   }
 
   const dailyChallenge = options.dailyChallenge ?? null;
+  const soloChallenge = soloMode && !dailyChallenge ? (options.soloChallenge ?? null) : null;
   const activeUiLocale = options.locale ?? getLocale();
   const country = room.settings.country ?? DEFAULT_COUNTRY_CODE;
   const isArchiveDaily = Boolean(dailyChallenge?.isArchive);
@@ -320,10 +324,12 @@ export function createPodiumScreen(
     el(
       "div",
       {
+        id: soloChallenge ? "podium-solo-seed-badge" : undefined,
         className:
           "inline-flex items-center gap-2 px-4 py-1.5 rounded-full bg-amber-400/15 border border-amber-400/40 text-amber-200 text-xs font-bold",
+        dataset: soloChallenge ? { soloSeed: soloChallenge.seed } : undefined,
       },
-      icon(dailyChallenge ? Calendar : Trophy, "w-4 h-4 text-amber-300"),
+      icon(dailyChallenge ? Calendar : soloChallenge ? Zap : Trophy, "w-4 h-4 text-amber-300"),
       dailyChallenge
         ? el(
             "span",
@@ -332,7 +338,18 @@ export function createPodiumScreen(
             el("bdi", { attrs: { dir: "ltr" }, text: `#${dailyChallenge.puzzleNumber}` }),
             t("podium.roundsBullet", { count: room.settings.roundsCount }),
           )
-        : el("span", { text: t("podium.gameOverRounds", { count: room.settings.roundsCount }) }),
+        : soloChallenge
+          ? el(
+              "span",
+              {},
+              t("podium.soloSeedPrefix", { count: room.settings.roundsCount }),
+              el("bdi", {
+                className: "font-mono",
+                attrs: { dir: "ltr" },
+                text: `#${soloChallenge.seed}`,
+              }),
+            )
+          : el("span", { text: t("podium.gameOverRounds", { count: room.settings.roundsCount }) }),
     ),
     headerHeading,
   );
@@ -348,8 +365,18 @@ export function createPodiumScreen(
     isNewBestScore: options.isNewBestScore,
     soloMatchRarestName: options.soloMatchRarestName,
     dailyChallenge,
+    soloChallenge,
     onNotify: callbacks.onNotify,
   });
+
+  const soloChallengeComparisonCard = soloChallenge?.challenger
+    ? createDailyChallengeComparisonCard({
+        id: "podium-solo-challenge-comparison",
+        playerScore: localPlayerInitial?.score ?? 0,
+        targetScore: soloChallenge.challenger.targetScore,
+        challengerName: soloChallenge.challenger.challengerName,
+      })
+    : null;
 
   const dailySummary = createDailySummaryCard({
     dailyChallenge,
@@ -986,13 +1013,71 @@ export function createPodiumScreen(
       })
     : null;
 
+  const soloChallengeShareCard =
+    soloChallenge && podiumShare.shareRow
+      ? el(
+          "section",
+          {
+            id: "podium-solo-challenge-card",
+            className: "glass-card rounded-3xl p-4 sm:p-5 space-y-3 border border-indigo-400/25",
+            attrs: { "aria-label": t("podium.soloShareHeading") },
+            dataset: {
+              soloSeed: soloChallenge.seed,
+              soloTargetScore: String(localPlayerInitial?.score ?? 0),
+            },
+          },
+          el(
+            "div",
+            { className: "flex flex-col sm:flex-row sm:items-center justify-between gap-2" },
+            el(
+              "div",
+              { className: "space-y-0.5 text-start" },
+              el("h2", {
+                className: "text-base sm:text-lg font-black text-white",
+                text: t("podium.soloShareHeading"),
+              }),
+              el("p", {
+                className: "text-xs sm:text-sm text-slate-300",
+                text: t("podium.soloShareSubtitle", { count: room.settings.roundsCount }),
+              }),
+            ),
+            el(
+              "div",
+              {
+                id: "podium-solo-challenge-meta-pill",
+                className:
+                  "inline-flex items-center gap-1.5 self-start sm:self-center px-3 py-1 rounded-full bg-amber-400/15 border border-amber-400/35 text-amber-200 text-xs font-bold tabular-nums shrink-0",
+              },
+              el("span", { text: t("podium.soloSeedPillPrefix") }),
+              el("bdi", {
+                className: "font-mono",
+                attrs: { dir: "ltr" },
+                text: `#${soloChallenge.seed}`,
+              }),
+              el("span", {
+                className: "text-amber-300/60",
+                attrs: { "aria-hidden": "true" },
+                text: "•",
+              }),
+              el("span", {
+                text: t("podium.soloTargetPill", {
+                  score: formatNumber(localPlayerInitial?.score ?? 0),
+                }),
+              }),
+            ),
+          ),
+          podiumShare.shareRow.element,
+          podiumShare.shareImageBtnWrapper,
+        )
+      : null;
+
   const actionsCard = isHost
     ? el(
         "section",
         { className: "space-y-3 pt-1" },
         reactionTray?.element ?? null,
-        podiumShare.shareImageBtnWrapper,
-        podiumShare.shareRow?.element ?? null,
+        soloChallengeShareCard ?? podiumShare.shareImageBtnWrapper,
+        soloChallengeShareCard ? null : (podiumShare.shareRow?.element ?? null),
         playNextUnplayedBtn,
         dailyHubBtn,
         el(
@@ -1052,6 +1137,7 @@ export function createPodiumScreen(
     dailySummary.element,
     podiumTabBar,
     podiumGrid,
+    soloChallengeComparisonCard,
     highlightsGrid,
     podiumInsights.slot,
     soloCareerStrip,

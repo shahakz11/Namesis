@@ -1095,6 +1095,15 @@ export function createScreenRouter(deps: ScreenRouterDeps) {
               ? state.lastSoloMatchRarest
               : undefined,
           dailyChallenge: resolvedDailyPodiumInfo,
+          soloChallenge:
+            state.isSoloSession && !state.activeDailyChallenge && state.activeSoloChallenge
+              ? {
+                  seed: state.activeSoloChallenge.seed,
+                  roundsCount: state.activeSoloChallenge.roundsCount,
+                  constraintMode: state.activeSoloChallenge.constraintMode,
+                  challenger: state.activeSoloChallenge.challenger ?? null,
+                }
+              : null,
           suppressCelebration: shouldSuppressCelebration,
           installMode: services.pwaInstall.getState().mode,
           showInstallPrompt: services.pwaInstall.getState().canShowPodiumPrompt,

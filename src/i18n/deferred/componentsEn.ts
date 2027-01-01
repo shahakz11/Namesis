@@ -205,6 +205,19 @@ export const deferredComponentsEn = {
   "dailyBanner.completedSubtitle":
     "You already completed this challenge • Click to compare results",
 
+  // Solo Challenge invite banner (deferred component)
+  "soloBanner.headingPrefix": "Solo Challenge",
+  "soloBanner.fromConnector": " from ",
+  "soloBanner.invitedHeading": "You're invited to a Solo Challenge",
+  "soloBanner.ariaFrom": "Solo Challenge from {name} — target {score} points",
+  "soloBanner.ariaInvited": "Solo Challenge invitation — target {score} points",
+  "soloBanner.subtitle": "{rounds} rounds • {mode} • Seed ",
+  "soloBanner.acceptBtn": "Play Challenge",
+  "soloBanner.modeClassic": "Classic",
+  "soloBanner.modeSpicy": "Spicy",
+  "soloBanner.modeNone": "No Constraints",
+  "soloBanner.invalidLink": "This Solo challenge link is invalid or incomplete",
+
   // Daily Challenge head-to-head comparison card (deferred component)
   "dailyComp.winChallengerPrefix": "You beat ",
   "dailyComp.winChallengerSuffix": "!",

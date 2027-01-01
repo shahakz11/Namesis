@@ -369,6 +369,7 @@ export function createSessionController(shell: AppShellContext): SessionControll
     joinExistingRoom: lifecycle.joinExistingRoom,
     startDailyChallengeSession: lifecycle.startDailyChallengeSession,
     acceptDailyChallenge: lifecycle.acceptDailyChallenge,
+    acceptSoloChallenge: lifecycle.acceptSoloChallenge,
     requestRoomExit: lifecycle.requestRoomExit,
     openInviteModalForCurrentRoom: moderation.openInviteModalForCurrentRoom,
     openBlockedPlayersModalForCurrentRoom: moderation.openBlockedPlayersModalForCurrentRoom,

@@ -2,6 +2,7 @@ import { CANONICAL_ORIGIN } from "@/config/site";
 import { getCountryMeta } from "@/data/countryMeta";
 import type { NameInsights } from "@/data/nameInsights";
 import { getLocale, tLocale } from "@/i18n";
+import { buildSoloChallengeUrl, extractSoloChallengeFromUrl } from "@/network/soloChallengeUrl";
 import {
   buildCountryShareUrl,
   buildDailyChallengeUrl,
@@ -131,6 +132,7 @@ export function normalizeShareUrl(
   rawUrl: string,
   options?: {
     preserveDailyParams?: boolean;
+    preserveSoloChallengeParams?: boolean;
     country?: GameCountry;
     locale?: UiLocale | string | null;
   },
@@ -175,6 +177,19 @@ export function normalizeShareUrl(
     }
   }
 
+  if (options?.preserveSoloChallengeParams && parsed.search) {
+    const soloParams = extractSoloChallengeFromUrl(trimmed);
+    if (soloParams) {
+      const normalizedExplicitLocale =
+        typeof options.locale === "string" ? options.locale.trim().toLowerCase() : "";
+      const explicitLocale = isValidUiLocale(normalizedExplicitLocale)
+        ? normalizedExplicitLocale
+        : null;
+      const effectiveLocale = explicitLocale ?? extractLocaleFromUrl(trimmed);
+      return buildSoloChallengeUrl(baseUrl, soloParams, effectiveLocale) ?? baseUrl;
+    }
+  }
+
   return buildCountryShareUrl(baseUrl, options?.country, options?.locale) ?? baseUrl;
 }
 
@@ -198,6 +213,7 @@ export function formatShareSummary(
   const resolvedLocale: UiLocale = explicitLocale ?? DEFAULT_UI_LOCALE;
   const numberLocale = explicitLocale ? getNumberLocale(explicitLocale) : cal.locale;
   const cleanShareUrl = normalizeShareUrl(shareUrl, {
+    preserveSoloChallengeParams: Boolean(options?.soloMode),
     country: cal.country,
     locale: explicitLocale,
   });

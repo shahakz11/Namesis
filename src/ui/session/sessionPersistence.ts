@@ -28,6 +28,7 @@ interface SessionPersistenceDeps {
     | "hostNickname"
     | "localPlayerId"
     | "activeDailyChallenge"
+    | "activeSoloChallenge"
     | "hasPersistedSoloDailyCheckpoint"
     | "restoredCheckpointOutcomes"
   >;
@@ -183,6 +184,20 @@ export function createSessionPersistence(deps: SessionPersistenceDeps) {
           room: state.room,
           roundRemainingMs: remainingMs,
           completedRoundOutcomes,
+          ...(state.activeSoloChallenge
+            ? {
+                soloChallenge: {
+                  seed: state.activeSoloChallenge.seed,
+                  country: state.activeSoloChallenge.country,
+                  roundsCount: state.activeSoloChallenge.roundsCount,
+                  constraintMode: state.activeSoloChallenge.constraintMode,
+                  constraints: [...state.activeSoloChallenge.constraints],
+                  ...(state.activeSoloChallenge.challenger
+                    ? { challenger: state.activeSoloChallenge.challenger }
+                    : {}),
+                },
+              }
+            : {}),
           savedAt,
         });
     state.hasPersistedSoloDailyCheckpoint = saved;
