@@ -1,7 +1,7 @@
 {
   "displayName": "[Namesis] Readiness Check HTTP 503 Failures",
   "documentation": {
-    "content": "The `/api/ready` endpoint on Cloud Run service `namesis` (`europe-west3`, project `famous-continuum-5c43l`) logged HTTP 503 `SERVICE_UNAVAILABLE` readiness failures.\n\nInspect Cloud Logging: https://console.cloud.google.com/logs/query;query=resource.type%3D%22cloud_run_revision%22%0Aresource.labels.service_name%3D%22namesis%22%0AjsonPayload.event%3D%22ready.check%22%0AjsonPayload.status%3D503?project=famous-continuum-5c43l",
+    "content": "The `/api/ready` endpoint on Cloud Run service `namesis` (`europe-west3`, project `famous-continuum-5c43l`) logged HTTP 503 `SERVICE_UNAVAILABLE` readiness failures.\n\nRunbook: [docs/runbooks/ready-503-failures.md](https://github.com/shahakz11/Namesis/blob/main/docs/runbooks/ready-503-failures.md)\n\nInspect Cloud Logging: https://console.cloud.google.com/logs/query;query=resource.type%3D%22cloud_run_revision%22%0Aresource.labels.service_name%3D%22namesis%22%0AjsonPayload.event%3D%22ready.check%22%0AjsonPayload.status%3D503?project=famous-continuum-5c43l",
     "mimeType": "text/markdown"
   },
   "userLabels": {
