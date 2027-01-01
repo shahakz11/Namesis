@@ -60,7 +60,8 @@ export interface RumShardEventPayload {
 
 export type RumTransportRole = "host" | "client";
 export type RumTransportMode = "local" | "relay" | "peer";
-export type RumTransportRttMetric = "heartbeat" | "relay";
+export type RumTransportRttMetric =
+  "heartbeat" | "relay" | "relay_poll" | "relay_write" | "relay_error";
 
 export interface RumTransportRttEventPayload {
   readonly kind: "transport_rtt";
@@ -149,6 +150,9 @@ export const VALID_TRANSPORT_MODES: ReadonlySet<string> = new Set<RumTransportMo
 export const VALID_TRANSPORT_RTT_METRICS: ReadonlySet<string> = new Set<RumTransportRttMetric>([
   "heartbeat",
   "relay",
+  "relay_poll",
+  "relay_write",
+  "relay_error",
 ]);
 
 export const SAFE_SESSION_ID_REGEX = /^[A-Za-z0-9_-]{8,64}$/;

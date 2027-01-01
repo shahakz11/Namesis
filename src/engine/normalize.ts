@@ -16,9 +16,8 @@ const GERSHAYIM_REGEX = /[״“”„‟]/g;
 const GERESH_REGEX = /[׳‘’‚‛]/g;
 const DASH_REGEX = /[־–—‒―]/g;
 
-const US_DIACRITIC_REGEX = /[\u0300-\u036f]/g;
-const US_APOSTROPHE_REGEX = /[׳‘’‚‛ʼ]/g;
-const US_DASH_REGEX = /[־‐‑‒–—―]/g;
+const LATIN_APOSTROPHE_REGEX = /[׳‘’‚‛ʼ]/g;
+const LATIN_DASH_REGEX = /[־‐‑‒–—―]/g;
 const US_SEPARATOR_REGEX = /[\s\-']/g;
 const VALID_ENGLISH_NAME_REGEX = /^[A-Za-z]{2,15}$/;
 const NON_ENGLISH_CHAR_REGEX = /[^A-Za-z\s\-']/;
@@ -28,12 +27,45 @@ const NON_HEBREW_CHAR_REGEX = /[^\u05D0-\u05EA\s\-"']/;
 
 const COMBINING_MARKS_REGEX = /[\u0300-\u036f]/g;
 
+const NON_NFD_LATIN_FOLD_MAP: Readonly<Record<string, string>> = Object.freeze({
+  æ: "ae",
+  Æ: "AE",
+  œ: "oe",
+  Œ: "OE",
+  ø: "o",
+  Ø: "O",
+  ł: "l",
+  Ł: "L",
+  ß: "ss",
+  ẞ: "SS",
+  ð: "d",
+  Ð: "D",
+  þ: "th",
+  Þ: "TH",
+  đ: "d",
+  Đ: "D",
+});
+
 const MAX_NAME_LENGTH = 30;
 const MIN_NAME_LETTERS = 2;
 const US_MAX_NAME_LETTERS = 15;
+const DEFAULT_LATIN_SEPARATORS: readonly string[] = Object.freeze([" ", "-", "'"]);
+const HEBREW_SEPARATORS: readonly string[] = Object.freeze([" ", "-", "'", '"']);
 
-export interface CountryNormalizer {
-  readonly country: CountryCode;
+type NormalizerScript = "hebrew" | "latin";
+type LatinCanonicalMode = "nfc" | "ascii-compact";
+
+interface NormalizerScriptLabels {
+  readonly en: string;
+  readonly he: string;
+}
+
+export interface CountryNormalizer<TCountry extends string = CountryCode> {
+  readonly country: TCountry;
+  readonly script: NormalizerScript;
+  readonly scriptLabels: NormalizerScriptLabels;
+  readonly preservesSeparators: boolean;
+  readonly allowedSeparators: readonly string[];
   readonly maxRawLength: number;
   readonly minLetters: number;
   readonly maxLetters: number;
@@ -47,6 +79,18 @@ export interface CountryNormalizer {
     exactLookup: (variant: string) => T | null | undefined,
     fuzzyLookup?: (variant: string) => T | null | undefined,
   ): T | null;
+}
+
+interface LatinNormalizerConfig<TCountry extends string = CountryCode> {
+  readonly country: TCountry;
+  readonly canonicalMode: LatinCanonicalMode;
+  readonly preserveSeparators?: boolean;
+  readonly allowedSeparators?: readonly string[];
+  readonly minLetters?: number;
+  readonly maxLetters?: number;
+  readonly maxRawLength?: number;
+  readonly foldNonNfdLetters?: boolean;
+  readonly scriptLabels?: NormalizerScriptLabels;
 }
 
 /**
@@ -211,6 +255,28 @@ export function isValidHebrewName(input: string): boolean {
 }
 
 /**
+ * Folds non-NFD Latin ligatures and stroked/special letters (`æ`, `œ`, `ø`, `ł`,
+ * `ß`, `ð`, `þ`, `đ`, plus uppercase forms) to their deterministic ASCII equivalents.
+ *
+ * Returns the input string unchanged without allocation when no non-NFD letter is present.
+ */
+function foldNonNfdLatinChars(input: string): string {
+  let out = "";
+  let last = 0;
+  for (let i = 0; i < input.length; i += 1) {
+    if (input.charCodeAt(i) < 128) continue;
+    const ch = input.charAt(i);
+    const mapped = NON_NFD_LATIN_FOLD_MAP[ch];
+    if (mapped !== undefined) {
+      out += input.slice(last, i) + mapped;
+      last = i + 1;
+    }
+  }
+  if (last === 0) return input;
+  return last < input.length ? out + input.slice(last) : out;
+}
+
+/**
  * Normalizes a Latin/English first name: Unicode NFC, trims whitespace,
  * normalizes dashes and curly apostrophes, collapses internal spaces,
  * and tightens spacing around hyphens.
@@ -219,15 +285,16 @@ export function normalizeLatinName(input: string): string {
   return stripInvisibleBidiMarks(input)
     .normalize("NFC")
     .trim()
-    .replace(DASH_REGEX, "-")
-    .replace(GERESH_REGEX, "'")
+    .replace(LATIN_DASH_REGEX, "-")
+    .replace(LATIN_APOSTROPHE_REGEX, "'")
     .replace(/\s+/g, " ")
     .replace(/\s*-\s*/g, "-");
 }
 
 /**
- * Folds a Latin name to lowercase ASCII by stripping combining diacritical marks
- * (e.g. "Zoë" -> "zoe", "José" -> "jose", "MARY" -> "mary").
+ * Folds a Latin name to lowercase ASCII by folding non-NFD Latin ligatures/letters
+ * and stripping combining diacritical marks
+ * (e.g. "Zoë" -> "zoe", "José" -> "jose", "Lætitia" -> "laetitia", "Weiß" -> "weiss").
  */
 export function foldLatinForMatching(input: string): string {
   const str = String(input ?? "");
@@ -235,7 +302,10 @@ export function foldLatinForMatching(input: string): string {
   for (let i = 0; i < str.length; i += 1) {
     const code = str.charCodeAt(i);
     if (code >= 128) {
-      return str.normalize("NFD").replace(COMBINING_MARKS_REGEX, "").toLowerCase();
+      return foldNonNfdLatinChars(str)
+        .normalize("NFD")
+        .replace(COMBINING_MARKS_REGEX, "")
+        .toLowerCase();
     }
     if (code >= 65 && code <= 90) {
       hasUpper = true;
@@ -266,14 +336,18 @@ export function latinLettersOnly(normalizedName: string): string {
   return hasUpper ? str.toLowerCase() : str;
 }
 
-function foldEnglishDiacriticsAndPunctuation(input: string): string {
-  return stripInvisibleBidiMarks(input)
-    .trim()
-    .replace(/\s+/g, " ")
+function foldLatinDiacriticsAndPunctuation(input: string, foldNonNfd: boolean): string {
+  const cleaned = stripInvisibleBidiMarks(input).trim().replace(/\s+/g, " ");
+  const preFolded = foldNonNfd ? foldNonNfdLatinChars(cleaned) : cleaned;
+  return preFolded
     .normalize("NFD")
-    .replace(US_DIACRITIC_REGEX, "")
-    .replace(US_APOSTROPHE_REGEX, "'")
-    .replace(US_DASH_REGEX, "-");
+    .replace(COMBINING_MARKS_REGEX, "")
+    .replace(LATIN_APOSTROPHE_REGEX, "'")
+    .replace(LATIN_DASH_REGEX, "-");
+}
+
+function foldEnglishDiacriticsAndPunctuation(input: string): string {
+  return foldLatinDiacriticsAndPunctuation(input, false);
 }
 
 /**
@@ -310,8 +384,201 @@ export function isValidEnglishName(input: string): boolean {
   return VALID_ENGLISH_NAME_REGEX.test(norm);
 }
 
+function escapeCharClassToken(sep: string, allowWhitespaceClass: boolean): string {
+  if (sep === " ") return allowWhitespaceClass ? "\\s" : " ";
+  return sep.replace(/[\\\]^-]/g, "\\$&");
+}
+
+function buildLatinSeparatorRegexes(allowedSeparators: readonly string[]): {
+  invalidCharRegex: RegExp;
+  stripSeparatorRegex: RegExp;
+  validSegmentedRegex: RegExp;
+} {
+  if (allowedSeparators.length === 0) {
+    return {
+      invalidCharRegex: /[^A-Za-z]/,
+      stripSeparatorRegex: /[\s\-']/g,
+      validSegmentedRegex: /^[A-Za-z]+$/,
+    };
+  }
+  const invalidClass = allowedSeparators.map((s) => escapeCharClassToken(s, true)).join("");
+  const strictClass = allowedSeparators.map((s) => escapeCharClassToken(s, false)).join("");
+  return {
+    invalidCharRegex: new RegExp(`[^A-Za-z${invalidClass}]`),
+    stripSeparatorRegex: new RegExp(`[${invalidClass}]`, "g"),
+    validSegmentedRegex: new RegExp(`^[A-Za-z]+(?:[${strictClass}][A-Za-z]+)*$`),
+  };
+}
+
+/**
+ * Factory creating a pure `CountryNormalizer` for Latin-script registries.
+ *
+ * - `"ascii-compact"` mode (e.g. US SSA): NFD diacritic folding, separator stripping,
+ *   and Title-Case canonicalization.
+ * - `"nfc"` mode (e.g. European / bilingual registries): Unicode NFC preservation,
+ *   optional separator preservation, non-NFD ligature/letter folding, and multi-stage
+ *   resolution (exact NFC -> bidirectional space/hyphen exact -> diacritic-and-ligature-folded fuzzy).
+ */
+export function createLatinNormalizer<TCountry extends string = CountryCode>(
+  config: LatinNormalizerConfig<TCountry>,
+): CountryNormalizer<TCountry> {
+  const isNfc = config.canonicalMode === "nfc";
+  const preservesSeparators = config.preserveSeparators ?? isNfc;
+  const allowedSeparators = Object.freeze(
+    config.allowedSeparators ? [...config.allowedSeparators] : [...DEFAULT_LATIN_SEPARATORS],
+  );
+  const minLetters = config.minLetters ?? MIN_NAME_LETTERS;
+  const maxRawLength = config.maxRawLength ?? MAX_NAME_LENGTH;
+  const maxLetters = config.maxLetters ?? (isNfc ? maxRawLength : US_MAX_NAME_LETTERS);
+  const foldNonNfdLetters = config.foldNonNfdLetters ?? isNfc;
+  const scriptLabels: NormalizerScriptLabels = Object.freeze(
+    config.scriptLabels
+      ? { en: config.scriptLabels.en, he: config.scriptLabels.he }
+      : isNfc
+        ? { en: "Latin", he: "בלטינית" }
+        : { en: "English", he: "באנגלית" },
+  );
+
+  const { invalidCharRegex, stripSeparatorRegex, validSegmentedRegex } =
+    buildLatinSeparatorRegexes(allowedSeparators);
+
+  if (!isNfc) {
+    const normalizeCompact = (input: string): string => {
+      const folded = foldLatinDiacriticsAndPunctuation(input, foldNonNfdLetters);
+      const stripped = preservesSeparators ? folded : folded.replace(stripSeparatorRegex, "");
+      if (!stripped) return "";
+      return stripped.charAt(0).toUpperCase() + stripped.slice(1).toLowerCase();
+    };
+
+    const hasInvalidCompactChars = (input: string): boolean =>
+      invalidCharRegex.test(foldLatinDiacriticsAndPunctuation(input, foldNonNfdLetters));
+
+    const lettersOnlyCompact = (normalizedName: string): string =>
+      foldNonNfdLetters
+        ? latinLettersOnly(normalizedName)
+        : foldLatinDiacriticsAndPunctuation(normalizedName, false).replace(stripSeparatorRegex, "");
+
+    const isValidCompact = (input: string): boolean => {
+      const raw = stripInvisibleBidiMarks(input);
+      if (raw.length > maxRawLength) return false;
+      const norm = normalizeCompact(raw);
+      if (!norm) return false;
+      if (!validSegmentedRegex.test(norm)) return false;
+      const letterCount = norm.replace(stripSeparatorRegex, "").length;
+      return letterCount >= minLetters && letterCount <= maxLetters;
+    };
+
+    return Object.freeze({
+      country: config.country,
+      script: "latin" as const,
+      scriptLabels,
+      preservesSeparators,
+      allowedSeparators,
+      maxRawLength,
+      minLetters,
+      maxLetters,
+      normalize: normalizeCompact,
+      toDedupeKey: (input: string) => normalizeCompact(input).toLowerCase(),
+      lettersOnly: lettersOnlyCompact,
+      hasInvalidChars: hasInvalidCompactChars,
+      isValid: isValidCompact,
+      resolve<T>(
+        normalizedName: string,
+        exactLookup: (variant: string) => T | null | undefined,
+        fuzzyLookup?: (variant: string) => T | null | undefined,
+      ): T | null {
+        if (!normalizedName) return null;
+
+        const exactHit = exactLookup(normalizedName);
+        if (exactHit !== null && exactHit !== undefined) {
+          return exactHit;
+        }
+
+        if (fuzzyLookup) {
+          const fuzzyHit = fuzzyLookup(normalizedName.toLowerCase());
+          if (fuzzyHit !== null && fuzzyHit !== undefined) {
+            return fuzzyHit;
+          }
+        }
+
+        return null;
+      },
+    });
+  }
+
+  const normalizeNfc = (input: string): string => {
+    const nfc = normalizeLatinName(input);
+    return preservesSeparators ? nfc : nfc.replace(stripSeparatorRegex, "");
+  };
+
+  const hasInvalidNfcChars = (input: string): boolean =>
+    invalidCharRegex.test(foldLatinDiacriticsAndPunctuation(input, foldNonNfdLetters));
+
+  const isValidNfc = (input: string): boolean => {
+    const norm = normalizeNfc(input);
+    if (!norm || norm.length > maxRawLength) return false;
+    const folded = foldLatinDiacriticsAndPunctuation(norm, foldNonNfdLetters);
+    if (!folded || invalidCharRegex.test(folded)) return false;
+    if (!validSegmentedRegex.test(folded)) return false;
+    const letters = latinLettersOnly(norm);
+    return letters.length >= minLetters && letters.length <= maxLetters;
+  };
+
+  return Object.freeze({
+    country: config.country,
+    script: "latin" as const,
+    scriptLabels,
+    preservesSeparators,
+    allowedSeparators,
+    maxRawLength,
+    minLetters,
+    maxLetters,
+    normalize: normalizeNfc,
+    toDedupeKey: (input: string) => foldLatinForMatching(normalizeNfc(input)),
+    lettersOnly: latinLettersOnly,
+    hasInvalidChars: hasInvalidNfcChars,
+    isValid: isValidNfc,
+    resolve<T>(
+      normalizedName: string,
+      exactLookup: (variant: string) => T | null | undefined,
+      fuzzyLookup?: (variant: string) => T | null | undefined,
+    ): T | null {
+      if (!normalizedName) return null;
+
+      // Stages 1 & 2: exact NFC form first, then bidirectional space <-> hyphen exact variants
+      const variants = getHebrewNameVariants(normalizedName);
+      for (const variant of variants) {
+        const hit = exactLookup(variant);
+        if (hit !== null && hit !== undefined) {
+          return hit;
+        }
+      }
+
+      // Stage 3: diacritic-and-ligature-folded fuzzy lookup across normalized + space/hyphen variants
+      if (fuzzyLookup) {
+        const seen = new Set<string>();
+        for (const variant of variants) {
+          const folded = foldLatinForMatching(variant);
+          if (!folded || seen.has(folded)) continue;
+          seen.add(folded);
+          const hit = fuzzyLookup(folded);
+          if (hit !== null && hit !== undefined) {
+            return hit;
+          }
+        }
+      }
+
+      return null;
+    },
+  });
+}
+
 const IL_NORMALIZER: CountryNormalizer = Object.freeze({
   country: "IL",
+  script: "hebrew",
+  scriptLabels: Object.freeze({ en: "Hebrew", he: "בעברית" }),
+  preservesSeparators: true,
+  allowedSeparators: HEBREW_SEPARATORS,
   maxRawLength: MAX_NAME_LENGTH,
   minLetters: MIN_NAME_LETTERS,
   maxLetters: MAX_NAME_LENGTH,
@@ -329,38 +596,16 @@ const IL_NORMALIZER: CountryNormalizer = Object.freeze({
   },
 });
 
-const US_NORMALIZER: CountryNormalizer = Object.freeze({
+const US_NORMALIZER: CountryNormalizer = createLatinNormalizer({
   country: "US",
-  maxRawLength: MAX_NAME_LENGTH,
+  canonicalMode: "ascii-compact",
+  preserveSeparators: false,
+  allowedSeparators: DEFAULT_LATIN_SEPARATORS,
   minLetters: MIN_NAME_LETTERS,
   maxLetters: US_MAX_NAME_LETTERS,
-  normalize: normalizeEnglishName,
-  toDedupeKey: (input: string) => normalizeEnglishName(input).toLowerCase(),
-  lettersOnly: (normalizedName: string) =>
-    foldEnglishDiacriticsAndPunctuation(normalizedName).replace(US_SEPARATOR_REGEX, ""),
-  hasInvalidChars: hasInvalidEnglishChars,
-  isValid: isValidEnglishName,
-  resolve<T>(
-    normalizedName: string,
-    exactLookup: (variant: string) => T | null | undefined,
-    fuzzyLookup?: (variant: string) => T | null | undefined,
-  ): T | null {
-    if (!normalizedName) return null;
-
-    const exactHit = exactLookup(normalizedName);
-    if (exactHit !== null && exactHit !== undefined) {
-      return exactHit;
-    }
-
-    if (fuzzyLookup) {
-      const fuzzyHit = fuzzyLookup(normalizedName.toLowerCase());
-      if (fuzzyHit !== null && fuzzyHit !== undefined) {
-        return fuzzyHit;
-      }
-    }
-
-    return null;
-  },
+  maxRawLength: MAX_NAME_LENGTH,
+  foldNonNfdLetters: false,
+  scriptLabels: { en: "English", he: "באנגלית" },
 });
 
 const COUNTRY_NORMALIZERS: Readonly<Record<CountryCode, CountryNormalizer>> = Object.freeze({

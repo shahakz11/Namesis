@@ -584,6 +584,92 @@ describe("server/health liveness and readiness handlers", () => {
     });
   });
 
+  it("emits SSE telemetry fields on health.check and ready.check logs when getSseMetrics is provided and omits them when omitted", async () => {
+    const logs: HealthLogRecord[] = [];
+    setHealthLogSinkForTests((_line, record) => {
+      logs.push(record);
+    });
+
+    // Without getSseMetrics: SSE fields are omitted from logs
+    const healthWithoutSse = handleHealthRequest(
+      new Request("http://localhost:8080/api/health", { method: "GET" }),
+    );
+    expect(healthWithoutSse.status).toBe(200);
+    const readyWithoutSse = await handleReadyRequest(
+      new Request("http://localhost:8080/api/ready", { method: "GET" }),
+    );
+    expect(readyWithoutSse.status).toBe(200);
+
+    expect(logs).toHaveLength(2);
+    for (const record of logs) {
+      expect("activeStreams" in record).toBe(false);
+      expect("maxGlobalStreams" in record).toBe(false);
+      expect("maxPerIpStreams" in record).toBe(false);
+      expect("streamUtilizationPercent" in record).toBe(false);
+      expect("sseOpenedStreams" in record).toBe(false);
+      expect("sseGlobalRejections" in record).toBe(false);
+      expect("ssePerIpRejections" in record).toBe(false);
+      expect("sseDrainingRejections" in record).toBe(false);
+      expect("sseDeadSocketCleanups" in record).toBe(false);
+    }
+
+    // With getSseMetrics: SSE fields are emitted on logs without altering HTTP status or JSON body
+    const sseSnapshot = {
+      activeStreams: 12,
+      maxGlobalStreams: 200,
+      maxPerIpStreams: 8,
+      utilizationPercent: 6,
+      openedStreams: 40,
+      globalRejections: 2,
+      perIpRejections: 5,
+      drainingRejections: 1,
+      deadSocketCleanups: 3,
+    };
+
+    const healthWithSse = handleHealthRequest(
+      new Request("http://localhost:8080/api/health", { method: "GET" }),
+      { getSseMetrics: () => sseSnapshot },
+    );
+    expect(healthWithSse.status).toBe(200);
+    const healthBody = (await healthWithSse.json()) as HealthResponseBody;
+    expect(healthBody.ok).toBe(true);
+    expect(healthBody.status).toBe("ok");
+    expect("activeStreams" in healthBody).toBe(false);
+
+    const readyWithSse = await handleReadyRequest(
+      new Request("http://localhost:8080/api/ready", { method: "GET" }),
+      { getSseMetrics: () => sseSnapshot },
+    );
+    expect(readyWithSse.status).toBe(200);
+    const readyBody = (await readyWithSse.json()) as ReadyResponseBody;
+    expect(readyBody.ok).toBe(true);
+    expect(readyBody.status).toBe("ok");
+    expect("activeStreams" in readyBody).toBe(false);
+
+    expect(logs).toHaveLength(4);
+    const expectedSseFields = {
+      activeStreams: 12,
+      maxGlobalStreams: 200,
+      maxPerIpStreams: 8,
+      streamUtilizationPercent: 6,
+      sseOpenedStreams: 40,
+      sseGlobalRejections: 2,
+      ssePerIpRejections: 5,
+      sseDrainingRejections: 1,
+      sseDeadSocketCleanups: 3,
+    };
+    expect(logs[2]).toMatchObject({
+      event: "health.check",
+      status: 200,
+      ...expectedSseFields,
+    });
+    expect(logs[3]).toMatchObject({
+      event: "ready.check",
+      status: 200,
+      ...expectedSseFields,
+    });
+  });
+
   function createMockExternalStore(
     overrides: Partial<BlobStoreLike> & { storeType?: BlobStoreLike["storeType"] } = {},
   ): BlobStoreLike {

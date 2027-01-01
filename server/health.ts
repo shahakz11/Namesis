@@ -47,11 +47,24 @@ interface HealthOperationalCounters extends RelayOperationalCounters {
   readonly telemetryRateLimitEvictions: number;
 }
 
+export interface SseStreamMetricsSnapshot {
+  readonly activeStreams: number;
+  readonly maxGlobalStreams: number;
+  readonly maxPerIpStreams: number;
+  readonly utilizationPercent: number;
+  readonly openedStreams: number;
+  readonly globalRejections: number;
+  readonly perIpRejections: number;
+  readonly drainingRejections: number;
+  readonly deadSocketCleanups: number;
+}
+
 interface HealthHandlerOptions {
   now?: () => number;
   uptimeSeconds?: () => number;
   getStoreMetadata?: () => RoomStoreHealthMetadata | Promise<RoomStoreHealthMetadata>;
   getOperationalCounters?: () => HealthOperationalCounters;
+  getSseMetrics?: () => SseStreamMetricsSnapshot;
   getMemoryUsage?: () => NodeJS.MemoryUsage;
   isDraining?: () => boolean;
   isIndexHtmlReadable?: () => boolean;
@@ -75,6 +88,15 @@ export interface HealthLogRecord {
   readonly maxRooms?: number;
   readonly utilizationPercent?: number;
   readonly counters?: HealthOperationalCounters;
+  readonly activeStreams?: number;
+  readonly maxGlobalStreams?: number;
+  readonly maxPerIpStreams?: number;
+  readonly streamUtilizationPercent?: number;
+  readonly sseOpenedStreams?: number;
+  readonly sseGlobalRejections?: number;
+  readonly ssePerIpRejections?: number;
+  readonly sseDrainingRejections?: number;
+  readonly sseDeadSocketCleanups?: number;
   readonly rssBytes?: number;
   readonly heapUsedBytes?: number;
   readonly draining?: boolean;
@@ -117,6 +139,25 @@ function readProcessMemoryDiagnostics(
 function resolveUptimeSeconds(options?: HealthHandlerOptions): number {
   const rawUptime = options?.uptimeSeconds ? options.uptimeSeconds() : process.uptime();
   return Number.isFinite(rawUptime) ? Math.max(0, Math.floor(rawUptime)) : 0;
+}
+
+function buildSseLogFields(
+  sseMetrics: SseStreamMetricsSnapshot | undefined,
+): Partial<HealthLogRecord> {
+  if (!sseMetrics) {
+    return {};
+  }
+  return {
+    activeStreams: sseMetrics.activeStreams,
+    maxGlobalStreams: sseMetrics.maxGlobalStreams,
+    maxPerIpStreams: sseMetrics.maxPerIpStreams,
+    streamUtilizationPercent: sseMetrics.utilizationPercent,
+    sseOpenedStreams: sseMetrics.openedStreams,
+    sseGlobalRejections: sseMetrics.globalRejections,
+    ssePerIpRejections: sseMetrics.perIpRejections,
+    sseDrainingRejections: sseMetrics.drainingRejections,
+    sseDeadSocketCleanups: sseMetrics.deadSocketCleanups,
+  };
 }
 
 function readOperationalCounters(options?: HealthHandlerOptions): HealthOperationalCounters {
@@ -192,6 +233,7 @@ export default function handleHealthRequest(
     store = getRoomStoreHealthMetadata(nowMs);
   }
   const counters = readOperationalCounters(options);
+  const sseFields = buildSseLogFields(options?.getSseMetrics?.());
   const level: ActiveLogLevel = "info";
 
   healthLogger.emit({
@@ -211,6 +253,7 @@ export default function handleHealthRequest(
     maxRooms: store.maxRooms,
     utilizationPercent: store.utilizationPercent,
     counters,
+    ...sseFields,
   });
 
   const body: HealthResponseBody = {
@@ -262,6 +305,7 @@ export async function handleReadyRequest(
     };
   }
   const counters = readOperationalCounters(options);
+  const sseFields = buildSseLogFields(options?.getSseMetrics?.());
   const memory = readProcessMemoryDiagnostics(options?.getMemoryUsage);
   const draining = options?.isDraining ? options.isDraining() : false;
   const indexHtmlReadable = options?.isIndexHtmlReadable ? options.isIndexHtmlReadable() : true;
@@ -287,6 +331,7 @@ export async function handleReadyRequest(
     maxRooms: store.maxRooms,
     utilizationPercent: store.utilizationPercent,
     counters,
+    ...sseFields,
     rssBytes: memory.rssBytes,
     heapUsedBytes: memory.heapUsedBytes,
     draining,

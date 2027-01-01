@@ -2,7 +2,7 @@
  * Wire protocol constants, PeerJS structural adapters, and BroadcastChannel envelope helpers.
  */
 
-import { classifyErrorKind, reportDiagnostic } from "@/telemetry/diagnostics";
+import { classifyErrorKind } from "@/telemetry/diagnostics";
 import type { ClientToHostMessage, HostToClientMessage } from "@/types";
 import {
   isSafeIdentifier,
@@ -101,6 +101,14 @@ type RelayActionKind =
 
 type HostFailoverAction =
   "host_transfer" | "host_leave" | "host_promotion" | "host_migrating" | "host_migration_resolved";
+
+type TransportErrorStage =
+  | "broadcast_send"
+  | "broadcast_probe"
+  | "peer_send"
+  | "peer_connect"
+  | "peer_init"
+  | "peer_signaling_reconnect";
 
 export interface HostPromotionPayload {
   readonly hostToken: string;
@@ -207,6 +215,12 @@ export type TransportDiagnosticEvent =
       readonly requestId?: string;
     })
   | (TransportDiagnosticBase & {
+      readonly kind: "transport_error";
+      readonly failureStage: TransportErrorStage;
+      readonly errorKind: string;
+      readonly level?: "debug" | "warn" | "error";
+    })
+  | (TransportDiagnosticBase & {
       readonly kind: "heartbeat_rtt";
       readonly rttMs: number;
     })
@@ -225,6 +239,16 @@ interface RelayJsonResult {
   readonly rttMs: number;
   readonly httpStatus?: number;
   readonly requestId?: string;
+  readonly errorCode?: string;
+  readonly errorKind?: string;
+}
+
+const SAFE_RELAY_ERROR_CODE_RE = /^[A-Za-z0-9_-]{1,48}$/;
+
+function sanitizeRelayErrorCode(raw: unknown): string | undefined {
+  if (typeof raw !== "string") return undefined;
+  const trimmed = raw.trim();
+  return SAFE_RELAY_ERROR_CODE_RE.test(trimmed) ? trimmed : undefined;
 }
 
 export function sanitizeRelayRequestId(raw: unknown): string | undefined {
@@ -284,25 +308,59 @@ export async function postRelayJsonWithTiming(
       typeof response.headers?.get === "function"
         ? sanitizeRelayRequestId(response.headers.get("x-request-id"))
         : undefined;
+    let errorCode: string | undefined;
+    if (!response.ok) {
+      try {
+        if (typeof response.text === "function") {
+          const rawText = await response.text();
+          let parsedJson: unknown;
+          let jsonParseError: unknown = null;
+          let hasParsedJson = false;
+          try {
+            parsedJson = JSON.parse(rawText);
+            hasParsedJson = true;
+            if (parsedJson && typeof parsedJson === "object" && !Array.isArray(parsedJson)) {
+              errorCode = sanitizeRelayErrorCode((parsedJson as { error?: unknown }).error);
+            }
+          } catch (parseErr) {
+            jsonParseError = parseErr;
+          }
+          Object.defineProperty(response, "json", {
+            configurable: true,
+            value: () =>
+              hasParsedJson ? Promise.resolve(parsedJson) : Promise.reject(jsonParseError),
+          });
+          Object.defineProperty(response, "text", {
+            configurable: true,
+            value: () => Promise.resolve(rawText),
+          });
+        } else if (typeof response.clone === "function") {
+          const cloned = response.clone();
+          if (typeof cloned.json === "function") {
+            const errBody = (await cloned.json()) as { error?: unknown } | null;
+            if (errBody && typeof errBody === "object" && !Array.isArray(errBody)) {
+              errorCode = sanitizeRelayErrorCode(errBody.error);
+            }
+          }
+        }
+      } catch {
+        // benign-catch: non-JSON or unreadable error response body leaves errorCode undefined
+      }
+    }
     return {
       response,
       rttMs,
       httpStatus: typeof response.status === "number" ? response.status : undefined,
       requestId: responseRequestId ?? clientRequestId,
+      ...(errorCode ? { errorCode } : {}),
     };
   } catch (err) {
     const rttMs = Math.max(0, Date.now() - startedAt);
-    reportDiagnostic("network.relay_post", err, {
-      failureStage: "fetch",
-      transportMode: "relay",
-      errorKind: classifyErrorKind(err),
-      rttMs,
-      requestId: clientRequestId,
-    });
     return {
       response: null,
       rttMs,
       requestId: clientRequestId,
+      errorKind: classifyErrorKind(err),
     };
   }
 }
@@ -520,13 +578,8 @@ export function createDefaultBroadcastChannel(name: string): BroadcastChannelLik
   }
   try {
     return new BroadcastChannel(name) as unknown as BroadcastChannelLike;
-  } catch (err) {
-    reportDiagnostic("network.broadcast_channel", err, {
-      level: "debug",
-      failureStage: "init",
-      transportMode: "broadcast",
-      errorKind: classifyErrorKind(err),
-    });
+  } catch {
+    // benign-catch: BroadcastChannel unavailable in restricted browser contexts
     return null;
   }
 }

@@ -873,6 +873,7 @@ export default defineConfig({
             "assets/storageKeys-*.js",
             "assets/storage-*.js",
             "assets/i18n-*.js",
+            "assets/en-*.js",
             "assets/dom-*.js",
             "assets/announcer-*.js",
             "assets/engineLoaders-*.js",

@@ -34,6 +34,7 @@ import {
   el,
   icon,
   replaceChildrenPreservingFocus,
+  setFieldError,
   shareOrCopy,
   transferFocusIfContained,
 } from "../../dom";
@@ -386,7 +387,7 @@ export function createCustomRuleDrawer(options: CustomRuleDrawerOptions): Custom
     attrs: { hidden: true },
   });
 
-  const showPresetFeedback = (message: string, isError = false): void => {
+  const showPresetFeedback = (message: string, isError = false, isNameFieldError = false): void => {
     transferFocusIfContained(customPresetFeedbackEl, customPresetNameInput, saveCustomPresetBtn);
     delete customPresetFeedbackEl.dataset.presetConflict;
     customPresetFeedbackEl.textContent = message;
@@ -394,6 +395,11 @@ export function createCustomRuleDrawer(options: CustomRuleDrawerOptions): Custom
       ? "text-xs font-semibold text-rose-300"
       : "text-xs font-semibold text-amber-200";
     customPresetFeedbackEl.hidden = !message;
+    setFieldError(
+      customPresetNameInput,
+      "custom-preset-feedback",
+      Boolean(message && isError && isNameFieldError),
+    );
     const normalized = message.trim();
     if (normalized) {
       if (isError) {
@@ -426,6 +432,7 @@ export function createCustomRuleDrawer(options: CustomRuleDrawerOptions): Custom
       attrs: { type: "button" },
       on: { click: onSaveCopy },
     });
+    setFieldError(customPresetNameInput, "custom-preset-feedback", false);
     customPresetFeedbackEl.dataset.presetConflict = "true";
     customPresetFeedbackEl.className =
       "rounded-xl bg-amber-500/10 border border-amber-400/40 p-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs text-amber-100";
@@ -747,6 +754,7 @@ export function createCustomRuleDrawer(options: CustomRuleDrawerOptions): Custom
         );
         return;
       }
+      const isInvalidName = result.reason === "invalid_name";
       const msg =
         result.reason === "limit_reached"
           ? t("lobby.custom.limitReachedError", { max: MAX_SAVED_RULE_PRESETS_PER_COUNTRY })
@@ -755,7 +763,10 @@ export function createCustomRuleDrawer(options: CustomRuleDrawerOptions): Custom
             : result.reason === "empty_rules"
               ? t("lobby.custom.guardrail")
               : t("lobby.custom.invalidNameError");
-      showPresetFeedback(msg, true);
+      showPresetFeedback(msg, true, isInvalidName);
+      if (isInvalidName) {
+        customPresetNameInput.focus();
+      }
       return;
     }
     customPresetNameInput.value = result.saved.name;

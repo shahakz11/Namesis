@@ -494,7 +494,7 @@ describe("src/telemetry/transportDiagnostics", () => {
       kind: "transport_rtt",
       role: "host",
       mode: "relay",
-      metric: "relay",
+      metric: "relay_poll",
       count: 3,
       minMs: 50,
       maxMs: 125,
@@ -571,7 +571,7 @@ describe("src/telemetry/transportDiagnostics", () => {
     expect(__getRumQueueSnapshotForTests()).toHaveLength(1);
     expect(__getRumQueueSnapshotForTests()[0]).toMatchObject({
       kind: "transport_rtt",
-      metric: "relay",
+      metric: "relay_poll",
       count: 1,
       avgMs: 60,
     });
@@ -975,7 +975,7 @@ describe("src/telemetry/transportDiagnostics", () => {
       kind: "transport_rtt",
       role: "client",
       mode: "relay",
-      metric: "relay",
+      metric: "relay_poll",
       count: 20,
       minMs: 10,
       maxMs: 200,
@@ -1456,5 +1456,148 @@ describe("src/telemetry/transportDiagnostics", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it("maps transport_error with roomIdHash and burst throttling, and splits relay_rtt into relay_poll, relay_write, and relay_error buckets", () => {
+    const records: DiagnosticRecord[] = [];
+    registerDiagnosticSink((record) => records.push(record));
+
+    const sendBeacon = vi.fn(() => true);
+    vi.stubGlobal("navigator", { sendBeacon });
+
+    const disposeRum = initRumTelemetry({
+      allowInTest: true,
+      endpoint: "/api/rum",
+      sampleRate: 1,
+      scheduleIdle: () => () => {},
+    });
+    setRumScreenPhase("room", "input");
+
+    let currentMs = 1_000;
+    const bridge = createTransportDiagnosticBridge({
+      throttleWindowMs: 10_000,
+      rttWindowSize: 10,
+      now: () => currentMs,
+      attachLifecycleListeners: false,
+    });
+
+    // 1. transport_error maps cleanly with roomIdHash and obeys 10s burst throttle
+    const errEvent: TransportDiagnosticEvent = {
+      ts: 1_000,
+      role: "client",
+      mode: "peer",
+      hasRoomCode: true,
+      roomIdHash: "r_0123456789abcdef",
+      kind: "transport_error",
+      failureStage: "peer_send",
+      errorKind: "network",
+    };
+    bridge.onDiagnostic(errEvent);
+    bridge.onDiagnostic({ ...errEvent, ts: 2_000 });
+    expect(records).toHaveLength(1);
+    expect(records[0]).toMatchObject({
+      scope: "network.transport.client",
+      level: "warn",
+      errorName: "TransportError",
+      metadata: {
+        failureStage: "peer_send",
+        transportMode: "peer",
+        errorKind: "network",
+        roomIdHash: "r_0123456789abcdef",
+        recoverable: true,
+      },
+    });
+
+    currentMs += 10_001;
+    bridge.onDiagnostic({ ...errEvent, ts: currentMs });
+    expect(records).toHaveLength(2);
+
+    // 2. relay_rtt splits into relay_poll, relay_write, and relay_error independently
+    bridge.onDiagnostic({
+      ts: 10,
+      role: "client",
+      mode: "relay",
+      hasRoomCode: true,
+      kind: "relay_rtt",
+      action: "client_poll",
+      rttMs: 40,
+      ok: true,
+      httpStatus: 200,
+    });
+    bridge.onDiagnostic({
+      ts: 11,
+      role: "client",
+      mode: "relay",
+      hasRoomCode: true,
+      kind: "relay_rtt",
+      action: "client_send",
+      rttMs: 120,
+      ok: true,
+      httpStatus: 200,
+    });
+    bridge.onDiagnostic({
+      ts: 12,
+      role: "client",
+      mode: "relay",
+      hasRoomCode: true,
+      kind: "relay_rtt",
+      action: "client_poll",
+      rttMs: 15,
+      ok: false,
+      httpStatus: 503,
+    });
+    bridge.onDiagnostic({
+      ts: 13,
+      role: "host",
+      mode: "relay",
+      hasRoomCode: true,
+      kind: "relay_rtt",
+      action: "host_transfer",
+      rttMs: 210,
+      ok: true,
+      httpStatus: 200,
+    });
+
+    bridge.flush();
+
+    const summaries = __getRumQueueSnapshotForTests().filter(
+      (entry) => entry.kind === "transport_rtt",
+    );
+    expect(summaries).toHaveLength(4);
+    expect(summaries).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          role: "client",
+          mode: "relay",
+          metric: "relay_poll",
+          count: 1,
+          avgMs: 40,
+        }),
+        expect.objectContaining({
+          role: "client",
+          mode: "relay",
+          metric: "relay_write",
+          count: 1,
+          avgMs: 120,
+        }),
+        expect.objectContaining({
+          role: "client",
+          mode: "relay",
+          metric: "relay_error",
+          count: 1,
+          avgMs: 15,
+        }),
+        expect.objectContaining({
+          role: "host",
+          mode: "relay",
+          metric: "relay_write",
+          count: 1,
+          avgMs: 210,
+        }),
+      ]),
+    );
+
+    bridge.dispose();
+    disposeRum();
   });
 });
