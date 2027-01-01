@@ -1,0 +1,59 @@
+{
+  "maxFileLines": 800,
+  "fileSizes": {
+    "server/apiAdapters.ts": 938,
+    "server/room/clientActions.ts": 1173,
+    "server/room/hostActions.ts": 1230,
+    "server/room/memoryStore.ts": 1269,
+    "server/room/runtimeState.ts": 1098,
+    "server/room/types.ts": 805,
+    "server/socialPreview.ts": 924,
+    "server/store.ts": 815,
+    "src/audio/index.ts": 838,
+    "src/engine/database.ts": 866,
+    "src/engine/scoring.ts": 949,
+    "src/main.ts": 919,
+    "src/network/clientRelayChannel.ts": 895,
+    "src/network/hostPeerChannel.ts": 848,
+    "src/network/hostRelayChannel.ts": 1903,
+    "src/network/statsBackup.ts": 891,
+    "src/types.ts": 893,
+    "src/ui/app.ts": 1363,
+    "src/ui/hostTransportBridge.ts": 1001,
+    "src/ui/modals/dailyHubModal.ts": 1854,
+    "src/ui/modals/statsBackupModal.ts": 802,
+    "src/ui/screens/input.ts": 896,
+    "src/ui/screens/lobby.ts": 1062,
+    "src/ui/screens/lobby/customRuleDrawer.ts": 1285,
+    "src/ui/screens/lobby/hostSettingsPanel.ts": 913,
+    "src/ui/screens/lobby/playerRoster.ts": 1500,
+    "src/ui/screens/podium.ts": 1168,
+    "src/ui/session/lifecycle.ts": 2322,
+    "src/ui/session/roundOrchestrator.ts": 961,
+    "src/ui/session/screenRouter.ts": 1633,
+    "src/ui/shell/headerBar.ts": 824
+  },
+  "cycles": [
+    [
+      "src/engine/dailyRarity.ts",
+      "src/engine/soloSeedFormat.ts",
+      "src/types.ts",
+      "src/typesWire.ts"
+    ],
+    [
+      "src/telemetry/bootBridge.ts",
+      "src/telemetry/diagnostics.ts",
+      "src/telemetry/errorReporter.ts"
+    ],
+    ["src/ui/dom.ts", "src/ui/domFocus.ts"]
+  ],
+  "layerViolations": [
+    "src/telemetry/rum.ts -> src/engine/normalize.ts",
+    "src/telemetry/rumState.ts -> src/engine/normalize.ts",
+    "src/telemetry/transportDiagnostics.ts -> src/network/protocol.ts",
+    "src/telemetry/transportDiagnostics.ts -> src/network/transportHelpers.ts",
+    "src/types.ts -> src/engine/dailyRarity.ts",
+    "src/types.ts -> src/engine/normalize.ts",
+    "src/types.ts -> src/engine/soloSeedFormat.ts"
+  ]
+}
