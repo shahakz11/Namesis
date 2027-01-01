@@ -4,14 +4,22 @@ import {
   type AuthenticatedClientStreamSession,
   type AuthenticatedHostStreamSession,
   authenticateRoomStreamRequest,
+  type BroadcastProjectionTarget,
+  buildBroadcastRoomSyncSnapshot,
   claimHostPromotionForStream,
   loadClientStreamCatchUp,
   loadHostStreamCatchUp,
   MAX_SENDERS_PER_ROOM,
   projectBroadcastEventForClient,
   type RoomApiResult,
+  resolveBroadcastProjectionTarget,
 } from "./room.js";
-import { getRoomEventBus, type RoomEvent, type RoomEventBus } from "./roomEventBus.js";
+import {
+  getRoomEventBus,
+  type RoomBroadcastEvent,
+  type RoomEvent,
+  type RoomEventBus,
+} from "./roomEventBus.js";
 
 export const DEFAULT_SSE_KEEPALIVE_INTERVAL_MS = 20_000;
 export const MAX_STREAM_REQUEST_BODY_BYTES = 16 * 1024;
@@ -76,6 +84,7 @@ function sendJsonError(
 export class RoomStreamManager {
   private readonly rooms = new Map<string, RoomStreamSlot>();
   private readonly activeStreams = new Set<ActiveRoomStream>();
+  private readonly broadcastFrameCache = new WeakMap<RoomBroadcastEvent, Map<string, string>>();
   private readonly keepaliveIntervalMs: number;
   private readonly maxClientsPerRoom: number;
   private readonly eventBusOverride?: RoomEventBus;
@@ -91,6 +100,28 @@ export class RoomStreamManager {
 
   private getEventBus(): RoomEventBus {
     return this.eventBusOverride ?? getRoomEventBus();
+  }
+
+  private getOrFormatBroadcastRoomSyncFrame(
+    event: RoomBroadcastEvent,
+    target: BroadcastProjectionTarget,
+  ): string | null {
+    let eventCache = this.broadcastFrameCache.get(event);
+    if (!eventCache) {
+      eventCache = new Map<string, string>();
+      this.broadcastFrameCache.set(event, eventCache);
+    }
+    const cached = eventCache.get(target.bucketKey);
+    if (cached !== undefined) {
+      return cached;
+    }
+    const roomSync = buildBroadcastRoomSyncSnapshot(event, target.projectionPlayerId);
+    if (!roomSync) {
+      return null;
+    }
+    const frame = formatSseFrame("room_sync", { roomSync });
+    eventCache.set(target.bucketKey, frame);
+    return frame;
   }
 
   getActiveStreamCount(): number {
@@ -500,6 +531,21 @@ export class RoomStreamManager {
           return;
         }
         case "room_broadcast": {
+          if (event.baseRoom) {
+            const target = resolveBroadcastProjectionTarget(
+              event,
+              session.senderId,
+              lastSentVersion,
+            );
+            if (!target) return;
+            const frame = this.getOrFormatBroadcastRoomSyncFrame(event, target);
+            if (frame === null) return;
+            if (target.roomVersion !== null) {
+              lastSentVersion = target.roomVersion;
+            }
+            writeRaw(frame);
+            return;
+          }
           const projected = projectBroadcastEventForClient(
             event,
             session.senderId,

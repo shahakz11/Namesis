@@ -47,10 +47,13 @@ export { clearPresenceCacheForTests } from "./room/runtimeState.js";
 export {
   type AuthenticatedClientStreamSession,
   type AuthenticatedHostStreamSession,
+  type BroadcastProjectionTarget,
+  buildBroadcastRoomSyncSnapshot,
   claimHostPromotionForStream,
   loadClientStreamCatchUp,
   loadHostStreamCatchUp,
   projectBroadcastEventForClient,
+  resolveBroadcastProjectionTarget,
 } from "./room/streamActions.js";
 export {
   type BlobGetWithMetadataResult,

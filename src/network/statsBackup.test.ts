@@ -342,6 +342,38 @@ describe("statsBackup", () => {
     expect(merged.lastCompletedDateKey).toBe("2026-04-04");
   });
 
+  it("preserves a higher historical local or incoming bestStreak when merging two Daily states across 365-day history pruning", () => {
+    const localWithHigherStreak = makeDailyStorage([makeDailyResult("2026-04-01", 310)], {
+      bestStreak: 27,
+    });
+    const incomingWithLowerStreak = makeDailyStorage([makeDailyResult("2026-04-02", 340)], {
+      bestStreak: 9,
+    });
+
+    const mergedLocalWins = mergeDailyChallengeStates(
+      localWithHigherStreak,
+      incomingWithLowerStreak,
+      1_776_000_000_000,
+    );
+    expect(mergedLocalWins.currentStreak).toBe(2);
+    expect(mergedLocalWins.bestStreak).toBe(27);
+
+    const localWithLowerStreak = makeDailyStorage([makeDailyResult("2026-04-01", 310)], {
+      bestStreak: 5,
+    });
+    const incomingWithHigherStreak = makeDailyStorage([makeDailyResult("2026-04-02", 340)], {
+      bestStreak: 42,
+    });
+
+    const mergedIncomingWins = mergeDailyChallengeStates(
+      localWithLowerStreak,
+      incomingWithHigherStreak,
+      1_776_000_000_000,
+    );
+    expect(mergedIncomingWins.currentStreak).toBe(2);
+    expect(mergedIncomingWins.bestStreak).toBe(42);
+  });
+
   it("merges Solo career stats using monotonic maxima and rarest name while preserving schema invariants", () => {
     const local = makeSoloStats({
       gamesPlayed: 10,

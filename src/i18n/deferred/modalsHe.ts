@@ -174,7 +174,10 @@ export const deferredModalsHe = {
   "modals.backup.previewBestStreak": "שיא רצף",
   "modals.backup.previewSoloGames": "משחקי סולו",
   "modals.backup.previewPresets": "ערכות חוקים",
-  "modals.backup.confirmRestoreBtn": "אישור ושחזור",
+  "modals.backup.confirmMergeBtn": "מיזוג ושחזור",
+  "modals.backup.confirmReplaceBtn": "החלף את כל הנתונים",
+  "modals.backup.replaceWarning":
+    "מחליף את הפרופיל המקומי, היסטוריית האתגר היומי, סטטיסטיקת הסולו וערכות החוקים בכל המדינות.",
   "modals.backup.cancelPreviewBtn": "ביטול",
   "modals.backup.restoreSuccess": "הנתונים שוחזרו בהצלחה!",
   "modals.backup.restoreQuotaWarning":
