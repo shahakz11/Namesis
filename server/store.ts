@@ -1,6 +1,26 @@
 import { randomUUID } from "node:crypto";
-import { Redis } from "ioredis";
 import { logRelayDiagnostic, type RelayStoreMode } from "./relayLogger.js";
+import {
+  buildActiveRoomsIndexKey,
+  buildBlobKey,
+  buildRoomIndexKey,
+  CAS_SET_SCRIPT,
+  createDefaultRedisClient,
+  DEFAULT_CLOSED_ROOM_TOMBSTONE_TTL_MS,
+  DELETE_SCRIPT,
+  evalCachedScript,
+  INCR_BY_SCRIPT,
+  isNoScriptError,
+  LIST_SET_SCRIPT,
+  PRUNE_ACTIVE_ROOMS_SCRIPT,
+  parseRoomKey,
+  ROOM_CLIENT_SEGMENT,
+  ROOM_KEY_PREFIX,
+  resolveIndexKeysForKey,
+  resolveKeyTtlMs,
+  resolveListTarget,
+  type TtlConfig,
+} from "./storeRedisHelpers.js";
 
 export interface BlobGetWithMetadataResult {
   data: string;
@@ -48,7 +68,7 @@ export interface BlobStoreLike {
   checkHealth?(): Promise<boolean>;
 }
 
-interface RelayStoreReadiness {
+export interface RelayStoreReadiness {
   readonly ready: boolean;
   readonly activeRooms?: number;
   readonly maxRooms?: number;
@@ -61,12 +81,14 @@ export interface RelayStoreAdapter extends BlobStoreLike {
   readonly isExternal: boolean;
   checkReadiness(): Promise<RelayStoreReadiness>;
   getLastKnownReady?(): boolean;
+  getLastKnownReadiness?(): RelayStoreReadiness;
   close(): Promise<void>;
 }
 
 export interface RedisPipelineLike {
   hget(key: string, field: string): this;
   eval(script: string, numkeys: number, ...args: Array<string | number>): this;
+  evalsha?(sha1: string, numkeys: number, ...args: Array<string | number>): this;
   exec(): Promise<Array<[Error | null, unknown]> | null>;
 }
 
@@ -87,6 +109,7 @@ export interface RedisClientLike {
   hget(key: string, field: string): Promise<string | null>;
   hmget(key: string, ...fields: string[]): Promise<Array<string | null>>;
   eval(script: string, numkeys: number, ...args: Array<string | number>): Promise<unknown>;
+  evalsha?(sha1: string, numkeys: number, ...args: Array<string | number>): Promise<unknown>;
   pipeline?(): RedisPipelineLike;
   publish?(channel: string, message: string): Promise<number>;
   subscribe?(...channels: string[]): Promise<unknown>;
@@ -103,6 +126,9 @@ export interface CreateRedisRelayStoreOptions {
   readonly keyPrefix?: string;
   readonly roomTtlMs?: number;
   readonly idleRoomTtlMs?: number;
+  readonly closedRoomTombstoneTtlMs?: number;
+  readonly maxRooms?: number;
+  readonly activeRoomPruneMaxScan?: number;
   readonly hostOpenRateLimitWindowMs?: number;
   readonly clientRegisterRateWindowMs?: number;
   readonly clientSendRateWindowMs?: number;
@@ -116,340 +142,15 @@ export interface CreateRelayStoreOptions extends CreateRedisRelayStoreOptions {
   readonly fallbackStore: RelayStoreAdapter;
 }
 
-const ROOM_KEY_PREFIX = "room:";
-const ROOM_INBOX_SEGMENT = "inbox:";
-const ROOM_PRESENCE_SEGMENT = "presence:";
-const ROOM_CLIENT_SEGMENT = "client:";
-const ROOM_SNAPSHOT_SEGMENT = "snapshot:";
-const ROOM_OUTBOX_SEGMENT = "outbox:";
-const HOST_OPEN_RATE_LIMIT_PREFIX = "ratelimit:host_open:";
-const CLIENT_REGISTER_RATE_LIMIT_PREFIX = "ratelimit:client_register:";
-const ROOM_REG_IP_RATE_LIMIT_SEGMENT = "ratelimit:reg_ip:";
-const ROOM_SEND_RATE_LIMIT_SEGMENT = "ratelimit:send:";
-
 const DEFAULT_KEY_PREFIX = "namesis:";
 const DEFAULT_ROOM_TTL_MS = 2 * 60 * 60 * 1000;
 const DEFAULT_IDLE_ROOM_TTL_MS = 15 * 60 * 1000;
+const DEFAULT_MAX_ROOMS = 250;
+const DEFAULT_ACTIVE_ROOM_PRUNE_MAX_SCAN = 512;
 const DEFAULT_HOST_OPEN_RATE_LIMIT_WINDOW_MS = 10 * 60 * 1000;
 const DEFAULT_CLIENT_REGISTER_RATE_WINDOW_MS = 60 * 1000;
 const DEFAULT_CLIENT_SEND_RATE_WINDOW_MS = 10 * 1000;
 const DEFAULT_PING_TIMEOUT_MS = 2_000;
-const DEFAULT_COMMAND_TIMEOUT_MS = 5_000;
-
-/**
- * Atomic compare-and-set write with native TTL and per-room Set indexing.
- *
- * KEYS[1]: blob hash key ({v, e})
- * KEYS[2]: optional auxiliary key (idx:client when auxMode=="meta", or meta blob key when auxMode=="client")
- * KEYS[indexStart..#KEYS]: per-room index Set keys to SADD logicalKey into
- *
- * ARGV[1]: string value
- * ARGV[2]: new ETag string
- * ARGV[3]: "always" | "onlyIfNew" | "onlyIfMatch"
- * ARGV[4]: expected ETag (for onlyIfMatch)
- * ARGV[5]: ttlMs (integer > 0)
- * ARGV[6]: logical key stored in index Sets
- * ARGV[7]: indexTtlMs (integer > 0)
- * ARGV[8]: auxMode ("none" | "meta" | "client")
- * ARGV[9]: idleTtlMs (integer > 0, used when auxMode=="meta" and SCARD(idx:client)==0)
- */
-const CAS_SET_LUA = `
-local blobKey = KEYS[1]
-local value = ARGV[1]
-local newEtag = ARGV[2]
-local mode = ARGV[3]
-local expectedEtag = ARGV[4]
-local ttlMs = tonumber(ARGV[5])
-local logicalKey = ARGV[6]
-local indexTtlMs = tonumber(ARGV[7])
-local auxMode = ARGV[8]
-local idleTtlMs = tonumber(ARGV[9])
-
-local currentEtag = redis.call('HGET', blobKey, 'e')
-if mode == 'onlyIfNew' then
-  if currentEtag ~= false then
-    return 0
-  end
-elseif mode == 'onlyIfMatch' then
-  if currentEtag == false or currentEtag ~= expectedEtag then
-    return 0
-  end
-end
-
-local effectiveTtlMs = ttlMs
-local indexStart = 2
-if auxMode == 'meta' then
-  indexStart = 3
-  if idleTtlMs and idleTtlMs > 0 and redis.call('SCARD', KEYS[2]) == 0 then
-    effectiveTtlMs = idleTtlMs
-  end
-elseif auxMode == 'client' then
-  indexStart = 3
-  if ttlMs and ttlMs > 0 and redis.call('EXISTS', KEYS[2]) == 1 then
-    redis.call('PEXPIRE', KEYS[2], ttlMs)
-  end
-end
-
-redis.call('HSET', blobKey, 'v', value, 'e', newEtag)
-if effectiveTtlMs and effectiveTtlMs > 0 then
-  redis.call('PEXPIRE', blobKey, effectiveTtlMs)
-end
-
-for i = indexStart, #KEYS do
-  redis.call('SADD', KEYS[i], logicalKey)
-  if indexTtlMs and indexTtlMs > 0 then
-    local curTtl = redis.call('PTTL', KEYS[i])
-    if curTtl < indexTtlMs then
-      redis.call('PEXPIRE', KEYS[i], indexTtlMs)
-    end
-  end
-end
-
-return 1
-`;
-
-/**
- * Atomic delete removing both the blob key and its entries from per-room index Sets.
- */
-const DELETE_LUA = `
-redis.call('DEL', KEYS[1])
-local logicalKey = ARGV[1]
-for i = 2, #KEYS do
-  redis.call('SREM', KEYS[i], logicalKey)
-end
-return 1
-`;
-
-/**
- * Atomic integer increment on hash field `v` with fresh ETag `e`, fixed-window
- * non-sliding TTL (applied only when PTTL < 0), and per-room Set indexing.
- *
- * KEYS[1]: blob hash key ({v, e})
- * KEYS[2..#KEYS]: per-room index Set keys to SADD logicalKey into
- *
- * ARGV[1]: integer delta
- * ARGV[2]: new ETag string
- * ARGV[3]: ttlMs (integer > 0, applied only when key has no active TTL)
- * ARGV[4]: logical key stored in index Sets
- * ARGV[5]: indexTtlMs (integer > 0)
- */
-const INCR_BY_LUA = `
-local blobKey = KEYS[1]
-local delta = tonumber(ARGV[1])
-local newEtag = ARGV[2]
-local ttlMs = tonumber(ARGV[3])
-local logicalKey = ARGV[4]
-local indexTtlMs = tonumber(ARGV[5])
-
-local nextVal = redis.call('HINCRBY', blobKey, 'v', delta)
-redis.call('HSET', blobKey, 'e', newEtag)
-
-if ttlMs and ttlMs > 0 then
-  local curTtl = redis.call('PTTL', blobKey)
-  if curTtl < 0 then
-    redis.call('PEXPIRE', blobKey, ttlMs)
-  end
-end
-
-for i = 2, #KEYS do
-  redis.call('SADD', KEYS[i], logicalKey)
-  if indexTtlMs and indexTtlMs > 0 then
-    local curSetTtl = redis.call('PTTL', KEYS[i])
-    if curSetTtl < indexTtlMs then
-      redis.call('PEXPIRE', KEYS[i], indexTtlMs)
-    end
-  end
-end
-
-return nextVal
-`;
-
-/**
- * Bounded per-room Set listing without calling KEYS.
- * Verifies each member still exists and lazily prunes expired members.
- */
-const LIST_SET_LUA = `
-local setKey = KEYS[1]
-local blobPrefix = ARGV[1]
-local matchPrefix = ARGV[2]
-local members = redis.call('SMEMBERS', setKey)
-local result = {}
-local matchLen = #matchPrefix
-for i = 1, #members do
-  local member = members[i]
-  if matchLen == 0 or string.sub(member, 1, matchLen) == matchPrefix then
-    if redis.call('EXISTS', blobPrefix .. member) == 1 then
-      result[#result + 1] = member
-    else
-      redis.call('SREM', setKey, member)
-    end
-  end
-end
-return result
-`;
-
-interface ParsedRoomKey {
-  readonly code: string;
-  readonly rest: string;
-}
-
-function parseRoomKey(key: string): ParsedRoomKey | null {
-  if (!key.startsWith(ROOM_KEY_PREFIX)) {
-    return null;
-  }
-  const codeEnd = key.indexOf(":", ROOM_KEY_PREFIX.length);
-  if (codeEnd <= ROOM_KEY_PREFIX.length) {
-    return null;
-  }
-  const code = key.slice(ROOM_KEY_PREFIX.length, codeEnd);
-  const rest = key.slice(codeEnd + 1);
-  return { code, rest };
-}
-
-function roomHashTag(code: string): string {
-  return `{room:${code}}`;
-}
-
-function buildBlobKey(keyPrefix: string, key: string): string {
-  const parsed = parseRoomKey(key);
-  if (parsed) {
-    return `${keyPrefix}${roomHashTag(parsed.code)}:blob:${key}`;
-  }
-  return `${keyPrefix}blob:${key}`;
-}
-
-function buildRoomBlobPrefix(keyPrefix: string, code: string): string {
-  return `${keyPrefix}${roomHashTag(code)}:blob:`;
-}
-
-function buildRoomIndexKey(keyPrefix: string, code: string, suffix: string): string {
-  return `${keyPrefix}${roomHashTag(code)}:idx:${suffix}`;
-}
-
-function resolveIndexKeysForKey(keyPrefix: string, key: string): string[] {
-  const parsed = parseRoomKey(key);
-  if (!parsed) {
-    return [];
-  }
-  const { code, rest } = parsed;
-  const keys = [buildRoomIndexKey(keyPrefix, code, "all")];
-  if (rest.startsWith(ROOM_INBOX_SEGMENT)) {
-    keys.push(buildRoomIndexKey(keyPrefix, code, "inbox"));
-  } else if (rest.startsWith(ROOM_PRESENCE_SEGMENT)) {
-    keys.push(buildRoomIndexKey(keyPrefix, code, "presence"));
-  } else if (rest.startsWith(ROOM_CLIENT_SEGMENT)) {
-    keys.push(buildRoomIndexKey(keyPrefix, code, "client"));
-  } else if (rest.startsWith(ROOM_SNAPSHOT_SEGMENT)) {
-    keys.push(buildRoomIndexKey(keyPrefix, code, "snapshot"));
-  } else if (rest.startsWith(ROOM_OUTBOX_SEGMENT)) {
-    keys.push(buildRoomIndexKey(keyPrefix, code, "outbox"));
-    const senderEnd = rest.indexOf(":", ROOM_OUTBOX_SEGMENT.length);
-    if (senderEnd > ROOM_OUTBOX_SEGMENT.length) {
-      const encodedSender = rest.slice(ROOM_OUTBOX_SEGMENT.length, senderEnd);
-      keys.push(buildRoomIndexKey(keyPrefix, code, `outbox:${encodedSender}`));
-    }
-  }
-  return keys;
-}
-
-function resolveListTarget(
-  keyPrefix: string,
-  prefix: string,
-): { setKey: string; blobPrefix: string; matchPrefix: string } | null {
-  const parsed = parseRoomKey(prefix);
-  if (!parsed) {
-    return null;
-  }
-  const { code, rest } = parsed;
-  const blobPrefix = buildRoomBlobPrefix(keyPrefix, code);
-  if (rest.length === 0) {
-    return { setKey: buildRoomIndexKey(keyPrefix, code, "all"), blobPrefix, matchPrefix: "" };
-  }
-  if (rest.startsWith(ROOM_INBOX_SEGMENT)) {
-    return {
-      setKey: buildRoomIndexKey(keyPrefix, code, "inbox"),
-      blobPrefix,
-      matchPrefix: rest.length === ROOM_INBOX_SEGMENT.length ? "" : prefix,
-    };
-  }
-  if (rest.startsWith(ROOM_PRESENCE_SEGMENT)) {
-    return {
-      setKey: buildRoomIndexKey(keyPrefix, code, "presence"),
-      blobPrefix,
-      matchPrefix: rest.length === ROOM_PRESENCE_SEGMENT.length ? "" : prefix,
-    };
-  }
-  if (rest.startsWith(ROOM_CLIENT_SEGMENT)) {
-    return {
-      setKey: buildRoomIndexKey(keyPrefix, code, "client"),
-      blobPrefix,
-      matchPrefix: rest.length === ROOM_CLIENT_SEGMENT.length ? "" : prefix,
-    };
-  }
-  if (rest.startsWith(ROOM_SNAPSHOT_SEGMENT)) {
-    return {
-      setKey: buildRoomIndexKey(keyPrefix, code, "snapshot"),
-      blobPrefix,
-      matchPrefix: rest.length === ROOM_SNAPSHOT_SEGMENT.length ? "" : prefix,
-    };
-  }
-  if (rest.startsWith(ROOM_OUTBOX_SEGMENT)) {
-    if (rest.length === ROOM_OUTBOX_SEGMENT.length) {
-      return {
-        setKey: buildRoomIndexKey(keyPrefix, code, "outbox"),
-        blobPrefix,
-        matchPrefix: "",
-      };
-    }
-    const senderEnd = rest.indexOf(":", ROOM_OUTBOX_SEGMENT.length);
-    if (senderEnd > ROOM_OUTBOX_SEGMENT.length) {
-      const encodedSender = rest.slice(ROOM_OUTBOX_SEGMENT.length, senderEnd);
-      return {
-        setKey: buildRoomIndexKey(keyPrefix, code, `outbox:${encodedSender}`),
-        blobPrefix,
-        matchPrefix: senderEnd === rest.length - 1 ? "" : prefix,
-      };
-    }
-    return {
-      setKey: buildRoomIndexKey(keyPrefix, code, "outbox"),
-      blobPrefix,
-      matchPrefix: prefix,
-    };
-  }
-  return {
-    setKey: buildRoomIndexKey(keyPrefix, code, "all"),
-    blobPrefix,
-    matchPrefix: prefix,
-  };
-}
-
-interface TtlConfig {
-  readonly roomTtlMs: number;
-  readonly idleRoomTtlMs: number;
-  readonly hostOpenRateLimitWindowMs: number;
-  readonly clientRegisterRateWindowMs: number;
-  readonly clientSendRateWindowMs: number;
-}
-
-function resolveKeyTtlMs(key: string, config: TtlConfig): number {
-  if (key.startsWith(HOST_OPEN_RATE_LIMIT_PREFIX)) {
-    return config.hostOpenRateLimitWindowMs;
-  }
-  if (key.startsWith(CLIENT_REGISTER_RATE_LIMIT_PREFIX)) {
-    return config.clientRegisterRateWindowMs;
-  }
-  const parsed = parseRoomKey(key);
-  if (parsed) {
-    if (parsed.rest.startsWith(ROOM_REG_IP_RATE_LIMIT_SEGMENT)) {
-      return config.clientRegisterRateWindowMs;
-    }
-    if (parsed.rest.startsWith(ROOM_SEND_RATE_LIMIT_SEGMENT)) {
-      return config.clientSendRateWindowMs;
-    }
-    return config.roomTtlMs;
-  }
-  return config.roomTtlMs;
-}
 
 function createRedisEtag(): string {
   return `"redis-${randomUUID()}"`;
@@ -479,15 +180,50 @@ function parseJsonSafe<T>(raw: string | null): T | null {
   }
 }
 
-function createDefaultRedisClient(url: string): RedisClientLike {
-  const isTls = url.trim().toLowerCase().startsWith("rediss://");
-  const client = new Redis(url, {
-    maxRetriesPerRequest: 2,
-    enableReadyCheck: true,
-    commandTimeout: DEFAULT_COMMAND_TIMEOUT_MS,
-    ...(isTls ? { tls: {} } : {}),
-  });
-  return client as unknown as RedisClientLike;
+function buildReadinessSnapshot(
+  healthyConnection: boolean,
+  activeRooms: number,
+  maxRooms: number,
+): RelayStoreReadiness {
+  const safeActive = Math.max(0, Math.trunc(activeRooms));
+  const atCapacity = safeActive >= maxRooms;
+  const utilizationPercent =
+    maxRooms > 0
+      ? Math.min(100, Math.max(0, Math.round((safeActive / maxRooms) * 10000) / 100))
+      : 100;
+  return {
+    ready: healthyConnection && !atCapacity,
+    activeRooms: safeActive,
+    maxRooms,
+    atCapacity,
+    utilizationPercent,
+  };
+}
+
+async function raceWithTimeout<T>(
+  promise: Promise<T>,
+  timeoutMs: number,
+  timeoutMessage: string,
+): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(
+          () => {
+            reject(new Error(timeoutMessage));
+          },
+          Math.max(1, timeoutMs),
+        );
+        timer.unref?.();
+      }),
+    ]);
+  } finally {
+    if (timer !== null) {
+      clearTimeout(timer);
+    }
+  }
 }
 
 export function resolveConfiguredRelayStoreUrl(
@@ -519,9 +255,18 @@ export function createRedisRelayStore(
   options?: CreateRedisRelayStoreOptions,
 ): RelayStoreAdapter {
   const keyPrefix = options?.keyPrefix ?? DEFAULT_KEY_PREFIX;
+  const maxRooms = Math.max(1, Math.floor(options?.maxRooms ?? DEFAULT_MAX_ROOMS));
+  const activeRoomPruneMaxScan = Math.max(
+    1,
+    Math.floor(options?.activeRoomPruneMaxScan ?? DEFAULT_ACTIVE_ROOM_PRUNE_MAX_SCAN),
+  );
   const ttlConfig: TtlConfig = {
     roomTtlMs: Math.max(1, options?.roomTtlMs ?? DEFAULT_ROOM_TTL_MS),
     idleRoomTtlMs: Math.max(1, options?.idleRoomTtlMs ?? DEFAULT_IDLE_ROOM_TTL_MS),
+    closedRoomTombstoneTtlMs: Math.max(
+      1,
+      options?.closedRoomTombstoneTtlMs ?? DEFAULT_CLOSED_ROOM_TOMBSTONE_TTL_MS,
+    ),
     hostOpenRateLimitWindowMs: Math.max(
       1,
       options?.hostOpenRateLimitWindowMs ?? DEFAULT_HOST_OPEN_RATE_LIMIT_WINDOW_MS,
@@ -537,24 +282,46 @@ export function createRedisRelayStore(
   };
   const pingTimeoutMs = Math.max(50, options?.pingTimeoutMs ?? DEFAULT_PING_TIMEOUT_MS);
 
-  const client: RedisClientLike = options?.client ?? createDefaultRedisClient(url);
+  const client: RedisClientLike =
+    options?.client ?? (createDefaultRedisClient(url) as unknown as RedisClientLike);
   let closed = false;
   let lastKnownReady = client.status === undefined || client.status === "ready";
+  let lastKnownReadiness = buildReadinessSnapshot(lastKnownReady, 0, maxRooms);
 
   if (typeof client.on === "function") {
     client.on("ready", () => {
       if (!closed) {
         lastKnownReady = true;
+        lastKnownReadiness = buildReadinessSnapshot(
+          true,
+          lastKnownReadiness.activeRooms ?? 0,
+          maxRooms,
+        );
       }
     });
     client.on("end", () => {
       lastKnownReady = false;
+      lastKnownReadiness = buildReadinessSnapshot(
+        false,
+        lastKnownReadiness.activeRooms ?? 0,
+        maxRooms,
+      );
     });
     client.on("close", () => {
       lastKnownReady = false;
+      lastKnownReadiness = buildReadinessSnapshot(
+        false,
+        lastKnownReadiness.activeRooms ?? 0,
+        maxRooms,
+      );
     });
     client.on("error", (err: unknown) => {
       lastKnownReady = false;
+      lastKnownReadiness = buildReadinessSnapshot(
+        false,
+        lastKnownReadiness.activeRooms ?? 0,
+        maxRooms,
+      );
       logRelayDiagnostic("server.store.redis_error", err, {
         level: "warn",
         subsystem: "redis_store",
@@ -573,7 +340,7 @@ export function createRedisRelayStore(
     const blobKey = buildBlobKey(keyPrefix, key);
     const indexKeys = resolveIndexKeysForKey(keyPrefix, key);
     const keys = [blobKey, ...indexKeys];
-    await client.eval(DELETE_LUA, keys.length, ...keys, key);
+    await evalCachedScript(client, DELETE_SCRIPT, keys.length, ...keys, key);
   };
 
   const mgetKeys = async (keys: readonly string[]): Promise<Array<string | null>> => {
@@ -587,6 +354,38 @@ export function createRedisRelayStore(
       return results.map(([, value]) => (typeof value === "string" ? value : null));
     }
     return Promise.all(keys.map((key) => getSingle(key)));
+  };
+
+  const countActiveRooms = async (remainingTimeoutMs: number): Promise<number> => {
+    if (remainingTimeoutMs <= 0) {
+      return lastKnownReadiness.activeRooms ?? 0;
+    }
+    try {
+      const rawCount = await raceWithTimeout(
+        evalCachedScript(
+          client,
+          PRUNE_ACTIVE_ROOMS_SCRIPT,
+          1,
+          buildActiveRoomsIndexKey(keyPrefix),
+          keyPrefix,
+          activeRoomPruneMaxScan,
+        ),
+        remainingTimeoutMs,
+        "Redis active-room prune timed out",
+      );
+      const parsedCount = Number(rawCount);
+      if (Number.isFinite(parsedCount) && parsedCount >= 0) {
+        return Math.trunc(parsedCount);
+      }
+      return lastKnownReadiness.activeRooms ?? 0;
+    } catch (err) {
+      logRelayDiagnostic("server.store.redis_active_rooms", err, {
+        level: "warn",
+        subsystem: "redis_store",
+        failureStage: "readiness_active_rooms",
+      });
+      return lastKnownReadiness.activeRooms ?? 0;
+    }
   };
 
   return {
@@ -631,8 +430,9 @@ export function createRedisRelayStore(
       }
       keys.push(...indexKeys);
 
-      const result = await client.eval(
-        CAS_SET_LUA,
+      const result = await evalCachedScript(
+        client,
+        CAS_SET_SCRIPT,
         keys.length,
         ...keys,
         value,
@@ -661,14 +461,59 @@ export function createRedisRelayStore(
     async mdel(keys: readonly string[]): Promise<void> {
       if (keys.length === 0) return;
       if (typeof client.pipeline === "function") {
-        const pipeline = client.pipeline();
-        for (const key of keys) {
+        const keyEntries = keys.map((key) => {
           const blobKey = buildBlobKey(keyPrefix, key);
           const indexKeys = resolveIndexKeysForKey(keyPrefix, key);
-          const evalKeys = [blobKey, ...indexKeys];
-          pipeline.eval(DELETE_LUA, evalKeys.length, ...evalKeys, key);
+          return { key, evalKeys: [blobKey, ...indexKeys] };
+        });
+        const pipeline = client.pipeline();
+        const useEvalsha = typeof pipeline.evalsha === "function";
+        for (const entry of keyEntries) {
+          if (useEvalsha && pipeline.evalsha) {
+            pipeline.evalsha(
+              DELETE_SCRIPT.sha1,
+              entry.evalKeys.length,
+              ...entry.evalKeys,
+              entry.key,
+            );
+          } else {
+            pipeline.eval(
+              DELETE_SCRIPT.source,
+              entry.evalKeys.length,
+              ...entry.evalKeys,
+              entry.key,
+            );
+          }
         }
-        assertPipelineResults(await pipeline.exec());
+        const results = await pipeline.exec();
+        if (useEvalsha && results) {
+          const retryEntries: typeof keyEntries = [];
+          for (let i = 0; i < results.length; i += 1) {
+            const err = results[i]?.[0];
+            if (err !== null && err !== undefined) {
+              if (isNoScriptError(err)) {
+                const entry = keyEntries[i];
+                if (entry) retryEntries.push(entry);
+              } else {
+                throw err;
+              }
+            }
+          }
+          if (retryEntries.length > 0) {
+            const retryPipeline = client.pipeline();
+            for (const entry of retryEntries) {
+              retryPipeline.eval(
+                DELETE_SCRIPT.source,
+                entry.evalKeys.length,
+                ...entry.evalKeys,
+                entry.key,
+              );
+            }
+            assertPipelineResults(await retryPipeline.exec());
+          }
+          return;
+        }
+        assertPipelineResults(results);
         return;
       }
       await Promise.all(keys.map((key) => deleteSingle(key)));
@@ -687,8 +532,9 @@ export function createRedisRelayStore(
           ? Math.max(1, Math.ceil(incrOptions.ttlMs))
           : resolveKeyTtlMs(key, ttlConfig);
 
-      const result = await client.eval(
-        INCR_BY_LUA,
+      const result = await evalCachedScript(
+        client,
+        INCR_BY_SCRIPT,
         keys.length,
         ...keys,
         intDelta,
@@ -706,8 +552,9 @@ export function createRedisRelayStore(
       if (!target) {
         return { blobs: [] };
       }
-      const rawMembers = await client.eval(
-        LIST_SET_LUA,
+      const rawMembers = await evalCachedScript(
+        client,
+        LIST_SET_SCRIPT,
         1,
         target.setKey,
         target.blobPrefix,
@@ -721,16 +568,14 @@ export function createRedisRelayStore(
     },
 
     async checkReadiness(): Promise<RelayStoreReadiness> {
-      const readinessResult = (ready: boolean): RelayStoreReadiness => ({
-        ready,
-        activeRooms: 0,
-        maxRooms: 0,
-        atCapacity: false,
-        utilizationPercent: 0,
-      });
       if (closed) {
         lastKnownReady = false;
-        return readinessResult(false);
+        lastKnownReadiness = buildReadinessSnapshot(
+          false,
+          lastKnownReadiness.activeRooms ?? 0,
+          maxRooms,
+        );
+        return lastKnownReadiness;
       }
       if (
         client.status === "end" ||
@@ -738,34 +583,43 @@ export function createRedisRelayStore(
         client.status === "reconnecting"
       ) {
         lastKnownReady = false;
-        return readinessResult(false);
+        lastKnownReadiness = buildReadinessSnapshot(
+          false,
+          lastKnownReadiness.activeRooms ?? 0,
+          maxRooms,
+        );
+        return lastKnownReadiness;
       }
-      let timer: ReturnType<typeof setTimeout> | null = null;
+      const deadline = Date.now() + pingTimeoutMs;
       try {
-        const pong = await Promise.race([
-          client.ping(),
-          new Promise<never>((_, reject) => {
-            timer = setTimeout(() => {
-              reject(new Error("Redis PING timed out"));
-            }, pingTimeoutMs);
-            timer.unref?.();
-          }),
-        ]);
-        const ready = typeof pong === "string" && pong.toUpperCase() === "PONG";
-        lastKnownReady = ready;
-        return readinessResult(ready);
+        const pong = await raceWithTimeout(client.ping(), pingTimeoutMs, "Redis PING timed out");
+        const pingOk = typeof pong === "string" && pong.toUpperCase() === "PONG";
+        if (!pingOk) {
+          lastKnownReady = false;
+          lastKnownReadiness = buildReadinessSnapshot(
+            false,
+            lastKnownReadiness.activeRooms ?? 0,
+            maxRooms,
+          );
+          return lastKnownReadiness;
+        }
+        const activeRooms = await countActiveRooms(deadline - Date.now());
+        lastKnownReadiness = buildReadinessSnapshot(true, activeRooms, maxRooms);
+        lastKnownReady = lastKnownReadiness.ready;
+        return lastKnownReadiness;
       } catch (err) {
         lastKnownReady = false;
+        lastKnownReadiness = buildReadinessSnapshot(
+          false,
+          lastKnownReadiness.activeRooms ?? 0,
+          maxRooms,
+        );
         logRelayDiagnostic("server.store.redis_ping", err, {
           level: "warn",
           subsystem: "redis_store",
           failureStage: "readiness_ping",
         });
-        return readinessResult(false);
-      } finally {
-        if (timer !== null) {
-          clearTimeout(timer);
-        }
+        return lastKnownReadiness;
       }
     },
 
@@ -773,10 +627,23 @@ export function createRedisRelayStore(
       return !closed && lastKnownReady;
     },
 
+    getLastKnownReadiness(): RelayStoreReadiness {
+      return buildReadinessSnapshot(
+        !closed && lastKnownReady,
+        lastKnownReadiness.activeRooms ?? 0,
+        maxRooms,
+      );
+    },
+
     async close(): Promise<void> {
       if (closed) return;
       closed = true;
       lastKnownReady = false;
+      lastKnownReadiness = buildReadinessSnapshot(
+        false,
+        lastKnownReadiness.activeRooms ?? 0,
+        maxRooms,
+      );
       try {
         await client.quit();
       } catch (err) {

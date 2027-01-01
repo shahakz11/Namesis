@@ -304,6 +304,31 @@ class FakeRedisServer implements RedisClientLike {
       return result;
     }
 
+    // PRUNE_ACTIVE_ROOMS_SCRIPT
+    if (script.includes("redis.call('SSCAN', setKey")) {
+      const setKey = keys[0] ?? "";
+      const keyPrefix = String(argv[0] ?? "");
+      const maxScan = Number(argv[1] ?? 512);
+      this.purgeIfExpired(setKey);
+      const set = this.sets.get(setKey);
+      if (!set) return 0;
+      let checked = 0;
+      for (const member of Array.from(set)) {
+        if (checked >= maxScan) break;
+        checked += 1;
+        const match = /^room:([^:]+):meta$/.exec(member);
+        if (!match) {
+          set.delete(member);
+        } else {
+          const blobKey = `${keyPrefix}{room:${match[1]}}:blob:${member}`;
+          if (!this.exists(blobKey)) {
+            set.delete(member);
+          }
+        }
+      }
+      return set.size;
+    }
+
     throw new Error("Unsupported Lua script in FakeRedisServer");
   }
 
