@@ -15,7 +15,7 @@
  *   host early-finish enablement, and `finalizing` overlay patch strictly in-place.
  */
 
-import { Calendar, Clock, Moon, Sparkles, Zap } from "lucide";
+import { Calendar, Clock, Infinity as InfinityIcon, Moon, Sparkles, Zap } from "lucide";
 import { getCountryMeta } from "@/data/countryMeta";
 import { getConstraintById } from "@/engine/constraints";
 import { getLocale, t } from "@/i18n";
@@ -23,6 +23,7 @@ import {
   type AppRole,
   DEFAULT_COUNTRY_CODE,
   getOwnRecordValue,
+  isUntimedRound,
   type Player,
   type RoomState,
   resolveRoundMultiplier,
@@ -43,6 +44,7 @@ import { createShadowGuessCardController } from "./input/shadowGuessCard";
 const TIMER_PILL_BASE_CLASS =
   "inline-flex items-center gap-2 px-4 py-2 rounded-2xl border transition-colors";
 const TIMER_PILL_NORMAL_CLASS = `${TIMER_PILL_BASE_CLASS} glass-pill border-indigo-400/35 text-white`;
+const TIMER_PILL_UNTIMED_CLASS = `${TIMER_PILL_BASE_CLASS} glass-pill border-amber-400/35 text-amber-200`;
 const TIMER_PILL_URGENT_CLASS = `timer-urgent ${TIMER_PILL_BASE_CLASS} border-rose-400/70 bg-rose-500/20 text-rose-100`;
 const TIMER_PILL_PAUSED_CLASS = `${TIMER_PILL_BASE_CLASS} border-amber-400/65 bg-amber-500/20 text-amber-100`;
 
@@ -128,7 +130,11 @@ export function createInputScreen(
       ? options.dailyChallenge
       : null;
   const isDailyChallenge = Boolean(options.dailyChallenge);
-  const allowHostTimerControls = isHost && !isDailyChallenge;
+  const isUntimed = isUntimedRound(initialRoom.settings, {
+    soloMode: isSoloMode,
+    dailyChallenge: isDailyChallenge,
+  });
+  const allowHostTimerControls = isHost && !isDailyChallenge && !isUntimed;
   const checkOffline = options.isOffline ?? isBrowserOffline;
   const canHostKick = isHost && !isSoloMode;
   const canHostTransfer =
@@ -170,7 +176,10 @@ export function createInputScreen(
   let prevSubmittedCount = initialActivePlayers.filter((p) => initialSubmittedSet.has(p.id)).length;
 
   const canAcceptInput = (): boolean =>
-    currentPhase === "input" && !isRoomFinalizing && !isRoomPaused && latestRemainingMs > 0;
+    currentPhase === "input" &&
+    !isRoomFinalizing &&
+    !isRoomPaused &&
+    (isUntimed || latestRemainingMs > 0);
 
   const canEditSubmitted = (): boolean => !isSoloMode && canAcceptInput();
 
@@ -184,17 +193,32 @@ export function createInputScreen(
     text: String(Math.max(0, Math.ceil(initialRoom.roundRemainingMs / 1000))),
   });
 
-  const timerPill = el(
-    "div",
-    {
-      id: "timer-pill",
-      className: TIMER_PILL_NORMAL_CLASS,
-      attrs: { "aria-live": "off" },
-    },
-    icon(Clock, "w-5 h-5 text-amber-300"),
-    timerSecondsEl,
-    el("span", { className: "text-xs font-bold text-slate-300", text: t("input.secShort") }),
-  );
+  const timerPill = isUntimed
+    ? el(
+        "div",
+        {
+          id: "timer-pill",
+          className: TIMER_PILL_UNTIMED_CLASS,
+          attrs: { "aria-label": t("input.untimedAria") },
+          dataset: { untimed: "true" },
+        },
+        icon(InfinityIcon, "w-5 h-5 text-amber-300 shrink-0"),
+        el("span", {
+          className: "text-sm sm:text-base font-black tracking-tight",
+          text: t("input.untimedBadge"),
+        }),
+      )
+    : el(
+        "div",
+        {
+          id: "timer-pill",
+          className: TIMER_PILL_NORMAL_CLASS,
+          attrs: { "aria-live": "off" },
+        },
+        icon(Clock, "w-5 h-5 text-amber-300"),
+        timerSecondsEl,
+        el("span", { className: "text-xs font-bold text-slate-300", text: t("input.secShort") }),
+      );
 
   const timerBarFill = el("div", {
     id: "timer-bar-fill",
@@ -326,7 +350,7 @@ export function createInputScreen(
       localSquadBadge,
       timerPill,
     ),
-    timerProgressBar,
+    isUntimed ? null : timerProgressBar,
   );
 
   const ruleDescriptionText =
@@ -650,6 +674,12 @@ export function createInputScreen(
   };
 
   const updateTimer = (remainingMs: number, totalMs: number): void => {
+    if (isUntimed) {
+      latestRemainingMs = 0;
+      syncInteractiveLockState();
+      hostControls.syncEarlyFinishAvailability();
+      return;
+    }
     latestRemainingMs = Math.max(0, remainingMs);
     const secs = Math.max(0, Math.ceil(latestRemainingMs / 1000));
     if (secs !== lastDisplayedSec) {

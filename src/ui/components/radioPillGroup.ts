@@ -3,11 +3,13 @@
  * `<label>`, and `<input type="radio">` semantics (WCAG 2.2 SC 1.3.1 & 4.1.2).
  */
 
-import { el } from "../dom";
+import type { IconNode } from "lucide";
+import { el, icon } from "../dom";
 
 interface RadioPillOption<T extends string | number> {
   value: T;
   label: string;
+  iconNode?: IconNode;
 }
 
 interface RadioPillGroupOptions<T extends string | number> {
@@ -26,8 +28,11 @@ export interface RadioPillGroupView<T extends string | number> {
   inputs: ReadonlyMap<T, HTMLInputElement>;
 }
 
-const COMPACT_GRID_CLASS =
-  "grid grid-cols-3 gap-1 bg-slate-950/75 p-1 rounded-2xl border border-white/10";
+const COMPACT_GRID_CLASSES: Record<2 | 3 | 4, string> = {
+  2: "grid grid-cols-2 gap-1 bg-slate-950/75 p-1 rounded-2xl border border-white/10",
+  3: "grid grid-cols-3 gap-1 bg-slate-950/75 p-1 rounded-2xl border border-white/10",
+  4: "grid grid-cols-4 gap-1 bg-slate-950/75 p-1 rounded-2xl border border-white/10",
+};
 const DEFAULT_GRID_CLASSES: Record<2 | 3 | 4, string> = {
   2: "grid grid-cols-2 gap-2",
   3: "grid grid-cols-3 gap-2",
@@ -35,10 +40,10 @@ const DEFAULT_GRID_CLASSES: Record<2 | 3 | 4, string> = {
 };
 
 const COMPACT_PILL_CLASS =
-  "flex items-center justify-center text-center w-full min-h-[44px] px-2 rounded-xl font-semibold text-xs sm:text-sm text-slate-300 hover:text-white hover:bg-white/5 peer-checked:font-bold peer-checked:bg-amber-400 peer-checked:text-slate-950 peer-checked:shadow-sm peer-checked:hover:bg-amber-400 peer-checked:hover:text-slate-950 peer-focus-visible:outline-2 peer-focus-visible:outline-offset-2 peer-focus-visible:outline-amber-400 transition select-none";
+  "flex items-center justify-center gap-1 text-center w-full min-h-[44px] px-1.5 sm:px-2 rounded-xl font-semibold text-xs sm:text-sm text-slate-300 hover:text-white hover:bg-white/5 peer-checked:font-bold peer-checked:bg-amber-400 peer-checked:text-slate-950 peer-checked:shadow-sm peer-checked:hover:bg-amber-400 peer-checked:hover:text-slate-950 peer-focus-visible:outline-2 peer-focus-visible:outline-offset-2 peer-focus-visible:outline-amber-400 transition select-none";
 
 const DEFAULT_PILL_CLASS =
-  "flex items-center justify-center text-center w-full min-h-[44px] px-2 sm:px-3 rounded-xl font-bold text-xs sm:text-sm bg-slate-900/75 hover:bg-slate-800 text-slate-200 border border-slate-700/80 peer-checked:bg-amber-400 peer-checked:text-slate-950 peer-checked:border-amber-300 peer-checked:shadow peer-checked:hover:bg-amber-400 peer-focus-visible:outline-2 peer-focus-visible:outline-offset-2 peer-focus-visible:outline-amber-400 transition select-none";
+  "flex items-center justify-center gap-1 text-center w-full min-h-[44px] px-2 sm:px-3 rounded-xl font-bold text-xs sm:text-sm bg-slate-900/75 hover:bg-slate-800 text-slate-200 border border-slate-700/80 peer-checked:bg-amber-400 peer-checked:text-slate-950 peer-checked:border-amber-300 peer-checked:shadow peer-checked:hover:bg-amber-400 peer-focus-visible:outline-2 peer-focus-visible:outline-offset-2 peer-focus-visible:outline-amber-400 transition select-none";
 
 /**
  * Renders a native `<fieldset>` + `<legend>` radio group styled as segmented pills
@@ -52,7 +57,7 @@ export function createRadioPillGroup<T extends string | number>(
   const pillClass = compact ? COMPACT_PILL_CLASS : DEFAULT_PILL_CLASS;
 
   const grid = el("div", {
-    className: compact ? COMPACT_GRID_CLASS : DEFAULT_GRID_CLASSES[columns],
+    className: compact ? COMPACT_GRID_CLASSES[columns] : DEFAULT_GRID_CLASSES[columns],
   });
 
   for (const item of items) {
@@ -80,7 +85,14 @@ export function createRadioPillGroup<T extends string | number>(
       "label",
       { className: "relative block cursor-pointer" },
       input,
-      el("span", { className: pillClass, text: item.label }),
+      item.iconNode
+        ? el(
+            "span",
+            { className: pillClass },
+            icon(item.iconNode, "w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0"),
+            el("span", { text: item.label }),
+          )
+        : el("span", { className: pillClass, text: item.label }),
     );
     grid.appendChild(pillLabel);
   }

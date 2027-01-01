@@ -33,6 +33,7 @@ import {
   type GameCountry,
   type GameSettings,
   getOwnRecordValue,
+  isUntimedRound,
   isValidAvatarColor,
   isValidAvatarEmoji,
   type PeerStatus,
@@ -41,6 +42,7 @@ import {
   type RoomState,
   type RoundPhase,
   resolveGameCountry,
+  resolveRoundDurationSec,
 } from "@/types";
 import { announcePolite } from "../announcer";
 import { createScreenRecoveryCard } from "../components/screenRecoveryCard";
@@ -415,10 +417,18 @@ export function createScreenRouter(deps: ScreenRouterDeps) {
             const prevSettings = state.room.settings;
             const prevCountry = resolveGameCountry(prevSettings.country);
             const nextCountry = resolveGameCountry(patch.country ?? prevSettings.country);
+            const nextRoundDurationSec = resolveRoundDurationSec(
+              patch.roundDurationSec ?? prevSettings.roundDurationSec,
+              {
+                soloMode: state.isSoloSession,
+                dailyChallenge: Boolean(state.activeDailyChallenge),
+              },
+            );
             state.room.settings = {
               ...prevSettings,
               ...patch,
               country: nextCountry,
+              roundDurationSec: nextRoundDurationSec,
             };
             const persistRoomSettings = (settings: GameSettings): void => {
               if (state.activeDailyChallenge) return;
@@ -1399,7 +1409,16 @@ export function createScreenRouter(deps: ScreenRouterDeps) {
     }
 
     if (state.room.phase === "input") {
-      if (!singleKeyEnabled || state.activeDailyChallenge) return;
+      if (
+        !singleKeyEnabled ||
+        state.activeDailyChallenge ||
+        isUntimedRound(state.room.settings, {
+          soloMode: state.isSoloSession,
+          dailyChallenge: Boolean(state.activeDailyChallenge),
+        })
+      ) {
+        return;
+      }
       if (!ev.shiftKey && ev.code === "KeyP") {
         if (!state.room.isFinalizingRound) {
           ev.preventDefault();

@@ -7706,6 +7706,14 @@ describe("network module", () => {
       });
     });
 
+    it("persists roundDurationSec: 0 (Untimed Solo preference) across reloads", () => {
+      expect(saveHostSettings({ roundDurationSec: 0 })).toBe(true);
+      expect(loadHostSettings()).toEqual({
+        ...DEFAULT_GAME_SETTINGS,
+        roundDurationSec: 0,
+      });
+    });
+
     it("normalizes customConstraintPool and customConstraintId across IL and US packs", () => {
       // Every built-in IL and US active constraint ID must be accepted
       const ilIds = [...getAllActiveConstraintIds("IL")];

@@ -1,4 +1,14 @@
-import { Bot, Crown, Eye, Plus, Settings, ShieldCheck, Users, Zap } from "lucide";
+import {
+  Bot,
+  Crown,
+  Eye,
+  Infinity as InfinityIcon,
+  Plus,
+  Settings,
+  ShieldCheck,
+  Users,
+  Zap,
+} from "lucide";
 import { getCountryMeta } from "@/data/countryMeta";
 import { getAllActiveConstraintIds, normalizeCustomConstraintPool } from "@/engine/constraints";
 import { resolveTeamCount } from "@/engine/teams";
@@ -18,6 +28,7 @@ import {
   type RoundsCount,
   resolveGameCountry,
   resolveResultsAutoAdvanceSec,
+  resolveRoundDurationSec,
   type TeamCount,
 } from "@/types";
 import {
@@ -459,9 +470,13 @@ export function createHostSettingsPanel(
   const timerGroup: RadioPillGroupView<RoundDurationSec> = createRadioPillGroup<RoundDurationSec>({
     legend: t("lobby.timer.legend"),
     name: "lobby-timer",
-    value: initialRoom.settings.roundDurationSec,
+    value: resolveRoundDurationSec(initialRoom.settings.roundDurationSec, { soloMode }),
     compact: soloMode,
+    columns: soloMode ? 4 : 3,
     options: [
+      ...(soloMode
+        ? [{ value: 0 as const, label: t("lobby.timer.untimed"), iconNode: InfinityIcon }]
+        : []),
       { value: 20, label: t("lobby.timer.sec", { sec: 20 }) },
       { value: 30, label: t("lobby.timer.sec", { sec: 30 }) },
       { value: 45, label: t("lobby.timer.sec", { sec: 45 }) },
@@ -852,7 +867,7 @@ export function createHostSettingsPanel(
       }
     }
     roundsGroup.setValue(room.settings.roundsCount);
-    timerGroup.setValue(room.settings.roundDurationSec);
+    timerGroup.setValue(resolveRoundDurationSec(room.settings.roundDurationSec, { soloMode }));
     resultsAutoAdvanceGroup?.setValue(resolveResultsAutoAdvanceSec(room.settings, { soloMode }));
     diffGroup.setValue(room.settings.botDifficulty);
 
