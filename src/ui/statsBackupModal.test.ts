@@ -148,15 +148,17 @@ describe("Backup & Transfer modal and triggers", () => {
 
     const onRestored = vi.fn();
     const handle = openStatsBackupModal(root, { onRestored });
-    await flushMicrotasks();
 
     // Copy button enabled once code generated
     const copyBtn = handle.element.querySelector<HTMLButtonElement>("#btn-backup-copy-code")!;
-    expect(copyBtn.disabled).toBe(false);
+    await vi.waitFor(() => {
+      expect(copyBtn.disabled).toBe(false);
+    });
     copyBtn.click();
-    await flushMicrotasks();
-    expect(writeText).toHaveBeenCalledTimes(1);
-    expect(copyBtn.textContent).toContain("Copied!");
+    await vi.waitFor(() => {
+      expect(writeText).toHaveBeenCalledTimes(1);
+      expect(copyBtn.textContent).toContain("Copied!");
+    });
 
     // Invalid code shows inline alert and leaves storage untouched
     const input = handle.element.querySelector<HTMLInputElement>("#backup-restore-code-input")!;
@@ -167,14 +169,14 @@ describe("Backup & Transfer modal and triggers", () => {
 
     input.value = "NOT-A-VALID-CODE";
     previewBtn.click();
-    await flushMicrotasks();
-    expect(errorBanner.hidden).toBe(false);
+    await vi.waitFor(() => {
+      expect(errorBanner.hidden).toBe(false);
+    });
     expect(loadDailyChallengeState(undefined, "IL").history).toEqual({});
 
     // Paste valid code -> preview shows summary counts before writing and defaults to Merge
     input.value = validCode;
     previewBtn.click();
-    await flushMicrotasks();
 
     const previewCard = handle.element.querySelector<HTMLElement>("#backup-preview-card")!;
     const modeGroup = handle.element.querySelector<HTMLElement>("#backup-mode-group")!;
@@ -185,7 +187,9 @@ describe("Backup & Transfer modal and triggers", () => {
     )!;
     const replaceWarning = handle.element.querySelector<HTMLElement>("#backup-replace-warning")!;
 
-    expect(previewCard.hidden).toBe(false);
+    await vi.waitFor(() => {
+      expect(previewCard.hidden).toBe(false);
+    });
     expect(previewCard.contains(modeGroup)).toBe(true);
     expect(mergeBtn.getAttribute("aria-checked")).toBe("true");
     expect(replaceBtn.getAttribute("aria-checked")).toBe("false");
@@ -212,9 +216,9 @@ describe("Backup & Transfer modal and triggers", () => {
 
     // Confirm Restore writes to localStorage and fires onRestored
     confirmBtn.click();
-    await flushMicrotasks();
-
-    expect(onRestored).toHaveBeenCalledTimes(1);
+    await vi.waitFor(() => {
+      expect(onRestored).toHaveBeenCalledTimes(1);
+    });
     expect(Object.keys(loadDailyChallengeState(undefined, "IL").history)).toHaveLength(2);
     handle.close();
   });
@@ -241,10 +245,11 @@ describe("Backup & Transfer modal and triggers", () => {
       configurable: true,
     });
     fileInput.dispatchEvent(new Event("change"));
-    await flushMicrotasks();
 
     const previewCard = handle.element.querySelector<HTMLElement>("#backup-preview-card")!;
-    expect(previewCard.hidden).toBe(false);
+    await vi.waitFor(() => {
+      expect(previewCard.hidden).toBe(false);
+    });
     expect(handle.element.querySelector("#backup-preview-daily-count")?.textContent?.trim()).toBe(
       "2",
     );
@@ -313,10 +318,13 @@ describe("Backup & Transfer modal and triggers", () => {
     )!;
     const errorBanner = handle.element.querySelector<HTMLElement>("#backup-error-banner")!;
     const successBanner = handle.element.querySelector<HTMLElement>("#backup-success-banner")!;
+    const previewCard = handle.element.querySelector<HTMLElement>("#backup-preview-card")!;
 
     input.value = validCode;
     previewBtn.click();
-    await flushMicrotasks();
+    await vi.waitFor(() => {
+      expect(previewCard.hidden).toBe(false);
+    });
 
     vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
       throw new DOMException("Quota exceeded", "QuotaExceededError");
@@ -355,9 +363,12 @@ describe("Backup & Transfer modal and triggers", () => {
     )!;
     const errorBanner = handle.element.querySelector<HTMLElement>("#backup-error-banner")!;
 
+    const previewCard = handle.element.querySelector<HTMLElement>("#backup-preview-card")!;
     input.value = validCode;
     previewBtn.click();
-    await flushMicrotasks();
+    await vi.waitFor(() => {
+      expect(previewCard.hidden).toBe(false);
+    });
 
     const localStorageDesc = Object.getOwnPropertyDescriptor(window, "localStorage");
     Object.defineProperty(window, "localStorage", {
@@ -416,9 +427,12 @@ describe("Backup & Transfer modal and triggers", () => {
     const errorBanner = handle.element.querySelector<HTMLElement>("#backup-error-banner")!;
     const successBanner = handle.element.querySelector<HTMLElement>("#backup-success-banner")!;
 
+    const previewCard = handle.element.querySelector<HTMLElement>("#backup-preview-card")!;
     input.value = validCode;
     previewBtn.click();
-    await flushMicrotasks();
+    await vi.waitFor(() => {
+      expect(previewCard.hidden).toBe(false);
+    });
 
     const origSetItem = Storage.prototype.setItem;
     vi.spyOn(Storage.prototype, "setItem").mockImplementation(function (
@@ -574,30 +588,35 @@ describe("Backup & Transfer modal and triggers", () => {
     expect(errorTextEl.querySelector("bdi")).toBeNull();
 
     // Successful restore clears input programmatically and reverts dir to RTL; encoding error reverts codeValueEl to RTL
+    const previewCard = handle.element.querySelector<HTMLElement>("#backup-preview-card")!;
     encodeSpy.mockRejectedValueOnce(new Error("too large"));
     input.value = validCode;
     input.dispatchEvent(new Event("input"));
     expect(input.dir).toBe("ltr");
     previewBtn.click();
-    await flushMicrotasks();
+    await vi.waitFor(() => {
+      expect(previewCard.hidden).toBe(false);
+    });
     confirmBtn.click();
-    await flushMicrotasks();
-
-    expect(input.value).toBe("");
-    expect(input.dir).toBe("rtl");
-    expect(codeValueEl.dir).toBe("rtl");
+    await vi.waitFor(() => {
+      expect(input.value).toBe("");
+      expect(input.dir).toBe("rtl");
+      expect(codeValueEl.dir).toBe("rtl");
+    });
     handle.close();
   });
 
   it("links #backup-error-banner to #backup-restore-code-input on decode errors, returns focus, clears on edit, and isolates non-input errors", async () => {
     const handle = openStatsBackupModal(root, {});
-    await flushMicrotasks();
 
     const input = handle.element.querySelector<HTMLInputElement>("#backup-restore-code-input")!;
     const previewBtn = handle.element.querySelector<HTMLButtonElement>(
       "#btn-backup-preview-restore",
     )!;
     const copyBtn = handle.element.querySelector<HTMLButtonElement>("#btn-backup-copy-code")!;
+    await vi.waitFor(() => {
+      expect(copyBtn.disabled).toBe(false);
+    });
     const fileInput = handle.element.querySelector<HTMLInputElement>("#backup-import-file-input")!;
     const errorBanner = handle.element.querySelector<HTMLElement>("#backup-error-banner")!;
 
@@ -695,10 +714,12 @@ describe("Backup & Transfer modal and triggers", () => {
     const politeSpy = vi.spyOn(announcer, "announcePolite");
 
     const handle = openStatsBackupModal(root, {});
-    await flushMicrotasks();
 
     const input = handle.element.querySelector<HTMLInputElement>("#backup-restore-code-input")!;
     const copyBtn = handle.element.querySelector<HTMLButtonElement>("#btn-backup-copy-code")!;
+    await vi.waitFor(() => {
+      expect(copyBtn.disabled).toBe(false);
+    });
     const previewBtn = handle.element.querySelector<HTMLButtonElement>(
       "#btn-backup-preview-restore",
     )!;
@@ -718,43 +739,49 @@ describe("Backup & Transfer modal and triggers", () => {
     // Invalid code error calls announceAssertive once
     input.value = "INVALID";
     previewBtn.click();
-    await flushMicrotasks();
-    expect(errorBanner.hidden).toBe(false);
+    await vi.waitFor(() => {
+      expect(errorBanner.hidden).toBe(false);
+    });
     expect(assertiveSpy).toHaveBeenCalledTimes(1);
 
     // Valid code -> preview focuses confirmRestoreBtn
     input.value = validCode;
     previewBtn.click();
-    await flushMicrotasks();
-    expect(previewCard.hidden).toBe(false);
+    await vi.waitFor(() => {
+      expect(previewCard.hidden).toBe(false);
+    });
     expect(document.activeElement).toBe(confirmBtn);
 
     // Confirm restore hides previewCard, announces once politely, and transfers focus to restoreInput
     politeSpy.mockClear();
     confirmBtn.click();
-    await flushMicrotasks();
-    expect(previewCard.hidden).toBe(true);
-    expect(successBanner.hidden).toBe(false);
+    await vi.waitFor(() => {
+      expect(previewCard.hidden).toBe(true);
+      expect(successBanner.hidden).toBe(false);
+    });
     expect(politeSpy).toHaveBeenCalledTimes(1);
     expect(document.activeElement).toBe(input);
 
     // Fallback: if restoreInput is disabled when hiding preview with focus inside previewCard, focus falls back to copyCodeBtn
     input.value = validCode;
     previewBtn.click();
-    await flushMicrotasks();
-    expect(document.activeElement).toBe(confirmBtn);
+    await vi.waitFor(() => {
+      expect(document.activeElement).toBe(confirmBtn);
+    });
     input.disabled = true;
     confirmBtn.click();
-    await flushMicrotasks();
-    expect(previewCard.hidden).toBe(true);
+    await vi.waitFor(() => {
+      expect(previewCard.hidden).toBe(true);
+    });
     expect(document.activeElement).toBe(copyBtn);
     input.disabled = false;
 
     // Non-stealing: hiding preview when focus is outside previewCard must not move focus
     input.value = validCode;
     previewBtn.click();
-    await flushMicrotasks();
-    expect(previewCard.hidden).toBe(false);
+    await vi.waitFor(() => {
+      expect(previewCard.hidden).toBe(false);
+    });
     copyBtn.focus();
     expect(document.activeElement).toBe(copyBtn);
     // Clicking previewBtn while focus is outside previewCard hides preview before decoding; keep focus on previewBtn
@@ -827,9 +854,9 @@ describe("Backup & Transfer modal and triggers", () => {
     // Open preview via Transfer Code -> defaults to Merge (amber styling, warning hidden)
     input.value = validCode;
     previewBtn.click();
-    await flushMicrotasks();
-
-    expect(previewCard.hidden).toBe(false);
+    await vi.waitFor(() => {
+      expect(previewCard.hidden).toBe(false);
+    });
     expect(mergeBtn.getAttribute("aria-checked")).toBe("true");
     expect(previewCard.className).toContain("border-amber-400/35");
     expect(badge.className).toContain("text-amber-200");
@@ -874,9 +901,9 @@ describe("Backup & Transfer modal and triggers", () => {
       configurable: true,
     });
     fileInput.dispatchEvent(new Event("change"));
-    await flushMicrotasks();
-
-    expect(previewCard.hidden).toBe(false);
+    await vi.waitFor(() => {
+      expect(previewCard.hidden).toBe(false);
+    });
     expect(mergeBtn.getAttribute("aria-checked")).toBe("true");
     expect(replaceBtn.getAttribute("aria-checked")).toBe("false");
     expect(replaceWarning.hidden).toBe(true);
@@ -899,9 +926,12 @@ describe("Backup & Transfer modal and triggers", () => {
     )!;
     const heWarning = heHandle.element.querySelector<HTMLElement>("#backup-replace-warning")!;
 
+    const hePreviewCard = heHandle.element.querySelector<HTMLElement>("#backup-preview-card")!;
     heInput.value = validCode;
     hePreviewBtn.click();
-    await flushMicrotasks();
+    await vi.waitFor(() => {
+      expect(hePreviewCard.hidden).toBe(false);
+    });
     expect(heConfirmBtn.textContent).toBe("מיזוג ושחזור");
     expect(heWarning.hidden).toBe(true);
 

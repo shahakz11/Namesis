@@ -20,6 +20,7 @@ import { isIosInstallMode } from "../deferredPwaInstall";
 import { el, formatNumber, icon, renderCountryLabel, transferFocusIfContained } from "../dom";
 import type { PwaInstallMode } from "../pwaInstall";
 import type { HomeJoinErrorField } from "../sessionTypes";
+import type { OfflinePackReadinessByCountry } from "../shell/offlinePack";
 import { createHomeDailyCard, type HomeDailyChallengeState } from "./home/dailyCard";
 import {
   createHomeJoinCard,
@@ -91,6 +92,7 @@ interface HomeScreenState {
   selectedCountry?: GameCountry;
   isOffline?: boolean;
   offlinePackReady?: boolean;
+  offlinePackReadiness?: OfflinePackReadinessByCountry;
   installMode?: PwaInstallMode;
 }
 
@@ -104,6 +106,7 @@ export interface HomeScreenView {
   ) => void;
   setOffline: (offline: boolean) => void;
   setOfflinePackReady: (ready: boolean) => void;
+  setOfflinePackReadiness: (readiness: OfflinePackReadinessByCountry) => void;
   setInstallMode: (mode: PwaInstallMode) => void;
   clearResumeSession: () => void;
   clearDeepLink: (options?: { preserveRoomCode?: boolean }) => void;
@@ -153,12 +156,16 @@ export function createHomeScreen(
     activeCountry,
     deepLinked: initialDeepLinked,
     initialOfflinePackReady: initial.offlinePackReady,
+    initialOfflinePackReadiness: initial.offlinePackReadiness,
     soloCareerStats: initial.soloCareerStats,
     soloCheckpoint: initial.soloCheckpoint,
     getTrimmedNickname: joinCardView.getTrimmedNickname,
     getFocusFallbacks,
     onSoloQuickPlay: callbacks.onSoloQuickPlay,
     onCreateHostRoom: callbacks.onCreateHostRoom,
+    onSwitchCountry: (code) => {
+      selectCountry(code);
+    },
     onResumeSoloCheckpoint: callbacks.onResumeSoloCheckpoint,
     onDiscardSoloCheckpoint: callbacks.onDiscardSoloCheckpoint,
   });
@@ -208,6 +215,15 @@ export function createHomeScreen(
     }
   };
 
+  const selectCountry = (code: GameCountry): void => {
+    if (activeCountry === code) return;
+    activeCountry = code;
+    syncHomeCountryUi();
+    startCardView.setActiveCountry(code);
+    callbacks.onCountryChange?.(code);
+    announcePolite(t("country.selectedAnnouncement", { country: getCountryShortText(code) }));
+  };
+
   const countrySelector = el(
     "div",
     {
@@ -231,13 +247,7 @@ export function createHomeScreen(
           dataset: { homeCountry: code },
           on: {
             click: () => {
-              if (activeCountry === code) return;
-              activeCountry = code;
-              syncHomeCountryUi();
-              callbacks.onCountryChange?.(code);
-              announcePolite(
-                t("country.selectedAnnouncement", { country: getCountryShortText(code) }),
-              );
+              selectCountry(code);
             },
           },
         },
@@ -385,6 +395,10 @@ export function createHomeScreen(
     startCardView.setOfflinePackReady(ready);
   };
 
+  const setOfflinePackReadiness = (readiness: OfflinePackReadinessByCountry): void => {
+    startCardView.setOfflinePackReadiness(readiness);
+  };
+
   const setInstallMode = (mode: PwaInstallMode): void => {
     const visible = mode !== "none";
     if (!visible) {
@@ -414,6 +428,7 @@ export function createHomeScreen(
     updateJoinStatus: joinCardView.updateJoinStatus,
     setOffline,
     setOfflinePackReady,
+    setOfflinePackReadiness,
     setInstallMode,
     clearResumeSession: resumeBannersView.clearResumeSession,
     clearDeepLink: joinCardView.clearDeepLink,
