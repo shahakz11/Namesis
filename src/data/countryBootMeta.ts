@@ -110,6 +110,26 @@ const BOOT_META_TUPLES: Readonly<Record<GameCountry, BootMetaTuple>> = {
     "Canadian",
   ],
   IE: [6_047, "🇮🇪", "אירלנד", "אירי", "(CSO)", "Ireland", `Ireland CSO${EN_NAMES_SUFFIX}`, "Irish"],
+  CH: [
+    64_925,
+    "🇨🇭",
+    "שווייץ",
+    "שווייצרי",
+    "(BFS)",
+    "Switzerland",
+    `Switzerland BFS${EN_NAMES_SUFFIX}`,
+    "Swiss",
+  ],
+  AT: [
+    23_848,
+    "🇦🇹",
+    "אוסטריה",
+    "אוסטרי",
+    "(Statistik Austria)",
+    "Austria",
+    `Austria Statistik Austria${EN_NAMES_SUFFIX}`,
+    "Austrian",
+  ],
 };
 
 const freeze = Object.freeze;
@@ -151,7 +171,7 @@ export function getCountryBootMeta(country?: GameCountry | null): CountryBootMet
     const constraints =
       code === "IL"
         ? IL_ACTIVE_CONSTRAINT_IDS
-        : code === "IE"
+        : code === "IE" || code === "CH" || code === "AT"
           ? IE_ACTIVE_CONSTRAINT_IDS
           : US_ACTIVE_CONSTRAINT_IDS;
     const heDataset = heAgencyOrDataset.startsWith("(")

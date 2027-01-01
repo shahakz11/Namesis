@@ -855,7 +855,7 @@ describe("database", () => {
       const loader = vi
         .fn<
           (
-            country: "IL" | "US" | "GB" | "FR" | "CA" | "IE",
+            country: "IL" | "US" | "GB" | "FR" | "CA" | "IE" | "CH" | "AT",
           ) => Promise<Readonly<Record<string, number>>>
         >()
         .mockImplementation(async (country): Promise<Readonly<Record<string, number>>> => {
@@ -886,7 +886,7 @@ describe("database", () => {
       const flakyLoader = vi
         .fn<
           (
-            country: "IL" | "US" | "GB" | "FR" | "CA" | "IE",
+            country: "IL" | "US" | "GB" | "FR" | "CA" | "IE" | "CH" | "AT",
           ) => Promise<Readonly<Record<string, number>>>
         >()
         .mockImplementation(async (country): Promise<Readonly<Record<string, number>>> => {

@@ -595,6 +595,8 @@ describe("PWA service worker build output and precache manifest", () => {
       "names-db-fr",
       "names-db-ca",
       "names-db-ie",
+      "names-db-ch",
+      "names-db-at",
       "names-db-uk",
       "names-db-au",
     ]);
@@ -641,6 +643,10 @@ describe("PWA service worker build output and precache manifest", () => {
     expect(globIgnores).toContain("**/names-db-ca-*.bin");
     expect(globIgnores).toContain("**/names-db-ie-*.js");
     expect(globIgnores).toContain("**/names-db-ie-*.bin");
+    expect(globIgnores).toContain("**/names-db-ch-*.js");
+    expect(globIgnores).toContain("**/names-db-ch-*.bin");
+    expect(globIgnores).toContain("**/names-db-at-*.js");
+    expect(globIgnores).toContain("**/names-db-at-*.bin");
     expect(globIgnores).toContain("**/names-db-uk-*.js");
     expect(globIgnores).toContain("**/names-db-uk-*.bin");
     expect(globIgnores).toContain("**/names-db-au-*.js");
@@ -651,7 +657,7 @@ describe("PWA service worker build output and precache manifest", () => {
     expect(runtimeRules).toHaveLength(1);
     const sharedDatasetRule = runtimeRules[0]!;
     expect(sharedDatasetRule.options.cacheName).toBe(SHARED_DATASET_CACHE_NAME);
-    expect(sharedDatasetRule.options.expiration.maxEntries).toBe(15);
+    expect(sharedDatasetRule.options.expiration.maxEntries).toBe(19);
 
     for (const matchingUrl of [
       "/assets/names-db-abc123.js",
@@ -662,6 +668,10 @@ describe("PWA service worker build output and precache manifest", () => {
       "/assets/names-db-ca-def456.bin",
       "/assets/names-db-ie-abc123.js",
       "/assets/names-db-ie-def456.bin",
+      "/assets/names-db-ch-abc123.js",
+      "/assets/names-db-ch-def456.bin",
+      "/assets/names-db-at-abc123.js",
+      "/assets/names-db-at-def456.bin",
       "/assets/names-db-uk-abc123.js",
       "/assets/names-db-uk-def456.bin",
       "/assets/names-db-au-abc123.js",
@@ -687,6 +697,8 @@ describe("PWA service worker build output and precache manifest", () => {
       "/assets/name-insights-us-shard-000-abc.json",
       "/assets/name-insights-ca-shard-00-abc.json",
       "/assets/name-insights-ie-shard-00-abc.json",
+      "/assets/name-insights-ch-shard-00-abc.json",
+      "/assets/name-insights-at-shard-00-abc.json",
       "/assets/name-insights-uk-shard-000-abc.json",
       "/assets/name-insights-au-shard-00-abc.json",
     ]) {
@@ -700,7 +712,7 @@ describe("PWA service worker build output and precache manifest", () => {
     );
     expect(buildCountryWorkboxRuntimeCaching([])).toEqual([]);
     expect(buildCountryInsightsWorkboxRuntimeCaching([])).toEqual([]);
-    expect(computeLazyAssetsCacheMaxEntries(syntheticDatasets)).toBe(128 + 8 * 8);
+    expect(computeLazyAssetsCacheMaxEntries(syntheticDatasets)).toBe(128 + 10 * 8);
   });
 });
 

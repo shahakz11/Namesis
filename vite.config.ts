@@ -941,6 +941,7 @@ const BUILD_RELEASE_SHA = resolveBuildReleaseSha();
 export const VITEST_NODE_TEST_INCLUDES = [
   "server/**/*.test.ts",
   "src/data/caIeDatasets.test.ts",
+  "src/data/chAtDatasets.test.ts",
   "src/data/ukFrDatasets.test.ts",
   "src/engine/calibration.parity.test.ts",
   "src/ui/overscrollBehavior.test.ts",

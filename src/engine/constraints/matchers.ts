@@ -4,7 +4,9 @@
  */
 
 import {
+  AT_UNISEX_NAMES,
   CA_UNISEX_NAMES,
+  CH_UNISEX_NAMES,
   FR_UNISEX_NAMES,
   IE_UNISEX_NAMES,
   UK_UNISEX_NAMES,
@@ -49,6 +51,8 @@ const UK_UNISEX_LOWER_SET: ReadonlySet<string> = buildLatinUnisexSet(UK_UNISEX_N
 const FR_UNISEX_LOWER_SET: ReadonlySet<string> = buildLatinUnisexSet(FR_UNISEX_NAMES);
 const CA_UNISEX_LOWER_SET: ReadonlySet<string> = buildLatinUnisexSet(CA_UNISEX_NAMES);
 const IE_UNISEX_LOWER_SET: ReadonlySet<string> = buildLatinUnisexSet(IE_UNISEX_NAMES);
+const CH_UNISEX_LOWER_SET: ReadonlySet<string> = buildLatinUnisexSet(CH_UNISEX_NAMES);
+const AT_UNISEX_LOWER_SET: ReadonlySet<string> = buildLatinUnisexSet(AT_UNISEX_NAMES);
 
 /**
  * Precomputed, deduplicated candidate keys derived from `UNISEX_NAMES`
@@ -101,6 +105,14 @@ export function matchesCaUnisex(norm: string): boolean {
 
 export function matchesIeUnisex(norm: string): boolean {
   return matchesLatinUnisexSet(norm, IE_UNISEX_LOWER_SET);
+}
+
+export function matchesChUnisex(norm: string): boolean {
+  return matchesLatinUnisexSet(norm, CH_UNISEX_LOWER_SET);
+}
+
+export function matchesAtUnisex(norm: string): boolean {
+  return matchesLatinUnisexSet(norm, AT_UNISEX_LOWER_SET);
 }
 
 function isSeparatorCode(code: number): boolean {

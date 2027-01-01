@@ -181,7 +181,9 @@ describe("conditional English boot modulepreload", () => {
     expect(builtHtml).not.toContain(EN_BOOT_CHUNK_PLACEHOLDER);
     expect(builtHtml).not.toContain(COUNTRY_DEFAULT_LOCALES_PLACEHOLDER);
     expect(builtHtml).toContain(`var enBootHref = "${expectedHref}";`);
-    expect(builtHtml).toContain('var countryLocalesRaw = "IL:he,US:en,GB:en,FR:en,CA:en,IE:en";');
+    expect(builtHtml).toContain(
+      'var countryLocalesRaw = "IL:he,US:en,GB:en,FR:en,CA:en,IE:en,CH:en,AT:en";',
+    );
 
     const prePaintScript = extractFirstInlineHeadScript(builtHtml);
 
