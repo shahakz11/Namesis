@@ -8,6 +8,7 @@ import type { ViteUserConfig } from "vitest/config";
 import { resolveCanonicalOrigin } from "./src/config/site.ts";
 import {
   buildCountryCodeSplittingGroups,
+  buildCountryInsightsWorkboxRuntimeCaching,
   buildCountryOfflinePackRules,
   buildCountryWorkboxGlobIgnores,
   buildCountryWorkboxRuntimeCaching,
@@ -30,6 +31,8 @@ declare module "vite" {
 
 const VIRTUAL_SHARDS_ID = "virtual:name-insights-shards";
 const RESOLVED_VIRTUAL_SHARDS_ID = `\0${VIRTUAL_SHARDS_ID}`;
+const VIRTUAL_COUNTRY_SHARDS_PREFIX = "virtual:name-insights-shards-";
+const RESOLVED_VIRTUAL_COUNTRY_SHARDS_PREFIX = `\0${VIRTUAL_COUNTRY_SHARDS_PREFIX}`;
 const DEV_SHARD_PREFIX = "__name-insights-shards/";
 const DEV_NAMES_DB_PREFIX = "__names-db/";
 
@@ -96,16 +99,23 @@ function nameInsightsShardsPlugin(): Plugin {
       if (id === VIRTUAL_SHARDS_ID) {
         return RESOLVED_VIRTUAL_SHARDS_ID;
       }
+      if (id.startsWith(VIRTUAL_COUNTRY_SHARDS_PREFIX)) {
+        const slug = id.slice(VIRTUAL_COUNTRY_SHARDS_PREFIX.length);
+        if (DATASET_BY_SLUG.has(slug)) {
+          return `\0${id}`;
+        }
+      }
       return null;
     },
 
     load(id) {
-      if (id !== RESOLVED_VIRTUAL_SHARDS_ID) {
-        return null;
-      }
-
-      if (isBuild) {
-        const countryEntries = INSIGHTS_DATASETS.map((cfg) => {
+      if (id.startsWith(RESOLVED_VIRTUAL_COUNTRY_SHARDS_PREFIX)) {
+        const slug = id.slice(RESOLVED_VIRTUAL_COUNTRY_SHARDS_PREFIX.length);
+        const cfg = DATASET_BY_SLUG.get(slug);
+        if (!cfg) {
+          return null;
+        }
+        if (isBuild) {
           const shardStrings = getShardStrings(cfg);
           const urlExpressions = shardStrings.map((source, index) => {
             const refId = this.emitFile({
@@ -115,22 +125,38 @@ function nameInsightsShardsPlugin(): Plugin {
             });
             return `import.meta.ROLLUP_FILE_URL_${refId}`;
           });
-          return `  ${JSON.stringify(cfg.country)}: [${urlExpressions.join(", ")}]`;
-        });
-        return [
-          `export const SHARD_URLS_BY_COUNTRY = {\n${countryEntries.join(",\n")}\n};`,
-          "export const SHARD_URLS = SHARD_URLS_BY_COUNTRY.IL;",
-          "export const loadShardInTest = undefined;",
-        ].join("\n");
-      }
-
-      const urlsByCountry: Record<string, string[]> = {};
-      for (const cfg of INSIGHTS_DATASETS) {
-        urlsByCountry[cfg.country] = Array.from(
+          return `export const SHARD_URLS = [${urlExpressions.join(", ")}];\n`;
+        }
+        const devUrls = Array.from(
           { length: cfg.shardCount },
           (_, index) =>
             `${normalizedBase}${DEV_SHARD_PREFIX}${cfg.slug}/${formatShardId(index, cfg.shardCount)}.json`,
         );
+        return `export const SHARD_URLS = ${JSON.stringify(devUrls)};\n`;
+      }
+
+      if (id !== RESOLVED_VIRTUAL_SHARDS_ID) {
+        return null;
+      }
+
+      const loaderEntries = INSIGHTS_DATASETS.map(
+        (cfg) =>
+          `  ${JSON.stringify(cfg.country)}: () => import(${JSON.stringify(`${VIRTUAL_COUNTRY_SHARDS_PREFIX}${cfg.slug}`)}).then((mod) => mod.SHARD_URLS)`,
+      );
+      const loaderCode = [
+        `const SHARD_URL_LOADERS = {\n${loaderEntries.join(",\n")}\n};`,
+        "export async function loadShardUrlsForCountry(country) {",
+        "  const load = SHARD_URL_LOADERS[country];",
+        "  if (!load) {",
+        // biome-ignore lint/suspicious/noTemplateCurlyInString: emits a runtime template literal into generated virtual module code
+        "    throw new Error(`Invalid name insights country: ${country}`);",
+        "  }",
+        "  return load();",
+        "}",
+      ];
+
+      if (isBuild) {
+        return [...loaderCode, "export const loadShardInTest = undefined;"].join("\n");
       }
 
       if (isTest) {
@@ -153,8 +179,7 @@ function nameInsightsShardsPlugin(): Plugin {
           'import { readFileSync } from "node:fs";',
           'import { brotliDecompressSync } from "node:zlib";',
           `import { partitionNameInsightsData } from ${shardUtilLiteral};`,
-          `export const SHARD_URLS_BY_COUNTRY = ${JSON.stringify(urlsByCountry)};`,
-          "export const SHARD_URLS = SHARD_URLS_BY_COUNTRY.IL;",
+          ...loaderCode,
           `const TEST_DATASETS = ${datasetMetaLiteral};`,
           "const testShardStringsByCountry = new Map();",
           "export async function loadShardInTest(countryOrIndex, maybeShardIndex) {",
@@ -182,11 +207,7 @@ function nameInsightsShardsPlugin(): Plugin {
         ].join("\n");
       }
 
-      return [
-        `export const SHARD_URLS_BY_COUNTRY = ${JSON.stringify(urlsByCountry)};`,
-        "export const SHARD_URLS = SHARD_URLS_BY_COUNTRY.IL;",
-        "export const loadShardInTest = undefined;",
-      ].join("\n");
+      return [...loaderCode, "export const loadShardInTest = undefined;"].join("\n");
     },
 
     configureServer(server) {
@@ -754,7 +775,7 @@ const OFFLINE_PACK_ASSET_PATTERNS: readonly RegExp[] = [
 
 const OFFLINE_PACK_EXCLUDED_PATTERNS: readonly RegExp[] = [
   /\.map$/i,
-  /^assets\/name-insights-[a-z]+-shard-\d+/i,
+  /^assets\/name-insights-/i,
   ...COUNTRY_OFFLINE_PACK_RULES.excludedPatterns,
   /^assets\/peerjs-/i,
   /^assets\/hostTransport(?:Bridge)?-/i,
@@ -859,7 +880,7 @@ function offlinePackManifestPlugin(): Plugin {
         "    caches.keys().then((cacheNames) =>",
         "      Promise.all(",
         "        cacheNames",
-        `          .filter((name) => name.startsWith(${JSON.stringify(OFFLINE_PACK_CACHE_PREFIX)}) || /^namesis-names-db-[a-z0-9-]+-v1$/.test(name))`,
+        `          .filter((name) => name.startsWith(${JSON.stringify(OFFLINE_PACK_CACHE_PREFIX)}) || /^namesis-names-db-[a-z0-9-]+-v1$/.test(name) || name === "namesis-name-insights-shards-v1")`,
         "          .map((name) => caches.delete(name)),",
         "      ),",
         "    ),",
@@ -922,6 +943,7 @@ export default defineConfig({
           globIgnores: [
             "**/*.map",
             "**/name-insights-*-shard-*.json",
+            "**/name-insights-shards-*.js",
             ...buildCountryWorkboxGlobIgnores(COUNTRY_DATASET_LIST),
             "**/peerjs-*.js",
             "**/hostTransport-*.js",
@@ -960,20 +982,7 @@ export default defineConfig({
                 },
               },
             },
-            {
-              urlPattern: /\/assets\/name-insights-[a-z]+-shard-\d+(?:-[^./]+)?\.json$/i,
-              handler: "CacheFirst",
-              options: {
-                cacheName: "namesis-name-insights-shards-v1",
-                expiration: {
-                  maxEntries: 64,
-                  maxAgeSeconds: 2_592_000,
-                },
-                cacheableResponse: {
-                  statuses: [0, 200],
-                },
-              },
-            },
+            ...buildCountryInsightsWorkboxRuntimeCaching(COUNTRY_DATASET_LIST),
             ...buildCountryWorkboxRuntimeCaching(COUNTRY_DATASET_LIST),
             {
               urlPattern: /\/assets\/[^/]+\.(?:js|css)$/i,
@@ -1088,6 +1097,11 @@ export default defineConfig({
               includeDependenciesRecursively: false,
             },
             ...buildCountryCodeSplittingGroups(COUNTRY_DATASET_LIST),
+            ...COUNTRY_DATASET_LIST.map((entry) => ({
+              name: `name-insights-shards-${entry.slug}`,
+              test: new RegExp(`virtual:name-insights-shards-${entry.slug}$`),
+              includeDependenciesRecursively: false,
+            })),
             {
               name: "peerjs",
               test: /node_modules[\\/]peerjs[\\/]/,

@@ -23,7 +23,6 @@ import {
   loadNamesTable,
   registerLoadedNamesDb,
 } from "@/data/namesMeta";
-import rawUsaNamesPayload from "@/data/usa/namesDbData.json";
 import {
   SSA_PLACEHOLDER_NAMES,
   USA_NAMES_DB_COUNT,
@@ -40,6 +39,8 @@ import {
   SSA_PLACEHOLDER_LIST,
   verifyFrontCodedBinary,
 } from "../../../scripts/build-usa-names.mjs";
+
+const bundledUsaBin = new Uint8Array(readFileSync(resolve(import.meta.dirname, "namesDbData.bin")));
 
 describe("USA SSA front-coded dataset & codec", () => {
   afterEach(() => {
@@ -81,7 +82,7 @@ describe("USA SSA front-coded dataset & codec", () => {
   });
 
   it("decodes the full bundled 105,940-name SSA 1880-2025 dataset cleanly with placeholders excluded and rare names preserved", () => {
-    const decoded = decodeFrontCodedNames(rawUsaNamesPayload);
+    const decoded = decodeFrontCodedBinaryNames(bundledUsaBin);
     expect(Object.isFrozen(decoded)).toBe(true);
 
     const keys = Object.keys(decoded);
@@ -123,18 +124,19 @@ describe("USA SSA front-coded dataset & codec", () => {
     expect(decoded.Olivia).toBeGreaterThan(500_000);
     expect(decoded.Liam).toBeGreaterThan(300_000);
 
-    // Re-encoding the decoded dataset must reproduce the bundled payload byte-for-byte
+    // Re-encoding the decoded dataset must reproduce the bundled binary payload byte-for-byte
     const sortedDecodedNames = [...keys].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
     const decodedCounts = new Map<string, number>(
       sortedDecodedNames.map((name) => [name, decoded[name]!]),
     );
-    const reEncoded = encodeFrontCoded(sortedDecodedNames, decodedCounts);
-    expect(reEncoded.n).toBe(rawUsaNamesPayload.n);
-    expect(reEncoded.c).toEqual(rawUsaNamesPayload.c);
+    const reEncodedPayload = encodeFrontCoded(sortedDecodedNames, decodedCounts);
+    const reEncodedBin = encodeFrontCodedBinary(reEncodedPayload);
+    expect(reEncodedBin.byteLength).toBe(bundledUsaBin.byteLength);
+    expect(Buffer.from(reEncodedBin).equals(Buffer.from(bundledUsaBin))).toBe(true);
   });
 
   it("contains only valid USA dataset entries in USA_UNISEX_NAMES", () => {
-    const decoded = decodeFrontCodedNames(rawUsaNamesPayload);
+    const decoded = decodeFrontCodedBinaryNames(bundledUsaBin);
     expect(USA_UNISEX_NAMES.size).toBe(USA_UNISEX_NAMES_COUNT);
     expect(USA_NAMES_DB_META.unisexCount).toBe(USA_UNISEX_NAMES_COUNT);
     expect(USA_UNISEX_NAMES.size).toBeGreaterThanOrEqual(100);
@@ -147,7 +149,7 @@ describe("USA SSA front-coded dataset & codec", () => {
   });
 
   it("excludes all 26 SSA placeholder tokens from bundled US insights and syncs US How-to-Play examples with exact SSA counts and rarity tiers", () => {
-    const decoded = decodeFrontCodedNames(rawUsaNamesPayload);
+    const decoded = decodeFrontCodedBinaryNames(bundledUsaBin);
     const insightsBrPath = resolve(import.meta.dirname, "nameInsightsData.json.br");
     const insights = JSON.parse(
       brotliDecompressSync(readFileSync(insightsBrPath)).toString("utf8"),
@@ -265,8 +267,8 @@ describe("USA SSA front-coded dataset & codec", () => {
       /lexicographical order/i,
     );
 
-    const table = decodeFrontCodedNamesTable(rawUsaNamesPayload);
-    const record = decodeFrontCodedNames(rawUsaNamesPayload);
+    const table = decodeFrontCodedBinaryTable(bundledUsaBin);
+    const record = decodeFrontCodedBinaryNames(bundledUsaBin);
     const recordKeys = Object.keys(record);
 
     expect(Object.isFrozen(table)).toBe(true);
@@ -416,22 +418,24 @@ describe("USA SSA front-coded dataset & codec", () => {
     );
   });
 
-  it("matches bundled src/data/usa/namesDbData.bin byte-for-byte with namesDbData.json across all 105,940 entries", () => {
-    const binPath = resolve(import.meta.dirname, "namesDbData.bin");
-    const bundledBin = new Uint8Array(readFileSync(binPath));
-    const reEncodedBin = encodeFrontCodedBinary(rawUsaNamesPayload);
+  it("round-trips bundled src/data/usa/namesDbData.bin byte-for-byte across all 105,940 entries", () => {
+    const binaryTable = decodeFrontCodedBinaryTable(bundledUsaBin);
+    const countsMap = new Map<string, number>(
+      binaryTable.names.map((name, idx) => [name, binaryTable.counts[idx]!]),
+    );
+    const frontCodedPayload = encodeFrontCoded(binaryTable.names, countsMap);
+    const reEncodedBin = encodeFrontCodedBinary(frontCodedPayload);
 
-    expect(bundledBin.byteLength).toBe(reEncodedBin.byteLength);
-    expect(Buffer.from(bundledBin).equals(Buffer.from(reEncodedBin))).toBe(true);
+    expect(bundledUsaBin.byteLength).toBe(reEncodedBin.byteLength);
+    expect(Buffer.from(bundledUsaBin).equals(Buffer.from(reEncodedBin))).toBe(true);
 
-    const binaryTable = decodeFrontCodedBinaryTable(bundledBin);
-    const jsonTable = decodeFrontCodedNamesTable(rawUsaNamesPayload);
+    const textTable = decodeFrontCodedNamesTable(frontCodedPayload);
 
     expect(binaryTable.names.length).toBe(USA_NAMES_DB_COUNT);
     expect(binaryTable.counts.length).toBe(USA_NAMES_DB_COUNT);
-    expect(binaryTable.names).toEqual(jsonTable.names);
+    expect(binaryTable.names).toEqual(textTable.names);
     expect(
-      Buffer.from(binaryTable.counts.buffer).equals(Buffer.from(jsonTable.counts.buffer)),
+      Buffer.from(binaryTable.counts.buffer).equals(Buffer.from(textTable.counts.buffer)),
     ).toBe(true);
   });
 });

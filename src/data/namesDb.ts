@@ -11,11 +11,16 @@
  * Count range: 5 – 130,529.
  */
 
-import rawNamesDb from "./namesDbData.json";
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
+import { decodeFrontCodedBinaryNames } from "./frontCode";
 import { registerLoadedNamesDb } from "./namesMeta";
 
-export const NAMES_DB: Readonly<Record<string, number>> = Object.freeze(
-  rawNamesDb as Record<string, number>,
+const namesDbBinPath = resolve(import.meta.dirname, "namesDbData.bin");
+const rawNamesDbBytes = readFileSync(namesDbBinPath);
+
+export const NAMES_DB: Readonly<Record<string, number>> = decodeFrontCodedBinaryNames(
+  new Uint8Array(rawNamesDbBytes.buffer, rawNamesDbBytes.byteOffset, rawNamesDbBytes.byteLength),
 );
 
 registerLoadedNamesDb(NAMES_DB);

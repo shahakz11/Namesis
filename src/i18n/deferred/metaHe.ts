@@ -3,14 +3,6 @@
  */
 
 export const deferredMetaHe = {
-  // Deferred country dataset labels (IL/US)
-  "country.il.sourceShort": "למ״ס",
-  "country.il.datasetName": "מאגר הלמ״ס המלא",
-  "country.il.inCountry": "בישראל",
-  "country.us.sourceShort": "SSA",
-  "country.us.datasetName": "מאגר השמות האמריקאי (SSA)",
-  "country.us.inCountry": "בארה״ב",
-
   // In-room app controller toasts & host join/claim errors
   "nav.blockedBtn": "חסומים ({count})",
   "nav.blockedBtnAria": "חסומים ({count}) — צפייה וביטול חסימת שחקנים",
@@ -53,85 +45,25 @@ export const deferredMetaHe = {
   "app.newGameSeatsAvailable": "משחק חדש נפתח! יש מושבים פנויים בלובי — אפשר להצטרף עכשיו",
   "app.seatClaimRetry": "לא ניתן לתפוס מושב כרגע — נסו שוב",
 
-  // Deferred country metadata (screens & modals)
-  "country.il.peopleInCountry": "{count} אנשים בישראל",
-  "country.il.onlyInCountry": "רק {count} בישראל",
-  "country.il.countInCountry": "{count} בישראל",
-  "country.il.ultraRareBonus":
-    "בונוס ייחודיות +{bonusPoints} (פחות מ-{threshold} אנשים בישראל) ל-{namesList}",
-  "country.il.inputLabel": "הקלידו שם פרטי בעברית",
-  "country.il.inputPlaceholder": "הקלידו שם פרטי בעברית...",
-  "country.il.openConstraint": "כל שם פרטי ישראלי תקף",
-  "country.il.finalizingBanner": "בודק שמות במאגר הלמ״ס ומחשב נקודות...",
-  "country.il.insightsBtn": "נתוני למ״ס",
-  "country.il.insightsBtnAria": "הצגת נתוני למ״ס עבור {name}",
-  "country.il.roundInsightsAria": "בחירת שם מהסיבוב להצגת נתוני למ״ס",
-  "country.il.podiumInsightsAria": "בחירת שם משיאי המשחק להצגת נתוני למ״ס",
-  "country.il.howToPlayStep2":
-    "בכל סיבוב מקבלים אילוץ ובוחרים שם פרטי ישראלי אמיתי שיש לכמה שפחות אנשים בארץ.",
-  "country.il.howToPlayStep4":
-    "מקום 1 מקבל 100 נק׳, מקום 2 מקבל 70, מקום 3 מקבל 50 וכל שם תקף 25. שם עם פחות מ-15 אנשים בישראל מזכה בבונוס ייחודיות +20!",
-  "country.il.howToPlayHeading": "דוגמה מהמאגר הישראלי (למ״ס)",
-  "country.us.peopleInCountry": "{count} אנשים בארה״ב",
-  "country.us.onlyInCountry": "רק {count} בארה״ב",
-  "country.us.countInCountry": "{count} בארה״ב",
-  "country.us.ultraRareBonus":
-    "בונוס ייחודיות +{bonusPoints} (פחות מ-{threshold} אנשים בארה״ב) ל-{namesList}",
-  "country.us.inputLabel": "הקלידו שם פרטי באנגלית",
-  "country.us.inputPlaceholder": "הקלידו שם פרטי באנגלית...",
-  "country.us.openConstraint": "כל שם פרטי אמריקאי תקף",
-  "country.us.finalizingBanner": "בודק שמות במאגר השמות של ארה״ב (SSA) ומחשב נקודות...",
-  "country.us.insightsBtn": "נתוני SSA",
-  "country.us.insightsBtnAria": "הצגת נתוני SSA עבור {name}",
-  "country.us.roundInsightsAria": "בחירת שם מהסיבוב להצגת נתוני SSA",
-  "country.us.podiumInsightsAria": "בחירת שם משיאי המשחק להצגת נתוני SSA",
-  "country.us.howToPlayStep2":
-    "בכל סיבוב מקבלים אילוץ ובוחרים שם פרטי אמריקאי אמיתי באנגלית שיש לכמה שפחות אנשים בארה״ב.",
-  "country.us.howToPlayStep4":
-    "מקום 1 מקבל 100 נק׳, מקום 2 מקבל 70, מקום 3 מקבל 50 וכל שם תקף 25. שם עם פחות מ-50 אנשים בארה״ב מזכה בבונוס ייחודיות +20!",
-  "country.us.howToPlayHeading": "דוגמה מהמאגר האמריקאי (SSA)",
-  "country.gb.sourceShort": "ONS",
-  "country.gb.datasetName": "מאגר השמות הבריטי (ONS)",
-  "country.gb.inCountry": "בבריטניה",
-  "country.gb.peopleInCountry": "{count} לידות בבריטניה",
-  "country.gb.onlyInCountry": "רק {count} בבריטניה",
-  "country.gb.countInCountry": "{count} בבריטניה",
-  "country.gb.ultraRareBonus":
-    "בונוס ייחודיות +{bonusPoints} (פחות מ-{threshold} לידות בבריטניה) ל-{namesList}",
-  "country.gb.inputLabel": "הקלידו שם פרטי באנגלית (בריטניה)",
-  "country.gb.inputPlaceholder": "הקלידו שם פרטי באנגלית...",
-  "country.gb.openConstraint": "כל שם פרטי בריטי תקף",
-  "country.gb.finalizingBanner": "בודק שמות במאגר השמות של בריטניה (ONS) ומחשב נקודות...",
-  "country.gb.insightsBtn": "נתוני ONS",
-  "country.gb.insightsBtnAria": "הצגת נתוני ONS עבור {name}",
-  "country.gb.roundInsightsAria": "בחירת שם מהסיבוב להצגת נתוני ONS",
-  "country.gb.podiumInsightsAria": "בחירת שם משיאי המשחק להצגת נתוני ONS",
-  "country.gb.howToPlayStep2":
-    "בכל סיבוב מקבלים אילוץ ובוחרים שם פרטי בריטי אמיתי (אנגליה וויילס) שיש לכמה שפחות אנשים.",
-  "country.gb.howToPlayStep4":
-    "מקום 1 מקבל 100 נק׳, מקום 2 מקבל 70, מקום 3 מקבל 50 וכל שם תקף 25. שם עם פחות מ-15 לידות בבריטניה מזכה בבונוס ייחודיות +20!",
-  "country.gb.howToPlayHeading": "דוגמה מהמאגר הבריטי (ONS)",
-  "country.fr.sourceShort": "INSEE",
-  "country.fr.datasetName": "מאגר השמות הצרפתי (INSEE)",
-  "country.fr.inCountry": "בצרפת",
-  "country.fr.peopleInCountry": "{count} לידות בצרפת",
-  "country.fr.onlyInCountry": "רק {count} בצרפת",
-  "country.fr.countInCountry": "{count} בצרפת",
-  "country.fr.ultraRareBonus":
-    "בונוס ייחודיות +{bonusPoints} (פחות מ-{threshold} לידות בצרפת) ל-{namesList}",
-  "country.fr.inputLabel": "הקלידו שם פרטי בצרפתית",
-  "country.fr.inputPlaceholder": "הקלידו שם פרטי (למשל Chloé או Chloe)...",
-  "country.fr.openConstraint": "כל שם פרטי צרפתי תקף",
-  "country.fr.finalizingBanner": "בודק שמות במאגר השמות של צרפת (INSEE) ומחשב נקודות...",
-  "country.fr.insightsBtn": "נתוני INSEE",
-  "country.fr.insightsBtnAria": "הצגת נתוני INSEE עבור {name}",
-  "country.fr.roundInsightsAria": "בחירת שם מהסיבוב להצגת נתוני INSEE",
-  "country.fr.podiumInsightsAria": "בחירת שם משיאי המשחק להצגת נתוני INSEE",
-  "country.fr.howToPlayStep2":
-    "בכל סיבוב מקבלים אילוץ ובוחרים שם פרטי צרפתי אמיתי (עם או בלי אקסנטים) שיש לכמה שפחות אנשים בצרפת.",
-  "country.fr.howToPlayStep4":
-    "מקום 1 מקבל 100 נק׳, מקום 2 מקבל 70, מקום 3 מקבל 50 וכל שם תקף 25. שם עם פחות מ-30 לידות בצרפת מזכה בבונוס ייחודיות +20!",
-  "country.fr.howToPlayHeading": "דוגמה מהמאגר הצרפתי (INSEE)",
+  // Deferred country metadata templates (screens & modals)
+  "country.peopleInCountry": "{count} {metricUnit} {inCountry}",
+  "country.onlyInCountry": "רק {count} {inCountry}",
+  "country.countInCountry": "{count} {inCountry}",
+  "country.ultraRareBonus":
+    "בונוס ייחודיות +{bonusPoints} (פחות מ-{threshold} {metricUnit} {inCountry}) ל-{namesList}",
+  "country.inputLabel": "הקלידו שם פרטי {inputPrompt}",
+  "country.inputPlaceholder": "הקלידו שם פרטי{inputPlaceholderSuffix}...",
+  "country.openConstraint": "כל שם פרטי {adjective} תקף",
+  "country.finalizingBanner": "בודק שמות ב{datasetBannerName} ומחשב נקודות...",
+  "country.insightsBtn": "נתוני {source}",
+  "country.insightsBtnAria": "הצגת נתוני {source} עבור {name}",
+  "country.roundInsightsAria": "בחירת שם מהסיבוב להצגת נתוני {source}",
+  "country.podiumInsightsAria": "בחירת שם משיאי המשחק להצגת נתוני {source}",
+  "country.howToPlayStep2":
+    "בכל סיבוב מקבלים אילוץ ובוחרים שם פרטי {howToPlayStep2Pick} שיש לכמה שפחות אנשים{howToPlayStep2Location}.",
+  "country.howToPlayStep4":
+    "מקום 1 מקבל 100 נק׳, מקום 2 מקבל 70, מקום 3 מקבל 50 וכל שם תקף 25. שם עם פחות מ-{threshold} {metricUnit} {inCountry} מזכה בבונוס ייחודיות +20!",
+  "country.howToPlayHeading": "דוגמה מהמאגר ה{adjective} ({source})",
   "country.example.tooCommon": "נפוץ מדי",
   "country.example.greatPick": "בחירה מעולה",
   "country.example.ultraRare": "בונוס ייחודיות +20",

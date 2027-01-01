@@ -15,7 +15,7 @@ import {
   loadNameDatabaseForCountry,
   type NameDatabase,
 } from "@/engine/database";
-import { getCountryNormalizer, unifyFinalLetters } from "@/engine/normalize";
+import { foldLatinForMatching, getCountryNormalizer, unifyFinalLetters } from "@/engine/normalize";
 import { getLocale, t } from "@/i18n";
 import { classifyErrorKind, reportDiagnostic } from "@/telemetry/diagnostics";
 import {
@@ -26,18 +26,12 @@ import {
 } from "@/types";
 import { announcePolite } from "../announcer";
 import { isolateCountryNameText, syncCountryInputAttributes } from "../bidi";
+import { createCountryPicker } from "../components/countryPicker";
 import {
   createNameInsightsCard,
   type NameInsightsCardHandle,
 } from "../components/nameInsights/nameInsightsCard";
-import {
-  decorativeSeparator,
-  el,
-  formatNumber,
-  icon,
-  renderCountryLabel,
-  setDisabledPreservingFocus,
-} from "../dom";
+import { decorativeSeparator, el, formatNumber, icon, setDisabledPreservingFocus } from "../dom";
 import type { ModalHandle } from "../exitConfirmDialog";
 import { createAccessibleDialog } from "./dialog";
 
@@ -64,6 +58,21 @@ interface NameExplorerModalOptions {
 }
 
 const featuredSuggestionsCache = new WeakMap<NameDatabase, readonly NameExplorerSuggestion[]>();
+const foldedPrefixKeysCache = new WeakMap<NameDatabase, readonly string[]>();
+
+function foldPrefixKey(input: string): string {
+  return foldLatinForMatching(input).replace(/[\s-]+/g, " ");
+}
+
+function getFoldedPrefixKeys(db: NameDatabase, keys: readonly string[]): readonly string[] {
+  const cached = foldedPrefixKeysCache.get(db);
+  if (cached && cached.length === keys.length) {
+    return cached;
+  }
+  const folded = keys.map((key) => foldPrefixKey(key));
+  foldedPrefixKeysCache.set(db, folded);
+  return folded;
+}
 
 function getTopSuggestionsForDatabase(
   db: NameDatabase,
@@ -134,13 +143,16 @@ export function searchNameDatabaseSuggestions(
   const normalizer = getCountryNormalizer(db.country);
   const normalized = normalizer.normalize(trimmed);
   const queryBase = normalized || trimmed;
-  const useHebrewFuzzy =
-    getCountryDescriptor(db.country).database.fuzzyStrategy === "hebrew_final_letters";
-  const lowerPrefix = useHebrewFuzzy ? "" : queryBase.toLowerCase();
+  const fuzzyStrategy = getCountryDescriptor(db.country).database.fuzzyStrategy;
+  const useHebrewFuzzy = fuzzyStrategy === "hebrew_final_letters";
+  const useDedupeKeyFuzzy = fuzzyStrategy === "dedupe_key";
+  const lowerPrefix = useHebrewFuzzy || useDedupeKeyFuzzy ? "" : queryBase.toLowerCase();
   const hebrewFuzzyPrefix = useHebrewFuzzy ? unifyFinalLetters(queryBase) : "";
+  const dedupeFuzzyPrefix = useDedupeKeyFuzzy ? foldPrefixKey(queryBase) : "";
 
   const keys = db.getAllKeys();
   const counts = db.getAllCounts?.();
+  const foldedKeys = useDedupeKeyFuzzy ? getFoldedPrefixKeys(db, keys) : null;
   const prefixMatches: NameExplorerSuggestion[] = [];
 
   for (let i = 0; i < keys.length; i += 1) {
@@ -148,12 +160,15 @@ export function searchNameDatabaseSuggestions(
     if (!key || seen.has(key)) continue;
 
     let matches = false;
-    if (!useHebrewFuzzy) {
-      matches = lowerPrefix.length > 0 && key.toLowerCase().startsWith(lowerPrefix);
-    } else {
+    if (useHebrewFuzzy) {
       matches =
         (queryBase.length > 0 && key.startsWith(queryBase)) ||
         (hebrewFuzzyPrefix.length > 0 && unifyFinalLetters(key).startsWith(hebrewFuzzyPrefix));
+    } else if (useDedupeKeyFuzzy) {
+      const foldedKey = foldedKeys?.[i] ?? "";
+      matches = dedupeFuzzyPrefix.length > 0 && foldedKey.startsWith(dedupeFuzzyPrefix);
+    } else {
+      matches = lowerPrefix.length > 0 && key.toLowerCase().startsWith(lowerPrefix);
     }
     if (!matches) continue;
 
@@ -176,7 +191,7 @@ export function searchNameDatabaseSuggestions(
 }
 
 function getCountryShortLabel(country: GameCountry): string {
-  return t(getCountryDescriptor(country).ui.shortLabelKey);
+  return getCountryDescriptor(country).ui.copy[getLocale()].short;
 }
 
 function getSearchPlaceholder(country: GameCountry): string {
@@ -216,54 +231,27 @@ export function openNameExplorerModal(
     options.onStateChange?.({ country: activeCountry, selectedName });
   };
 
-  const countryToggleButtons = new Map<GameCountry, HTMLButtonElement>();
-
-  const countryToggleBtnClass = (selected: boolean): string =>
-    selected
-      ? "min-h-[44px] px-3.5 rounded-xl bg-amber-400 text-slate-950 font-black text-xs sm:text-sm shadow transition inline-flex items-center justify-center gap-1.5"
-      : "min-h-[44px] px-3.5 rounded-xl text-slate-200 hover:text-white hover:bg-white/5 font-bold text-xs sm:text-sm transition inline-flex items-center justify-center gap-1.5";
-
-  const countryToggleGroup = el(
-    "div",
-    {
-      id: "name-explorer-country-toggle",
-      className:
-        "inline-flex items-center gap-1 p-1 rounded-2xl bg-slate-950/80 border border-white/15 shrink-0",
-      attrs: {
-        role: "group",
-        "aria-label": t("modals.explorer.countryGroupAria"),
-      },
+  const countryPicker = createCountryPicker({
+    id: "name-explorer-country-toggle",
+    ariaLabel: t("modals.explorer.countryGroupAria"),
+    countries: GAME_COUNTRIES.map((code) => ({
+      code,
+      flag: getCountryDescriptor(code).ui.flag,
+      shortLabel: getCountryShortLabel(code),
+    })),
+    selected: activeCountry,
+    variant: "home",
+    datasetAttr: "explorerCountry",
+    buttonIdPrefix: "btn-name-explorer-country",
+    onChange: (code) => {
+      if (activeCountry === code) return;
+      activeCountry = code;
+      selectedName = null;
+      searchInput.value = "";
+      syncCountryUi();
+      void loadActiveCountryDataset();
     },
-    ...GAME_COUNTRIES.map((code) => {
-      const selected = code === activeCountry;
-      const flag = getCountryDescriptor(code).ui.flag;
-      const btn = el(
-        "button",
-        {
-          id: `btn-name-explorer-country-${code}`,
-          className: countryToggleBtnClass(selected),
-          attrs: {
-            type: "button",
-            "aria-pressed": String(selected),
-          },
-          dataset: { explorerCountry: code },
-          on: {
-            click: () => {
-              if (activeCountry === code) return;
-              activeCountry = code;
-              selectedName = null;
-              searchInput.value = "";
-              syncCountryUi();
-              void loadActiveCountryDataset();
-            },
-          },
-        },
-        renderCountryLabel({ flag, shortLabel: getCountryShortLabel(code) }),
-      );
-      countryToggleButtons.set(code, btn);
-      return btn;
-    }),
-  );
+  });
 
   const searchInput = el("input", {
     id: "inp-name-explorer-search",
@@ -453,11 +441,7 @@ export function openNameExplorerModal(
   };
 
   const syncCountryUi = (): void => {
-    for (const [code, btn] of countryToggleButtons) {
-      const selected = code === activeCountry;
-      btn.className = countryToggleBtnClass(selected);
-      btn.setAttribute("aria-pressed", String(selected));
-    }
+    countryPicker.setSelected(activeCountry);
     searchInput.setAttribute("placeholder", getSearchPlaceholder(activeCountry));
     syncCountryInputAttributes(searchInput, activeCountry, getLocale());
   };
@@ -607,21 +591,42 @@ export function openNameExplorerModal(
 
   syncCountryUi();
 
+  const countryBar = el(
+    "div",
+    {
+      className:
+        "shrink-0 pt-3 pb-1 flex flex-wrap items-center justify-between gap-2 relative z-20",
+    },
+    countryPicker.element,
+  );
+
   const body = el(
     "div",
     { className: "space-y-4 text-start" },
-    el(
-      "div",
-      { className: "flex flex-wrap items-center justify-between gap-2" },
-      countryToggleGroup,
-    ),
     searchRow,
     suggestionsContainer,
     statusSlot,
     insightsSlot,
   );
 
-  const handle = createAccessibleDialog(container, {
+  const onDialogCancelCapture = (ev: Event): void => {
+    if (!countryPicker.isOpen()) return;
+    ev.preventDefault();
+    ev.stopImmediatePropagation();
+    countryPicker.close({ restoreFocus: true });
+  };
+
+  let handle: ModalHandle | null = null;
+
+  const cleanupExplorer = (): void => {
+    disposed = true;
+    loadGeneration += 1;
+    handle?.element.removeEventListener("cancel", onDialogCancelCapture, true);
+    countryPicker.dispose();
+    disposeInsightsCard();
+  };
+
+  handle = createAccessibleDialog(container, {
     id: "name-explorer-modal",
     titleId: "name-explorer-modal-title",
     titleText: t("modals.explorer.title"),
@@ -633,17 +638,18 @@ export function openNameExplorerModal(
       },
       icon(Search, "w-5 h-5"),
     ),
+    pinnedControls: [countryBar],
     body,
     closeLabel: t("modals.explorer.closeAria"),
     maxWidthClass: "max-w-[640px]",
     initialFocus: searchInput,
     onClose: () => {
-      disposed = true;
-      loadGeneration += 1;
-      disposeInsightsCard();
+      cleanupExplorer();
       options.onClose?.({ programmatic: programmaticClose });
     },
   });
+
+  handle.element.addEventListener("cancel", onDialogCancelCapture, true);
 
   void loadActiveCountryDataset(selectedName);
 
@@ -651,10 +657,8 @@ export function openNameExplorerModal(
     element: handle.element,
     close: () => {
       programmaticClose = true;
-      disposed = true;
-      loadGeneration += 1;
-      disposeInsightsCard();
-      handle.close();
+      cleanupExplorer();
+      handle?.close();
     },
   };
 }

@@ -558,9 +558,12 @@ describe("screens, modals, and country metadata i18n migration", () => {
     // - "wj." in src/ui/app.ts (`wj.${code}`)
     // - "we." in src/ui/app.ts (`we.${code}`)
     // - "ae" in src/ui/components/avatarBadge.ts (`${EMOJI_KEY_PREFIX}${idx}`)
+    // - slug-derived insights attribution keys in src/data/countryDatasetManifest.ts (`i<Slug>S`, `i<Slug>N`, `iSh<Slug>`, `iT<Slug>`)
     const dynamicKeyPrefixes = ["wj.", "we.", "ae"] as const;
+    const derivedInsightsKeyPattern = /^i(?:[A-Z][a-z][SN]|(?:Sh|T)[A-Z][a-z])$/;
     const isDynamicallyLookedUp = (key: string): boolean =>
-      dynamicKeyPrefixes.some((prefix) => key.startsWith(prefix));
+      dynamicKeyPrefixes.some((prefix) => key.startsWith(prefix)) ||
+      derivedInsightsKeyPattern.test(key);
 
     const sourceCorpus = walkTsFiles(srcRoot)
       .map((filePath) => readFileSync(filePath, "utf8"))

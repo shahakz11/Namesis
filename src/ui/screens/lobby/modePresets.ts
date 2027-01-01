@@ -1,4 +1,4 @@
-import { getCountryDescriptor } from "@/data/countryRegistry";
+import { getCountryMeta } from "@/data/countryMeta";
 import { getLocale, t, tLocale, type UiLocale } from "@/i18n";
 import {
   type BotDifficulty,
@@ -37,25 +37,25 @@ export function getLobbyModePresets(
   country: CountryCode = DEFAULT_COUNTRY_CODE,
   lang: UiLocale = getLocale(),
 ): Readonly<Record<LobbyConstraintMode, LobbyModePreset>> {
-  const { lobbyModeKeys } = getCountryDescriptor(country).ui;
+  const { lobbyModePresets } = getCountryMeta(country, lang);
   const tr = (key: Parameters<typeof tLocale>[1]) => tLocale(lang, key);
   return {
     classic: {
       label: tr("lobby.mode.classic.label"),
       guestBadge: tr("lobby.mode.classic.guestBadge"),
-      tierLabel: tr(lobbyModeKeys.classicTier),
+      tierLabel: lobbyModePresets.classicTier,
       tierClass: "bg-indigo-500/20 border-indigo-400/40 text-indigo-200",
       guestBadgeClass: "bg-indigo-500/20 border-indigo-400/40 text-indigo-200",
-      preview: tr(lobbyModeKeys.classicPreview),
+      preview: lobbyModePresets.classicPreview,
     },
     spicy: {
       label: tr("lobby.mode.spicy.label"),
       guestBadge: tr("lobby.mode.spicy.guestBadge"),
-      tierLabel: tr(lobbyModeKeys.spicyTier),
+      tierLabel: lobbyModePresets.spicyTier,
       glyph: "🌶️",
       tierClass: "bg-rose-500/20 border-rose-400/45 text-rose-200",
       guestBadgeClass: "bg-rose-500/20 border-rose-400/45 text-rose-200",
-      preview: tr(lobbyModeKeys.spicyPreview),
+      preview: lobbyModePresets.spicyPreview,
     },
     none: {
       label: tr("lobby.mode.none.label"),
@@ -63,15 +63,15 @@ export function getLobbyModePresets(
       tierLabel: tr("lobby.mode.none.tier"),
       tierClass: "bg-emerald-500/20 border-emerald-400/40 text-emerald-200",
       guestBadgeClass: "bg-emerald-500/20 border-emerald-400/40 text-emerald-200",
-      preview: tr(lobbyModeKeys.nonePreview),
+      preview: lobbyModePresets.nonePreview,
     },
     custom: {
       label: tr("lobby.mode.custom.label"),
       guestBadge: tr("lobby.mode.custom.guestBadge"),
-      tierLabel: tr(lobbyModeKeys.customTier),
+      tierLabel: lobbyModePresets.customTier,
       tierClass: "bg-amber-400/15 border-amber-400/35 text-amber-300",
       guestBadgeClass: "bg-amber-400/15 border-amber-400/35 text-amber-300",
-      preview: tr(lobbyModeKeys.customPreview),
+      preview: lobbyModePresets.customPreview,
     },
   };
 }

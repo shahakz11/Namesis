@@ -106,14 +106,14 @@ describe("check-staged-hygiene", () => {
       "empty.txt": "",
       "ok.txt": "hello\n",
       "missing-eof.txt": "hello",
-      "src/data/namesDbData.json": '{"ok":true}',
-      "src/data/usa/namesDbData.json": '{"ok":true}',
+      "src/data/nameInsightsData.json": '{"ok":true}',
+      "src/data/usa/nameInsightsData.json": '{"ok":true}',
     });
 
     expect(checkFileHygiene("empty.txt", { rootDir: dir })).toEqual([]);
     expect(checkFileHygiene("ok.txt", { rootDir: dir })).toEqual([]);
-    expect(checkFileHygiene("src/data/namesDbData.json", { rootDir: dir })).toEqual([]);
-    expect(checkFileHygiene("src/data/usa/namesDbData.json", { rootDir: dir })).toEqual([]);
+    expect(checkFileHygiene("src/data/nameInsightsData.json", { rootDir: dir })).toEqual([]);
+    expect(checkFileHygiene("src/data/usa/nameInsightsData.json", { rootDir: dir })).toEqual([]);
 
     expect(checkFileHygiene("missing-eof.txt", { rootDir: dir })).toEqual([
       {

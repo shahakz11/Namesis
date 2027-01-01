@@ -1178,7 +1178,7 @@ export function createCustomRuleDrawer(options: CustomRuleDrawerOptions): Custom
             selected: normalized.length,
             total: totalActiveConstraints,
           };
-          const countryShort = t(getCountryDescriptor(country).ui.shortLabelKey);
+          const countryShort = getCountryDescriptor(country).ui.copy[getLocale()].short;
           announcePolite(
             t("lobby.custom.countrySwitchNotice", {
               country: countryShort,
@@ -1228,9 +1228,9 @@ export function createCustomRuleDrawer(options: CustomRuleDrawerOptions): Custom
     customPoolGuardrail.hidden = !showGuardrail;
 
     if (customCountrySwitchNotice) {
-      const countryShort = t(
-        getCountryDescriptor(customCountrySwitchNotice.country).ui.shortLabelKey,
-      );
+      const countryShort = getCountryDescriptor(customCountrySwitchNotice.country).ui.copy[
+        getLocale()
+      ].short;
       customPoolCountryNoticeText.textContent = t("lobby.custom.countrySwitchNotice", {
         country: countryShort,
         selected: customCountrySwitchNotice.selected,

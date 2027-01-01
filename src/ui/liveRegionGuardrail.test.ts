@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { getCountryMeta } from "@/data/countryMeta";
 import { createRoomState } from "@/engine/room";
 import { resetI18nForTests, setLocale, t } from "@/i18n";
 import { recordDailyChallengeResult } from "@/network/matchRecorder";
@@ -393,7 +394,7 @@ describe("live-region contract guardrail & status announcer migrations", () => {
       "#custom-pool-country-notice-text",
     )!;
     const expectedNotice = t("lobby.custom.countrySwitchNotice", {
-      country: t("country.us.short"),
+      country: getCountryMeta("US").shortLabel,
       selected: 2,
       total: 17,
     });
