@@ -53,7 +53,9 @@ const FORBIDDEN_INITIAL_PRELOAD_SUBSTRINGS = [
 const FORBIDDEN_INITIAL_MODULE_SUBSTRINGS = [
   "namesDbData.json",
   "namesDbData.bin",
+  "virtual:il-names-db",
   "virtual:usa-names-db",
+  "src/data/frontCode",
   "src/data/loadIlNamesDb",
   "src/data/usa/",
   "src/data/unisexNames",
@@ -94,7 +96,9 @@ const FORBIDDEN_INITIAL_MODULE_SUBSTRINGS = [
 ] as const;
 
 const MAX_INITIAL_JS_GZIP_BYTES = 70 * 1024;
-const MAX_IL_NAMES_DB_GZIP_BYTES = 100 * 1024;
+const MAX_IL_LOADER_RAW_BYTES = 10 * 1024;
+const MAX_IL_BINARY_RAW_BYTES = 135 * 1024;
+const MAX_IL_BINARY_GZIP_BYTES = 55 * 1024;
 const MAX_US_LOADER_RAW_BYTES = 10 * 1024;
 const MAX_US_BINARY_RAW_BYTES = 560 * 1024;
 const MAX_US_BINARY_GZIP_BYTES = 285 * 1024;
@@ -282,9 +286,8 @@ describe("production bundle split regression guard", () => {
       ).toBe(false);
     }
 
-    // Israel names-db chunk must not import or inline any USA dataset files,
-    // must stay under 100 KB gzipped, and must export only loadIlNamesDbData
-    // without per-key named JSON exports
+    // Israel names-db JS loader chunk must stay isolated and tiny (< 10 KiB raw)
+    // while the dataset payload is emitted as a hashed static .bin asset
     const israelDbChunk = jsChunks.find((c) => !c.isEntry && c.name === "names-db");
     expect(israelDbChunk).toBeDefined();
     expect(israelDbChunk?.imports.some((imp) => imp.includes("names-db-us"))).toBe(false);
@@ -293,11 +296,17 @@ describe("production bundle split regression guard", () => {
         id.replace(/\\/g, "/").includes("src/data/usa/"),
       ),
     ).toBe(false);
-    expect(israelDbChunk?.exports).toEqual(["loadIlNamesDbData"]);
-    expect(israelDbChunk?.code).toContain("JSON.parse(");
-    const israelGzipBytes = gzipSync(israelDbChunk?.code ?? "", { level: 9 }).byteLength;
-    expect(israelGzipBytes).toBeGreaterThan(50 * 1024);
-    expect(israelGzipBytes).toBeLessThanOrEqual(MAX_IL_NAMES_DB_GZIP_BYTES);
+    expect(
+      Object.keys(israelDbChunk?.modules ?? {}).some((id) =>
+        id.replace(/\\/g, "/").includes("namesDbData.json"),
+      ),
+    ).toBe(false);
+    expect([...(israelDbChunk?.exports ?? [])].sort()).toEqual([
+      "loadIlNamesDbData",
+      "loadIlNamesDbTable",
+    ]);
+    const israelLoaderRawBytes = Buffer.byteLength(israelDbChunk?.code ?? "", "utf8");
+    expect(israelLoaderRawBytes).toBeLessThan(MAX_IL_LOADER_RAW_BYTES);
 
     // USA names-db-us JS loader chunk must stay isolated and tiny (< 10 KiB raw)
     // while the dataset payload is emitted as a hashed static .bin asset
@@ -314,8 +323,22 @@ describe("production bundle split regression guard", () => {
     const usaLoaderRawBytes = Buffer.byteLength(usaDbChunk?.code ?? "", "utf8");
     expect(usaLoaderRawBytes).toBeLessThan(MAX_US_LOADER_RAW_BYTES);
 
-    // Per-country name insights shards + static US binary dataset asset
+    // Per-country name insights shards + static IL and US binary dataset assets
     const emittedAssets = outputs.filter((item) => item.type === "asset");
+    const ilBinAssets = emittedAssets.filter((asset) =>
+      /^assets\/names-db-il-[^/]+\.bin$/.test(asset.fileName),
+    );
+    expect(ilBinAssets).toHaveLength(1);
+    const ilBinSource = ilBinAssets[0]?.source;
+    const ilBinBytes =
+      ilBinSource instanceof Uint8Array
+        ? ilBinSource
+        : Buffer.from(String(ilBinSource ?? ""), "utf8");
+    expect(ilBinBytes.byteLength).toBeGreaterThan(100 * 1024);
+    expect(ilBinBytes.byteLength).toBeLessThan(MAX_IL_BINARY_RAW_BYTES);
+    const ilBinGzipBytes = gzipSync(ilBinBytes, { level: 6 }).byteLength;
+    expect(ilBinGzipBytes).toBeLessThan(MAX_IL_BINARY_GZIP_BYTES);
+
     const usaBinAssets = emittedAssets.filter((asset) =>
       /^assets\/names-db-us-[^/]+\.bin$/.test(asset.fileName),
     );

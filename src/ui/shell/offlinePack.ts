@@ -3,11 +3,21 @@
  * offline asset pack (`offline-pack.json` -> `namesis-offline-pack-v1`).
  */
 
+import { getLoadedNamesDb, getLoadedNamesTable } from "@/data/namesStore";
+import { DEFAULT_COUNTRY_CODE, type GameCountry } from "@/types";
+import { databaseLoader } from "../loaders/engineLoaders";
+
 export const OFFLINE_PACK_CACHE_NAME = "namesis-offline-pack-v1";
 const OFFLINE_PACK_CACHE_PREFIX = "namesis-offline-pack-";
 export const OFFLINE_PACK_MANIFEST_URL = "/offline-pack.json";
+export const US_NAMES_DB_CACHE_NAME = "namesis-names-db-us-v1";
+
+const US_NAMES_DB_CHUNK_PATTERN = /\/assets\/names-db-us-[^/]+\.js$/i;
+const US_NAMES_DB_BINARY_PATTERN = /\/assets\/names-db-us-[^/]+\.bin$/i;
 
 const WARM_BATCH_CONCURRENCY = 4;
+
+export type OfflinePackReadinessByCountry = Readonly<Record<GameCountry, boolean>>;
 
 interface OfflinePackManifest {
   readonly version: number;
@@ -31,6 +41,16 @@ interface OfflinePackRuntimeDeps {
   readonly serviceWorker?: ServiceWorkerContainer | null;
   readonly manifestUrl?: string;
   readonly cacheName?: string;
+  readonly usCacheName?: string;
+  readonly isUsDatasetLoaded?: () => boolean;
+}
+
+interface OfflinePackReadinessDeps
+  extends Pick<
+    OfflinePackRuntimeDeps,
+    "cacheStorage" | "manifestUrl" | "cacheName" | "usCacheName" | "isUsDatasetLoaded"
+  > {
+  readonly country?: GameCountry;
 }
 
 export function isSaveDataEnabled(): boolean {
@@ -150,15 +170,19 @@ export async function purgeOutdatedOfflinePackCaches(
   return deleted;
 }
 
-export async function checkOfflinePackReadiness(
-  deps: Pick<OfflinePackRuntimeDeps, "cacheStorage" | "manifestUrl" | "cacheName"> = {},
-): Promise<boolean> {
-  const cacheStorage =
-    deps.cacheStorage === undefined ? getDefaultCacheStorage() : deps.cacheStorage;
-  if (!cacheStorage) return false;
-  const cacheName = deps.cacheName ?? OFFLINE_PACK_CACHE_NAME;
-  const manifestUrl = deps.manifestUrl ?? OFFLINE_PACK_MANIFEST_URL;
+function isUsDatasetLoadedInMemory(): boolean {
+  return Boolean(
+    getLoadedNamesDb("US") ||
+      getLoadedNamesTable("US") ||
+      databaseLoader.get()?.getLoadedNameDatabase("US"),
+  );
+}
 
+async function isBaseOfflinePackReady(
+  cacheStorage: CacheStorage,
+  cacheName: string,
+  manifestUrl: string,
+): Promise<boolean> {
   try {
     const cacheNames = await cacheStorage.keys();
     if (!cacheNames.includes(cacheName)) {
@@ -180,6 +204,89 @@ export async function checkOfflinePackReadiness(
     // benign-catch: treat unreadable CacheStorage as not yet ready
     return false;
   }
+}
+
+async function isUsDatasetCachedInStorage(
+  cacheStorage: CacheStorage,
+  usCacheName: string,
+): Promise<boolean> {
+  try {
+    const cacheNames = await cacheStorage.keys();
+    if (!cacheNames.includes(usCacheName)) {
+      return false;
+    }
+    const cache = await cacheStorage.open(usCacheName);
+    const cachedRequests = await cache.keys();
+    let hasChunk = false;
+    let hasBinary = false;
+    for (const req of cachedRequests) {
+      const path = toPathname(req.url);
+      if (!hasChunk && US_NAMES_DB_CHUNK_PATTERN.test(path)) {
+        hasChunk = true;
+      }
+      if (!hasBinary && US_NAMES_DB_BINARY_PATTERN.test(path)) {
+        hasBinary = true;
+      }
+      if (hasChunk && hasBinary) {
+        return true;
+      }
+    }
+    return false;
+  } catch {
+    // benign-catch: treat unreadable US dataset cache as not yet ready
+    return false;
+  }
+}
+
+export async function checkOfflinePackReadinessByCountry(
+  deps: Omit<OfflinePackReadinessDeps, "country"> = {},
+): Promise<OfflinePackReadinessByCountry> {
+  const cacheStorage =
+    deps.cacheStorage === undefined ? getDefaultCacheStorage() : deps.cacheStorage;
+  if (!cacheStorage) {
+    return { IL: false, US: false };
+  }
+  const cacheName = deps.cacheName ?? OFFLINE_PACK_CACHE_NAME;
+  const manifestUrl = deps.manifestUrl ?? OFFLINE_PACK_MANIFEST_URL;
+  const baseReady = await isBaseOfflinePackReady(cacheStorage, cacheName, manifestUrl);
+  if (!baseReady) {
+    return { IL: false, US: false };
+  }
+
+  const checkUsInMemory = deps.isUsDatasetLoaded ?? isUsDatasetLoadedInMemory;
+  const usCacheName = deps.usCacheName ?? US_NAMES_DB_CACHE_NAME;
+  const usReady =
+    checkUsInMemory() || (await isUsDatasetCachedInStorage(cacheStorage, usCacheName));
+
+  return { IL: true, US: usReady };
+}
+
+export async function checkOfflinePackReadiness(
+  countryOrDeps: GameCountry | OfflinePackReadinessDeps = DEFAULT_COUNTRY_CODE,
+  maybeDeps?: OfflinePackReadinessDeps,
+): Promise<boolean> {
+  const country: GameCountry =
+    typeof countryOrDeps === "string"
+      ? countryOrDeps
+      : (countryOrDeps.country ?? DEFAULT_COUNTRY_CODE);
+  const deps: OfflinePackReadinessDeps =
+    typeof countryOrDeps === "string" ? (maybeDeps ?? {}) : countryOrDeps;
+
+  const cacheStorage =
+    deps.cacheStorage === undefined ? getDefaultCacheStorage() : deps.cacheStorage;
+  if (!cacheStorage) return false;
+  const cacheName = deps.cacheName ?? OFFLINE_PACK_CACHE_NAME;
+  const manifestUrl = deps.manifestUrl ?? OFFLINE_PACK_MANIFEST_URL;
+
+  const baseReady = await isBaseOfflinePackReady(cacheStorage, cacheName, manifestUrl);
+  if (!baseReady) return false;
+  if (country === "IL") return true;
+
+  const checkUsInMemory = deps.isUsDatasetLoaded ?? isUsDatasetLoadedInMemory;
+  if (checkUsInMemory()) return true;
+
+  const usCacheName = deps.usCacheName ?? US_NAMES_DB_CACHE_NAME;
+  return isUsDatasetCachedInStorage(cacheStorage, usCacheName);
 }
 
 export async function warmOfflinePack(

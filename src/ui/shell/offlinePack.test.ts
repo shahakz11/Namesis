@@ -1,11 +1,16 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { __resetLoadedNamesDbForTests, registerLoadedNamesDb } from "@/data/namesStore";
 import { setLocale, t } from "@/i18n";
+import { databaseLoader } from "../loaders/engineLoaders";
 import { createHomeScreen } from "../screens/home";
+import { createIdlePrefetchController } from "./idlePrefetch";
 import {
   checkOfflinePackReadiness,
+  checkOfflinePackReadinessByCountry,
   OFFLINE_PACK_CACHE_NAME,
   OFFLINE_PACK_MANIFEST_URL,
   purgeOutdatedOfflinePackCaches,
+  US_NAMES_DB_CACHE_NAME,
   warmOfflinePack,
 } from "./offlinePack";
 
@@ -159,6 +164,132 @@ describe("offlinePack background warming & readiness", () => {
     expect(buckets.has("namesis-offline-pack-v1")).toBe(true);
     expect(buckets.has("namesis-lazy-assets-v1")).toBe(true);
   });
+
+  it("checks offline pack readiness per country across CacheStorage and in-memory US datasets", async () => {
+    const { storage, buckets } = createFakeCacheStorage();
+    const manifest = {
+      version: 1,
+      cacheName: OFFLINE_PACK_CACHE_NAME,
+      urls: ["/assets/sessionController-abc.js", "/assets/names-db-abc.js"],
+    };
+    buckets.set(
+      OFFLINE_PACK_CACHE_NAME,
+      new Map([
+        [
+          OFFLINE_PACK_MANIFEST_URL,
+          new Response(JSON.stringify(manifest), {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          }),
+        ],
+        ["/assets/sessionController-abc.js", new Response("ok", { status: 200 })],
+        ["/assets/names-db-abc.js", new Response("ok", { status: 200 })],
+      ]),
+    );
+
+    __resetLoadedNamesDbForTests();
+
+    // Base IL pack complete, US cache absent and not in memory
+    await expect(checkOfflinePackReadiness("IL", { cacheStorage: storage })).resolves.toBe(true);
+    await expect(checkOfflinePackReadiness("US", { cacheStorage: storage })).resolves.toBe(false);
+    await expect(checkOfflinePackReadinessByCountry({ cacheStorage: storage })).resolves.toEqual({
+      IL: true,
+      US: false,
+    });
+
+    // Partial US cache: only JS chunk without .bin -> still false
+    buckets.set(
+      US_NAMES_DB_CACHE_NAME,
+      new Map([["/assets/names-db-us-chunk1.js", new Response("export {}", { status: 200 })]]),
+    );
+    await expect(checkOfflinePackReadiness("US", { cacheStorage: storage })).resolves.toBe(false);
+
+    // Partial US cache: only .bin without JS chunk -> still false
+    buckets.set(
+      US_NAMES_DB_CACHE_NAME,
+      new Map([["/assets/names-db-us-data1.bin", new Response("bin", { status: 200 })]]),
+    );
+    await expect(checkOfflinePackReadiness("US", { cacheStorage: storage })).resolves.toBe(false);
+
+    // Complete US cache: both JS chunk and .bin present -> true
+    buckets
+      .get(US_NAMES_DB_CACHE_NAME)
+      ?.set("/assets/names-db-us-chunk1.js", new Response("export {}", { status: 200 }));
+    await expect(checkOfflinePackReadiness("US", { cacheStorage: storage })).resolves.toBe(true);
+    await expect(checkOfflinePackReadinessByCountry({ cacheStorage: storage })).resolves.toEqual({
+      IL: true,
+      US: true,
+    });
+
+    // Empty US cache, but US dataset loaded in memory -> true
+    buckets.delete(US_NAMES_DB_CACHE_NAME);
+    registerLoadedNamesDb("US", { James: 5000000 });
+    await expect(checkOfflinePackReadiness("US", { cacheStorage: storage })).resolves.toBe(true);
+    await expect(checkOfflinePackReadinessByCountry({ cacheStorage: storage })).resolves.toEqual({
+      IL: true,
+      US: true,
+    });
+
+    // If base offline pack is missing, even loaded US returns false
+    buckets.delete(OFFLINE_PACK_CACHE_NAME);
+    await expect(checkOfflinePackReadiness("IL", { cacheStorage: storage })).resolves.toBe(false);
+    await expect(checkOfflinePackReadiness("US", { cacheStorage: storage })).resolves.toBe(false);
+    await expect(checkOfflinePackReadinessByCountry({ cacheStorage: storage })).resolves.toEqual({
+      IL: false,
+      US: false,
+    });
+
+    __resetLoadedNamesDbForTests();
+  });
+
+  it("falls back safely to false when CacheStorage inspection throws", async () => {
+    const throwingStorage = {
+      keys: async () => {
+        throw new Error("SecurityError: CacheStorage blocked");
+      },
+    } as unknown as CacheStorage;
+
+    await expect(checkOfflinePackReadiness("IL", { cacheStorage: throwingStorage })).resolves.toBe(
+      false,
+    );
+    await expect(checkOfflinePackReadiness("US", { cacheStorage: throwingStorage })).resolves.toBe(
+      false,
+    );
+    await expect(
+      checkOfflinePackReadinessByCountry({ cacheStorage: throwingStorage }),
+    ).resolves.toEqual({ IL: false, US: false });
+  });
+
+  it("warms US dataset via idlePrefetch when online with Save-Data off and notifies onUsDatasetReady", async () => {
+    vi.useFakeTimers();
+    __resetLoadedNamesDbForTests();
+    const loadUsSpy = vi.fn(async () => ({}) as never);
+    const onUsDatasetReady = vi.fn();
+    vi.spyOn(databaseLoader, "get").mockReturnValue({
+      loadNameDatabaseForCountry: loadUsSpy,
+      getLoadedNameDatabase: () => null,
+    } as never);
+
+    const ctrl = createIdlePrefetchController({
+      isDisposed: () => false,
+      getSelectedHomeCountry: () => "US",
+      isOnline: () => true,
+      onUsDatasetReady,
+    });
+
+    try {
+      ctrl.scheduleUsDatasetIdlePrefetch();
+      await vi.advanceTimersByTimeAsync(3000);
+      await Promise.resolve();
+
+      expect(loadUsSpy).toHaveBeenCalledTimes(1);
+      expect(loadUsSpy).toHaveBeenCalledWith("US");
+      expect(onUsDatasetReady).toHaveBeenCalledTimes(1);
+    } finally {
+      ctrl.dispose();
+      vi.useRealTimers();
+    }
+  });
 });
 
 describe("Home offline banner readiness copy (English & Hebrew)", () => {
@@ -204,6 +335,69 @@ describe("Home offline banner readiness copy (English & Hebrew)", () => {
       expect(notice?.dataset.offlinePackReady).toBe("true");
       expect(notice?.textContent).toContain(t("offP"));
       expect(notice?.textContent).not.toContain(t("offPInc"));
+
+      homeView.dispose?.();
+      homeView.element.remove();
+    }
+  });
+
+  it("renders US-specific uncached notice with one-tap IL recovery button and preserves focus in Hebrew and English", async () => {
+    for (const locale of ["he", "en"] as const) {
+      await setLocale(locale, { persist: false });
+      const onCountryChange = vi.fn();
+      const homeView = createHomeScreen(
+        {
+          initialRoomCode: "",
+          initialNickname: "",
+          isDeepLinked: false,
+          isJoining: false,
+          errorMessage: "",
+          selectedCountry: "US",
+          isOffline: true,
+          offlinePackReadiness: { IL: true, US: false },
+        },
+        {
+          onSoloQuickPlay: vi.fn(),
+          onCreateHostRoom: vi.fn(),
+          onCountryChange,
+          onJoinRoom: vi.fn(),
+          onClearDeepLink: vi.fn(),
+        },
+      );
+      document.body.appendChild(homeView.element);
+
+      const notice = homeView.element.querySelector<HTMLElement>("#home-party-offline-notice");
+      const switchBtn = homeView.element.querySelector<HTMLButtonElement>(
+        "#btn-home-offline-switch-il",
+      );
+      const soloBtn = homeView.element.querySelector<HTMLButtonElement>("#btn-solo-quick-play");
+
+      expect(notice?.hidden).toBe(false);
+      expect(notice?.dataset.offlinePackReady).toBe("false");
+      expect(notice?.textContent).toContain(t("offPUsInc"));
+      expect(switchBtn?.hidden).toBe(false);
+      expect(switchBtn?.textContent).toContain(t("offPSwitchIl"));
+      expect(soloBtn?.disabled).toBe(false);
+
+      // Focus the recovery button, then verify focus transfers cleanly when hiding it via readiness update
+      switchBtn?.focus();
+      expect(document.activeElement).toBe(switchBtn);
+      homeView.setOfflinePackReadiness({ IL: false, US: false });
+      expect(switchBtn?.hidden).toBe(true);
+      expect(notice?.textContent).toContain(t("offPInc"));
+      expect(document.activeElement).toBe(soloBtn);
+
+      // Restore uncached US + cached IL, focus recovery button, and click to recover
+      homeView.setOfflinePackReadiness({ IL: true, US: false });
+      expect(switchBtn?.hidden).toBe(false);
+      switchBtn?.focus();
+      switchBtn?.click();
+
+      expect(onCountryChange).toHaveBeenCalledWith("IL");
+      expect(notice?.dataset.offlinePackReady).toBe("true");
+      expect(notice?.textContent).toContain(t("offP"));
+      expect(switchBtn?.hidden).toBe(true);
+      expect(document.activeElement).toBe(soloBtn);
 
       homeView.dispose?.();
       homeView.element.remove();

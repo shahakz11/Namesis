@@ -100,7 +100,7 @@ export function loadNamesDb(
 }
 
 /**
- * Lazily loads and caches the sorted parallel-array names table for `"US"`
+ * Lazily loads and caches the sorted parallel-array names table for `country`
  * without materializing a plain dictionary object.
  */
 export function loadNamesTable(country: CountryCode = "US"): Promise<SortedNamesTable> {
@@ -108,17 +108,19 @@ export function loadNamesTable(country: CountryCode = "US"): Promise<SortedNames
     country,
     loadedNamesTableByCountry,
     pendingNamesTableByCountry,
-    async () => (await import("./usa/loadUsaNamesDb")).loadUsaNamesDbTable(),
+    async () =>
+      country === "US"
+        ? (await import("./usa/loadUsaNamesDb")).loadUsaNamesDbTable()
+        : (await import("./loadIlNamesDb")).loadIlNamesDbTable(),
   );
 }
 
 /**
- * Loads the primary names dataset backing store for `country` (`loadNamesTable("US")`
- * for US, `loadNamesDb(country)` for IL) so callers can fetch it in parallel with
- * `src/engine/database`.
+ * Loads the primary names dataset backing store for `country` (`loadNamesTable(country)`)
+ * so callers can fetch it in parallel with `src/engine/database`.
  */
 export function loadCountryNamesDataset(
   country: CountryCode = DEFAULT_COUNTRY_CODE,
 ): Promise<Readonly<Record<string, number>> | SortedNamesTable> {
-  return country === "US" ? loadNamesTable("US") : loadNamesDb(country);
+  return loadNamesTable(country);
 }

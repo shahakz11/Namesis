@@ -10,7 +10,7 @@ import {
   decodeFrontCodedBinaryNames,
   decodeFrontCodedBinaryTable,
   type SortedNamesTable,
-} from "./frontCode";
+} from "../frontCode";
 
 async function fetchUsaNamesDbBinary(): Promise<Uint8Array> {
   if (loadUsaNamesDbBinaryInTest) {

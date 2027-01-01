@@ -69,7 +69,10 @@ import { createHeaderBar } from "./shell/headerBar";
 import { createIdlePrefetchController } from "./shell/idlePrefetch";
 import { createLazySoundController } from "./shell/lazySoundController";
 import { createModalLaunchers } from "./shell/modalLaunchers";
-import { checkOfflinePackReadiness } from "./shell/offlinePack";
+import {
+  checkOfflinePackReadinessByCountry,
+  type OfflinePackReadinessByCountry,
+} from "./shell/offlinePack";
 import {
   createToastController,
   type ToastController,
@@ -266,24 +269,24 @@ export function mountNamesisApp(
     toastController.dismissToastByTag(SW_UPDATE_TOAST_TAG);
   };
 
-  let offlinePackReady = false;
+  let offlinePackReadiness: OfflinePackReadinessByCountry = { IL: false, US: false };
   let offlinePackReadinessSeq = 0;
 
-  const setOfflinePackReady = (ready: boolean): void => {
+  const setOfflinePackReadiness = (readiness: OfflinePackReadinessByCountry): void => {
     if (disposed) return;
-    offlinePackReady = ready;
-    mountedHomeView?.setOfflinePackReady(ready);
+    offlinePackReadiness = readiness;
+    mountedHomeView?.setOfflinePackReadiness(readiness);
   };
 
   const refreshOfflinePackReadiness = (): void => {
     const seq = ++offlinePackReadinessSeq;
-    void checkOfflinePackReadiness()
-      .then((ready) => {
+    void checkOfflinePackReadinessByCountry()
+      .then((readiness) => {
         if (disposed || seq !== offlinePackReadinessSeq) return;
-        setOfflinePackReady(ready);
+        setOfflinePackReadiness(readiness);
       })
       .catch(() => {
-        // benign-catch: preserve current readiness flag if CacheStorage check fails
+        // benign-catch: preserve current readiness state if CacheStorage check fails
       });
   };
 
@@ -291,7 +294,12 @@ export function mountNamesisApp(
     isDisposed: () => disposed,
     getSelectedHomeCountry: () => selectedHomeCountry,
     isOnline: () => connectivity.isOnline(),
-    onOfflinePackReady: setOfflinePackReady,
+    onOfflinePackReady: () => {
+      refreshOfflinePackReadiness();
+    },
+    onUsDatasetReady: () => {
+      refreshOfflinePackReadiness();
+    },
   });
 
   const audioPopover = createAudioPopover({
@@ -631,7 +639,7 @@ export function mountNamesisApp(
 
     if (mountedHomeView) {
       mountedHomeView.setOffline(connectivity.isOffline());
-      mountedHomeView.setOfflinePackReady(offlinePackReady);
+      mountedHomeView.setOfflinePackReadiness(offlinePackReadiness);
       mountedHomeView.updateJoinStatus(isJoining, resolveHomeErrorMessage(), homeErrorField, {
         canSpectate: homeCanSpectate,
         spectatorCount: homeSpectatorCount,
@@ -734,7 +742,8 @@ export function mountNamesisApp(
         dbCount: sessionController?.getDefaultDbCount() ?? NAMES_DB_COUNT,
         selectedCountry: selectedHomeCountry,
         isOffline: connectivity.isOffline(),
-        offlinePackReady,
+        offlinePackReady: offlinePackReadiness[selectedHomeCountry],
+        offlinePackReadiness,
         installMode: pwaInstall.getState().canInstallOnHome ? pwaInstall.getState().mode : "none",
       },
       {
@@ -804,6 +813,7 @@ export function mountNamesisApp(
           } else {
             idlePrefetch.cancelUsDatasetIdlePrefetch();
           }
+          refreshOfflinePackReadiness();
           if (!(sessionController?.isInRoom() ?? false)) {
             unmountHomeView();
             syncHomeScreenView();
@@ -977,6 +987,7 @@ export function mountNamesisApp(
         } else {
           idlePrefetch.cancelUsDatasetIdlePrefetch();
         }
+        refreshOfflinePackReadiness();
         clearUrlPresetParams();
         unmountHomeView();
         syncHomeScreenView();

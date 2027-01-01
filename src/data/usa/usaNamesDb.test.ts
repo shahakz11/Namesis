@@ -3,6 +3,16 @@ import { resolve } from "node:path";
 import { brotliDecompressSync } from "node:zlib";
 import { afterEach, describe, expect, it } from "vitest";
 import { getCountryMeta, US_NAMES_DB_COUNT } from "@/data/countryMeta";
+import {
+  BINARY_NAMES_HEADER_BYTES,
+  BINARY_NAMES_MAGIC,
+  BINARY_NAMES_VERSION,
+  decodeFrontCodedBinaryNames,
+  decodeFrontCodedBinaryTable,
+  decodeFrontCodedNames,
+  decodeFrontCodedNamesTable,
+  encodeFrontCodedBinary,
+} from "@/data/frontCode";
 import { NAMES_DB } from "@/data/namesDb";
 import {
   __resetLoadedNamesDbForTests,
@@ -13,16 +23,6 @@ import {
   loadNamesTable,
   registerLoadedNamesDb,
 } from "@/data/namesMeta";
-import {
-  BINARY_NAMES_HEADER_BYTES,
-  BINARY_NAMES_MAGIC,
-  BINARY_NAMES_VERSION,
-  decodeFrontCodedBinaryNames,
-  decodeFrontCodedBinaryTable,
-  decodeFrontCodedNames,
-  decodeFrontCodedNamesTable,
-  encodeFrontCodedBinary,
-} from "@/data/usa/frontCode";
 import rawUsaNamesPayload from "@/data/usa/namesDbData.json";
 import {
   SSA_PLACEHOLDER_NAMES,

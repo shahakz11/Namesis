@@ -772,12 +772,20 @@ describe("database", () => {
       const [db1, db2] = await Promise.all([loadDefaultNameDatabase(), loadDefaultNameDatabase()]);
       expect(db1).toBe(db2);
       expect(db1.getCount()).toBe(NAMES_DB_COUNT);
+      const ilTable = await loadNamesTable("IL");
+      expect(db1.getAllKeys()).toBe(ilTable.names);
+      expect(db1.getAllCounts?.()).toBe(ilTable.counts);
       expect(db1.lookup("דוד")).toEqual({
         found: true,
         canonical: "דוד",
         count: 97354,
         source: "local_db",
       });
+      // Hebrew sofit fuzzy probing remains intact on SortedNamesTable
+      const sofitHit = db1.lookup("דנ");
+      expect(sofitHit.found).toBe(true);
+      expect(sofitHit.canonical).toBe("דן");
+      expect(sofitHit.count).toBe(NAMES_DB["דן"]);
     });
 
     it("clears the cached promise on failure so a subsequent retry succeeds", async () => {
