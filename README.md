@@ -53,7 +53,7 @@
 
 ## Local Development
 
-Requires **Node.js 22 LTS** (`>=22.22.2`), matching `package.json` (`engines.node`) and `.nvmrc` (`22`). See the [Contributing Guide](CONTRIBUTING.md) for local CI parity, Playwright E2E, branch protection, and PR automation, the [Architecture Guide](docs/ARCHITECTURE.md) for system topology, module layers, forbidden-import rules, file-size ratchets, Biome catch plugins, and dual TypeScript targets, and [CHANGELOG.md](CHANGELOG.md) for shipped milestones since `v1.0.0`.
+Requires **Node.js 22 LTS** (`>=22.22.2`), matching `package.json` (`engines.node`) and `.nvmrc` (`22`). See the [Contributing Guide](CONTRIBUTING.md) for local CI parity, Playwright E2E, branch protection, and PR automation, the [Architecture Guide](docs/ARCHITECTURE.md) for system topology, module layers, forbidden-import rules, file-size ratchets, Biome catch plugins, and dual TypeScript targets, the [Architecture Decision Records](docs/adr/README.md) for foundational design tradeoffs, and [CHANGELOG.md](CHANGELOG.md) for shipped milestones since `v1.0.0`.
 
 ```bash
 # 1. Install dependencies (automatically runs `prepare` to install Husky pre-commit hooks)
