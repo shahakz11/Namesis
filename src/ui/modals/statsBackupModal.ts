@@ -777,7 +777,7 @@ export function openStatsBackupModal(
     ),
     closeLabel: t("modals.backup.closeAria"),
     maxWidthClass: "max-w-md",
-    initialFocus: copyCodeBtn,
+    initialFocus: () => (copyCodeBtn.disabled ? null : copyCodeBtn),
     onClose: () => {
       cleanup();
       options.onClose?.();

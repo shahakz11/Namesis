@@ -427,8 +427,8 @@ export function createClientMessageHandler(deps: ClientMessageHandlerDeps) {
       case "SYNC_ROOM": {
         if (
           raw.room.code === roomCode &&
-          ((raw.room.version < lastSyncVersion && raw.room.updatedAt < lastSyncUpdatedAt) ||
-            (raw.room.version === lastSyncVersion && raw.room.updatedAt === lastSyncUpdatedAt))
+          (raw.room.version < lastSyncVersion ||
+            (raw.room.version === lastSyncVersion && raw.room.updatedAt <= lastSyncUpdatedAt))
         ) {
           return;
         }

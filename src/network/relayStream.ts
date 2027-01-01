@@ -2,9 +2,12 @@ import { DEFAULT_RELAY_STREAM_INACTIVITY_TIMEOUT_MS, type FetchLike } from "./pr
 
 const DEFAULT_RECONNECT_BASE_DELAY_MS = 1_000;
 const DEFAULT_RECONNECT_MAX_DELAY_MS = 30_000;
+const DEFAULT_MAX_RECONNECT_ATTEMPTS = 10;
+
+type RelayStreamTerminalStatus = 400 | 401 | 403 | 404 | 405 | 410;
 
 interface RelayStreamTerminalError {
-  readonly status: 403 | 404 | 410;
+  readonly status: RelayStreamTerminalStatus;
   readonly error?: string;
   readonly hostEpoch?: number;
 }
@@ -20,6 +23,7 @@ interface RelayStreamControllerOptions {
   readonly inactivityTimeoutMs?: number;
   readonly reconnectBaseDelayMs?: number;
   readonly reconnectMaxDelayMs?: number;
+  readonly maxReconnectAttempts?: number;
 }
 
 interface RelayStreamController {
@@ -108,6 +112,10 @@ export function createRelayStreamController(
     options.inactivityTimeoutMs ?? DEFAULT_RELAY_STREAM_INACTIVITY_TIMEOUT_MS;
   const reconnectBaseDelayMs = options.reconnectBaseDelayMs ?? DEFAULT_RECONNECT_BASE_DELAY_MS;
   const reconnectMaxDelayMs = options.reconnectMaxDelayMs ?? DEFAULT_RECONNECT_MAX_DELAY_MS;
+  const maxReconnectAttempts =
+    options.maxReconnectAttempts !== undefined && Number.isFinite(options.maxReconnectAttempts)
+      ? Math.max(0, Math.floor(options.maxReconnectAttempts))
+      : DEFAULT_MAX_RECONNECT_ATTEMPTS;
 
   let active = false;
   let open = false;
@@ -171,6 +179,10 @@ export function createRelayStreamController(
   function scheduleReconnect(gen: number): void {
     if (!active || gen !== generation) return;
     clearReconnectTimer();
+    if (reconnectAttempt >= maxReconnectAttempts) {
+      stop();
+      return;
+    }
     reconnectAttempt += 1;
     const delay = Math.min(
       reconnectMaxDelayMs,
@@ -218,7 +230,14 @@ export function createRelayStreamController(
       return;
     }
 
-    if (res.status === 403 || res.status === 404 || res.status === 410) {
+    if (
+      res.status === 400 ||
+      res.status === 401 ||
+      res.status === 403 ||
+      res.status === 404 ||
+      res.status === 405 ||
+      res.status === 410
+    ) {
       let errCode: string | undefined;
       let hostEpoch: number | undefined;
       try {
@@ -230,10 +249,10 @@ export function createRelayStreamController(
           hostEpoch = errBody.hostEpoch;
         }
       } catch {
-        // benign-catch: non-JSON 403/404/410 response still reports terminal HTTP status
+        // benign-catch: non-JSON terminal response still reports terminal HTTP status
       }
       if (!active || gen !== generation) return;
-      const terminalStatus = res.status as 403 | 404 | 410;
+      const terminalStatus: RelayStreamTerminalStatus = res.status;
       stop();
       options.onTerminalError?.({
         status: terminalStatus,

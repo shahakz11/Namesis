@@ -1,5 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { ClientToHostMessage } from "@/types";
+import { sanitizeRoomForPeer } from "@/engine/room";
+import { type ClientToHostMessage, DEFAULT_GAME_SETTINGS, type RoomState } from "@/types";
+import { createClientMessageHandler } from "./clientMessageHandler";
 import { createClientRelayChannel } from "./clientRelayChannel";
 import type { FetchLike, HostPromotionPayload } from "./protocol";
 
@@ -293,5 +295,199 @@ describe("clientRelayChannel (isolated)", () => {
     ).toBe(true);
 
     h.channel.dispose();
+  });
+
+  it("triggers immediate unexpected disconnect on SSE HTTP 403 with error code or UNAUTHORIZED fallback", async () => {
+    for (const [body, expectedError] of [
+      [{ ok: false, error: "INVALID_CLIENT_TOKEN" }, "INVALID_CLIENT_TOKEN"],
+      [{}, "UNAUTHORIZED"],
+    ] as const) {
+      const fetchMock: FetchLike = vi.fn(async (url, init) => {
+        if (url === "/api/relay-stream") {
+          return makeJsonResponse(403, body);
+        }
+        const parsed = JSON.parse(String(init?.body ?? "{}")) as { action?: string };
+        if (parsed.action === "client_send") {
+          return makeJsonResponse(200, { ok: true, clientToken: "ctok_403" });
+        }
+        return makeJsonResponse(200, { ok: true, messages: [] });
+      });
+
+      const h = createHarness(fetchMock, {
+        relayPollIntervalMs: 500,
+        relayHandshakePollIntervalMs: 500,
+      });
+
+      h.channel.tryRelayOrFallbackToPeer(false);
+      await vi.waitFor(() => {
+        expect(h.onUnexpectedDisconnect).toHaveBeenCalledWith({
+          mode: "relay",
+          httpStatus: 403,
+          errorCode: expectedError,
+        });
+      });
+
+      h.channel.dispose();
+    }
+  });
+
+  it("stops SSE on HTTP 400, 401, and 405 without disconnecting and keeps client on fallback polling", async () => {
+    vi.useFakeTimers();
+
+    for (const status of [400, 401, 405] as const) {
+      let streamAttempts = 0;
+      let pollCount = 0;
+      const fetchMock: FetchLike = vi.fn(async (url, init) => {
+        if (url === "/api/relay-stream") {
+          streamAttempts += 1;
+          return makeJsonResponse(status, { ok: false, error: `HTTP_${status}` });
+        }
+        const parsed = JSON.parse(String(init?.body ?? "{}")) as { action?: string };
+        if (parsed.action === "client_send") {
+          return makeJsonResponse(200, { ok: true, clientToken: `ctok_${status}` });
+        }
+        if (parsed.action === "client_poll") {
+          pollCount += 1;
+          return makeJsonResponse(200, { ok: true, messages: [], reactions: [], reactionSeq: 0 });
+        }
+        return makeJsonResponse(200, { ok: true });
+      });
+
+      const h = createHarness(fetchMock, {
+        relayPollIntervalMs: 50,
+        relayHandshakePollIntervalMs: 50,
+      });
+
+      h.channel.tryRelayOrFallbackToPeer(false);
+      await vi.advanceTimersByTimeAsync(200);
+
+      expect(streamAttempts).toBe(1);
+      expect(pollCount).toBeGreaterThanOrEqual(2);
+      expect(h.onUnexpectedDisconnect).not.toHaveBeenCalled();
+      expect(h.channel.isActive).toBe(true);
+
+      h.channel.dispose();
+    }
+  });
+});
+
+function makeValidRoomState(code: string, version: number, updatedAt: number): RoomState {
+  return {
+    code,
+    phase: "input",
+    round: 1,
+    constraint: "none",
+    usedConstraints: [],
+    settings: { ...DEFAULT_GAME_SETTINGS },
+    phaseStartedAt: updatedAt,
+    roundEndsAt: updatedAt + 30_000,
+    roundRemainingMs: 30_000,
+    roundTotalDurationMs: 30_000,
+    isPaused: false,
+    roundToken: 1,
+    isFinalizingRound: false,
+    players: {
+      p1: {
+        id: "p1",
+        nickname: "Alice",
+        score: 0,
+        isBot: false,
+        isHost: false,
+        connected: true,
+        joinedMidRound: false,
+        streak: 0,
+        validRounds: 0,
+        firstPlaceCount: 0,
+        bestRarityCount: null,
+      },
+    },
+    submissions: { 1: {} },
+    submittedPlayerIds: [],
+    roundResults: {},
+    rarestOverall: null,
+    mostCommonOverall: null,
+    mostConsistentPlayer: null,
+    totalDuplicateCollisions: 0,
+    version,
+    updatedAt,
+  };
+}
+
+describe("clientMessageHandler SYNC_ROOM watermark guard", () => {
+  it("drops stale snapshots by version first and <= updatedAt on equal version while preserving reset and room switches", () => {
+    const onRoomSync = vi.fn();
+    const handler = createClientMessageHandler({
+      isDisposed: () => false,
+      getTransportMode: () => "relay",
+      isRelayMode: () => true,
+      getReconnectAttempts: () => 0,
+      emitDiagnostic: vi.fn(),
+      onHostAlive: vi.fn(),
+      onJoinRejected: vi.fn(),
+      onJoinAccepted: vi.fn(),
+      onKicked: vi.fn(),
+      onRoomSync,
+      onError: vi.fn(),
+      sendAutoRejoin: () => true,
+    });
+
+    handler.initSession({
+      roomCode: "ABCD1",
+      playerId: "p1",
+      nickname: "Alice",
+      isRejoin: false,
+      asSpectator: false,
+    });
+
+    const pushSync = (code: string, version: number, updatedAt: number) => {
+      handler.handleHostMessage({
+        type: "SYNC_ROOM",
+        room: sanitizeRoomForPeer(makeValidRoomState(code, version, updatedAt), "p1"),
+        serverNow: updatedAt,
+      });
+    };
+
+    // Initial snapshot accepted
+    pushSync("ABCD1", 5, 1_000);
+    expect(onRoomSync).toHaveBeenCalledTimes(1);
+    expect(handler.getLastSyncVersion()).toBe(5);
+
+    // Lower version with equal timestamp -> dropped
+    pushSync("ABCD1", 4, 1_000);
+    expect(onRoomSync).toHaveBeenCalledTimes(1);
+    expect(handler.getLastSyncVersion()).toBe(5);
+
+    // Lower version with skewed future timestamp -> dropped
+    pushSync("ABCD1", 4, 2_500);
+    expect(onRoomSync).toHaveBeenCalledTimes(1);
+    expect(handler.getLastSyncVersion()).toBe(5);
+
+    // Equal version with equal or older timestamp -> dropped
+    pushSync("ABCD1", 5, 1_000);
+    pushSync("ABCD1", 5, 900);
+    expect(onRoomSync).toHaveBeenCalledTimes(1);
+    expect(handler.getLastSyncVersion()).toBe(5);
+
+    // Equal version with newer timestamp -> accepted
+    pushSync("ABCD1", 5, 1_200);
+    expect(onRoomSync).toHaveBeenCalledTimes(2);
+    expect(handler.getLastSyncVersion()).toBe(5);
+
+    // Higher version with older timestamp -> accepted
+    pushSync("ABCD1", 6, 1_100);
+    expect(onRoomSync).toHaveBeenCalledTimes(3);
+    expect(handler.getLastSyncVersion()).toBe(6);
+
+    // After resetSyncWatermarks(), lower version snapshot is accepted again
+    handler.resetSyncWatermarks();
+    expect(handler.getLastSyncVersion()).toBe(-1);
+    pushSync("ABCD1", 1, 500);
+    expect(onRoomSync).toHaveBeenCalledTimes(4);
+    expect(handler.getLastSyncVersion()).toBe(1);
+
+    // Different roomCode bypasses previous room watermark
+    pushSync("WXYZ2", 0, 100);
+    expect(onRoomSync).toHaveBeenCalledTimes(5);
+    expect(handler.getLastSyncVersion()).toBe(0);
   });
 });
