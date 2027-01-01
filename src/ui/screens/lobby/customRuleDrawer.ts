@@ -932,7 +932,6 @@ export function createCustomRuleDrawer(options: CustomRuleDrawerOptions): Custom
         "aria-label": t("lobby.custom.shareMoreAria"),
         "aria-expanded": "false",
         "aria-controls": "custom-preset-share-overflow",
-        "aria-haspopup": "true",
       },
       on: {
         click: () => {

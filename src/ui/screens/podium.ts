@@ -47,6 +47,7 @@ import {
   type UiLocale,
 } from "@/types";
 import { announcePolite } from "../announcer";
+import { createAccessibleTablist } from "../components/accessibleTablist";
 import { createPlayerAvatarBadge } from "../components/avatarBadge";
 import { createDailyChallengeComparisonCard } from "../components/dailyChallengeComparison";
 import {
@@ -380,7 +381,7 @@ export function createPodiumScreen(
   const podiumGrid = el("section", {
     id: "podium-grid",
     className: "",
-    attrs: { "aria-label": t("podium.topThreeAria") },
+    attrs: isTeamMode ? undefined : { "aria-label": t("podium.topThreeAria") },
   });
 
   const renderPodiumGrid = (): void => {
@@ -430,78 +431,39 @@ export function createPodiumScreen(
 
   renderPodiumGrid();
 
-  const podiumTabBtnClass = (selected: boolean): string =>
-    selected
-      ? "min-h-[40px] px-4 rounded-xl bg-amber-400 text-slate-950 font-black text-xs sm:text-sm inline-flex items-center gap-1.5 transition"
-      : "min-h-[40px] px-4 rounded-xl bg-slate-900/80 hover:bg-slate-800 border border-slate-700/80 text-slate-200 font-bold text-xs sm:text-sm inline-flex items-center gap-1.5 transition";
-
-  let podiumTeamTabBtn: HTMLButtonElement | null = null;
-  let podiumIndividualTabBtn: HTMLButtonElement | null = null;
   let podiumTabBar: HTMLElement | null = null;
 
   if (isTeamMode) {
-    const syncPodiumTabs = (): void => {
-      if (podiumTeamTabBtn) {
-        podiumTeamTabBtn.className = podiumTabBtnClass(activePodiumTab === "team");
-        podiumTeamTabBtn.setAttribute("aria-selected", String(activePodiumTab === "team"));
-      }
-      if (podiumIndividualTabBtn) {
-        podiumIndividualTabBtn.className = podiumTabBtnClass(activePodiumTab === "individual");
-        podiumIndividualTabBtn.setAttribute(
-          "aria-selected",
-          String(activePodiumTab === "individual"),
-        );
-      }
-      renderPodiumGrid();
-      lastStandingsSignature = null;
-      renderStandings(latestRoom);
-    };
-
-    podiumTeamTabBtn = el(
-      "button",
-      {
-        id: "btn-podium-tab-team",
-        className: podiumTabBtnClass(true),
-        attrs: { type: "button", role: "tab", "aria-selected": "true" },
-        on: {
-          click: () => {
-            if (activePodiumTab === "team") return;
-            activePodiumTab = "team";
-            syncPodiumTabs();
-          },
+    const podiumTabs = createAccessibleTablist<"team" | "individual">({
+      id: "podium-view-tabs",
+      className: "flex items-center justify-center gap-2",
+      ariaLabel: t("podium.viewToggleAria"),
+      value: activePodiumTab,
+      panel: podiumGrid,
+      activeTabClass:
+        "min-h-[40px] px-4 rounded-xl bg-amber-400 text-slate-950 font-black text-xs sm:text-sm inline-flex items-center gap-1.5 transition",
+      inactiveTabClass:
+        "min-h-[40px] px-4 rounded-xl bg-slate-900/80 hover:bg-slate-800 border border-slate-700/80 text-slate-200 font-bold text-xs sm:text-sm inline-flex items-center gap-1.5 transition",
+      tabs: [
+        {
+          value: "team",
+          id: "btn-podium-tab-team",
+          content: [icon(Users, "w-4 h-4 shrink-0"), el("span", { text: t("podium.teamTab") })],
         },
-      },
-      icon(Users, "w-4 h-4 shrink-0"),
-      el("span", { text: t("podium.teamTab") }),
-    );
-
-    podiumIndividualTabBtn = el(
-      "button",
-      {
-        id: "btn-podium-tab-individual",
-        className: podiumTabBtnClass(false),
-        attrs: { type: "button", role: "tab", "aria-selected": "false" },
-        on: {
-          click: () => {
-            if (activePodiumTab === "individual") return;
-            activePodiumTab = "individual";
-            syncPodiumTabs();
-          },
+        {
+          value: "individual",
+          id: "btn-podium-tab-individual",
+          content: [el("span", { text: t("podium.individualTab") })],
         },
+      ],
+      onChange: (nextTab) => {
+        activePodiumTab = nextTab;
+        renderPodiumGrid();
+        lastStandingsSignature = null;
+        renderStandings(latestRoom);
       },
-      el("span", { text: t("podium.individualTab") }),
-    );
-
-    podiumTabBar = el(
-      "div",
-      {
-        id: "podium-view-tabs",
-        className: "flex items-center justify-center gap-2",
-        attrs: { role: "tablist", "aria-label": t("podium.viewToggleAria") },
-      },
-      podiumTeamTabBtn,
-      podiumIndividualTabBtn,
-    );
+    });
+    podiumTabBar = podiumTabs.element;
   }
 
   // 3 Highlight Cards & lazy NameInsightsCard controller
