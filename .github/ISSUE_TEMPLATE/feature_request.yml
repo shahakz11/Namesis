@@ -1,0 +1,56 @@
+name: Feature Request
+description: Propose a new feature, game mode, dataset, or improvement for Namesis
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: Have an idea to make Namesis even better? Share the problem you want to solve and how you envision it working.
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem or Use Case
+      description: Describe the player or developer need this feature addresses.
+      placeholder: "When playing with a large group..."
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed Solution
+      description: Describe the behavior, UI, or workflow you would like to see.
+    validations:
+      required: true
+
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives Considered
+      description: Any alternative approaches or workarounds you considered.
+    validations:
+      required: false
+
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options:
+        - Party Gameplay & Constraints
+        - Daily Challenge / Solo / Team Mode
+        - Country Datasets & Localization
+        - UI / Accessibility / Audio
+        - Multiplayer Transport & Offline PWA
+        - Developer Experience & CI
+        - Other
+    validations:
+      required: false
+
+  - type: textarea
+    id: context
+    attributes:
+      label: Additional Context
+      description: Add mockups, examples, or links to relevant docs or issues.
+    validations:
+      required: false
