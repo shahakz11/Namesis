@@ -4,6 +4,15 @@ import type { SseStreamMetricsSnapshot } from "./health.js";
 import { type ActiveLogLevel, mapLogLevelToSeverity } from "./logger.js";
 import { hashRelayIdentifier, mapResponseLogLevel, sanitizeErrorMessage } from "./relayLogger.js";
 import type { RoomApiResult } from "./room.js";
+import {
+  configureSseSocket,
+  createSseBackpressureGuard,
+  destroySseResponse,
+  endSseResponse,
+  formatSseEventFrame,
+  normalizeMaxBufferedBytes,
+  sanitizeSseFieldLine,
+} from "./roomStreamHelpers.js";
 import { sanitizeLoggedPath, serverLogger } from "./serverLogger.js";
 import {
   appendVaryAcceptEncoding,
@@ -381,6 +390,7 @@ interface SseStreamRegistryOptions {
   readonly maxPerIpStreams?: number;
   readonly keepaliveIntervalMs?: number;
   readonly reconnectRetryMs?: number;
+  readonly maxBufferedBytes?: number;
 }
 
 export interface SseStreamContext {
@@ -410,40 +420,11 @@ interface RegisteredSseStream {
   readonly ipHash: string;
   readonly path: string;
   readonly res: ServerResponse;
+  readonly maxBufferedBytes?: number;
+  readonly isBackpressured?: () => boolean;
   readonly write: (chunk: string) => boolean;
   readonly closeDeadSocket: (reason: string) => void;
   readonly closeForShutdown: (reconnectFrame: string, reason: string) => void;
-}
-
-function sanitizeSseFieldLine(value: string): string {
-  return value.replace(/[\r\n]+/g, " ").trim();
-}
-
-function formatSseEventFrame(
-  event: string,
-  data: string | Record<string, unknown>,
-  options?: { readonly id?: string; readonly retryMs?: number },
-): string {
-  const lines: string[] = [];
-  const safeEvent = sanitizeSseFieldLine(event);
-  if (safeEvent.length > 0) {
-    lines.push(`event: ${safeEvent}`);
-  }
-  if (options?.id !== undefined) {
-    const safeId = sanitizeSseFieldLine(options.id);
-    if (safeId.length > 0) {
-      lines.push(`id: ${safeId}`);
-    }
-  }
-  if (options?.retryMs !== undefined && Number.isFinite(options.retryMs) && options.retryMs >= 0) {
-    lines.push(`retry: ${Math.trunc(options.retryMs)}`);
-  }
-  const serialized = typeof data === "string" ? data : JSON.stringify(data);
-  const dataLines = serialized.split(/\r?\n/);
-  for (const line of dataLines) {
-    lines.push(`data: ${line}`);
-  }
-  return `${lines.join("\n")}\n\n`;
 }
 
 export class SseStreamRegistry {
@@ -459,6 +440,7 @@ export class SseStreamRegistry {
   readonly maxPerIpStreams: number;
   readonly keepaliveIntervalMs: number;
   readonly reconnectRetryMs: number;
+  readonly maxBufferedBytes: number;
 
   constructor(options?: SseStreamRegistryOptions) {
     this.maxGlobalStreams = Math.max(
@@ -477,6 +459,7 @@ export class SseStreamRegistry {
       0,
       Math.trunc(options?.reconnectRetryMs ?? DEFAULT_SSE_RECONNECT_RETRY_MS),
     );
+    this.maxBufferedBytes = normalizeMaxBufferedBytes(options?.maxBufferedBytes);
   }
 
   get activeCount(): number {
@@ -582,9 +565,12 @@ export class SseStreamRegistry {
     }
     this.keepaliveTimer = setInterval(() => {
       for (const stream of [...this.activeStreams]) {
+        const limit = stream.maxBufferedBytes ?? this.maxBufferedBytes;
         if (
           stream.res.writableEnded ||
           stream.res.destroyed ||
+          (stream.res.writableLength ?? 0) > limit ||
+          stream.isBackpressured?.() === true ||
           !stream.write(SSE_KEEPALIVE_FRAME)
         ) {
           stream.closeDeadSocket("keepalive_dead_socket");
@@ -613,6 +599,7 @@ export async function handleSseStreamRoute(
     readonly isDraining: () => boolean;
     readonly streamRegistry: SseStreamRegistry;
     readonly allowedMethods?: readonly string[];
+    readonly maxBufferedBytes?: number;
   },
 ): Promise<void> {
   const method = (req.method ?? "GET").toUpperCase();
@@ -652,10 +639,7 @@ export async function handleSseStreamRoute(
   }
 
   // Disable per-request Node timeouts and Nagle buffering for long-lived SSE streams.
-  req.setTimeout(0);
-  res.setTimeout(0);
-  req.socket?.setTimeout?.(0);
-  req.socket?.setNoDelay?.(true);
+  configureSseSocket(req, res);
 
   applySecurityHeaders(res);
   res.removeHeader("Content-Encoding");
@@ -672,25 +656,20 @@ export async function handleSseStreamRoute(
   const safePath = sanitizeLoggedPath(pathname);
   const ipHash = hashRelayIdentifier("ip", clientIp);
   const closeListeners = new Set<() => void>();
+  const maxBufferedBytes = normalizeMaxBufferedBytes(
+    options.maxBufferedBytes ?? options.streamRegistry.maxBufferedBytes,
+  );
   let closed = false;
+  const backpressure = createSseBackpressureGuard(res, maxBufferedBytes);
 
-  const writeChunk = (chunk: string): boolean => {
-    if (closed) {
-      return false;
-    }
-    if (res.writableEnded || res.destroyed) {
-      cleanup("write_closed_socket", false, "close", true);
-      return false;
-    }
-    try {
-      res.write(chunk);
-      return true;
-    } catch {
-      // benign-catch: broken client socket triggers stream cleanup
-      cleanup("write_error", false, "close", true);
-      return false;
-    }
-  };
+  const writeChunk = (chunk: string): boolean =>
+    backpressure.writeChunk(chunk, {
+      isClosed: () => closed,
+      onClosedSocket: () => cleanup("write_closed_socket", false, "close", true),
+      onBackpressureOverflow: () =>
+        cleanup("write_backpressure_overflow", false, "close", true, true),
+      onWriteError: () => cleanup("write_error", false, "close", true, true),
+    });
 
   const registeredStream: RegisteredSseStream = {
     requestId,
@@ -698,14 +677,14 @@ export async function handleSseStreamRoute(
     ipHash,
     path: safePath,
     res,
+    maxBufferedBytes,
+    isBackpressured: backpressure.isBackpressured,
     write: writeChunk,
     closeDeadSocket: (reason: string) => {
-      cleanup(reason, false, "close", true);
+      cleanup(reason, false, "close", true, true);
     },
     closeForShutdown: (reconnectFrame: string, reason: string) => {
-      if (closed) {
-        return;
-      }
+      if (closed) return;
       if (!res.writableEnded && !res.destroyed) {
         try {
           res.write(reconnectFrame);
@@ -721,6 +700,7 @@ export async function handleSseStreamRoute(
     req.off("error", onStreamError);
     res.off("close", onDisconnect);
     res.off("error", onStreamError);
+    res.off("drain", backpressure.onDrain);
   };
 
   const cleanup = (
@@ -728,23 +708,19 @@ export async function handleSseStreamRoute(
     endResponse: boolean,
     logAction: "close" | "shutdown_close" = "close",
     isDeadSocket = false,
+    destroySocket = false,
   ): void => {
-    if (closed) {
-      return;
-    }
+    if (closed) return;
     closed = true;
     detachSocketListeners();
     options.streamRegistry.unregister(registeredStream);
     if (isDeadSocket) {
       options.streamRegistry.recordDeadSocketCleanup();
     }
-
-    if (endResponse && !res.writableEnded && !res.destroyed) {
-      try {
-        res.end();
-      } catch {
-        // benign-catch: socket may already be closed during teardown
-      }
+    if (destroySocket) {
+      destroySseResponse(res);
+    } else if (endResponse) {
+      endSseResponse(res);
     }
 
     for (const listener of [...closeListeners]) {
@@ -810,6 +786,7 @@ export async function handleSseStreamRoute(
   req.on("error", onStreamError);
   res.on("close", onDisconnect);
   res.on("error", onStreamError);
+  res.on("drain", backpressure.onDrain);
 
   if (serverLogger.shouldEmit("info")) {
     serverLogger.emit({

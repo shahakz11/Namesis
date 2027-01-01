@@ -23,7 +23,22 @@ import {
   type RoomEvent,
   type RoomEventBus,
 } from "./roomEventBus.js";
-import { formatSseFrame, openSseResponse, sendJsonError } from "./roomStreamHelpers.js";
+import {
+  configureSseSocket,
+  createSseBackpressureGuard,
+  DEFAULT_SSE_MAX_BUFFERED_BYTES,
+  destroySseResponse,
+  endSseResponse,
+  formatSseFrame,
+  normalizeMaxBufferedBytes,
+  openSseResponse,
+  recordPresenceTimestamps,
+  sendJsonError,
+  sendRoomNotFoundError,
+  sendStreamUnavailableError,
+  writeClientCatchUpFrames,
+  writeHostCatchUpFrames,
+} from "./roomStreamHelpers.js";
 
 export const DEFAULT_SSE_KEEPALIVE_INTERVAL_MS = 20_000;
 export const MAX_STREAM_REQUEST_BODY_BYTES = 16 * 1024;
@@ -47,6 +62,7 @@ interface RoomStreamSlot {
 export interface RoomStreamManagerOptions {
   readonly keepaliveIntervalMs?: number;
   readonly maxClientsPerRoom?: number;
+  readonly maxBufferedBytes?: number;
   readonly eventBus?: RoomEventBus;
   readonly sseStreamRegistry?: SseStreamRegistry;
 }
@@ -66,6 +82,7 @@ export class RoomStreamManager {
   private readonly broadcastFrameCache = new WeakMap<RoomBroadcastEvent, Map<string, string>>();
   private readonly keepaliveIntervalMs: number;
   private readonly maxClientsPerRoom: number;
+  private readonly maxBufferedBytes: number;
   private readonly eventBusOverride?: RoomEventBus;
   private readonly sseStreamRegistry?: SseStreamRegistry;
 
@@ -75,6 +92,11 @@ export class RoomStreamManager {
       options?.keepaliveIntervalMs ?? DEFAULT_SSE_KEEPALIVE_INTERVAL_MS,
     );
     this.maxClientsPerRoom = Math.max(1, options?.maxClientsPerRoom ?? MAX_SENDERS_PER_ROOM);
+    this.maxBufferedBytes = normalizeMaxBufferedBytes(
+      options?.maxBufferedBytes ??
+        options?.sseStreamRegistry?.maxBufferedBytes ??
+        DEFAULT_SSE_MAX_BUFFERED_BYTES,
+    );
     this.eventBusOverride = options?.eventBus;
     this.sseStreamRegistry = options?.sseStreamRegistry;
   }
@@ -206,6 +228,7 @@ export class RoomStreamManager {
   }
 
   private createStreamRuntime(
+    req: IncomingMessage,
     res: ServerResponse,
     requestId: string,
     identity: {
@@ -214,17 +237,21 @@ export class RoomStreamManager {
       readonly senderId?: string;
     },
     clientIp: string,
+    applySecurityHeaders: (res: ServerResponse) => void,
   ) {
     const streamId = randomUUID();
     let closed = false;
     let keepaliveTimer: ReturnType<typeof setInterval> | null = null;
     let unsubscribe: (() => void) | null = null;
-
+    const backpressure = createSseBackpressureGuard(res, this.maxBufferedBytes);
     const onDisconnect = (): void => {
       closeStream();
     };
 
-    const closeStream = (): void => {
+    const closeStream = (options?: {
+      readonly endResponse?: boolean;
+      readonly destroy?: boolean;
+    }): void => {
       if (closed) return;
       closed = true;
       if (keepaliveTimer !== null) {
@@ -236,15 +263,21 @@ export class RoomStreamManager {
         unsubscribe = null;
       }
       this.unregisterStream(stream);
+      req.off("error", onDisconnect);
       res.off("close", onDisconnect);
       res.off("error", onDisconnect);
-      if (!res.writableEnded && !res.destroyed) {
-        try {
-          res.end();
-        } catch {
-          // benign-catch: ignore end errors on already-closed SSE socket
-        }
+      res.off("drain", backpressure.onDrain);
+      if (options?.destroy) {
+        destroySseResponse(res);
+      } else if (options?.endResponse !== false) {
+        endSseResponse(res);
       }
+    };
+
+    const closeDeadStream = (): void => {
+      if (closed) return;
+      this.sseStreamRegistry?.recordDeadSocketCleanup();
+      closeStream({ destroy: true });
     };
 
     const registeredSseStream: RegisteredRoomSseStream | undefined = this.sseStreamRegistry
@@ -254,16 +287,23 @@ export class RoomStreamManager {
           ipHash: hashRelayIdentifier("ip", clientIp),
           path: "/api/room/stream",
           res,
-          // RoomStreamManager manages its own keepalive frames after SSE headers are flushed.
-          write: () => !closed && !res.writableEnded && !res.destroyed,
-          closeDeadSocket: () => {
-            if (closed) return;
-            this.sseStreamRegistry?.recordDeadSocketCleanup();
-            closeStream();
-          },
+          maxBufferedBytes: this.maxBufferedBytes,
+          isBackpressured: backpressure.isBackpressured,
+          write: () =>
+            !closed &&
+            !res.writableEnded &&
+            !res.destroyed &&
+            !backpressure.isBackpressured() &&
+            !backpressure.hasExceededBufferLimit(),
+          closeDeadSocket: closeDeadStream,
           closeForShutdown: (reconnectFrame: string) => {
             if (closed) return;
-            if (res.headersSent && !res.writableEnded && !res.destroyed) {
+            if (!res.headersSent) {
+              closeStream({ endResponse: false });
+              this.sendDrainingError(res, requestId, applySecurityHeaders, false);
+              return;
+            }
+            if (!res.writableEnded && !res.destroyed) {
               try {
                 res.write(reconnectFrame);
               } catch {
@@ -281,33 +321,28 @@ export class RoomStreamManager {
       ...(identity.senderId !== undefined ? { senderId: identity.senderId } : {}),
       ipKey: clientIp,
       registeredSseStream,
-      close: closeStream,
+      close: () => closeStream(),
     };
 
-    const writeRaw = (chunk: string): boolean => {
-      if (closed || res.writableEnded || res.destroyed) {
-        closeStream();
-        return false;
-      }
-      try {
-        res.write(chunk);
-        return true;
-      } catch {
-        // benign-catch: broken pipe or closed socket tears down SSE stream cleanly
-        closeStream();
-        return false;
-      }
-    };
+    const writeRaw = (chunk: string): boolean =>
+      backpressure.writeChunk(chunk, {
+        isClosed: () => closed,
+        onClosedSocket: closeDeadStream,
+        onBackpressureOverflow: closeDeadStream,
+        onWriteError: closeDeadStream,
+      });
 
     return {
       stream,
       streamId,
       isClosed: () => closed,
+      closeWithoutEnd: () => closeStream({ endResponse: false }),
       setUnsubscribe: (fn: () => void) => {
         unsubscribe = fn;
       },
       writeRaw,
       activate: () => {
+        configureSseSocket(req, res);
         const slot = this.getOrCreateSlot(identity.code);
         const previous =
           identity.role === "host"
@@ -327,8 +362,10 @@ export class RoomStreamManager {
         if (registeredSseStream) {
           this.sseStreamRegistry?.register(registeredSseStream);
         }
+        req.on("error", onDisconnect);
         res.on("close", onDisconnect);
         res.on("error", onDisconnect);
+        res.on("drain", backpressure.onDrain);
         this.getEventBus().publish(identity.code, {
           type: "stream_superseded",
           roomCode: identity.code,
@@ -340,6 +377,10 @@ export class RoomStreamManager {
       startKeepalive: () => {
         if (closed) return;
         keepaliveTimer = setInterval(() => {
+          if (backpressure.isBackpressured() || backpressure.hasExceededBufferLimit()) {
+            closeDeadStream();
+            return;
+          }
           writeRaw(": keepalive\n\n");
         }, this.keepaliveIntervalMs);
         keepaliveTimer.unref?.();
@@ -406,13 +447,14 @@ export class RoomStreamManager {
     }
 
     if (session.role === "host") {
-      await this.openHostStream(res, session, requestId, clientIp, applySecurityHeaders);
+      await this.openHostStream(req, res, session, requestId, clientIp, applySecurityHeaders);
     } else {
-      await this.openClientStream(res, session, requestId, clientIp, applySecurityHeaders);
+      await this.openClientStream(req, res, session, requestId, clientIp, applySecurityHeaders);
     }
   }
 
   private async openHostStream(
+    req: IncomingMessage,
     res: ServerResponse,
     session: AuthenticatedHostStreamSession,
     requestId: string,
@@ -421,12 +463,15 @@ export class RoomStreamManager {
   ): Promise<void> {
     let buffering = true;
     const bufferedEvents: RoomEvent[] = [];
-    let lastInboxSeq = session.afterSeq;
+    const cursors = { lastInboxSeq: session.afterSeq };
+    const lastSeenBySender = new Map<string, number>();
     const runtime = this.createStreamRuntime(
+      req,
       res,
       requestId,
       { code: session.code, role: "host" },
       clientIp,
+      applySecurityHeaders,
     );
     const { stream, streamId, isClosed, writeRaw } = runtime;
 
@@ -434,8 +479,9 @@ export class RoomStreamManager {
       if (isClosed()) return;
       switch (event.type) {
         case "inbox_message": {
-          if (event.message.seq <= lastInboxSeq) return;
-          lastInboxSeq = event.message.seq;
+          if (event.message.seq <= cursors.lastInboxSeq) return;
+          cursors.lastInboxSeq = event.message.seq;
+          recordPresenceTimestamps(lastSeenBySender, event.presence);
           writeRaw(
             formatSseFrame("inbox", {
               messages: [event.message],
@@ -445,11 +491,10 @@ export class RoomStreamManager {
           return;
         }
         case "presence": {
-          writeRaw(
-            formatSseFrame("presence", {
-              presence: { [event.senderId]: event.lastSeen },
-            }),
-          );
+          const previousLastSeen = lastSeenBySender.get(event.senderId);
+          if (previousLastSeen !== undefined && event.lastSeen <= previousLastSeen) return;
+          lastSeenBySender.set(event.senderId, event.lastSeen);
+          writeRaw(formatSseFrame("presence", { presence: { [event.senderId]: event.lastSeen } }));
           return;
         }
         case "host_handoff": {
@@ -515,44 +560,18 @@ export class RoomStreamManager {
         roomHash: hashRelayIdentifier("room", session.code),
         failureStage: "host_catchup",
       });
-      stream.close();
+      if (isClosed()) return;
+      runtime.closeWithoutEnd();
+      sendStreamUnavailableError(res, requestId, applySecurityHeaders);
       return;
     }
 
     if (isClosed()) return;
 
+    recordPresenceTimestamps(lastSeenBySender, catchUp.presence);
     openSseResponse(res, requestId, applySecurityHeaders);
-    if (!writeRaw(formatSseFrame("connected", { ok: true, role: "host" }))) {
-      return;
-    }
-
-    if (catchUp.messages.length > 0) {
-      for (const msg of catchUp.messages) {
-        if (msg.seq > lastInboxSeq) {
-          lastInboxSeq = msg.seq;
-        }
-      }
-      if (
-        !writeRaw(
-          formatSseFrame("inbox", {
-            messages: catchUp.messages,
-            presence: catchUp.presence,
-          }),
-        )
-      ) {
-        return;
-      }
-    } else if (Object.keys(catchUp.presence).length > 0) {
-      if (
-        !writeRaw(
-          formatSseFrame("presence", {
-            presence: catchUp.presence,
-          }),
-        )
-      ) {
-        return;
-      }
-    }
+    if (!writeRaw(formatSseFrame("connected", { ok: true, role: "host" }))) return;
+    if (!writeHostCatchUpFrames(catchUp, writeRaw, cursors)) return;
 
     buffering = false;
     while (bufferedEvents.length > 0 && !isClosed()) {
@@ -566,6 +585,7 @@ export class RoomStreamManager {
   }
 
   private async openClientStream(
+    req: IncomingMessage,
     res: ServerResponse,
     session: AuthenticatedClientStreamSession,
     requestId: string,
@@ -574,14 +594,18 @@ export class RoomStreamManager {
   ): Promise<void> {
     let buffering = true;
     const bufferedEvents: RoomEvent[] = [];
-    let lastOutboxSeq = session.afterSeq;
-    let lastSentVersion: number | null = session.sinceVersion;
-    let lastReactionSeq = session.afterReactionSeq;
+    const cursors = {
+      lastOutboxSeq: session.afterSeq,
+      lastSentVersion: session.sinceVersion,
+      lastReactionSeq: session.afterReactionSeq,
+    };
     const runtime = this.createStreamRuntime(
+      req,
       res,
       requestId,
       { code: session.code, role: "client", senderId: session.senderId },
       clientIp,
+      applySecurityHeaders,
     );
     const { stream, streamId, isClosed, writeRaw } = runtime;
 
@@ -590,8 +614,8 @@ export class RoomStreamManager {
       switch (event.type) {
         case "outbox_message": {
           if (event.targetSenderId !== session.senderId) return;
-          if (event.message.seq <= lastOutboxSeq) return;
-          lastOutboxSeq = event.message.seq;
+          if (event.message.seq <= cursors.lastOutboxSeq) return;
+          cursors.lastOutboxSeq = event.message.seq;
           writeRaw(
             formatSseFrame("outbox", {
               messages: [event.message],
@@ -604,13 +628,13 @@ export class RoomStreamManager {
             const target = resolveBroadcastProjectionTarget(
               event,
               session.senderId,
-              lastSentVersion,
+              cursors.lastSentVersion,
             );
             if (!target) return;
             const frame = this.getOrFormatBroadcastRoomSyncFrame(event, target);
             if (frame === null) return;
             if (target.roomVersion !== null) {
-              lastSentVersion = target.roomVersion;
+              cursors.lastSentVersion = target.roomVersion;
             }
             writeRaw(frame);
             return;
@@ -618,25 +642,25 @@ export class RoomStreamManager {
           const projected = projectBroadcastEventForClient(
             event,
             session.senderId,
-            lastSentVersion,
+            cursors.lastSentVersion,
           );
           if (!projected) return;
           if (projected.roomVersion !== null) {
-            lastSentVersion = projected.roomVersion;
+            cursors.lastSentVersion = projected.roomVersion;
           }
           writeRaw(formatSseFrame("room_sync", { roomSync: projected.roomSync }));
           return;
         }
         case "reaction_burst": {
           if (session.rejectedAt !== undefined) return;
-          const fresh = event.reactions.filter((entry) => entry.seq > lastReactionSeq);
-          const nextSeq = Math.max(lastReactionSeq, event.reactionSeq);
-          if (fresh.length === 0 && nextSeq <= lastReactionSeq) return;
-          lastReactionSeq = nextSeq;
+          const fresh = event.reactions.filter((entry) => entry.seq > cursors.lastReactionSeq);
+          const nextSeq = Math.max(cursors.lastReactionSeq, event.reactionSeq);
+          if (fresh.length === 0 && nextSeq <= cursors.lastReactionSeq) return;
+          cursors.lastReactionSeq = nextSeq;
           writeRaw(
             formatSseFrame("reactions", {
               reactions: fresh,
-              reactionSeq: lastReactionSeq,
+              reactionSeq: cursors.lastReactionSeq,
             }),
           );
           return;
@@ -724,62 +748,23 @@ export class RoomStreamManager {
         roomHash: hashRelayIdentifier("room", session.code),
         failureStage: "client_catchup",
       });
-      stream.close();
+      if (isClosed()) return;
+      runtime.closeWithoutEnd();
+      sendStreamUnavailableError(res, requestId, applySecurityHeaders);
       return;
     }
 
     if (isClosed()) return;
 
+    if (catchUp === null) {
+      runtime.closeWithoutEnd();
+      sendRoomNotFoundError(res, requestId, applySecurityHeaders);
+      return;
+    }
+
     openSseResponse(res, requestId, applySecurityHeaders);
-    if (!writeRaw(formatSseFrame("connected", { ok: true, role: "client" }))) {
-      return;
-    }
-
-    if (catchUp.hostPromotion) {
-      writeRaw(formatSseFrame("host_promotion", { hostPromotion: catchUp.hostPromotion }));
-      stream.close();
-      return;
-    }
-
-    if (catchUp.hostMigrating) {
-      if (!writeRaw(formatSseFrame("host_migrating", { hostMigrating: true }))) {
-        return;
-      }
-    }
-
-    if (catchUp.messages.length > 0) {
-      for (const msg of catchUp.messages) {
-        if (msg.seq > lastOutboxSeq) {
-          lastOutboxSeq = msg.seq;
-        }
-      }
-      if (!writeRaw(formatSseFrame("outbox", { messages: catchUp.messages }))) {
-        return;
-      }
-    }
-
-    if (catchUp.roomSync) {
-      if (catchUp.roomVersion !== null) {
-        lastSentVersion = catchUp.roomVersion;
-      }
-      if (!writeRaw(formatSseFrame("room_sync", { roomSync: catchUp.roomSync }))) {
-        return;
-      }
-    }
-
-    if (catchUp.reactions.length > 0 || catchUp.reactionSeq > lastReactionSeq) {
-      lastReactionSeq = Math.max(lastReactionSeq, catchUp.reactionSeq);
-      if (
-        !writeRaw(
-          formatSseFrame("reactions", {
-            reactions: catchUp.reactions,
-            reactionSeq: lastReactionSeq,
-          }),
-        )
-      ) {
-        return;
-      }
-    }
+    if (!writeRaw(formatSseFrame("connected", { ok: true, role: "client" }))) return;
+    if (!writeClientCatchUpFrames(catchUp, writeRaw, () => stream.close(), cursors)) return;
 
     buffering = false;
     while (bufferedEvents.length > 0 && !isClosed()) {
