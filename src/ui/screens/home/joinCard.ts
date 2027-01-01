@@ -10,17 +10,14 @@ import {
   LoaderCircle,
   LogIn,
   RotateCcw,
-  Sparkles,
   SquarePen,
   Users,
   WifiOff,
 } from "lucide";
-import { getLocale, getLocaleDir, t } from "@/i18n";
-import { generateFriendlyNickname } from "@/i18n/friendlyNicknames";
+import { getLocaleDir, t } from "@/i18n";
 import { extractRoomCodeFromUrl } from "@/network/url";
 import { DEFAULT_PLAYER_AVATAR, type PlayerAvatar, sanitizeRoomCode } from "@/types";
-import { announcePolite } from "../../announcer";
-import { createAvatarControlGroup } from "../../components/avatarControlGroup";
+import { createPlayerIdentityBar } from "../../components/playerIdentityBar";
 import { createRecoveryActionButton, createRecoveryBanner } from "../../components/recoveryBanner";
 import { el, icon, renderMaskedValue, setDisabledPreservingFocus, setFieldError } from "../../dom";
 import type { HomeJoinErrorField } from "../../sessionTypes";
@@ -364,84 +361,53 @@ export function createHomeJoinCard(options: HomeJoinCardOptions): HomeJoinCardVi
 
   clearRoomBtn.addEventListener("click", clearDeepLinkAndEditRoom);
 
-  const nickInput = el("input", {
-    id: "inp-nick",
-    className:
-      "namesis-input flex-1 min-w-0 min-h-[48px] rounded-2xl bg-slate-950/75 focus:border-amber-400 px-4 text-base font-bold text-white placeholder:text-slate-400 transition",
-    attrs: {
-      type: "text",
-      name: "nickname",
-      lang: getLocale(),
-      autocomplete: "nickname",
-      enterkeyhint: "go",
-      maxlength: "18",
-      placeholder: t("home.nicknamePlaceholder"),
-      value: options.initialNickname,
-    },
-  });
-
-  nickInput.addEventListener("input", () => {
-    clearFieldErrorOnEdit("nick");
-    const trimmed = nickInput.value.trim().slice(0, 18);
-    if (trimmed.length > 0) {
-      options.onNicknameChange?.(trimmed);
-    }
-  });
-
-  const randomNickBtn = el(
-    "button",
-    {
-      id: "btn-home-nick-random",
-      className:
-        "min-h-[48px] min-w-[48px] rounded-2xl bg-amber-500/20 hover:bg-amber-500/30 border border-amber-400/40 text-amber-200 inline-flex items-center justify-center shrink-0 active:scale-95 transition",
-      attrs: {
-        type: "button",
-        "aria-label": t("home.randomNickname"),
-        title: t("home.randomNickname"),
+  const identityBar = createPlayerIdentityBar({
+    inputId: "inp-nick",
+    inputName: "nickname",
+    placeholder: t("home.nicknamePlaceholder"),
+    initialNickname: options.initialNickname,
+    enterKeyHint: "go",
+    randomNickId: "btn-home-nick-random",
+    avatar: {
+      previewId: "home-avatar-preview",
+      toggleId: "btn-home-avatar-toggle",
+      pickerId: "home-avatar-picker",
+      initialValue: options.initialAvatar
+        ? { ...options.initialAvatar }
+        : { ...DEFAULT_PLAYER_AVATAR },
+      compact: true,
+      toggleBorderClass: "border-slate-600/70",
+      onChange: (next) => {
+        options.onAvatarChange?.(next);
       },
-      on: {
-        click: () => {
-          const nextNick = generateFriendlyNickname(getLocale(), {
-            exclude: nickInput.value.trim(),
-          });
-          nickInput.value = nextNick;
-          clearFieldErrorOnEdit("nick");
-          options.onNicknameChange?.(nextNick);
-          announcePolite(t("home.randomNicknameSr", { nickname: nextNick }));
-        },
+      onError: (message) => {
+        options.onNotify?.(message);
       },
     },
-    icon(Sparkles, "w-5 h-5"),
-  );
-
-  const avatarControls = createAvatarControlGroup({
-    previewId: "home-avatar-preview",
-    toggleId: "btn-home-avatar-toggle",
-    randomId: "btn-home-avatar-random",
-    pickerId: "home-avatar-picker",
-    initialValue: options.initialAvatar
-      ? { ...options.initialAvatar }
-      : { ...DEFAULT_PLAYER_AVATAR },
-    compact: true,
-    toggleBorderClass: "border-slate-600/70",
-    onChange: (next) => {
-      options.onAvatarChange?.(next);
+    onNicknameInput: (value) => {
+      clearFieldErrorOnEdit("nick");
+      const trimmed = value.trim().slice(0, 18);
+      if (trimmed.length > 0) {
+        options.onNicknameChange?.(trimmed);
+      }
     },
-    onError: (message) => {
-      options.onNotify?.(message);
+    onNicknameRolled: (nextNick) => {
+      clearFieldErrorOnEdit("nick");
+      options.onNicknameChange?.(nextNick);
     },
   });
+  const nickInput = identityBar.input;
 
   const submitJoin = (asSpectator = false): void => {
     const cleanCode = sanitizeRoomCode(roomInput.value);
     roomInput.value = cleanCode;
     syncRoomInputDir();
     if (asSpectator) {
-      options.onJoinRoom(cleanCode, nickInput.value.trim(), avatarControls.getValue(), {
+      options.onJoinRoom(cleanCode, nickInput.value.trim(), identityBar.getAvatar(), {
         asSpectator: true,
       });
     } else {
-      options.onJoinRoom(cleanCode, nickInput.value.trim(), avatarControls.getValue());
+      options.onJoinRoom(cleanCode, nickInput.value.trim(), identityBar.getAvatar());
     }
   };
 
@@ -610,15 +576,8 @@ export function createHomeJoinCard(options: HomeJoinCardOptions): HomeJoinCardVi
           text: t("home.nicknameHint"),
         }),
       ),
-      el(
-        "div",
-        { className: "flex items-center gap-2" },
-        avatarControls.toggleBtn,
-        nickInput,
-        randomNickBtn,
-        avatarControls.randomBtn,
-      ),
-      avatarControls.picker,
+      identityBar.row,
+      identityBar.picker,
     ),
     errorBanner,
     el("div", { className: "flex flex-col gap-2" }, joinBtn, spectateSecondaryBtn),
@@ -747,7 +706,7 @@ export function createHomeJoinCard(options: HomeJoinCardOptions): HomeJoinCardVi
       }
     },
     dispose: () => {
-      avatarControls.dispose();
+      identityBar.dispose();
     },
   };
 }

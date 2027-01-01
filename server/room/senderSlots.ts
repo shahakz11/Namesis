@@ -3,9 +3,9 @@ import { isExternalRelayStore, isMemoryStore } from "./memoryStore.js";
 import {
   bumpInProcessSenderIndexEpoch,
   decrementSharedCounter,
+  deleteSenderPresenceCacheEntry,
   inProcessSenderIndexEpoch,
   retryCasOperation,
-  senderPresenceCache,
   sleepCasJitter,
   withRoomContentionLock,
 } from "./runtimeState.js";
@@ -165,7 +165,7 @@ export async function removeSenderSlot(
 ): Promise<void> {
   const isExternal = isExternalRelayStore(store);
   if (!isExternal) {
-    senderPresenceCache.delete(`${code}:${senderId}`);
+    deleteSenderPresenceCacheEntry(code, `${code}:${senderId}`);
   }
   let presenceKeys: string[];
   let outboxKeys: string[];

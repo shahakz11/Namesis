@@ -6,9 +6,11 @@ import {
   type BotDifficulty,
   type CountryCode,
   DEFAULT_COUNTRY_CODE,
+  DEFAULT_PLAYER_AVATAR,
   GAME_COUNTRIES,
   type GameCountry,
   type GameSettings,
+  type PlayerAvatar,
   type ResultsAutoAdvanceSec,
   type RoomState,
   type RoundDurationSec,
@@ -16,6 +18,10 @@ import {
   resolveGameCountry,
   resolveResultsAutoAdvanceSec,
 } from "@/types";
+import {
+  createPlayerIdentityBar,
+  type PlayerIdentityBarView,
+} from "../../components/playerIdentityBar";
 import { createRadioPillGroup, type RadioPillGroupView } from "../../components/radioPillGroup";
 import {
   decorativeIcon,
@@ -33,6 +39,7 @@ import {
   type LobbyConstraintMode,
   resolveLobbyMode,
 } from "./modePresets";
+import { resolveEditableAvatar } from "./playerRoster";
 
 const HOST_NICK_DEBOUNCE_MS = 250;
 
@@ -40,48 +47,6 @@ const SPECTATOR_SWITCH_BASE =
   "min-h-[44px] px-3.5 rounded-2xl border flex items-center justify-between gap-3 w-full transition";
 const SPECTATOR_KNOB_BASE =
   "inline-block w-5 h-5 rounded-full bg-white shadow transition-transform duration-200";
-
-interface HostNickInputOptions {
-  className: string;
-  placeholder: string;
-  initialValue: string;
-  extraAttrs?: Record<string, string | number | boolean | null | undefined>;
-  onInput: (value: string) => void;
-  onBlur: () => void;
-}
-
-function createHostNickInput(options: HostNickInputOptions): HTMLInputElement {
-  const input = el("input", {
-    id: "inp-host-nick",
-    className: options.className,
-    attrs: {
-      type: "text",
-      lang: getLocale(),
-      autocomplete: "nickname",
-      enterkeyhint: "done",
-      maxlength: "18",
-      ...options.extraAttrs,
-      placeholder: options.placeholder,
-      value: options.initialValue,
-    },
-    on: {
-      input: () => {
-        options.onInput(input.value);
-      },
-      keydown: (ev) => {
-        if (ev.key === "Enter") {
-          ev.preventDefault();
-          options.onBlur();
-          input.blur();
-        }
-      },
-      blur: () => {
-        options.onBlur();
-      },
-    },
-  });
-  return input;
-}
 
 interface HostSettingsPanelOptions {
   initialRoom: RoomState;
@@ -93,6 +58,7 @@ interface HostSettingsPanelOptions {
   onUpdateSettings: (patch: Partial<GameSettings>) => void;
   onToggleHostPlays: (enabled: boolean, nickname: string) => void;
   onHostNicknameChange: (nickname: string) => void;
+  onUpdateAvatar?: (avatar: PlayerAvatar) => void;
   onAddBot: (count: number) => void;
   onNotify: (message: string, options?: ToastOptions) => void;
 }
@@ -100,6 +66,8 @@ interface HostSettingsPanelOptions {
 interface HostSettingsPanelHandle {
   settingsCard: HTMLElement;
   hostPlayerTools: HTMLElement;
+  soloIdentityRow: HTMLElement | null;
+  soloAvatarPicker: HTMLElement | null;
   hostNickInput: HTMLInputElement | null;
   hostPlaysSwitch: HTMLButtonElement | null;
   addOneBotBtn: HTMLButtonElement | null;
@@ -121,6 +89,7 @@ export function createHostSettingsPanel(
     onUpdateSettings,
     onToggleHostPlays,
     onHostNicknameChange,
+    onUpdateAvatar,
     onAddBot,
     onNotify,
   } = options;
@@ -154,24 +123,61 @@ export function createHostSettingsPanel(
     }, HOST_NICK_DEBOUNCE_MS);
   };
 
+  const commitHostNickImmediately = (value: string): void => {
+    if (hostNickDebounceTimer !== null) {
+      window.clearTimeout(hostNickDebounceTimer);
+      hostNickDebounceTimer = null;
+    }
+    pendingHostNick = null;
+    onHostNicknameChange(value);
+  };
+
   let hostPlaysSwitch: HTMLButtonElement | null = null;
   let hostNickRow: HTMLElement | null = null;
   let hostNickInput: HTMLInputElement | null = null;
   let addOneBotBtn: HTMLButtonElement | null = null;
   let addThreeBotsBtn: HTMLButtonElement | null = null;
+  let soloIdentityRow: HTMLElement | null = null;
+  let soloAvatarPicker: HTMLElement | null = null;
+
+  const initialHostPlayer = Object.values(initialRoom.players).find((p) => p.isHost) ?? null;
+  const initialHostAvatar: PlayerAvatar = initialHostPlayer
+    ? resolveEditableAvatar(initialHostPlayer)
+    : { ...DEFAULT_PLAYER_AVATAR };
+
+  const identityBar: PlayerIdentityBarView = createPlayerIdentityBar({
+    inputId: "inp-host-nick",
+    inputName: soloMode ? "soloNickname" : undefined,
+    placeholder: soloMode ? t("lobby.defaultPlayerNick") : t("lobby.hostNickPlaceholder"),
+    initialNickname: initialHostNickname,
+    enterKeyHint: "done",
+    blurOnEnter: true,
+    inputClassName:
+      "namesis-input w-full min-h-[48px] rounded-2xl bg-slate-950/75 focus:border-amber-400 ps-4 pe-12 text-base sm:text-sm font-bold text-white placeholder:text-slate-400 transition-colors",
+    randomNickId: soloMode ? "btn-solo-nick-random" : "btn-host-nick-random",
+    avatar: {
+      previewId: soloMode ? "solo-avatar-preview" : "host-avatar-preview",
+      toggleId: soloMode ? "btn-solo-avatar-toggle" : "btn-host-avatar-toggle",
+      pickerId: soloMode ? "solo-avatar-picker" : "host-avatar-picker",
+      initialValue: initialHostAvatar,
+      compact: !soloMode,
+      toggleBorderClass: soloMode ? "border-slate-700/75" : "border-slate-600/70",
+      onChange: (next) => {
+        onUpdateAvatar?.(next);
+      },
+      onError: (message) => {
+        onNotify(message);
+      },
+    },
+    onNicknameInput: scheduleHostNickChange,
+    onNicknameBlur: flushHostNickChange,
+    onNicknameRolled: commitHostNickImmediately,
+  });
+  hostNickInput = identityBar.input;
 
   const hostPlayerTools = el("div", { className: "space-y-3 pt-1" });
 
   if (!soloMode) {
-    hostNickInput = createHostNickInput({
-      className:
-        "namesis-input w-full min-h-[44px] rounded-xl bg-slate-950/75 focus:border-amber-400 px-3.5 text-base sm:text-sm font-bold text-white placeholder:text-slate-400",
-      placeholder: t("lobby.hostNickPlaceholder"),
-      initialValue: initialHostNickname,
-      onInput: scheduleHostNickChange,
-      onBlur: flushHostNickChange,
-    });
-
     hostNickRow = el(
       "div",
       { className: initialRoom.settings.hostPlays ? "space-y-1.5" : "hidden space-y-1.5" },
@@ -180,7 +186,8 @@ export function createHostSettingsPanel(
         text: t("lobby.hostNickLabel"),
         attrs: { for: "inp-host-nick" },
       }),
-      hostNickInput,
+      identityBar.row,
+      identityBar.picker,
     );
 
     const switchKnob = el("span", {
@@ -260,17 +267,8 @@ export function createHostSettingsPanel(
       el("div", { className: "flex items-center gap-2" }, addOneBotBtn, addThreeBotsBtn),
     );
   } else {
-    hostNickInput = createHostNickInput({
-      className:
-        "namesis-input flex-1 min-w-0 min-h-[48px] rounded-2xl bg-slate-950/75 focus:border-amber-400 px-3.5 text-base sm:text-sm font-bold text-white placeholder:text-slate-400 transition-colors",
-      placeholder: t("lobby.defaultPlayerNick"),
-      initialValue: initialHostNickname,
-      extraAttrs: {
-        name: "soloNickname",
-      },
-      onInput: scheduleHostNickChange,
-      onBlur: flushHostNickChange,
-    });
+    soloIdentityRow = identityBar.row;
+    soloAvatarPicker = identityBar.picker;
 
     addOneBotBtn = el(
       "button",
@@ -705,6 +703,11 @@ export function createHostSettingsPanel(
       hostNickRow.classList.toggle("hidden", !room.settings.hostPlays);
     }
 
+    const hostPlayer = Object.values(room.players).find((p) => p.isHost);
+    if (hostPlayer) {
+      identityBar.setAvatar(resolveEditableAvatar(hostPlayer));
+    }
+
     const getBotDisabledFocusFallbacks = (): ReadonlyArray<HTMLElement | null | undefined> => [
       hostPlaysSwitch,
       hostNickInput,
@@ -791,6 +794,8 @@ export function createHostSettingsPanel(
   return {
     settingsCard,
     hostPlayerTools,
+    soloIdentityRow,
+    soloAvatarPicker,
     hostNickInput,
     hostPlaysSwitch,
     addOneBotBtn,
@@ -798,6 +803,7 @@ export function createHostSettingsPanel(
     sync,
     dispose: () => {
       flushHostNickChange();
+      identityBar.dispose();
       customRuleDrawer.dispose();
     },
   };

@@ -1,22 +1,19 @@
 /**
- * Shared avatar preview toggle button, randomizer button, and lazy-loaded picker
- * drawer slot used on the Home join card and Solo lobby setup card.
+ * Shared avatar preview toggle button (with edit cue badge) and lazy-loaded
+ * picker drawer slot used inside the shared player identity bar across
+ * Home Join, Solo Lobby, and Multiplayer Host-Also-Plays.
  *
  * Kept separate from `avatarPicker.ts` so `avatarPicker` remains in its deferred
  * async chunk and never enters the initial landing bundle graph.
  */
 
+import { Pencil } from "lucide";
 import { t } from "@/i18n";
-import { getRandomAvatar, type PlayerAvatar } from "@/types";
+import type { PlayerAvatar } from "@/types";
 import { announcePolite } from "../announcer";
-import { el } from "../dom";
+import { el, icon } from "../dom";
 import { avatarPickerLoader } from "../loaders/componentLoaders";
-import {
-  createAvatarBadge,
-  describeAvatar,
-  formatAvatarTriggerLabel,
-  updateAvatarBadge,
-} from "./avatarBadge";
+import { createAvatarBadge, formatAvatarTriggerLabel, updateAvatarBadge } from "./avatarBadge";
 import type { AvatarPickerView } from "./avatarPicker";
 
 export function getAvatarPickerLoadErrorMessage(): string {
@@ -26,7 +23,6 @@ export function getAvatarPickerLoadErrorMessage(): string {
 interface AvatarControlGroupOptions {
   previewId: string;
   toggleId: string;
-  randomId: string;
   pickerId: string;
   initialValue: PlayerAvatar;
   onChange: (next: PlayerAvatar) => void;
@@ -35,9 +31,8 @@ interface AvatarControlGroupOptions {
   toggleBorderClass?: string;
 }
 
-export interface AvatarControlGroupView {
+interface AvatarControlGroupView {
   toggleBtn: HTMLButtonElement;
-  randomBtn: HTMLButtonElement;
   picker: HTMLElement;
   getValue: () => PlayerAvatar;
   setValue: (next: PlayerAvatar) => void;
@@ -139,11 +134,22 @@ export function createAvatarControlGroup(
 
   const toggleBorderClass = options.toggleBorderClass ?? "border-slate-600/70";
 
+  const editCueBadge = el(
+    "span",
+    {
+      className:
+        "pointer-events-none absolute -bottom-1 -end-1 w-5 h-5 rounded-full bg-slate-900 border border-amber-400/60 inline-flex items-center justify-center text-amber-300 shadow-sm",
+      attrs: { "aria-hidden": "true" },
+      dataset: { avatarEditCue: "true" },
+    },
+    icon(Pencil, "w-2.5 h-2.5"),
+  );
+
   const toggleBtn = el(
     "button",
     {
       id: options.toggleId,
-      className: `min-h-[48px] min-w-[48px] rounded-2xl bg-slate-950/75 hover:bg-slate-900 border ${toggleBorderClass} hover:border-indigo-400/60 inline-flex items-center justify-center shrink-0 transition`,
+      className: `relative min-h-[48px] min-w-[48px] rounded-2xl bg-slate-950/75 hover:bg-slate-900 border ${toggleBorderClass} hover:border-indigo-400/60 inline-flex items-center justify-center shrink-0 transition`,
       attrs: {
         type: "button",
         "aria-label": formatAvatarTriggerLabel(current, t("aTL")),
@@ -164,30 +170,11 @@ export function createAvatarControlGroup(
       },
     },
     previewBadge,
+    editCueBadge,
   );
-
-  const randomBtn = el("button", {
-    id: options.randomId,
-    className:
-      "min-h-[48px] min-w-[48px] rounded-2xl bg-indigo-500/20 hover:bg-indigo-500/30 border border-indigo-400/35 text-lg inline-flex items-center justify-center shrink-0 transition",
-    text: "🎲",
-    attrs: {
-      type: "button",
-      "aria-label": t("aRnA"),
-      title: t("aRnA"),
-    },
-    on: {
-      click: () => {
-        const next = getRandomAvatar(current);
-        commitValue(next);
-        announcePolite(t("aRnN", { avatar: describeAvatar(next) }));
-      },
-    },
-  });
 
   return {
     toggleBtn,
-    randomBtn,
     picker: pickerSlot,
     getValue: () => ({ ...current }),
     setValue: applyValue,
