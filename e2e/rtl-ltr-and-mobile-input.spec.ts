@@ -1,8 +1,8 @@
 import type { Page } from "@playwright/test";
+import type { GameCountry } from "../shared/countries";
 import { expect, test } from "./helpers";
 
 type UiLocale = "he" | "en";
-type GameCountry = "IL" | "US";
 
 interface LocaleCountryCase {
   readonly locale: UiLocale;
