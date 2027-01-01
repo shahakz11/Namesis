@@ -473,20 +473,20 @@ describe("RedisPubSubRoomEventBus unit & cross-instance SSE integration", () => 
     );
 
     // 2. presence: published on Instance B -> host on Instance A receives presence
+    const presenceTs = Date.now() + 60_000;
     busB.publish("XINST", {
       type: "presence",
       roomCode: "XINST",
       senderId: "sender_alice",
-      lastSeen: 1_700_000_000_000,
+      lastSeen: presenceTs,
     });
     const presenceEv = await hostStream.waitForEvent(
       (e) =>
         e.event === "presence" &&
-        (e.data["presence"] as Record<string, number> | undefined)?.["sender_alice"] ===
-          1_700_000_000_000,
+        (e.data["presence"] as Record<string, number> | undefined)?.["sender_alice"] === presenceTs,
     );
     expect((presenceEv.data["presence"] as Record<string, number>)["sender_alice"]).toBe(
-      1_700_000_000_000,
+      presenceTs,
     );
 
     // 3. outbox_message: host sends on Instance A -> client on Instance B receives outbox
