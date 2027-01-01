@@ -201,6 +201,19 @@ export const deferredComponentsHe = {
   "dailyBanner.targetScore": "יעד לניצחון: {score} נק׳",
   "dailyBanner.completedSubtitle": "כבר השלמת את האתגר הזה • לחצ/י להשוואת התוצאות",
 
+  // Solo Challenge invite banner (deferred component)
+  "soloBanner.headingPrefix": "אתגר סולו",
+  "soloBanner.fromConnector": " מ",
+  "soloBanner.invitedHeading": "הוזמנת לאתגר סולו",
+  "soloBanner.ariaFrom": "אתגר סולו מ{name} — יעד {score} נקודות",
+  "soloBanner.ariaInvited": "הזמנה לאתגר סולו — יעד {score} נקודות",
+  "soloBanner.subtitle": "{rounds} סיבובים • {mode} • זרע ",
+  "soloBanner.acceptBtn": "שחקו באתגר",
+  "soloBanner.modeClassic": "קלאסי",
+  "soloBanner.modeSpicy": "חריף",
+  "soloBanner.modeNone": "ללא אילוצים",
+  "soloBanner.invalidLink": "קישור אתגר הסולו אינו תקין או שפג תוקפו",
+
   // Daily Challenge head-to-head comparison card (deferred component)
   "dailyComp.winChallengerPrefix": "ניצחת את ",
   "dailyComp.winChallengerSuffix": "!",

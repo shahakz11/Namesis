@@ -137,3 +137,5 @@ export function createDailyChallengeBanner(options: DailyChallengeBannerOptions)
 
   return bannerEl;
 }
+
+export { createSoloChallengeBanner, extractSoloChallengeFromUrl } from "./soloChallengeBanner";

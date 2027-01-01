@@ -41,6 +41,7 @@ import {
   type DailyChallengeDeepLink,
   detectSafeBaseUrl,
   extractLaunchModeFromUrl,
+  type SoloChallengeDeepLink,
 } from "@/network/url";
 import { classifyErrorKind, reportDiagnostic, setRumScreenPhase } from "@/telemetry/bootBridge";
 import {
@@ -61,7 +62,7 @@ import { createDeferredPwaInstallController } from "./deferredPwaInstall";
 import { createDeferredSwUpdateCoordinator } from "./deferredSwUpdate";
 import { el } from "./dom";
 import { runDeferredModule } from "./lazyLoader";
-import { importedPresetBannerLoader } from "./loaders/componentLoaders";
+import { dailyChallengeBannerLoader, importedPresetBannerLoader } from "./loaders/componentLoaders";
 import {
   botsLoader,
   constraintsLoader,
@@ -101,6 +102,7 @@ import {
   clearUrlDailyParams,
   clearUrlModeParam,
   clearUrlPresetParams,
+  clearUrlSoloChallengeParams,
   formatDocumentTitle,
   parseInitialUrlDeepLinks,
   SEAT_CLAIM_TIMEOUT_MS,
@@ -155,17 +157,21 @@ export function mountNamesisApp(
   let homeCanSpectate = false;
   let homeSpectatorCount = 0;
 
-  // Deep-link & saved session hints (?room= takes priority over ?daily=, ?preset=, and ?mode=)
+  // Deep-link & saved session hints (?room= > ?daily= > ?preset= > ?solo= > ?mode=)
   const rawInitialSearch = window.location.search;
   const {
     urlRoomCode,
     initialDailyChallenge,
     rejectedInitialDailyDateStatus,
     hasPresetQuery,
+    hasSoloQuery,
     urlLaunchMode: parsedLaunchMode,
     urlCountry,
   } = parseInitialUrlDeepLinks(rawInitialSearch);
   let pendingDailyChallenge: DailyChallengeDeepLink | null = initialDailyChallenge;
+  const cachedSoloBannerMod = hasSoloQuery ? dailyChallengeBannerLoader.get() : null;
+  let pendingSoloChallenge: SoloChallengeDeepLink | null =
+    cachedSoloBannerMod?.extractSoloChallengeFromUrl(rawInitialSearch) ?? null;
   const cachedPresetBannerMod = hasPresetQuery ? importedPresetBannerLoader.get() : null;
   let pendingRulePreset: RulePresetDeepLink | null = cachedPresetBannerMod
     ? cachedPresetBannerMod.extractRulePresetFromUrl(rawInitialSearch)
@@ -185,6 +191,8 @@ export function mountNamesisApp(
   } else if (pendingRulePreset) {
     selectedHomeCountry = pendingRulePreset.country;
     clearUrlPresetParams();
+  } else if (pendingSoloChallenge) {
+    selectedHomeCountry = pendingSoloChallenge.country;
   } else {
     selectedHomeCountry = urlCountry ?? savedHomeCountry ?? DEFAULT_COUNTRY_CODE;
   }
@@ -498,6 +506,11 @@ export function mountNamesisApp(
     }
   };
 
+  const clearPendingSoloChallenge = (): void => {
+    pendingSoloChallenge = null;
+    clearUrlSoloChallengeParams();
+  };
+
   const shellContext: AppShellContext = {
     root,
     auroraLayer,
@@ -539,6 +552,7 @@ export function mountNamesisApp(
     clearPendingDailyChallenge: () => {
       pendingDailyChallenge = null;
     },
+    clearPendingSoloChallenge,
     getPendingRulePreset: () => pendingRulePreset,
     clearPendingRulePreset: () => {
       pendingRulePreset = null;
@@ -614,7 +628,7 @@ export function mountNamesisApp(
   };
 
   const prefetchSoloChunks = (country: GameCountry): void =>
-    prefetchHostBase(country, lobbyScreenLoader);
+    prefetchHostBase(country, dailyEngineLoader, lobbyScreenLoader);
 
   const prefetchDailyChunks = (country: GameCountry): void =>
     prefetchHostBase(country, dailyEngineLoader, countdownScreenLoader, inputScreenLoader);
@@ -802,6 +816,10 @@ export function mountNamesisApp(
     const pendingDailyChallengeCompleted = activePendingDailyChallenge
       ? Boolean(getDailyResultForDate(dailyStorage, activePendingDailyChallenge.dateKey))
       : false;
+    const activePendingSoloChallenge =
+      !isDeepLinked && pendingSoloChallenge?.country === selectedHomeCountry
+        ? pendingSoloChallenge
+        : null;
     const latestProfile = loadPlayerProfile();
     const homeView = createHomeScreen(
       {
@@ -825,6 +843,7 @@ export function mountNamesisApp(
         dailyChallenge: homeDailyState,
         pendingDailyChallenge: activePendingDailyChallenge,
         pendingDailyChallengeCompleted,
+        pendingSoloChallenge: activePendingSoloChallenge,
         pendingRulePreset: !isDeepLinked ? pendingRulePreset : null,
         pendingRulePresetSaved,
         dbCount: sessionController?.getDefaultDbCount() ?? NAMES_DB_COUNT,
@@ -847,8 +866,7 @@ export function mountNamesisApp(
               prefetch: () => prefetchSoloChunks(resolveGameCountry(latestSoloCheckpoint.country)),
             });
           } else {
-            unmountHomeView();
-            syncHomeScreenView();
+            rerenderHomeIfNotInRoom();
           }
         },
         onDiscardSoloCheckpoint: () => {
@@ -872,6 +890,14 @@ export function mountNamesisApp(
           clearUrlDailyParams();
           rerenderHomeIfNotInRoom();
         },
+        onAcceptSoloChallenge: (challenge) =>
+          withSessionController((ctrl) => ctrl.acceptSoloChallenge(challenge), {
+            prefetch: () => prefetchDailyChunks(challenge.country),
+          }),
+        onDismissSoloChallenge: () => {
+          clearPendingSoloChallenge();
+          rerenderHomeIfNotInRoom();
+        },
         onHostImportedPreset: (preset) => {
           selectedHomeCountry = preset.country;
           withSessionController(
@@ -887,9 +913,7 @@ export function mountNamesisApp(
           if (toastMessage) showToast(toastMessage);
         },
         onDismissImportedPreset: () => {
-          pendingRulePreset = null;
-          pendingRulePresetSaved = false;
-          clearUrlPresetParams();
+          shellContext.clearPendingRulePreset();
           rerenderHomeIfNotInRoom();
         },
         onViewDailySummary: () => modalLaunchers.openTodayDailySummaryModal(selectedHomeCountry),
@@ -906,13 +930,7 @@ export function mountNamesisApp(
           saveHomeCountry(nextCountry);
           saveHostSettings({ country: nextCountry });
           updateUrlCountryParam(nextCountry);
-          if (nextCountry === "US") {
-            idlePrefetch.scheduleUsDatasetIdlePrefetch();
-          } else {
-            idlePrefetch.cancelUsDatasetIdlePrefetch();
-          }
-          idlePrefetch.scheduleOfflinePackIdleWarm();
-          refreshOfflinePackReadiness();
+          syncCountryPrefetch(nextCountry);
           if (!(sessionController?.isInRoom() ?? false)) {
             unmountHomeView();
             syncHomeScreenView();
@@ -1063,6 +1081,16 @@ export function mountNamesisApp(
     syncUpdateToastVisibility();
   });
 
+  const syncCountryPrefetch = (country: GameCountry): void => {
+    if (country === "US") {
+      idlePrefetch.scheduleUsDatasetIdlePrefetch();
+    } else {
+      idlePrefetch.cancelUsDatasetIdlePrefetch();
+    }
+    idlePrefetch.scheduleOfflinePackIdleWarm();
+    refreshOfflinePackReadiness();
+  };
+
   // Initial mount
   syncHomeScreenView();
   syncUpdateToastVisibility();
@@ -1090,7 +1118,7 @@ export function mountNamesisApp(
     void importedPresetBannerLoader
       .load()
       .then((presetBannerMod) => {
-        if (disposed || (sessionController?.isInRoom() ?? false)) return;
+        if (disposed || isInRoom()) return;
         const parsedPreset = presetBannerMod.extractRulePresetFromUrl(rawInitialSearch);
         if (!parsedPreset) {
           clearUrlPresetParams();
@@ -1099,23 +1127,16 @@ export function mountNamesisApp(
         }
         pendingRulePreset = parsedPreset;
         selectedHomeCountry = parsedPreset.country;
-        if (selectedHomeCountry === "US") {
-          idlePrefetch.scheduleUsDatasetIdlePrefetch();
-        } else {
-          idlePrefetch.cancelUsDatasetIdlePrefetch();
-        }
-        idlePrefetch.scheduleOfflinePackIdleWarm();
-        refreshOfflinePackReadiness();
+        syncCountryPrefetch(selectedHomeCountry);
         clearUrlPresetParams();
-        unmountHomeView();
-        syncHomeScreenView();
+        rerenderHomeIfNotInRoom();
       })
       .catch((err) => {
         reportDiagnostic("ui.preset_import", err, {
           failureStage: "chunk_load",
           errorKind: classifyErrorKind(err),
         });
-        if (!disposed && !(sessionController?.isInRoom() ?? false)) {
+        if (!disposed && !isInRoom()) {
           showToast(t("app.presetLoadErr"));
         }
       });
@@ -1131,6 +1152,32 @@ export function mountNamesisApp(
           : "app.dailyDatePreLaunch",
       ),
     );
+  } else if (hasSoloQuery) {
+    const applySolo = (parsed: SoloChallengeDeepLink | null): void => {
+      if (!parsed) {
+        clearPendingSoloChallenge();
+        showToast(t("soloBanner.invalidLink"));
+        return;
+      }
+      pendingSoloChallenge = parsed;
+      selectedHomeCountry = parsed.country;
+      syncCountryPrefetch(parsed.country);
+      rerenderHomeIfNotInRoom();
+    };
+    if (cachedSoloBannerMod) {
+      if (!pendingSoloChallenge) applySolo(null);
+    } else {
+      void dailyChallengeBannerLoader
+        .load()
+        .then((mod) => {
+          if (!disposed && !isInRoom()) {
+            applySolo(mod.extractSoloChallengeFromUrl(rawInitialSearch));
+          }
+        })
+        .catch(() => {
+          // benign-catch: non-critical solo challenge banner chunk failure
+        });
+    }
   }
 
   // If opened via a ?daily= deep link that the player already completed, open the comparison modal directly
@@ -1165,6 +1212,7 @@ export function mountNamesisApp(
     initialSearchParams.has("room") ||
     initialSearchParams.has("daily") ||
     initialSearchParams.has("preset") ||
+    initialSearchParams.has("solo") ||
     initialSearchParams.has("mode");
 
   const isInRoom = (): boolean => sessionController?.isInRoom() ?? false;

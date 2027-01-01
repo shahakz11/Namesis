@@ -10,6 +10,7 @@ import {
   isValidDailyDateKey,
 } from "@/engine/dailyDate";
 import type { DailyRoundOutcome } from "@/engine/dailyRarity";
+import type { SoloChallengeConstraintMode } from "@/engine/soloSeedFormat";
 import { classifyErrorKind, reportDiagnostic } from "@/telemetry/bootBridge";
 import {
   type AvatarColor,
@@ -58,7 +59,7 @@ import {
   STREAMER_MODE_STORAGE_KEY,
   UI_LANG_STORAGE_KEY,
 } from "./storageKeys";
-import type { DailyChallengeDeepLink } from "./url";
+import type { DailyChallengeDeepLink, SoloChallengeDeepLink } from "./url";
 
 interface SavedPlayerSession {
   playerId: string;
@@ -1459,6 +1460,15 @@ interface DailyCheckpointMeta {
   challenger?: DailyChallengeDeepLink | null;
 }
 
+interface SoloCheckpointMeta {
+  seed: string;
+  country: GameCountry;
+  roundsCount: 3 | 5 | 7;
+  constraintMode: SoloChallengeConstraintMode;
+  constraints: ConstraintId[];
+  challenger?: SoloChallengeDeepLink | null;
+}
+
 export interface SavedSoloDailyCheckpoint {
   version: 1;
   kind: SoloDailyCheckpointKind;
@@ -1469,6 +1479,7 @@ export interface SavedSoloDailyCheckpoint {
   roundRemainingMs: number;
   completedRoundOutcomes: DailyRoundOutcome[];
   dailyChallenge?: DailyCheckpointMeta;
+  soloChallenge?: SoloCheckpointMeta;
   savedAt: number;
 }
 
@@ -1683,6 +1694,12 @@ export function parseSoloDailyCheckpoint(
     return null;
   }
 
+  const rawSolo = obj["soloChallenge"];
+  const soloChallenge =
+    rawSolo && typeof rawSolo === "object" && !Array.isArray(rawSolo)
+      ? (rawSolo as SoloCheckpointMeta)
+      : null;
+
   return {
     version: 1,
     kind: "solo",
@@ -1692,6 +1709,7 @@ export function parseSoloDailyCheckpoint(
     room: candidateRoom,
     roundRemainingMs,
     completedRoundOutcomes,
+    ...(soloChallenge ? { soloChallenge } : {}),
     savedAt: Math.floor(savedAt),
   };
 }

@@ -145,6 +145,10 @@ export function clearUrlPresetParams(): void {
   clearUrlParams(["preset", "c", "n"]);
 }
 
+export function clearUrlSoloChallengeParams(): void {
+  clearUrlParams(["solo", "c", "r", "m", "target", "by"]);
+}
+
 export function clearUrlModeParam(): void {
   clearUrlParams(["mode"]);
 }
@@ -154,6 +158,7 @@ interface InitialUrlDeepLinks {
   initialDailyChallenge: DailyChallengeDeepLink | null;
   rejectedInitialDailyDateStatus: "pre_launch" | "future" | null;
   hasPresetQuery: boolean;
+  hasSoloQuery: boolean;
   urlLaunchMode: "solo" | "daily" | null;
   urlCountry: GameCountry | null;
 }
@@ -176,20 +181,25 @@ export function parseInitialUrlDeepLinks(rawInitialSearch: string): InitialUrlDe
     initialDailyDateStatus === "pre_launch" || initialDailyDateStatus === "future"
       ? initialDailyDateStatus
       : null;
-  const hasPresetQuery =
-    !urlRoomCode && !initialDailyChallenge && /[?&]preset=/.test(rawInitialSearch);
+  const noPriorDeepLink = !urlRoomCode && !initialDailyChallenge;
+  const hasPresetQuery = noPriorDeepLink && /[?&]preset=/.test(rawInitialSearch);
+  const hasSoloQuery =
+    noPriorDeepLink &&
+    !rejectedInitialDailyDateStatus &&
+    !hasPresetQuery &&
+    /[?&]solo=/.test(rawInitialSearch);
   const urlLaunchMode =
-    urlRoomCode || initialDailyChallenge || hasPresetQuery
+    !noPriorDeepLink || hasPresetQuery || hasSoloQuery
       ? null
       : extractLaunchModeFromUrl(rawInitialSearch);
-  const urlCountry = rejectedInitialDailyDateStatus
-    ? null
-    : extractCountryFromUrl(rawInitialSearch);
+  const urlCountry =
+    rejectedInitialDailyDateStatus || hasSoloQuery ? null : extractCountryFromUrl(rawInitialSearch);
   return {
     urlRoomCode,
     initialDailyChallenge,
     rejectedInitialDailyDateStatus,
     hasPresetQuery,
+    hasSoloQuery,
     urlLaunchMode,
     urlCountry,
   };

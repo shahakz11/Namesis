@@ -5,6 +5,7 @@
 
 import type { SoundController } from "@/audio";
 import type { DailyRoundOutcome } from "@/engine/dailyRarity";
+import type { SoloChallengeConstraintMode } from "@/engine/soloSeedFormat";
 import type { TranslationKey } from "@/i18n";
 import { t } from "@/i18n";
 import type { ClientTransport } from "@/network/clientTransport";
@@ -16,7 +17,7 @@ import type {
   SoloMatchRecordResult,
   SoloRarestNameRecord,
 } from "@/network/storage";
-import type { DailyChallengeDeepLink } from "@/network/url";
+import type { DailyChallengeDeepLink, SoloChallengeDeepLink } from "@/network/url";
 import {
   type AppRole,
   type AppScreen,
@@ -64,6 +65,7 @@ export interface CreateHostSessionOptions {
     country?: GameCountry;
     challenger?: DailyChallengeDeepLink | null;
   };
+  soloChallenge?: SoloChallengeDeepLink | null;
   preserveFromSolo?: {
     settings: GameSettings;
     nickname: string;
@@ -114,6 +116,7 @@ export interface AppShellContext {
   getPreferredNickname: () => string;
   setPreferredNickname: (nickname: string) => void;
   clearPendingDailyChallenge: () => void;
+  clearPendingSoloChallenge: () => void;
   getPendingRulePreset: () => RulePresetDeepLink | null;
   clearPendingRulePreset: () => void;
   prefetchDeferredEnglishIfNeeded: () => void;
@@ -183,6 +186,7 @@ export interface SessionController {
   ) => void;
   startDailyChallengeSession: (country?: GameCountry, targetDateKey?: string) => void;
   acceptDailyChallenge: (challenge: DailyChallengeDeepLink) => void;
+  acceptSoloChallenge: (challenge: SoloChallengeDeepLink) => void;
   requestRoomExit: () => void;
   openInviteModalForCurrentRoom: () => void;
   openBlockedPlayersModalForCurrentRoom: () => void;
@@ -259,6 +263,7 @@ export interface SessionProfileBridge {
   getPreferredNickname: () => string;
   setPreferredNickname: (nickname: string) => void;
   clearPendingDailyChallenge: () => void;
+  clearPendingSoloChallenge: () => void;
   getPendingRulePreset: () => RulePresetDeepLink | null;
   clearPendingRulePreset: () => void;
   prefetchDeferredEnglishIfNeeded: () => void;
@@ -361,6 +366,7 @@ export function sliceAppShellContext(shell: AppShellContext): SlicedAppShellCont
       getPreferredNickname: shell.getPreferredNickname,
       setPreferredNickname: shell.setPreferredNickname,
       clearPendingDailyChallenge: shell.clearPendingDailyChallenge,
+      clearPendingSoloChallenge: shell.clearPendingSoloChallenge,
       getPendingRulePreset: shell.getPendingRulePreset,
       clearPendingRulePreset: shell.clearPendingRulePreset,
       prefetchDeferredEnglishIfNeeded: shell.prefetchDeferredEnglishIfNeeded,
@@ -417,6 +423,15 @@ interface ActiveDailyChallenge {
   challenger?: DailyChallengeDeepLink | null;
 }
 
+interface ActiveSoloChallenge {
+  seed: string;
+  country: GameCountry;
+  roundsCount: 3 | 5 | 7;
+  constraintMode: SoloChallengeConstraintMode;
+  constraints: readonly ConstraintId[];
+  challenger?: SoloChallengeDeepLink | null;
+}
+
 export interface MountedRoomView {
   key: string;
   screen: "room";
@@ -438,6 +453,7 @@ export interface SessionState {
   hostNickname: string;
   isSoloSession: boolean;
   activeDailyChallenge: ActiveDailyChallenge | null;
+  activeSoloChallenge: ActiveSoloChallenge | null;
   hasPersistedSoloDailyCheckpoint: boolean;
   restoredCheckpointOutcomes: DailyRoundOutcome[];
   lastDailyPodiumInfo: PodiumDailyChallengeInfo | null;
@@ -469,6 +485,7 @@ export function createInitialSessionState(): SessionState {
     hostNickname: getDefaultHostNickname(),
     isSoloSession: false,
     activeDailyChallenge: null,
+    activeSoloChallenge: null,
     hasPersistedSoloDailyCheckpoint: false,
     restoredCheckpointOutcomes: [],
     lastDailyPodiumInfo: null,

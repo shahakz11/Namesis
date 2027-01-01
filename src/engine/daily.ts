@@ -11,6 +11,11 @@ import { type ConstraintId, type CountryCode, DEFAULT_COUNTRY_CODE } from "@/typ
 import { selectNextConstraint } from "./constraints";
 import { DAILY_ROUNDS_COUNT } from "./dailyDate";
 import { createRoomState } from "./room";
+import {
+  createMulberry32,
+  type GenerateSoloConstraintsOptions,
+  generateSoloConstraintsWithSelector,
+} from "./soloSeedFormat";
 
 export { getDailyDateKey, getDailyPuzzleNumber } from "./dailyDate";
 
@@ -33,19 +38,6 @@ export function hashDailySeed(
     hash = Math.imul(hash, 16777619);
   }
   return hash >>> 0;
-}
-
-/**
- * Pure client-side Mulberry32 PRNG returning deterministic floats in `[0, 1)`.
- */
-function createMulberry32(seed: number): () => number {
-  let state = seed >>> 0;
-  return (): number => {
-    state = (state + 0x6d2b79f5) >>> 0;
-    let t = Math.imul(state ^ (state >>> 15), 1 | state);
-    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
-    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-  };
 }
 
 /**
@@ -83,4 +75,16 @@ export function generateDailyConstraints(
   }
 
   return sequence;
+}
+
+/**
+ * Generates a deterministic round constraint sequence for a seeded Solo match.
+ * Two browsers with the same `(seed, country, roundsCount, constraintMode)` receive
+ * identical round constraints in the exact same order.
+ */
+export function generateSoloConstraints(
+  seed: string,
+  options: GenerateSoloConstraintsOptions = {},
+): readonly ConstraintId[] {
+  return generateSoloConstraintsWithSelector(seed, options, selectNextConstraint, createRoomState);
 }

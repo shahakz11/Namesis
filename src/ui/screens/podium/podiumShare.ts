@@ -7,9 +7,19 @@ import { CANONICAL_ORIGIN } from "@/config/site";
 import type { CountryCalibration } from "@/engine/calibration";
 import { buildRoomScorecardModel, shareOrDownloadScorecard } from "@/engine/scorecardImage";
 import { formatShareSummary } from "@/engine/shareSummary";
+import {
+  isValidSoloChallengeConstraintMode,
+  type SoloChallengeConstraintMode,
+} from "@/engine/soloSeedFormat";
 import { getLocale, t, tLocale } from "@/i18n";
+import { buildSoloChallengeUrl } from "@/network/soloChallengeUrl";
 import type { SoloRarestNameRecord } from "@/network/storage";
-import { buildCountryShareUrl, buildDailyChallengeUrl, sanitizeBaseUrl } from "@/network/url";
+import {
+  buildCountryShareUrl,
+  buildDailyChallengeUrl,
+  type SoloChallengeDeepLink,
+  sanitizeBaseUrl,
+} from "@/network/url";
 import { type GameCountry, getOwnRecordValue, type RoomState, type UiLocale } from "@/types";
 import { createScorecardShareButton } from "../../components/scorecardShareButton";
 import {
@@ -18,6 +28,13 @@ import {
   type ShareIntentPayload,
 } from "../../shareIntents";
 import type { PodiumDailyChallengeInfo } from "./dailySummaryCard";
+
+export interface PodiumSoloChallengeInfo {
+  seed: string;
+  roundsCount: 3 | 5 | 7;
+  constraintMode: SoloChallengeConstraintMode;
+  challenger?: SoloChallengeDeepLink | null;
+}
 
 interface PodiumShareOptions {
   room: RoomState;
@@ -30,6 +47,7 @@ interface PodiumShareOptions {
   isNewBestScore?: boolean;
   soloMatchRarestName?: SoloRarestNameRecord | null;
   dailyChallenge: PodiumDailyChallengeInfo | null;
+  soloChallenge?: PodiumSoloChallengeInfo | null;
   onNotify: (message: string) => void;
 }
 
@@ -50,14 +68,22 @@ export function createPodiumShare(options: PodiumShareOptions): PodiumShareView 
     shareUrl,
     soloMode,
     dailyChallenge,
+    soloChallenge = null,
     onNotify,
   } = options;
 
+  const hasSoloChallengeLink = Boolean(
+    soloMode &&
+      !dailyChallenge &&
+      soloChallenge &&
+      isValidSoloChallengeConstraintMode(soloChallenge.constraintMode),
+  );
+
   const buildPodiumShareContext = () => {
     const cleanShareUrl = sanitizeBaseUrl(shareUrl) ?? CANONICAL_ORIGIN;
-    const localPlayerNickname = localPlayerId
-      ? getOwnRecordValue(room.players, localPlayerId)?.nickname?.trim()
-      : undefined;
+    const localPlayer = localPlayerId ? getOwnRecordValue(room.players, localPlayerId) : undefined;
+    const localPlayerNickname = localPlayer?.nickname?.trim();
+    const localPlayerScore = localPlayer?.score ?? 0;
     const defaultPlayerNick = t("app.defaultPlayerNick");
     const heDefaultPlayerNick = tLocale("he", "app.defaultPlayerNick");
     const challengerName =
@@ -77,10 +103,26 @@ export function createPodiumShare(options: PodiumShareOptions): PodiumShareView 
           locale: activeLocale,
         })
       : null;
+    const soloChallengeDeepLinkUrl =
+      hasSoloChallengeLink && soloChallenge
+        ? buildSoloChallengeUrl(cleanShareUrl, {
+            seed: soloChallenge.seed,
+            country,
+            roundsCount: soloChallenge.roundsCount,
+            constraintMode: soloChallenge.constraintMode,
+            targetScore: localPlayerScore,
+            challengerName,
+            locale: activeLocale,
+          })
+        : null;
     const countryShareUrl =
       buildCountryShareUrl(cleanShareUrl, country, activeLocale) ?? cleanShareUrl;
-    const targetUrl = dailyChallenge ? (dailyDeepLinkUrl ?? countryShareUrl) : countryShareUrl;
-    const scorecardShareUrl = dailyChallenge ? (dailyDeepLinkUrl ?? cleanShareUrl) : cleanShareUrl;
+    const targetUrl = dailyChallenge
+      ? (dailyDeepLinkUrl ?? countryShareUrl)
+      : (soloChallengeDeepLinkUrl ?? countryShareUrl);
+    const scorecardShareUrl = dailyChallenge
+      ? (dailyDeepLinkUrl ?? cleanShareUrl)
+      : (soloChallengeDeepLinkUrl ?? cleanShareUrl);
     const isArchiveDaily = Boolean(dailyChallenge?.isArchive);
 
     const baseDailyOptions = dailyChallenge
@@ -123,14 +165,16 @@ export function createPodiumShare(options: PodiumShareOptions): PodiumShareView 
       cleanShareUrl,
       targetUrl,
       scorecardShareUrl,
+      soloChallengeDeepLinkUrl,
       summaryOptions,
       scorecardOptions,
     };
   };
 
   const getSharePayload = (): ShareIntentPayload => {
-    const { activeLocale, cleanShareUrl, targetUrl, summaryOptions } = buildPodiumShareContext();
-    const summaryUrl = dailyChallenge ? targetUrl : cleanShareUrl;
+    const { activeLocale, cleanShareUrl, targetUrl, soloChallengeDeepLinkUrl, summaryOptions } =
+      buildPodiumShareContext();
+    const summaryUrl = dailyChallenge || soloChallengeDeepLinkUrl ? targetUrl : cleanShareUrl;
     const summary = formatShareSummary(room, summaryUrl, summaryOptions, calibration, activeLocale);
 
     return {
@@ -179,7 +223,7 @@ export function createPodiumShare(options: PodiumShareOptions): PodiumShareView 
     : createShareActionRow({
         getPayload: getSharePayload,
         onCopied: () => {
-          onNotify(t("podium.copiedGame"));
+          onNotify(hasSoloChallengeLink ? t("podium.copiedSoloChallenge") : t("podium.copiedGame"));
         },
         onPopupBlockedCopied: (message) => {
           onNotify(message);

@@ -13,11 +13,12 @@ import { NAMES_DB_COUNT, US_NAMES_DB_COUNT } from "@/data/namesMeta";
 import { t } from "@/i18n";
 import type { RulePresetDeepLink } from "@/network/rulePresets";
 import type { SoloCareerStats } from "@/network/storage";
-import type { DailyChallengeDeepLink } from "@/network/url";
+import type { DailyChallengeDeepLink, SoloChallengeDeepLink } from "@/network/url";
 import { GAME_COUNTRIES, type GameCountry, type PlayerAvatar, resolveGameCountry } from "@/types";
 import { announcePolite } from "../announcer";
 import { isIosInstallMode } from "../deferredPwaInstall";
 import { el, formatNumber, icon, renderCountryLabel, transferFocusIfContained } from "../dom";
+import { dailyChallengeBannerLoader } from "../loaders/componentLoaders";
 import type { PwaInstallMode } from "../pwaInstall";
 import type { HomeJoinErrorField } from "../sessionTypes";
 import type { OfflinePackReadinessByCountry } from "../shell/offlinePack";
@@ -44,6 +45,8 @@ interface HomeScreenCallbacks {
   onDiscardDailyCheckpoint?: () => void;
   onAcceptDailyChallenge?: (challenge: DailyChallengeDeepLink) => void;
   onDismissDailyChallenge?: () => void;
+  onAcceptSoloChallenge?: (challenge: SoloChallengeDeepLink) => void;
+  onDismissSoloChallenge?: () => void;
   onHostImportedPreset?: (preset: RulePresetDeepLink) => void;
   onImportedPresetSaveResult?: (saved: boolean, toastMessage: string | null) => void;
   onDismissImportedPreset?: () => void;
@@ -88,6 +91,7 @@ interface HomeScreenState {
   dailyChallenge?: HomeDailyChallengeState | null;
   pendingDailyChallenge?: DailyChallengeDeepLink | null;
   pendingDailyChallengeCompleted?: boolean;
+  pendingSoloChallenge?: SoloChallengeDeepLink | null;
   pendingRulePreset?: RulePresetDeepLink | null;
   pendingRulePresetSaved?: boolean;
   dbCount?: number;
@@ -331,6 +335,17 @@ export function createHomeScreen(
   });
   resumeBannersRef = resumeBannersView;
 
+  const soloChallengeBannerEl = initial.pendingSoloChallenge
+    ? (dailyChallengeBannerLoader.get()?.createSoloChallengeBanner({
+        challenge: initial.pendingSoloChallenge,
+        onAccept: (c: SoloChallengeDeepLink) => callbacks.onAcceptSoloChallenge?.(c),
+        onDismiss: (bannerEl: HTMLElement) => {
+          transferFocusIfContained(bannerEl, ...getFocusFallbacks());
+          callbacks.onDismissSoloChallenge?.();
+        },
+      }) ?? null)
+    : null;
+
   const dailyCardView = createHomeDailyCard({
     deepLinked: initialDeepLinked,
     dailyChallenge: initial.dailyChallenge,
@@ -400,6 +415,7 @@ export function createHomeScreen(
     resumeBannersView.importedPresetBanner,
     resumeBannersView.resumeHostBanner,
     resumeBannersView.resumeBanner,
+    soloChallengeBannerEl,
     initialDeepLinked ? null : dailyCardView.element,
     cardsGrid,
     initialDeepLinked ? dailyCardView.element : null,

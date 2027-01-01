@@ -12,6 +12,11 @@ import {
   validateDailyDateKey,
 } from "@/engine/dailyDate";
 import type { NameDatabase } from "@/engine/database";
+import {
+  generateSoloSeed,
+  isValidSoloChallengeConstraintMode,
+  normalizeSoloSeed,
+} from "@/engine/soloSeedFormat";
 import { ensureRoomTeams } from "@/engine/teams";
 import { getLocale, isDeferredEnglishCatalogLoaded, t } from "@/i18n";
 import type { ClientReconnectState } from "@/network/clientTransport";
@@ -20,6 +25,7 @@ import { type HostPromotionPayload, prefetchPeerConstructor } from "@/network/pr
 import {
   clearDailyCheckpoint,
   clearPlayerSession,
+  clearSoloCheckpoint,
   getDailyResultForDate,
   loadDailyChallengeState,
   loadDailyCheckpoint,
@@ -33,7 +39,7 @@ import {
   savePlayerProfile,
   savePlayerSession,
 } from "@/network/storage";
-import type { DailyChallengeDeepLink } from "@/network/url";
+import type { DailyChallengeDeepLink, SoloChallengeDeepLink } from "@/network/url";
 import { classifyErrorKind, reportDiagnostic } from "@/telemetry/bootBridge";
 import {
   type AudioCue,
@@ -385,6 +391,7 @@ export function createSessionLifecycle(deps: SessionLifecycleDeps) {
     state.hasRoomHistoryGuard = false;
     state.isSoloSession = false;
     state.activeDailyChallenge = null;
+    state.activeSoloChallenge = null;
     state.hasPersistedSoloDailyCheckpoint = false;
     state.restoredCheckpointOutcomes = [];
     clearPodiumRecords();
@@ -637,6 +644,7 @@ export function createSessionLifecycle(deps: SessionLifecycleDeps) {
     state.hostNickname = hydrated.promotedNickname;
     state.isSoloSession = false;
     state.activeDailyChallenge = null;
+    state.activeSoloChallenge = null;
     resetHostSessionTransientState();
     state.peerStatus = "connecting";
     state.previousRanks = buildRankMap(promotedRoom);
@@ -1339,6 +1347,7 @@ export function createSessionLifecycle(deps: SessionLifecycleDeps) {
         ? resolveGameCountry(preserved.settings.country)
         : resolveGameCountry(
             options.dailyChallenge?.country ??
+              options.soloChallenge?.country ??
               presetToApply?.country ??
               profile.getSelectedHomeCountry(),
           );
@@ -1376,38 +1385,52 @@ export function createSessionLifecycle(deps: SessionLifecycleDeps) {
             finalRoundMultiplier: false,
             teamMode: false,
           }
-        : preserved
+        : options.soloChallenge
           ? {
-              ...preserved.settings,
-              country: sessionCountry,
-              roundDurationSec: resolveRoundDurationSec(preserved.settings.roundDurationSec, {
-                soloMode: options.soloMode,
-                dailyChallenge: false,
-              }),
-              customConstraintPool: preserved.settings.customConstraintPool
-                ? [...preserved.settings.customConstraintPool]
-                : undefined,
-              hostPlays: true,
-              ...(options.soloMode ? { teamMode: false } : {}),
-            }
-          : {
               ...savedHostSettings,
               country: sessionCountry,
+              hostPlays: true,
+              roundsCount: options.soloChallenge.roundsCount,
               roundDurationSec: resolveRoundDurationSec(savedHostSettings?.roundDurationSec, {
-                soloMode: options.soloMode,
+                soloMode: true,
                 dailyChallenge: false,
               }),
-              hostPlays: options.soloMode ? true : (savedHostSettings?.hostPlays ?? false),
+              constraintMode: options.soloChallenge.constraintMode,
               botDifficulty: savedHostSettings?.botDifficulty ?? "medium",
-              ...(options.soloMode ? { teamMode: false } : {}),
-              ...(presetToApply
-                ? {
-                    constraintMode: "custom" as const,
-                    customConstraintPool: [...presetToApply.ruleIds],
-                    customConstraintId: presetToApply.ruleIds[0] ?? "none",
-                  }
-                : {}),
-            };
+              teamMode: false,
+            }
+          : preserved
+            ? {
+                ...preserved.settings,
+                country: sessionCountry,
+                roundDurationSec: resolveRoundDurationSec(preserved.settings.roundDurationSec, {
+                  soloMode: options.soloMode,
+                  dailyChallenge: false,
+                }),
+                customConstraintPool: preserved.settings.customConstraintPool
+                  ? [...preserved.settings.customConstraintPool]
+                  : undefined,
+                hostPlays: true,
+                ...(options.soloMode ? { teamMode: false } : {}),
+              }
+            : {
+                ...savedHostSettings,
+                country: sessionCountry,
+                roundDurationSec: resolveRoundDurationSec(savedHostSettings?.roundDurationSec, {
+                  soloMode: options.soloMode,
+                  dailyChallenge: false,
+                }),
+                hostPlays: options.soloMode ? true : (savedHostSettings?.hostPlays ?? false),
+                botDifficulty: savedHostSettings?.botDifficulty ?? "medium",
+                ...(options.soloMode ? { teamMode: false } : {}),
+                ...(presetToApply
+                  ? {
+                      constraintMode: "custom" as const,
+                      customConstraintPool: [...presetToApply.ruleIds],
+                      customConstraintId: presetToApply.ruleIds[0] ?? "none",
+                    }
+                  : {}),
+              };
       const newRoom = roomEngineMod.createRoomState(code, initialSettings);
       if (!options.soloMode && !options.dailyChallenge && newRoom.settings.teamMode === true) {
         ensureRoomTeams(newRoom, services.getActiveUiLocale());
@@ -1436,6 +1459,29 @@ export function createSessionLifecycle(deps: SessionLifecycleDeps) {
               challenger: options.dailyChallenge.challenger ?? null,
             }
           : null;
+      if (
+        options.soloMode &&
+        !options.dailyChallenge &&
+        dailyEngineMod &&
+        isValidSoloChallengeConstraintMode(newRoom.settings.constraintMode)
+      ) {
+        const soloSeed = options.soloChallenge?.seed ?? generateSoloSeed();
+        const soloModeConstraints = dailyEngineMod.generateSoloConstraints(soloSeed, {
+          country: newRoomCountry,
+          roundsCount: newRoom.settings.roundsCount,
+          constraintMode: newRoom.settings.constraintMode,
+        });
+        state.activeSoloChallenge = {
+          seed: soloSeed,
+          country: newRoomCountry,
+          roundsCount: newRoom.settings.roundsCount,
+          constraintMode: newRoom.settings.constraintMode,
+          constraints: soloModeConstraints,
+          challenger: options.soloChallenge ?? null,
+        };
+      } else {
+        state.activeSoloChallenge = null;
+      }
       state.hasPersistedSoloDailyCheckpoint = false;
       state.restoredCheckpointOutcomes = [];
       resetHostSessionTransientState();
@@ -1470,17 +1516,18 @@ export function createSessionLifecycle(deps: SessionLifecycleDeps) {
             }
           }
         };
+        const shouldAutoStartRound = Boolean(state.activeDailyChallenge || options.soloChallenge);
         const syncBots = botsLoader.get();
         if (syncBots) {
           populateSoloBots(syncBots);
-          if (state.activeDailyChallenge) {
+          if (shouldAutoStartRound) {
             startRound();
           } else {
             syncScreenView();
           }
         } else {
           const targetRoomCode = newRoom.code;
-          if (!state.activeDailyChallenge) {
+          if (!shouldAutoStartRound) {
             syncScreenView();
           }
           void botsLoader
@@ -1495,7 +1542,7 @@ export function createSessionLifecycle(deps: SessionLifecycleDeps) {
                 return;
               }
               populateSoloBots(botsMod);
-              if (state.activeDailyChallenge) {
+              if (shouldAutoStartRound) {
                 startRound();
               } else {
                 state.mountedView?.lobby?.patch(state.room, getEffectiveRoomPeerStatus());
@@ -1514,7 +1561,7 @@ export function createSessionLifecycle(deps: SessionLifecycleDeps) {
               ) {
                 return;
               }
-              if (state.activeDailyChallenge) {
+              if (shouldAutoStartRound) {
                 leaveToHome();
               }
               showToast(t("app.botsLoadErr"));
@@ -1563,20 +1610,25 @@ export function createSessionLifecycle(deps: SessionLifecycleDeps) {
         ? resolveGameCountry(preserved.settings.country)
         : resolveGameCountry(
             options.dailyChallenge?.country ??
+              options.soloChallenge?.country ??
               presetToApply?.country ??
               profile.getSelectedHomeCountry(),
           );
     };
 
     const proceedCreateHostSession = (): void => {
-      if (options.dailyChallenge) {
+      const needsDailyEngine = Boolean(options.dailyChallenge || options.soloChallenge);
+      const shouldAutoStart = Boolean(options.dailyChallenge || options.soloChallenge);
+      if (shouldAutoStart) {
         countdownScreenLoader.prefetch();
         inputScreenLoader.prefetch();
+      } else if (options.soloMode) {
+        dailyEngineLoader.prefetch();
       }
       const syncRoomEngine = roomEngineLoader.get();
       const syncConstraints = constraintsLoader.get();
-      const syncDailyEngine = options.dailyChallenge ? dailyEngineLoader.get() : null;
-      if (syncRoomEngine && syncConstraints && (!options.dailyChallenge || syncDailyEngine)) {
+      const syncDailyEngine = options.soloMode ? dailyEngineLoader.get() : null;
+      if (syncRoomEngine && syncConstraints && (!needsDailyEngine || syncDailyEngine)) {
         finishCreateHostSession(syncRoomEngine, syncDailyEngine);
         return;
       }
@@ -1584,7 +1636,7 @@ export function createSessionLifecycle(deps: SessionLifecycleDeps) {
       const sessionGen = ++hostSessionGeneration;
       scoringLoader.prefetch();
       botsLoader.prefetch();
-      if (!options.dailyChallenge) {
+      if (!shouldAutoStart) {
         lobbyScreenLoader.prefetch();
       }
       if (!options.soloMode) {
@@ -1598,7 +1650,7 @@ export function createSessionLifecycle(deps: SessionLifecycleDeps) {
       void Promise.all([
         roomEngineLoader.load(),
         constraintsLoader.load(),
-        options.dailyChallenge ? dailyEngineLoader.load() : Promise.resolve(null),
+        needsDailyEngine ? dailyEngineLoader.load() : Promise.resolve(null),
       ]).then(
         ([roomEngineMod, _constraintsMod, dailyEngineMod]) => {
           if (services.isDisposed() || sessionGen !== hostSessionGeneration) return;
@@ -1673,6 +1725,7 @@ export function createSessionLifecycle(deps: SessionLifecycleDeps) {
       state.screen = "room";
       state.isSoloSession = false;
       state.activeDailyChallenge = null;
+      state.activeSoloChallenge = null;
       state.hasPersistedSoloDailyCheckpoint = false;
       state.restoredCheckpointOutcomes = [];
       resetHostSessionTransientState();
@@ -1846,6 +1899,50 @@ export function createSessionLifecycle(deps: SessionLifecycleDeps) {
               puzzleNumber: saved.dailyChallenge.puzzleNumber,
               constraints: [...saved.dailyChallenge.constraints],
               challenger: saved.dailyChallenge.challenger ?? null,
+            }
+          : null;
+      const rawSoloMeta = saved.kind === "solo" ? saved.soloChallenge : null;
+      const validSoloSeed = rawSoloMeta ? normalizeSoloSeed(rawSoloMeta.seed) : null;
+      state.activeSoloChallenge =
+        rawSoloMeta &&
+        validSoloSeed &&
+        rawSoloMeta.country === restoredRoom.settings.country &&
+        rawSoloMeta.roundsCount === restoredRoom.settings.roundsCount &&
+        isValidSoloChallengeConstraintMode(rawSoloMeta.constraintMode) &&
+        Array.isArray(rawSoloMeta.constraints) &&
+        rawSoloMeta.constraints.length === restoredRoom.settings.roundsCount &&
+        rawSoloMeta.constraints.every((c) => typeof c === "string" && c.trim().length > 0)
+          ? {
+              seed: validSoloSeed,
+              country: rawSoloMeta.country,
+              roundsCount: rawSoloMeta.roundsCount,
+              constraintMode: rawSoloMeta.constraintMode,
+              constraints: [...rawSoloMeta.constraints],
+              challenger:
+                rawSoloMeta.challenger &&
+                normalizeSoloSeed(rawSoloMeta.challenger.seed) === validSoloSeed &&
+                rawSoloMeta.challenger.country === rawSoloMeta.country &&
+                rawSoloMeta.challenger.roundsCount === rawSoloMeta.roundsCount &&
+                rawSoloMeta.challenger.constraintMode === rawSoloMeta.constraintMode &&
+                Number.isSafeInteger(rawSoloMeta.challenger.targetScore) &&
+                rawSoloMeta.challenger.targetScore >= 0 &&
+                rawSoloMeta.challenger.targetScore <= 100_000
+                  ? {
+                      seed: validSoloSeed,
+                      country: rawSoloMeta.country,
+                      roundsCount: rawSoloMeta.roundsCount,
+                      constraintMode: rawSoloMeta.constraintMode,
+                      targetScore: rawSoloMeta.challenger.targetScore,
+                      ...(typeof rawSoloMeta.challenger.challengerName === "string" &&
+                      rawSoloMeta.challenger.challengerName.trim()
+                        ? {
+                            challengerName: rawSoloMeta.challenger.challengerName
+                              .trim()
+                              .slice(0, 18),
+                          }
+                        : {}),
+                    }
+                  : null,
             }
           : null;
       state.restoredCheckpointOutcomes = [...saved.completedRoundOutcomes];
@@ -2068,6 +2165,16 @@ export function createSessionLifecycle(deps: SessionLifecycleDeps) {
     launchAcceptedDaily();
   };
 
+  const acceptSoloChallenge = (challenge: SoloChallengeDeepLink): void => {
+    profile.setSelectedHomeCountry(challenge.country);
+    profile.clearPendingSoloChallenge();
+    clearSoloCheckpoint(challenge.country);
+    createHostSession({
+      soloMode: true,
+      soloChallenge: challenge,
+    });
+  };
+
   const startDailyChallengeSession = (
     country: GameCountry = DEFAULT_COUNTRY_CODE,
     targetDateKey?: string,
@@ -2197,6 +2304,7 @@ export function createSessionLifecycle(deps: SessionLifecycleDeps) {
     resumeSoloDailyCheckpoint,
     joinExistingRoom,
     acceptDailyChallenge,
+    acceptSoloChallenge,
     startDailyChallengeSession,
     handleBeforeUnload,
     handlePageHide,

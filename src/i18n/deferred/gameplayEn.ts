@@ -134,6 +134,13 @@ export const deferredGameplayEn = {
   "podium.newPersonalBest": "New Personal Best!",
   "podium.rankLabel": "{rank} Place",
   "podium.dailyPrefix": "Daily Challenge ",
+  "podium.soloSeedPrefix": "Solo Challenge • {count} rounds • Seed ",
+  "podium.soloShareHeading": "Challenge a Friend to These Exact Rounds",
+  "podium.soloShareSubtitle": "Friends play the same {count} rounds and compare scores",
+  "podium.soloSeedPillPrefix": "Seed ",
+  "podium.soloTargetPill": "Target: {score} pts",
+  "podium.copiedSoloChallenge":
+    "Solo challenge link copied! Send it to a friend to play the exact same rounds",
   "podium.roundsBullet": " • {count} rounds",
   "podium.gameOverRounds": "Game Over • {count} rounds",
   "podium.dailyHeading": "Daily Challenge Summary!",

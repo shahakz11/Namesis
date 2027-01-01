@@ -6,6 +6,7 @@
  */
 
 import { isValidDailyDateKey } from "@/engine/dailyDate";
+import type { SoloChallengeConstraintMode } from "@/engine/soloSeedFormat";
 import {
   DEFAULT_COUNTRY_CODE,
   DEFAULT_UI_LOCALE,
@@ -13,6 +14,7 @@ import {
   isValidGameCountry,
   isValidRoomCode,
   isValidUiLocale,
+  type RoundsCount,
   sanitizeRoomCode,
   type UiLocale,
 } from "@/types";
@@ -34,6 +36,15 @@ export const MAX_CHALLENGER_NAME_LENGTH = 18;
 export interface DailyChallengeDeepLink {
   dateKey: string;
   country: GameCountry;
+  targetScore: number;
+  challengerName?: string;
+}
+
+export interface SoloChallengeDeepLink {
+  seed: string;
+  country: GameCountry;
+  roundsCount: RoundsCount;
+  constraintMode: SoloChallengeConstraintMode;
   targetScore: number;
   challengerName?: string;
 }

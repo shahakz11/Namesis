@@ -7,6 +7,11 @@
 import { findNextUnplayedDailyDateKey } from "@/engine/dailyArchive";
 import { DAILY_ROUNDS_COUNT, getDailyDateKey, validateDailyDateKey } from "@/engine/dailyDate";
 import type { NameDatabase } from "@/engine/database";
+import {
+  generateSoloConstraintsWithSelector,
+  generateSoloSeed,
+  isValidSoloChallengeConstraintMode,
+} from "@/engine/soloSeedFormat";
 import { canStartTeamGame, ensureRoomTeams, pickSmallestTeamId } from "@/engine/teams";
 import { t } from "@/i18n";
 import {
@@ -31,6 +36,7 @@ import {
 import { announcePolite } from "../announcer";
 import {
   constraintsLoader,
+  dailyEngineLoader,
   databaseLoader,
   roomEngineLoader,
   scoringLoader,
@@ -54,6 +60,7 @@ interface RoundOrchestratorDeps {
     | "hostNickname"
     | "isSoloSession"
     | "activeDailyChallenge"
+    | "activeSoloChallenge"
     | "hasPersistedSoloDailyCheckpoint"
     | "restoredCheckpointOutcomes"
     | "lastDailyPodiumInfo"
@@ -499,6 +506,8 @@ export function createRoundOrchestrator(deps: RoundOrchestratorDeps) {
       return;
     }
 
+    const roomEngineMod = roomEngineLoader.get();
+
     if (countActivePlayers(state.room) < 2) {
       showToast(t("app.minPlayersToStart"));
       return;
@@ -598,11 +607,50 @@ export function createRoundOrchestrator(deps: RoundOrchestratorDeps) {
     state.pendingFlushBotsOnRetry = false;
     const token = state.room.roundToken;
 
-    const roomCountry = state.room.settings.country ?? DEFAULT_COUNTRY_CODE;
-    const nextConstraint = state.activeDailyChallenge
+    const roomCountry = resolveGameCountry(state.room.settings.country);
+    let nextConstraint = state.activeDailyChallenge
       ? (state.activeDailyChallenge.constraints[state.room.round - 1] ??
         constraintsMod.selectNextConstraint(state.room, state.room.round, Math.random, roomCountry))
       : constraintsMod.selectNextConstraint(state.room, state.room.round, Math.random, roomCountry);
+    if (
+      state.isSoloSession &&
+      !state.activeDailyChallenge &&
+      isValidSoloChallengeConstraintMode(state.room.settings.constraintMode) &&
+      roomEngineMod
+    ) {
+      const currentSolo = state.activeSoloChallenge;
+      const matchesCurrentSettings =
+        currentSolo &&
+        currentSolo.country === roomCountry &&
+        currentSolo.roundsCount === state.room.settings.roundsCount &&
+        currentSolo.constraintMode === state.room.settings.constraintMode &&
+        currentSolo.constraints.length === state.room.settings.roundsCount;
+      if (!matchesCurrentSettings) {
+        const seed = currentSolo?.seed ?? generateSoloSeed();
+        const constraints = generateSoloConstraintsWithSelector(
+          seed,
+          {
+            country: roomCountry,
+            roundsCount: state.room.settings.roundsCount,
+            constraintMode: state.room.settings.constraintMode,
+          },
+          constraintsMod.selectNextConstraint,
+          roomEngineMod.createRoomState,
+        );
+        state.activeSoloChallenge = {
+          seed,
+          country: roomCountry,
+          roundsCount: state.room.settings.roundsCount,
+          constraintMode: state.room.settings.constraintMode,
+          constraints,
+          challenger: null,
+        };
+      }
+      nextConstraint =
+        state.activeSoloChallenge?.constraints[state.room.round - 1] ?? nextConstraint;
+    } else if (state.isSoloSession && !state.activeDailyChallenge) {
+      state.activeSoloChallenge = null;
+    }
     state.room.constraint = nextConstraint;
     state.room.roundConstraints = {
       ...(state.room.roundConstraints ?? {}),
@@ -807,6 +855,32 @@ export function createRoundOrchestrator(deps: RoundOrchestratorDeps) {
     stopPhaseTimer();
     resetResultsAutoAdvanceTracking();
     state.activeDailyChallenge = null;
+    if (
+      state.isSoloSession &&
+      isValidSoloChallengeConstraintMode(state.room.settings.constraintMode)
+    ) {
+      const restartCountry = resolveGameCountry(state.room.settings.country);
+      const dailyEngine = dailyEngineLoader.get();
+      if (dailyEngine) {
+        const freshSeed = generateSoloSeed();
+        state.activeSoloChallenge = {
+          seed: freshSeed,
+          country: restartCountry,
+          roundsCount: state.room.settings.roundsCount,
+          constraintMode: state.room.settings.constraintMode,
+          constraints: dailyEngine.generateSoloConstraints(freshSeed, {
+            country: restartCountry,
+            roundsCount: state.room.settings.roundsCount,
+            constraintMode: state.room.settings.constraintMode,
+          }),
+          challenger: null,
+        };
+      } else {
+        state.activeSoloChallenge = null;
+      }
+    } else {
+      state.activeSoloChallenge = null;
+    }
     clearPodiumRecords();
 
     state.room.roundToken += 1;
