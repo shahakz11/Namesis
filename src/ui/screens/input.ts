@@ -394,11 +394,11 @@ export function createInputScreen(
 
   const guessCardSlot = el("div", {
     id: "guess-card-slot",
-    className: "w-full transition-opacity duration-200",
+    className: "w-full transition-colors duration-200",
     on: {
       input: () => {
         if (isLocalAwayBannerVisible && guessCard.getGuessInput()?.value.trim()) {
-          guessCardSlot.classList.remove("opacity-60");
+          guessCardSlot.classList.remove("namesis-muted-card");
         }
       },
     },
@@ -825,7 +825,7 @@ export function createInputScreen(
     if (awayGuessHelper) {
       awayGuessHelper.hidden = !showAwayBanner;
     }
-    guessCardSlot.classList.toggle("opacity-60", showAwayBanner);
+    guessCardSlot.classList.toggle("namesis-muted-card", showAwayBanner);
 
     spectatorSeatBanner?.sync(room);
     syncInteractiveLockState();

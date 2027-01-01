@@ -26,6 +26,11 @@ interface AudioPopoverController {
 
 const DEFAULT_SFX_VOLUME = 0.8;
 const DEFAULT_MUSIC_VOLUME = 0.35;
+const AUDIO_ROW_BASE = "rounded-xl border px-3 py-2 space-y-0.5 transition";
+const AUDIO_LABEL_BASE = "text-xs font-bold flex items-center gap-1.5";
+const AUDIO_PCT_BASE = "tabular-nums text-xs font-black";
+const AUDIO_MUTE_BTN_BASE =
+  "min-h-[44px] w-full rounded-xl px-3.5 py-2 flex items-center justify-between gap-2 text-sm font-bold border transition";
 
 function prefersReducedMotion(): boolean {
   try {
@@ -80,23 +85,19 @@ export function createAudioPopover(deps: AudioPopoverDeps): AudioPopoverControll
 
   const audioMuteAllBtn = el("button", {
     id: "btn-audio-mute-all",
-    className:
-      "min-h-[44px] w-full rounded-xl px-3.5 py-2 flex items-center justify-between gap-2 text-sm font-bold border transition",
     attrs: { type: "button", "aria-keyshortcuts": "Alt+M" },
   });
 
   const audioMusicLabel = el("label", {
-    className: "text-xs font-bold text-slate-100 flex items-center gap-1.5",
     attrs: { for: "slider-audio-music" },
   });
   const audioMusicPct = el("span", {
     id: "audio-music-pct",
-    className: "tabular-nums text-xs font-black text-amber-300",
     attrs: { dir: "ltr" },
   });
   const audioMusicHint = el("p", {
     id: "audio-music-hint",
-    className: "text-[11px] text-slate-400 leading-snug",
+    className: "text-[11px] namesis-muted-text leading-snug",
   });
   const audioMusicSlider = el("input", {
     id: "slider-audio-music",
@@ -111,12 +112,10 @@ export function createAudioPopover(deps: AudioPopoverDeps): AudioPopoverControll
   });
 
   const audioSfxLabel = el("label", {
-    className: "text-xs font-bold text-slate-100 flex items-center gap-1.5",
     attrs: { for: "slider-audio-sfx" },
   });
   const audioSfxPct = el("span", {
     id: "audio-sfx-pct",
-    className: "tabular-nums text-xs font-black text-emerald-300",
     attrs: { dir: "ltr" },
   });
   const audioSfxSlider = el("input", {
@@ -132,7 +131,7 @@ export function createAudioPopover(deps: AudioPopoverDeps): AudioPopoverControll
 
   const audioMusicRow = el(
     "div",
-    { className: "space-y-0.5 pt-0.5 transition-opacity" },
+    {},
     el(
       "div",
       { className: "flex items-center justify-between gap-2" },
@@ -145,7 +144,7 @@ export function createAudioPopover(deps: AudioPopoverDeps): AudioPopoverControll
 
   const audioSfxRow = el(
     "div",
-    { className: "space-y-0.5 transition-opacity" },
+    {},
     el("div", { className: "flex items-center justify-between gap-2" }, audioSfxLabel, audioSfxPct),
     audioSfxSlider,
   );
@@ -211,59 +210,52 @@ export function createAudioPopover(deps: AudioPopoverDeps): AudioPopoverControll
       ariaLabel: muteAllLabel,
       title: effectivelySilent ? t("nav.unmuteTitle") : t("nav.muteTitle"),
     });
-    audioMuteAllBtn.className = effectivelySilent
-      ? "min-h-[44px] w-full rounded-xl px-3.5 py-2 flex items-center justify-between gap-2 text-sm font-bold border bg-rose-500/20 border-rose-400/50 text-rose-100 hover:bg-rose-500/30 transition"
-      : "min-h-[44px] w-full rounded-xl px-3.5 py-2 flex items-center justify-between gap-2 text-sm font-bold border bg-slate-800/80 border-slate-600/60 text-slate-100 hover:bg-slate-700/80 transition";
+    audioMuteAllBtn.className = `${AUDIO_MUTE_BTN_BASE} ${
+      effectivelySilent
+        ? "bg-rose-500/20 border-rose-400/50 text-rose-100 hover:bg-rose-500/30"
+        : "bg-slate-800/80 border-slate-600/60 text-slate-100 hover:bg-slate-700/80"
+    }`;
     audioMuteAllBtn.replaceChildren(
       el(
         "span",
         { className: "inline-flex items-center gap-2" },
         icon(
           effectivelySilent ? VolumeX : Volume2,
-          effectivelySilent ? "w-4 h-4 text-rose-300" : "w-4 h-4 text-emerald-300",
+          `w-4 h-4 ${effectivelySilent ? "text-rose-300" : "text-emerald-300"}`,
         ),
         el("span", { text: muteAllLabel }),
       ),
       shortcutKeycap("Alt+M", "subtle", { singleKey: false }),
     );
 
-    audioMusicRow.className = effectivelySilent
-      ? "space-y-0.5 pt-0.5 opacity-75 transition-opacity"
-      : "space-y-0.5 pt-0.5 transition-opacity";
-    audioMusicLabel.className = effectivelySilent
-      ? "text-xs font-bold text-slate-400 flex items-center gap-1.5"
-      : "text-xs font-bold text-slate-100 flex items-center gap-1.5";
+    const rowCls = `${AUDIO_ROW_BASE} ${effectivelySilent ? "namesis-muted-control-row" : "border-transparent"}`;
+    const labelCls = `${AUDIO_LABEL_BASE} ${effectivelySilent ? "namesis-muted-control-label" : "text-slate-100"}`;
+
+    audioMusicRow.className = rowCls;
+    audioMusicLabel.className = labelCls;
     audioMusicLabel.replaceChildren(
       icon(
         Music,
-        effectivelySilent ? "w-4 h-4 text-slate-400 shrink-0" : "w-4 h-4 text-amber-300 shrink-0",
+        `w-4 h-4 shrink-0 ${effectivelySilent ? "namesis-muted-text" : "text-amber-300"}`,
       ),
       el("span", { text: t("nav.audioMusicLabel") }),
     );
     audioMusicHint.textContent = t("nav.audioMusicHint");
-    audioMusicPct.className = effectivelySilent
-      ? "tabular-nums text-xs font-black text-slate-400"
-      : "tabular-nums text-xs font-black text-amber-300";
+    audioMusicPct.className = `${AUDIO_PCT_BASE} ${effectivelySilent ? "namesis-muted-control-value" : "text-amber-300"}`;
     audioMusicPct.textContent = `${musicPct}%`;
     audioMusicSlider.value = String(musicPct);
     audioMusicSlider.setAttribute("aria-valuetext", `${musicPct}%`);
 
-    audioSfxRow.className = effectivelySilent
-      ? "space-y-0.5 opacity-75 transition-opacity"
-      : "space-y-0.5 transition-opacity";
-    audioSfxLabel.className = effectivelySilent
-      ? "text-xs font-bold text-slate-400 flex items-center gap-1.5"
-      : "text-xs font-bold text-slate-100 flex items-center gap-1.5";
+    audioSfxRow.className = rowCls;
+    audioSfxLabel.className = labelCls;
     audioSfxLabel.replaceChildren(
       icon(
         Volume2,
-        effectivelySilent ? "w-4 h-4 text-slate-400 shrink-0" : "w-4 h-4 text-emerald-300 shrink-0",
+        `w-4 h-4 shrink-0 ${effectivelySilent ? "namesis-muted-text" : "text-emerald-300"}`,
       ),
       el("span", { text: t("nav.audioSfxLabel") }),
     );
-    audioSfxPct.className = effectivelySilent
-      ? "tabular-nums text-xs font-black text-slate-400"
-      : "tabular-nums text-xs font-black text-emerald-300";
+    audioSfxPct.className = `${AUDIO_PCT_BASE} ${effectivelySilent ? "namesis-muted-control-value" : "text-emerald-300"}`;
     audioSfxPct.textContent = `${sfxPct}%`;
     audioSfxSlider.value = String(sfxPct);
     audioSfxSlider.setAttribute("aria-valuetext", `${sfxPct}%`);
