@@ -8,7 +8,13 @@ import {
   canonicalizeFrName,
   parseInseeCsv,
 } from "../../scripts/build-fr-names.mjs";
-import { aggregateUkRecords, canonicalizeUkName } from "../../scripts/build-uk-names.mjs";
+import {
+  aggregateUkRecords,
+  canonicalizeUkName,
+  parseNisraXlsxBuffer,
+  parseNrsCsv,
+  parseNrsZipBuffer,
+} from "../../scripts/build-uk-names.mjs";
 import {
   compressInsightsBrotli,
   deriveUnisexNames,
@@ -116,18 +122,168 @@ describe("shared dataset packager (scripts/lib/dataset-packager.mjs)", () => {
   });
 });
 
-describe("UK ONS dataset adapter & shipped assets (GB)", () => {
-  it("filters ONS placeholder tokens and non-name rows cleanly", () => {
+/**
+ * Minimal pure-Node stored (method 0) ZIP archive builder for deterministic unit tests
+ * of `parseNrsZipBuffer` and `parseNisraXlsxBuffer` without external dependencies.
+ */
+function buildStoredZipBuffer(files: ReadonlyArray<{ name: string; content: string }>): Buffer {
+  const localChunks: Buffer[] = [];
+  const centralChunks: Buffer[] = [];
+  let offset = 0;
+
+  for (const file of files) {
+    const nameBuf = Buffer.from(file.name, "utf8");
+    const dataBuf = Buffer.from(file.content, "utf8");
+
+    const localHeader = Buffer.alloc(30);
+    localHeader.writeUInt32LE(0x04034b50, 0); // local file header signature
+    localHeader.writeUInt16LE(20, 4); // version needed
+    localHeader.writeUInt16LE(0, 6); // flags
+    localHeader.writeUInt16LE(0, 8); // compression method: stored
+    localHeader.writeUInt32LE(dataBuf.length, 18); // compressed size
+    localHeader.writeUInt32LE(dataBuf.length, 22); // uncompressed size
+    localHeader.writeUInt16LE(nameBuf.length, 26); // file name length
+    localHeader.writeUInt16LE(0, 28); // extra length
+    localChunks.push(localHeader, nameBuf, dataBuf);
+
+    const centralHeader = Buffer.alloc(46);
+    centralHeader.writeUInt32LE(0x02014b50, 0); // central directory header signature
+    centralHeader.writeUInt16LE(20, 4); // version made by
+    centralHeader.writeUInt16LE(20, 6); // version needed
+    centralHeader.writeUInt16LE(0, 8); // flags
+    centralHeader.writeUInt16LE(0, 10); // compression method: stored
+    centralHeader.writeUInt32LE(dataBuf.length, 20); // compressed size
+    centralHeader.writeUInt32LE(dataBuf.length, 24); // uncompressed size
+    centralHeader.writeUInt16LE(nameBuf.length, 28); // file name length
+    centralHeader.writeUInt16LE(0, 30); // extra length
+    centralHeader.writeUInt16LE(0, 32); // comment length
+    centralHeader.writeUInt32LE(offset, 42); // relative offset of local header
+    centralChunks.push(centralHeader, nameBuf);
+
+    offset += localHeader.length + nameBuf.length + dataBuf.length;
+  }
+
+  const centralDir = Buffer.concat(centralChunks);
+  const eocd = Buffer.alloc(22);
+  eocd.writeUInt32LE(0x06054b50, 0); // EOCD signature
+  eocd.writeUInt16LE(files.length, 8); // entries on this disk
+  eocd.writeUInt16LE(files.length, 10); // total entries
+  eocd.writeUInt32LE(centralDir.length, 12); // central directory size
+  eocd.writeUInt32LE(offset, 16); // central directory offset
+  eocd.writeUInt16LE(0, 20); // comment length
+
+  return Buffer.concat([...localChunks, centralDir, eocd]);
+}
+
+describe("UK unified dataset adapter (ONS + NRS + NISRA) & shipped assets (GB)", () => {
+  it("parses NRS Scotland CSV and ZIP archives while filtering pre-1996 rows", () => {
+    const nrsCsv = [
+      "Year,Sex,Name,Number,Rank",
+      "1974,Boy,Hamish,95,40",
+      "1995,Girl,Eilidh,120,35",
+      "1996,Girl,Eilidh,210,20",
+      "2020,Boy,Hamish,180,30",
+      "2025,Girl,Fiadh,75,55",
+    ].join("\n");
+
+    const parsedCsv = parseNrsCsv(nrsCsv);
+    expect(parsedCsv).toEqual([
+      { name: "Eilidh", sex: "F", year: 1996, count: 210 },
+      { name: "Hamish", sex: "M", year: 2020, count: 180 },
+      { name: "Fiadh", sex: "F", year: 2025, count: 75 },
+    ]);
+
+    const zipBuf = buildStoredZipBuffer([
+      { name: "metadata.csv", content: "Content,Scotland baby names\n" },
+      { name: "full-list-1974-2025.csv", content: nrsCsv },
+    ]);
+    expect(parseNrsZipBuffer(zipBuf)).toEqual(parsedCsv);
+  });
+
+  it("parses NISRA Northern Ireland XLSX Table 1 (Boys) and Table 2 (Girls) skipping redacted cells", () => {
+    const sharedStrings = [
+      "1997 Name",
+      "Number of Babies",
+      "Rank",
+      "2025 Name",
+      "Conor",
+      "Caolan",
+      "..",
+      "Niamh",
+      "Fiadh",
+    ];
+    const sharedStringsXml = `<sst xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">${sharedStrings
+      .map((s) => `<si><t>${s}</t></si>`)
+      .join("")}</sst>`;
+    const workbookXml = [
+      `<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">`,
+      `<sheets>`,
+      `<sheet name="Contents" sheetId="1" r:id="rId1"/>`,
+      `<sheet name="Table 1" sheetId="2" r:id="rId2"/>`,
+      `<sheet name="Table 2" sheetId="3" r:id="rId3"/>`,
+      `</sheets></workbook>`,
+    ].join("");
+    const relsXml = [
+      `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">`,
+      `<Relationship Id="rId1" Target="worksheets/sheet1.xml"/>`,
+      `<Relationship Id="rId2" Target="worksheets/sheet2.xml"/>`,
+      `<Relationship Id="rId3" Target="worksheets/sheet3.xml"/>`,
+      `</Relationships>`,
+    ].join("");
+    const boysSheetXml = [
+      `<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>`,
+      `<row r="1"><c r="A1" t="s"><v>0</v></c><c r="B1" t="s"><v>1</v></c><c r="C1" t="s"><v>2</v></c><c r="D1" t="s"><v>3</v></c><c r="E1" t="s"><v>1</v></c><c r="F1" t="s"><v>2</v></c></row>`,
+      `<row r="2"><c r="A2" t="s"><v>4</v></c><c r="B2"><v>312</v></c><c r="C2"><v>4</v></c><c r="D2" t="s"><v>5</v></c><c r="E2"><v>18</v></c><c r="F2"><v>110</v></c></row>`,
+      `<row r="3"><c r="A3" t="s"><v>5</v></c><c r="B3" t="s"><v>6</v></c><c r="C3"><v>999</v></c></row>`,
+      `</sheetData></worksheet>`,
+    ].join("");
+    const girlsSheetXml = [
+      `<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>`,
+      `<row r="1"><c r="A1" t="s"><v>0</v></c><c r="B1" t="s"><v>1</v></c><c r="C1" t="s"><v>2</v></c><c r="D1" t="s"><v>3</v></c><c r="E1" t="s"><v>1</v></c><c r="F1" t="s"><v>2</v></c></row>`,
+      `<row r="2"><c r="A2" t="s"><v>7</v></c><c r="B2"><v>190</v></c><c r="C2"><v>10</v></c><c r="D2" t="s"><v>8</v></c><c r="E2"><v>145</v></c><c r="F2"><v>1</v></c></row>`,
+      `</sheetData></worksheet>`,
+    ].join("");
+
+    const xlsxBuf = buildStoredZipBuffer([
+      { name: "xl/workbook.xml", content: workbookXml },
+      { name: "xl/_rels/workbook.xml.rels", content: relsXml },
+      { name: "xl/sharedStrings.xml", content: sharedStringsXml },
+      { name: "xl/worksheets/sheet1.xml", content: "<worksheet><sheetData/></worksheet>" },
+      { name: "xl/worksheets/sheet2.xml", content: boysSheetXml },
+      { name: "xl/worksheets/sheet3.xml", content: girlsSheetXml },
+    ]);
+
+    expect(parseNisraXlsxBuffer(xlsxBuf)).toEqual([
+      { name: "Conor", sex: "M", year: 1997, count: 312 },
+      { name: "Caolan", sex: "M", year: 2025, count: 18 },
+      { name: "Niamh", sex: "F", year: 1997, count: 190 },
+      { name: "Fiadh", sex: "F", year: 2025, count: 145 },
+    ]);
+  });
+
+  it("aggregates multi-source UK records, filters placeholders & counts < 3, derives unisex, and builds 8-element insights tuples", () => {
     expect(canonicalizeUkName("  Oliver  ")).toBe("Oliver");
     expect(canonicalizeUkName("Amelia-Rose")).toBe("Amelia-Rose");
 
     const agg = aggregateUkRecords([
+      // Placeholders & non-names
       { name: "Baby", sex: "M", year: 2020, count: 500 },
       { name: "A", sex: "F", year: 2020, count: 10 },
       { name: "A.J.", sex: "M", year: 2020, count: 15 },
       { name: "Abdul-", sex: "M", year: 2020, count: 12 },
+      // Single-occurrence / below cumulative threshold (< 3) must be excluded
+      { name: "RareOne", sex: "M", year: 2021, count: 1 },
+      { name: "RareTwo", sex: "F", year: 2022, count: 2 },
+      // Cross-nation sum reaching threshold (1 + 2 = 3) must be retained
+      { name: "CrossNation", sex: "F", year: 2019, count: 1 },
+      { name: "CrossNation", sex: "F", year: 2020, count: 2 },
+      // Case/diacritic variants merged across ONS + NRS + NISRA
       { name: "Oliver", sex: "M", year: 2015, count: 6941 },
-      { name: "OLIVER", sex: "M", year: 2016, count: 6623 },
+      { name: "OLIVER", sex: "M", year: 2015, count: 500 },
+      { name: "Oliver", sex: "M", year: 2016, count: 6623 },
+      { name: "Eilidh", sex: "F", year: 1998, count: 250 },
+      { name: "Eilidh", sex: "F", year: 2005, count: 310 },
+      // Unisex name across sources (>= 500 total, >= 10% each sex)
       { name: "Charlie", sex: "M", year: 2015, count: 4000 },
       { name: "Charlie", sex: "F", year: 2015, count: 900 },
     ]);
@@ -136,21 +292,35 @@ describe("UK ONS dataset adapter & shipped assets (GB)", () => {
     expect(agg.filteredCounts.has("A")).toBe(false);
     expect(agg.filteredCounts.has("A.J.")).toBe(false);
     expect(agg.filteredCounts.has("Abdul-")).toBe(false);
+    expect(agg.filteredCounts.has("RareOne")).toBe(false);
+    expect(agg.filteredCounts.has("RareTwo")).toBe(false);
+    expect(agg.filteredCounts.get("CrossNation")).toBe(3);
     expect(agg.excludedPlaceholders).toContain("Baby");
     expect(agg.excludedNonNames.length).toBeGreaterThanOrEqual(3);
-    expect(agg.filteredCounts.get("Oliver")).toBe(13_564);
+    expect(agg.filteredCounts.get("Oliver")).toBe(14_064);
+    expect(agg.filteredCounts.get("Eilidh")).toBe(560);
     expect(agg.unisexNames).toEqual(["Charlie"]);
+    expect(agg.stats.minCount).toBe(3);
+
+    // 8-element insights tuple: [male, female, peakYear, peakCount, d1996_1999, d2000s, d2010s, d2020_2025]
+    expect(agg.insights.Oliver).toEqual([14_064, 0, 2015, 7441, 0, 0, 14_064, 0]);
+    expect(agg.insights.Eilidh).toEqual([0, 560, 2005, 310, 250, 310, 0, 0]);
+    expect(agg.insights.CrossNation).toEqual([0, 3, 2020, 2, 0, 0, 1, 2]);
   });
 
-  it("ships valid UK ONS binary DB, OGL v3.0 metadata, unisex set, and Brotli insights", () => {
+  it("ships valid unified UK (ONS + NRS + NISRA) binary DB, OGL v3.0 & Crown Copyright metadata, unisex set, and Brotli insights", () => {
     const ukBin = new Uint8Array(readFileSync(resolve(REPO_ROOT, "src/data/uk/namesDbData.bin")));
     const decoded = decodeFrontCodedBinaryNames(ukBin);
     const names = Object.keys(decoded);
 
     expect(names.length).toBe(UK_NAMES_DB_COUNT);
-    expect(names.length).toBeGreaterThan(30_000);
+    expect(names.length).toBeGreaterThan(39_385);
+    expect(UK_NAMES_DB_META.totalBirths).toBeGreaterThan(18_058_309);
     expect(UK_NAMES_DB_META.license).toContain("OGL v3.0");
+    expect(UK_NAMES_DB_META.license).toContain("Crown Copyright");
     expect(UK_NAMES_DB_META.source).toContain("Office for National Statistics");
+    expect(UK_NAMES_DB_META.source).toContain("National Records of Scotland");
+    expect(UK_NAMES_DB_META.source).toContain("Northern Ireland Statistics and Research Agency");
     expect(UK_NAMES_DB_META.minCount).toBeGreaterThanOrEqual(3);
     expect(UK_PLACEHOLDER_NAMES.has("Baby")).toBe(true);
     expect(UK_UNISEX_NAMES.size).toBe(UK_UNISEX_NAMES_COUNT);
@@ -158,8 +328,14 @@ describe("UK ONS dataset adapter & shipped assets (GB)", () => {
 
     // Excluded placeholder must not exist in shipped binary
     expect(decoded.Baby).toBeUndefined();
-    expect(decoded.Oliver).toBeGreaterThan(100_000);
-    expect(decoded.Olivia).toBeGreaterThan(100_000);
+    expect(decoded.Jack).toBeGreaterThan(200_000);
+    expect(decoded.Oliver).toBeGreaterThan(165_000);
+    expect(decoded.Olivia).toBeGreaterThan(130_000);
+    // Scottish and Northern Irish names present with combined UK totals
+    expect(decoded.Eilidh).toBeGreaterThan(5_000);
+    expect(decoded.Struan).toBeGreaterThan(1_000);
+    expect(decoded.Caolan).toBeGreaterThan(1_500);
+    expect(decoded.Fiadh).toBeGreaterThan(2_000);
 
     // Verify UK NameDatabase lookup
     const ukDb = createNameDatabase(decoded, { country: "GB" });
@@ -167,6 +343,12 @@ describe("UK ONS dataset adapter & shipped assets (GB)", () => {
       found: true,
       canonical: "Oliver",
       count: decoded.Oliver,
+      source: "local_db",
+    });
+    expect(ukDb.lookup("eilidh")).toEqual({
+      found: true,
+      canonical: "Eilidh",
+      count: decoded.Eilidh,
       source: "local_db",
     });
 
@@ -178,6 +360,10 @@ describe("UK ONS dataset adapter & shipped assets (GB)", () => {
     >;
     expect(insights.Oliver).toBeDefined();
     expect(insights.Oliver).toHaveLength(8);
+    expect(insights.Eilidh).toBeDefined();
+    expect(insights.Eilidh).toHaveLength(8);
+    expect(insights.Caolan).toBeDefined();
+    expect(insights.Caolan).toHaveLength(8);
   });
 });
 

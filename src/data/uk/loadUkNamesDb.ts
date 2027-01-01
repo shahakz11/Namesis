@@ -1,8 +1,8 @@
 /**
- * Lazy chunk entry point for the compact binary UK England & Wales ONS names dataset.
+ * Lazy chunk entry point for the compact binary United Kingdom (ONS, NRS, and NISRA) names dataset.
  *
  * Isolated into the dedicated `names-db-gb` Vite async chunk so other country
- * sessions and the initial entry bundle never download or parse UK ONS data.
+ * sessions and the initial entry bundle never download or parse UK dataset data.
  */
 
 import { loadNamesDbBinaryInTest, NAMES_DB_URL } from "virtual:names-db-gb";

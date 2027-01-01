@@ -120,9 +120,9 @@ export const SHARED_COUNTRY_SOCIAL_LABELS: Readonly<
     homeTitleEn: "Namesis — UK Rare Names Party Game",
     homeTitleHe: "Namesis — משחק השמות הנדירים (מאגר בריטניה)",
     homeDescriptionEn:
-      "Real-time multiplayer party game powered by UK ONS baby name data (England & Wales). Pick the rarest real first name across 5 timed rounds — duplicate guesses score 0!",
+      "Real-time multiplayer party game powered by official UK baby name data (ONS, NRS & NISRA). Pick the rarest real first name across 5 timed rounds — duplicate guesses score 0!",
     homeDescriptionHe:
-      "משחק מסיבות בזמן אמת עם מאגר השמות הרשמי של בריטניה (ONS) — בחרו את השם הפרטי הכי נדיר ונצחו את החברים!",
+      "משחק מסיבות בזמן אמת עם מאגר השמות הרשמי של בריטניה (ONS, NRS ו-NISRA) — בחרו את השם הפרטי הכי נדיר ונצחו את החברים!",
   }),
   FR: /*#__PURE__*/ Object.freeze({
     en: "French",

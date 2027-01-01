@@ -62,11 +62,11 @@ const BOOT_META_TUPLES: Readonly<Record<GameCountry, BootMetaTuple>> = {
     ["USA", "US SSA Names Dataset", "US", "US", ""],
   ],
   GB: [
-    39_385,
+    39_751,
     US_ACTIVE_CONSTRAINT_IDS,
     "🇬🇧",
-    ["בריטניה", "מאגר השמות הבריטי (ONS)", "בבריטניה", "בריטי", "באנגליה ובוויילס"],
-    ["UK", "UK ONS Names Dataset", "UK", "UK", " in England & Wales"],
+    ["בריטניה", "מאגר השמות הבריטי (ONS · NRS · NISRA)", "בבריטניה", "בריטי", "בבריטניה"],
+    ["UK", "UK Names Dataset (ONS · NRS · NISRA)", "UK", "UK", " in the UK"],
   ],
   FR: [
     43_459,
