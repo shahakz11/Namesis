@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { getCountryBootMeta } from "@/data/countryBootMeta";
-import { getCountryDatasetCacheName } from "@/data/countryDatasetManifest";
+import { SHARED_DATASET_CACHE_NAME } from "@/data/countryDatasetManifest";
 import { __resetLoadedNamesDbForTests, registerLoadedNamesDb } from "@/data/namesStore";
 import { setLocale, t } from "@/i18n";
 import { databaseLoader } from "../loaders/engineLoaders";
@@ -12,14 +12,12 @@ import {
   filterOfflinePackUrls,
   OFFLINE_PACK_MANIFEST_URL,
   purgeOutdatedOfflinePackCaches,
-  US_NAMES_DB_CACHE_NAME,
   warmOfflinePack,
 } from "./offlinePack";
 
 const LEGACY_OFFLINE_PACK_CACHE_NAME = "namesis-offline-pack-v1";
 const MANIFEST_CACHE_NAME = "namesis-offline-manifest-v1";
 const LAZY_ASSETS_CACHE_NAME = "namesis-lazy-assets-v1";
-const IL_NAMES_DB_CACHE_NAME = getCountryDatasetCacheName("IL");
 
 function createFakeCacheStorage(): {
   storage: CacheStorage;
@@ -97,8 +95,7 @@ function createControllingServiceWorker(): ServiceWorkerContainer {
 
 function routeUrlToWorkboxBucket(url: string): string {
   if (url === OFFLINE_PACK_MANIFEST_URL) return MANIFEST_CACHE_NAME;
-  if (/\/assets\/names-db-us-[^/]+\.(?:js|bin)$/i.test(url)) return US_NAMES_DB_CACHE_NAME;
-  if (/\/assets\/names-db-(?!us-)[^/]+\.(?:js|bin)$/i.test(url)) return IL_NAMES_DB_CACHE_NAME;
+  if (/\/assets\/names-db-[^/]+\.(?:js|bin)$/i.test(url)) return SHARED_DATASET_CACHE_NAME;
   return LAZY_ASSETS_CACHE_NAME;
 }
 
@@ -320,7 +317,7 @@ describe("offlinePack background warming & readiness", () => {
       "/assets/deferredEn-abc.js",
     ]);
     expect(buckets.has(LEGACY_OFFLINE_PACK_CACHE_NAME)).toBe(false);
-    expect(buckets.has(IL_NAMES_DB_CACHE_NAME)).toBe(false);
+    expect(buckets.has(SHARED_DATASET_CACHE_NAME)).toBe(false);
 
     // 2. Switch to he + US -> delta warm fetches ONLY deferredHe
     requestedUrls.length = 0;
@@ -402,7 +399,7 @@ describe("offlinePack background warming & readiness", () => {
       ]),
     );
     buckets.set(
-      IL_NAMES_DB_CACHE_NAME,
+      SHARED_DATASET_CACHE_NAME,
       new Map([
         ["/assets/names-db-abc.js", new Response("ok", { status: 200 })],
         ["/assets/names-db-il-abc.bin", new Response("bin", { status: 200 })],
@@ -454,28 +451,28 @@ describe("offlinePack background warming & readiness", () => {
       IE: false,
     });
 
-    // Partial US cache: only JS chunk without .bin -> still false
-    buckets.set(
-      US_NAMES_DB_CACHE_NAME,
-      new Map([["/assets/names-db-us-chunk1.js", new Response("export {}", { status: 200 })]]),
+    // Partial US cache inside shared dataset bucket: only JS chunk without .bin -> still false
+    const sharedDatasetBucket = buckets.get(SHARED_DATASET_CACHE_NAME)!;
+    sharedDatasetBucket.set(
+      "/assets/names-db-us-chunk1.js",
+      new Response("export {}", { status: 200 }),
     );
     await expect(
       checkOfflinePackReadiness("US", { cacheStorage: storage, locale: "he" }),
     ).resolves.toBe(false);
 
     // Partial US cache: only .bin without JS chunk -> still false
-    buckets.set(
-      US_NAMES_DB_CACHE_NAME,
-      new Map([["/assets/names-db-us-data1.bin", new Response("bin", { status: 200 })]]),
-    );
+    sharedDatasetBucket.delete("/assets/names-db-us-chunk1.js");
+    sharedDatasetBucket.set("/assets/names-db-us-data1.bin", new Response("bin", { status: 200 }));
     await expect(
       checkOfflinePackReadiness("US", { cacheStorage: storage, locale: "he" }),
     ).resolves.toBe(false);
 
-    // Complete US cache: both JS chunk and .bin present -> true
-    buckets
-      .get(US_NAMES_DB_CACHE_NAME)
-      ?.set("/assets/names-db-us-chunk1.js", new Response("export {}", { status: 200 }));
+    // Complete US cache alongside IL in shared bucket: both JS chunk and .bin present -> true, GB/FR/CA/IE stay false
+    sharedDatasetBucket.set(
+      "/assets/names-db-us-chunk1.js",
+      new Response("export {}", { status: 200 }),
+    );
     await expect(
       checkOfflinePackReadiness("US", { cacheStorage: storage, locale: "he" }),
     ).resolves.toBe(true);
@@ -491,7 +488,8 @@ describe("offlinePack background warming & readiness", () => {
     });
 
     // Without IL dataset cached, US can still be ready while IL is false (e.g. en + US visit)
-    buckets.delete(IL_NAMES_DB_CACHE_NAME);
+    sharedDatasetBucket.delete("/assets/names-db-abc.js");
+    sharedDatasetBucket.delete("/assets/names-db-il-abc.bin");
     await expect(
       checkOfflinePackReadinessByCountry({ cacheStorage: storage, locale: "en" }),
     ).resolves.toEqual({
@@ -504,7 +502,7 @@ describe("offlinePack background warming & readiness", () => {
     });
 
     // Empty US cache, but US dataset loaded in memory -> US true
-    buckets.delete(US_NAMES_DB_CACHE_NAME);
+    buckets.delete(SHARED_DATASET_CACHE_NAME);
     registerLoadedNamesDb("US", { James: 5000000 });
     await expect(
       checkOfflinePackReadiness("US", { cacheStorage: storage, locale: "en" }),
@@ -542,10 +540,8 @@ describe("offlinePack background warming & readiness", () => {
     __resetLoadedNamesDbForTests();
   });
 
-  it("checks Workbox cache readiness and generic overrides for GB and FR datasets", async () => {
+  it("checks Workbox shared-cache readiness and generic overrides for GB and FR datasets", async () => {
     const { storage, buckets } = createFakeCacheStorage();
-    const gbCacheName = getCountryDatasetCacheName("GB");
-    const frCacheName = getCountryDatasetCacheName("FR");
     const manifest = {
       version: 1,
       urls: [
@@ -579,7 +575,7 @@ describe("offlinePack background warming & readiness", () => {
 
     // Partial GB cache (chunk only) -> false
     buckets.set(
-      gbCacheName,
+      SHARED_DATASET_CACHE_NAME,
       new Map([["/assets/names-db-gb-chunk1.js", new Response("export {}", { status: 200 })]]),
     );
     await expect(
@@ -588,7 +584,7 @@ describe("offlinePack background warming & readiness", () => {
 
     // Complete GB cache (chunk + binary) -> true; FR still false
     buckets
-      .get(gbCacheName)
+      .get(SHARED_DATASET_CACHE_NAME)
       ?.set("/assets/names-db-gb-data1.bin", new Response("bin", { status: 200 }));
     await expect(
       checkOfflinePackReadinessByCountry({ cacheStorage: storage, locale: "en" }),
@@ -618,14 +614,13 @@ describe("offlinePack background warming & readiness", () => {
       }),
     ).resolves.toEqual({ IL: false, US: true, GB: true, FR: true, CA: false, IE: false });
 
-    // Standard FR Workbox cache (chunk + binary)
-    buckets.set(
-      frCacheName,
-      new Map([
-        ["/assets/names-db-fr-chunk1.js", new Response("export {}", { status: 200 })],
-        ["/assets/names-db-fr-data1.bin", new Response("bin", { status: 200 })],
-      ]),
-    );
+    // Standard FR Workbox cache in shared dataset bucket (chunk + binary)
+    buckets
+      .get(SHARED_DATASET_CACHE_NAME)
+      ?.set("/assets/names-db-fr-chunk1.js", new Response("export {}", { status: 200 }));
+    buckets
+      .get(SHARED_DATASET_CACHE_NAME)
+      ?.set("/assets/names-db-fr-data1.bin", new Response("bin", { status: 200 }));
     await expect(
       checkOfflinePackReadiness("FR", { cacheStorage: storage, locale: "en" }),
     ).resolves.toBe(true);

@@ -14,6 +14,7 @@ import {
   canonicalizeIeName,
   parseCsoPxStatCsv,
 } from "../../scripts/build-ie-names.mjs";
+import { createLatinHygieneValidator } from "../../scripts/lib/dataset-packager.mjs";
 import { getAllActiveConstraintIds, matchesConstraint } from "../engine/constraints";
 import { createNameDatabase } from "../engine/database";
 import { decodeFrontCodedBinaryNames } from "./binaryNamesCodec";
@@ -45,6 +46,10 @@ describe("Canada Statistics Canada dataset adapter & shipped assets (CA)", () =>
     expect(canonicalizeCaName("D'ARCY")).toBe("D'Arcy");
     expect(canonicalizeCaName("Chloe\u0301")).toBe("Chloé"); // NFD -> NFC
     expect(canonicalizeCaName("A.")).toBe("");
+    expect(canonicalizeCaName("Olivierxxxxxxxxxxxxx")).toBe("");
+    expect(canonicalizeCaName("Iii")).toBe("");
+    expect(canonicalizeCaName("A J")).toBe("");
+    expect(canonicalizeCaName("Aj")).toBe("Aj");
 
     const sampleCsv = [
       '"REF_DATE","GEO","DGUID","Sex at birth","First name at birth","Indicator","UOM","UOM_ID","SCALAR_FACTOR","SCALAR_ID","VECTOR","COORDINATE","VALUE","STATUS","SYMBOL","TERMINATED","DECIMALS"',
@@ -52,17 +57,26 @@ describe("Canada Statistics Canada dataset adapter & shipped assets (CA)", () =>
       '"1995","Canada","2021A000011124","Female","CHLOE","Rank","Number","223","units","0","v2","1.2","12","","","","0"',
       '"2010","Canada","2021A000011124","Female","CHLOÉ","Frequency","Number","223","units","0","v3","1.3","1800","","","","0"',
       '"2022","Canada","2021A000011124","Male","BABY","Frequency","Number","223","units","0","v4","1.4","50","","","","0"',
-      '"2022","Canada","2021A000011124","Male","WILLIAM","Frequency","Number","223","units","0","v5","1.5","2100","","","","0"',
+      '"2022","Canada","2021A000011124","Male","TWIN","Frequency","Number","223","units","0","v5","1.5","6","","","","0"',
+      '"2022","Canada","2021A000011124","Male","III","Frequency","Number","223","units","0","v6","1.6","5","","","","0"',
+      '"2022","Canada","2021A000011124","Male","OLIVIERXXXXXXXXXXXXX","Frequency","Number","223","units","0","v7","1.7","5","","","","0"',
+      '"2022","Canada","2021A000011124","Male","WILLIAM","Frequency","Number","223","units","0","v8","1.8","2100","","","","0"',
     ].join("\n");
 
     const parsedFromText = parseStatCanCsv(sampleCsv);
     const parsedFromBuffer = parseStatCanCsvBuffer(Buffer.from(sampleCsv, "utf8"));
     expect(parsedFromText).toEqual(parsedFromBuffer);
-    expect(parsedFromText).toHaveLength(4); // Rank row skipped
+    expect(parsedFromText).toHaveLength(7); // Rank row skipped
 
     const agg = aggregateCaRecords(parsedFromText);
     expect(agg.filteredCounts.has("Baby")).toBe(false);
+    expect(agg.filteredCounts.has("Twin")).toBe(false);
+    expect(agg.filteredCounts.has("Iii")).toBe(false);
+    expect(agg.filteredCounts.has("Olivierxxxxxxxxxxxxx")).toBe(false);
     expect(agg.excludedPlaceholders).toContain("Baby");
+    expect(agg.excludedPlaceholders).toContain("Twin");
+    expect(agg.excludedNonNames).toContain("III");
+    expect(agg.excludedNonNames).toContain("OLIVIERXXXXXXXXXXXXX");
     expect(agg.filteredCounts.get("Chloé")).toBe(3000);
     expect(agg.filteredCounts.has("Chloe")).toBe(false);
     expect(agg.insights.Chloé).toEqual([0, 3000, 2010, 1800, 1200, 0, 1800, 0]);
@@ -82,10 +96,18 @@ describe("Canada Statistics Canada dataset adapter & shipped assets (CA)", () =>
     expect(CA_UNISEX_NAMES.size).toBe(CA_UNISEX_NAMES_COUNT);
     expect(CA_UNISEX_NAMES.size).toBeGreaterThan(100);
 
-    // Placeholders excluded
+    // Placeholders & hygiene-rejected tokens excluded
     expect(decoded.Baby).toBeUndefined();
     expect(decoded.Unnamed).toBeUndefined();
+    expect(decoded.Twin).toBeUndefined();
+    expect(decoded.Iii).toBeUndefined();
+    expect(decoded.Olivierxxxxxxxxxxxxx).toBeUndefined();
     expect(decoded.William).toBeGreaterThan(50_000);
+
+    const validateCa = createLatinHygieneValidator({ extraPlaceholders: CA_PLACEHOLDER_NAMES });
+    for (const name of names) {
+      expect(validateCa(name).valid, `CA bundled name failed hygiene: "${name}"`).toBe(true);
+    }
 
     // Deterministic diacritic-insensitive lookup for French-Canadian names ("Chloé" / "Chloe")
     const caDb = createNameDatabase(decoded, { country: "CA" });
@@ -117,6 +139,10 @@ describe("Canada Statistics Canada dataset adapter & shipped assets (CA)", () =>
     >;
     expect(allCaInsights.Chloe).toBeDefined();
     expect(allCaInsights.Chloe).toHaveLength(8); // 4 header fields + 4 decades
+    expect(Object.keys(allCaInsights).length).toBe(CA_NAMES_DB_COUNT);
+    expect(allCaInsights.Twin).toBeUndefined();
+    expect(allCaInsights.Iii).toBeUndefined();
+    expect(allCaInsights.Olivierxxxxxxxxxxxxx).toBeUndefined();
 
     const chloeShardIndex = getNameInsightsShardIndex("Chloé", "CA");
     expect(chloeShardIndex).toBe(getNameInsightsShardIndex("Chloe", "CA"));
@@ -163,6 +189,12 @@ describe("Ireland CSO PxStat dataset adapter, fada lookup & constraint audit (IE
     expect(canonicalizeIeName("Siobha\u0301n")).toBe("Siobhán"); // NFD -> NFC
     expect(canonicalizeIeName("Ann marie")).toBe("Ann Marie");
     expect(canonicalizeIeName("A.J.")).toBe("");
+    expect(canonicalizeIeName("A J")).toBe("");
+    expect(canonicalizeIeName("C J")).toBe("");
+    expect(canonicalizeIeName("Aj")).toBe("Aj");
+    expect(canonicalizeIeName("Cj")).toBe("Cj");
+    expect(canonicalizeIeName("Li")).toBe("Li");
+    expect(canonicalizeIeName("Bo")).toBe("Bo");
 
     const boysCsv = [
       '"STATISTIC","Statistic Label","TLIST(A1)","Year","C02512V04117","Boys Names","UNIT","VALUE"',
@@ -170,6 +202,7 @@ describe("Ireland CSO PxStat dataset adapter, fada lookup & constraint audit (IE
       '"VSA50C02","Boys Names in Ireland with 3 or More Occurrences Rank","1968","1968","0001","Seán","Number","10"',
       '"VSA50C01","Boys Names in Ireland with 3 or More Occurrences","2005","2005","0002","Sean","Number","250"',
       '"VSA50C01","Boys Names in Ireland with 3 or More Occurrences","2022","2022","0003","A.J.","Number","5"',
+      '"VSA50C01","Boys Names in Ireland with 3 or More Occurrences","2022","2022","0004","A J","Number","6"',
     ].join("\n");
 
     const girlsCsv = [
@@ -179,11 +212,13 @@ describe("Ireland CSO PxStat dataset adapter, fada lookup & constraint audit (IE
     ].join("\n");
 
     const records = [...parseCsoPxStatCsv(boysCsv, "M"), ...parseCsoPxStatCsv(girlsCsv, "F")];
-    expect(records).toHaveLength(5); // C02 rank row skipped
+    expect(records).toHaveLength(6); // C02 rank row skipped
 
     const agg = aggregateIeRecords(records);
     expect(agg.excludedPlaceholders).toContain("Baby");
     expect(agg.excludedNonNames).toContain("A.J.");
+    expect(agg.excludedNonNames).toContain("A J");
+    expect(agg.filteredCounts.has("A J")).toBe(false);
     expect(agg.filteredCounts.get("Seán")).toBe(650);
     expect(agg.filteredCounts.has("Sean")).toBe(false);
     expect(agg.insights.Seán).toEqual([650, 0, 1968, 400, 400, 0, 0, 0, 250, 0, 0]);
@@ -202,10 +237,20 @@ describe("Ireland CSO PxStat dataset adapter, fada lookup & constraint audit (IE
     expect(IE_PLACEHOLDER_NAMES.has("Baby")).toBe(true);
     expect(IE_UNISEX_NAMES.size).toBe(IE_UNISEX_NAMES_COUNT);
 
-    // Placeholders & punctuated initials excluded
+    // Placeholders, punctuated initials, and spaced single-letter pairs excluded
     expect(decoded.Baby).toBeUndefined();
     expect(decoded["A.J."]).toBeUndefined();
+    expect(decoded["A J"]).toBeUndefined();
+    expect(decoded["C J"]).toBeUndefined();
+    expect(decoded["J J"]).toBeUndefined();
+    expect(decoded["T J"]).toBeUndefined();
+    expect(decoded.Aj).toBeGreaterThan(0);
     expect(decoded.John).toBeGreaterThan(50_000);
+
+    const validateIe = createLatinHygieneValidator({ extraPlaceholders: IE_PLACEHOLDER_NAMES });
+    for (const name of names) {
+      expect(validateIe(name).valid, `IE bundled name failed hygiene: "${name}"`).toBe(true);
+    }
 
     // Deterministic diacritic-insensitive lookup for Irish fada names (both directions)
     const ieDb = createNameDatabase(decoded, { country: "IE" });
@@ -248,6 +293,9 @@ describe("Ireland CSO PxStat dataset adapter, fada lookup & constraint audit (IE
     >;
     expect(allIeInsights.Sean).toBeDefined();
     expect(allIeInsights.Sean).toHaveLength(11); // 4 header fields + 7 decades
+    expect(Object.keys(allIeInsights).length).toBe(IE_NAMES_DB_COUNT);
+    expect(allIeInsights["A J"]).toBeUndefined();
+    expect(allIeInsights["C J"]).toBeUndefined();
 
     const seanShardIndex = getNameInsightsShardIndex("Seán", "IE");
     expect(seanShardIndex).toBe(getNameInsightsShardIndex("Sean", "IE"));

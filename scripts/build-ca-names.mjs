@@ -30,14 +30,18 @@ import { fileURLToPath } from "node:url";
 import { gzipSync } from "node:zlib";
 import {
   compressInsightsBrotli,
+  createLatinHygieneValidator,
   DEFAULT_UNISEX_MIN_MINORITY_RATIO,
   DEFAULT_UNISEX_MIN_TOTAL,
   deriveUnisexNames,
+  foldLatinForKey,
+  mergeClericalPlaceholders,
   packageFrontCodedBinary,
   readZipEntries,
   renderNamesMetaTs,
   renderUnisexNamesTs,
   sortLexicographically,
+  validateLatinNameToken,
   writeOutputFile,
 } from "./lib/dataset-packager.mjs";
 
@@ -48,68 +52,15 @@ export const CA_STATCAN_SOURCE_URL =
   "https://www150.statcan.gc.ca/t1/tbl1/en/tv.action?pid=1710014701";
 export const CA_STATCAN_LICENSE = "Statistics Canada Open Licence";
 
-export const CA_PLACEHOLDER_LIST = Object.freeze([
-  "Anon",
-  "Anonyme",
-  "Baby",
-  "Babyboy",
-  "Babygirl",
-  "Bébé",
-  "Boy",
-  "Child",
-  "Enfant",
-  "Female",
-  "Fille",
-  "Fnu",
-  "Garçon",
-  "Girl",
-  "Inconnu",
-  "Inconnue",
-  "Infant",
-  "Male",
-  "Newborn",
-  "Noname",
-  "Not Stated",
-  "Notnamed",
-  "Unborn",
-  "Unk",
-  "Unknown",
-  "Unnamed",
-]);
+export const CA_PLACEHOLDER_LIST = mergeClericalPlaceholders();
 
-const COMBINING_MARKS_REGEX = /[\u0300-\u036f]/g;
 const LATIN_DASH_REGEX = /[־‐‑‒–—―]/g;
 const LATIN_APOSTROPHE_REGEX = /[׳‘’‚‛ʼ]/g;
 const VALID_FOLDED_NAME_REGEX = /^[A-Za-z]+(?:[ \-'][A-Za-z]+)*$/;
-const NON_NFD_FOLD_MAP = Object.freeze({
-  æ: "ae",
-  Æ: "AE",
-  œ: "oe",
-  Œ: "OE",
-  ø: "o",
-  Ø: "O",
-  ł: "l",
-  Ł: "L",
-  ß: "ss",
-  ẞ: "SS",
-  ð: "d",
-  Ð: "D",
-  þ: "th",
-  Þ: "TH",
-  đ: "d",
-  Đ: "D",
+
+const validateCaName = createLatinHygieneValidator({
+  extraPlaceholders: CA_PLACEHOLDER_LIST,
 });
-
-function foldLatinForKey(input) {
-  let preFolded = "";
-  for (let i = 0; i < input.length; i += 1) {
-    const ch = input[i];
-    preFolded += NON_NFD_FOLD_MAP[ch] ?? ch;
-  }
-  return preFolded.normalize("NFD").replace(COMBINING_MARKS_REGEX, "").toLowerCase();
-}
-
-const CA_PLACEHOLDER_FOLDED_SET = new Set(CA_PLACEHOLDER_LIST.map((name) => foldLatinForKey(name)));
 
 const CA_UNISEX_MIN_TOTAL = DEFAULT_UNISEX_MIN_TOTAL;
 const CA_UNISEX_MIN_MINORITY_RATIO = DEFAULT_UNISEX_MIN_MINORITY_RATIO;
@@ -147,6 +98,9 @@ export function canonicalizeCaName(rawName) {
   }
   const letters = folded.replace(/[^a-z]/g, "");
   if (letters.length < 2) {
+    return "";
+  }
+  if (!validateLatinNameToken(folded, { checkPlaceholders: false }).valid) {
     return "";
   }
 
@@ -365,11 +319,16 @@ export function aggregateCaRecords(records) {
       continue;
     }
 
-    const key = foldLatinForKey(canonical);
-    if (CA_PLACEHOLDER_FOLDED_SET.has(key)) {
-      excludedPlaceholders.add(canonical);
+    const hygiene = validateCaName(canonical);
+    if (!hygiene.valid) {
+      if (hygiene.reason === "placeholder") {
+        excludedPlaceholders.add(canonical);
+      } else {
+        excludedNonNames.add(canonical);
+      }
       continue;
     }
+    const key = hygiene.folded;
 
     if (typeof year === "number" && Number.isInteger(year)) {
       if (year < minYear) minYear = year;

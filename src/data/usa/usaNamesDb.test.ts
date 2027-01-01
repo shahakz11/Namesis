@@ -34,11 +34,14 @@ import { US_CALIBRATION } from "@/engine/calibration";
 import { getRarityTier } from "@/engine/scoring";
 import {
   aggregateSsaRecords,
+  buildUsaNameInsights,
+  canonicalizeSsaName,
   encodeFrontCoded,
   encodeFrontCodedBinary as encodeFrontCodedBinaryScript,
   SSA_PLACEHOLDER_LIST,
   verifyFrontCodedBinary,
 } from "../../../scripts/build-usa-names.mjs";
+import { createLatinHygieneValidator } from "../../../scripts/lib/dataset-packager.mjs";
 
 const bundledUsaBin = new Uint8Array(readFileSync(resolve(import.meta.dirname, "namesDbData.bin")));
 
@@ -81,24 +84,32 @@ describe("USA SSA front-coded dataset & codec", () => {
     );
   });
 
-  it("decodes the full bundled 105,940-name SSA 1880-2025 dataset cleanly with placeholders excluded and rare names preserved", () => {
+  it("decodes the full bundled 105,937-name SSA 1880-2025 dataset cleanly with placeholders excluded and rare names preserved", () => {
     const decoded = decodeFrontCodedBinaryNames(bundledUsaBin);
     expect(Object.isFrozen(decoded)).toBe(true);
 
     const keys = Object.keys(decoded);
     expect(keys.length).toBe(USA_NAMES_DB_COUNT);
-    expect(keys.length).toBe(105940);
+    expect(keys.length).toBe(105937);
     expect(US_NAMES_DB_COUNT).toBe(USA_NAMES_DB_COUNT);
     expect(USA_NAMES_DB_META.count).toBe(USA_NAMES_DB_COUNT);
     expect(USA_NAMES_DB_META.yearRange).toBe("1880-2025");
     expect(USA_NAMES_DB_META.source).toContain("Social Security Administration");
     expect(USA_NAMES_DB_META.license).toContain("17 U.S.C. 105");
 
-    // All 26 SSA placeholder tokens must be excluded
-    expect(SSA_PLACEHOLDER_NAMES.size).toBe(26);
+    // All SSA + shared clerical placeholder tokens and hygiene-rejected entries must be excluded
+    expect(SSA_PLACEHOLDER_NAMES.size).toBe(35);
     expect(Array.from(SSA_PLACEHOLDER_NAMES)).toEqual([...SSA_PLACEHOLDER_LIST]);
     for (const placeholder of SSA_PLACEHOLDER_NAMES) {
       expect(decoded[placeholder]).toBeUndefined();
+    }
+    expect(decoded.Other).toBeUndefined();
+    expect(decoded.Bebe).toBeUndefined();
+    expect(decoded.Ii).toBeUndefined();
+
+    const validateUs = createLatinHygieneValidator({ extraPlaceholders: SSA_PLACEHOLDER_NAMES });
+    for (const name of keys) {
+      expect(validateUs(name).valid, `US bundled name failed hygiene: "${name}"`).toBe(true);
     }
 
     // Rare names (count < 10) must NOT be pruned
@@ -148,7 +159,7 @@ describe("USA SSA front-coded dataset & codec", () => {
     expect(USA_UNISEX_NAMES.has("Taylor")).toBe(true);
   });
 
-  it("excludes all 26 SSA placeholder tokens from bundled US insights and syncs US How-to-Play examples with exact SSA counts and rarity tiers", () => {
+  it("excludes all SSA placeholder tokens and hygiene-rejected entries from bundled US insights and syncs US How-to-Play examples with exact SSA counts and rarity tiers", () => {
     const decoded = decodeFrontCodedBinaryNames(bundledUsaBin);
     const insightsBrPath = resolve(import.meta.dirname, "nameInsightsData.json.br");
     const insights = JSON.parse(
@@ -160,6 +171,9 @@ describe("USA SSA front-coded dataset & codec", () => {
       expect(decoded[placeholder]).toBeUndefined();
       expect(insights[placeholder]).toBeUndefined();
     }
+    expect(insights.Other).toBeUndefined();
+    expect(insights.Bebe).toBeUndefined();
+    expect(insights.Ii).toBeUndefined();
 
     const usMeta = getCountryMeta("US", "en");
     expect(usMeta.defaultNameCount).toBe(USA_NAMES_DB_COUNT);
@@ -176,7 +190,12 @@ describe("USA SSA front-coded dataset & codec", () => {
     expect(getRarityTier(ultraRareEx!.fallbackCount, "US")).toBe("legendary");
   });
 
-  it("aggregates male/female SSA rows, excludes all 26 placeholders, and produces deterministic front-coded output", () => {
+  it("aggregates male/female SSA rows, excludes all placeholders and corrupted tokens consistently in DB & insights, and produces deterministic front-coded output", () => {
+    expect(canonicalizeSsaName("MARY")).toBe("Mary");
+    expect(canonicalizeSsaName("Ii")).toBe("");
+    expect(canonicalizeSsaName("Olivierxxxxxxxxxxxxx")).toBe("");
+    expect(canonicalizeSsaName("Aaron")).toBe("Aaron");
+
     const placeholderRows = SSA_PLACEHOLDER_LIST.map(
       (placeholder, idx) => `${placeholder},${idx % 2 === 0 ? "M" : "F"},${10 + idx}`,
     );
@@ -189,6 +208,8 @@ describe("USA SSA front-coded dataset & codec", () => {
           "Mary,M,27",
           "Jordan,M,25",
           "Jordan,F,5",
+          "Ii,M,5",
+          "Olivierxxxxxxxxxxxxx,M,5",
           ...placeholderRows,
           "Aaban,M,5",
         ].join("\n"),
@@ -204,11 +225,22 @@ describe("USA SSA front-coded dataset & codec", () => {
     expect(result.excludedPlaceholders).toEqual([...SSA_PLACEHOLDER_LIST]);
     expect(result.stats.rawNameCount).toBe(SSA_PLACEHOLDER_LIST.length + 4);
     expect(result.stats.count).toBe(4);
+    expect(result.filteredCounts.has("Other")).toBe(false);
+    expect(result.filteredCounts.has("Bebe")).toBe(false);
+    expect(result.filteredCounts.has("Ii")).toBe(false);
+    expect(result.filteredCounts.has("Olivierxxxxxxxxxxxxx")).toBe(false);
     expect(result.filteredCounts.get("Mary")).toBe(9092);
     expect(result.filteredCounts.get("Jordan")).toBe(12030);
     expect(result.filteredCounts.get("Aaban")).toBe(5);
     expect(result.filteredCounts.get("Aabid")).toBe(6);
     expect(result.unisexNames).toEqual(["Jordan"]);
+
+    const insights = buildUsaNameInsights(yobEntries);
+    expect(Object.keys(insights)).toEqual(result.sortedNames);
+    expect(insights.Other).toBeUndefined();
+    expect(insights.Bebe).toBeUndefined();
+    expect(insights.Ii).toBeUndefined();
+    expect(insights.Olivierxxxxxxxxxxxxx).toBeUndefined();
 
     const encoded = encodeFrontCoded(result.sortedNames, result.filteredCounts);
     const decoded = decodeFrontCodedNames(encoded);
@@ -418,7 +450,7 @@ describe("USA SSA front-coded dataset & codec", () => {
     );
   });
 
-  it("round-trips bundled src/data/usa/namesDbData.bin byte-for-byte across all 105,940 entries", () => {
+  it("round-trips bundled src/data/usa/namesDbData.bin byte-for-byte across all 105,937 entries", () => {
     const binaryTable = decodeFrontCodedBinaryTable(bundledUsaBin);
     const countsMap = new Map<string, number>(
       binaryTable.names.map((name, idx) => [name, binaryTable.counts[idx]!]),

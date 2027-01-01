@@ -246,10 +246,17 @@ describe("normalize", () => {
       Þ: "TH",
       đ: "d",
       Đ: "D",
+      ı: "i",
+      Ħ: "H",
+      ħ: "h",
+      Ĳ: "IJ",
+      ĳ: "ij",
+      Ŀ: "L",
+      ŀ: "l",
     };
     const refFoldLatin = (input: string): string =>
       String(input ?? "")
-        .replace(/[æÆœŒøØłŁßẞðÐþÞđĐ]/g, (ch) => nonNfdFold[ch] ?? ch)
+        .replace(/[æÆœŒøØłŁßẞðÐþÞđĐıĦħĲĳĿŀ]/g, (ch) => nonNfdFold[ch] ?? ch)
         .normalize("NFD")
         .replace(/[\u0300-\u036f]/g, "")
         .toLowerCase();
@@ -306,6 +313,14 @@ describe("normalize", () => {
       expect(foldLatinForMatching("Ðorđe")).toBe("dorde");
       expect(foldLatinForMatching("Đorđe")).toBe("dorde");
       expect(foldLatinForMatching("Guðrún")).toBe("gudrun");
+      expect(foldLatinForMatching("Pınar")).toBe("pinar");
+      expect(foldLatinForMatching("İrem")).toBe("irem");
+      expect(foldLatinForMatching("Ħelena")).toBe("helena");
+      expect(foldLatinForMatching("ħelena")).toBe("helena");
+      expect(foldLatinForMatching("Ĳsbrand")).toBe("ijsbrand");
+      expect(foldLatinForMatching("ĳsbrand")).toBe("ijsbrand");
+      expect(foldLatinForMatching("Aŀex")).toBe("alex");
+      expect(foldLatinForMatching("AĿex")).toBe("alex");
 
       expect(latinLettersOnly("Lætitia")).toBe("laetitia");
       expect(latinLettersOnly("Søren")).toBe("soren");
@@ -313,6 +328,10 @@ describe("normalize", () => {
       expect(latinLettersOnly("Þór")).toBe("thor");
       expect(latinLettersOnly("Ðorđe")).toBe("dorde");
       expect(latinLettersOnly("Weiß")).toBe("weiss");
+      expect(latinLettersOnly("Pınar")).toBe("pinar");
+      expect(latinLettersOnly("Ħelena")).toBe("helena");
+      expect(latinLettersOnly("Ĳsbrand")).toBe("ijsbrand");
+      expect(latinLettersOnly("Aŀex")).toBe("alex");
     });
 
     it("matches reference NFD behavior on empty, punctuation, decomposed, and non-Latin inputs", () => {
@@ -338,6 +357,11 @@ describe("normalize", () => {
         "e\u0301lodie",
         "Ægir",
         "Straße",
+        "Pınar",
+        "İrem",
+        "Ħelena",
+        "Ĳsbrand",
+        "Aŀex",
         "דוד",
         "😀",
       ];
@@ -437,6 +461,20 @@ describe("normalize", () => {
       expect(us.normalize("lIaM")).toBe("Liam");
       expect(us.normalize("François")).toBe("Francois");
       expect(us.normalize("Zoë")).toBe("Zoe");
+      expect(us.normalize("Ægir")).toBe("Aegir");
+      expect(us.normalize("Straße")).toBe("Strasse");
+      expect(us.normalize("Søren")).toBe("Soren");
+      expect(us.normalize("Lætitia")).toBe("Laetitia");
+      expect(us.normalize("Łukasz")).toBe("Lukasz");
+      expect(us.normalize("Þór")).toBe("Thor");
+      expect(us.normalize("Guðrún")).toBe("Gudrun");
+      expect(us.normalize("Pınar")).toBe("Pinar");
+      expect(us.normalize("İrem")).toBe("Irem");
+      expect(us.normalize("Ħelena")).toBe("Helena");
+      expect(us.normalize("Ĳsbrand")).toBe("Ijsbrand");
+      expect(us.normalize("Aŀex")).toBe("Alex");
+      expect(normalizeEnglishName("Søren")).toBe("Soren");
+      expect(normalizeEnglishName("Pınar")).toBe("Pinar");
       expect(normalizeEnglishName("   ")).toBe("");
     });
 
@@ -448,6 +486,12 @@ describe("normalize", () => {
       expect(us.toDedupeKey("MARYANN")).toBe("maryann");
       expect(us.toDedupeKey("José")).toBe("jose");
       expect(us.toDedupeKey("O'Connor")).toBe("oconnor");
+      expect(us.toDedupeKey("Søren")).toBe("soren");
+      expect(us.toDedupeKey("Lætitia")).toBe("laetitia");
+      expect(us.toDedupeKey("Pınar")).toBe("pinar");
+      expect(us.toDedupeKey("Ħelena")).toBe("helena");
+      expect(us.toDedupeKey("Ĳsbrand")).toBe("ijsbrand");
+      expect(us.toDedupeKey("Aŀex")).toBe("alex");
     });
 
     it("validates legal US SSA names (2-15 ASCII letters after folding) and rejects invalid inputs", () => {
@@ -464,19 +508,42 @@ describe("normalize", () => {
       expect(us.isValid("A".repeat(15))).toBe(true);
       expect(isValidEnglishName("Christopherjohn")).toBe(true);
 
-      // Invalid US SSA inputs: length bounds, digits, Hebrew, symbols, non-NFD ligatures, raw > 30
+      // Valid US SSA inputs with non-NFD Latin letters folded to ASCII
+      const nonNfdUsNames = [
+        "Ægir",
+        "Straße",
+        "Søren",
+        "Lætitia",
+        "Łukasz",
+        "Þór",
+        "Guðrún",
+        "Pınar",
+        "İrem",
+        "Ħelena",
+        "Ĳsbrand",
+        "Aŀex",
+      ];
+      for (const name of nonNfdUsNames) {
+        expect(us.isValid(name), `us.isValid("${name}")`).toBe(true);
+        expect(us.hasInvalidChars(name), `us.hasInvalidChars("${name}")`).toBe(false);
+        expect(isValidEnglishName(name), `isValidEnglishName("${name}")`).toBe(true);
+        expect(hasInvalidEnglishChars(name), `hasInvalidEnglishChars("${name}")`).toBe(false);
+      }
+
+      // Invalid US SSA inputs: length bounds (including ligature expansion), digits, Hebrew, symbols, raw > 30
       expect(us.isValid("")).toBe(false);
       expect(us.isValid("   ")).toBe(false);
       expect(us.isValid("---")).toBe(false);
       expect(us.isValid("A")).toBe(false);
       expect(us.isValid("A".repeat(16))).toBe(false);
+      // 15 codepoints with `æ` expands to 16 ASCII letters, exceeding US_MAX_NAME_LETTERS (15)
+      expect(us.isValid(`Æ${"a".repeat(14)}`)).toBe(false);
+      expect(isValidEnglishName(`Æ${"a".repeat(14)}`)).toBe(false);
       expect(us.isValid("Liam2")).toBe(false);
       expect(us.isValid("12345")).toBe(false);
       expect(us.isValid("דוד")).toBe(false);
       expect(us.isValid("Mary@Ann")).toBe(false);
       expect(us.isValid("<script>")).toBe(false);
-      expect(us.isValid("Ægir")).toBe(false);
-      expect(us.isValid("Straße")).toBe(false);
       // Raw length > 30 rejected before stripping separators
       expect(us.isValid(`A${"-".repeat(29)}B`)).toBe(false);
       expect(us.isValid(`${" ".repeat(31)}Jo`)).toBe(false);
@@ -554,6 +621,11 @@ describe("normalize", () => {
       expect(euLatin.normalize("Þór")).toBe("Þór");
       expect(euLatin.normalize("Ðorđe")).toBe("Ðorđe");
       expect(euLatin.normalize("Weiß")).toBe("Weiß");
+      expect(euLatin.normalize("Guðrún")).toBe("Guðrún");
+      expect(euLatin.normalize("Pınar")).toBe("Pınar");
+      expect(euLatin.normalize("Ħelena")).toBe("Ħelena");
+      expect(euLatin.normalize("Ĳsbrand")).toBe("Ĳsbrand");
+      expect(euLatin.normalize("Aŀex")).toBe("Aŀex");
     });
 
     it("folds diacritics and non-NFD letters deterministically for dedupe keys and lettersOnly", () => {
@@ -569,10 +641,19 @@ describe("normalize", () => {
       expect(euLatin.toDedupeKey("Þór")).toBe("thor");
       expect(euLatin.toDedupeKey("Ðorđe")).toBe("dorde");
       expect(euLatin.toDedupeKey("Weiß")).toBe("weiss");
+      expect(euLatin.toDedupeKey("Guðrún")).toBe("gudrun");
+      expect(euLatin.toDedupeKey("Pınar")).toBe("pinar");
+      expect(euLatin.toDedupeKey("Ħelena")).toBe("helena");
+      expect(euLatin.toDedupeKey("Ĳsbrand")).toBe("ijsbrand");
+      expect(euLatin.toDedupeKey("Aŀex")).toBe("alex");
 
       expect(euLatin.lettersOnly("Marie-Antoinette")).toBe("marieantoinette");
       expect(euLatin.lettersOnly("Lætitia")).toBe("laetitia");
       expect(euLatin.lettersOnly("Þór")).toBe("thor");
+      expect(euLatin.lettersOnly("Pınar")).toBe("pinar");
+      expect(euLatin.lettersOnly("Ħelena")).toBe("helena");
+      expect(euLatin.lettersOnly("Ĳsbrand")).toBe("ijsbrand");
+      expect(euLatin.lettersOnly("Aŀex")).toBe("alex");
     });
 
     it("validates accented, compound (>15 letters), and non-NFD Latin names while rejecting invalid inputs", () => {
@@ -587,8 +668,14 @@ describe("normalize", () => {
         "Søren",
         "Łukasz",
         "Þór",
+        "Guðrún",
         "Ðorđe",
         "Weiß",
+        "Pınar",
+        "İrem",
+        "Ħelena",
+        "Ĳsbrand",
+        "Aŀex",
         "O'Connor",
         "\u200EChloé\u200F",
       ];
@@ -687,8 +774,13 @@ describe("normalize", () => {
         ["soren", "Søren"],
         ["lukasz", "Łukasz"],
         ["thor", "Þór"],
+        ["gudrun", "Guðrún"],
         ["dorde", "Ðorđe"],
         ["weiss", "Weiß"],
+        ["pinar", "Pınar"],
+        ["helena", "Ħelena"],
+        ["ijsbrand", "Ĳsbrand"],
+        ["alex", "Aŀex"],
       ]);
       expect(
         euLatin.resolve(
@@ -711,6 +803,34 @@ describe("normalize", () => {
           (v) => ligatureFuzzy.get(v),
         ),
       ).toBe("Weiß");
+      expect(
+        euLatin.resolve(
+          "Pınar",
+          () => undefined,
+          (v) => ligatureFuzzy.get(v),
+        ),
+      ).toBe("Pınar");
+      expect(
+        euLatin.resolve(
+          "Ħelena",
+          () => undefined,
+          (v) => ligatureFuzzy.get(v),
+        ),
+      ).toBe("Ħelena");
+      expect(
+        euLatin.resolve(
+          "Ĳsbrand",
+          () => undefined,
+          (v) => ligatureFuzzy.get(v),
+        ),
+      ).toBe("Ĳsbrand");
+      expect(
+        euLatin.resolve(
+          "Aŀex",
+          () => undefined,
+          (v) => ligatureFuzzy.get(v),
+        ),
+      ).toBe("Aŀex");
 
       // Empty input and falsy non-nullish hits
       expect(euLatin.resolve("", () => "hit", fuzzySpy)).toBeNull();

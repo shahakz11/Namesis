@@ -23,6 +23,209 @@ export const BINARY_NAMES_SEPARATOR = 0x00;
 export const DEFAULT_UNISEX_MIN_TOTAL = 1_000;
 export const DEFAULT_UNISEX_MIN_MINORITY_RATIO = 0.1;
 
+const COMBINING_MARKS_REGEX = /[\u0300-\u036f]/g;
+const NON_NFD_FOLD_MAP = Object.freeze({
+  æ: "ae",
+  Æ: "AE",
+  œ: "oe",
+  Œ: "OE",
+  ø: "o",
+  Ø: "O",
+  ł: "l",
+  Ł: "L",
+  ß: "ss",
+  ẞ: "SS",
+  ð: "d",
+  Ð: "D",
+  þ: "th",
+  Þ: "TH",
+  đ: "d",
+  Đ: "D",
+});
+
+const LATIN_REPEATED_CHAR_REGEX = /(.)\1{3,}/i;
+const LATIN_ROMAN_NUMERAL_SET = new Set(["ii", "iii", "iv"]);
+const LATIN_SPACED_INITIAL_PAIR_REGEX = /^[a-z] [a-z]$/;
+const ASCII_SINGLE_WORD_REGEX = /^[a-z]+$/;
+
+/**
+ * Shared bilingual (English + French) clerical placeholder tokens excluded across
+ * all Latin-script country datasets. Sorted in strict UTF-16 code-unit order.
+ */
+export const SHARED_CLERICAL_PLACEHOLDERS = Object.freeze([
+  "Anon",
+  "Anonyme",
+  "Baby",
+  "Babyboy",
+  "Babygirl",
+  "Boy",
+  "Bébé",
+  "Child",
+  "Enfant",
+  "Female",
+  "Fille",
+  "Fnu",
+  "Garçon",
+  "Girl",
+  "Inconnu",
+  "Inconnue",
+  "Infant",
+  "Male",
+  "Newborn",
+  "Non Renseigné",
+  "Noname",
+  "Not Stated",
+  "Notnamed",
+  "Nouveau-Né",
+  "Other",
+  "Sans Prénom",
+  "Twin",
+  "Unborn",
+  "Unk",
+  "Unknown",
+  "Unnamed",
+]);
+
+/**
+ * Folds Latin diacritics and non-NFD ligatures (æ, œ, ø, ł, ß, ð, þ, đ) into
+ * lowercase ASCII for deterministic comparison and deduplication keys.
+ *
+ * @param {string} input
+ * @returns {string}
+ */
+export function foldLatinForKey(input) {
+  const str = String(input ?? "");
+  let preFolded = "";
+  for (let i = 0; i < str.length; i += 1) {
+    const ch = str[i];
+    preFolded += NON_NFD_FOLD_MAP[ch] ?? ch;
+  }
+  return preFolded.normalize("NFD").replace(COMBINING_MARKS_REGEX, "").toLowerCase();
+}
+
+const SHARED_PLACEHOLDER_FOLDED_SET = new Set(
+  SHARED_CLERICAL_PLACEHOLDERS.map((name) => foldLatinForKey(name)),
+);
+
+/**
+ * Merges `SHARED_CLERICAL_PLACEHOLDERS` with optional source-specific placeholder
+ * tokens into a frozen, deduplicated, lexicographically sorted array.
+ *
+ * When `options.asciiOnly` is `true` (e.g. for ASCII-only datasets like US SSA),
+ * each token is folded to ASCII, non-word tokens (spaces/hyphens) are omitted,
+ * and remaining tokens are TitleCased (`"Bébé"` -> `"Bebe"`).
+ *
+ * @param {Iterable<string>} [extraPlaceholders]
+ * @param {{ asciiOnly?: boolean }} [options]
+ * @returns {readonly string[]}
+ */
+export function mergeClericalPlaceholders(extraPlaceholders = [], options = {}) {
+  const asciiOnly = options.asciiOnly === true;
+  const merged = new Set();
+
+  for (const token of [...SHARED_CLERICAL_PLACEHOLDERS, ...extraPlaceholders]) {
+    if (asciiOnly) {
+      const folded = foldLatinForKey(token);
+      if (!ASCII_SINGLE_WORD_REGEX.test(folded)) continue;
+      merged.add(folded[0].toUpperCase() + folded.slice(1));
+    } else {
+      merged.add(token);
+    }
+  }
+
+  return Object.freeze(sortLexicographically(merged));
+}
+
+/**
+ * Creates a reusable Latin-script name hygiene validator with precomputed
+ * placeholder and allowlist sets (avoiding per-row Set allocations during
+ * large dataset builds).
+ *
+ * Rejects:
+ * - 4+ consecutive repeated characters (`/(.)\1{3,}/i`, e.g. `Olivierxxxxxxxxxxxxx`)
+ * - Standalone Roman numerals (`ii`, `iii`, `iv`)
+ * - Spaced single-letter initial pairs (`/^[a-z] [a-z]$/`, e.g. `A J`, `C J`)
+ * - Clerical placeholders (merged shared + `extraPlaceholders`, respecting `allowlist`)
+ *
+ * @param {{
+ *   extraPlaceholders?: Iterable<string>;
+ *   includeSharedPlaceholders?: boolean;
+ *   allowlist?: Iterable<string>;
+ *   checkPlaceholders?: boolean;
+ * }} [options]
+ */
+export function createLatinHygieneValidator(options = {}) {
+  const includeShared = options.includeSharedPlaceholders !== false;
+  const checkPlaceholders = options.checkPlaceholders !== false;
+
+  const placeholderFoldedSet = new Set(includeShared ? SHARED_PLACEHOLDER_FOLDED_SET : []);
+  if (options.extraPlaceholders) {
+    for (const token of options.extraPlaceholders) {
+      placeholderFoldedSet.add(foldLatinForKey(token));
+    }
+  }
+
+  const allowlistFoldedSet = new Set();
+  if (options.allowlist) {
+    for (const token of options.allowlist) {
+      allowlistFoldedSet.add(foldLatinForKey(token));
+    }
+  }
+
+  return function validateToken(name) {
+    const normalized = String(name ?? "")
+      .trim()
+      .replace(/\s+/g, " ");
+    const folded = foldLatinForKey(normalized);
+
+    if (LATIN_REPEATED_CHAR_REGEX.test(folded)) {
+      return { valid: false, reason: "repeated_chars", folded };
+    }
+    if (LATIN_ROMAN_NUMERAL_SET.has(folded)) {
+      return { valid: false, reason: "roman_numeral", folded };
+    }
+    if (LATIN_SPACED_INITIAL_PAIR_REGEX.test(folded)) {
+      return { valid: false, reason: "spaced_initial_pair", folded };
+    }
+    if (checkPlaceholders && !allowlistFoldedSet.has(folded) && placeholderFoldedSet.has(folded)) {
+      return { valid: false, reason: "placeholder", folded };
+    }
+
+    return { valid: true, folded };
+  };
+}
+
+const DEFAULT_LATIN_HYGIENE_VALIDATOR = createLatinHygieneValidator();
+const STRUCTURAL_ONLY_HYGIENE_VALIDATOR = createLatinHygieneValidator({
+  checkPlaceholders: false,
+});
+
+/**
+ * Validates a single Latin-script name token against shared hygiene rules.
+ *
+ * @param {string} name
+ * @param {{
+ *   extraPlaceholders?: Iterable<string>;
+ *   includeSharedPlaceholders?: boolean;
+ *   allowlist?: Iterable<string>;
+ *   checkPlaceholders?: boolean;
+ * }} [options]
+ */
+export function validateLatinNameToken(name, options) {
+  if (!options) {
+    return DEFAULT_LATIN_HYGIENE_VALIDATOR(name);
+  }
+  if (
+    options.checkPlaceholders === false &&
+    !options.extraPlaceholders &&
+    !options.allowlist &&
+    options.includeSharedPlaceholders !== false
+  ) {
+    return STRUCTURAL_ONLY_HYGIENE_VALIDATOR(name);
+  }
+  return createLatinHygieneValidator(options)(name);
+}
+
 /**
  * Extracts entries from a standard ZIP archive buffer using Node's built-in `zlib`.
  * Supports stored (method 0) and deflate (method 8) entries.
