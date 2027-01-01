@@ -922,7 +922,29 @@ export function sanitizeDailyRoundDetails(
   return details;
 }
 
-function sanitizeDailyChallengeResult(raw: unknown): DailyChallengeResult | null {
+interface DailyChallengeCacheEntry {
+  raw: string;
+  state: DailyChallengeStorage;
+}
+
+const dailyChallengeStateCache = new Map<string, DailyChallengeCacheEntry>();
+
+function freezeDailyChallengeStorage(state: DailyChallengeStorage): DailyChallengeStorage {
+  Object.freeze(state.history);
+  return Object.freeze(state);
+}
+
+/**
+ * Invalidates the in-memory parsed Daily Challenge cache entry for `scopedKey`.
+ */
+export function invalidateDailyChallengeStateCache(scopedKey: string): void {
+  dailyChallengeStateCache.delete(scopedKey);
+}
+
+function sanitizeDailyChallengeResult(
+  raw: unknown,
+  expectedDateKey?: string,
+): DailyChallengeResult | null {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
   const obj = raw as Record<string, unknown>;
   const dateKey = obj["dateKey"];
@@ -932,18 +954,25 @@ function sanitizeDailyChallengeResult(raw: unknown): DailyChallengeResult | null
   const roundsRaw = obj["rounds"];
   const completedAt = obj["completedAt"];
 
-  if (!isValidDailyDateKey(dateKey)) return null;
+  if (expectedDateKey !== undefined) {
+    if (dateKey !== expectedDateKey) return null;
+  } else if (!isValidDailyDateKey(dateKey)) {
+    return null;
+  }
   if (!isNonNegativeSafeInt(puzzleNumber) || puzzleNumber < 1) return null;
   if (!isNonNegativeSafeInt(score)) return null;
   if (!isNonNegativeSafeInt(rank) || rank < 1) return null;
   if (!Array.isArray(roundsRaw) || roundsRaw.length === 0 || roundsRaw.length > 10) return null;
   if (!isNonNegativeSafeInt(completedAt)) return null;
 
-  const rounds = roundsRaw.map(sanitizeDailyRoundOutcome);
+  const rounds: DailyRoundOutcome[] = [];
+  for (let i = 0; i < roundsRaw.length; i++) {
+    rounds.push(sanitizeDailyRoundOutcome(roundsRaw[i]));
+  }
   const roundDetails = sanitizeDailyRoundDetails(obj["roundDetails"], rounds.length);
 
   return {
-    dateKey,
+    dateKey: expectedDateKey ?? (dateKey as string),
     puzzleNumber,
     score,
     rank,
@@ -958,13 +987,14 @@ export function pruneDailyHistory(
   maxEntries: number = MAX_DAILY_HISTORY_ENTRIES,
 ): Record<string, DailyChallengeResult> {
   const safeMax = Number.isFinite(maxEntries) ? Math.max(0, Math.floor(maxEntries)) : 0;
-  const keys = Object.keys(history).sort();
+  const keys = Object.keys(history);
   if (keys.length <= safeMax) {
     return history;
   }
   if (safeMax === 0) {
     return {};
   }
+  keys.sort();
   const keepKeys = keys.slice(keys.length - safeMax);
   const pruned: Record<string, DailyChallengeResult> = {};
   for (const key of keepKeys) {
@@ -1005,11 +1035,14 @@ export function parseDailyChallengeStorage(raw: string): DailyChallengeStorage |
   if (!rawHistory || typeof rawHistory !== "object" || Array.isArray(rawHistory)) return null;
 
   const history: Record<string, DailyChallengeResult> = {};
-  for (const [key, value] of Object.entries(rawHistory as Record<string, unknown>)) {
-    if (!isValidDailyDateKey(key)) continue;
-    const sanitized = sanitizeDailyChallengeResult(value);
-    if (sanitized && sanitized.dateKey === key) {
+  const rawHistoryObj = rawHistory as Record<string, unknown>;
+  let historyCount = 0;
+  for (const key in rawHistoryObj) {
+    if (!Object.hasOwn(rawHistoryObj, key) || !isValidDailyDateKey(key)) continue;
+    const sanitized = sanitizeDailyChallengeResult(rawHistoryObj[key], key);
+    if (sanitized) {
       history[key] = sanitized;
+      historyCount += 1;
     }
   }
 
@@ -1018,7 +1051,7 @@ export function parseDailyChallengeStorage(raw: string): DailyChallengeStorage |
     currentStreak,
     bestStreak: Math.max(bestStreak, currentStreak),
     lastCompletedDateKey,
-    history: pruneDailyHistory(history),
+    history: historyCount > MAX_DAILY_HISTORY_ENTRIES ? pruneDailyHistory(history) : history,
     updatedAt,
   };
 }
@@ -1037,17 +1070,34 @@ export function loadDailyChallengeState(
   const scopedKey = getDailyChallengeStorageKey(country);
   const raw = readStorageItem(local, scopedKey);
   if (raw !== null) {
-    return parseDailyChallengeStorage(raw) ?? createEmptyDailyChallengeStorage(now);
+    const cached = dailyChallengeStateCache.get(scopedKey);
+    if (cached && cached.raw === raw) {
+      return cached.state;
+    }
+    const parsed = parseDailyChallengeStorage(raw);
+    if (parsed) {
+      const frozen = freezeDailyChallengeStorage(parsed);
+      dailyChallengeStateCache.set(scopedKey, { raw, state: frozen });
+      return frozen;
+    }
+    dailyChallengeStateCache.delete(scopedKey);
+    return createEmptyDailyChallengeStorage(now);
   }
+
+  dailyChallengeStateCache.delete(scopedKey);
 
   if (country === DEFAULT_COUNTRY_CODE) {
     const legacyRaw = readStorageItem(local, DAILY_CHALLENGE_STORAGE_KEY);
     if (legacyRaw !== null) {
       const migrated = parseDailyChallengeStorage(legacyRaw);
       if (migrated) {
-        writeStorageItem(local, scopedKey, JSON.stringify(migrated));
+        const serialized = JSON.stringify(migrated);
+        const frozen = freezeDailyChallengeStorage(migrated);
+        if (writeStorageItem(local, scopedKey, serialized)) {
+          dailyChallengeStateCache.set(scopedKey, { raw: serialized, state: frozen });
+        }
         removeStorageItem(local, DAILY_CHALLENGE_STORAGE_KEY);
-        return migrated;
+        return frozen;
       }
       return createEmptyDailyChallengeStorage(now);
     }
