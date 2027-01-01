@@ -15,7 +15,7 @@
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
   <meta name="apple-mobile-web-app-title" content="Namesis" />
   <script>
-    // biome-ignore lint/complexity/useArrowFunction: pre-paint ES5 IIFE must run in legacy browsers without ES6 syntax
+    // biome-ignore lint/complexity/useArrowFunction: ES5
     (function () {
       var locale = "he";
       var urlLang = null;
@@ -77,38 +77,25 @@
               }
               eqIdx = pair.indexOf("=");
               key = eqIdx >= 0 ? pair.slice(0, eqIdx) : pair;
-              if (key === "lang" && urlLang === null) {
+              if (
+                (key === "lang" && urlLang === null) ||
+                (key === "country" && urlCountry === null) ||
+                (key === "c" && urlShortCountry === null)
+              ) {
                 val = eqIdx >= 0 ? pair.slice(eqIdx + 1) : "";
                 try {
                   val = decodeURIComponent(val.replace(/\+/g, " "));
-                } catch (_decodeErr) {
-                  // Ignore malformed percent-encoding
-                }
-                val = val.replace(/^\s+|\s+$/g, "").toLowerCase();
-                if (val === "he" || val === "en") {
-                  urlLang = val;
-                }
-              } else if (key === "country" && urlCountry === null) {
-                val = eqIdx >= 0 ? pair.slice(eqIdx + 1) : "";
-                try {
-                  val = decodeURIComponent(val.replace(/\+/g, " "));
-                } catch (_decodeCountryErr) {
-                  // Ignore malformed percent-encoding
-                }
-                val = val.replace(/^\s+|\s+$/g, "").toUpperCase();
-                if (countryLocales[val] === "he" || countryLocales[val] === "en") {
-                  urlCountry = val;
-                }
-              } else if (key === "c" && urlShortCountry === null) {
-                val = eqIdx >= 0 ? pair.slice(eqIdx + 1) : "";
-                try {
-                  val = decodeURIComponent(val.replace(/\+/g, " "));
-                } catch (_decodeShortCountryErr) {
-                  // Ignore malformed percent-encoding
-                }
-                val = val.replace(/^\s+|\s+$/g, "").toUpperCase();
-                if (countryLocales[val] === "he" || countryLocales[val] === "en") {
-                  urlShortCountry = val;
+                } catch (_decodeErr) {}
+                val = val.replace(/^\s+|\s+$/g, "");
+                if (key === "lang") {
+                  val = val.toLowerCase();
+                  if (val === "he" || val === "en") urlLang = val;
+                } else {
+                  val = val.toUpperCase();
+                  if (countryLocales[val] === "he" || countryLocales[val] === "en") {
+                    if (key === "country") urlCountry = val;
+                    else urlShortCountry = val;
+                  }
                 }
               }
             }
@@ -161,6 +148,14 @@
       window.__NAMESIS_LOCALE__ = locale;
       document.documentElement.lang = locale;
       document.documentElement.dir = locale === "en" ? "ltr" : "rtl";
+      function appendToHead(el) {
+        headEl =
+          document.head ||
+          (document.getElementsByTagName ? document.getElementsByTagName("head")[0] : null) ||
+          document.documentElement;
+        // biome-ignore lint/complexity/useOptionalChain: ES5
+        if (headEl && headEl.appendChild) headEl.appendChild(el);
+      }
       if (
         locale === "en" &&
         enBootHref &&
@@ -172,17 +167,8 @@
           enPreloadLink.setAttribute("rel", "modulepreload");
           enPreloadLink.setAttribute("href", enBootHref);
           enPreloadLink.setAttribute("crossorigin", "");
-          headEl =
-            document.head ||
-            (document.getElementsByTagName ? document.getElementsByTagName("head")[0] : null) ||
-            document.documentElement;
-          // biome-ignore lint/complexity/useOptionalChain: pre-paint ES5 IIFE must avoid ES2020 optional chaining
-          if (headEl && headEl.appendChild) {
-            headEl.appendChild(enPreloadLink);
-          }
-        } catch (_enPreloadErr) {
-          // benign-catch: ignore DOM modulepreload injection errors in restricted environments
-        }
+          appendToHead(enPreloadLink);
+        } catch (_enPreloadErr) {}
       }
       manifestHref = locale === "en" ? "/manifest.en.webmanifest" : "/manifest.webmanifest";
       try {
@@ -197,18 +183,9 @@
           manifestLink = document.createElement("link");
           manifestLink.setAttribute("rel", "manifest");
           manifestLink.setAttribute("href", manifestHref);
-          headEl =
-            document.head ||
-            (document.getElementsByTagName ? document.getElementsByTagName("head")[0] : null) ||
-            document.documentElement;
-          // biome-ignore lint/complexity/useOptionalChain: pre-paint ES5 IIFE must avoid ES2020 optional chaining
-          if (headEl && headEl.appendChild) {
-            headEl.appendChild(manifestLink);
-          }
+          appendToHead(manifestLink);
         }
-      } catch (_manifestErr) {
-        // benign-catch: ignore DOM manifest injection errors in restricted environments
-      }
+      } catch (_manifestErr) {}
     })();
   </script>
 
@@ -744,7 +721,7 @@
     </div>
   </div>
   <script>
-    // biome-ignore lint/complexity/useArrowFunction: legacy ES5 IIFE runs before <script nomodule> in pre-ES6 browsers
+    // biome-ignore lint/complexity/useArrowFunction: ES5
     (function () {
       function showBrowserBanner() {
         var banner = document.getElementById("namesis-browser-banner");
@@ -1152,7 +1129,7 @@
             "</div>";
           var btn = document.getElementById("namesis-boot-reload-btn");
           if (btn) {
-            // biome-ignore lint/complexity/useArrowFunction: ES5-safe click listener
+            // biome-ignore lint/complexity/useArrowFunction: ES5
             btn.addEventListener("click", function () {
               window.location.reload();
             });
@@ -1164,7 +1141,7 @@
         },
       };
       window.__NAMESIS_BOOT__ = state;
-      // biome-ignore lint/complexity/useArrowFunction: ES5-safe timeout callback
+      // biome-ignore lint/complexity/useArrowFunction: ES5
       state.timerId = window.setTimeout(function () {
         state.showFailure();
       }, BOOT_TIMEOUT_MS);
