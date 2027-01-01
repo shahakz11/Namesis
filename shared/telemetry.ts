@@ -35,6 +35,13 @@ export const ALLOWED_DIAGNOSTIC_METADATA_KEYS = [
   "recoverable",
   "roomIdHash",
   "requestId",
+  "iceConnectionState",
+  "iceGatheringState",
+  "connectionState",
+  "signalingState",
+  "localCandidateType",
+  "remoteCandidateType",
+  "candidateProtocol",
 ] as const;
 
 export type TelemetryDiagnosticMetadataKey = (typeof ALLOWED_DIAGNOSTIC_METADATA_KEYS)[number];

@@ -1600,4 +1600,224 @@ describe("src/telemetry/transportDiagnostics", () => {
     bridge.dispose();
     disposeRum();
   });
+
+  it("forwards allowlisted WebRTC ICE snapshot, signaling_disconnected, and ice_candidate_pair metadata with burst throttling intact", () => {
+    const records: DiagnosticRecord[] = [];
+    registerDiagnosticSink((record) => records.push(record));
+
+    let currentMs = 5_000;
+    const bridge = createTransportDiagnosticBridge({
+      now: () => currentMs,
+      throttleWindowMs: 10_000,
+      attachLifecycleListeners: false,
+    });
+
+    const events: TransportDiagnosticEvent[] = [
+      {
+        ts: 5001,
+        role: "client",
+        mode: "peer",
+        hasRoomCode: true,
+        roomIdHash: "r_1234567890abcdef",
+        kind: "connect_timeout",
+        timeoutMs: 15_000,
+        reconnectCount: 0,
+        iceConnectionState: "checking",
+        iceGatheringState: "gathering",
+        connectionState: "connecting",
+        signalingState: "have-local-offer",
+      },
+      {
+        ts: 5002,
+        role: "client",
+        mode: "peer",
+        hasRoomCode: true,
+        roomIdHash: "r_1234567890abcdef",
+        kind: "peer_error",
+        source: "connection",
+        peerErrorType: "HEARTBEAT_TIMEOUT",
+        reconnectCount: 1,
+        iceConnectionState: "disconnected",
+        iceGatheringState: "complete",
+        connectionState: "disconnected",
+        signalingState: "stable",
+      },
+      {
+        ts: 5003,
+        role: "client",
+        mode: "peer",
+        hasRoomCode: true,
+        roomIdHash: "r_1234567890abcdef",
+        kind: "offline",
+        reason: "heartbeat_timeout",
+        errorCode: "HEARTBEAT_TIMEOUT",
+        reconnectCount: 3,
+        iceConnectionState: "failed",
+        iceGatheringState: "complete",
+        connectionState: "failed",
+        signalingState: "closed",
+      },
+      {
+        ts: 5004,
+        role: "client",
+        mode: "peer",
+        hasRoomCode: true,
+        roomIdHash: "r_1234567890abcdef",
+        kind: "signaling_disconnected",
+        dataChannelOpen: true,
+        peerDestroyed: false,
+        reconnectCount: 0,
+        iceConnectionState: "connected",
+        iceGatheringState: "complete",
+        connectionState: "connected",
+        signalingState: "stable",
+      },
+      // Duplicate signaling_disconnected within throttleWindowMs should be throttled
+      {
+        ts: 5005,
+        role: "client",
+        mode: "peer",
+        hasRoomCode: true,
+        roomIdHash: "r_1234567890abcdef",
+        kind: "signaling_disconnected",
+        dataChannelOpen: true,
+        peerDestroyed: false,
+        reconnectCount: 0,
+        iceConnectionState: "connected",
+        signalingState: "stable",
+      },
+      {
+        ts: 5006,
+        role: "host",
+        mode: "peer",
+        hasRoomCode: true,
+        roomIdHash: "r_1234567890abcdef",
+        kind: "ice_candidate_pair",
+        localCandidateType: "srflx",
+        remoteCandidateType: "prflx",
+        candidateProtocol: "udp",
+        iceConnectionState: "connected",
+        iceGatheringState: "complete",
+        connectionState: "connected",
+        signalingState: "stable",
+      },
+      // Duplicate ice_candidate_pair within throttleWindowMs should be throttled
+      {
+        ts: 5007,
+        role: "host",
+        mode: "peer",
+        hasRoomCode: true,
+        roomIdHash: "r_1234567890abcdef",
+        kind: "ice_candidate_pair",
+        localCandidateType: "srflx",
+        remoteCandidateType: "prflx",
+        candidateProtocol: "udp",
+      },
+    ];
+
+    for (const event of events) {
+      currentMs += 100;
+      bridge.onDiagnostic(event);
+    }
+
+    expect(records).toHaveLength(5);
+
+    expect(records[0]).toMatchObject({
+      scope: "network.transport.client",
+      level: "error",
+      errorName: "TransportConnectTimeout",
+      metadata: {
+        failureStage: "connect_timeout",
+        iceConnectionState: "checking",
+        iceGatheringState: "gathering",
+        connectionState: "connecting",
+        signalingState: "have-local-offer",
+      },
+    });
+
+    expect(records[1]).toMatchObject({
+      scope: "network.transport.client",
+      level: "warn",
+      errorName: "PeerTransportError",
+      metadata: {
+        failureStage: "peer_error",
+        errorCode: "HEARTBEAT_TIMEOUT",
+        iceConnectionState: "disconnected",
+        iceGatheringState: "complete",
+        connectionState: "disconnected",
+        signalingState: "stable",
+      },
+    });
+
+    expect(records[2]).toMatchObject({
+      scope: "network.transport.client",
+      level: "error",
+      errorName: "TransportOffline",
+      metadata: {
+        failureStage: "offline",
+        reason: "heartbeat_timeout",
+        iceConnectionState: "failed",
+        iceGatheringState: "complete",
+        connectionState: "failed",
+        signalingState: "closed",
+      },
+    });
+
+    expect(records[3]).toMatchObject({
+      scope: "network.transport.client",
+      level: "warn",
+      errorName: "SignalingDisconnected",
+      metadata: {
+        failureStage: "signaling_disconnected",
+        reason: "data_channel_open",
+        source: "peer",
+        recoverable: true,
+        iceConnectionState: "connected",
+        iceGatheringState: "complete",
+        connectionState: "connected",
+        signalingState: "stable",
+      },
+    });
+
+    expect(records[4]).toMatchObject({
+      scope: "network.transport.host",
+      level: "warn",
+      errorName: "IceCandidatePair",
+      metadata: {
+        failureStage: "ice_candidate_pair",
+        source: "connection",
+        recoverable: true,
+        localCandidateType: "srflx",
+        remoteCandidateType: "prflx",
+        candidateProtocol: "udp",
+        iceConnectionState: "connected",
+        iceGatheringState: "complete",
+        connectionState: "connected",
+        signalingState: "stable",
+      },
+    });
+
+    for (const record of records) {
+      for (const key of Object.keys(record.metadata)) {
+        expect(ALLOWED_KEY_SET.has(key)).toBe(true);
+      }
+    }
+
+    // After throttle window elapses, signaling_disconnected emits again
+    currentMs += 10_000;
+    bridge.onDiagnostic({
+      ts: currentMs,
+      role: "client",
+      mode: "peer",
+      hasRoomCode: true,
+      roomIdHash: "r_1234567890abcdef",
+      kind: "signaling_disconnected",
+      dataChannelOpen: true,
+      peerDestroyed: false,
+      reconnectCount: 0,
+    });
+    expect(records).toHaveLength(6);
+
+    bridge.dispose();
+  });
 });
