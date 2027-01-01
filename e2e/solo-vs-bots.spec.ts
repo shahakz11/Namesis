@@ -128,7 +128,7 @@ test.describe("Solo vs Bots E2E against production bundle", () => {
     const countryTrigger = page.locator("#btn-home-country-trigger");
     await expect(countryTrigger).toBeVisible();
 
-    // Switch dataset country to US via the compact 4-country picker
+    // Switch dataset country to US via the home country picker
     await countryTrigger.click();
     await expect(page.locator("#btn-home-country-US")).toBeVisible();
     await page.locator("#btn-home-country-US").click();
