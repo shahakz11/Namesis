@@ -29,7 +29,6 @@ import {
   type AppRole,
   type CountryCode,
   DEFAULT_COUNTRY_CODE,
-  DEFAULT_PLAYER_AVATAR,
   type GameSettings,
   type PeerStatus,
   type PlayerAvatar,
@@ -40,10 +39,6 @@ import {
 } from "@/types";
 import { announcePolite } from "../announcer";
 import { isolateUiLocaleText } from "../bidi";
-import {
-  type AvatarControlGroupView,
-  createAvatarControlGroup,
-} from "../components/avatarControlGroup";
 import type { BlockedPlayerInfo } from "../components/blockedPlayersList";
 import { createInvitePanel } from "../components/invitePanel";
 import { createReactionTray } from "../components/reactions";
@@ -67,7 +62,7 @@ import {
   getLobbyModePresets,
   resolveLobbyMode,
 } from "./lobby/modePresets";
-import { createPlayerRoster, resolveEditableAvatar } from "./lobby/playerRoster";
+import { createPlayerRoster } from "./lobby/playerRoster";
 import { createSpectatorSeatClaimCard } from "./lobby/spectatorSeatClaimCard";
 
 export { normalizeCustomConstraintPool } from "@/engine/constraints";
@@ -305,6 +300,7 @@ export function createLobbyScreen(
         onUpdateSettings: callbacks.onUpdateSettings,
         onToggleHostPlays: callbacks.onToggleHostPlays,
         onHostNicknameChange: callbacks.onHostNicknameChange,
+        onUpdateAvatar: callbacks.onUpdateAvatar,
         onAddBot: callbacks.onAddBot,
         onNotify: callbacks.onNotify,
       })
@@ -478,7 +474,6 @@ export function createLobbyScreen(
 
   // Main Layout
   let main: HTMLElement;
-  let soloAvatarControls: AvatarControlGroupView | null = null;
   const reactionTray =
     !soloMode && callbacks.onSendReaction
       ? createReactionTray(callbacks.onSendReaction, {
@@ -487,26 +482,6 @@ export function createLobbyScreen(
       : null;
 
   if (soloMode) {
-    const initialSoloPlayer = Object.values(initialRoom.players).find((p) => p.isHost) ?? null;
-    const initialSoloAvatar: PlayerAvatar = initialSoloPlayer
-      ? resolveEditableAvatar(initialSoloPlayer)
-      : { ...DEFAULT_PLAYER_AVATAR };
-
-    soloAvatarControls = createAvatarControlGroup({
-      previewId: "solo-avatar-preview",
-      toggleId: "btn-solo-avatar-toggle",
-      randomId: "btn-solo-avatar-random",
-      pickerId: "solo-avatar-picker",
-      initialValue: initialSoloAvatar,
-      toggleBorderClass: "border-slate-700/75",
-      onChange: (next) => {
-        callbacks.onUpdateAvatar?.(next);
-      },
-      onError: (message) => {
-        callbacks.onNotify?.(message);
-      },
-    });
-
     const soloSetupCard = el(
       "section",
       {
@@ -534,15 +509,9 @@ export function createLobbyScreen(
           text: t("lobby.solo.nickLabel"),
           attrs: { for: "inp-host-nick" },
         }),
-        el(
-          "div",
-          { className: "flex items-center gap-2" },
-          soloAvatarControls.toggleBtn,
-          hostSettingsPanel?.hostNickInput ?? null,
-          soloAvatarControls.randomBtn,
-        ),
+        hostSettingsPanel?.soloIdentityRow ?? null,
       ),
-      soloAvatarControls.picker,
+      hostSettingsPanel?.soloAvatarPicker ?? null,
       el(
         "div",
         { className: "flex flex-col gap-2" },
@@ -772,13 +741,6 @@ export function createLobbyScreen(
 
     playerRoster.sync(room, peerStatus, blockedPlayers, nextRelayFailoverActive);
     const membershipAnnounced = announceMembershipDelta(room);
-
-    if (soloMode && soloAvatarControls) {
-      const soloPlayer = Object.values(room.players).find((p) => p.isHost);
-      if (soloPlayer) {
-        soloAvatarControls.setValue(resolveEditableAvatar(soloPlayer));
-      }
-    }
 
     const players = Object.values(room.players);
     if (reactionTray) {
@@ -1042,7 +1004,6 @@ export function createLobbyScreen(
       rulesResetNoticeVisible = true;
     },
     dispose: () => {
-      soloAvatarControls?.dispose();
       stickyBarObserver?.dispose();
       hostSettingsPanel?.dispose();
       playerRoster.dispose();
