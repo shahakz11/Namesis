@@ -10,6 +10,7 @@ import { createHostReconnectingOverlay, openExitConfirmModal, openRoomInviteModa
 import { createHomeScreen } from "./screens/home";
 import { createInputScreen } from "./screens/input";
 import { createLobbyScreen } from "./screens/lobby";
+import { createResultsScreen } from "./screens/results";
 
 vi.mock("../data/nameInsights", async () => {
   const { createNameInsightsMockModule } = await import("../../tests/helpers/uiTestHarness");
@@ -1330,6 +1331,106 @@ describe("WCAG 2.2 SC 2.4.11 Dynamic scroll-padding-bottom for #lobby-start-bar"
     } finally {
       dispose();
       root.remove();
+    }
+  });
+
+  it("syncs --namesis-sticky-bar-offset on Results #results-action-bar, applies dynamic wrapper padding, and cleans up on dispose", () => {
+    const observedElements: Element[] = [];
+    let resizeCallback: ResizeObserverCallback | null = null;
+    const disconnectSpy = vi.fn();
+
+    class MockResizeObserver {
+      constructor(cb: ResizeObserverCallback) {
+        resizeCallback = cb;
+      }
+      observe(target: Element): void {
+        observedElements.push(target);
+      }
+      unobserve(): void {}
+      disconnect(): void {
+        disconnectSpy();
+      }
+    }
+    globalThis.ResizeObserver = MockResizeObserver as unknown as typeof ResizeObserver;
+
+    const room = createRoomState("RES43", { hostPlays: true });
+    room.phase = "results";
+    room.round = 1;
+    room.players["host-1"] = makePlayer({ id: "host-1", nickname: "מארח", isHost: true });
+    room.players["bot-1"] = makePlayer({ id: "bot-1", nickname: "בוט", isBot: true });
+    room.roundResults[1] = [
+      {
+        playerId: "host-1",
+        nickname: "מארח",
+        submittedName: "אביגיל",
+        canonicalName: "אביגיל",
+        count: 42,
+        status: "valid",
+        rank: 1,
+        basePoints: 100,
+        rarityBonus: 20,
+        points: 120,
+        rarityTier: "very_rare",
+        rarityPct: 90,
+        source: "local_db",
+      },
+    ];
+
+    const view = createResultsScreen(
+      room,
+      "host",
+      "host-1",
+      new Map(),
+      {
+        onNextRound: vi.fn(),
+        onPlayCue: vi.fn(),
+      },
+      { skipReveal: true },
+    );
+    document.body.appendChild(view.element);
+
+    try {
+      const actionBar = view.element.querySelector<HTMLElement>("#results-action-bar")!;
+      expect(actionBar).not.toBeNull();
+      expect(actionBar.hidden).toBe(false);
+      expect(actionBar.className).toContain("pb-[max(1rem,env(safe-area-inset-bottom))]");
+      expect(observedElements).toContain(actionBar);
+      expect(view.element.className).toContain(
+        "pb-[calc(var(--namesis-scroll-padding-bottom,7.5rem)_+_1rem)]",
+      );
+
+      let currentHeight = 84.4;
+      vi.spyOn(actionBar, "getBoundingClientRect").mockImplementation(() => ({
+        x: 0,
+        y: 759.6,
+        width: 390,
+        height: currentHeight,
+        top: 759.6,
+        right: 390,
+        bottom: 844,
+        left: 0,
+        toJSON: () => ({}),
+      }));
+
+      expect(resizeCallback).not.toBeNull();
+      resizeCallback!([], {} as ResizeObserver);
+      expect(document.documentElement.style.getPropertyValue("--namesis-sticky-bar-offset")).toBe(
+        "101px",
+      );
+
+      currentHeight = 132.1;
+      resizeCallback!([], {} as ResizeObserver);
+      expect(document.documentElement.style.getPropertyValue("--namesis-sticky-bar-offset")).toBe(
+        "149px",
+      );
+
+      view.dispose();
+      expect(disconnectSpy).toHaveBeenCalledTimes(1);
+      expect(document.documentElement.style.getPropertyValue("--namesis-sticky-bar-offset")).toBe(
+        "",
+      );
+    } finally {
+      view.element.remove();
     }
   });
 });

@@ -63,9 +63,9 @@ export function createAutoAdvanceDock(options: AutoAdvanceDockOptions): AutoAdva
     ? t("results.dockToPodium")
     : t("results.dockToNextRound");
   const manualNextRoundBtnClass =
-    "reveal-card w-full min-h-[56px] rounded-2xl btn-primary-glow disabled:opacity-45 disabled:pointer-events-none text-white font-black text-lg px-6 inline-flex items-center justify-center gap-2.5";
+    "reveal-card w-full min-h-[56px] rounded-2xl btn-primary-glow disabled:opacity-45 disabled:pointer-events-none text-white font-black text-base sm:text-lg px-4 sm:px-6 inline-flex items-center justify-center gap-2.5";
   const dockNextRoundBtnClass =
-    "reveal-card min-h-[44px] px-5 rounded-full btn-primary-glow disabled:opacity-45 disabled:pointer-events-none text-white font-black text-sm sm:text-base inline-flex items-center justify-center gap-2 shrink-0";
+    "reveal-card min-h-[44px] px-4 sm:px-5 rounded-full btn-primary-glow disabled:opacity-45 disabled:pointer-events-none text-white font-black text-sm sm:text-base inline-flex items-center justify-center gap-2 shrink-0";
 
   const nextRoundBtnLabel = el("span", { text: manualNextRoundLabel });
   const nextRoundBtn = isHost
@@ -137,7 +137,7 @@ export function createAutoAdvanceDock(options: AutoAdvanceDockOptions): AutoAdva
         {
           id: "btn-results-pause-auto-advance",
           className:
-            "min-h-[44px] px-4 rounded-full bg-white/10 hover:bg-white/15 border border-slate-500/40 text-sm font-bold text-white inline-flex items-center justify-center gap-1.5 transition active:scale-[0.98]",
+            "min-h-[44px] px-3 sm:px-4 rounded-full bg-white/10 hover:bg-white/15 border border-slate-500/40 text-sm font-bold text-white inline-flex items-center justify-center gap-1.5 transition active:scale-[0.98]",
           attrs: {
             type: "button",
             hidden: true,
@@ -163,7 +163,7 @@ export function createAutoAdvanceDock(options: AutoAdvanceDockOptions): AutoAdva
         {
           id: "btn-results-extend-auto-advance",
           className:
-            "min-h-[44px] px-4 rounded-full bg-white/10 hover:bg-white/15 border border-slate-500/40 text-sm font-bold text-white tabular-nums inline-flex items-center justify-center gap-1.5 transition active:scale-[0.98]",
+            "min-h-[44px] px-3 sm:px-4 rounded-full bg-white/10 hover:bg-white/15 border border-slate-500/40 text-sm font-bold text-white tabular-nums inline-flex items-center justify-center gap-1.5 transition active:scale-[0.98]",
           attrs: {
             type: "button",
             hidden: true,
@@ -294,12 +294,12 @@ export function createAutoAdvanceDock(options: AutoAdvanceDockOptions): AutoAdva
 
         if (hostDockBody) {
           hostDockBody.className = dockActive
-            ? "px-5 py-4 flex items-center justify-between gap-4 flex-wrap"
+            ? "px-3.5 py-2.5 sm:px-5 sm:py-3.5 flex items-center justify-between gap-2.5 sm:gap-4 flex-wrap"
             : "";
         }
         if (hostDockActions) {
           hostDockActions.className = dockActive
-            ? "flex items-center gap-2.5 flex-wrap shrink-0"
+            ? "flex items-center gap-2 sm:gap-2.5 flex-wrap min-w-0 max-w-full"
             : "w-full";
         }
       }

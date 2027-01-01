@@ -34,6 +34,7 @@ import { createSpectatorSeatBanner } from "../components/spectatorSeatBanner";
 import { decorativeIcon, decorativeSeparator, el, icon, isReducedMotion } from "../dom";
 import { nameInsightsCardLoader } from "../loaders/componentLoaders";
 import { nameInsightsDataLoader } from "../loaders/engineLoaders";
+import { createStickyOffsetObserver } from "../stickyOffsetObserver";
 import {
   createAutoAdvanceDock,
   type ResultsAutoAdvancePauseReason,
@@ -44,6 +45,10 @@ import { createRevealSequencer } from "./results/revealSequencer";
 import { createShadowEvaluationCard } from "./results/shadowEvaluationCard";
 
 export type { ResultsAutoAdvancePauseReason } from "./results/autoAdvanceDock";
+
+const SCROLL_PADDING_BOTTOM_VAR = "--namesis-sticky-bar-offset";
+const SCROLL_PADDING_BOTTOM_BUFFER_PX = 16;
+const SCROLL_PADDING_BOTTOM_FALLBACK = "calc(7.5rem + env(safe-area-inset-bottom, 0px))";
 
 interface ResultsCallbacks {
   onNextRound: () => void;
@@ -394,9 +399,31 @@ export function createResultsScreen(
     winnerInsightsNode,
     leaderboard.element,
     reactionTray?.element ?? null,
-    autoAdvanceDock.nextRoundHelper,
-    autoAdvanceDock.element,
   );
+
+  const actionBar = el(
+    "footer",
+    {
+      id: "results-action-bar",
+      className:
+        "fixed bottom-0 inset-x-0 z-30 bg-slate-950/85 backdrop-blur-xl border-t border-white/10 px-4 pt-3 pb-[max(1rem,env(safe-area-inset-bottom))]",
+      attrs: { hidden: true, "aria-hidden": "true" },
+    },
+    el(
+      "div",
+      { className: "w-full max-w-3xl mx-auto space-y-1.5" },
+      autoAdvanceDock.nextRoundHelper,
+      autoAdvanceDock.element,
+    ),
+  );
+
+  const stickyBarObserver = createStickyOffsetObserver({
+    target: actionBar,
+    cssVar: SCROLL_PADDING_BOTTOM_VAR,
+    bufferPx: SCROLL_PADDING_BOTTOM_BUFFER_PX,
+    fallbackValue: SCROLL_PADDING_BOTTOM_FALLBACK,
+  });
+  stickyBarObserver.attach();
 
   const revealSequencer = createRevealSequencer({
     isHost,
@@ -409,6 +436,11 @@ export function createResultsScreen(
     cardByPlayerId: resultCards.cardByPlayerId,
     ultraRareThreshold: calibration.ultraRareThreshold,
     postRevealSection,
+    actionBar,
+    onPostRevealUnlocked: () => {
+      stickyBarObserver.sync();
+      stickyBarObserver.scheduleSync();
+    },
     getPostRevealTargets: () => [
       shadowEvaluation.element,
       resultCards.gemBanner,
@@ -491,7 +523,8 @@ export function createResultsScreen(
   const main = el(
     "div",
     {
-      className: "relative z-10 flex-1 w-full max-w-3xl mx-auto px-4 pb-10 pt-2 space-y-5",
+      className:
+        "relative z-10 flex-1 w-full max-w-3xl mx-auto px-4 pb-[calc(var(--namesis-scroll-padding-bottom,7.5rem)_+_1rem)] pt-2 space-y-5",
     },
     headerRow,
     spectatorSeatBanner?.element ?? null,
@@ -499,6 +532,7 @@ export function createResultsScreen(
     resultCards.cardsList,
     revealSequencer.revealPendingHint,
     postRevealSection,
+    actionBar,
   );
 
   return {
@@ -508,6 +542,7 @@ export function createResultsScreen(
       spectatorSeatBanner?.sync(nextRoom);
       autoAdvanceDock.syncRoom(nextRoom);
       leaderboard.render(nextRoom);
+      stickyBarObserver.scheduleSync();
     },
     resetClaimPending: () => {
       spectatorSeatBanner?.resetPending();
@@ -518,6 +553,7 @@ export function createResultsScreen(
     skipReveal: () => revealSequencer.skipReveal(),
     dispose: () => {
       resultsDisposed = true;
+      stickyBarObserver.dispose();
       shadowEvaluation.dispose();
       leaderboard.dispose();
       winnerInsights?.dispose();
