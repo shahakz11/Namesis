@@ -1,7 +1,7 @@
 {
   "displayName": "[Namesis] Uptime Check Failure (/api/ready)",
   "documentation": {
-    "content": "The HTTPS uptime check for `/api/ready` on Cloud Run service `namesis` (`europe-west3`, project `famous-continuum-5c43l`) failed across multiple probe regions for at least 2 minutes.\n\nInspect Cloud Logging: https://console.cloud.google.com/logs/query;query=resource.type%3D%22cloud_run_revision%22%0Aresource.labels.service_name%3D%22namesis%22%0Aresource.labels.location%3D%22europe-west3%22?project=famous-continuum-5c43l",
+    "content": "The HTTPS uptime check for `/api/ready` on Cloud Run service `namesis` (`europe-west3`, project `famous-continuum-5c43l`) failed across multiple probe regions for at least 2 minutes.\n\nRunbook: [docs/runbooks/uptime-ready-failure.md](https://github.com/shahakz11/Namesis/blob/main/docs/runbooks/uptime-ready-failure.md)\n\nInspect Cloud Logging: https://console.cloud.google.com/logs/query;query=resource.type%3D%22cloud_run_revision%22%0Aresource.labels.service_name%3D%22namesis%22%0Aresource.labels.location%3D%22europe-west3%22?project=famous-continuum-5c43l",
     "mimeType": "text/markdown"
   },
   "userLabels": {

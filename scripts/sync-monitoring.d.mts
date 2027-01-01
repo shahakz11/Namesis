@@ -53,6 +53,11 @@ export interface MonitoringSyncReport {
   resources: SyncedResourceReport[];
 }
 
+export interface ValidateMonitoringOptions {
+  repoRoot?: string;
+  fileExists?: (path: string) => boolean;
+}
+
 export interface SyncMonitoringOptions {
   monitoringDir?: string;
   dryRun?: boolean;
@@ -66,6 +71,8 @@ export interface SyncMonitoringOptions {
   appendSummary?: (path: string, data: string) => void;
   readFile?: (path: string, encoding: BufferEncoding) => string;
   readdir?: (path: string) => string[];
+  repoRoot?: string;
+  fileExists?: (path: string) => boolean;
 }
 
 export interface SyncMonitoringResult extends MonitoringSyncReport {
@@ -99,7 +106,10 @@ export function isManagedResource(
   resource: Record<string, unknown> | null | undefined,
   config: MonitoringConfig,
 ): boolean;
-export function validateMonitoringDefinitions(bundle: MonitoringDefinitionBundle): string[];
+export function validateMonitoringDefinitions(
+  bundle: MonitoringDefinitionBundle,
+  options?: ValidateMonitoringOptions,
+): string[];
 export function normalizeUptimeCheck(raw: Record<string, unknown>): Record<string, unknown>;
 export function normalizeLogMetric(raw: Record<string, unknown>): Record<string, unknown>;
 export function normalizeAlertPolicy(raw: Record<string, unknown>): Record<string, unknown>;

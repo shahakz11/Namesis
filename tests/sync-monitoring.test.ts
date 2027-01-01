@@ -1,5 +1,5 @@
 // @vitest-environment node
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 import {
@@ -21,6 +21,7 @@ import {
 } from "../scripts/sync-monitoring.mjs";
 
 const MONITORING_DIR = resolve(import.meta.dirname, "../monitoring");
+const RUNBOOKS_DIR = resolve(import.meta.dirname, "../docs/runbooks");
 const GCLOUDIGNORE_PATH = resolve(import.meta.dirname, "../.gcloudignore");
 const WORKFLOW_PATH = resolve(import.meta.dirname, "../.github/workflows/sync_monitoring.yml");
 const AGENTS_MD_PATH = resolve(import.meta.dirname, "../AGENTS.md");
@@ -331,6 +332,64 @@ describe("declarative monitoring JSON definitions", () => {
       .split(/\r?\n/)
       .map((line) => line.trim());
     expect(gcloudignore).toContain("/monitoring/");
+  });
+
+  it("links every alert policy to an existing runbook under docs/runbooks/", () => {
+    expect(existsSync(resolve(RUNBOOKS_DIR, "README.md"))).toBe(true);
+
+    for (const policy of bundle.alertPolicies) {
+      const slug = policy.fileName.replace(/\.json$/, "");
+      const expectedRunbook = `docs/runbooks/${slug}.md`;
+      const documentation = policy.data.documentation as { content?: string } | undefined;
+      expect(documentation?.content).toContain(expectedRunbook);
+      expect(existsSync(resolve(RUNBOOKS_DIR, `${slug}.md`))).toBe(true);
+    }
+  });
+
+  it("validates alert policy runbook references using injected filesystem helpers", () => {
+    const checkedPaths: string[] = [];
+    const validErrors = validateMonitoringDefinitions(bundle, {
+      repoRoot: "/virtual-repo",
+      fileExists: (path) => {
+        checkedPaths.push(path);
+        return true;
+      },
+    });
+    expect(validErrors).toEqual([]);
+    expect(checkedPaths).toHaveLength(bundle.alertPolicies.length);
+
+    const missingLinkBundle = {
+      ...bundle,
+      alertPolicies: bundle.alertPolicies.map((policy, idx) =>
+        idx === 0
+          ? {
+              ...policy,
+              data: {
+                ...policy.data,
+                documentation: {
+                  content: "Alert without any runbook link.",
+                  mimeType: "text/markdown",
+                },
+              },
+            }
+          : policy,
+      ),
+    };
+    const missingLinkErrors = validateMonitoringDefinitions(missingLinkBundle, {
+      repoRoot: "/virtual-repo",
+      fileExists: () => true,
+    });
+    expect(missingLinkErrors).toEqual([
+      `alert-policies/${bundle.alertPolicies[0]!.fileName}: documentation.content must reference a runbook under "docs/runbooks/<slug>.md".`,
+    ]);
+
+    const missingFileErrors = validateMonitoringDefinitions(bundle, {
+      repoRoot: "/virtual-repo",
+      fileExists: (path) => !path.endsWith("ready-503-failures.md"),
+    });
+    expect(missingFileErrors).toEqual([
+      'alert-policies/ready-503-failures.json: referenced runbook "docs/runbooks/ready-503-failures.md" does not exist.',
+    ]);
   });
 });
 
@@ -1038,5 +1097,10 @@ describe("sync_monitoring.yml workflow security contract and AGENTS.md parity", 
     expect(agentsMd).toContain("`production`");
     expect(agentsMd).toContain("MONITORING_SERVICE_HOST");
     expect(agentsMd).toContain("MONITORING_NOTIFICATION_CHANNELS");
+  });
+
+  it("triggers validate-monitoring when docs/runbooks/** files change on pull_request and push", () => {
+    const runbookPathMatches = workflowRaw.match(/- "docs\/runbooks\/\*\*"/g) ?? [];
+    expect(runbookPathMatches).toHaveLength(2);
   });
 });
