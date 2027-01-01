@@ -4,7 +4,7 @@ import { createServer } from "node:net";
 import { resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { expect, type Page, test } from "@playwright/test";
-import { getCountryDatasetCacheName } from "../src/data/countryDatasetManifest";
+import { SHARED_DATASET_CACHE_NAME } from "../src/data/countryDatasetManifest";
 import { markHowToPlaySeen } from "./helpers";
 
 const REPO_ROOT = resolve(import.meta.dirname, "..");
@@ -434,7 +434,7 @@ test.describe("Offline PWA reload E2E", () => {
         true,
       );
 
-      const ilNamesCacheUrls = cacheSnapshot[getCountryDatasetCacheName("IL")] ?? [];
+      const ilNamesCacheUrls = cacheSnapshot[SHARED_DATASET_CACHE_NAME] ?? [];
       expect(
         ilNamesCacheUrls.some((pathname) => /\/assets\/names-db-(?!us-)[^/]+\.js$/i.test(pathname)),
       ).toBe(true);
