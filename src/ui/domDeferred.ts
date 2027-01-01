@@ -34,6 +34,30 @@ export function syncSwitchButton(
 }
 
 /**
+ * Builds button label content from a visible `<span>` and an optional `.sr-only`
+ * context suffix. Prepends a leading space to the `.sr-only` text unless it already
+ * starts with whitespace or a comma separator so screen readers never merge words.
+ */
+export function buttonLabelWithSrContext(
+  visibleLabel: string,
+  srSuffix?: string | null,
+): DocumentFragment {
+  const frag = document.createDocumentFragment();
+  const visibleSpan = document.createElement("span");
+  visibleSpan.textContent = visibleLabel;
+  frag.appendChild(visibleSpan);
+
+  const trimmedSuffix = srSuffix?.trim();
+  if (trimmedSuffix && srSuffix) {
+    const srSpan = document.createElement("span");
+    srSpan.className = "sr-only";
+    srSpan.textContent = /^[,\s]/.test(srSuffix) ? srSuffix : ` ${trimmedSuffix}`;
+    frag.appendChild(srSpan);
+  }
+  return frag;
+}
+
+/**
  * Checks whether the user prefers reduced motion.
  */
 export function isReducedMotion(): boolean {

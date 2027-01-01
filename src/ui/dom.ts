@@ -9,7 +9,7 @@ import { getLocale, getNumberLocale, type UiLocale } from "@/i18n";
 import { getFocusableElements } from "./focusTrap";
 
 export { stopConfetti, triggerConfetti } from "./confetti";
-export { isReducedMotion, syncSwitchButton } from "./domDeferred";
+export { buttonLabelWithSrContext, isReducedMotion, syncSwitchButton } from "./domDeferred";
 export { mutateContainerPreservingFocus, replaceChildrenPreservingFocus } from "./domFocus";
 export { copyToClipboard, shareOrCopy } from "./domShare";
 
