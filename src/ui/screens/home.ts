@@ -72,6 +72,7 @@ interface HomeScreenState {
   initialNickname: string;
   initialAvatar?: PlayerAvatar;
   isDeepLinked: boolean;
+  hideRoomCode?: boolean;
   isJoining: boolean;
   errorMessage: string;
   errorField?: HomeJoinErrorField;
@@ -133,6 +134,7 @@ export function createHomeScreen(
     initialNickname: initial.initialNickname,
     initialAvatar: initial.initialAvatar,
     initialDeepLinked,
+    hideRoomCode: Boolean(initial.hideRoomCode),
     initialIsJoining: initial.isJoining,
     initialIsOffline: isOffline,
     getFocusFallbacks,
@@ -270,6 +272,7 @@ export function createHomeScreen(
 
   const resumeBannersView = createHomeResumeBanners({
     deepLinked: initialDeepLinked,
+    hideRoomCode: Boolean(initial.hideRoomCode),
     resumeSession: initial.resumeSession,
     resumeHostSession: initial.resumeHostSession,
     pendingRulePreset: initial.pendingRulePreset,

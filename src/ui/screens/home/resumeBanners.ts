@@ -12,6 +12,7 @@ import {
   el,
   formatCount,
   icon,
+  renderMaskedValue,
   setDisabledPreservingFocus,
   transferFocusIfContained,
 } from "../../dom";
@@ -122,6 +123,7 @@ function createResumeBanner(options: ResumeBannerOptions): {
 
 interface HomeResumeBannersOptions {
   deepLinked: boolean;
+  hideRoomCode?: boolean;
   resumeSession?: ResumeSessionInfo | null;
   resumeHostSession?: ResumeHostSessionInfo | null;
   pendingRulePreset?: RulePresetDeepLink | null;
@@ -147,10 +149,35 @@ interface HomeResumeBannersView {
 }
 
 export function createHomeResumeBanners(options: HomeResumeBannersOptions): HomeResumeBannersView {
+  const hideRoomCode = Boolean(options.hideRoomCode);
   let resumeHostBtn: HTMLButtonElement | null = null;
   let resumeHostBanner: HTMLElement | null = null;
   let resumeBtn: HTMLButtonElement | null = null;
   let resumeBanner: HTMLElement | null = null;
+
+  const renderBannerRoomCode = (roomCode: string): Array<Node | string> => {
+    if (!hideRoomCode) {
+      return [el("bdi", { attrs: { dir: "ltr" }, text: roomCode })];
+    }
+    return [
+      el(
+        "bdi",
+        {
+          className: "tracking-[0.2em] select-none font-black",
+          attrs: { dir: "ltr" },
+          dataset: { masked: "true" },
+        },
+        renderMaskedValue("••••", t("home.roomCodeHiddenSr")),
+      ),
+      " ",
+      el("span", {
+        className:
+          "inline-flex items-center px-2 py-0.5 rounded-full bg-slate-950/70 border border-amber-300/45 text-amber-200 text-[11px] font-bold leading-tight align-middle",
+        text: t("home.roomCodeHiddenBadge"),
+        dataset: { roomCodeHiddenBadge: "true" },
+      }),
+    ];
+  };
 
   const activeHostResume =
     !options.deepLinked && options.resumeHostSession
@@ -177,10 +204,7 @@ export function createHomeResumeBanners(options: HomeResumeBannersOptions): Home
               });
     const hostResumeBody: Array<string | Node> = [
       t("home.resumeHostRoomPrefix"),
-      el("bdi", {
-        attrs: { dir: "ltr" },
-        text: activeHostResume.roomCode,
-      }),
+      ...renderBannerRoomCode(activeHostResume.roomCode),
       " (",
       phaseLabel,
     ];
@@ -236,7 +260,7 @@ export function createHomeResumeBanners(options: HomeResumeBannersOptions): Home
       heading: t("home.resumePlayerHeading"),
       body: [
         t("home.resumePlayerPrefix"),
-        el("bdi", { text: activeResume.roomCode }),
+        ...renderBannerRoomCode(activeResume.roomCode),
         t("home.resumePlayerMid"),
         el("bdi", { text: activeResume.nickname }),
       ],
