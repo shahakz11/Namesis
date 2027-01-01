@@ -5,10 +5,14 @@
  * keeping the standard Home landing bundle lean.
  */
 
-import { Play, X, Zap } from "lucide";
+import { Clock, Play, Sparkles, X, Zap } from "lucide";
 import type { SoloChallengeConstraintMode } from "@/engine/soloSeedFormat";
 import { type TranslationKey, t } from "@/i18n";
-import type { SoloChallengeDeepLink } from "@/types";
+import {
+  DEFAULT_GAME_SETTINGS,
+  resolveRoundDurationSec,
+  type SoloChallengeDeepLink,
+} from "@/types";
 
 export { extractSoloChallengeFromUrl } from "@/network/soloChallengeUrl";
 
@@ -77,6 +81,52 @@ export function createSoloChallengeBanner(options: SoloChallengeBannerOptions): 
   );
 
   const modeLabel = t(getConstraintModeLabelKey(challenge.constraintMode));
+  const effectiveDurationSec = resolveRoundDurationSec(challenge.roundDurationSec ?? 30, {
+    soloMode: true,
+    dailyChallenge: false,
+  });
+  const effectiveFinalRoundMultiplier =
+    challenge.finalRoundMultiplier ?? DEFAULT_GAME_SETTINGS.finalRoundMultiplier;
+
+  const timerBadge = el(
+    "span",
+    {
+      id: "home-solo-challenge-timer-badge",
+      className:
+        "inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] font-bold bg-slate-800/80 border border-slate-600/60 text-slate-200 tabular-nums",
+    },
+    icon(Clock, "w-3 h-3 shrink-0 text-amber-300"),
+    el("span", {
+      text:
+        effectiveDurationSec === 0
+          ? t("soloBanner.timerUntimed")
+          : t("soloBanner.timerSeconds", { sec: effectiveDurationSec }),
+    }),
+  );
+
+  const multiplierBadge = el(
+    "span",
+    {
+      id: "home-solo-challenge-multiplier-badge",
+      className: effectiveFinalRoundMultiplier
+        ? "inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] font-bold bg-amber-400/15 border border-amber-400/35 text-amber-200"
+        : "inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] font-bold bg-slate-800/80 border border-slate-600/60 text-slate-200",
+    },
+    icon(
+      Sparkles,
+      effectiveFinalRoundMultiplier
+        ? "w-3 h-3 shrink-0 text-amber-300"
+        : "w-3 h-3 shrink-0 text-slate-300",
+    ),
+    effectiveFinalRoundMultiplier
+      ? el(
+          "span",
+          {},
+          t("soloBanner.finalMultiplierOnPrefix"),
+          el("bdi", { className: "tabular-nums", attrs: { dir: "ltr" }, text: "2×" }),
+        )
+      : el("span", { text: t("soloBanner.finalMultiplierOff") }),
+  );
 
   bannerEl = el(
     "section",
@@ -98,6 +148,8 @@ export function createSoloChallengeBanner(options: SoloChallengeBannerOptions): 
         soloRoundsCount: String(challenge.roundsCount),
         soloConstraintMode: challenge.constraintMode,
         soloTargetScore: String(challenge.targetScore),
+        soloRoundDurationSec: String(effectiveDurationSec),
+        soloFinalRoundMultiplier: String(effectiveFinalRoundMultiplier),
       },
     },
     el(
@@ -156,6 +208,15 @@ export function createSoloChallengeBanner(options: SoloChallengeBannerOptions): 
           attrs: { dir: "ltr" },
           text: `#${challenge.seed}`,
         }),
+      ),
+      el(
+        "div",
+        {
+          id: "home-solo-challenge-rules",
+          className: "pt-1.5 flex flex-wrap items-center justify-center gap-1.5",
+        },
+        timerBadge,
+        multiplierBadge,
       ),
     ),
     acceptChallengeBtn,

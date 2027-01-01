@@ -240,6 +240,10 @@ export const deferredComponentsEn = {
   "soloBanner.modeClassic": "Classic",
   "soloBanner.modeSpicy": "Spicy",
   "soloBanner.modeNone": "No Constraints",
+  "soloBanner.timerSeconds": "{sec}s / round",
+  "soloBanner.timerUntimed": "No timer",
+  "soloBanner.finalMultiplierOnPrefix": "Final Round ",
+  "soloBanner.finalMultiplierOff": "Standard final",
   "soloBanner.invalidLink": "This Solo challenge link is invalid or incomplete",
 
   // Daily Challenge head-to-head comparison card (deferred component)
