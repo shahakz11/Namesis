@@ -226,10 +226,12 @@ export function createHostMessageRouter(deps: HostMessageRouterDeps) {
 
         if (isRejoin) {
           const expectedToken = playerReconnectTokens.get(effectivePlayerId);
+          const sameBoundSenderWithoutToken = !expectedToken && existingBound === effectivePlayerId;
           if (
-            !expectedToken ||
-            typeof msg.reconnectToken !== "string" ||
-            !constantTimeEquals(expectedToken, msg.reconnectToken)
+            !sameBoundSenderWithoutToken &&
+            (!expectedToken ||
+              typeof msg.reconnectToken !== "string" ||
+              !constantTimeEquals(expectedToken, msg.reconnectToken))
           ) {
             rejectJoin(INVALID_REJOIN_REASON, "INVALID_REJOIN");
             return;

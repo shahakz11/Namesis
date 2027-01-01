@@ -29,9 +29,11 @@ import {
   buildRelayPollFailedPayload,
   createRelayPollController,
   pruneAcknowledgedRelayIds,
+  resolveBoundPlayerForSender,
   sanitizeDiagnosticCode,
   type TransportDiagnosticPayload,
   trackRelayMessageId,
+  withOptionalAckIds,
 } from "./transportHelpers";
 
 type RoomSanitizer = (room: RoomState, peerPlayerId: string | null) => SanitizedRoomState;
@@ -1543,19 +1545,17 @@ export function createHostRelayChannel(deps: HostRelayChannelDeps) {
     if (deps.isDisposed() || !relayActive || !targetCode || !relayHostToken) {
       return false;
     }
-    const targetToken = relayHostToken;
+    const transferPayload = withOptionalAckIds(
+      { action: "host_transfer", code: targetCode, hostToken: relayHostToken, targetPlayerId },
+      relayPendingAckIds,
+    );
     const {
       response: res,
       rttMs,
       httpStatus,
       requestId,
       errorCode,
-    } = await postRelayJsonWithTiming(deps.relayFetch, deps.relayEndpoint, {
-      action: "host_transfer",
-      code: targetCode,
-      hostToken: targetToken,
-      targetPlayerId,
-    });
+    } = await postRelayJsonWithTiming(deps.relayFetch, deps.relayEndpoint, transferPayload);
     if (res) {
       deps.emitDiagnostic({
         kind: "relay_rtt",
@@ -1642,7 +1642,10 @@ export function createHostRelayChannel(deps: HostRelayChannelDeps) {
     if (!options?.handoff || !relayActive || !targetCode || !relayHostToken) {
       return false;
     }
-    const targetToken = relayHostToken;
+    const leavePayload = withOptionalAckIds(
+      { action: "host_leave", code: targetCode, hostToken: relayHostToken },
+      relayPendingAckIds,
+    );
     resetRelaySessionState(true);
     const {
       response: res,
@@ -1650,11 +1653,7 @@ export function createHostRelayChannel(deps: HostRelayChannelDeps) {
       httpStatus,
       requestId,
       errorCode,
-    } = await postRelayJsonWithTiming(deps.relayFetch, deps.relayEndpoint, {
-      action: "host_leave",
-      code: targetCode,
-      hostToken: targetToken,
-    });
+    } = await postRelayJsonWithTiming(deps.relayFetch, deps.relayEndpoint, leavePayload);
     if (res) {
       deps.emitDiagnostic({
         kind: "relay_rtt",
@@ -1814,7 +1813,7 @@ export function createHostRelayChannel(deps: HostRelayChannelDeps) {
     },
 
     getPlayerForSender(senderId: string): string | undefined {
-      return relaySenderToPlayer.get(senderId);
+      return resolveBoundPlayerForSender(relaySenderToPlayer, pendingResumeRelaySenders, senderId);
     },
 
     getSenderForPlayer(playerId: string): string | undefined {
@@ -1845,7 +1844,8 @@ export function createHostRelayChannel(deps: HostRelayChannelDeps) {
       let firstRelayPlayerJoined = false;
       return {
         sendReply: (reply) => sendToSender(senderId, reply),
-        getBoundPlayerId: () => relaySenderToPlayer.get(senderId),
+        getBoundPlayerId: () =>
+          resolveBoundPlayerForSender(relaySenderToPlayer, pendingResumeRelaySenders, senderId),
         isHijackingPlayer: helpers.isHijackingPlayer,
         bindPlayer: (playerId) => {
           helpers.onBeforeBind(playerId);

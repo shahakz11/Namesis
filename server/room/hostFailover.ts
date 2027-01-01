@@ -6,13 +6,17 @@ import {
   type BroadcastState,
   type ClientTokenEntry,
   clientTokenKey,
+  extractAckIds,
   getOwn,
   HOST_LAST_SEEN_WRITE_THROTTLE_MS,
   type HostPromotionResponsePayload,
+  inboxItemKey,
+  inboxPrefix,
   isNonEmptyString,
   isPlainObject,
   isSafeIdentifier,
   jsonResponse,
+  MAX_INBOX_SIZE,
   MAX_PREVIOUS_HOST_TOKENS,
   META_TTL_REFRESH_MS,
   metaKey,
@@ -21,6 +25,7 @@ import {
   type RoomApiResult,
   type RoomMeta,
   STALE_SENDER_IDLE_TTL_MS,
+  storeMdel,
   storeMgetObjects,
   storeSetObject,
   tokensMatch,
@@ -345,6 +350,22 @@ interface RotateRoomHostMetaOptions {
   now: number;
   setHostLeaveRequestedAt?: boolean;
   omitPendingPromotion?: boolean;
+  rawAckIds?: unknown;
+}
+
+async function deleteAckedInboxKeys(
+  store: BlobStoreLike,
+  code: string,
+  rawAckIds: unknown,
+): Promise<void> {
+  const ackIds = extractAckIds(rawAckIds, MAX_INBOX_SIZE);
+  if (ackIds.length === 0) return;
+  const ackKeySet = new Set(ackIds.map((id) => inboxItemKey(code, id)));
+  const inboxList = await store.list({ prefix: inboxPrefix(code) });
+  const keysToDelete = inboxList.blobs.map((blob) => blob.key).filter((key) => ackKeySet.has(key));
+  if (keysToDelete.length > 0) {
+    await storeMdel(store, keysToDelete);
+  }
 }
 
 interface RotateRoomHostMetaResult {
@@ -365,6 +386,7 @@ export async function rotateRoomHostMeta(
     now,
     setHostLeaveRequestedAt = false,
     omitPendingPromotion = false,
+    rawAckIds,
   } = options;
   const newHostToken = generateRotatedHostToken();
   const nextEpoch =
@@ -406,6 +428,9 @@ export async function rotateRoomHostMeta(
     nextMeta,
     currentEtag !== undefined ? { onlyIfMatch: currentEtag } : undefined,
   );
+  if (writeResult.modified && rawAckIds !== undefined) {
+    await deleteAckedInboxKeys(store, code, rawAckIds);
+  }
   return {
     modified: writeResult.modified,
     nextEpoch,

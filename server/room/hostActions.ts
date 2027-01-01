@@ -1099,6 +1099,7 @@ export async function handleHostTransfer(ctx: RoomActionContext): Promise<RoomAp
         currentEtag,
         target,
         now: Date.now(),
+        rawAckIds: body["ackIds"],
       });
       if (!rotation.modified) {
         return { committed: false };
@@ -1150,19 +1151,6 @@ export async function handleHostLeaveOrClose(
     requirePolled: action === "host_close",
   });
 
-  if (eligible.length === 0) {
-    await deleteRoomKeys(store, code);
-    await writeClosedRoomTombstone(store, code, now);
-    setLoggedHostEpoch(resolveRoomHostEpoch(auth.meta));
-    setLoggedHandoffOutcome("closed");
-    getRoomEventBus().publish(code, {
-      type: "room_closed",
-      roomCode: code,
-      reason: action,
-    });
-    return jsonResponse({ ok: true, closed: true });
-  }
-
   const elected = eligible[0];
   if (!elected) {
     await deleteRoomKeys(store, code);
@@ -1200,6 +1188,7 @@ export async function handleHostLeaveOrClose(
         target: elected,
         now: Date.now(),
         setHostLeaveRequestedAt: true,
+        rawAckIds: body["ackIds"],
       });
       if (!rotation.modified) {
         return { committed: false };

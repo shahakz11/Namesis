@@ -747,3 +747,27 @@ export function createRelayPollController(): RelayPollController {
     },
   };
 }
+
+export function resolveBoundPlayerForSender(
+  activeSenderToPlayer: ReadonlyMap<string, string>,
+  pendingResumePlayerToSender: ReadonlyMap<string, string>,
+  senderId: string,
+): string | undefined {
+  const activePlayerId = activeSenderToPlayer.get(senderId);
+  if (activePlayerId !== undefined) {
+    return activePlayerId;
+  }
+  for (const [playerId, pendingSenderId] of pendingResumePlayerToSender.entries()) {
+    if (pendingSenderId === senderId) {
+      return playerId;
+    }
+  }
+  return undefined;
+}
+
+export function withOptionalAckIds<T extends Record<string, unknown>>(
+  payload: T,
+  pendingAckIds: readonly string[],
+): T & { ackIds?: string[] } {
+  return pendingAckIds.length > 0 ? { ...payload, ackIds: pendingAckIds.slice() } : payload;
+}

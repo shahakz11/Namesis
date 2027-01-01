@@ -3,7 +3,7 @@
   "fileSizes": {
     "server/apiAdapters.ts": 938,
     "server/room/clientActions.ts": 1172,
-    "server/room/hostActions.ts": 1230,
+    "server/room/hostActions.ts": 1219,
     "server/room/memoryStore.ts": 1268,
     "server/room/runtimeState.ts": 1098,
     "server/room/types.ts": 805,

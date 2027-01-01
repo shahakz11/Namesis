@@ -1,59 +1,13 @@
-import type { Page } from "@playwright/test";
+import { PLAYER_SESSION_STORAGE_KEY } from "../src/network/storageKeys";
 import { createMonitoredContext, expect, test } from "./helpers";
-
-interface RelayCallRecord {
-  readonly action: string;
-  readonly status: number;
-  readonly roomCode: string | null;
-}
-
-function attachRelayObserver(page: Page): RelayCallRecord[] {
-  const calls: RelayCallRecord[] = [];
-  page.on("response", (response) => {
-    const req = response.request();
-    if (req.method() !== "POST") return;
-    let pathname = "";
-    try {
-      pathname = new URL(response.url()).pathname;
-    } catch {
-      // benign-catch: ignore unparseable response URLs in test observer
-      return;
-    }
-    if (pathname !== "/api/room") return;
-
-    let action = "unknown";
-    let roomCode: string | null = null;
-    const rawBody = req.postData();
-    if (rawBody) {
-      try {
-        const parsed = JSON.parse(rawBody) as { action?: unknown; code?: unknown };
-        if (typeof parsed.action === "string") {
-          action = parsed.action;
-        }
-        if (typeof parsed.code === "string") {
-          roomCode = parsed.code;
-        }
-      } catch {
-        // benign-catch: non-JSON POST body is recorded with action "unknown"
-      }
-    }
-
-    calls.push({
-      action,
-      status: response.status(),
-      roomCode,
-    });
-  });
-  return calls;
-}
-
-async function readResultCardEntries(page: Page): Promise<string[]> {
-  return await page
-    .locator("[data-result-player-id]")
-    .evaluateAll((nodes) =>
-      nodes.map((node) => (node.textContent ?? "").replace(/\s+/g, " ").trim()).sort(),
-    );
-}
+import {
+  assertRelayGuardrails,
+  attachRelayObserver,
+  expectSseStreamOpen,
+  pauseAutoAdvanceIfVisible,
+  readResultCardEntries,
+  skipRevealIfVisible,
+} from "./multiplayer-relay-helpers";
 
 test.describe("HTTP relay multiplayer room synchronization", () => {
   test("Host creates room, Player joins via invite URL, plays synchronized round, and rejoins after disconnect", async ({
@@ -79,41 +33,50 @@ test.describe("HTTP relay multiplayer room synchronization", () => {
       const hostPage = await hostContext.newPage();
       const playerPage = await playerContext.newPage();
 
-      const hostRelayCalls = attachRelayObserver(hostPage);
-      const playerRelayCalls = attachRelayObserver(playerPage);
+      const hostRelay = attachRelayObserver(hostPage);
+      const playerRelay = attachRelayObserver(playerPage);
 
-      // Step 1: Load both isolated contexts and verify localStorage + BroadcastChannel isolation.
+      // Step 1: Load both isolated contexts and verify localStorage + BroadcastChannel isolation
+      // without wall-clock sleeps (using a deterministic same-context sentinel message).
       await Promise.all([hostPage.goto("/?lang=en"), playerPage.goto("/?lang=en")]);
 
       await expect(hostPage.locator("#btn-create-room")).toBeVisible();
       await expect(playerPage.locator("#inp-room")).toBeVisible();
 
-      const isolationResult = await Promise.all([
-        hostPage.evaluate(async () => {
-          window.localStorage.setItem("e2e_isolation_probe", "host_only");
-          const channel = new BroadcastChannel("namesis_e2e_isolation_probe");
-          channel.postMessage("from_host");
-          channel.close();
-          return window.localStorage.getItem("e2e_isolation_probe");
-        }),
-        playerPage.evaluate(async () => {
-          let receivedFromOtherContext = false;
-          const channel = new BroadcastChannel("namesis_e2e_isolation_probe");
-          channel.addEventListener("message", () => {
-            receivedFromOtherContext = true;
-          });
-          await new Promise((resolve) => setTimeout(resolve, 150));
-          channel.close();
-          return {
-            leakedStorage: window.localStorage.getItem("e2e_isolation_probe"),
-            receivedFromOtherContext,
-          };
-        }),
-      ]);
+      const hostIsolationValue = await hostPage.evaluate(() => {
+        window.localStorage.setItem("e2e_isolation_probe", "host_only");
+        const channel = new BroadcastChannel("namesis_e2e_isolation_probe");
+        channel.postMessage("from_host");
+        channel.close();
+        return window.localStorage.getItem("e2e_isolation_probe");
+      });
 
-      expect(isolationResult[0]).toBe("host_only");
-      expect(isolationResult[1].leakedStorage).toBeNull();
-      expect(isolationResult[1].receivedFromOtherContext).toBe(false);
+      const playerIsolationResult = await playerPage.evaluate(async () => {
+        let receivedFromOtherContext = false;
+        const receiver = new BroadcastChannel("namesis_e2e_isolation_probe");
+        const sender = new BroadcastChannel("namesis_e2e_isolation_probe");
+        await new Promise<void>((resolve) => {
+          receiver.addEventListener("message", (event) => {
+            if (event.data === "from_host") {
+              receivedFromOtherContext = true;
+            }
+            if (event.data === "self_sentinel") {
+              resolve();
+            }
+          });
+          sender.postMessage("self_sentinel");
+        });
+        sender.close();
+        receiver.close();
+        return {
+          leakedStorage: window.localStorage.getItem("e2e_isolation_probe"),
+          receivedFromOtherContext,
+        };
+      });
+
+      expect(hostIsolationValue).toBe("host_only");
+      expect(playerIsolationResult.leakedStorage).toBeNull();
+      expect(playerIsolationResult.receivedFromOtherContext).toBe(false);
 
       // Step 2: Host creates a room and generates an invite URL via buildInviteUrl.
       const playerNickname = "PlayerDana";
@@ -124,17 +87,18 @@ test.describe("HTTP relay multiplayer room synchronization", () => {
       const roomCode = ((await hostPage.locator("#lobby-room-code").textContent()) ?? "").trim();
       expect(roomCode).toMatch(/^[A-Z0-9]{4,6}$/);
 
-      // Wait for real POST /api/room host_open with HTTP 200.
+      // Wait for real POST /api/room host_open with HTTP 200 and host SSE stream open.
       await expect
         .poll(
           () =>
-            hostRelayCalls.some(
+            hostRelay.calls.some(
               (call) =>
                 call.action === "host_open" && call.status === 200 && call.roomCode === roomCode,
             ),
           { message: "Expected Host to open room via POST /api/room (host_open -> 200)" },
         )
         .toBe(true);
+      await expectSseStreamOpen(hostRelay, roomCode, "host", "Host");
 
       // Enable Host-as-player mode so both Host and Player appear in the roster and submit guesses.
       const hostNickname = "HostAvi";
@@ -157,7 +121,7 @@ test.describe("HTTP relay multiplayer room synchronization", () => {
       expect(parsedInviteUrl.origin).toBe(new URL(baseURL ?? "").origin);
       expect(parsedInviteUrl.searchParams.get("room")).toBe(roomCode);
 
-      // Step 3: Player joins via /?room=CODE invite URL and verifies lobby roster sync.
+      // Step 3: Player joins via /?room=CODE invite URL and verifies lobby roster sync + SSE stream.
       await playerPage.goto(copiedInviteUrl);
       await expect(playerPage.locator("#inp-room")).toHaveValue(roomCode);
       await playerPage.locator("#inp-nick").fill(playerNickname);
@@ -171,13 +135,14 @@ test.describe("HTTP relay multiplayer room synchronization", () => {
       await expect(hostPage.locator("#player-list")).toContainText(hostNickname);
       await expect(hostPage.locator("#player-list")).toContainText(playerNickname);
 
-      // Confirm Player also exchanged HTTP 200 POST /api/room traffic over the relay.
+      // Confirm Player exchanged HTTP 200 POST /api/room traffic and opened HTTP 200 SSE stream.
       await expect
         .poll(
-          () => playerRelayCalls.some((call) => call.status === 200 && call.roomCode === roomCode),
+          () => playerRelay.calls.some((call) => call.status === 200 && call.roomCode === roomCode),
           { message: "Expected Player to communicate via POST /api/room (200)" },
         )
         .toBe(true);
+      await expectSseStreamOpen(playerRelay, roomCode, "client", "Player");
 
       if (process.env["E2E_SCREENSHOT_DIR"]) {
         const dir = process.env["E2E_SCREENSHOT_DIR"];
@@ -219,19 +184,8 @@ test.describe("HTTP relay multiplayer room synchronization", () => {
         expect(playerPage.locator("#leaderboard-card")).toBeVisible({ timeout: 20_000 }),
       ]);
 
-      // Pause auto-advance on Host if visible so the room stays in results during rejoin verification.
-      const pauseAutoAdvanceBtn = hostPage.locator("#btn-results-pause-auto-advance");
-      if (await pauseAutoAdvanceBtn.isVisible()) {
-        await pauseAutoAdvanceBtn.click();
-      }
-
-      // Skip reveal animation if still active so all result cards are immediately visible.
-      for (const page of [hostPage, playerPage]) {
-        const skipRevealBtn = page.locator("#btn-skip-reveal");
-        if (await skipRevealBtn.isVisible()) {
-          await skipRevealBtn.click();
-        }
-      }
+      await pauseAutoAdvanceIfVisible(hostPage);
+      await skipRevealIfVisible([hostPage, playerPage]);
 
       await Promise.all([
         expect(hostPage.locator("[data-result-player-id]")).toHaveCount(2),
@@ -259,15 +213,16 @@ test.describe("HTTP relay multiplayer room synchronization", () => {
       }
 
       // Step 5: Player disconnects (closes tab) and rejoins via /?room=CODE using saved session.
-      const savedPlayerSession = await playerPage.evaluate(() =>
-        window.localStorage.getItem("namesis_player_session_v1"),
+      const savedPlayerSession = await playerPage.evaluate(
+        (storageKey: string) => window.localStorage.getItem(storageKey),
+        PLAYER_SESSION_STORAGE_KEY,
       );
       expect(savedPlayerSession).toBeTruthy();
 
       await playerPage.close();
 
       const rejoinedPlayerPage = await playerContext.newPage();
-      const rejoinRelayCalls = attachRelayObserver(rejoinedPlayerPage);
+      const rejoinRelay = attachRelayObserver(rejoinedPlayerPage);
 
       await rejoinedPlayerPage.goto(copiedInviteUrl);
 
@@ -284,20 +239,14 @@ test.describe("HTTP relay multiplayer room synchronization", () => {
 
       await expect
         .poll(
-          () => rejoinRelayCalls.some((call) => call.status === 200 && call.roomCode === roomCode),
+          () => rejoinRelay.calls.some((call) => call.status === 200 && call.roomCode === roomCode),
           { message: "Expected rejoined Player to sync via POST /api/room (200)" },
         )
         .toBe(true);
+      await expectSseStreamOpen(rejoinRelay, roomCode, "client", "Rejoined Player");
 
       // Verify zero rate-limit (429) responses and bounded host_open calls.
-      const allRelayCalls = [...hostRelayCalls, ...playerRelayCalls, ...rejoinRelayCalls];
-      expect(allRelayCalls.filter((call) => call.status === 429)).toHaveLength(0);
-      expect(
-        allRelayCalls.filter((call) => call.action === "host_open").length,
-      ).toBeLessThanOrEqual(2);
-      expect(allRelayCalls.some((call) => call.action === "host_poll" && call.status === 200)).toBe(
-        true,
-      );
+      assertRelayGuardrails([hostRelay, playerRelay, rejoinRelay], 1);
       hostTelemetry.expectNoPageErrors();
       playerTelemetry.expectNoPageErrors();
     } finally {
