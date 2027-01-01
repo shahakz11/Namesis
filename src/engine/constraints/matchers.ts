@@ -133,26 +133,61 @@ export function hasRepeatedLetter(norm: string): boolean {
   return scanUniqueHebrewLetters(norm) < 0;
 }
 
-export function isLowerAsciiVowel(code: number): boolean {
-  return (
-    code === 97 || // a
-    code === 101 || // e
-    code === 105 || // i
-    code === 111 || // o
-    code === 117 // u
-  );
+function buildLowerAsciiMask(letters: string): number {
+  let mask = 0;
+  const lower = letters.toLowerCase();
+  for (let i = 0; i < lower.length; i += 1) {
+    const code = lower.charCodeAt(i);
+    if (code >= 97 && code <= 122) {
+      mask |= 1 << (code - 97);
+    }
+  }
+  return mask;
 }
 
-export function isLowerAsciiRareStart(code: number): boolean {
-  return (
-    code === 113 || // q
-    code === 117 || // u
-    code === 118 || // v
-    code === 120 || // x
-    code === 121 || // y
-    code === 122 // z
-  );
+/**
+ * Builds a configurable lowercase ASCII code predicate (e.g. per-country vowels
+ * or rare starting letters) backed by a 26-bit integer bitmask.
+ */
+export function createLowerAsciiCodePredicate(letters: string): (code: number) => boolean {
+  const mask = buildLowerAsciiMask(letters);
+  return (code: number): boolean => code >= 97 && code <= 122 && (mask & (1 << (code - 97))) !== 0;
 }
+
+/**
+ * Builds a configurable Latin letter-presence predicate that folds accented and
+ * non-NFD Latin characters via `latinLettersOnly` when non-ASCII code units appear.
+ */
+export function createContainsLatinLetterPredicate(letters: string): (norm: string) => boolean {
+  const mask = buildLowerAsciiMask(letters);
+  const containsInFolded = (s: string): boolean => {
+    for (let i = 0; i < s.length; i += 1) {
+      const code = s.charCodeAt(i);
+      if (code >= 97 && code <= 122 && (mask & (1 << (code - 97))) !== 0) {
+        return true;
+      }
+    }
+    return false;
+  };
+
+  return (norm: string): boolean => {
+    for (let i = 0; i < norm.length; i += 1) {
+      const code = norm.charCodeAt(i);
+      if (code >= 97 && code <= 122) {
+        if ((mask & (1 << (code - 97))) !== 0) return true;
+      } else if (code >= 65 && code <= 90) {
+        if ((mask & (1 << (code - 65))) !== 0) return true;
+      } else if (code >= 128) {
+        return containsInFolded(latinLettersOnly(norm));
+      }
+    }
+    return false;
+  };
+}
+
+export const isLowerAsciiVowel = createLowerAsciiCodePredicate("aeiou");
+
+export const isLowerAsciiRareStart = createLowerAsciiCodePredicate("quvxyz");
 
 function hasNoRepeatedAsciiLetters(s: string): boolean {
   if (s.length < 5) return false;
@@ -268,27 +303,7 @@ export function hasNoLatinEOrA(norm: string): boolean {
   return hasLetter;
 }
 
-function containsRareAsciiLetter(s: string): boolean {
-  for (let i = 0; i < s.length; i += 1) {
-    const code = s.charCodeAt(i);
-    if (code === 113 || code === 118 || code === 120 || code === 122) return true;
-  }
-  return false;
-}
-
-export function containsRareLatinLetter(norm: string): boolean {
-  for (let i = 0; i < norm.length; i += 1) {
-    const code = norm.charCodeAt(i);
-    if (code >= 97 && code <= 122) {
-      if (code === 113 || code === 118 || code === 120 || code === 122) return true;
-    } else if (code >= 65 && code <= 90) {
-      if (code === 81 || code === 86 || code === 88 || code === 90) return true;
-    } else if (code >= 128) {
-      return containsRareAsciiLetter(latinLettersOnly(norm));
-    }
-  }
-  return false;
-}
+export const containsRareLatinLetter = createContainsLatinLetterPredicate("qvxz");
 
 export interface RawConstraintDefinition {
   readonly id: ConstraintId;

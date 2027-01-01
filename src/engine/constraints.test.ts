@@ -15,7 +15,12 @@ import {
   US_ROUND_CONSTRAINTS,
   validateLiveInput,
 } from "./constraints";
-import { lettersOnly, unifyFinalLetters } from "./normalize";
+import {
+  createContainsLatinLetterPredicate,
+  createLowerAsciiCodePredicate,
+} from "./constraints/matchers";
+import { validateLiveInputWithConstraint } from "./constraints/validation";
+import { createLatinNormalizer, lettersOnly, unifyFinalLetters } from "./normalize";
 import { createRoomState } from "./room";
 
 describe("constraints", () => {
@@ -452,8 +457,27 @@ describe("constraints", () => {
     });
 
     it("matches reference NFD/regex/Set logic across all 16 non-unisex US matchers on all SSA keys and edge cases", async () => {
+      const nonNfdFold: Record<string, string> = {
+        æ: "ae",
+        Æ: "AE",
+        œ: "oe",
+        Œ: "OE",
+        ø: "o",
+        Ø: "O",
+        ł: "l",
+        Ł: "L",
+        ß: "ss",
+        ẞ: "SS",
+        ð: "d",
+        Ð: "D",
+        þ: "th",
+        Þ: "TH",
+        đ: "d",
+        Đ: "D",
+      };
       const refLatinLettersOnly = (norm: string): string =>
         String(norm ?? "")
+          .replace(/[æÆœŒøØłŁßẞðÐþÞđĐ]/g, (ch) => nonNfdFold[ch] ?? ch)
           .normalize("NFD")
           .replace(/[\u0300-\u036f]/g, "")
           .toLowerCase()
@@ -1041,6 +1065,130 @@ describe("constraints", () => {
       expect(res.keptCount).toBe(0);
       expect(res.droppedCount).toBe(1);
       expect(res.totalNextCount).toBe(allUs.length);
+    });
+  });
+
+  describe("European NFC Latin matchers & metadata-driven live validation", () => {
+    it("evaluates Latin constraint matchers accurately on accented and non-NFD Latin names", () => {
+      // Starting letters (including folded non-NFD starts)
+      expect(getConstraintById("starts_a", "US").matcher("Ægir")).toBe(true);
+      expect(getConstraintById("starts_c", "US").matcher("Chloé")).toBe(true);
+      expect(getConstraintById("starts_j", "US").matcher("José")).toBe(true);
+      expect(getConstraintById("starts_s", "US").matcher("Søren")).toBe(true);
+
+      // Length bounds (ignoring hyphens/diacritics, counting folded letters)
+      expect(getConstraintById("short_4", "US").matcher("Þór")).toBe(true); // thor (4)
+      expect(getConstraintById("short_4", "US").matcher("José")).toBe(true); // jose (4)
+      expect(getConstraintById("long_7", "US").matcher("Lætitia")).toBe(true); // laetitia (8)
+      expect(getConstraintById("long_7", "US").matcher("Jean-Luc")).toBe(true); // jeanluc (7)
+      expect(getConstraintById("long_7", "US").matcher("Straße")).toBe(true); // strasse (7)
+
+      // Endings, unique letters, double letters, no A/E, rare letters
+      expect(getConstraintById("ends_vowel", "US").matcher("Chloé")).toBe(true);
+      expect(getConstraintById("ends_vowel", "US").matcher("Íñigo")).toBe(true);
+      expect(getConstraintById("ends_vowel", "US").matcher("Ðorđe")).toBe(true);
+      expect(getConstraintById("ends_consonant", "US").matcher("Weiß")).toBe(true);
+      expect(getConstraintById("no_repeated_letters", "US").matcher("Søren")).toBe(true);
+      expect(getConstraintById("no_repeated_letters", "US").matcher("Łukasz")).toBe(true);
+      expect(getConstraintById("no_repeated_letters", "US").matcher("Weiß")).toBe(false);
+      expect(getConstraintById("has_double_letter", "US").matcher("Weiß")).toBe(true);
+      expect(getConstraintById("no_e_or_a", "US").matcher("Þór")).toBe(true);
+      expect(getConstraintById("no_e_or_a", "US").matcher("Íñigo")).toBe(true);
+      expect(getConstraintById("no_e_or_a", "US").matcher("Lætitia")).toBe(false);
+      expect(getConstraintById("contains_rare_letter", "US").matcher("Łukasz")).toBe(true);
+    });
+
+    it("supports configurable vowel and rare-letter predicates per Latin country catalog", () => {
+      const isFrenchVowel = createLowerAsciiCodePredicate("aeiouy");
+      expect(isFrenchVowel("y".charCodeAt(0))).toBe(true);
+      expect(isFrenchVowel("a".charCodeAt(0))).toBe(true);
+      expect(isFrenchVowel("t".charCodeAt(0))).toBe(false);
+
+      const hasNordicRare = createContainsLatinLetterPredicate("qwxz");
+      expect(hasNordicRare("Łukasz")).toBe(true); // contains z
+      expect(hasNordicRare("Weiß")).toBe(true); // contains w
+      expect(hasNordicRare("Søren")).toBe(false);
+    });
+
+    it("drives validateLiveInputWithConstraint copy, separator rules, and maxLetters from normalizer metadata", () => {
+      const euNormalizer = createLatinNormalizer({
+        country: "FR",
+        canonicalMode: "nfc",
+        preserveSeparators: true,
+        minLetters: 2,
+        maxLetters: 20,
+        maxRawLength: 30,
+        scriptLabels: { en: "French", he: "בצרפתית" },
+      });
+      const openConstraint = getConstraintById("none", "US", "en");
+
+      // Empty prompt adapts script label and article
+      const emptyEn = validateLiveInputWithConstraint("", openConstraint, "US", "en", euNormalizer);
+      expect(emptyEn.level).toBe("neutral");
+      expect(emptyEn.message).toBe("Enter a French first name");
+
+      const emptyHe = validateLiveInputWithConstraint("", openConstraint, "US", "he", euNormalizer);
+      expect(emptyHe.level).toBe("neutral");
+      expect(emptyHe.message).toBe("הקלידו שם פרטי בצרפתית");
+
+      // Accented, hyphenated, compound (>15 letters), and non-NFD names pass live validation
+      for (const name of [
+        "Chloé",
+        "José",
+        "Íñigo",
+        "Jean-Luc",
+        "Marie-Antoinette",
+        "Lætitia",
+        "Søren",
+        "Łukasz",
+        "Þór",
+        "Ðorđe",
+        "Weiß",
+      ]) {
+        const validRes = validateLiveInputWithConstraint(
+          name,
+          openConstraint,
+          "US",
+          "en",
+          euNormalizer,
+        );
+        expect(validRes.validSyntax, `validSyntax("${name}")`).toBe(true);
+        expect(validRes.canSubmit, `canSubmit("${name}")`).toBe(true);
+        expect(validRes.message).toContain("Valid French name");
+      }
+
+      // Enforces maxLetters (20 < maxRawLength 30) automatically from metadata
+      const tooManyLetters = validateLiveInputWithConstraint(
+        "A".repeat(21),
+        openConstraint,
+        "US",
+        "en",
+        euNormalizer,
+      );
+      expect(tooManyLetters.validSyntax).toBe(false);
+      expect(tooManyLetters.level).toBe("error");
+      expect(tooManyLetters.message).toBe("Name is too long (max 20 letters)");
+
+      // Invalid chars and malformed separators adapt from metadata
+      const invalidChars = validateLiveInputWithConstraint(
+        "Chloé123",
+        openConstraint,
+        "US",
+        "en",
+        euNormalizer,
+      );
+      expect(invalidChars.validSyntax).toBe(false);
+      expect(invalidChars.message).toBe("Use French letters only (no numbers or symbols)");
+
+      const badSep = validateLiveInputWithConstraint(
+        "Jean--Luc",
+        openConstraint,
+        "US",
+        "en",
+        euNormalizer,
+      );
+      expect(badSep.validSyntax).toBe(false);
+      expect(badSep.message).toBe("Invalid name format — check spaces, hyphens, and apostrophes");
     });
   });
 });
