@@ -16,11 +16,23 @@ import {
   SINGLE_KEY_SHORTCUTS_STORAGE_KEY,
   SOLO_CAREER_STATS_STORAGE_KEY,
   STREAMER_MODE_STORAGE_KEY,
+  TELEMETRY_OPT_OUT_STORAGE_KEY,
   UI_LANG_STORAGE_KEY,
 } from "../storageKeys";
 import { getBrowserStorage, readStorageItem, writeStorageItem } from "./core";
 
 type StoredUiLanguage = "he" | "en";
+
+const readLocalPref = (key: string): string | null =>
+  readStorageItem(getBrowserStorage("localStorage"), key);
+
+const readBoolPref = (key: string): boolean => {
+  const raw = readLocalPref(key);
+  return raw === "true" || raw === "1";
+};
+
+const writeLocalPref = (key: string, value: string): boolean =>
+  writeStorageItem(getBrowserStorage("localStorage"), key, value);
 
 /**
  * Safely reads the persisted UI language preference (`"he"` | `"en"`) from
@@ -28,12 +40,8 @@ type StoredUiLanguage = "he" | "en";
  * Stored independently from `selectedHomeCountry`.
  */
 export function loadUiLanguage(): StoredUiLanguage | null {
-  const storage = getBrowserStorage("localStorage");
-  const raw = readStorageItem(storage, UI_LANG_STORAGE_KEY);
-  if (raw === "he" || raw === "en") {
-    return raw;
-  }
-  return null;
+  const raw = readLocalPref(UI_LANG_STORAGE_KEY);
+  return raw === "he" || raw === "en" ? raw : null;
 }
 
 /**
@@ -41,11 +49,7 @@ export function loadUiLanguage(): StoredUiLanguage | null {
  * to `localStorage`, guarding against private-browsing and quota errors.
  */
 export function saveUiLanguage(locale: StoredUiLanguage): boolean {
-  if (locale !== "he" && locale !== "en") {
-    return false;
-  }
-  const storage = getBrowserStorage("localStorage");
-  return writeStorageItem(storage, UI_LANG_STORAGE_KEY, locale);
+  return (locale === "he" || locale === "en") && writeLocalPref(UI_LANG_STORAGE_KEY, locale);
 }
 
 /**
@@ -54,12 +58,8 @@ export function saveUiLanguage(locale: StoredUiLanguage): boolean {
  * Stored independently from `namesis_ui_lang_v1`.
  */
 export function loadHomeCountry(): GameCountry | null {
-  const storage = getBrowserStorage("localStorage");
-  const raw = readStorageItem(storage, HOME_COUNTRY_STORAGE_KEY);
-  if (isValidGameCountry(raw)) {
-    return raw;
-  }
-  return null;
+  const raw = readLocalPref(HOME_COUNTRY_STORAGE_KEY);
+  return isValidGameCountry(raw) ? raw : null;
 }
 
 /**
@@ -67,11 +67,7 @@ export function loadHomeCountry(): GameCountry | null {
  * to `localStorage`, guarding against private-browsing and quota errors.
  */
 export function saveHomeCountry(country: GameCountry): boolean {
-  if (!isValidGameCountry(country)) {
-    return false;
-  }
-  const storage = getBrowserStorage("localStorage");
-  return writeStorageItem(storage, HOME_COUNTRY_STORAGE_KEY, country);
+  return isValidGameCountry(country) && writeLocalPref(HOME_COUNTRY_STORAGE_KEY, country);
 }
 
 /**
@@ -79,12 +75,8 @@ export function saveHomeCountry(country: GameCountry): boolean {
  * are enabled from `localStorage`. Defaults to `true` when unset, invalid, or storage is blocked.
  */
 export function loadSingleKeyShortcutsEnabled(): boolean {
-  const storage = getBrowserStorage("localStorage");
-  const raw = readStorageItem(storage, SINGLE_KEY_SHORTCUTS_STORAGE_KEY);
-  if (raw === "false" || raw === "0") {
-    return false;
-  }
-  return true;
+  const raw = readLocalPref(SINGLE_KEY_SHORTCUTS_STORAGE_KEY);
+  return raw !== "false" && raw !== "0";
 }
 
 /**
@@ -92,8 +84,7 @@ export function loadSingleKeyShortcutsEnabled(): boolean {
  * guarding against private-browsing and quota errors.
  */
 export function saveSingleKeyShortcutsEnabled(enabled: boolean): boolean {
-  const storage = getBrowserStorage("localStorage");
-  return writeStorageItem(storage, SINGLE_KEY_SHORTCUTS_STORAGE_KEY, enabled ? "true" : "false");
+  return writeLocalPref(SINGLE_KEY_SHORTCUTS_STORAGE_KEY, enabled ? "true" : "false");
 }
 
 /**
@@ -101,9 +92,7 @@ export function saveSingleKeyShortcutsEnabled(enabled: boolean): boolean {
  * Defaults to `false` when unset, invalid, or storage is blocked.
  */
 export function loadHideRoomCodePreference(): boolean {
-  const storage = getBrowserStorage("localStorage");
-  const raw = readStorageItem(storage, STREAMER_MODE_STORAGE_KEY);
-  return raw === "true" || raw === "1";
+  return readBoolPref(STREAMER_MODE_STORAGE_KEY);
 }
 
 /**
@@ -111,8 +100,23 @@ export function loadHideRoomCodePreference(): boolean {
  * guarding against private-browsing and quota errors.
  */
 export function saveHideRoomCodePreference(enabled: boolean): boolean {
-  const storage = getBrowserStorage("localStorage");
-  return writeStorageItem(storage, STREAMER_MODE_STORAGE_KEY, enabled ? "true" : "false");
+  return writeLocalPref(STREAMER_MODE_STORAGE_KEY, enabled ? "true" : "false");
+}
+
+/**
+ * Safely reads whether the player has opted out of first-party telemetry from `localStorage`.
+ * Defaults to `false` when unset, invalid, or storage is blocked.
+ */
+export function loadTelemetryOptOutPreference(): boolean {
+  return readBoolPref(TELEMETRY_OPT_OUT_STORAGE_KEY);
+}
+
+/**
+ * Safely persists the user's telemetry opt-out preference to `localStorage`,
+ * guarding against private-browsing and quota errors.
+ */
+export function saveTelemetryOptOutPreference(optedOut: boolean): boolean {
+  return writeLocalPref(TELEMETRY_OPT_OUT_STORAGE_KEY, optedOut ? "true" : "false");
 }
 
 /**
@@ -120,9 +124,7 @@ export function saveHideRoomCodePreference(enabled: boolean): boolean {
  * from `localStorage`. Defaults to `false` when unset or storage is unavailable.
  */
 export function hasSeenHowToPlay(): boolean {
-  const storage = getBrowserStorage("localStorage");
-  const raw = readStorageItem(storage, HOW_TO_PLAY_SEEN_STORAGE_KEY);
-  return raw === "1" || raw === "true";
+  return readBoolPref(HOW_TO_PLAY_SEEN_STORAGE_KEY);
 }
 
 /**
@@ -130,8 +132,7 @@ export function hasSeenHowToPlay(): boolean {
  * guarding against private-browsing and quota errors.
  */
 export function markHowToPlaySeen(): boolean {
-  const storage = getBrowserStorage("localStorage");
-  return writeStorageItem(storage, HOW_TO_PLAY_SEEN_STORAGE_KEY, "1");
+  return writeLocalPref(HOW_TO_PLAY_SEEN_STORAGE_KEY, "1");
 }
 
 /**
@@ -141,23 +142,16 @@ export function markHowToPlaySeen(): boolean {
  */
 export function hasPriorGameplayHistory(): boolean {
   const storage = getBrowserStorage("localStorage");
-  if (!storage) {
-    return false;
-  }
-
-  const historyKeys: string[] = [
+  if (!storage) return false;
+  return [
     SOLO_CAREER_STATS_STORAGE_KEY,
     DAILY_CHALLENGE_STORAGE_KEY,
     PLAYER_SESSION_STORAGE_KEY,
     HOST_SESSION_STORAGE_KEY,
     PLAYER_PROFILE_STORAGE_KEY,
-  ];
-  for (const country of GAME_COUNTRIES) {
-    historyKeys.push(getSoloCareerStatsStorageKey(country), getDailyChallengeStorageKey(country));
-  }
-
-  return historyKeys.some((key) => {
-    const raw = readStorageItem(storage, key);
-    return raw !== null && raw.trim().length > 0;
-  });
+    ...GAME_COUNTRIES.flatMap((c) => [
+      getSoloCareerStatsStorageKey(c),
+      getDailyChallengeStorageKey(c),
+    ]),
+  ].some((key) => Boolean(readStorageItem(storage, key)?.trim()));
 }

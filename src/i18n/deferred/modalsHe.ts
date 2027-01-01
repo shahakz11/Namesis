@@ -250,6 +250,16 @@ export const deferredModalsHe = {
   "modals.privacy.telemetryTitle": "אבחון תקלות ומדדי ביצועים",
   "modals.privacy.telemetryBody":
     "בגרסאות ייצור, האפליקציה עשויה לשלוח אותות אבחון קלים (/api/telemetry) ומדדי ביצועי טעינה ורשת (/api/rum) כדי לזהות תקלות טעינה ולשפר מהירות. אותות אלה אינם כוללים חשבונות, עוגיות, כינויי שחקנים, קודי חדר או פרמטרי כתובת רגישים — ערכים רגישים מסוננים מראש בצד הדפדפן.",
+  "modals.privacy.telemetryToggleLabel": "אותות אבחון ומדדי ביצועים",
+  "modals.privacy.telemetryToggleDescOn":
+    "אפשור שליחת אותות אבחון תקלות אנונימיים (/api/telemetry) ומדדי ביצועים (/api/rum) כדי לשמור על Namesis מהיר ויציב.",
+  "modals.privacy.telemetryToggleDescOff":
+    "הטלמטריה כבויה. הדפדפן לא ישלח אותות אבחון או מדדי ביצועים, וכל תור טלמטריה ממתין נוקה.",
+  "modals.privacy.telemetryBrowserSignalDesc":
+    "מושבת אוטומטית מכיוון שהדפדפן שלך שולח אות פרטיות Do Not Track (DNT) או Global Privacy Control (GPC).",
+  "modals.privacy.telemetryBrowserSignalBadge": "אות פרטיות דפדפן פעיל",
+  "modals.privacy.telemetryStatusOn": "פעיל",
+  "modals.privacy.telemetryStatusOff": "כבוי",
   "modals.privacy.fontsTitle": "גופנים ובקשות חיצוניות",
   "modals.privacy.fontsBody":
     "האפליקציה טוענת גופנים (Rubik ו-Heebo) מ-Google Fonts (fonts.googleapis.com ו-fonts.gstatic.com). בעת טעינת הגופנים, הדפדפן שולח ל-Google פרטי בקשת HTTP שגרתיים כגון כתובת IP וזיהוי דפדפן.",

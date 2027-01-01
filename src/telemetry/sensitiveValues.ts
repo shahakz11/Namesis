@@ -101,6 +101,16 @@ function collectCheckpointSensitiveValues(target: Set<string>, key: string): voi
 
 export function collectKnownSensitiveStrings(extraSensitiveValues?: readonly string[]): string[] {
   const values = new Set<string>();
+  const addKeys = (
+    obj: Record<string, unknown> | null,
+    keys: readonly string[],
+    minLen: number = MIN_SENSITIVE_VALUE_LENGTH,
+  ): void => {
+    if (!obj) return;
+    for (const key of keys) {
+      addSensitiveValue(values, obj[key], minLen);
+    }
+  };
 
   if (extraSensitiveValues) {
     for (const item of extraSensitiveValues) {
@@ -113,31 +123,25 @@ export function collectKnownSensitiveStrings(extraSensitiveValues?: readonly str
     readStorageSafely(LOCAL_STORAGE, SOLO_NICKNAME_KEY),
     MIN_SENSITIVE_NICKNAME_LENGTH,
   );
-
-  const profile = readJsonObject(LOCAL_STORAGE, PLAYER_PROFILE_KEY);
-  if (profile) {
-    addSensitiveValue(values, profile["nickname"], MIN_SENSITIVE_NICKNAME_LENGTH);
-  }
+  addKeys(
+    readJsonObject(LOCAL_STORAGE, PLAYER_PROFILE_KEY),
+    ["nickname"],
+    MIN_SENSITIVE_NICKNAME_LENGTH,
+  );
 
   for (const kind of [LOCAL_STORAGE, SESSION_STORAGE] as const) {
-    const playerSession = readJsonObject(kind, PLAYER_SESSION_KEY);
-    if (playerSession) {
-      addSensitiveValue(values, playerSession["nickname"], MIN_SENSITIVE_NICKNAME_LENGTH);
-      addSensitiveValue(values, playerSession["reconnectToken"]);
-      addSensitiveValue(values, playerSession["roomCode"]);
-    }
+    const session = readJsonObject(kind, PLAYER_SESSION_KEY);
+    addKeys(session, ["nickname"], MIN_SENSITIVE_NICKNAME_LENGTH);
+    addKeys(session, ["reconnectToken", "roomCode"]);
   }
 
   const hostSession = readJsonObject(LOCAL_STORAGE, HOST_SESSION_KEY);
-  if (hostSession) {
-    addSensitiveValue(values, hostSession["hostNickname"], MIN_SENSITIVE_NICKNAME_LENGTH);
-    addSensitiveValue(values, hostSession["relayHostToken"]);
-    addSensitiveValue(values, hostSession["roomCode"]);
-    const tokenMap = hostSession["playerReconnectTokens"];
-    if (isPlainObject(tokenMap)) {
-      for (const token of Object.values(tokenMap)) {
-        addSensitiveValue(values, token);
-      }
+  addKeys(hostSession, ["hostNickname"], MIN_SENSITIVE_NICKNAME_LENGTH);
+  addKeys(hostSession, ["relayHostToken", "roomCode"]);
+  const tokenMap = hostSession?.["playerReconnectTokens"];
+  if (isPlainObject(tokenMap)) {
+    for (const token of Object.values(tokenMap)) {
+      addSensitiveValue(values, token);
     }
   }
 

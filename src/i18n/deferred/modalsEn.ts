@@ -258,6 +258,16 @@ export const deferredModalsEn = {
   "modals.privacy.telemetryTitle": "Diagnostics & Performance Beacons",
   "modals.privacy.telemetryBody":
     "In production builds, the app may send lightweight boot/error diagnostics (/api/telemetry) and Core Web Vitals or chunk-load performance beacons (/api/rum) to detect crashes and improve speed. These beacons contain no accounts, cookies, player nicknames, room codes, or raw query strings — sensitive values are redacted client-side before sending.",
+  "modals.privacy.telemetryToggleLabel": "Diagnostics & performance beacons",
+  "modals.privacy.telemetryToggleDescOn":
+    "Allow anonymous error diagnostics (/api/telemetry) and performance metrics (/api/rum) to help keep Namesis fast and reliable.",
+  "modals.privacy.telemetryToggleDescOff":
+    "Telemetry is off. Your browser will not send diagnostics or performance beacons, and any queued telemetry has been cleared.",
+  "modals.privacy.telemetryBrowserSignalDesc":
+    "Disabled automatically because your browser sends a Do Not Track (DNT) or Global Privacy Control (GPC) privacy signal.",
+  "modals.privacy.telemetryBrowserSignalBadge": "Browser privacy signal active",
+  "modals.privacy.telemetryStatusOn": "On",
+  "modals.privacy.telemetryStatusOff": "Off",
   "modals.privacy.fontsTitle": "Fonts & External Requests",
   "modals.privacy.fontsBody":
     "The page loads typography (Rubik and Heebo) from Google Fonts (fonts.googleapis.com and fonts.gstatic.com). When loading fonts, your browser sends standard HTTP request metadata such as IP address and user-agent to Google.",

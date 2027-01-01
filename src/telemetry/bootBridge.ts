@@ -30,6 +30,7 @@ import {
   type TelemetryPayloadBase,
   VALID_TELEMETRY_APP_PHASES,
 } from "../../shared/telemetry.js";
+import { isTelemetryAllowed, registerTelemetryBufferClearHook } from "./privacy";
 import {
   getRumScreenPhase,
   getTelemetrySessionId,
@@ -88,6 +89,10 @@ const bootQueue: BootTelemetryQueueEntry[] = [];
 const pendingDiagnosticRegistrations = new Set<PendingDiagnosticTelemetryRegistration>();
 const fallbackSentFingerprints = new Set<string>();
 
+registerTelemetryBufferClearHook(() => {
+  bootQueue.length = 0;
+});
+
 type ErrorReporterModule = {
   readonly reportClientError: ErrorReporterBridgeHandler;
 };
@@ -115,61 +120,33 @@ function safeReadStringProp(obj: Record<string, unknown>, key: string): string {
 
 export function classifyErrorKind(err: unknown): string {
   try {
-    const name =
-      err instanceof Error
-        ? err.name
-        : err && typeof err === "object"
-          ? safeReadStringProp(err as Record<string, unknown>, "name")
-          : "";
-    const message =
-      err instanceof Error
+    const isErr = err instanceof Error;
+    const isObj = Boolean(err) && typeof err === "object";
+    const lowerName = (
+      isErr ? err.name : isObj ? safeReadStringProp(err as Record<string, unknown>, "name") : ""
+    ).toLowerCase();
+    const lowerMessage = (
+      isErr
         ? err.message
         : typeof err === "string"
           ? err
-          : err && typeof err === "object"
+          : isObj
             ? safeReadStringProp(err as Record<string, unknown>, "message")
-            : "";
+            : ""
+    ).toLowerCase();
 
-    const lowerName = name.toLowerCase();
-    const lowerMessage = message.toLowerCase();
-
-    if (lowerName === "aborterror" || lowerMessage.includes("abort")) {
-      return "abort";
-    }
-    if (lowerName === "timeouterror" || lowerMessage.includes("timeout")) {
-      return "timeout";
-    }
-    if (lowerName === "quotaexceedederror" || lowerMessage.includes("quota")) {
-      return "quota";
-    }
-    if (lowerName === "securityerror") {
-      return "security";
-    }
-    if (lowerName === "syntaxerror") {
-      return "syntax";
-    }
+    if (lowerName === "aborterror" || lowerMessage.includes("abort")) return "abort";
+    if (lowerName === "timeouterror" || lowerMessage.includes("timeout")) return "timeout";
+    if (lowerName === "quotaexceedederror" || lowerMessage.includes("quota")) return "quota";
+    if (lowerName === "securityerror") return "security";
+    if (lowerName === "syntaxerror") return "syntax";
     if (
-      lowerName === "typeerror" &&
-      (lowerMessage.includes("fetch") ||
-        lowerMessage.includes("network") ||
-        lowerMessage.includes("offline") ||
-        lowerMessage.includes("load failed"))
+      /network|failed to fetch|offline|econnrefused|enotfound/.test(lowerMessage) ||
+      (lowerName === "typeerror" && /fetch|load failed/.test(lowerMessage))
     ) {
       return "network";
     }
-    if (
-      lowerMessage.includes("network") ||
-      lowerMessage.includes("failed to fetch") ||
-      lowerMessage.includes("offline") ||
-      lowerMessage.includes("econnrefused") ||
-      lowerMessage.includes("enotfound")
-    ) {
-      return "network";
-    }
-    if (lowerName === "typeerror") {
-      return "type";
-    }
-    return "unknown";
+    return lowerName === "typeerror" ? "type" : "unknown";
   } catch {
     // benign-catch: error classification must never throw
     return "unknown";
@@ -183,16 +160,16 @@ function enqueueBootTelemetry(entry: BootTelemetryQueueEntry): void {
   bootQueue.push(entry);
 }
 
-function drainBootQueueByPredicate<T extends BootTelemetryQueueEntry>(
-  predicate: (entry: BootTelemetryQueueEntry) => entry is T,
-): T[] {
-  const matched: T[] = [];
+function drainBootQueueByKinds<K extends BootTelemetryQueueEntry["kind"]>(
+  ...kinds: readonly K[]
+): Array<Extract<BootTelemetryQueueEntry, { kind: K }>> {
+  const matched: Array<Extract<BootTelemetryQueueEntry, { kind: K }>> = [];
   let writeIdx = 0;
   for (let i = 0; i < bootQueue.length; i += 1) {
     const entry = bootQueue[i];
     if (!entry) continue;
-    if (predicate(entry)) {
-      matched.push(entry);
+    if ((kinds as readonly string[]).includes(entry.kind)) {
+      matched.push(entry as Extract<BootTelemetryQueueEntry, { kind: K }>);
     } else {
       bootQueue[writeIdx] = entry;
       writeIdx += 1;
@@ -203,49 +180,26 @@ function drainBootQueueByPredicate<T extends BootTelemetryQueueEntry>(
 }
 
 function resolveFallbackRelease(override?: string): string {
-  try {
-    const candidate =
-      override ??
-      (typeof __NAMESIS_RELEASE__ === "string" ? __NAMESIS_RELEASE__ : undefined) ??
-      "dev";
-    const trimmed = candidate.trim();
-    if (SAFE_RELEASE_REGEX.test(trimmed)) {
-      return trimmed;
-    }
-  } catch {
-    // benign-catch: fallback release resolution must never throw
-  }
-  return "dev";
+  const candidate =
+    override ?? (typeof __NAMESIS_RELEASE__ === "string" ? __NAMESIS_RELEASE__ : "dev");
+  const trimmed = candidate.trim();
+  return SAFE_RELEASE_REGEX.test(trimmed) ? trimmed : "dev";
 }
 
 function resolveFallbackPath(): string {
-  try {
-    const rawPath =
-      typeof window !== "undefined" &&
-      window.location &&
-      typeof window.location.pathname === "string"
-        ? window.location.pathname
-        : "/";
-    return scrubTelemetryPath(rawPath);
-  } catch {
-    // benign-catch: fallback path resolution must never throw
-    return "/";
-  }
+  const rawPath =
+    typeof window !== "undefined" && typeof window.location?.pathname === "string"
+      ? window.location.pathname
+      : "/";
+  return scrubTelemetryPath(rawPath);
 }
 
 function resolveFallbackPhase(override?: TelemetryAppPhase): TelemetryAppPhase {
   if (override && VALID_TELEMETRY_APP_PHASES.has(override)) {
     return override;
   }
-  try {
-    const phase = getRumScreenPhase();
-    if (VALID_TELEMETRY_APP_PHASES.has(phase)) {
-      return phase;
-    }
-  } catch {
-    // benign-catch: fallback phase resolution must never throw
-  }
-  return "unknown";
+  const phase = getRumScreenPhase();
+  return VALID_TELEMETRY_APP_PHASES.has(phase) ? phase : "unknown";
 }
 
 function extractFallbackErrorDetails(input: ReportClientErrorInput): {
@@ -275,25 +229,23 @@ function extractFallbackErrorDetails(input: ReportClientErrorInput): {
   }
 
   if (!name) {
-    if (input.kind === "preload_error") {
-      name = "PreloadError";
-    } else if (input.kind === "boot_timeout") {
-      name = "BootTimeoutError";
-    } else if (input.kind === "unhandledrejection") {
-      name = "UnhandledRejection";
-    } else {
-      name = "Error";
-    }
+    name =
+      input.kind === "preload_error"
+        ? "PreloadError"
+        : input.kind === "boot_timeout"
+          ? "BootTimeoutError"
+          : input.kind === "unhandledrejection"
+            ? "UnhandledRejection"
+            : "Error";
   }
 
   if (!message) {
-    if (input.kind === "preload_error") {
-      message = "Vite chunk preload error";
-    } else if (input.kind === "boot_timeout") {
-      message = "Client failed to mount within 5000ms";
-    } else {
-      message = name;
-    }
+    message =
+      input.kind === "preload_error"
+        ? "Vite chunk preload error"
+        : input.kind === "boot_timeout"
+          ? "Client failed to mount within 5000ms"
+          : name;
   }
 
   if (!stack && typeof input.filename === "string" && input.filename.trim().length > 0) {
@@ -305,6 +257,9 @@ function extractFallbackErrorDetails(input: ReportClientErrorInput): {
 
 function sendInlineClientErrorBeacon(input: ReportClientErrorInput): boolean {
   try {
+    if (!isTelemetryAllowed()) {
+      return false;
+    }
     if (fallbackBeaconCount >= MAX_FALLBACK_BEACONS_PER_SESSION) {
       return false;
     }
@@ -367,11 +322,7 @@ export function loadErrorReporterModule(): Promise<void> {
       })
       .catch(() => {
         // benign-catch: error telemetry chunk failure falls back to inline beacons without throwing
-        const queuedErrors = drainBootQueueByPredicate(
-          (entry): entry is Extract<BootTelemetryQueueEntry, { kind: "error" }> =>
-            entry.kind === "error",
-        );
-        for (const item of queuedErrors) {
+        for (const item of drainBootQueueByKinds("error")) {
           sendInlineClientErrorBeacon(item.input);
         }
       })
@@ -494,11 +445,7 @@ export function attachDiagnosticsModule(handlers: DiagnosticsBridgeHandlers): vo
     }
   }
 
-  const queuedDiagnostics = drainBootQueueByPredicate(
-    (entry): entry is Extract<BootTelemetryQueueEntry, { kind: "diagnostic" }> =>
-      entry.kind === "diagnostic",
-  );
-  for (const item of queuedDiagnostics) {
+  for (const item of drainBootQueueByKinds("diagnostic")) {
     try {
       handlers.reportDiagnostic(item.scope, item.err, item.context);
     } catch {
@@ -510,10 +457,7 @@ export function attachDiagnosticsModule(handlers: DiagnosticsBridgeHandlers): vo
 export function attachErrorReporterModule(handler: ErrorReporterBridgeHandler): void {
   errorReporterHandler = handler;
 
-  const queuedErrors = drainBootQueueByPredicate(
-    (entry): entry is Extract<BootTelemetryQueueEntry, { kind: "error" }> => entry.kind === "error",
-  );
-  for (const item of queuedErrors) {
+  for (const item of drainBootQueueByKinds("error")) {
     try {
       handler(item.input);
     } catch {
@@ -534,10 +478,7 @@ function restoreRumScreenPhase(phase: RumScreenPhase): void {
 export function flushRumBootQueue(): void {
   rumHydrated = true;
   const latestPhase = getRumScreenPhase();
-  const queuedRumEntries = drainBootQueueByPredicate(
-    (entry): entry is Extract<BootTelemetryQueueEntry, { kind: "rumPhase" | "chunkLoad" }> =>
-      entry.kind === "rumPhase" || entry.kind === "chunkLoad",
-  );
+  const queuedRumEntries = drainBootQueueByKinds("rumPhase", "chunkLoad");
   if (queuedRumEntries.length === 0) {
     return;
   }
@@ -559,10 +500,7 @@ export function flushRumBootQueue(): void {
 
 export function __resetRumBootQueueForTests(): void {
   rumHydrated = false;
-  drainBootQueueByPredicate(
-    (entry): entry is Extract<BootTelemetryQueueEntry, { kind: "rumPhase" | "chunkLoad" }> =>
-      entry.kind === "rumPhase" || entry.kind === "chunkLoad",
-  );
+  drainBootQueueByKinds("rumPhase", "chunkLoad");
 }
 
 export function __setErrorReporterImporterForTests(

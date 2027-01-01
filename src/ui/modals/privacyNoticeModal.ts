@@ -7,6 +7,11 @@
 
 import { ExternalLink, ShieldCheck } from "lucide";
 import { t } from "@/i18n";
+import {
+  loadTelemetryOptOutPreference,
+  saveTelemetryOptOutPreference,
+} from "@/network/storage/preferences";
+import { clearTelemetryBuffers, isBrowserPrivacySignalEnabled } from "@/telemetry/privacy";
 import { el, icon } from "../dom";
 import type { ModalHandle } from "../exitConfirmDialog";
 import { createAccessibleDialog } from "./dialog";
@@ -29,6 +34,145 @@ export function openPrivacyNoticeModal(
     className: "text-sm text-slate-200 leading-relaxed mb-3",
     text: t("modals.privacy.intro"),
   });
+
+  const browserSignalActive = isBrowserPrivacySignalEnabled();
+  let telemetryEnabled = !browserSignalActive && !loadTelemetryOptOutPreference();
+
+  const switchLabelId = "privacy-telemetry-toggle-label";
+  const switchDescId = "privacy-telemetry-toggle-desc";
+
+  const getTelemetryDesc = (): string => {
+    if (browserSignalActive) {
+      return t("modals.privacy.telemetryBrowserSignalDesc");
+    }
+    return t(
+      telemetryEnabled
+        ? "modals.privacy.telemetryToggleDescOn"
+        : "modals.privacy.telemetryToggleDescOff",
+    );
+  };
+
+  const getBadgeClass = (): string =>
+    browserSignalActive
+      ? "inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-semibold bg-slate-900/75 border border-amber-400/50 text-amber-200"
+      : telemetryEnabled
+        ? "inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-semibold bg-emerald-400/20 border border-slate-700/70 text-emerald-300"
+        : "inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-semibold bg-slate-800 border border-slate-600 text-slate-200";
+
+  const statusBadge = el("span", {
+    id: "privacy-telemetry-status-badge",
+    className: getBadgeClass(),
+    text: browserSignalActive
+      ? t("modals.privacy.telemetryBrowserSignalBadge")
+      : t(
+          telemetryEnabled
+            ? "modals.privacy.telemetryStatusOn"
+            : "modals.privacy.telemetryStatusOff",
+        ),
+    dataset: {
+      telemetryStatus: browserSignalActive ? "browser-signal" : telemetryEnabled ? "on" : "off",
+    },
+  });
+
+  const switchDescEl = el("p", {
+    id: switchDescId,
+    className: "text-xs sm:text-sm text-slate-300 leading-relaxed mt-1",
+    text: getTelemetryDesc(),
+  });
+
+  const switchThumb = el("span", {
+    className: `inline-block w-5 h-5 rounded-full bg-white shadow transition-transform duration-200 ${telemetryEnabled ? "rtl:-translate-x-5 ltr:translate-x-5" : "translate-x-0"}`,
+    attrs: { "aria-hidden": "true" },
+  });
+
+  const switchTrack = el(
+    "span",
+    {
+      className:
+        "namesis-switch-track w-11 h-6 rounded-full inline-flex items-center justify-start transition-colors shrink-0",
+      attrs: { "aria-hidden": "true" },
+      dataset: { switchTrack: "true", checked: String(telemetryEnabled) },
+    },
+    switchThumb,
+  );
+
+  const switchBtn = el(
+    "button",
+    {
+      id: "btn-toggle-telemetry",
+      className: `min-h-[44px] min-w-[44px] -me-1 px-1 inline-flex items-center justify-center rounded-xl focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-300 shrink-0 ${browserSignalActive ? "opacity-60 cursor-not-allowed" : "cursor-pointer"}`,
+      attrs: {
+        type: "button",
+        role: "switch",
+        "aria-checked": String(telemetryEnabled),
+        "aria-labelledby": switchLabelId,
+        "aria-describedby": switchDescId,
+        ...(browserSignalActive ? { "aria-disabled": "true", disabled: true } : {}),
+      },
+    },
+    switchTrack,
+  );
+
+  const syncToggleUi = (): void => {
+    switchBtn.setAttribute("aria-checked", String(telemetryEnabled));
+    switchTrack.dataset.checked = String(telemetryEnabled);
+    switchThumb.className = `inline-block w-5 h-5 rounded-full bg-white shadow transition-transform duration-200 ${telemetryEnabled ? "rtl:-translate-x-5 ltr:translate-x-5" : "translate-x-0"}`;
+    switchDescEl.textContent = getTelemetryDesc();
+    statusBadge.textContent = browserSignalActive
+      ? t("modals.privacy.telemetryBrowserSignalBadge")
+      : t(
+          telemetryEnabled
+            ? "modals.privacy.telemetryStatusOn"
+            : "modals.privacy.telemetryStatusOff",
+        );
+    statusBadge.className = getBadgeClass();
+    statusBadge.dataset.telemetryStatus = browserSignalActive
+      ? "browser-signal"
+      : telemetryEnabled
+        ? "on"
+        : "off";
+  };
+
+  switchBtn.addEventListener("click", () => {
+    if (browserSignalActive) {
+      return;
+    }
+    telemetryEnabled = !telemetryEnabled;
+    saveTelemetryOptOutPreference(!telemetryEnabled);
+    if (!telemetryEnabled) {
+      clearTelemetryBuffers();
+    }
+    syncToggleUi();
+  });
+
+  const telemetryControlCard = el(
+    "section",
+    {
+      id: "privacy-telemetry-control",
+      className: `rounded-2xl px-3.5 py-3 mb-3 flex items-start justify-between gap-3 bg-slate-900/80 border ${
+        browserSignalActive ? "border-amber-400/50" : "border-indigo-400/25"
+      }`,
+      dataset: {
+        browserPrivacySignal: String(browserSignalActive),
+      },
+    },
+    el(
+      "div",
+      { className: "min-w-0 flex-1" },
+      el(
+        "div",
+        { className: "flex flex-wrap items-center gap-2" },
+        el("h3", {
+          id: switchLabelId,
+          className: "font-bold text-white text-sm sm:text-base",
+          text: t("modals.privacy.telemetryToggleLabel"),
+        }),
+        statusBadge,
+      ),
+      switchDescEl,
+    ),
+    switchBtn,
+  );
 
   const sections: ReadonlyArray<{ title: string; body: string }> = [
     {
@@ -94,7 +238,7 @@ export function openPrivacyNoticeModal(
     icon(ExternalLink, "w-4 h-4 shrink-0"),
   );
 
-  const body = el("div", {}, intro, sectionList, standaloneLink);
+  const body = el("div", {}, intro, telemetryControlCard, sectionList, standaloneLink);
 
   let handle!: ModalHandle;
   const closeBtn = el("button", {
