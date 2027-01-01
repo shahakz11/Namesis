@@ -1,175 +1,77 @@
-import { type ChildProcess, spawn } from "node:child_process";
-import { existsSync } from "node:fs";
-import { createServer } from "node:net";
-import { resolve } from "node:path";
-import { setTimeout as delay } from "node:timers/promises";
 import type { Page } from "@playwright/test";
-import { SHARED_DATASET_CACHE_NAME } from "../src/data/countryDatasetManifest";
-import { createMonitoredContext, expect, test } from "./helpers";
+import type { GameCountry } from "../shared/countries";
+import {
+  SHARED_DATASET_CACHE_NAME,
+  SHARED_INSIGHTS_CACHE_NAME,
+} from "../src/data/countryDatasetManifest";
+import {
+  createMonitoredContext,
+  expect,
+  getCountryInsightsShardPattern,
+  getCountryNamesDbAssetMatchers,
+  IL_NAMES_DB_ASSET_PATTERN,
+  test,
+} from "./helpers";
 
-const REPO_ROOT = resolve(import.meta.dirname, "..");
-const DIST_INDEX = resolve(REPO_ROOT, "dist", "index.html");
-const DIST_SW = resolve(REPO_ROOT, "dist", "sw.js");
-const SERVER_ENTRY = resolve(REPO_ROOT, "dist-server", "server", "index.js");
+const PRIVACY_CACHE_NAME = "namesis-privacy-page-v1";
 
-const SERVER_READY_RETRIES = 40;
-const SERVER_READY_DELAY_MS = 250;
-const SERVER_SHUTDOWN_GRACE_MS = 3_000;
-
-interface RunningProductionServer {
-  readonly baseUrl: string;
-  readonly stop: () => Promise<void>;
+interface ConsoleErrorTracker {
+  readonly consoleErrors: string[];
+  setOffline(offline: boolean): void;
+  setAllowOfflineHealthError(allow: boolean): void;
 }
 
-async function allocateEphemeralPort(host = "127.0.0.1"): Promise<number> {
-  return await new Promise<number>((resolvePort, rejectPort) => {
-    const probe = createServer();
-    probe.unref();
-    probe.once("error", rejectPort);
-    probe.listen(0, host, () => {
-      const addr = probe.address();
-      if (!addr || typeof addr === "string") {
-        probe.close(() => {
-          rejectPort(new Error("Failed to determine ephemeral TCP port"));
-        });
+function attachConsoleErrorTracker(page: Page): ConsoleErrorTracker {
+  const consoleErrors: string[] = [];
+  let isOffline = false;
+  let allowExpectedOfflineHealthConsoleError = false;
+
+  page.on("console", (message) => {
+    if (message.type() !== "error") return;
+    const text = message.text();
+    const locationUrl = message.location().url;
+    if (text.startsWith("Failed to load resource:")) {
+      if (/\/assets\/name-insights-[a-z]+-shard-\d+/i.test(locationUrl)) {
         return;
       }
-      const { port } = addr;
-      probe.close((closeErr) => {
-        if (closeErr) {
-          rejectPort(closeErr);
-          return;
-        }
-        resolvePort(port);
-      });
-    });
-  });
-}
-
-async function terminateChildProcess(child: ChildProcess): Promise<void> {
-  if (child.exitCode !== null || child.signalCode !== null) {
-    return;
-  }
-
-  await new Promise<void>((resolveExit) => {
-    let settled = false;
-    const finish = (): void => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(forceKillTimer);
-      resolveExit();
-    };
-
-    child.once("exit", finish);
-    child.once("close", finish);
-
-    const forceKillTimer = setTimeout(() => {
-      if (child.exitCode === null && child.signalCode === null) {
-        try {
-          child.kill("SIGKILL");
-        } catch {
-          // benign-catch: child process may have exited between check and kill
-        }
+      if (isOffline && /\/assets\/nameInsights(?:Card)?-[^/]+\.js$/i.test(locationUrl)) {
+        return;
       }
-      finish();
-    }, SERVER_SHUTDOWN_GRACE_MS);
-    forceKillTimer.unref();
-
-    try {
-      child.kill("SIGTERM");
-    } catch {
-      // benign-catch: child process may already have exited
-      finish();
+      if (isOffline && /\/assets\/canvas-confetti-[^/]+\.js$/i.test(locationUrl)) {
+        return;
+      }
+      if (isOffline && /\/api\/telemetry(?:[?#]|$)/.test(locationUrl)) {
+        return;
+      }
+      if (allowExpectedOfflineHealthConsoleError && /\/api\/health(?:[?#]|$)/.test(locationUrl)) {
+        return;
+      }
     }
+    consoleErrors.push(locationUrl ? `${text} (${locationUrl})` : text);
   });
-}
 
-async function startProductionServer(): Promise<RunningProductionServer> {
-  for (const requiredPath of [DIST_INDEX, DIST_SW, SERVER_ENTRY]) {
-    if (!existsSync(requiredPath)) {
-      throw new Error(
-        `Missing production build artifact at ${requiredPath}. Run "npm run build" before running E2E tests.`,
-      );
-    }
-  }
-
-  const port = await allocateEphemeralPort("127.0.0.1");
-  const baseUrl = `http://127.0.0.1:${port}`;
-
-  let stdoutBuffer = "";
-  let stderrBuffer = "";
-  const processState: {
-    spawnError: Error | null;
-    exitInfo: { code: number | null; signal: NodeJS.Signals | null } | null;
-  } = {
-    spawnError: null,
-    exitInfo: null,
-  };
-
-  const child = spawn(process.execPath, [SERVER_ENTRY], {
-    cwd: REPO_ROOT,
-    env: {
-      ...process.env,
-      PORT: String(port),
+  return {
+    consoleErrors,
+    setOffline(offline: boolean): void {
+      isOffline = offline;
     },
-    stdio: ["ignore", "pipe", "pipe"],
-  });
-
-  child.stdout?.on("data", (chunk: Buffer) => {
-    stdoutBuffer = (stdoutBuffer + chunk.toString("utf8")).slice(-4_000);
-  });
-  child.stderr?.on("data", (chunk: Buffer) => {
-    stderrBuffer = (stderrBuffer + chunk.toString("utf8")).slice(-4_000);
-  });
-  child.once("error", (err) => {
-    processState.spawnError = err;
-  });
-  child.once("exit", (code, signal) => {
-    processState.exitInfo = { code, signal };
-  });
-
-  const formatLogs = (): string => {
-    const parts: string[] = [];
-    if (stderrBuffer.trim()) parts.push(`stderr:\n${stderrBuffer.trim()}`);
-    if (stdoutBuffer.trim()) parts.push(`stdout:\n${stdoutBuffer.trim()}`);
-    return parts.length > 0 ? `\n${parts.join("\n")}` : "";
+    setAllowOfflineHealthError(allow: boolean): void {
+      allowExpectedOfflineHealthConsoleError = allow;
+    },
   };
+}
 
-  for (let attempt = 1; attempt <= SERVER_READY_RETRIES; attempt += 1) {
-    if (processState.spawnError) {
-      await terminateChildProcess(child);
-      throw new Error(`Failed to spawn server: ${processState.spawnError.message}${formatLogs()}`);
+async function getCacheSnapshot(page: Page): Promise<Record<string, string[]>> {
+  return await page.evaluate(async () => {
+    const names = await caches.keys();
+    const entriesByCache: Record<string, string[]> = {};
+    for (const name of names) {
+      const cache = await caches.open(name);
+      const requests = await cache.keys();
+      entriesByCache[name] = requests.map((req) => new URL(req.url).pathname);
     }
-    if (processState.exitInfo !== null) {
-      throw new Error(
-        `Server exited prematurely (code=${String(processState.exitInfo.code)}, signal=${String(processState.exitInfo.signal)})${formatLogs()}`,
-      );
-    }
-
-    try {
-      const response = await fetch(`${baseUrl}/api/health`, {
-        signal: AbortSignal.timeout(2_000),
-      });
-      if (response.ok) {
-        const body = (await response.json()) as { ok?: unknown; status?: unknown };
-        if (body.ok === true && body.status === "ok") {
-          return {
-            baseUrl,
-            stop: async () => {
-              await terminateChildProcess(child);
-            },
-          };
-        }
-      }
-    } catch {
-      // benign-catch: retry until the server finishes binding to the ephemeral port
-    }
-
-    await delay(SERVER_READY_DELAY_MS);
-  }
-
-  await terminateChildProcess(child);
-  throw new Error(`Server at ${baseUrl} did not become healthy in time.${formatLogs()}`);
+    return entriesByCache;
+  });
 }
 
 async function waitForActivatedControllingServiceWorker(page: Page): Promise<string> {
@@ -214,6 +116,22 @@ async function waitForActivatedControllingServiceWorker(page: Page): Promise<str
   return readyState.controllerScriptUrl ?? "";
 }
 
+async function waitForIdleWindowSettled(page: Page): Promise<void> {
+  await page.evaluate(
+    () =>
+      new Promise<void>((resolve) => {
+        const finish = (): void => {
+          requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
+        };
+        if (typeof window.requestIdleCallback === "function") {
+          window.requestIdleCallback(finish);
+          return;
+        }
+        finish();
+      }),
+  );
+}
+
 async function waitForOfflinePackWarmed(page: Page): Promise<string[]> {
   await expect
     .poll(
@@ -251,6 +169,47 @@ async function waitForOfflinePackWarmed(page: Page): Promise<string[]> {
       return true;
     });
   });
+}
+
+async function selectHomeCountry(page: Page, country: GameCountry): Promise<void> {
+  const trigger = page.locator("#btn-home-country-trigger");
+  await expect(trigger).toBeVisible();
+  await trigger.click();
+  const option = page.locator(`#btn-home-country-${country}`);
+  await expect(option).toBeVisible();
+  await option.click();
+  await expect(trigger).toHaveAttribute("data-home-country", country);
+}
+
+async function waitForCountryDatasetCached(page: Page, country: GameCountry): Promise<void> {
+  const matchers = getCountryNamesDbAssetMatchers(country);
+  await expect
+    .poll(
+      async () => {
+        const snapshot = await getCacheSnapshot(page);
+        const datasetPaths = snapshot[SHARED_DATASET_CACHE_NAME] ?? [];
+        return (
+          datasetPaths.some((pathname) => matchers.chunkPattern.test(pathname)) &&
+          datasetPaths.some((pathname) => matchers.binaryPattern.test(pathname))
+        );
+      },
+      { timeout: 30_000, intervals: [250, 500, 1_000] },
+    )
+    .toBe(true);
+}
+
+async function waitForCountryInsightsShardCached(page: Page, country: GameCountry): Promise<void> {
+  const shardPattern = getCountryInsightsShardPattern(country);
+  await expect
+    .poll(
+      async () => {
+        const snapshot = await getCacheSnapshot(page);
+        const insightPaths = snapshot[SHARED_INSIGHTS_CACHE_NAME] ?? [];
+        return insightPaths.some((pathname) => shardPattern.test(pathname));
+      },
+      { timeout: 25_000, intervals: [250, 500, 1_000] },
+    )
+    .toBe(true);
 }
 
 async function exitGameToHome(page: Page): Promise<void> {
@@ -315,61 +274,24 @@ async function fetchHealthFromPage(page: Page): Promise<{
 test.describe("Offline PWA reload E2E", () => {
   test.describe.configure({ timeout: 90_000 });
 
-  let server: RunningProductionServer;
-
-  test.beforeAll(async () => {
-    server = await startProductionServer();
-  });
-
-  test.afterAll(async () => {
-    if (server) {
-      await server.stop();
-    }
-  });
-
   test("activates service worker, warms caches, reloads offline for Solo & Daily, and never intercepts /api/health", async ({
     browser,
+    baseURL,
   }) => {
     const { context, telemetry } = await createMonitoredContext(
       browser,
       {
+        baseURL,
         serviceWorkers: "allow",
       },
       "offline-pwa-reload",
     );
     const page = await context.newPage();
-
-    const consoleErrors: string[] = [];
-    let isOffline = false;
-    let allowExpectedOfflineHealthConsoleError = false;
-
-    page.on("console", (message) => {
-      if (message.type() !== "error") return;
-      const text = message.text();
-      const locationUrl = message.location().url;
-      if (text.startsWith("Failed to load resource:")) {
-        if (/\/assets\/name-insights-[a-z]+-shard-\d+/i.test(locationUrl)) {
-          return;
-        }
-        if (isOffline && /\/assets\/nameInsights(?:Card)?-[^/]+\.js$/i.test(locationUrl)) {
-          return;
-        }
-        if (isOffline && /\/assets\/canvas-confetti-[^/]+\.js$/i.test(locationUrl)) {
-          return;
-        }
-        if (isOffline && /\/api\/telemetry(?:[?#]|$)/.test(locationUrl)) {
-          return;
-        }
-        if (allowExpectedOfflineHealthConsoleError && /\/api\/health(?:[?#]|$)/.test(locationUrl)) {
-          return;
-        }
-      }
-      consoleErrors.push(locationUrl ? `${text} (${locationUrl})` : text);
-    });
+    const consoleTracker = attachConsoleErrorTracker(page);
 
     try {
-      // 1. Load production app on http://127.0.0.1:<ephemeral-port> and verify online /api/health
-      await page.goto(`${server.baseUrl}/`, { waitUntil: "load" });
+      // 1. Load production app on the shared Playwright server and verify online /api/health
+      await page.goto("/", { waitUntil: "load" });
       await expect(page.locator("#btn-solo-quick-play")).toBeVisible();
       await expect(page.locator("#btn-daily-challenge")).toBeVisible();
 
@@ -387,25 +309,15 @@ test.describe("Offline PWA reload E2E", () => {
 
       // 3. Wait for idle background warming of the Solo + Daily offline pack WITHOUT prior online play
       const warmedPackUrls = await waitForOfflinePackWarmed(page);
-      expect(
-        warmedPackUrls.some((pathname) => /\/assets\/names-db-(?!us-)[^/]+\.js$/i.test(pathname)),
-      ).toBe(true);
+      expect(warmedPackUrls.some((pathname) => IL_NAMES_DB_ASSET_PATTERN.test(pathname))).toBe(
+        true,
+      );
       expect(
         warmedPackUrls.some((pathname) => /\/assets\/sessionController-[^/]+\.js$/i.test(pathname)),
       ).toBe(true);
 
       // 4. Inspect real CacheStorage before going offline
-      const cacheSnapshot = await page.evaluate(async () => {
-        const names = await caches.keys();
-        const entriesByCache: Record<string, string[]> = {};
-        for (const name of names) {
-          const cache = await caches.open(name);
-          const requests = await cache.keys();
-          entriesByCache[name] = requests.map((req) => new URL(req.url).pathname);
-        }
-        return entriesByCache;
-      });
-
+      const cacheSnapshot = await getCacheSnapshot(page);
       const cacheNames = Object.keys(cacheSnapshot);
       expect(cacheNames.some((name) => name.startsWith("namesis-offline-pack-"))).toBe(false);
 
@@ -434,9 +346,9 @@ test.describe("Offline PWA reload E2E", () => {
       );
 
       const ilNamesCacheUrls = cacheSnapshot[SHARED_DATASET_CACHE_NAME] ?? [];
-      expect(
-        ilNamesCacheUrls.some((pathname) => /\/assets\/names-db-(?!us-)[^/]+\.js$/i.test(pathname)),
-      ).toBe(true);
+      expect(ilNamesCacheUrls.some((pathname) => IL_NAMES_DB_ASSET_PATTERN.test(pathname))).toBe(
+        true,
+      );
 
       const lazyAssetsUrls = cacheSnapshot["namesis-lazy-assets-v1"] ?? [];
       expect(lazyAssetsUrls.length).toBeGreaterThan(0);
@@ -446,7 +358,7 @@ test.describe("Offline PWA reload E2E", () => {
       ).toBe(true);
 
       // 5. Switch browser context offline and execute a full page reload
-      isOffline = true;
+      consoleTracker.setOffline(true);
       await telemetry.setOffline(true);
       await page.reload({ waitUntil: "load" });
 
@@ -477,21 +389,21 @@ test.describe("Offline PWA reload E2E", () => {
       await exitGameToHome(page);
 
       // 8b. Verify PWA shortcut launches /?mode=solo and /?mode=daily work completely offline
-      await page.goto(`${server.baseUrl}/?mode=solo`, { waitUntil: "load" });
+      await page.goto("/?mode=solo", { waitUntil: "load" });
       await expect(page.locator("#btn-start-game")).toBeVisible({ timeout: 25_000 });
       await page.locator("#btn-exit-room").click();
       await expect(page.locator("#btn-solo-quick-play")).toBeVisible();
 
-      await page.goto(`${server.baseUrl}/?mode=daily`, { waitUntil: "load" });
+      await page.goto("/?mode=daily", { waitUntil: "load" });
       await expect(page.locator("#inp-guess")).toBeVisible({ timeout: 25_000 });
       await expect(page.locator("#input-daily-badge")).toBeVisible();
       await exitGameToHome(page);
 
       telemetry.expectNoPageErrors();
-      expect(consoleErrors).toEqual([]);
+      expect(consoleTracker.consoleErrors).toEqual([]);
 
       // 9. Verify /api/health fails as a network error offline (never intercepted by navigateFallback)
-      allowExpectedOfflineHealthConsoleError = true;
+      consoleTracker.setAllowOfflineHealthError(true);
       const offlineHealthResult = await page.evaluate(async () => {
         try {
           const response = await fetch("/api/health", { cache: "no-store" });
@@ -517,7 +429,7 @@ test.describe("Offline PWA reload E2E", () => {
       try {
         let navigationFailed = false;
         try {
-          await healthNavPage.goto(`${server.baseUrl}/api/health`, {
+          await healthNavPage.goto("/api/health", {
             waitUntil: "domcontentloaded",
           });
         } catch {
@@ -528,10 +440,10 @@ test.describe("Offline PWA reload E2E", () => {
       } finally {
         await healthNavPage.close();
       }
-      allowExpectedOfflineHealthConsoleError = false;
+      consoleTracker.setAllowOfflineHealthError(false);
 
       // 10. Return online and verify offline UI clears and /api/health recovers
-      isOffline = false;
+      consoleTracker.setOffline(false);
       await telemetry.setOffline(false);
       await expect(page.locator("#header-offline-pill")).toBeHidden();
       await expect(page.locator("#header-offline-pill")).toHaveAttribute("data-offline", "false");
@@ -546,7 +458,7 @@ test.describe("Offline PWA reload E2E", () => {
       expect(recoveredHealth.body["status"]).toBe("ok");
 
       telemetry.expectNoPageErrors();
-      expect(consoleErrors).toEqual([]);
+      expect(consoleTracker.consoleErrors).toEqual([]);
     } finally {
       await context.close();
     }
@@ -554,6 +466,7 @@ test.describe("Offline PWA reload E2E", () => {
 
   test("suppresses automatic offline pack warming when saveData is true and shows incomplete banner copy in Hebrew and English", async ({
     browser,
+    baseURL,
   }) => {
     for (const { lang, locale, expectedFragment } of [
       {
@@ -570,6 +483,7 @@ test.describe("Offline PWA reload E2E", () => {
       const { context, telemetry } = await createMonitoredContext(
         browser,
         {
+          baseURL,
           serviceWorkers: "allow",
           locale,
         },
@@ -590,18 +504,22 @@ test.describe("Offline PWA reload E2E", () => {
       });
 
       try {
-        await page.goto(`${server.baseUrl}/?lang=${lang}`, { waitUntil: "load" });
+        await page.goto(`/?lang=${lang}`, { waitUntil: "load" });
         await expect(page.locator("#btn-solo-quick-play")).toBeVisible();
         await waitForActivatedControllingServiceWorker(page);
-        // Wait past the idle callback window to ensure Save-Data prevents warming
-        await delay(3_500);
+        await waitForIdleWindowSettled(page);
 
         expect(offlinePackRequests).toEqual([]);
-        const hasOfflinePackCache = await page.evaluate(async () => {
+        const cacheState = await page.evaluate(async () => {
           const keys = await caches.keys();
-          return keys.includes("namesis-offline-pack-v1");
+          const manifestCached = Boolean(await caches.match("/offline-pack.json"));
+          return {
+            hasLegacyOfflinePackCache: keys.includes("namesis-offline-pack-v1"),
+            manifestCached,
+          };
         });
-        expect(hasOfflinePackCache).toBe(false);
+        expect(cacheState.hasLegacyOfflinePackCache).toBe(false);
+        expect(cacheState.manifestCached).toBe(false);
 
         await telemetry.setOffline(true);
         const notice = page.locator("#home-party-offline-notice");
@@ -617,35 +535,23 @@ test.describe("Offline PWA reload E2E", () => {
 
   test("launches English PWA (/?lang=en) offline in LTR English after a single online visit", async ({
     browser,
+    baseURL,
   }) => {
     const { context, telemetry } = await createMonitoredContext(
       browser,
       {
+        baseURL,
         serviceWorkers: "allow",
         locale: "en-US",
       },
       "offline-pwa-en",
     );
     const page = await context.newPage();
-
-    const consoleErrors: string[] = [];
-    let isOffline = false;
-
-    page.on("console", (message) => {
-      if (message.type() !== "error") return;
-      const text = message.text();
-      const locationUrl = message.location().url;
-      if (text.startsWith("Failed to load resource:")) {
-        if (isOffline && /\/api\/telemetry(?:[?#]|$)/.test(locationUrl)) {
-          return;
-        }
-      }
-      consoleErrors.push(locationUrl ? `${text} (${locationUrl})` : text);
-    });
+    const consoleTracker = attachConsoleErrorTracker(page);
 
     try {
       // 1. Visit /?lang=en online and wait for sw.js activation without a controlled reload
-      await page.goto(`${server.baseUrl}/?lang=en`, { waitUntil: "load" });
+      await page.goto("/?lang=en", { waitUntil: "load" });
       await expect(page.locator("#btn-solo-quick-play")).toBeVisible();
       await waitForActivatedControllingServiceWorker(page);
 
@@ -661,9 +567,9 @@ test.describe("Offline PWA reload E2E", () => {
       expect(precacheUrls.some((pathname) => /\/assets\/en-[^/]+\.js$/i.test(pathname))).toBe(true);
 
       // 3. Go offline and navigate to /?lang=en (English PWA start_url)
-      isOffline = true;
+      consoleTracker.setOffline(true);
       await telemetry.setOffline(true);
-      await page.goto(`${server.baseUrl}/?lang=en`, { waitUntil: "load" });
+      await page.goto("/?lang=en", { waitUntil: "load" });
       await expect(page.locator("#btn-solo-quick-play")).toBeVisible();
       await expect(page.locator("#btn-daily-challenge")).toBeVisible();
 
@@ -679,7 +585,360 @@ test.describe("Offline PWA reload E2E", () => {
       await expect(page.locator("#header-offline-pill")).toHaveAttribute("data-offline", "true");
 
       telemetry.expectNoPageErrors();
-      expect(consoleErrors).toEqual([]);
+      expect(consoleTracker.consoleErrors).toEqual([]);
+    } finally {
+      await context.close();
+    }
+  });
+
+  test("downloads FR dataset and insight shards on demand and plays Solo offline with accented input", async ({
+    browser,
+    baseURL,
+  }) => {
+    const { context, telemetry } = await createMonitoredContext(
+      browser,
+      {
+        baseURL,
+        serviceWorkers: "allow",
+        locale: "en-US",
+      },
+      "offline-pwa-fr",
+    );
+    const page = await context.newPage();
+    const consoleTracker = attachConsoleErrorTracker(page);
+
+    try {
+      await page.goto("/?lang=en", { waitUntil: "load" });
+      await expect(page.locator("#btn-solo-quick-play")).toBeVisible();
+      await waitForActivatedControllingServiceWorker(page);
+      await waitForOfflinePackWarmed(page);
+
+      // Switch to France (FR) online and play a round so both the FR binary pack and insight shard cache
+      await selectHomeCountry(page, "FR");
+      await playAndCompleteSoloRound(page, "Chloé");
+      await expect(page.locator("#winner-insights-card")).toBeVisible();
+
+      await waitForCountryDatasetCached(page, "FR");
+      await waitForCountryInsightsShardCached(page, "FR");
+      await exitGameToHome(page);
+
+      // Reload offline and play a Solo round in FR with accented input
+      consoleTracker.setOffline(true);
+      await telemetry.setOffline(true);
+      await page.reload({ waitUntil: "load" });
+
+      await expect(page.locator("#btn-home-country-trigger")).toHaveAttribute(
+        "data-home-country",
+        "FR",
+      );
+      await expect(page.locator("#header-offline-pill")).toBeVisible();
+      await expect(page.locator("#header-offline-pill")).toHaveAttribute("data-offline", "true");
+      await expect(page.locator("#home-party-offline-notice")).toBeVisible();
+      await expect(page.locator("#home-party-offline-notice")).toHaveAttribute(
+        "data-offline-pack-ready",
+        "true",
+      );
+
+      await playAndCompleteSoloRound(page, "Chloé");
+      await exitGameToHome(page);
+
+      telemetry.expectNoPageErrors();
+      expect(consoleTracker.consoleErrors).toEqual([]);
+    } finally {
+      await context.close();
+    }
+  });
+
+  test("switches to GB, CA, and IE online, caches each binary pack, and enters Solo offline", async ({
+    browser,
+    baseURL,
+  }) => {
+    const smokeCountries: readonly GameCountry[] = ["GB", "CA", "IE"];
+
+    for (const country of smokeCountries) {
+      const { context, telemetry } = await createMonitoredContext(
+        browser,
+        {
+          baseURL,
+          serviceWorkers: "allow",
+          locale: "en-US",
+        },
+        `offline-smoke-${country}`,
+      );
+      const page = await context.newPage();
+      const consoleTracker = attachConsoleErrorTracker(page);
+
+      try {
+        await page.goto("/?lang=en", { waitUntil: "load" });
+        await expect(page.locator("#btn-solo-quick-play")).toBeVisible();
+        await waitForActivatedControllingServiceWorker(page);
+        await waitForOfflinePackWarmed(page);
+
+        await selectHomeCountry(page, country);
+        await waitForCountryDatasetCached(page, country);
+
+        consoleTracker.setOffline(true);
+        await telemetry.setOffline(true);
+        await page.reload({ waitUntil: "load" });
+
+        await expect(page.locator("#btn-home-country-trigger")).toHaveAttribute(
+          "data-home-country",
+          country,
+        );
+        await expect(page.locator("#home-party-offline-notice")).toBeVisible();
+        await expect(page.locator("#home-party-offline-notice")).toHaveAttribute(
+          "data-offline-pack-ready",
+          "true",
+        );
+
+        await page.locator("#btn-solo-quick-play").click();
+        await expect(page.locator("#btn-start-game")).toBeVisible({ timeout: 25_000 });
+
+        telemetry.expectNoPageErrors();
+        expect(consoleTracker.consoleErrors).toEqual([]);
+      } finally {
+        await context.close();
+      }
+    }
+  });
+
+  test("recovers from selecting an uncached country offline via #btn-home-offline-switch-country", async ({
+    browser,
+    baseURL,
+  }) => {
+    const { context, telemetry } = await createMonitoredContext(
+      browser,
+      {
+        baseURL,
+        serviceWorkers: "allow",
+        locale: "en-US",
+      },
+      "offline-uncached-recovery",
+    );
+    const page = await context.newPage();
+    const consoleTracker = attachConsoleErrorTracker(page);
+
+    try {
+      await page.goto("/?lang=en", { waitUntil: "load" });
+      await expect(page.locator("#btn-solo-quick-play")).toBeVisible();
+      await waitForActivatedControllingServiceWorker(page);
+      await waitForOfflinePackWarmed(page);
+
+      consoleTracker.setOffline(true);
+      await telemetry.setOffline(true);
+      await page.reload({ waitUntil: "load" });
+
+      const countryTrigger = page.locator("#btn-home-country-trigger");
+      const notice = page.locator("#home-party-offline-notice");
+      const switchBtn = page.locator("#btn-home-offline-switch-country");
+
+      await expect(countryTrigger).toHaveAttribute("data-home-country", "IL");
+      await expect(notice).toBeVisible();
+      await expect(notice).toHaveAttribute("data-offline-pack-ready", "true");
+      await expect(switchBtn).toBeHidden();
+
+      // Switch to an uncached on-demand country (IE) while offline
+      await selectHomeCountry(page, "IE");
+
+      await expect(notice).toHaveAttribute("data-offline-pack-ready", "false");
+      await expect(switchBtn).toBeVisible();
+      await expect(switchBtn).toHaveAttribute("data-fallback-country", "IL");
+
+      // One-click recovery switches back to cached IL and restores playable Solo state
+      await switchBtn.click();
+
+      await expect(countryTrigger).toHaveAttribute("data-home-country", "IL");
+      await expect(notice).toHaveAttribute("data-offline-pack-ready", "true");
+      await expect(switchBtn).toBeHidden();
+
+      await page.locator("#btn-solo-quick-play").click();
+      await expect(page.locator("#btn-start-game")).toBeVisible({ timeout: 25_000 });
+
+      telemetry.expectNoPageErrors();
+      expect(consoleTracker.consoleErrors).toEqual([]);
+    } finally {
+      await context.close();
+    }
+  });
+
+  test("caches /privacy in namesis-privacy-page-v1 and serves it offline without SPA fallback", async ({
+    browser,
+    baseURL,
+  }) => {
+    const { context, telemetry } = await createMonitoredContext(
+      browser,
+      {
+        baseURL,
+        serviceWorkers: "allow",
+        locale: "en-US",
+      },
+      "offline-privacy-page",
+    );
+    const page = await context.newPage();
+    const consoleTracker = attachConsoleErrorTracker(page);
+
+    try {
+      await page.goto("/", { waitUntil: "load" });
+      await expect(page.locator("#btn-solo-quick-play")).toBeVisible();
+      await waitForActivatedControllingServiceWorker(page);
+
+      // Visit /privacy online so Workbox NetworkFirst caches it in namesis-privacy-page-v1
+      await page.goto("/privacy", { waitUntil: "load" });
+      await expect(page).toHaveTitle(/Privacy & Data Notice/i);
+      await expect(page.locator("#btn-solo-quick-play")).toHaveCount(0);
+
+      await expect
+        .poll(
+          async () => {
+            const snapshot = await getCacheSnapshot(page);
+            const privacyEntries = snapshot[PRIVACY_CACHE_NAME] ?? [];
+            return privacyEntries.some((pathname) => pathname === "/privacy");
+          },
+          { timeout: 15_000, intervals: [200, 500] },
+        )
+        .toBe(true);
+
+      // Go offline and reload /privacy — must serve cached privacy document, not /index.html
+      consoleTracker.setOffline(true);
+      await telemetry.setOffline(true);
+      await page.reload({ waitUntil: "load" });
+
+      await expect(page).toHaveTitle(/Privacy & Data Notice/i);
+      await expect(page.locator("h1").first()).toBeVisible();
+      await expect(page.locator("#btn-solo-quick-play")).toHaveCount(0);
+
+      telemetry.expectNoPageErrors();
+      expect(consoleTracker.consoleErrors).toEqual([]);
+    } finally {
+      await context.close();
+    }
+  });
+
+  test("suppresses sw-update toast during active gameplay, resurfaces on home, and reloads once via SKIP_WAITING", async ({
+    browser,
+    baseURL,
+  }) => {
+    const { context, telemetry } = await createMonitoredContext(
+      browser,
+      {
+        baseURL,
+        serviceWorkers: "allow",
+        locale: "en-US",
+      },
+      "sw-update-flow",
+    );
+    const page = await context.newPage();
+    const consoleTracker = attachConsoleErrorTracker(page);
+
+    let serveUpdatedSw = false;
+    let updatedSwFetchCount = 0;
+    await context.route("**/sw.js*", async (route) => {
+      if (!serveUpdatedSw) {
+        await route.continue();
+        return;
+      }
+      updatedSwFetchCount += 1;
+      const upstream = await route.fetch();
+      const body = await upstream.text();
+      await route.fulfill({
+        status: upstream.status(),
+        headers: {
+          ...upstream.headers(),
+          "content-type": "application/javascript; charset=utf-8",
+          "cache-control": "no-store",
+        },
+        body: `${body}\n// namesis-e2e-sw-update-v2\n`,
+      });
+    });
+
+    try {
+      await page.goto("/?lang=en", { waitUntil: "load" });
+      await expect(page.locator("#btn-solo-quick-play")).toBeVisible();
+      await waitForActivatedControllingServiceWorker(page);
+
+      // Enter Solo gameplay (active input phase)
+      await page.locator("#btn-solo-quick-play").click();
+      await expect(page.locator("#btn-start-game")).toBeVisible();
+      await page.locator("#btn-mode-none").click();
+      await page.locator("#btn-start-game").click();
+
+      const guessInput = page.locator("#inp-guess");
+      await expect(guessInput).toBeVisible();
+
+      // Serve a byte-different /sw.js and trigger an update on the same scope during active input phase
+      serveUpdatedSw = true;
+      await page.evaluate(async () => {
+        await navigator.serviceWorker.register("/sw.js?e2e-update=2", {
+          scope: "/",
+          updateViaCache: "none",
+        });
+      });
+
+      await expect
+        .poll(
+          async () =>
+            await page.evaluate(async () => {
+              const registration = await navigator.serviceWorker.ready;
+              return registration.waiting?.state ?? null;
+            }),
+          { timeout: 20_000, intervals: [200, 500] },
+        )
+        .toBe("installed");
+      expect(updatedSwFetchCount).toBeGreaterThan(0);
+
+      // Verify sw-update toast stays suppressed during active input phase
+      const swUpdateToast = page.locator('#toast-banner[data-toast-tag="sw-update"]');
+      await waitForIdleWindowSettled(page);
+      await expect(swUpdateToast).toBeHidden();
+
+      // Finish the round to enter safe results phase -> sw-update toast appears
+      await guessInput.fill("דניאל");
+      await page.locator("#btn-submit-guess").click();
+      await expect(page.locator("#post-reveal-sections")).toBeVisible({ timeout: 25_000 });
+      await expect(swUpdateToast).toBeVisible();
+
+      // Dismiss the update toast on results, then advance to round 2 (countdown -> input)
+      await swUpdateToast.locator('button[data-toast-dismiss="true"]').click();
+      await expect(swUpdateToast).toBeHidden();
+
+      await page.locator("#btn-next-round").click();
+      await expect(page.locator("#countdown-number")).toBeVisible();
+      await expect(swUpdateToast).toBeHidden();
+      await expect(guessInput).toBeVisible();
+      await expect(swUpdateToast).toBeHidden();
+
+      // Return to home -> dismissed update prompt resurfaces on home
+      await exitGameToHome(page);
+      await expect(swUpdateToast).toBeVisible();
+      const updateActionBtn = swUpdateToast.locator('button[data-toast-action="true"]');
+      await expect(updateActionBtn).toBeVisible();
+
+      // Click Update -> posts SKIP_WAITING, activates waiting worker, and reloads exactly once
+      let reloadCount = 0;
+      page.on("load", () => {
+        reloadCount += 1;
+      });
+
+      const reloadPromise = page.waitForEvent("load", { timeout: 20_000 });
+      await updateActionBtn.click();
+      await reloadPromise;
+
+      await expect(page.locator("#btn-solo-quick-play")).toBeVisible();
+      await waitForIdleWindowSettled(page);
+
+      const postReloadState = await page.evaluate(async () => {
+        const registration = await navigator.serviceWorker.ready;
+        return {
+          activeState: registration.active?.state ?? null,
+          controllerScriptUrl: navigator.serviceWorker.controller?.scriptURL ?? null,
+        };
+      });
+      expect(postReloadState.activeState).toBe("activated");
+      expect(postReloadState.controllerScriptUrl).toMatch(/\/sw\.js\?e2e-update=2$/);
+      expect(reloadCount).toBe(1);
+
+      telemetry.expectNoPageErrors();
+      expect(consoleTracker.consoleErrors).toEqual([]);
     } finally {
       await context.close();
     }

@@ -1039,7 +1039,8 @@ export default defineConfig({
           ],
           runtimeCaching: [
             {
-              urlPattern: /^\/privacy(?:\/|$)/i,
+              urlPattern: ({ sameOrigin, url }) =>
+                sameOrigin && /^\/privacy(?:\/|$)/i.test(url.pathname),
               handler: "NetworkFirst",
               options: {
                 cacheName: "namesis-privacy-page-v1",
