@@ -40,6 +40,7 @@ interface HomeScreenCallbacks {
   onDiscardSoloCheckpoint?: () => void;
   onStartDailyChallenge?: () => void;
   onResumeDailyChallenge?: () => void;
+  onResumeArchiveDailyChallenge?: (dateKey: string) => void;
   onDiscardDailyCheckpoint?: () => void;
   onAcceptDailyChallenge?: (challenge: DailyChallengeDeepLink) => void;
   onDismissDailyChallenge?: () => void;
@@ -313,6 +314,7 @@ export function createHomeScreen(
     getFocusFallbacks,
     onStartDailyChallenge: callbacks.onStartDailyChallenge,
     onResumeDailyChallenge: callbacks.onResumeDailyChallenge,
+    onResumeArchiveDailyChallenge: callbacks.onResumeArchiveDailyChallenge,
     onDiscardDailyCheckpoint: callbacks.onDiscardDailyCheckpoint,
     onAcceptDailyChallenge: callbacks.onAcceptDailyChallenge,
     onDismissDailyChallenge: callbacks.onDismissDailyChallenge,

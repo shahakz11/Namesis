@@ -3,7 +3,7 @@
  * solo career stats strip and solo checkpoint resume strip.
  */
 
-import { Bot, Clock, Crown, RotateCcw, WifiOff } from "lucide";
+import { Bot, Crown, WifiOff } from "lucide";
 import {
   getLocale,
   isDeferredEnglishCatalogLoaded,
@@ -12,23 +12,15 @@ import {
 } from "@/i18n";
 import type { SoloCareerStats } from "@/network/storage";
 import type { GameCountry } from "@/types";
+import type { HomeSoloCheckpointInfo } from "../../components/dailyArchiveResumeStrip";
+import { el, icon, setDisabledPreservingFocus, transferFocusIfContained } from "../../dom";
 import {
-  decorativeSeparator,
-  el,
-  formatNumber,
-  icon,
-  setDisabledPreservingFocus,
-  transferFocusIfContained,
-} from "../../dom";
-import { soloCareerStripLoader } from "../../loaders/componentLoaders";
+  dailyArchiveResumeStripLoader,
+  soloCareerStripLoader,
+} from "../../loaders/componentLoaders";
 import type { OfflinePackReadinessByCountry } from "../../shell/offlinePack";
 
-export interface HomeSoloCheckpointInfo {
-  round: number;
-  roundsCount: number;
-  score: number;
-  roundRemainingMs: number;
-}
+export type { HomeSoloCheckpointInfo };
 
 interface HomeStartCardOptions {
   activeCountry: GameCountry;
@@ -181,94 +173,37 @@ export function createHomeStartCard(options: HomeStartCardOptions): HomeStartCar
   }
 
   const soloCheckpointInfo = !options.deepLinked ? (options.soloCheckpoint ?? null) : null;
-  const soloResumeStrip = soloCheckpointInfo
-    ? el(
-        "div",
-        {
-          id: "home-solo-resume-strip",
-          className:
-            "rounded-2xl bg-slate-950/55 border border-fuchsia-400/35 px-3.5 py-3 flex flex-col gap-2.5",
-        },
-        el(
-          "div",
-          { className: "flex flex-wrap items-center justify-between gap-2" },
-          el(
-            "div",
-            { className: "flex items-center gap-2 min-w-0" },
-            el("span", {
-              className: "text-xs font-extrabold text-fuchsia-200",
-              text: t("home.soloResumeHeading"),
-            }),
-            el("span", {
-              id: "home-solo-resume-round",
-              className:
-                "inline-flex items-center px-2 py-0.5 rounded-full bg-fuchsia-500/15 border border-fuchsia-400/35 text-fuchsia-200 text-[11px] font-bold tabular-nums shrink-0",
-              text: t("home.dailyRoundBadge", {
-                round: soloCheckpointInfo.round,
-                total: soloCheckpointInfo.roundsCount,
-              }),
-            }),
-          ),
-          el(
-            "div",
-            { className: "flex items-center gap-1.5 text-xs shrink-0" },
-            el("span", {
-              id: "home-solo-resume-score",
-              className: "font-black text-amber-300 tabular-nums",
-              text: t("count.points", { score: formatNumber(soloCheckpointInfo.score) }),
-            }),
-            decorativeSeparator(""),
-            el(
-              "span",
-              {
-                className: "inline-flex items-center gap-1 text-[11px] font-medium text-slate-300",
-              },
-              icon(Clock, "w-3 h-3 text-slate-400 shrink-0"),
-              el("span", { text: t("home.dailyTimerPaused") }),
-            ),
-          ),
-        ),
-        el(
-          "div",
-          { className: "flex items-center gap-2" },
-          el(
-            "button",
-            {
-              id: "btn-resume-solo",
-              className:
-                "flex-1 min-h-[44px] rounded-xl bg-emerald-400 hover:bg-emerald-300 text-slate-950 font-black text-xs sm:text-sm px-3.5 inline-flex items-center justify-center gap-1.5 transition",
-              attrs: { type: "button" },
-              on: {
-                click: () => {
-                  options.onResumeSoloCheckpoint?.();
-                },
-              },
-            },
-            icon(RotateCcw, "w-4 h-4 shrink-0"),
-            el("span", { text: t("home.soloResumeBtn") }),
-          ),
-          el(
-            "button",
-            {
-              id: "btn-discard-solo-checkpoint",
-              className:
-                "min-h-[44px] px-3.5 rounded-xl bg-slate-900/80 hover:bg-slate-800 border border-white/15 text-slate-200 hover:text-white text-xs font-bold inline-flex items-center justify-center transition",
-              attrs: {
-                type: "button",
-                "aria-label": t("home.soloDiscardAria"),
-              },
-              on: {
-                click: () => {
-                  transferFocusIfContained(soloResumeStrip, ...options.getFocusFallbacks());
-                  options.onDiscardSoloCheckpoint?.();
-                },
-              },
-            },
-            el("span", { text: t("home.soloDiscardBtn") }),
-          ),
-        ),
-      )
-    : null;
+  let soloResumeStrip: HTMLElement | null = null;
+  if (soloCheckpointInfo) {
+    const soloResumeOpts = {
+      soloCheckpointInfo,
+      getFocusFallbacks: options.getFocusFallbacks,
+      onResume: options.onResumeSoloCheckpoint,
+      onDiscard: options.onDiscardSoloCheckpoint,
+    };
+    const cachedResumeMod = dailyArchiveResumeStripLoader.get();
+    const needsDeferredCatalog =
+      (getLocale() === "he" && !isDeferredHebrewCatalogLoaded()) ||
+      (getLocale() === "en" && !isDeferredEnglishCatalogLoaded());
+    if (cachedResumeMod && !needsDeferredCatalog) {
+      soloResumeStrip = cachedResumeMod.createSoloResumeStrip(soloResumeOpts);
+    } else {
+      const resumePlaceholder = el("div", {
+        id: "home-solo-resume-strip-slot",
+        attrs: { hidden: true },
+      });
+      soloResumeStrip = resumePlaceholder;
+      void dailyArchiveResumeStripLoader
+        .load()
+        .then((mod) => {
+          if (!resumePlaceholder.isConnected) return;
+          resumePlaceholder.replaceWith(mod.createSoloResumeStrip(soloResumeOpts));
+        })
+        .catch(() => {
+          // benign-catch: non-critical solo resume strip chunk; keep Home interactive
+        });
+    }
+  }
 
   const element = el(
     "section",

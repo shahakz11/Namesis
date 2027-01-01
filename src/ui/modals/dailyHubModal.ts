@@ -10,9 +10,11 @@ import {
   Check,
   ChevronLeft,
   ChevronRight,
+  Clock,
   Eye,
   Filter,
   Play,
+  RotateCcw,
 } from "lucide";
 import { CANONICAL_ORIGIN } from "@/config/site";
 import { getCountryMeta } from "@/data/countryMeta";
@@ -31,9 +33,12 @@ import { formatDailyCareerShareSummary, normalizeShareUrl } from "@/engine/share
 import { getLocale, getLocaleDir, type TranslationKey, t } from "@/i18n";
 import { computeDailyCareerStats } from "@/network/dailyStats";
 import {
+  clearDailyCheckpoint,
   type DailyChallengeStorage,
   getDailyResultForDate,
   loadDailyChallengeState,
+  loadDailyCheckpoint,
+  type SavedSoloDailyCheckpoint,
 } from "@/network/storage";
 import { type CountryCode, DEFAULT_COUNTRY_CODE, type UiLocale } from "@/types";
 import { announcePolite } from "../announcer";
@@ -50,6 +55,7 @@ import {
 } from "../dom";
 import type { ModalHandle } from "../exitConfirmDialog";
 import { createShareActionRow, type ShareActionRowHandle } from "../shareIntents";
+import { openDailyOverwriteConfirmModal } from "./dailyOverwriteConfirm";
 import type { DailyHubTab } from "./dailySummaryModal";
 import { createAccessibleDialog } from "./dialog";
 import { openStatsBackupModal } from "./statsBackupModal";
@@ -477,10 +483,13 @@ interface RenderedDayEntry {
   button: HTMLButtonElement;
   dayNumberEl: HTMLSpanElement;
   isCompleted: boolean;
+  isInProgress: boolean;
   isToday: boolean;
 }
 
 function renderDailyHubArchivePanel(params: {
+  container: HTMLElement;
+  country: CountryCode;
   todayDateKey: string;
   storage: DailyChallengeStorage;
   locale: UiLocale;
@@ -493,7 +502,30 @@ function renderDailyHubArchivePanel(params: {
   archiveFilterBar: HTMLElement | null;
   selectedDayBar: HTMLElement | null;
 } {
-  const { todayDateKey, storage, locale, onPlayDate, onViewResult, closeDialog } = params;
+  const {
+    container,
+    country,
+    todayDateKey,
+    storage,
+    locale,
+    onPlayDate,
+    onViewResult,
+    closeDialog,
+  } = params;
+  const rawDailyCheckpoint = loadDailyCheckpoint(country);
+  const activeDailyCheckpoint: SavedSoloDailyCheckpoint | null =
+    rawDailyCheckpoint?.dailyChallenge &&
+    getDailyResultForDate(storage, rawDailyCheckpoint.dailyChallenge.dateKey) === null
+      ? rawDailyCheckpoint
+      : null;
+  const inProgressDateKey = activeDailyCheckpoint?.dailyChallenge?.dateKey ?? null;
+  const inProgressRound = activeDailyCheckpoint ? Math.max(1, activeDailyCheckpoint.room.round) : 0;
+  const inProgressRoundsCount = activeDailyCheckpoint?.room.settings.roundsCount ?? 5;
+  const inProgressScore = activeDailyCheckpoint
+    ? (activeDailyCheckpoint.room.players[activeDailyCheckpoint.localPlayerId]?.score ?? 0)
+    : 0;
+  const inProgressPuzzleNumber = activeDailyCheckpoint?.dailyChallenge?.puzzleNumber ?? 0;
+
   const monthBounds = getDailyArchiveMonthBounds(todayDateKey);
   const availableMonthKeys = getDailyArchiveMonthKeys(todayDateKey);
   const todayMonthKey = getMonthKeyFromDateKey(todayDateKey);
@@ -537,12 +569,36 @@ function renderDailyHubArchivePanel(params: {
       el("span", { text: t("modals.daily.unplayedOnlyFilter") }),
     );
 
+    const launchDateWithGuard = (targetDateKey: string): void => {
+      if (activeDailyCheckpoint && inProgressDateKey && targetDateKey !== inProgressDateKey) {
+        openDailyOverwriteConfirmModal(container, {
+          savedPuzzleNumber: inProgressPuzzleNumber,
+          savedRound: inProgressRound,
+          savedRoundsCount: inProgressRoundsCount,
+          targetPuzzleNumber: getDailyPuzzleNumber(targetDateKey),
+          onResumeSaved: () => {
+            closeDialog();
+            onPlayDate(inProgressDateKey);
+          },
+          onConfirmReplace: () => {
+            clearDailyCheckpoint(country);
+            closeDialog();
+            onPlayDate(targetDateKey);
+          },
+        });
+        return;
+      }
+      closeDialog();
+      onPlayDate(targetDateKey);
+    };
+
     const playNextUnplayedBtn = el(
       "button",
       {
         id: "daily-archive-play-next",
-        className:
-          "min-h-[44px] px-2.5 sm:px-3.5 py-1.5 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 font-bold text-[11px] sm:text-xs inline-flex items-center justify-center gap-1 sm:gap-1.5 transition-colors shadow-sm whitespace-nowrap",
+        className: inProgressDateKey
+          ? "min-h-[44px] px-2.5 sm:px-3.5 py-1.5 rounded-xl bg-white/[0.05] hover:bg-amber-400/15 border border-amber-400/45 text-amber-200 font-bold text-[11px] sm:text-xs inline-flex items-center justify-center gap-1 sm:gap-1.5 transition-colors whitespace-nowrap"
+          : "min-h-[44px] px-2.5 sm:px-3.5 py-1.5 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 font-bold text-[11px] sm:text-xs inline-flex items-center justify-center gap-1 sm:gap-1.5 transition-colors shadow-sm whitespace-nowrap",
         attrs: {
           type: "button",
           hidden: isAllCaughtUp,
@@ -551,8 +607,7 @@ function renderDailyHubArchivePanel(params: {
         on: {
           click: () => {
             if (!nextUnplayedDateKey) return;
-            closeDialog();
-            onPlayDate(nextUnplayedDateKey);
+            launchDateWithGuard(nextUnplayedDateKey);
           },
         },
       },
@@ -725,6 +780,7 @@ function renderDailyHubArchivePanel(params: {
 
     const renderSelectedDayBar = (): void => {
       const result = getDailyResultForDate(storage, selectedDateKey);
+      const isInProgress = !result && selectedDateKey === inProgressDateKey;
       const puzzleNumber = getDailyPuzzleNumber(selectedDateKey);
       const isToday = selectedDateKey === todayDateKey;
       const formattedDate = formatArchiveDateLabel(selectedDateKey, locale);
@@ -758,6 +814,39 @@ function renderDailyHubArchivePanel(params: {
           icon(Eye, "w-3.5 h-3.5 shrink-0"),
           el("span", { text: t("modals.daily.viewResult") }),
         );
+      } else if (isInProgress) {
+        selectedSubtitleEl.replaceChildren(
+          el("span", {
+            id: "daily-archive-in-progress-badge",
+            className:
+              "inline-flex items-center px-2 py-0.5 rounded-full bg-amber-500/15 border border-amber-400/35 text-[10px] font-bold text-amber-300",
+            text: t("modals.daily.inProgress"),
+          }),
+          el(
+            "span",
+            {
+              id: "daily-archive-in-progress-meta",
+              className:
+                "inline-flex items-center gap-1.5 text-xs font-semibold text-amber-200 tabular-nums",
+            },
+            el("span", {
+              text: t("home.dailyRoundBadge", {
+                round: inProgressRound,
+                total: inProgressRoundsCount,
+              }),
+            }),
+            decorativeSeparator(""),
+            el("span", {
+              text: t("count.points", { score: formatNumber(inProgressScore) }),
+            }),
+          ),
+        );
+        selectedActionBtn.className =
+          "min-h-[44px] bg-emerald-400 hover:bg-emerald-300 text-slate-950 font-extrabold text-xs sm:text-sm px-4 py-2 rounded-xl inline-flex items-center gap-1.5 shadow-[0_0_20px_rgba(52,211,153,0.28)] transition-colors shrink-0 whitespace-nowrap";
+        selectedActionBtn.replaceChildren(
+          icon(RotateCcw, "w-4 h-4 shrink-0"),
+          el("span", { text: t("modals.daily.resume") }),
+        );
       } else {
         selectedSubtitleEl.replaceChildren(
           el("span", {
@@ -773,21 +862,22 @@ function renderDailyHubArchivePanel(params: {
         );
       }
       selectedActionBtn.dataset["dateKey"] = selectedDateKey;
-      selectedActionBtn.dataset["action"] = result ? "view" : "play";
+      selectedActionBtn.dataset["action"] = result ? "view" : isInProgress ? "resume" : "play";
     };
 
     selectedActionBtn.addEventListener("click", () => {
       const result = getDailyResultForDate(storage, selectedDateKey);
-      closeDialog();
       if (result) {
+        closeDialog();
         onViewResult(selectedDateKey);
       } else {
-        onPlayDate(selectedDateKey);
+        launchDateWithGuard(selectedDateKey);
       }
     });
 
     const getDayButtonClass = (
       isCompleted: boolean,
+      isInProgress: boolean,
       isToday: boolean,
       isSelected: boolean,
       isDimmed: boolean,
@@ -801,6 +891,11 @@ function renderDailyHubArchivePanel(params: {
         return isToday
           ? `${base} namesis-muted-tile border-2 border-amber-400/60 gap-0.5`
           : `${base} namesis-muted-tile border gap-0.5`;
+      }
+      if (isInProgress) {
+        return isSelected
+          ? `${base} namesis-in-progress-tile ring-2 ring-amber-400/80 gap-0.5`
+          : `${base} namesis-in-progress-tile gap-0.5`;
       }
       if (isSelected) {
         return isCompleted
@@ -824,12 +919,16 @@ function renderDailyHubArchivePanel(params: {
 
     const getDayNumberClass = (
       isCompleted: boolean,
+      isInProgress: boolean,
       isToday: boolean,
       isSelected: boolean,
       isDimmed: boolean,
     ): string => {
       if (isDimmed) {
         return "text-sm font-bold namesis-muted-tile-number leading-none tabular-nums";
+      }
+      if (isInProgress) {
+        return "text-xs sm:text-sm font-extrabold text-white leading-none tabular-nums";
       }
       return isCompleted || isSelected || isToday || unplayedOnly
         ? "text-sm font-bold text-white leading-none tabular-nums"
@@ -845,12 +944,14 @@ function renderDailyHubArchivePanel(params: {
       entry.button.dataset["archiveDimmed"] = isDimmed ? "true" : "false";
       entry.button.className = getDayButtonClass(
         entry.isCompleted,
+        entry.isInProgress,
         entry.isToday,
         isSelected,
         isDimmed,
       );
       entry.dayNumberEl.className = getDayNumberClass(
         entry.isCompleted,
+        entry.isInProgress,
         entry.isToday,
         isSelected,
         isDimmed,
@@ -859,13 +960,20 @@ function renderDailyHubArchivePanel(params: {
 
     const announceSelectedDay = (dateKey: string): void => {
       const result = getDailyResultForDate(storage, dateKey);
+      const isInProgress = !result && dateKey === inProgressDateKey;
       const puzzleNumber = getDailyPuzzleNumber(dateKey);
       const dateLabel = formatArchiveDateLabel(dateKey, locale);
       const status = result
         ? t("modals.daily.dayCompletedStatus", { score: formatNumber(result.score) })
-        : dateKey === todayDateKey
-          ? t("modals.daily.notPlayed")
-          : t("modals.daily.missed");
+        : isInProgress
+          ? t("modals.daily.dayInProgressStatus", {
+              round: String(inProgressRound),
+              total: String(inProgressRoundsCount),
+              score: formatNumber(inProgressScore),
+            })
+          : dateKey === todayDateKey
+            ? t("modals.daily.notPlayed")
+            : t("modals.daily.missed");
       announcePolite(
         t("modals.daily.daySelectedSr", {
           puzzleNumber: String(puzzleNumber),
@@ -1014,17 +1122,30 @@ function renderDailyHubArchivePanel(params: {
 
         const existingResult = getDailyResultForDate(storage, day.dateKey);
         const isCompleted = existingResult !== null;
+        const isInProgress = !isCompleted && day.dateKey === inProgressDateKey;
         const isSelected = day.dateKey === selectedDateKey;
         const isDimmed = unplayedOnly && isCompleted;
         const dateLabel = formatArchiveDateLabel(day.dateKey, locale);
         const statusText = isCompleted
           ? t("modals.daily.dayCompletedStatus", { score: formatNumber(existingResult.score) })
-          : day.isToday
-            ? t("modals.daily.notPlayed")
-            : t("modals.daily.missed");
+          : isInProgress
+            ? t("modals.daily.dayInProgressStatus", {
+                round: String(inProgressRound),
+                total: String(inProgressRoundsCount),
+                score: formatNumber(inProgressScore),
+              })
+            : day.isToday
+              ? t("modals.daily.notPlayed")
+              : t("modals.daily.missed");
 
         const dayNumberEl = el("span", {
-          className: getDayNumberClass(isCompleted, day.isToday, isSelected, isDimmed),
+          className: getDayNumberClass(
+            isCompleted,
+            isInProgress,
+            day.isToday,
+            isSelected,
+            isDimmed,
+          ),
           text: String(day.dayOfMonth),
         });
         const content: DomChild[] = [dayNumberEl];
@@ -1047,6 +1168,22 @@ function renderDailyHubArchivePanel(params: {
           );
         } else if (isCompleted) {
           content.push(icon(Check, "w-3 h-3 text-emerald-400 shrink-0"));
+        } else if (isInProgress) {
+          content.push(
+            " ",
+            el(
+              "span",
+              {
+                className:
+                  "inline-flex items-center justify-center gap-0.5 max-w-full text-[0.4375rem] sm:text-[0.5rem] font-bold text-amber-300 leading-none tracking-tighter",
+              },
+              icon(Clock, "w-2 h-2 shrink-0"),
+              el("span", {
+                className: "truncate",
+                text: t("modals.daily.inProgress"),
+              }),
+            ),
+          );
         } else if (day.isToday) {
           content.push(
             " ",
@@ -1057,9 +1194,11 @@ function renderDailyHubArchivePanel(params: {
           );
         }
 
-        const visibleDayLabel = day.isToday
-          ? `${day.dayOfMonth} ${t("modals.daily.today")}`
-          : String(day.dayOfMonth);
+        const visibleDayLabel = isInProgress
+          ? `${day.dayOfMonth} ${t("modals.daily.inProgress")}`
+          : day.isToday
+            ? `${day.dayOfMonth} ${t("modals.daily.today")}`
+            : String(day.dayOfMonth);
         const daySummary = t("modals.daily.daySelectedSr", {
           puzzleNumber: String(day.puzzleNumber ?? 1),
           dateLabel,
@@ -1069,7 +1208,13 @@ function renderDailyHubArchivePanel(params: {
         const dayBtn = el(
           "button",
           {
-            className: getDayButtonClass(isCompleted, day.isToday, isSelected, isDimmed),
+            className: getDayButtonClass(
+              isCompleted,
+              isInProgress,
+              day.isToday,
+              isSelected,
+              isDimmed,
+            ),
             attrs: {
               type: "button",
               "aria-current": day.isToday ? "date" : undefined,
@@ -1081,7 +1226,7 @@ function renderDailyHubArchivePanel(params: {
               dateKey: day.dateKey,
               calendarDate: day.dateKey,
               puzzleNumber: String(day.puzzleNumber ?? 1),
-              archiveStatus: isCompleted ? "completed" : "unplayed",
+              archiveStatus: isCompleted ? "completed" : isInProgress ? "in_progress" : "unplayed",
               archiveDimmed: isDimmed ? "true" : "false",
             },
             on: {
@@ -1097,6 +1242,7 @@ function renderDailyHubArchivePanel(params: {
           button: dayBtn,
           dayNumberEl,
           isCompleted,
+          isInProgress,
           isToday: day.isToday,
         });
 
@@ -1467,6 +1613,8 @@ export function openDailyHubModal(
 
   const { archivePanel, archiveNavBar, archiveFilterBar, selectedDayBar } =
     renderDailyHubArchivePanel({
+      container,
+      country,
       todayDateKey,
       storage,
       locale,

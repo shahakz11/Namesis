@@ -18,6 +18,7 @@ import type { ClientReconnectState } from "@/network/clientTransport";
 import type { HostTransport } from "@/network/hostTransport";
 import { type HostPromotionPayload, prefetchPeerConstructor } from "@/network/protocol";
 import {
+  clearDailyCheckpoint,
   clearPlayerSession,
   getDailyResultForDate,
   loadDailyChallengeState,
@@ -72,6 +73,7 @@ import {
   inputScreenLoader,
   lobbyScreenLoader,
 } from "../loaders/screenLoaders";
+import { openDailyOverwriteConfirmModal } from "../modals/dailyOverwriteConfirm";
 import type { HomeJoinErrorField } from "../sessionTypes";
 import { SEAT_CLAIM_TIMEOUT_MS } from "../shell/urlAndTitle";
 import {
@@ -2011,15 +2013,32 @@ export function createSessionLifecycle(deps: SessionLifecycleDeps) {
       });
       return;
     }
-    createHostSession({
-      soloMode: true,
-      dailyChallenge: {
-        dateKey: challenge.dateKey,
-        puzzleNumber: getDailyPuzzleNumber(challenge.dateKey),
-        country: challenge.country,
-        challenger: challenge,
-      },
-    });
+    const launchAcceptedDaily = (): void => {
+      createHostSession({
+        soloMode: true,
+        dailyChallenge: {
+          dateKey: challenge.dateKey,
+          puzzleNumber: getDailyPuzzleNumber(challenge.dateKey),
+          country: challenge.country,
+          challenger: challenge,
+        },
+      });
+    };
+    if (savedDaily?.dailyChallenge && savedDaily.dailyChallenge.dateKey !== challenge.dateKey) {
+      openDailyOverwriteConfirmModal(dom.modalRoot, {
+        savedPuzzleNumber: savedDaily.dailyChallenge.puzzleNumber,
+        savedRound: Math.max(1, savedDaily.room.round),
+        savedRoundsCount: savedDaily.room.settings.roundsCount,
+        targetPuzzleNumber: getDailyPuzzleNumber(challenge.dateKey),
+        onResumeSaved: () => resumeSoloDailyCheckpoint(savedDaily),
+        onConfirmReplace: () => {
+          clearDailyCheckpoint(challenge.country);
+          launchAcceptedDaily();
+        },
+      });
+      return;
+    }
+    launchAcceptedDaily();
   };
 
   const startDailyChallengeSession = (
@@ -2044,14 +2063,31 @@ export function createSessionLifecycle(deps: SessionLifecycleDeps) {
       resumeSoloDailyCheckpoint(savedDaily);
       return;
     }
-    createHostSession({
-      soloMode: true,
-      dailyChallenge: {
-        dateKey,
-        puzzleNumber: getDailyPuzzleNumber(dateKey),
-        country,
-      },
-    });
+    const launchFreshDaily = (): void => {
+      createHostSession({
+        soloMode: true,
+        dailyChallenge: {
+          dateKey,
+          puzzleNumber: getDailyPuzzleNumber(dateKey),
+          country,
+        },
+      });
+    };
+    if (savedDaily?.dailyChallenge && savedDaily.dailyChallenge.dateKey !== dateKey) {
+      openDailyOverwriteConfirmModal(dom.modalRoot, {
+        savedPuzzleNumber: savedDaily.dailyChallenge.puzzleNumber,
+        savedRound: Math.max(1, savedDaily.room.round),
+        savedRoundsCount: savedDaily.room.settings.roundsCount,
+        targetPuzzleNumber: getDailyPuzzleNumber(dateKey),
+        onResumeSaved: () => resumeSoloDailyCheckpoint(savedDaily),
+        onConfirmReplace: () => {
+          clearDailyCheckpoint(country);
+          launchFreshDaily();
+        },
+      });
+      return;
+    }
+    launchFreshDaily();
   };
 
   const handleBeforeUnload = (ev: BeforeUnloadEvent): void => {

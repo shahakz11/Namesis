@@ -190,10 +190,11 @@ export function createSessionPersistence(deps: SessionPersistenceDeps) {
   };
 
   const clearActiveSoloDailyCheckpoint = (): void => {
+    const country = resolveGameCountry(state.room?.settings.country);
     if (state.activeDailyChallenge) {
-      clearDailyCheckpoint(resolveGameCountry(state.room?.settings.country));
+      clearDailyCheckpoint(country);
     } else if (state.isSoloSession) {
-      clearSoloCheckpoint();
+      clearSoloCheckpoint(country);
     }
     state.hasPersistedSoloDailyCheckpoint = false;
     state.restoredCheckpointOutcomes = [];
