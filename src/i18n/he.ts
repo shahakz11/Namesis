@@ -30,6 +30,8 @@ export const heCatalog = {
   "nav.blockedBtnAria": "חסומים ({count}) — צפייה וביטול חסימת שחקנים",
   "nav.help": "איך משחקים?",
   "nav.helpErr": "שגיאה בטעינת מדריך המשחק — נסו שוב",
+  "nav.exploreNames": "חקר שמות",
+  "nav.exploreNamesErr": "שגיאה בטעינת חקר השמות — נסו שוב",
   "nav.hostShortcuts": "קיצורי מארח",
   "nav.hostShortcutsTitle": "קיצורי מקלדת למארח (?)",
   "nav.keyboardShortcuts": "קיצורי מקלדת",

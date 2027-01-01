@@ -89,11 +89,8 @@ import { createHeaderBar } from "./shell/headerBar";
 import { createIdlePrefetchController } from "./shell/idlePrefetch";
 import { createLazySoundController } from "./shell/lazySoundController";
 import { createModalLaunchers } from "./shell/modalLaunchers";
-import {
-  checkOfflinePackReadinessByCountry,
-  isSaveDataEnabled,
-  type OfflinePackReadinessByCountry,
-} from "./shell/offlinePack";
+import type { OfflinePackReadinessByCountry } from "./shell/offlinePack";
+import { isSaveDataEnabled } from "./shell/saveData";
 import {
   createToastController,
   type ToastController,
@@ -302,7 +299,8 @@ export function mountNamesisApp(
 
   const refreshOfflinePackReadiness = (): void => {
     const seq = ++offlinePackReadinessSeq;
-    void checkOfflinePackReadinessByCountry()
+    void import("./shell/offlinePack")
+      .then(({ checkOfflinePackReadinessByCountry }) => checkOfflinePackReadinessByCountry())
       .then((readiness) => {
         if (disposed || seq !== offlinePackReadinessSeq) return;
         setOfflinePackReadiness(readiness);
@@ -401,6 +399,8 @@ export function mountNamesisApp(
     onInviteClick: () => sessionController?.openInviteModalForCurrentRoom(),
     onBlockedPlayersClick: () => sessionController?.openBlockedPlayersModalForCurrentRoom(),
     onToggleRoomLock: () => sessionController?.toggleRoomLock(),
+    onExploreNamesClick: () =>
+      modalLaunchers.openNameExplorerModal({ country: selectedHomeCountry }),
     onHelpClick: () => modalLaunchers.openHowToPlayModalForCurrentContext(),
     onToggleShortcutsModal: () => modalLaunchers.toggleShortcutsModal(),
     onUnhandledKeyDown: (ev, target, isEditableTarget) =>
@@ -972,6 +972,8 @@ export function mountNamesisApp(
             clearHostSession();
           }
         },
+        onExploreNames: () =>
+          modalLaunchers.openNameExplorerModal({ country: selectedHomeCountry }),
         onInstallClick: () => {
           modalLaunchers.handleInstallAction();
         },

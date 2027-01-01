@@ -1,0 +1,660 @@
+/**
+ * Standalone lazy-loaded Name Explorer modal.
+ *
+ * Provides instant prefix and normalized search over the Israeli CBS and US SSA
+ * `NameDatabase` datasets, a country toggle, a "Surprise me" random discovery
+ * trigger, up to 8 clickable autocomplete suggestions with population counts,
+ * and an embedded `createNameInsightsCard` with trivia sharing enabled.
+ */
+
+import { RotateCcw, Search, Sparkles } from "lucide";
+import type { NameInsights } from "@/data/nameInsights";
+import {
+  getLoadedNameDatabase,
+  loadNameDatabaseForCountry,
+  type NameDatabase,
+} from "@/engine/database";
+import { getCountryNormalizer, unifyFinalLetters } from "@/engine/normalize";
+import { getLocale, t } from "@/i18n";
+import { classifyErrorKind, reportDiagnostic } from "@/telemetry/diagnostics";
+import {
+  DEFAULT_COUNTRY_CODE,
+  GAME_COUNTRIES,
+  type GameCountry,
+  resolveGameCountry,
+} from "@/types";
+import { announcePolite } from "../announcer";
+import { isolateCountryNameText, syncCountryInputAttributes } from "../bidi";
+import {
+  createNameInsightsCard,
+  type NameInsightsCardHandle,
+} from "../components/nameInsights/nameInsightsCard";
+import {
+  decorativeSeparator,
+  el,
+  formatNumber,
+  icon,
+  renderCountryLabel,
+  setDisabledPreservingFocus,
+} from "../dom";
+import type { ModalHandle } from "../exitConfirmDialog";
+import { createAccessibleDialog } from "./dialog";
+
+const MAX_NAME_EXPLORER_SUGGESTIONS = 8;
+
+interface NameExplorerSuggestion {
+  readonly name: string;
+  readonly count: number;
+}
+
+interface NameExplorerModalOptions {
+  country?: GameCountry;
+  initialName?: string;
+  shareUrl?: string;
+  onNotify?: (message: string) => void;
+  onStateChange?: (state: { country: GameCountry; selectedName: string | null }) => void;
+  onClose?: (info: { programmatic: boolean }) => void;
+  /** Optional DB loader override for tests. */
+  loadDatabase?: (country: GameCountry) => Promise<NameDatabase>;
+  /** Optional insights loader override for tests. */
+  insightsLoader?: (rawName: string, country: GameCountry) => Promise<NameInsights | null>;
+  /** Optional PRNG override for deterministic "Surprise me" tests. */
+  random?: () => number;
+}
+
+const featuredSuggestionsCache = new WeakMap<NameDatabase, readonly NameExplorerSuggestion[]>();
+
+function getTopSuggestionsForDatabase(
+  db: NameDatabase,
+  limit: number,
+): readonly NameExplorerSuggestion[] {
+  const cached = featuredSuggestionsCache.get(db);
+  if (cached && cached.length >= limit) {
+    return cached.slice(0, limit);
+  }
+
+  const keys = db.getAllKeys();
+  const counts = db.getAllCounts?.();
+  const top: NameExplorerSuggestion[] = [];
+
+  for (let i = 0; i < keys.length; i += 1) {
+    const name = keys[i];
+    if (!name) continue;
+    const count = counts ? (counts[i] ?? 0) : (db.getCountForKey(name) ?? 0);
+    if (count <= 0) continue;
+
+    if (top.length < limit) {
+      top.push({ name, count });
+      if (top.length === limit) {
+        top.sort((a, b) => b.count - a.count || a.name.localeCompare(b.name));
+      }
+      continue;
+    }
+
+    const last = top[top.length - 1];
+    if (last && count > last.count) {
+      top[top.length - 1] = { name, count };
+      top.sort((a, b) => b.count - a.count || a.name.localeCompare(b.name));
+    }
+  }
+
+  top.sort((a, b) => b.count - a.count || a.name.localeCompare(b.name));
+  if (limit >= MAX_NAME_EXPLORER_SUGGESTIONS) {
+    featuredSuggestionsCache.set(db, top);
+  }
+  return top;
+}
+
+/**
+ * Searches a `NameDatabase` using exact/normalized lookup plus prefix matching,
+ * returning up to `limit` suggestions ranked by exact match first and population
+ * count descending.
+ */
+export function searchNameDatabaseSuggestions(
+  db: NameDatabase,
+  rawQuery: string,
+  limit: number = MAX_NAME_EXPLORER_SUGGESTIONS,
+): NameExplorerSuggestion[] {
+  if (limit <= 0) return [];
+  const trimmed = rawQuery.trim();
+  if (!trimmed) {
+    return [...getTopSuggestionsForDatabase(db, limit)];
+  }
+
+  const results: NameExplorerSuggestion[] = [];
+  const seen = new Set<string>();
+
+  const exactLookup = db.lookup(trimmed);
+  if (exactLookup.found && exactLookup.count > 0 && exactLookup.canonical) {
+    results.push({ name: exactLookup.canonical, count: exactLookup.count });
+    seen.add(exactLookup.canonical);
+  }
+
+  const normalizer = getCountryNormalizer(db.country);
+  const normalized = normalizer.normalize(trimmed);
+  const queryBase = normalized || trimmed;
+  const isUs = db.country === "US";
+  const lowerPrefix = isUs ? queryBase.toLowerCase() : "";
+  const hebrewFuzzyPrefix = !isUs ? unifyFinalLetters(queryBase) : "";
+
+  const keys = db.getAllKeys();
+  const counts = db.getAllCounts?.();
+  const prefixMatches: NameExplorerSuggestion[] = [];
+
+  for (let i = 0; i < keys.length; i += 1) {
+    const key = keys[i];
+    if (!key || seen.has(key)) continue;
+
+    let matches = false;
+    if (isUs) {
+      matches = lowerPrefix.length > 0 && key.toLowerCase().startsWith(lowerPrefix);
+    } else {
+      matches =
+        (queryBase.length > 0 && key.startsWith(queryBase)) ||
+        (hebrewFuzzyPrefix.length > 0 && unifyFinalLetters(key).startsWith(hebrewFuzzyPrefix));
+    }
+    if (!matches) continue;
+
+    const count = counts ? (counts[i] ?? 0) : (db.getCountForKey(key) ?? 0);
+    if (count <= 0) continue;
+    prefixMatches.push({ name: key, count });
+  }
+
+  prefixMatches.sort((a, b) => b.count - a.count || a.name.localeCompare(b.name));
+
+  const remaining = Math.max(0, limit - results.length);
+  for (let i = 0; i < Math.min(remaining, prefixMatches.length); i += 1) {
+    const match = prefixMatches[i];
+    if (match) {
+      results.push(match);
+    }
+  }
+
+  return results;
+}
+
+function getCountryShortLabel(country: GameCountry): string {
+  return country === "US" ? t("country.us.short") : t("country.il.short");
+}
+
+function getSearchPlaceholder(country: GameCountry): string {
+  return country === "US"
+    ? t("modals.explorer.searchPlaceholderUs")
+    : t("modals.explorer.searchPlaceholderIl");
+}
+
+/**
+ * Opens the accessible Name Explorer modal with country switching, instant
+ * autocomplete search, "Surprise me" random discovery, and an embedded
+ * `createNameInsightsCard`.
+ */
+export function openNameExplorerModal(
+  container: HTMLElement,
+  options: NameExplorerModalOptions = {},
+): ModalHandle {
+  const loadDatabase = options.loadDatabase ?? loadNameDatabaseForCountry;
+  const randomFn = options.random ?? Math.random;
+
+  let activeCountry: GameCountry = resolveGameCountry(options.country ?? DEFAULT_COUNTRY_CODE);
+  let activeDb: NameDatabase | null = options.loadDatabase
+    ? null
+    : getLoadedNameDatabase(activeCountry);
+  let selectedName: string | null = options.initialName?.trim() || null;
+  let loadGeneration = 0;
+  let disposed = false;
+  let programmaticClose = false;
+  let activeInsightsCard: NameInsightsCardHandle | null = null;
+
+  const disposeInsightsCard = (): void => {
+    if (activeInsightsCard) {
+      activeInsightsCard.dispose();
+      activeInsightsCard = null;
+    }
+  };
+
+  const notifyStateChange = (): void => {
+    options.onStateChange?.({ country: activeCountry, selectedName });
+  };
+
+  const countryToggleButtons = new Map<GameCountry, HTMLButtonElement>();
+
+  const countryToggleBtnClass = (selected: boolean): string =>
+    selected
+      ? "min-h-[44px] px-3.5 rounded-xl bg-amber-400 text-slate-950 font-black text-xs sm:text-sm shadow transition inline-flex items-center justify-center gap-1.5"
+      : "min-h-[44px] px-3.5 rounded-xl text-slate-200 hover:text-white hover:bg-white/5 font-bold text-xs sm:text-sm transition inline-flex items-center justify-center gap-1.5";
+
+  const countryToggleGroup = el(
+    "div",
+    {
+      id: "name-explorer-country-toggle",
+      className:
+        "inline-flex items-center gap-1 p-1 rounded-2xl bg-slate-950/80 border border-white/15 shrink-0",
+      attrs: {
+        role: "group",
+        "aria-label": t("modals.explorer.countryGroupAria"),
+      },
+    },
+    ...GAME_COUNTRIES.map((code) => {
+      const selected = code === activeCountry;
+      const flag = code === "US" ? "🇺🇸" : "🇮🇱";
+      const btn = el(
+        "button",
+        {
+          id: `btn-name-explorer-country-${code}`,
+          className: countryToggleBtnClass(selected),
+          attrs: {
+            type: "button",
+            "aria-pressed": String(selected),
+          },
+          dataset: { explorerCountry: code },
+          on: {
+            click: () => {
+              if (activeCountry === code) return;
+              activeCountry = code;
+              selectedName = null;
+              searchInput.value = "";
+              syncCountryUi();
+              void loadActiveCountryDataset();
+            },
+          },
+        },
+        renderCountryLabel({ flag, shortLabel: getCountryShortLabel(code) }),
+      );
+      countryToggleButtons.set(code, btn);
+      return btn;
+    }),
+  );
+
+  const searchInput = el("input", {
+    id: "inp-name-explorer-search",
+    className:
+      "w-full min-h-[44px] ps-10 pe-3.5 py-2 rounded-xl bg-slate-950/85 border border-slate-700/80 text-slate-100 placeholder:text-slate-400 text-sm sm:text-base font-medium focus:outline-none focus:border-amber-400 focus:ring-1 focus:ring-amber-400 transition",
+    attrs: {
+      type: "search",
+      autocomplete: "off",
+      autocapitalize: "off",
+      spellcheck: "false",
+      "aria-label": t("modals.explorer.searchLabel"),
+      placeholder: getSearchPlaceholder(activeCountry),
+    },
+  });
+  if (selectedName) {
+    searchInput.value = selectedName;
+  }
+
+  const surpriseBtn = el(
+    "button",
+    {
+      id: "btn-name-explorer-surprise",
+      className:
+        "min-h-[44px] min-w-[44px] px-3.5 rounded-xl bg-slate-900/85 hover:bg-slate-800 border border-amber-400/35 hover:border-amber-400/60 text-slate-100 font-bold text-xs sm:text-sm inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 transition disabled:opacity-50 disabled:cursor-not-allowed",
+      attrs: {
+        type: "button",
+        "aria-label": t("modals.explorer.surpriseAria"),
+      },
+      on: {
+        click: () => {
+          handleSurpriseMe();
+        },
+      },
+    },
+    icon(Sparkles, "w-4 h-4 text-amber-300 shrink-0"),
+    el("span", { text: t("modals.explorer.surpriseBtn") }),
+  );
+
+  const searchRow = el(
+    "div",
+    { className: "flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5" },
+    el(
+      "div",
+      { className: "relative flex-1 min-w-0" },
+      el(
+        "span",
+        {
+          className:
+            "pointer-events-none absolute inset-y-0 start-3 flex items-center text-slate-400",
+          attrs: { "aria-hidden": "true" },
+        },
+        icon(Search, "w-4 h-4"),
+      ),
+      searchInput,
+    ),
+    surpriseBtn,
+  );
+
+  const suggestionsContainer = el("div", {
+    id: "name-explorer-suggestions",
+    className: "flex flex-wrap items-center gap-2",
+    attrs: {
+      role: "group",
+      "aria-label": t("modals.explorer.suggestionsAria"),
+    },
+  });
+
+  const statusSlot = el("div", {
+    id: "name-explorer-status",
+    className: "min-w-0",
+  });
+
+  const insightsSlot = el("div", {
+    id: "name-explorer-insights-slot",
+    className: "min-w-0",
+  });
+
+  const mountInsightsForName = (name: string, announce = false): void => {
+    const trimmed = name.trim();
+    if (!trimmed) {
+      disposeInsightsCard();
+      insightsSlot.replaceChildren();
+      selectedName = null;
+      notifyStateChange();
+      return;
+    }
+
+    selectedName = trimmed;
+    notifyStateChange();
+    disposeInsightsCard();
+
+    const customLoader = options.insightsLoader;
+    const cardCountry = activeCountry;
+    activeInsightsCard = createNameInsightsCard({
+      id: "name-explorer-insights-card",
+      candidates: [{ name: trimmed, playerNames: [] }],
+      country: cardCountry,
+      loader: customLoader ? (rawName) => customLoader(rawName, cardCountry) : undefined,
+      allowShare: true,
+      shareUrl: options.shareUrl,
+      onNotify: options.onNotify,
+      showEmptyStateForSingleCandidate: true,
+    });
+    insightsSlot.replaceChildren(activeInsightsCard.element);
+    if (announce) {
+      announcePolite(t("modals.explorer.selectedAnnouncement", { name: trimmed }));
+    }
+  };
+
+  const renderSuggestions = (query: string): void => {
+    if (!activeDb) {
+      suggestionsContainer.replaceChildren();
+      return;
+    }
+
+    const suggestions = searchNameDatabaseSuggestions(
+      activeDb,
+      query,
+      MAX_NAME_EXPLORER_SUGGESTIONS,
+    );
+
+    if (suggestions.length === 0) {
+      suggestionsContainer.replaceChildren(
+        el("p", {
+          id: "name-explorer-no-matches",
+          className: "text-xs font-medium text-slate-300 py-1",
+          text: t("modals.explorer.noMatches"),
+        }),
+      );
+      return;
+    }
+
+    const pills = suggestions.map((item) => {
+      const isActive = selectedName !== null && item.name === selectedName;
+      return el(
+        "button",
+        {
+          className: isActive
+            ? "min-h-[44px] px-3.5 rounded-full bg-amber-400/20 border border-amber-400/60 text-amber-200 font-bold text-xs sm:text-sm inline-flex items-center gap-1.5 transition"
+            : "min-h-[44px] px-3.5 rounded-full bg-slate-900/80 hover:bg-slate-800 border border-slate-700/80 text-slate-200 hover:text-white font-semibold text-xs sm:text-sm inline-flex items-center gap-1.5 transition",
+          attrs: {
+            type: "button",
+            "aria-pressed": String(isActive),
+          },
+          dataset: {
+            explorerSuggestion: item.name,
+            explorerCount: String(item.count),
+          },
+          on: {
+            click: () => {
+              searchInput.value = item.name;
+              syncCountryInputAttributes(searchInput, activeCountry, getLocale());
+              mountInsightsForName(item.name, true);
+              renderSuggestions(searchInput.value);
+            },
+          },
+        },
+        isolateCountryNameText(item.name, activeCountry),
+        decorativeSeparator("·"),
+        el("bdi", {
+          className: "tabular-nums text-slate-300 font-medium",
+          attrs: { dir: "ltr" },
+          text: formatNumber(item.count),
+        }),
+      );
+    });
+
+    suggestionsContainer.replaceChildren(...pills);
+  };
+
+  const handleSurpriseMe = (): void => {
+    if (!activeDb) return;
+    const keys = activeDb.getAllKeys();
+    if (keys.length === 0) return;
+
+    const rawIndex = Math.floor(Math.max(0, Math.min(0.9999999, randomFn())) * keys.length);
+    let picked = keys[rawIndex] ?? keys[0];
+    if (picked === selectedName && keys.length > 1) {
+      picked = keys[(rawIndex + 1) % keys.length] ?? picked;
+    }
+    if (!picked) return;
+
+    searchInput.value = picked;
+    syncCountryInputAttributes(searchInput, activeCountry, getLocale());
+    mountInsightsForName(picked, true);
+    renderSuggestions(searchInput.value);
+  };
+
+  const syncCountryUi = (): void => {
+    for (const [code, btn] of countryToggleButtons) {
+      const selected = code === activeCountry;
+      btn.className = countryToggleBtnClass(selected);
+      btn.setAttribute("aria-pressed", String(selected));
+    }
+    searchInput.setAttribute("placeholder", getSearchPlaceholder(activeCountry));
+    syncCountryInputAttributes(searchInput, activeCountry, getLocale());
+  };
+
+  const renderDatasetLoading = (): void => {
+    setDisabledPreservingFocus(surpriseBtn, true, searchInput);
+    statusSlot.replaceChildren(
+      el(
+        "div",
+        {
+          id: "name-explorer-loading",
+          className:
+            "rounded-2xl bg-slate-900/70 border border-slate-700/60 px-4 py-3 text-xs sm:text-sm font-medium text-slate-300",
+          attrs: { role: "status", "aria-busy": "true" },
+        },
+        t("modals.explorer.loadingDataset"),
+      ),
+    );
+  };
+
+  const renderDatasetError = (): void => {
+    setDisabledPreservingFocus(surpriseBtn, true, searchInput);
+    statusSlot.replaceChildren(
+      el(
+        "div",
+        {
+          id: "name-explorer-error",
+          className:
+            "rounded-2xl bg-rose-500/10 border border-rose-400/35 px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-start",
+          attrs: { role: "alert" },
+        },
+        el("p", {
+          className: "text-xs sm:text-sm font-medium text-rose-200 flex-1 min-w-0",
+          text: t("modals.explorer.datasetError"),
+        }),
+        el(
+          "button",
+          {
+            id: "btn-name-explorer-retry",
+            className:
+              "min-h-[44px] px-3.5 rounded-xl bg-slate-900/85 hover:bg-slate-800 border border-rose-300/40 text-slate-100 text-xs sm:text-sm font-bold inline-flex items-center gap-1.5 transition shrink-0",
+            attrs: { type: "button" },
+            on: {
+              click: () => {
+                void loadActiveCountryDataset();
+              },
+            },
+          },
+          icon(RotateCcw, "w-4 h-4 shrink-0"),
+          el("span", { text: t("modals.explorer.retryBtn") }),
+        ),
+      ),
+    );
+  };
+
+  const applyLoadedDatabase = (db: NameDatabase, initialQueryName: string | null): void => {
+    activeDb = db;
+    setDisabledPreservingFocus(surpriseBtn, db.getAllKeys().length === 0, searchInput);
+    statusSlot.replaceChildren();
+
+    if (initialQueryName) {
+      const lookupRes = db.lookup(initialQueryName);
+      const resolvedName =
+        lookupRes.found && lookupRes.canonical ? lookupRes.canonical : initialQueryName;
+      searchInput.value = resolvedName;
+      syncCountryInputAttributes(searchInput, activeCountry, getLocale());
+      mountInsightsForName(resolvedName);
+      renderSuggestions(searchInput.value);
+      return;
+    }
+
+    const featured = getTopSuggestionsForDatabase(db, MAX_NAME_EXPLORER_SUGGESTIONS);
+    const defaultName = featured[0]?.name ?? db.getAllKeys()[0] ?? null;
+    if (defaultName) {
+      mountInsightsForName(defaultName);
+    } else {
+      disposeInsightsCard();
+      insightsSlot.replaceChildren();
+      selectedName = null;
+      notifyStateChange();
+    }
+    renderSuggestions(searchInput.value);
+  };
+
+  const loadActiveCountryDataset = async (
+    initialQueryName: string | null = null,
+  ): Promise<void> => {
+    const targetCountry = activeCountry;
+    const gen = ++loadGeneration;
+
+    const syncDb = options.loadDatabase ? null : getLoadedNameDatabase(targetCountry);
+    if (syncDb) {
+      applyLoadedDatabase(syncDb, initialQueryName);
+      return;
+    }
+
+    activeDb = null;
+    suggestionsContainer.replaceChildren();
+    if (!initialQueryName) {
+      disposeInsightsCard();
+      insightsSlot.replaceChildren();
+    } else {
+      mountInsightsForName(initialQueryName);
+    }
+    renderDatasetLoading();
+
+    try {
+      const db = await loadDatabase(targetCountry);
+      if (disposed || gen !== loadGeneration || targetCountry !== activeCountry) return;
+      applyLoadedDatabase(db, initialQueryName);
+    } catch (err) {
+      reportDiagnostic("ui.name_explorer", err, {
+        failureStage: "load_dataset",
+        errorKind: classifyErrorKind(err),
+      });
+      if (disposed || gen !== loadGeneration || targetCountry !== activeCountry) return;
+      renderDatasetError();
+    }
+  };
+
+  searchInput.addEventListener("input", () => {
+    syncCountryInputAttributes(searchInput, activeCountry, getLocale());
+    renderSuggestions(searchInput.value);
+  });
+
+  searchInput.addEventListener("keydown", (ev) => {
+    if (ev.key !== "Enter") return;
+    ev.preventDefault();
+    const raw = searchInput.value.trim();
+    if (!raw) return;
+    if (activeDb) {
+      const suggestions = searchNameDatabaseSuggestions(
+        activeDb,
+        raw,
+        MAX_NAME_EXPLORER_SUGGESTIONS,
+      );
+      const topSuggestion = suggestions[0];
+      const nextName = topSuggestion ? topSuggestion.name : raw;
+      searchInput.value = nextName;
+      syncCountryInputAttributes(searchInput, activeCountry, getLocale());
+      mountInsightsForName(nextName, true);
+      renderSuggestions(searchInput.value);
+    } else {
+      mountInsightsForName(raw, true);
+    }
+  });
+
+  syncCountryUi();
+
+  const body = el(
+    "div",
+    { className: "space-y-4 text-start" },
+    el(
+      "div",
+      { className: "flex flex-wrap items-center justify-between gap-2" },
+      countryToggleGroup,
+    ),
+    searchRow,
+    suggestionsContainer,
+    statusSlot,
+    insightsSlot,
+  );
+
+  const handle = createAccessibleDialog(container, {
+    id: "name-explorer-modal",
+    titleId: "name-explorer-modal-title",
+    titleText: t("modals.explorer.title"),
+    titleIcon: el(
+      "span",
+      {
+        className:
+          "w-9 h-9 rounded-xl bg-amber-500/15 border border-amber-400/40 text-amber-300 flex items-center justify-center shrink-0",
+      },
+      icon(Search, "w-5 h-5"),
+    ),
+    body,
+    closeLabel: t("modals.explorer.closeAria"),
+    maxWidthClass: "max-w-[640px]",
+    initialFocus: searchInput,
+    onClose: () => {
+      disposed = true;
+      loadGeneration += 1;
+      disposeInsightsCard();
+      options.onClose?.({ programmatic: programmaticClose });
+    },
+  });
+
+  void loadActiveCountryDataset(selectedName);
+
+  return {
+    element: handle.element,
+    close: () => {
+      programmaticClose = true;
+      disposed = true;
+      loadGeneration += 1;
+      disposeInsightsCard();
+      handle.close();
+    },
+  };
+}

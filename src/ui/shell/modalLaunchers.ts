@@ -32,6 +32,7 @@ import {
   hostShortcutsModalLoader,
   howToPlayModalLoader,
   iosInstallGuideModalLoader,
+  nameExplorerModalLoader,
   statsBackupModalLoader,
 } from "../loaders/componentLoaders";
 import type { ModalRoundTimerSource } from "../modals/roundTimerSubbar";
@@ -74,6 +75,17 @@ interface ModalLaunchersDeps {
   resumeSoloRoundFromModal?: () => boolean;
 }
 
+interface OpenNameExplorerModalOptions {
+  country?: GameCountry;
+  initialName?: string;
+  returnToDailySummary?: {
+    country: GameCountry;
+    dateKey: string;
+    challenger: DailyChallengeDeepLink | null;
+    focusReviewRound: number;
+  };
+}
+
 interface ModalLaunchersController {
   openDeferredModal: <T>(modalOptions: OpenDeferredModalOptions<T>) => void;
   getActiveModal: () => ModalHandle | null;
@@ -86,12 +98,20 @@ interface ModalLaunchersController {
   closeIosInstallGuideIfOpen: () => void;
   reopenActiveModalForLocaleIfNeeded: () => boolean;
   openHowToPlayModalForCurrentContext: (options?: { automatic?: boolean }) => void;
+  openNameExplorerModal: (options?: OpenNameExplorerModalOptions) => void;
   openShortcutsModalForCurrentContext: () => void;
   toggleShortcutsModal: () => void;
   handleInstallAction: () => void;
   openTodayDailySummaryModal: (
     country?: GameCountry,
-    dateKeyOrOptions?: string | { dateKey?: string; challenger?: DailyChallengeDeepLink | null },
+    dateKeyOrOptions?:
+      | string
+      | {
+          dateKey?: string;
+          challenger?: DailyChallengeDeepLink | null;
+          expandReview?: boolean;
+          focusReviewRound?: number;
+        },
   ) => void;
   openStatsBackupModal: (options?: { returnToDailyHubCountry?: GameCountry }) => void;
   openDailyHubModalForCountry: (country?: GameCountry, initialTab?: "stats" | "archive") => void;
@@ -346,15 +366,73 @@ export function createModalLaunchers(deps: ModalLaunchersDeps): ModalLaunchersCo
     openShortcutsModalForCurrentContext();
   };
 
+  const openNameExplorerModal = (options?: OpenNameExplorerModalOptions): void => {
+    if (!(deps.isOnHomeScreen?.() ?? true)) return;
+    let currentCountry: GameCountry = options?.country ?? deps.getActiveCountry();
+    let currentName: string | null = options?.initialName?.trim() || null;
+    const returnToDailySummary = options?.returnToDailySummary;
+    const baseShareUrl = sanitizeBaseUrl(publicBaseUrl) || CANONICAL_ORIGIN;
+
+    openDeferredModal({
+      loader: nameExplorerModalLoader,
+      guard: () => deps.isOnHomeScreen?.() ?? true,
+      open: (mod) =>
+        mod.openNameExplorerModal(modalRoot, {
+          country: currentCountry,
+          initialName: currentName ?? undefined,
+          shareUrl: baseShareUrl,
+          onNotify: showToast,
+          onStateChange: (state) => {
+            currentCountry = state.country;
+            currentName = state.selectedName;
+          },
+          onClose: ({ programmatic }) => {
+            clearActiveModalState();
+            if (
+              !programmatic &&
+              returnToDailySummary &&
+              !isClosedOut() &&
+              (deps.isOnHomeScreen?.() ?? true)
+            ) {
+              openTodayDailySummaryModal(returnToDailySummary.country, {
+                dateKey: returnToDailySummary.dateKey,
+                challenger: returnToDailySummary.challenger,
+                expandReview: true,
+                focusReviewRound: returnToDailySummary.focusReviewRound,
+              });
+            }
+          },
+        }),
+      reopenForLocale: () =>
+        openNameExplorerModal({
+          country: currentCountry,
+          initialName: currentName ?? undefined,
+          returnToDailySummary,
+        }),
+      getErrorMessage: () => t("nav.exploreNamesErr"),
+    });
+  };
+
   const openTodayDailySummaryModal = (
     country: GameCountry = DEFAULT_COUNTRY_CODE,
-    dateKeyOrOptions?: string | { dateKey?: string; challenger?: DailyChallengeDeepLink | null },
+    dateKeyOrOptions?:
+      | string
+      | {
+          dateKey?: string;
+          challenger?: DailyChallengeDeepLink | null;
+          expandReview?: boolean;
+          focusReviewRound?: number;
+        },
   ): void => {
     const todayDateKey = getDailyDateKey(undefined, country);
     const requestedDateKey =
       typeof dateKeyOrOptions === "string" ? dateKeyOrOptions : dateKeyOrOptions?.dateKey;
     const challenger =
       typeof dateKeyOrOptions === "string" ? null : (dateKeyOrOptions?.challenger ?? null);
+    const expandReview =
+      typeof dateKeyOrOptions === "string" ? false : Boolean(dateKeyOrOptions?.expandReview);
+    const focusReviewRound =
+      typeof dateKeyOrOptions === "string" ? undefined : dateKeyOrOptions?.focusReviewRound;
     const dateKey =
       requestedDateKey && isValidDailyDateKey(requestedDateKey) ? requestedDateKey : todayDateKey;
     const dailyStorage = loadDailyChallengeState(undefined, country);
@@ -393,7 +471,21 @@ export function createModalLaunchers(deps: ModalLaunchersDeps): ModalLaunchersCo
           challenger,
           locale: activeLocale,
           isArchive: dateKey !== todayDateKey,
+          expandReview,
+          focusReviewRound,
           onNotify: showToast,
+          onInspectName: (name, inspectCountry, roundNum) => {
+            openNameExplorerModal({
+              country: inspectCountry,
+              initialName: name,
+              returnToDailySummary: {
+                country,
+                dateKey,
+                challenger,
+                focusReviewRound: roundNum,
+              },
+            });
+          },
           onOpenDailyHub: (initialTab) => openDailyHubModalForCountry(country, initialTab),
           onPlayTodayDaily: () => deps.startDailyChallengeSession(country),
           onClose: () => {
@@ -499,6 +591,7 @@ export function createModalLaunchers(deps: ModalLaunchersDeps): ModalLaunchersCo
     closeIosInstallGuideIfOpen,
     reopenActiveModalForLocaleIfNeeded,
     openHowToPlayModalForCurrentContext,
+    openNameExplorerModal,
     openShortcutsModalForCurrentContext,
     toggleShortcutsModal,
     handleInstallAction,

@@ -218,4 +218,22 @@ export const deferredModalsEn = {
   "modals.backup.errInvalidFormat": "This backup does not match the Namesis backup schema.",
   "modals.backup.errFileRead": "Could not read the selected file.",
   "modals.backup.loadErr": "Could not load Backup & Transfer. Please try again.",
+
+  // Name Explorer modal & Daily Summary answer inspection
+  "modals.explorer.title": "Name Explorer",
+  "modals.explorer.closeAria": "Close Name Explorer",
+  "modals.explorer.countryGroupAria": "Country dataset",
+  "modals.explorer.searchLabel": "Search first name",
+  "modals.explorer.searchPlaceholderIl": "Search an Israeli name (in Hebrew)...",
+  "modals.explorer.searchPlaceholderUs": "Search a US name (e.g. Olivia, Noah)...",
+  "modals.explorer.surpriseBtn": "Surprise me",
+  "modals.explorer.surpriseAria": "Pick a random name from the dataset",
+  "modals.explorer.suggestionsAria": "Name suggestions",
+  "modals.explorer.loadingDataset": "Loading names dataset...",
+  "modals.explorer.datasetError":
+    "Could not load the names dataset. Check your connection and try again.",
+  "modals.explorer.retryBtn": "Try again",
+  "modals.explorer.noMatches": "No matching names found in this dataset.",
+  "modals.explorer.selectedAnnouncement": "Loading insights for {name}",
+  "modals.daily.inspectNameHint": "View name insights in Name Explorer",
 } satisfies Record<keyof typeof deferredModalsHe, string>;

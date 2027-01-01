@@ -7,6 +7,7 @@ import { getLoadedNamesDb, getLoadedNamesTable } from "@/data/namesStore";
 import { getLocale, type UiLocale } from "@/i18n";
 import { DEFAULT_COUNTRY_CODE, type GameCountry } from "@/types";
 import { databaseLoader } from "../loaders/engineLoaders";
+import { isSaveDataEnabled } from "./saveData";
 
 const OFFLINE_PACK_CACHE_PREFIX = "namesis-offline-pack-";
 export const OFFLINE_PACK_MANIFEST_URL = "/offline-pack.json";
@@ -60,19 +61,6 @@ interface OfflinePackReadinessDeps
     "cacheStorage" | "manifestUrl" | "locale" | "usCacheName" | "isUsDatasetLoaded"
   > {
   readonly country?: GameCountry;
-}
-
-export function isSaveDataEnabled(): boolean {
-  try {
-    return (
-      typeof navigator !== "undefined" &&
-      (navigator as Navigator & { connection?: { saveData?: boolean } }).connection?.saveData ===
-        true
-    );
-  } catch {
-    // benign-catch: ignore unsupported navigator.connection
-    return false;
-  }
 }
 
 function getDefaultCacheStorage(): CacheStorage | null {
