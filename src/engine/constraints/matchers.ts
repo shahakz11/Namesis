@@ -38,7 +38,7 @@ function buildLatinUnisexSet(source: ReadonlySet<string>): ReadonlySet<string> {
 }
 
 /**
- * Case-folded lowercase indexes of the SSA (US), ONS (GB), and INSEE (FR) unisex names.
+ * Case-folded lowercase indexes of the SSA (US), UK (ONS/NRS/NISRA), and INSEE (FR) unisex names.
  * Used exclusively by country `unisex` matchers during server-side scoring
  * and bot selection (never invoked by `validateLiveInput`).
  */

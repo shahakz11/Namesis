@@ -163,25 +163,25 @@ export const US_CALIBRATION: Readonly<CountryCalibration> = Object.freeze({
 });
 
 /**
- * UK England & Wales ONS calibration profile (1996–2025 cumulative totals, 39,385 names, counts 3–190,333).
+ * United Kingdom (ONS, NRS, and NISRA) calibration profile (1996–2025 cumulative totals, NI from 1997; 39,751 names, counts 3–216,053).
  */
 const GB_CALIBRATION: Readonly<CountryCalibration> = Object.freeze({
   country: "GB",
   ultraRareThreshold: 15,
   ultraRareBonusPoints: 20,
   rarityTierThresholds: Object.freeze({
-    legendaryMaxExclusive: 100,
-    veryRareMaxExclusive: 500,
-    rareMaxExclusive: 2_500,
-    familiarMaxExclusive: 15_000,
+    legendaryMaxExclusive: 120,
+    veryRareMaxExclusive: 600,
+    rareMaxExclusive: 3_000,
+    familiarMaxExclusive: 17_500,
   }),
-  rarityPctMaxCount: 180_000,
+  rarityPctMaxCount: 215_000,
   botBucketThresholds: Object.freeze({
-    commonMinInclusive: 15_000,
-    mediumMinInclusive: 3_000,
-    uncommonMinInclusive: 500,
+    commonMinInclusive: 17_500,
+    mediumMinInclusive: 3_500,
+    uncommonMinInclusive: 600,
   }),
-  bigBlunderThreshold: 10_000,
+  bigBlunderThreshold: 12_000,
   botPersonas: US_BOT_PERSONAS,
   botSuffixPattern: /\s*\(Bot\)$/i,
   fallbackGuess: "Jack",
