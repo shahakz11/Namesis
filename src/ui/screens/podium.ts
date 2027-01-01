@@ -55,7 +55,7 @@ import { createSpectatorSeatBanner } from "../components/spectatorSeatBanner";
 import { triggerConfetti } from "../confetti";
 import { decorativeIcon, el, formatNumber, icon, shortcutKeycap, syncToggleButton } from "../dom";
 import { mutateContainerPreservingFocus } from "../domFocus";
-import type { DailyHubTab } from "../modals";
+import type { DailyHubTab } from "../modals/dailySummaryModal";
 import type { PwaInstallMode } from "../pwaInstall";
 import { createDailySummaryCard, type PodiumDailyChallengeInfo } from "./podium/dailySummaryCard";
 import { createHighlightsGrid } from "./podium/highlightsGrid";

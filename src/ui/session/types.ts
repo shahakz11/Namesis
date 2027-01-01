@@ -34,6 +34,7 @@ import {
 import type { ScreenRecoveryCardView } from "../components/screenRecoveryCard";
 import type { ConnectivityController } from "../connectivity";
 import type { ModalHandle } from "../exitConfirmDialog";
+import type { LazyModuleLoader } from "../lazyLoader";
 import type { PwaInstallController } from "../pwaInstall";
 import type { CountdownView } from "../screens/countdown";
 import type { InputView } from "../screens/input";
@@ -147,10 +148,12 @@ export interface AppShellContext {
   syncHeaderStatusStrip: () => void;
   syncDocumentTitle: () => void;
   syncUpdateToastVisibility: (forceRefreshCopy?: boolean) => void;
-  openDeferredModal: (options: {
+  openDeferredModal: <T>(options: {
+    loader: LazyModuleLoader<T>;
     guard?: () => boolean;
-    open: (mod: typeof import("../modals")) => ModalHandle | null;
+    open: (mod: T) => ModalHandle | null;
     reopenForLocale?: () => void;
+    preserveSoloPauseOnReplace?: boolean;
     getErrorMessage: () => string;
   }) => void;
   getActiveModal: () => ModalHandle | null;

@@ -1,8 +1,9 @@
 /**
  * Deferred modal launchers and active modal lifecycle state for the Namesis shell.
  *
- * Loads `src/ui/modals.ts` lazily via `modalsLoader` with generation guards to
- * prevent stale async opens after navigation, teardown, or newer modal triggers.
+ * Loads each modal domain lazily via its dedicated per-modal loader with
+ * generation guards to prevent stale async opens after navigation, teardown,
+ * or newer modal triggers.
  */
 
 import type { SoundController } from "@/audio";
@@ -23,16 +24,24 @@ import {
 import { DEFAULT_COUNTRY_CODE, type GameCountry, type PlayerAvatar, type UiLocale } from "@/types";
 import { isIosInstallMode } from "../deferredPwaInstall";
 import type { ModalHandle } from "../exitConfirmDialog";
-import { runDeferredModule } from "../lazyLoader";
-import { modalsLoader } from "../loaders/componentLoaders";
+import { type LazyModuleLoader, runDeferredModule } from "../lazyLoader";
+import {
+  dailyHubModalLoader,
+  dailySummaryModalLoader,
+  hostShortcutsModalLoader,
+  howToPlayModalLoader,
+  iosInstallGuideModalLoader,
+  statsBackupModalLoader,
+} from "../loaders/componentLoaders";
 import type { ModalRoundTimerSource } from "../modals/roundTimerSubbar";
 import type { PwaInstallController } from "../pwaInstall";
 import type { ActiveRoundTimerState } from "../sessionTypes";
 import type { ShortcutsContext } from "./headerBar";
 
-interface OpenDeferredModalOptions {
+interface OpenDeferredModalOptions<T> {
+  loader: LazyModuleLoader<T>;
   guard?: () => boolean;
-  open: (mod: typeof import("../modals")) => ModalHandle | null;
+  open: (mod: T) => ModalHandle | null;
   reopenForLocale?: () => void;
   preserveSoloPauseOnReplace?: boolean;
   getErrorMessage: () => string;
@@ -63,7 +72,7 @@ interface ModalLaunchersDeps {
 }
 
 interface ModalLaunchersController {
-  openDeferredModal: (modalOptions: OpenDeferredModalOptions) => void;
+  openDeferredModal: <T>(modalOptions: OpenDeferredModalOptions<T>) => void;
   getActiveModal: () => ModalHandle | null;
   setActiveModal: (modal: ModalHandle | null, reopenForLocale?: (() => void) | null) => void;
   closeActiveModal: () => void;
@@ -124,10 +133,10 @@ export function createModalLaunchers(deps: ModalLaunchersDeps): ModalLaunchersCo
     };
   };
 
-  const openDeferredModal = (modalOptions: OpenDeferredModalOptions): void => {
+  const openDeferredModal = <T>(modalOptions: OpenDeferredModalOptions<T>): void => {
     const gen = ++modalGeneration;
     runDeferredModule(
-      modalsLoader,
+      modalOptions.loader,
       (mod) => {
         if (
           isClosedOut() ||
@@ -231,6 +240,7 @@ export function createModalLaunchers(deps: ModalLaunchersDeps): ModalLaunchersCo
 
   const openHowToPlayModalForCurrentContext = (): void => {
     openDeferredModal({
+      loader: howToPlayModalLoader,
       preserveSoloPauseOnReplace: true,
       open: (mod) => {
         const roundTimer = prepareRoundTimerForInGameModal();
@@ -251,6 +261,7 @@ export function createModalLaunchers(deps: ModalLaunchersDeps): ModalLaunchersCo
 
   const openIosInstallGuideModalForCurrentContext = (): void => {
     openDeferredModal({
+      loader: iosInstallGuideModalLoader,
       guard: () => !pwaInstall.getState().isInstalled,
       open: (mod) =>
         mod.openIosInstallGuideModal(
@@ -279,6 +290,7 @@ export function createModalLaunchers(deps: ModalLaunchersDeps): ModalLaunchersCo
   const openShortcutsModalForCurrentContext = (): void => {
     if (!deps.getShortcutsContext().showShortcutsBtn) return;
     openDeferredModal({
+      loader: hostShortcutsModalLoader,
       preserveSoloPauseOnReplace: true,
       guard: () => deps.getShortcutsContext().showShortcutsBtn,
       open: (mod) => {
@@ -358,6 +370,7 @@ export function createModalLaunchers(deps: ModalLaunchersDeps): ModalLaunchersCo
         locale: activeLocale,
       }) ?? baseShareUrl;
     openDeferredModal({
+      loader: dailySummaryModalLoader,
       open: (mod) =>
         mod.openDailySummaryModal(modalRoot, {
           result: targetResult,
@@ -384,6 +397,7 @@ export function createModalLaunchers(deps: ModalLaunchersDeps): ModalLaunchersCo
   const openStatsBackupModal = (options?: { returnToDailyHubCountry?: GameCountry }): void => {
     const returnCountry = options?.returnToDailyHubCountry;
     openDeferredModal({
+      loader: statsBackupModalLoader,
       open: (mod) =>
         mod.openStatsBackupModal(modalRoot, {
           onBack: returnCountry
@@ -418,6 +432,7 @@ export function createModalLaunchers(deps: ModalLaunchersDeps): ModalLaunchersCo
     const dailyStorage = loadDailyChallengeState(undefined, country);
     let activeTab: "stats" | "archive" = initialTab;
     openDeferredModal({
+      loader: dailyHubModalLoader,
       open: (mod) =>
         mod.openDailyHubModal(modalRoot, {
           country,

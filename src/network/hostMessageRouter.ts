@@ -70,6 +70,7 @@ export interface HostMessageRouterCallbacks {
     locale?: UiLocale,
   ) => JoinDecision;
   onClientSubmit: (playerId: string, round: number, guess: string) => void;
+  onClientReturnFromAfk?: (playerId: string) => void;
   onClientReaction?: (playerId: string, emoji: ReactionEmoji) => void;
   onClientLeave: (playerId: string) => void;
 }
@@ -558,6 +559,14 @@ export function createHostMessageRouter(deps: HostMessageRouterDeps) {
         if (!boundId) return;
         if (boundRoles.get(boundId) === "spectator") return;
         deps.callbacks.onClientSubmit(boundId, msg.round, msg.guess);
+        return;
+      }
+
+      case "RETURN_FROM_AFK": {
+        const boundId = requireBoundPlayer(msg.playerId, "Join the room before returning to play");
+        if (!boundId) return;
+        if (boundRoles.get(boundId) === "spectator") return;
+        deps.callbacks.onClientReturnFromAfk?.(boundId);
         return;
       }
 

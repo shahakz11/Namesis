@@ -45,7 +45,13 @@ import {
   resultsScreenLoader,
 } from "@/ui/loaders/screenLoaders";
 import { sessionControllerLoader } from "@/ui/loaders/sessionLoaders";
-import * as modals from "@/ui/modals";
+import * as dailyHubModal from "@/ui/modals/dailyHubModal";
+import * as dailySummaryModal from "@/ui/modals/dailySummaryModal";
+import * as hostShortcutsModal from "@/ui/modals/hostShortcutsModal";
+import * as howToPlayModal from "@/ui/modals/howToPlayModal";
+import * as iosInstallGuideModal from "@/ui/modals/iosInstallGuideModal";
+import * as roomModals from "@/ui/modals/roomModals";
+import * as statsBackupModal from "@/ui/modals/statsBackupModal";
 import * as pwaInstall from "@/ui/pwaInstall";
 import * as countdown from "@/ui/screens/countdown";
 import * as input from "@/ui/screens/input";
@@ -122,7 +128,13 @@ describe("parallel dynamic import loading", () => {
       input,
       results,
       podium,
-      modals,
+      howToPlayModal,
+      iosInstallGuideModal,
+      hostShortcutsModal,
+      dailySummaryModal,
+      statsBackupModal,
+      dailyHubModal,
+      roomModals,
       hostTransport,
       hostTransportBridge,
       clientTransport,

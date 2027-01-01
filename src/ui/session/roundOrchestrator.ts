@@ -325,8 +325,25 @@ export function createRoundOrchestrator(deps: RoundOrchestratorDeps) {
 
     state.pendingFlushBotsOnRetry = false;
     state.room.scoringError = null;
-    scoringModForApply?.applyRoundResultsToRoom(state.room, targetRound, results);
+    const newlyBenchedIds =
+      scoringModForApply?.applyRoundResultsToRoom(state.room, targetRound, results, {
+        skipAfkBenching: state.isSoloSession || Boolean(state.activeDailyChallenge),
+      }) ?? [];
     transitionRoomToResultsPhase(state.room);
+    if (newlyBenchedIds.length > 0 && state.room) {
+      const benchedNames = newlyBenchedIds
+        .map((id) => getOwnRecordValue(state.room?.players, id)?.nickname)
+        .filter((name): name is string => Boolean(name));
+      if (benchedNames.length === 1 && benchedNames[0]) {
+        const msg = t("input.playerAutoBenched", { nickname: benchedNames[0] });
+        showToast(msg);
+        announcePolite(msg);
+      } else if (benchedNames.length > 1) {
+        const msg = t("input.playersAutoBenched", { names: benchedNames.join(", ") });
+        showToast(msg);
+        announcePolite(msg);
+      }
+    }
   };
 
   const maybeAdvanceInputRound = (): void => {
@@ -353,6 +370,22 @@ export function createRoundOrchestrator(deps: RoundOrchestratorDeps) {
     }
   };
 
+  const returnPlayerFromAfk = (playerId: string): boolean => {
+    if (!state.room || state.role !== "host") return false;
+    const player = getOwnRecordValue(state.room.players, playerId);
+    if (!player || player.isBot || !player.isAfkBenched) return false;
+
+    player.isAfkBenched = false;
+    player.consecutiveMissedRounds = 0;
+
+    broadcastHostRoom();
+    patchActiveRoomView();
+    const msg = t("input.playerReturnedFromAfk", { nickname: player.nickname });
+    showToast(msg);
+    announcePolite(msg);
+    return true;
+  };
+
   const recordHostSubmission = (playerId: string, targetRound: number, rawGuess: string): void => {
     if (!state.room || state.role !== "host") return;
     if (
@@ -375,6 +408,10 @@ export function createRoundOrchestrator(deps: RoundOrchestratorDeps) {
       .slice(0, 60);
     if (!trimmed) return;
 
+    const wasAfkBenched = Boolean(player.isAfkBenched);
+    player.consecutiveMissedRounds = 0;
+    player.isAfkBenched = false;
+
     const normalizer = getActiveNormalizer();
     roundSubs[playerId] = {
       playerId,
@@ -394,6 +431,12 @@ export function createRoundOrchestrator(deps: RoundOrchestratorDeps) {
 
     broadcastHostRoom();
     patchInputRoomView();
+
+    if (wasAfkBenched) {
+      const msg = t("input.playerReturnedFromAfk", { nickname: player.nickname });
+      showToast(msg);
+      announcePolite(msg);
+    }
 
     maybeAdvanceInputRound();
   };
@@ -775,6 +818,8 @@ export function createRoundOrchestrator(deps: RoundOrchestratorDeps) {
       p.bestRarityCount = null;
       p.joinedMidRound = false;
       p.ready = false;
+      p.consecutiveMissedRounds = 0;
+      p.isAfkBenched = false;
     }
 
     if (state.room.spectators) {
@@ -798,6 +843,7 @@ export function createRoundOrchestrator(deps: RoundOrchestratorDeps) {
     beginInputPhase,
     maybeAdvanceInputRound,
     syncHostAfterPlayerDeparture,
+    returnPlayerFromAfk,
     recordHostSubmission,
     finalizeRound,
     retryFinalizeRound,

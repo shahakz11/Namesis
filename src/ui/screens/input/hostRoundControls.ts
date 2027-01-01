@@ -606,7 +606,7 @@ export function createHostRoundControls(options: HostRoundControlsOptions): Host
       activeCountryMeta,
     }) => {
       pendingHumanCount = activePlayers.filter(
-        (p) => !p.isBot && p.connected && !submittedSet.has(p.id),
+        (p) => !p.isBot && p.connected && !p.isAfkBenched && !submittedSet.has(p.id),
       ).length;
       pendingBotCount = activePlayers.filter((p) => p.isBot && !submittedSet.has(p.id)).length;
 

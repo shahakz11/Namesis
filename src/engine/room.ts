@@ -211,14 +211,32 @@ export function getConnectedSpectatorCount(room: Pick<RoomState, "spectators">):
 }
 
 /**
- * Returns true when there is at least one active connected player (`!joinedMidRound`)
- * and every such player has submitted a guess for `room.round`.
+ * Returns true when there is at least one active connected non-benched player (`!joinedMidRound && !isAfkBenched`),
+ * not every connected human player is AFK-benched, and every active player has submitted a guess for `room.round`.
  */
 export function areAllActiveSubmitted(room: RoomState): boolean {
-  const active = Object.values(room.players).filter((p) => !p.joinedMidRound && p.connected);
+  const connected = Object.values(room.players).filter((p) => !p.joinedMidRound && p.connected);
+  const connectedHumans = connected.filter((p) => !p.isBot);
+  if (connectedHumans.length > 0 && connectedHumans.every((p) => p.isAfkBenched === true)) {
+    return false;
+  }
+  const active = connected.filter((p) => !p.isAfkBenched);
   if (active.length === 0) return false;
   const subs = room.submissions[room.round] ?? {};
   return active.every((p) => getOwnRecordValue(subs, p.id) !== undefined);
+}
+
+/**
+ * Returns true when there is at least one active connected non-benched human player
+ * and every such human player has submitted a guess for `room.round`.
+ */
+export function areAllActiveHumansSubmitted(room: RoomState): boolean {
+  const activeHumans = Object.values(room.players).filter(
+    (p) => !p.isBot && !p.joinedMidRound && p.connected && !p.isAfkBenched,
+  );
+  if (activeHumans.length === 0) return false;
+  const subs = room.submissions[room.round] ?? {};
+  return activeHumans.every((p) => getOwnRecordValue(subs, p.id) !== undefined);
 }
 
 export function cloneSavedHostRoomForResume(savedRoom: RoomState): RoomState {

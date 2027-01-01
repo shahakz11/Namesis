@@ -102,6 +102,7 @@ describe("PWA service worker build output and precache manifest", () => {
       { label: "assets/bootBridge-*.js", pattern: /^assets\/bootBridge-[^/]+\.js$/ },
       { label: "assets/storageKeys-*.js", pattern: /^assets\/storageKeys-[^/]+\.js$/ },
       { label: "assets/storage-*.js", pattern: /^assets\/storage-[^/]+\.js$/ },
+      { label: "assets/dailyRarity-*.js", pattern: /^assets\/dailyRarity-[^/]+\.js$/ },
       { label: "assets/i18n-*.js", pattern: /^assets\/i18n-[^/]+\.js$/ },
       { label: "assets/en-*.js", pattern: /^assets\/en-[^/]+\.js$/ },
       { label: "assets/dom-*.js", pattern: /^assets\/dom-[^/]+\.js$/ },
@@ -136,8 +137,8 @@ describe("PWA service worker build output and precache manifest", () => {
     expect(viteConfigSource).not.toContain('"assets/*.{js,css}"');
     expect(
       precacheUrls.length,
-      `Expected scoped precache manifest to stay <= 16 entries, got ${precacheUrls.length}`,
-    ).toBeLessThanOrEqual(16);
+      `Expected scoped precache manifest to stay <= 17 entries, got ${precacheUrls.length}`,
+    ).toBeLessThanOrEqual(17);
 
     const totalPrecacheGzipBytes = precacheUrls.reduce((sum, url) => {
       const content = readFileSync(join(buildDir, url));
@@ -167,6 +168,13 @@ describe("PWA service worker build output and precache manifest", () => {
       "assets/results-",
       "assets/podium-",
       "assets/modals-",
+      "assets/howToPlayModal-",
+      "assets/iosInstallGuideModal-",
+      "assets/hostShortcutsModal-",
+      "assets/dailySummaryModal-",
+      "assets/statsBackupModal-",
+      "assets/dailyHubModal-",
+      "assets/roomModals-",
       "assets/avatarPicker-",
       "assets/nameInsightsCard-",
       "assets/nameInsights-",
@@ -346,7 +354,25 @@ describe("PWA service worker build output and precache manifest", () => {
       { label: "/assets/input-*.js", pattern: /^\/assets\/input-[^/]+\.js$/ },
       { label: "/assets/results-*.js", pattern: /^\/assets\/results-[^/]+\.js$/ },
       { label: "/assets/podium-*.js", pattern: /^\/assets\/podium-[^/]+\.js$/ },
-      { label: "/assets/modals-*.js", pattern: /^\/assets\/modals-[^/]+\.js$/ },
+      { label: "/assets/howToPlayModal-*.js", pattern: /^\/assets\/howToPlayModal-[^/]+\.js$/ },
+      {
+        label: "/assets/iosInstallGuideModal-*.js",
+        pattern: /^\/assets\/iosInstallGuideModal-[^/]+\.js$/,
+      },
+      {
+        label: "/assets/hostShortcutsModal-*.js",
+        pattern: /^\/assets\/hostShortcutsModal-[^/]+\.js$/,
+      },
+      {
+        label: "/assets/dailySummaryModal-*.js",
+        pattern: /^\/assets\/dailySummaryModal-[^/]+\.js$/,
+      },
+      {
+        label: "/assets/statsBackupModal-*.js",
+        pattern: /^\/assets\/statsBackupModal-[^/]+\.js$/,
+      },
+      { label: "/assets/dailyHubModal-*.js", pattern: /^\/assets\/dailyHubModal-[^/]+\.js$/ },
+      { label: "/assets/dialog-*.js", pattern: /^\/assets\/dialog-[^/]+\.js$/ },
       { label: "/assets/room-*.js", pattern: /^\/assets\/room-[^/]+\.js$/ },
       { label: "/assets/constraints-*.js", pattern: /^\/assets\/constraints-[^/]+\.js$/ },
       { label: "/assets/scoring-*.js", pattern: /^\/assets\/scoring-[^/]+\.js$/ },

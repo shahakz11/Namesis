@@ -202,6 +202,10 @@ export type ClientToHostMessage =
       guess: string;
     }
   | {
+      type: "RETURN_FROM_AFK";
+      playerId: string;
+    }
+  | {
       type: "SEND_REACTION";
       playerId: string;
       emoji: ReactionEmoji;
@@ -245,6 +249,7 @@ export const CLIENT_MESSAGE_ALLOWED_KEYS: Readonly<Record<ClientMessageType, Rea
     SET_READY: new Set(["type", "playerId", "ready"]),
     CLAIM_SEAT: new Set(["type", "playerId", "nickname", "avatarEmoji", "avatarColor", "locale"]),
     SUBMIT_GUESS: new Set(["type", "playerId", "round", "guess"]),
+    RETURN_FROM_AFK: new Set(["type", "playerId"]),
     SEND_REACTION: new Set(["type", "playerId", "emoji"]),
     LEAVE: new Set(["type", "playerId"]),
     PING: new Set(["type", "playerId", "ts"]),
@@ -311,6 +316,8 @@ export function isValidClientMessage(value: unknown): value is ClientToHostMessa
         value["round"] >= 1 &&
         isNonEmptyString(value["guess"], 1, 60)
       );
+    case "RETURN_FROM_AFK":
+      return isValidClientPlayerId(value["playerId"]);
     case "SEND_REACTION":
       return isValidClientPlayerId(value["playerId"]) && isValidReactionEmoji(value["emoji"]);
     case "LEAVE":

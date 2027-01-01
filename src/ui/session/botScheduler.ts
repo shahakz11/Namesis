@@ -179,17 +179,26 @@ export function createBotScheduler(deps: BotSchedulerDeps) {
     if (roomEngine) {
       return roomEngine.areAllActiveSubmitted(targetRoom);
     }
-    const active = Object.values(targetRoom.players).filter(
+    const connected = Object.values(targetRoom.players).filter(
       (p) => !p.joinedMidRound && p.connected,
     );
+    const connectedHumans = connected.filter((p) => !p.isBot);
+    if (connectedHumans.length > 0 && connectedHumans.every((p) => p.isAfkBenched === true)) {
+      return false;
+    }
+    const active = connected.filter((p) => !p.isAfkBenched);
     if (active.length === 0) return false;
     const subs = targetRoom.submissions[targetRoom.round] ?? {};
     return active.every((p) => getOwnRecordValue(subs, p.id) !== undefined);
   };
 
   const areAllActiveHumansSubmitted = (targetRoom: RoomState): boolean => {
+    const roomEngine = roomEngineLoader.get();
+    if (roomEngine) {
+      return roomEngine.areAllActiveHumansSubmitted(targetRoom);
+    }
     const activeHumans = Object.values(targetRoom.players).filter(
-      (p) => !p.isBot && !p.joinedMidRound && p.connected,
+      (p) => !p.isBot && !p.joinedMidRound && p.connected && !p.isAfkBenched,
     );
     if (activeHumans.length === 0) return false;
     const subs = targetRoom.submissions[targetRoom.round] ?? {};

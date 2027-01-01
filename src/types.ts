@@ -333,6 +333,10 @@ export interface Player {
   firstPlaceCount: number;
   /** Lowest valid population count achieved by this player (podium tie-breaker #1) */
   bestRarityCount: number | null;
+  /** Consecutive rounds missed (`no_submission`) while connected in multiplayer */
+  consecutiveMissedRounds?: number;
+  /** Auto-benched AFK flag: excluded from active round submission gates until returning */
+  isAfkBenched?: boolean;
 }
 
 export interface Spectator {
@@ -754,6 +758,20 @@ export function isValidRoomState(value: unknown): value is SanitizedRoomState {
     }
   }
   if (!isRecord(value["players"])) return false;
+  for (const playerVal of Object.values(value["players"])) {
+    if (!isRecord(playerVal)) continue;
+    if (
+      playerVal["consecutiveMissedRounds"] !== undefined &&
+      (!isFiniteNumber(playerVal["consecutiveMissedRounds"]) ||
+        !Number.isInteger(playerVal["consecutiveMissedRounds"]) ||
+        playerVal["consecutiveMissedRounds"] < 0)
+    ) {
+      return false;
+    }
+    if (playerVal["isAfkBenched"] !== undefined && typeof playerVal["isAfkBenched"] !== "boolean") {
+      return false;
+    }
+  }
   if (value["spectators"] !== undefined) {
     if (!isRecord(value["spectators"])) return false;
     for (const [specKey, specVal] of Object.entries(value["spectators"])) {

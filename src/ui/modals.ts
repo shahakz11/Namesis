@@ -1,8 +1,9 @@
 /**
- * Public barrel for accessible modals and overlays.
+ * Test-only convenience barrel for accessible modals and overlays.
  *
- * Keeps `modalsLoader` chunk boundaries and existing consumer/test imports
- * unchanged while each modal domain lives in its own module under `src/ui/modals/`.
+ * Production code loads each modal domain independently via per-modal dynamic
+ * loaders in `src/ui/loaders/componentLoaders.ts` so Rolldown emits separate
+ * chunks per modal without bundling them together.
  */
 
 export { openExitConfirmModal } from "./exitConfirmDialog";
@@ -11,17 +12,9 @@ export {
   openDailyHubModal,
   resetArchiveDateFormatterCacheForTests,
 } from "./modals/dailyHubModal";
-export { type DailyHubTab, openDailySummaryModal } from "./modals/dailySummaryModal";
+export { openDailySummaryModal } from "./modals/dailySummaryModal";
 export { openHostShortcutsModal } from "./modals/hostShortcutsModal";
 export { openHowToPlayModal } from "./modals/howToPlayModal";
 export { openIosInstallGuideModal } from "./modals/iosInstallGuideModal";
-export {
-  type BlockedPlayersModalHandle,
-  createHostReconnectingOverlay,
-  type HostReconnectOverlayHandle,
-  type HostReconnectOverlayState,
-  openBlockedPlayersModal,
-  openRoomInviteModal,
-  type RoomInviteModalHandle,
-} from "./modals/roomModals";
+export { createHostReconnectingOverlay, openRoomInviteModal } from "./modals/roomModals";
 export { openStatsBackupModal } from "./modals/statsBackupModal";
