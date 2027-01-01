@@ -1,4 +1,5 @@
 export const DEFAULT_MAX_FILE_LINES: number;
+export const DEFAULT_MAX_TEST_FILE_LINES: number;
 
 export type ArchitectureLayer =
   | "shared"
@@ -41,14 +42,24 @@ export interface FileSizeRatchetOpportunity {
   suggestedLimit: number | null;
 }
 
+export type StaleTestFileLineReason = "deleted" | "below-cap" | "shrunk";
+
+export interface StaleTestFileLineViolation extends FileSizeRatchetOpportunity {
+  reason: StaleTestFileLineReason;
+}
+
 export interface ArchitectureAuditResult {
   ok: boolean;
   scannedFiles: number;
+  scannedTestFiles: number;
   maxFileLines: number;
+  maxTestFileLines: number;
   violations: {
     layer: LayerViolation[];
     cycles: string[][];
     fileSize: FileSizeViolation[];
+    testFileSize: FileSizeViolation[];
+    staleTestFileLines: StaleTestFileLineViolation[];
   };
   ratchetOpportunities: {
     fileSizes: FileSizeRatchetOpportunity[];

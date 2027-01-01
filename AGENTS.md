@@ -1,6 +1,6 @@
 # AGENTS.md
 
-Instructions for coding agents and contributors working on **Namesis**.
+Instructions for coding agents and contributors working on **Namesis**. See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for system topology, module layer boundaries, file-size ratchets, internal-export checks, custom Biome catch rules, and dual TypeScript compilation targets.
 
 ## Runtime & Environment
 
@@ -36,7 +36,7 @@ Command details:
 - `npm run audit` — runs `npm audit --audit-level=high` across all dependencies, blocking on high or critical advisories in production or `devDependencies` (blocking check in `.github/workflows/dependency-audit.yml`).
 - `npm run typecheck` — runs `tsc --noEmit && tsc --noEmit -p tsconfig.server.json` against both the root `tsconfig.json` and `tsconfig.server.json`.
 - `npm run check:exports` — runs `node scripts/check-internal-exports.mjs` to verify no `src/` or `server/` module exports symbols with zero external callers (blocking check in `.github/workflows/lint.yml`).
-- `npm run check:arch` — runs `node scripts/check-architecture.mjs` to enforce layer import boundaries, acyclic module dependencies, and the ratcheted 800-line file-size ceiling across `src/`, `server/`, and `shared/` (blocking check in `.github/workflows/lint.yml`).
+- `npm run check:arch` — runs `node scripts/check-architecture.mjs` to enforce layer import boundaries, acyclic module dependencies, and the ratcheted file-size ceilings (800 lines for production files in `src/` and `server/`, 1,500 lines for test files across `src/`, `server/`, `shared/`, `tests/`, and `e2e/`; see [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)) (blocking check in `.github/workflows/lint.yml`).
 - `npm run check` — runs unified strict Biome linting, formatting, and import-order checks with warnings treated as errors (`biome check --error-on-warnings .`). Use `npm run lint` or `npm run format:check` for ad-hoc checks and `npm run format` to auto-format.
 - `pre-commit run --all-files` — runs the repository file hygiene hooks defined in `.pre-commit-config.yaml` (`trailing-whitespace`, `end-of-file-fixer`, `check-yaml`, `check-json`, `check-toml`, `check-merge-conflict`, and `check-added-large-files`), matching the `pre-commit` job in `.github/workflows/lint.yml` (pass `SKIP=actionlint pre-commit run --all-files` when running `actionlint` separately).
 - `actionlint` — validates `.github/workflows/*.{yml,yaml}` files against GitHub Actions schemas and shellcheck rules (blocking check in `.github/workflows/lint.yml`).

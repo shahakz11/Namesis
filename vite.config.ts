@@ -951,6 +951,7 @@ export const VITEST_NODE_TEST_INCLUDES = [
   "tests/pre-commit-config.test.ts",
   "tests/programmatic-focus-outline.test.ts",
   "tests/pwa-service-worker.test.ts",
+  "tests/readme-sync.test.ts",
   "tests/smoke-check-server.test.ts",
   "tests/sync-branch-protection.test.ts",
   "tests/sync-monitoring.test.ts",
