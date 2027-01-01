@@ -53,7 +53,7 @@
 
 ## Local Development
 
-Requires **Node.js 22 LTS** (`>=22.22.2`), matching `package.json` (`engines.node`) and `.nvmrc` (`22`).
+Requires **Node.js 22 LTS** (`>=22.22.2`), matching `package.json` (`engines.node`) and `.nvmrc` (`22`). See the [Architecture Guide](docs/ARCHITECTURE.md) for system topology, module layers, forbidden-import rules, file-size ratchets, Biome catch plugins, and dual TypeScript targets.
 
 ```bash
 # 1. Install dependencies (automatically runs `prepare` to install Husky pre-commit hooks)
