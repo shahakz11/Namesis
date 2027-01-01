@@ -757,6 +757,8 @@ const COUNTRY_OFFLINE_PACK_RULES = buildCountryOfflinePackRules(COUNTRY_DATASET_
 
 const OFFLINE_PACK_ROOT_CHUNK_PATTERNS: readonly RegExp[] = [
   /^assets\/sessionController-[^/]+\.js$/,
+  /^assets\/modalLaunchers-[^/]+\.js$/,
+  /^assets\/idlePrefetch-[^/]+\.js$/,
   /^assets\/lobby-[^/]+\.js$/,
   /^assets\/countdown-[^/]+\.js$/,
   /^assets\/input-[^/]+\.js$/,
@@ -828,8 +830,10 @@ const OFFLINE_PACK_EXCLUDED_PATTERNS: readonly RegExp[] = [
   /^assets\/en-[^/]+\.js$/,
   /^assets\/dom-[^/]+\.js$/,
   /^assets\/announcer-[^/]+\.js$/,
-  /^assets\/engineLoaders-[^/]+\.js$/,
+  /^assets\/lazyLoader-[^/]+\.js$/,
+  /^assets\/componentLoaders-[^/]+\.js$/,
   /^assets\/hostStatusBanner-[^/]+\.js$/,
+  /^assets\/countryPicker-[^/]+\.js$/,
 ];
 
 function isExcludedFromOfflinePack(fileName: string): boolean {
@@ -1000,8 +1004,10 @@ export default defineConfig({
             "assets/en-*.js",
             "assets/dom-*.js",
             "assets/announcer-*.js",
-            "assets/engineLoaders-*.js",
+            "assets/lazyLoader-*.js",
+            "assets/componentLoaders-*.js",
             "assets/hostStatusBanner-*.js",
+            "assets/countryPicker-*.js",
           ],
           globIgnores: [
             "**/*.map",

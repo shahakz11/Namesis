@@ -112,6 +112,7 @@ describe("PWA service worker build output and precache manifest", () => {
       { label: "assets/dom-*.js", pattern: /^assets\/dom-[^/]+\.js$/ },
       { label: "assets/announcer-*.js", pattern: /^assets\/announcer-[^/]+\.js$/ },
       { label: "assets/hostStatusBanner-*.js", pattern: /^assets\/hostStatusBanner-[^/]+\.js$/ },
+      { label: "assets/countryPicker-*.js", pattern: /^assets\/countryPicker-[^/]+\.js$/ },
     ];
     for (const { label, pattern } of requiredPatterns) {
       expect(
@@ -141,17 +142,18 @@ describe("PWA service worker build output and precache manifest", () => {
     expect(viteConfigSource).not.toContain('"assets/*.{js,css}"');
     expect(
       precacheUrls.length,
-      `Expected scoped precache manifest to stay <= 17 entries, got ${precacheUrls.length}`,
-    ).toBeLessThanOrEqual(17);
+      `Expected scoped precache manifest to stay <= 19 entries, got ${precacheUrls.length}`,
+    ).toBeLessThanOrEqual(19);
 
     const totalPrecacheGzipBytes = precacheUrls.reduce((sum, url) => {
       const content = readFileSync(join(buildDir, url));
       return sum + gzipSync(content).byteLength;
     }, 0);
+    // Includes precached countryPicker-*.js (~2.5 KiB gzip) for cold offline Home picker reliability
     expect(
       totalPrecacheGzipBytes,
-      `Expected total gzipped precache size to stay under 110 KiB, got ${(totalPrecacheGzipBytes / 1024).toFixed(2)} KiB`,
-    ).toBeLessThan(110 * 1024);
+      `Expected total gzipped precache size to stay under 114 KiB, got ${(totalPrecacheGzipBytes / 1024).toFixed(2)} KiB`,
+    ).toBeLessThan(114 * 1024);
 
     // Strictly exclude PNG icons, Israeli & US name datasets, deferred locale catalogs, and lazy feature chunks
     for (const excludedIcon of ["icon-192.png", "icon-512.png", "apple-touch-icon.png"]) {
