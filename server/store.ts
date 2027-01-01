@@ -64,11 +64,18 @@ export interface RelayStoreAdapter extends BlobStoreLike {
   close(): Promise<void>;
 }
 
+export interface RedisPipelineLike {
+  hget(key: string, field: string): this;
+  eval(script: string, numkeys: number, ...args: Array<string | number>): this;
+  exec(): Promise<Array<[Error | null, unknown]> | null>;
+}
+
 export interface RedisClientLike {
   readonly status?: string;
   hget(key: string, field: string): Promise<string | null>;
   hmget(key: string, ...fields: string[]): Promise<Array<string | null>>;
   eval(script: string, numkeys: number, ...args: Array<string | number>): Promise<unknown>;
+  pipeline?(): RedisPipelineLike;
   ping(): Promise<string>;
   quit(): Promise<string>;
   disconnect(reconnect?: boolean): void;
@@ -194,6 +201,50 @@ for i = 2, #KEYS do
   redis.call('SREM', KEYS[i], logicalKey)
 end
 return 1
+`;
+
+/**
+ * Atomic integer increment on hash field `v` with fresh ETag `e`, fixed-window
+ * non-sliding TTL (applied only when PTTL < 0), and per-room Set indexing.
+ *
+ * KEYS[1]: blob hash key ({v, e})
+ * KEYS[2..#KEYS]: per-room index Set keys to SADD logicalKey into
+ *
+ * ARGV[1]: integer delta
+ * ARGV[2]: new ETag string
+ * ARGV[3]: ttlMs (integer > 0, applied only when key has no active TTL)
+ * ARGV[4]: logical key stored in index Sets
+ * ARGV[5]: indexTtlMs (integer > 0)
+ */
+const INCR_BY_LUA = `
+local blobKey = KEYS[1]
+local delta = tonumber(ARGV[1])
+local newEtag = ARGV[2]
+local ttlMs = tonumber(ARGV[3])
+local logicalKey = ARGV[4]
+local indexTtlMs = tonumber(ARGV[5])
+
+local nextVal = redis.call('HINCRBY', blobKey, 'v', delta)
+redis.call('HSET', blobKey, 'e', newEtag)
+
+if ttlMs and ttlMs > 0 then
+  local curTtl = redis.call('PTTL', blobKey)
+  if curTtl < 0 then
+    redis.call('PEXPIRE', blobKey, ttlMs)
+  end
+end
+
+for i = 2, #KEYS do
+  redis.call('SADD', KEYS[i], logicalKey)
+  if indexTtlMs and indexTtlMs > 0 then
+    local curSetTtl = redis.call('PTTL', KEYS[i])
+    if curSetTtl < indexTtlMs then
+      redis.call('PEXPIRE', KEYS[i], indexTtlMs)
+    end
+  end
+end
+
+return nextVal
 `;
 
 /**
@@ -387,6 +438,32 @@ function createRedisEtag(): string {
   return `"redis-${randomUUID()}"`;
 }
 
+function assertPipelineResults(
+  results: Array<[Error | null, unknown]> | null,
+): Array<[Error | null, unknown]> {
+  if (!results) {
+    throw new Error("Redis pipeline execution returned null");
+  }
+  for (const [err] of results) {
+    if (err !== null && err !== undefined) {
+      throw err;
+    }
+  }
+  return results;
+}
+
+function parseJsonSafe<T>(raw: string | null): T | null {
+  if (raw === null) {
+    return null;
+  }
+  try {
+    return JSON.parse(raw) as T;
+  } catch {
+    // benign-catch: invalid JSON blob returns null to match storeMgetObjects semantics
+    return null;
+  }
+}
+
 function createDefaultRedisClient(url: string): RedisClientLike {
   const isTls = url.trim().toLowerCase().startsWith("rediss://");
   const client = new Redis(url, {
@@ -471,15 +548,39 @@ export function createRedisRelayStore(
     });
   }
 
+  const getSingle = async (key: string): Promise<string | null> => {
+    const blobKey = buildBlobKey(keyPrefix, key);
+    const value = await client.hget(blobKey, "v");
+    return typeof value === "string" ? value : null;
+  };
+
+  const deleteSingle = async (key: string): Promise<void> => {
+    const blobKey = buildBlobKey(keyPrefix, key);
+    const indexKeys = resolveIndexKeysForKey(keyPrefix, key);
+    const keys = [blobKey, ...indexKeys];
+    await client.eval(DELETE_LUA, keys.length, ...keys, key);
+  };
+
+  const mgetKeys = async (keys: readonly string[]): Promise<Array<string | null>> => {
+    if (keys.length === 0) {
+      return [];
+    }
+    if (typeof client.pipeline === "function") {
+      const pipeline = client.pipeline();
+      for (const key of keys) {
+        pipeline.hget(buildBlobKey(keyPrefix, key), "v");
+      }
+      const results = assertPipelineResults(await pipeline.exec());
+      return results.map(([, value]) => (typeof value === "string" ? value : null));
+    }
+    return Promise.all(keys.map((key) => getSingle(key)));
+  };
+
   return {
     mode: "redis",
     isExternal: true,
 
-    async get(key: string): Promise<string | null> {
-      const blobKey = buildBlobKey(keyPrefix, key);
-      const value = await client.hget(blobKey, "v");
-      return typeof value === "string" ? value : null;
-    },
+    get: getSingle,
 
     async getWithMetadata(key: string): Promise<BlobGetWithMetadataResult | null> {
       const blobKey = buildBlobKey(keyPrefix, key);
@@ -535,11 +636,57 @@ export function createRedisRelayStore(
       return { modified: result === 1 || result === "1" };
     },
 
-    async delete(key: string): Promise<void> {
+    mget: mgetKeys,
+
+    async mgetObjects<T = unknown>(keys: readonly string[]): Promise<Array<T | null>> {
+      const rawValues = await mgetKeys(keys);
+      return rawValues.map((raw) => parseJsonSafe<T>(raw));
+    },
+
+    delete: deleteSingle,
+
+    async mdel(keys: readonly string[]): Promise<void> {
+      if (keys.length === 0) {
+        return;
+      }
+      if (typeof client.pipeline === "function") {
+        const pipeline = client.pipeline();
+        for (const key of keys) {
+          const blobKey = buildBlobKey(keyPrefix, key);
+          const indexKeys = resolveIndexKeysForKey(keyPrefix, key);
+          const evalKeys = [blobKey, ...indexKeys];
+          pipeline.eval(DELETE_LUA, evalKeys.length, ...evalKeys, key);
+        }
+        assertPipelineResults(await pipeline.exec());
+        return;
+      }
+      await Promise.all(keys.map((key) => deleteSingle(key)));
+    },
+
+    async incrBy(key: string, delta: number, incrOptions?: { ttlMs?: number }): Promise<number> {
       const blobKey = buildBlobKey(keyPrefix, key);
       const indexKeys = resolveIndexKeysForKey(keyPrefix, key);
       const keys = [blobKey, ...indexKeys];
-      await client.eval(DELETE_LUA, keys.length, ...keys, key);
+      const intDelta = Number.isFinite(delta) ? Math.trunc(delta) : 0;
+      const newEtag = createRedisEtag();
+      const ttlMs =
+        typeof incrOptions?.ttlMs === "number" &&
+        Number.isFinite(incrOptions.ttlMs) &&
+        incrOptions.ttlMs > 0
+          ? Math.max(1, Math.ceil(incrOptions.ttlMs))
+          : resolveKeyTtlMs(key, ttlConfig);
+
+      const result = await client.eval(
+        INCR_BY_LUA,
+        keys.length,
+        ...keys,
+        intDelta,
+        newEtag,
+        ttlMs,
+        key,
+        ttlConfig.roomTtlMs,
+      );
+      return Number(result);
     },
 
     async list(listOptions?: { prefix?: string }): Promise<BlobListResult> {
