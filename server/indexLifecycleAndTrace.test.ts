@@ -152,6 +152,77 @@ describe("Cloud Trace correlation, graceful shutdown, readiness, and static erro
     });
   });
 
+  it("emits a structured startup warning in in-memory mode, an error when external store is required, and no warning when Redis is configured", () => {
+    const savedRequireExternal = process.env["RELAY_REQUIRE_EXTERNAL_STORE"];
+    const savedStoreUrl = process.env["RELAY_STORE_URL"];
+    const savedRedisUrl = process.env["REDIS_URL"];
+    delete process.env["RELAY_REQUIRE_EXTERNAL_STORE"];
+    delete process.env["RELAY_STORE_URL"];
+    delete process.env["REDIS_URL"];
+
+    try {
+      const relayRecords: RelayLogRecord[] = [];
+      setRelayLogSinkForTests((_line, rec) => relayRecords.push(rec));
+      setServerLogSinkForTests(() => {});
+
+      logServerStartup(8080, "127.0.0.1");
+      const warnRecord = relayRecords.find(
+        (rec) => rec.event === "relay.diagnostic" && rec.scope === "server.startup.store",
+      );
+      expect(warnRecord).toMatchObject({
+        event: "relay.diagnostic",
+        scope: "server.startup.store",
+        level: "warn",
+        severity: "WARNING",
+        metadata: {
+          subsystem: "relay_store",
+          reason: "in_memory_store_active",
+        },
+      });
+
+      relayRecords.length = 0;
+      process.env["RELAY_REQUIRE_EXTERNAL_STORE"] = "1";
+      logServerStartup(8080, "127.0.0.1");
+      const errRecord = relayRecords.find(
+        (rec) => rec.event === "relay.diagnostic" && rec.scope === "server.startup.store",
+      );
+      expect(errRecord).toMatchObject({
+        event: "relay.diagnostic",
+        scope: "server.startup.store",
+        level: "error",
+        severity: "ERROR",
+        metadata: {
+          subsystem: "relay_store",
+          reason: "external_store_required_missing",
+        },
+      });
+
+      relayRecords.length = 0;
+      process.env["RELAY_STORE_URL"] = "redis://127.0.0.1:6379";
+      logServerStartup(8080, "127.0.0.1");
+      const redisRecord = relayRecords.find(
+        (rec) => rec.event === "relay.diagnostic" && rec.scope === "server.startup.store",
+      );
+      expect(redisRecord).toBeUndefined();
+    } finally {
+      if (savedRequireExternal === undefined) {
+        delete process.env["RELAY_REQUIRE_EXTERNAL_STORE"];
+      } else {
+        process.env["RELAY_REQUIRE_EXTERNAL_STORE"] = savedRequireExternal;
+      }
+      if (savedStoreUrl === undefined) {
+        delete process.env["RELAY_STORE_URL"];
+      } else {
+        process.env["RELAY_STORE_URL"] = savedStoreUrl;
+      }
+      if (savedRedisUrl === undefined) {
+        delete process.env["REDIS_URL"];
+      } else {
+        process.env["REDIS_URL"] = savedRedisUrl;
+      }
+    }
+  });
+
   it("handles SIGTERM and SIGINT by flipping draining state, returning 503 on /api/ready, emitting structured shutdown logs, and closing cleanly", async () => {
     const distDir = createFixtureDist();
     tempDirs.push(distDir);

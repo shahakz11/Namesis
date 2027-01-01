@@ -8,7 +8,7 @@
     "server/room/runtimeState.ts": 1098,
     "server/room/types.ts": 805,
     "server/socialPreview.ts": 878,
-    "server/store.ts": 814,
+    "server/store.ts": 809,
     "src/audio/index.ts": 836,
     "src/engine/database.ts": 863,
     "src/engine/scoring.ts": 949,
