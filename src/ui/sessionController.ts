@@ -28,6 +28,7 @@ import {
   type SessionController,
   sliceAppShellContext,
 } from "./session/types";
+import type { ActiveRoundTimerState } from "./sessionTypes";
 
 export type {
   AppShellContext,
@@ -303,6 +304,48 @@ export function createSessionController(shell: AppShellContext): SessionControll
   const hasActiveRoomSession = (): boolean =>
     !services.isDisposed() && state.screen === "room" && state.room !== null;
 
+  const getActiveRoundTimerState = (): ActiveRoundTimerState | null => {
+    if (services.isDisposed() || state.screen !== "room" || !state.room) {
+      return null;
+    }
+    return {
+      phase: state.room.phase,
+      isPaused: Boolean(state.room.isPaused),
+      isFinalizing: state.room.phase === "finalizing" || Boolean(state.room.isFinalizingRound),
+      remainingMs: phaseTimer.computeCurrentRemainingMs(),
+      totalDurationMs: phaseTimer.getInputTotalDurationMs(state.room),
+      isSoloSession: state.isSoloSession,
+      isDailyChallenge: state.activeDailyChallenge !== null,
+      role: state.role,
+    };
+  };
+
+  const canAutoPauseSoloRound = (): boolean =>
+    !services.isDisposed() &&
+    state.screen === "room" &&
+    state.room !== null &&
+    state.role === "host" &&
+    state.isSoloSession &&
+    state.activeDailyChallenge === null &&
+    state.room.phase === "input" &&
+    !state.room.isFinalizingRound;
+
+  const pauseSoloRoundForModal = (): boolean => {
+    if (!canAutoPauseSoloRound() || !state.room || state.room.isPaused) {
+      return false;
+    }
+    phaseTimer.pauseRound();
+    return Boolean(state.room?.isPaused);
+  };
+
+  const resumeSoloRoundFromModal = (): boolean => {
+    if (!canAutoPauseSoloRound() || !state.room?.isPaused) {
+      return false;
+    }
+    phaseTimer.resumeRound();
+    return !state.room?.isPaused;
+  };
+
   const dispose = (): void => {
     screenRouter.bumpScreenMountGeneration();
     persistence.cancelPendingHostStorageSave();
@@ -337,6 +380,9 @@ export function createSessionController(shell: AppShellContext): SessionControll
       country: state.room ? resolveGameCountry(state.room.settings.country) : null,
       role: state.screen === "room" && state.room !== null ? state.role : null,
     }),
+    getActiveRoundTimerState,
+    pauseSoloRoundForModal,
+    resumeSoloRoundFromModal,
     getDefaultDbCount: databaseCache.getDefaultDbCount,
     hasReconnectOverlay: overlays.hasReconnectOverlay,
     hasRecoveryView: () => Boolean(state.mountedView?.recovery),
