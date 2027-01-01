@@ -164,6 +164,7 @@ describe("Results Screen Post-Reveal Gating & Polish", () => {
     expect(preloadNameInsights).toHaveBeenCalledTimes(1);
 
     const postReveal = root.querySelector<HTMLElement>("#post-reveal-sections")!;
+    const actionBar = root.querySelector<HTMLElement>("#results-action-bar")!;
     const gemBanner = root.querySelector<HTMLElement>("#gem-bonus-banner")!;
     const insightsCard = root.querySelector<HTMLElement>("#winner-insights-card")!;
     const leaderboardCard = root.querySelector<HTMLElement>("#leaderboard-card")!;
@@ -171,14 +172,16 @@ describe("Results Screen Post-Reveal Gating & Polish", () => {
     const pendingHint = root.querySelector<HTMLElement>("#reveal-pending-hint")!;
     const skipBtn = root.querySelector<HTMLButtonElement>("#btn-skip-reveal")!;
 
-    // At t=0, post-reveal sections (including #btn-next-round) are hidden and aria-hidden
+    // At t=0, post-reveal sections and #results-action-bar (including #btn-next-round) are hidden and aria-hidden
     expect(skipBtn.textContent).toContain("דלג על האנימציה");
     expect(skipBtn.hidden).toBe(false);
     expect(pendingHint.hidden).toBe(false);
     expect(postReveal.hidden).toBe(true);
     expect(postReveal.getAttribute("aria-hidden")).toBe("true");
-    expect(postReveal.contains(nextRoundBtn)).toBe(true);
-    expect(postReveal.lastElementChild?.contains(nextRoundBtn)).toBe(true);
+    expect(actionBar.hidden).toBe(true);
+    expect(actionBar.getAttribute("aria-hidden")).toBe("true");
+    expect(actionBar.contains(nextRoundBtn)).toBe(true);
+    expect(postReveal.contains(nextRoundBtn)).toBe(false);
     expect(gemBanner.getAttribute("aria-hidden")).toBe("true");
     expect(insightsCard.getAttribute("aria-hidden")).toBe("true");
     expect(leaderboardCard.getAttribute("aria-hidden")).toBe("true");
@@ -199,10 +202,12 @@ describe("Results Screen Post-Reveal Gating & Polish", () => {
     nextRoundBtn.click();
     expect(onNextRound).not.toHaveBeenCalled();
 
-    // After Beat 3 winner reveals (600ms + 340ms = 940ms), post-reveal sections & #btn-next-round unlock
+    // After Beat 3 winner reveals (600ms + 340ms = 940ms), post-reveal sections, #results-action-bar & #btn-next-round unlock
     vi.advanceTimersByTime(350);
     expect(postReveal.hidden).toBe(false);
     expect(postReveal.hasAttribute("aria-hidden")).toBe(false);
+    expect(actionBar.hidden).toBe(false);
+    expect(actionBar.hasAttribute("aria-hidden")).toBe(false);
     expect(pendingHint.hidden).toBe(true);
     expect(skipBtn.hidden).toBe(true);
     expect(gemBanner.classList.contains("reveal-card-visible")).toBe(true);
@@ -349,16 +354,22 @@ describe("Results Screen Post-Reveal Gating & Polish", () => {
     });
     root.replaceChildren(guestView.element);
     const guestPostReveal = root.querySelector<HTMLElement>("#post-reveal-sections")!;
+    const guestActionBar = root.querySelector<HTMLElement>("#results-action-bar")!;
+    const guestDock = root.querySelector<HTMLElement>("#results-auto-advance-dock")!;
     const guestSkip = root.querySelector<HTMLButtonElement>("#btn-skip-reveal")!;
     const guestLeaderboard = root.querySelector<HTMLElement>("#leaderboard-card")!;
     expect(guestPostReveal.hidden).toBe(true);
-    expect(guestPostReveal.lastElementChild?.textContent).toContain("ממתינים למארח");
-    expect(guestPostReveal.lastElementChild?.getAttribute("aria-hidden")).toBe("true");
+    expect(guestActionBar.hidden).toBe(true);
+    expect(guestActionBar.contains(guestDock)).toBe(true);
+    expect(guestDock.textContent).toContain("ממתינים למארח");
+    expect(guestDock.getAttribute("aria-hidden")).toBe("true");
     guestSkip.focus();
     guestSkip.click();
     expect(guestPostReveal.hidden).toBe(false);
-    expect(guestPostReveal.lastElementChild?.hasAttribute("aria-hidden")).toBe(false);
-    expect(guestPostReveal.lastElementChild?.classList.contains("reveal-card-visible")).toBe(true);
+    expect(guestActionBar.hidden).toBe(false);
+    expect(guestActionBar.hasAttribute("aria-hidden")).toBe(false);
+    expect(guestDock.hasAttribute("aria-hidden")).toBe(false);
+    expect(guestDock.classList.contains("reveal-card-visible")).toBe(true);
     expect(document.activeElement).toBe(guestLeaderboard);
     guestView.dispose();
 
