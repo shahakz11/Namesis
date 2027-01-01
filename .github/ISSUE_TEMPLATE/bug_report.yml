@@ -1,0 +1,98 @@
+name: Bug Report
+description: Report a bug or unexpected behavior in Namesis
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: Thanks for taking the time to report a bug! Please fill in as much detail as possible so we can reproduce and fix it quickly.
+
+  - type: textarea
+    id: summary
+    attributes:
+      label: What happened?
+      description: A clear and concise description of the bug.
+      placeholder: Describe what went wrong...
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to Reproduce
+      description: List the exact steps needed to reproduce the issue.
+      placeholder: |
+        1. Open Namesis and select country/mode...
+        2. Start a round...
+        3. Observe error...
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected Behavior
+      description: What did you expect to happen instead?
+    validations:
+      required: true
+
+  - type: dropdown
+    id: mode
+    attributes:
+      label: Game Mode / Area
+      options:
+        - Party Room (Host / Player / Spectator)
+        - Daily Challenge / Archive
+        - Solo vs. Smart Bots / Seeded Solo Challenge
+        - Team Mode
+        - Name Explorer / Winner Insights
+        - Stats Backup & Export
+        - Privacy Notice / /privacy
+        - PWA / Offline Mode
+        - Build / CI / Developer Tooling
+        - Other
+    validations:
+      required: true
+
+  - type: dropdown
+    id: country
+    attributes:
+      label: Country Dataset
+      options:
+        - IL (Israel)
+        - US (United States)
+        - GB (United Kingdom)
+        - FR (France)
+        - CA (Canada)
+        - IE (Ireland)
+        - Not applicable / Multiple
+    validations:
+      required: false
+
+  - type: dropdown
+    id: language
+    attributes:
+      label: Interface Language
+      options:
+        - Hebrew (RTL)
+        - English (LTR)
+        - Both / Not applicable
+    validations:
+      required: false
+
+  - type: input
+    id: environment
+    attributes:
+      label: Browser, OS & Device
+      description: Include browser name/version, operating system, and device type (mobile or desktop).
+      placeholder: "e.g. Chrome 134 on macOS 15, Safari on iOS 18 (iPhone 15)"
+    validations:
+      required: true
+
+  - type: textarea
+    id: context
+    attributes:
+      label: Screenshots, Console Logs, or Additional Context
+      description: Attach screenshots or paste any relevant browser console errors or network failures.
+    validations:
+      required: false
