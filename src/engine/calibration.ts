@@ -217,6 +217,60 @@ const FR_CALIBRATION: Readonly<CountryCalibration> = Object.freeze({
 });
 
 /**
+ * Canada Statistics Canada calibration profile (1991–2025 cumulative totals, 18,995 names, counts 5–68,025).
+ */
+const CA_CALIBRATION: Readonly<CountryCalibration> = Object.freeze({
+  country: "CA",
+  ultraRareThreshold: 15,
+  ultraRareBonusPoints: 20,
+  rarityTierThresholds: Object.freeze({
+    legendaryMaxExclusive: 80,
+    veryRareMaxExclusive: 400,
+    rareMaxExclusive: 2_000,
+    familiarMaxExclusive: 12_000,
+  }),
+  rarityPctMaxCount: 70_000,
+  botBucketThresholds: Object.freeze({
+    commonMinInclusive: 10_000,
+    mediumMinInclusive: 2_500,
+    uncommonMinInclusive: 400,
+  }),
+  bigBlunderThreshold: 5_000,
+  botPersonas: US_BOT_PERSONAS,
+  botSuffixPattern: /\s*\(Bot\)$/i,
+  fallbackGuess: "William",
+  locale: "en-CA",
+  collationLocale: "en",
+});
+
+/**
+ * Ireland CSO PxStat calibration profile (1964–2025 cumulative totals, 6,051 names, counts 3–73,225).
+ */
+const IE_CALIBRATION: Readonly<CountryCalibration> = Object.freeze({
+  country: "IE",
+  ultraRareThreshold: 10,
+  ultraRareBonusPoints: 20,
+  rarityTierThresholds: Object.freeze({
+    legendaryMaxExclusive: 60,
+    veryRareMaxExclusive: 300,
+    rareMaxExclusive: 1_500,
+    familiarMaxExclusive: 10_000,
+  }),
+  rarityPctMaxCount: 75_000,
+  botBucketThresholds: Object.freeze({
+    commonMinInclusive: 8_000,
+    mediumMinInclusive: 2_000,
+    uncommonMinInclusive: 300,
+  }),
+  bigBlunderThreshold: 4_000,
+  botPersonas: US_BOT_PERSONAS,
+  botSuffixPattern: /\s*\(Bot\)$/i,
+  fallbackGuess: "John",
+  locale: "en-IE",
+  collationLocale: "en",
+});
+
+/**
  * Static registry of per-country calibration profiles keyed by `CountryCode`.
  */
 export const COUNTRY_CALIBRATIONS: Readonly<Record<CountryCode, CountryCalibration>> =
@@ -225,6 +279,8 @@ export const COUNTRY_CALIBRATIONS: Readonly<Record<CountryCode, CountryCalibrati
     US: US_CALIBRATION,
     GB: GB_CALIBRATION,
     FR: FR_CALIBRATION,
+    CA: CA_CALIBRATION,
+    IE: IE_CALIBRATION,
   });
 
 /**

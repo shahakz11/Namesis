@@ -104,46 +104,54 @@ const IL_DECADE_SPECS: readonly CountryInsightsDecadeSpec[] = /* @__PURE__ */ Ob
   { fixedLabel: "2020–2024", fixedShortLabel: "2020+", startYear: 2020, endYear: 2024 },
 ]);
 
-const US_DECADE_SPECS: readonly CountryInsightsDecadeSpec[] = /* @__PURE__ */ Object.freeze([
-  { fixedLabel: "1880s", fixedShortLabel: "1880s", startYear: 1880, endYear: 1889 },
-  { fixedLabel: "1890s", fixedShortLabel: "1890s", startYear: 1890, endYear: 1899 },
-  { fixedLabel: "1900s", fixedShortLabel: "1900s", startYear: 1900, endYear: 1909 },
-  { fixedLabel: "1910s", fixedShortLabel: "1910s", startYear: 1910, endYear: 1919 },
-  { fixedLabel: "1920s", fixedShortLabel: "1920s", startYear: 1920, endYear: 1929 },
-  { fixedLabel: "1930s", fixedShortLabel: "1930s", startYear: 1930, endYear: 1939 },
-  { fixedLabel: "1940s", fixedShortLabel: "1940s", startYear: 1940, endYear: 1949 },
-  { fixedLabel: "1950s", fixedShortLabel: "1950s", startYear: 1950, endYear: 1959 },
-  { fixedLabel: "1960s", fixedShortLabel: "1960s", startYear: 1960, endYear: 1969 },
-  { fixedLabel: "1970s", fixedShortLabel: "1970s", startYear: 1970, endYear: 1979 },
-  { fixedLabel: "1980s", fixedShortLabel: "1980s", startYear: 1980, endYear: 1989 },
-  { fixedLabel: "1990s", fixedShortLabel: "1990s", startYear: 1990, endYear: 1999 },
-  { fixedLabel: "2000s", fixedShortLabel: "2000s", startYear: 2000, endYear: 2009 },
-  { fixedLabel: "2010s", fixedShortLabel: "2010s", startYear: 2010, endYear: 2019 },
-  { fixedLabel: "2020–2025", fixedShortLabel: "2020s", startYear: 2020, endYear: 2025 },
-]);
+function buildFixedDecadeSpecs(
+  startYear: number,
+  endYear: number,
+  firstSpec?: CountryInsightsDecadeSpec,
+): readonly CountryInsightsDecadeSpec[] {
+  const specs: CountryInsightsDecadeSpec[] = [];
+  let year = startYear;
+  if (firstSpec) {
+    specs.push(firstSpec);
+    year = firstSpec.endYear + 1;
+  }
+  while (year <= endYear) {
+    const decEnd = Math.min(year + 9, endYear);
+    specs.push({
+      fixedLabel: decEnd < year + 9 ? `${year}–${decEnd}` : `${year}s`,
+      fixedShortLabel: `${year}s`,
+      startYear: year,
+      endYear: decEnd,
+    });
+    year += 10;
+  }
+  return /* @__PURE__ */ Object.freeze(specs);
+}
 
-const GB_DECADE_SPECS: readonly CountryInsightsDecadeSpec[] = /* @__PURE__ */ Object.freeze([
-  { fixedLabel: "1996–1999", fixedShortLabel: "1996–99", startYear: 1996, endYear: 1999 },
-  { fixedLabel: "2000s", fixedShortLabel: "2000s", startYear: 2000, endYear: 2009 },
-  { fixedLabel: "2010s", fixedShortLabel: "2010s", startYear: 2010, endYear: 2019 },
-  { fixedLabel: "2020–2025", fixedShortLabel: "2020s", startYear: 2020, endYear: 2025 },
-]);
+const US_DECADE_SPECS: readonly CountryInsightsDecadeSpec[] = buildFixedDecadeSpecs(1880, 2025);
 
-const FR_DECADE_SPECS: readonly CountryInsightsDecadeSpec[] = /* @__PURE__ */ Object.freeze([
-  { fixedLabel: "1900s", fixedShortLabel: "1900s", startYear: 1900, endYear: 1909 },
-  { fixedLabel: "1910s", fixedShortLabel: "1910s", startYear: 1910, endYear: 1919 },
-  { fixedLabel: "1920s", fixedShortLabel: "1920s", startYear: 1920, endYear: 1929 },
-  { fixedLabel: "1930s", fixedShortLabel: "1930s", startYear: 1930, endYear: 1939 },
-  { fixedLabel: "1940s", fixedShortLabel: "1940s", startYear: 1940, endYear: 1949 },
-  { fixedLabel: "1950s", fixedShortLabel: "1950s", startYear: 1950, endYear: 1959 },
-  { fixedLabel: "1960s", fixedShortLabel: "1960s", startYear: 1960, endYear: 1969 },
-  { fixedLabel: "1970s", fixedShortLabel: "1970s", startYear: 1970, endYear: 1979 },
-  { fixedLabel: "1980s", fixedShortLabel: "1980s", startYear: 1980, endYear: 1989 },
-  { fixedLabel: "1990s", fixedShortLabel: "1990s", startYear: 1990, endYear: 1999 },
-  { fixedLabel: "2000s", fixedShortLabel: "2000s", startYear: 2000, endYear: 2009 },
-  { fixedLabel: "2010s", fixedShortLabel: "2010s", startYear: 2010, endYear: 2019 },
-  { fixedLabel: "2020–2025", fixedShortLabel: "2020s", startYear: 2020, endYear: 2025 },
-]);
+const GB_DECADE_SPECS: readonly CountryInsightsDecadeSpec[] = buildFixedDecadeSpecs(1996, 2025, {
+  fixedLabel: "1996–1999",
+  fixedShortLabel: "1996–99",
+  startYear: 1996,
+  endYear: 1999,
+});
+
+const FR_DECADE_SPECS: readonly CountryInsightsDecadeSpec[] = buildFixedDecadeSpecs(1900, 2025);
+
+const CA_DECADE_SPECS: readonly CountryInsightsDecadeSpec[] = buildFixedDecadeSpecs(1991, 2025, {
+  fixedLabel: "1991–1999",
+  fixedShortLabel: "1991–99",
+  startYear: 1991,
+  endYear: 1999,
+});
+
+const IE_DECADE_SPECS: readonly CountryInsightsDecadeSpec[] = buildFixedDecadeSpecs(1964, 2025, {
+  fixedLabel: "1964–1969",
+  fixedShortLabel: "1964–69",
+  startYear: 1964,
+  endYear: 1969,
+});
 
 export const COUNTRY_DATASET_MANIFEST: Readonly<Record<GameCountry, CountryDatasetManifestEntry>> =
   /* @__PURE__ */ Object.freeze({
@@ -245,6 +253,54 @@ export const COUNTRY_DATASET_MANIFEST: Readonly<Record<GameCountry, CountryDatas
         metricKind: "births",
         tupleLayout: "decades-only",
         decadeSpecs: FR_DECADE_SPECS,
+      }),
+    }),
+    CA: /* @__PURE__ */ Object.freeze({
+      code: "CA",
+      slug: SHARED_COUNTRIES.CA.slug,
+      datasetFormat: "binary",
+      sourceFilePath: "src/data/ca/namesDbData.bin",
+      virtualModuleId: "virtual:names-db-ca",
+      binaryAssetName: "names-db-ca.bin",
+      chunkName: "names-db-ca",
+      chunkModuleMatchers: /* @__PURE__ */ Object.freeze(["src/data/ca/"]),
+      offlinePackPolicy: "on-demand",
+      idlePrefetchEligible: SHARED_COUNTRIES.CA.idlePrefetchEligible,
+      fuzzyStrategy: "dedupe_key",
+      insights: /* @__PURE__ */ Object.freeze({
+        shardCount: 64,
+        shardKeyNormalizer: "latin_nfc",
+        sourceFilePath: "src/data/ca/nameInsightsData.json.br",
+        compression: "br",
+        ...deriveCountryInsightsAttributionKeys(SHARED_COUNTRIES.CA.slug),
+        yearRange: "1991–2025",
+        metricKind: "births",
+        tupleLayout: "decades-only",
+        decadeSpecs: CA_DECADE_SPECS,
+      }),
+    }),
+    IE: /* @__PURE__ */ Object.freeze({
+      code: "IE",
+      slug: SHARED_COUNTRIES.IE.slug,
+      datasetFormat: "binary",
+      sourceFilePath: "src/data/ie/namesDbData.bin",
+      virtualModuleId: "virtual:names-db-ie",
+      binaryAssetName: "names-db-ie.bin",
+      chunkName: "names-db-ie",
+      chunkModuleMatchers: /* @__PURE__ */ Object.freeze(["src/data/ie/"]),
+      offlinePackPolicy: "on-demand",
+      idlePrefetchEligible: SHARED_COUNTRIES.IE.idlePrefetchEligible,
+      fuzzyStrategy: "dedupe_key",
+      insights: /* @__PURE__ */ Object.freeze({
+        shardCount: 64,
+        shardKeyNormalizer: "latin_nfc",
+        sourceFilePath: "src/data/ie/nameInsightsData.json.br",
+        compression: "br",
+        ...deriveCountryInsightsAttributionKeys(SHARED_COUNTRIES.IE.slug),
+        yearRange: "1964–2025",
+        metricKind: "births",
+        tupleLayout: "decades-only",
+        decadeSpecs: IE_DECADE_SPECS,
       }),
     }),
   });

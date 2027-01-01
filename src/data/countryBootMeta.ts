@@ -8,7 +8,11 @@
  * `COUNTRY_REGISTRY` so there is a single source of truth per country.
  */
 
-import { IL_ACTIVE_CONSTRAINT_IDS, US_ACTIVE_CONSTRAINT_IDS } from "@/engine/activeConstraintIds";
+import {
+  IE_ACTIVE_CONSTRAINT_IDS,
+  IL_ACTIVE_CONSTRAINT_IDS,
+  US_ACTIVE_CONSTRAINT_IDS,
+} from "@/engine/activeConstraintIds";
 import type { UiLocale } from "@/i18n";
 import type { ConstraintId } from "@/types";
 import { type GameCountry, resolveGameCountry, SHARED_COUNTRIES } from "../../shared/countries";
@@ -30,80 +34,139 @@ interface CountryBootMeta {
   readonly bootCopy: Readonly<Record<UiLocale, CountryBootLocaleTokens>>;
 }
 
-type BootCopyTuple = readonly [
+type BootMetaTuple = readonly [
+  nameCount: number,
+  flag: string,
+  heShort: string,
+  heAdj: string,
+  heAgencyOrDataset: string,
+  enShort: string,
+  enDataset: string,
+  enQual: string,
+  enLoc?: string,
+  heQual?: string,
+  heLoc?: string,
+];
+
+const HE_NAMES_PREFIX = "מאגר השמות ה";
+const EN_NAMES_SUFFIX = " Names Dataset";
+const UK_AGENCIES = "(ONS · NRS · NISRA)";
+const CA_AGENCY = "Statistics Canada";
+
+const BOOT_META_TUPLES: Readonly<Record<GameCountry, BootMetaTuple>> = {
+  IL: [
+    19_734,
+    "🇮🇱",
+    "ישראל",
+    "ישראלי",
+    "מאגר הלמ״ס המלא",
+    "Israel",
+    "Full Israeli CBS Dataset",
+    "Israeli",
+    "",
+    "ישראליים",
+    "במדינה",
+  ],
+  US: [
+    105_940,
+    "🇺🇸",
+    "ארה״ב",
+    "אמריקאי באנגלית",
+    `${HE_NAMES_PREFIX}אמריקאי (SSA)`,
+    "USA",
+    `US SSA${EN_NAMES_SUFFIX}`,
+    "US",
+    "",
+  ],
+  GB: [
+    39_751,
+    "🇬🇧",
+    "בריטניה",
+    "בריטי",
+    UK_AGENCIES,
+    "UK",
+    `UK${EN_NAMES_SUFFIX} ${UK_AGENCIES}`,
+    "UK",
+    " in the UK",
+  ],
+  FR: [
+    43_459,
+    "🇫🇷",
+    "צרפת",
+    "צרפתי",
+    "(INSEE)",
+    "France",
+    `France INSEE${EN_NAMES_SUFFIX}`,
+    "French",
+  ],
+  CA: [
+    18_995,
+    "🇨🇦",
+    "קנדה",
+    "קנדי",
+    `(${CA_AGENCY})`,
+    "Canada",
+    `${CA_AGENCY}${EN_NAMES_SUFFIX}`,
+    "Canadian",
+  ],
+  IE: [6_051, "🇮🇪", "אירלנד", "אירי", "(CSO)", "Ireland", `Ireland CSO${EN_NAMES_SUFFIX}`, "Irish"],
+};
+
+const freeze = Object.freeze;
+const bootMetaCache = new Map<GameCountry, CountryBootMeta>();
+
+function makeBootCopy(
   short: string,
   badgeDatasetName: string,
   badgeQualifier: string,
   taglineAdjective: string,
   taglineLocation: string,
-];
-
-type BootMetaTuple = readonly [
-  nameCount: number,
-  constraints: readonly ConstraintId[],
-  flag: string,
-  he: BootCopyTuple,
-  en: BootCopyTuple,
-];
-
-const BOOT_META_TUPLES: Readonly<Record<GameCountry, BootMetaTuple>> = {
-  IL: [
-    19_734,
-    IL_ACTIVE_CONSTRAINT_IDS,
-    "🇮🇱",
-    ["ישראל", "מאגר הלמ״ס המלא", "ישראליים", "ישראלי", "במדינה"],
-    ["Israel", "Full Israeli CBS Dataset", "Israeli", "Israeli", ""],
-  ],
-  US: [
-    105_940,
-    US_ACTIVE_CONSTRAINT_IDS,
-    "🇺🇸",
-    ["ארה״ב", "מאגר השמות האמריקאי (SSA)", "בארה״ב", "אמריקאי באנגלית", "בארה״ב"],
-    ["USA", "US SSA Names Dataset", "US", "US", ""],
-  ],
-  GB: [
-    39_751,
-    US_ACTIVE_CONSTRAINT_IDS,
-    "🇬🇧",
-    ["בריטניה", "מאגר השמות הבריטי (ONS · NRS · NISRA)", "בבריטניה", "בריטי", "בבריטניה"],
-    ["UK", "UK Names Dataset (ONS · NRS · NISRA)", "UK", "UK", " in the UK"],
-  ],
-  FR: [
-    43_459,
-    US_ACTIVE_CONSTRAINT_IDS,
-    "🇫🇷",
-    ["צרפת", "מאגר השמות הצרפתי (INSEE)", "בצרפת", "צרפתי", "בצרפת"],
-    ["France", "France INSEE Names Dataset", "French", "French", " in France"],
-  ],
-};
-
-function unpackBootCopy(tuple: BootCopyTuple): CountryBootLocaleTokens {
-  return Object.freeze({
-    short: tuple[0],
-    badgeDatasetName: tuple[1],
-    badgeQualifier: tuple[2],
-    taglineAdjective: tuple[3],
-    taglineLocation: tuple[4],
+): CountryBootLocaleTokens {
+  return freeze({
+    short,
+    badgeDatasetName,
+    badgeQualifier,
+    taglineAdjective,
+    taglineLocation,
   });
 }
-
-const bootMetaCache = new Map<GameCountry, CountryBootMeta>();
 
 export function getCountryBootMeta(country?: GameCountry | null): CountryBootMeta {
   const code = resolveGameCountry(country);
   let cached = bootMetaCache.get(code);
   if (!cached) {
-    const [nameCount, constraints, flag, heTuple, enTuple] = BOOT_META_TUPLES[code];
-    const { idlePrefetchEligible } = SHARED_COUNTRIES[code];
+    const [
+      nameCount,
+      flag,
+      heShort,
+      heAdj,
+      heAgencyOrDataset,
+      enShort,
+      enDataset,
+      enQual,
+      enLoc,
+      heQual,
+      heLoc,
+    ] = BOOT_META_TUPLES[code];
+    const constraints =
+      code === "IL"
+        ? IL_ACTIVE_CONSTRAINT_IDS
+        : code === "IE"
+          ? IE_ACTIVE_CONSTRAINT_IDS
+          : US_ACTIVE_CONSTRAINT_IDS;
+    const heDataset = heAgencyOrDataset.startsWith("(")
+      ? `${HE_NAMES_PREFIX}${heAdj} ${heAgencyOrDataset}`
+      : heAgencyOrDataset;
+    const inHe = `ב${heShort}`;
     cached = {
       nameCount,
       constraints,
       constraintSet: new Set<string>(constraints),
-      prefetch: idlePrefetchEligible,
+      prefetch: SHARED_COUNTRIES[code].idlePrefetchEligible,
       flag,
-      bootCopy: Object.freeze({
-        he: unpackBootCopy(heTuple),
-        en: unpackBootCopy(enTuple),
+      bootCopy: freeze({
+        he: makeBootCopy(heShort, heDataset, heQual ?? inHe, heAdj, heLoc ?? inHe),
+        en: makeBootCopy(enShort, enDataset, enQual, enQual, enLoc ?? ` in ${enShort}`),
       }),
     };
     bootMetaCache.set(code, cached);

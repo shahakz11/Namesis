@@ -3,7 +3,9 @@
  * anti-collision selection, and bounded staggered submission delays.
  */
 
+import { CA_UNISEX_NAMES } from "@/data/caUnisexNames";
 import { FR_UNISEX_NAMES } from "@/data/frUnisexNames";
+import { IE_UNISEX_NAMES } from "@/data/ieUnisexNames";
 import { UK_UNISEX_NAMES } from "@/data/ukUnisexNames";
 import { USA_UNISEX_NAMES } from "@/data/usaUnisexNames";
 import {
@@ -274,6 +276,8 @@ const PREFIX_RANGES_BY_COUNTRY: Readonly<
   US: US_PREFIX_RANGES,
   GB: null,
   FR: null,
+  CA: null,
+  IE: null,
 });
 
 interface UnisexCandidateSource {
@@ -288,6 +292,8 @@ const UNISEX_CANDIDATES_BY_COUNTRY: Readonly<
   US: Object.freeze({ size: USA_UNISEX_NAMES.size, values: USA_UNISEX_NAMES }),
   GB: Object.freeze({ size: UK_UNISEX_NAMES.size, values: UK_UNISEX_NAMES }),
   FR: Object.freeze({ size: FR_UNISEX_NAMES.size, values: FR_UNISEX_NAMES }),
+  CA: Object.freeze({ size: CA_UNISEX_NAMES.size, values: CA_UNISEX_NAMES }),
+  IE: Object.freeze({ size: IE_UNISEX_NAMES.size, values: IE_UNISEX_NAMES }),
 });
 
 function lowerBound(keys: readonly string[], target: string): number {

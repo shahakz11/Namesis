@@ -488,21 +488,21 @@ describe("PWA service worker build output and precache manifest", () => {
         },
       },
       {
-        code: "CA",
-        slug: "ca",
+        code: "AU",
+        slug: "au",
         datasetFormat: "json",
-        sourceFilePath: "src/data/ca/namesDbData.json",
-        virtualModuleId: "virtual:names-db-ca",
-        binaryAssetName: "names-db-ca.bin",
-        chunkName: "names-db-ca",
-        chunkModuleMatchers: ["src/data/ca/"],
+        sourceFilePath: "src/data/au/namesDbData.json",
+        virtualModuleId: "virtual:names-db-au",
+        binaryAssetName: "names-db-au.bin",
+        chunkName: "names-db-au",
+        chunkModuleMatchers: ["src/data/au/"],
         offlinePackPolicy: "on-demand",
         idlePrefetchEligible: false,
         fuzzyStrategy: "none",
         insights: {
           ...COUNTRY_DATASET_LIST[1]!.insights,
           shardCount: 64,
-          sourceFilePath: "src/data/ca/nameInsightsData.json",
+          sourceFilePath: "src/data/au/nameInsightsData.json",
           compression: "none",
         },
       },
@@ -515,15 +515,17 @@ describe("PWA service worker build output and precache manifest", () => {
       "names-db-us",
       "names-db-gb",
       "names-db-fr",
-      "names-db-uk",
       "names-db-ca",
+      "names-db-ie",
+      "names-db-uk",
+      "names-db-au",
     ]);
     const ukGroup = splitGroups.find((g) => g.name === "names-db-uk")!;
     expect(ukGroup.test.test("src/data/uk/loadUkNamesDb.ts")).toBe(true);
     expect(ukGroup.test.test("virtual:names-db-uk")).toBe(true);
     expect(ukGroup.test.test("src/data/usa/loadUsaNamesDb.ts")).toBe(false);
 
-    // 2. offline-pack.json rules include ONLY default IL assets and exclude US, UK, and CA loaders + .bin payloads
+    // 2. offline-pack.json rules include ONLY default IL assets and exclude on-demand loaders + .bin payloads
     const offlineRules = buildCountryOfflinePackRules(syntheticDatasets);
     const isExcluded = (fileName: string): boolean =>
       offlineRules.excludedPatterns.some((p) => p.test(fileName));
@@ -537,10 +539,14 @@ describe("PWA service worker build output and precache manifest", () => {
     for (const onDemandFile of [
       "assets/names-db-us-abc123.js",
       "assets/names-db-us-def456.bin",
-      "assets/names-db-uk-abc123.js",
-      "assets/names-db-uk-def456.bin",
       "assets/names-db-ca-abc123.js",
       "assets/names-db-ca-def456.bin",
+      "assets/names-db-ie-abc123.js",
+      "assets/names-db-ie-def456.bin",
+      "assets/names-db-uk-abc123.js",
+      "assets/names-db-uk-def456.bin",
+      "assets/names-db-au-abc123.js",
+      "assets/names-db-au-def456.bin",
     ]) {
       expect(isExcluded(onDemandFile), `Expected ${onDemandFile} to be excluded`).toBe(true);
       expect(isIncludedRoot(onDemandFile)).toBe(false);
@@ -553,22 +559,30 @@ describe("PWA service worker build output and precache manifest", () => {
     expect(globIgnores).toContain("**/names-db-il-*.bin");
     expect(globIgnores).toContain("**/names-db-us-*.js");
     expect(globIgnores).toContain("**/names-db-us-*.bin");
+    expect(globIgnores).toContain("**/names-db-ca-*.js");
+    expect(globIgnores).toContain("**/names-db-ca-*.bin");
+    expect(globIgnores).toContain("**/names-db-ie-*.js");
+    expect(globIgnores).toContain("**/names-db-ie-*.bin");
     expect(globIgnores).toContain("**/names-db-uk-*.js");
     expect(globIgnores).toContain("**/names-db-uk-*.bin");
-    expect(globIgnores).toContain("**/names-db-ca-*.js");
-    expect(globIgnores).not.toContain("**/names-db-ca-*.bin");
+    expect(globIgnores).toContain("**/names-db-au-*.js");
+    expect(globIgnores).not.toContain("**/names-db-au-*.bin");
 
     // 4. Workbox runtimeCaching routes each country to its own CacheFirst bucket with bounded capacity and zero collisions
     const runtimeRules = buildCountryWorkboxRuntimeCaching(syntheticDatasets);
-    expect(runtimeRules).toHaveLength(6);
+    expect(runtimeRules).toHaveLength(8);
     const ilRule = runtimeRules.find((r) => r.options.cacheName === "namesis-names-db-il-v2")!;
     const usRule = runtimeRules.find((r) => r.options.cacheName === "namesis-names-db-us-v2")!;
-    const ukRule = runtimeRules.find((r) => r.options.cacheName === "namesis-names-db-uk-v2")!;
     const caRule = runtimeRules.find((r) => r.options.cacheName === "namesis-names-db-ca-v2")!;
+    const ieRule = runtimeRules.find((r) => r.options.cacheName === "namesis-names-db-ie-v2")!;
+    const ukRule = runtimeRules.find((r) => r.options.cacheName === "namesis-names-db-uk-v2")!;
+    const auRule = runtimeRules.find((r) => r.options.cacheName === "namesis-names-db-au-v2")!;
     expect(ilRule.options.expiration.maxEntries).toBe(2);
     expect(usRule.options.expiration.maxEntries).toBe(2);
+    expect(caRule.options.expiration.maxEntries).toBe(2);
+    expect(ieRule.options.expiration.maxEntries).toBe(2);
     expect(ukRule.options.expiration.maxEntries).toBe(2);
-    expect(caRule.options.expiration.maxEntries).toBe(1);
+    expect(auRule.options.expiration.maxEntries).toBe(1);
 
     const resolveMatchingCache = (url: string): string[] =>
       runtimeRules.filter((r) => r.urlPattern.test(url)).map((r) => r.options.cacheName);
@@ -583,19 +597,31 @@ describe("PWA service worker build output and precache manifest", () => {
     expect(resolveMatchingCache("/assets/names-db-us-def456.bin")).toEqual([
       "namesis-names-db-us-v2",
     ]);
+    expect(resolveMatchingCache("/assets/names-db-ca-abc123.js")).toEqual([
+      "namesis-names-db-ca-v2",
+    ]);
+    expect(resolveMatchingCache("/assets/names-db-ca-def456.bin")).toEqual([
+      "namesis-names-db-ca-v2",
+    ]);
+    expect(resolveMatchingCache("/assets/names-db-ie-abc123.js")).toEqual([
+      "namesis-names-db-ie-v2",
+    ]);
+    expect(resolveMatchingCache("/assets/names-db-ie-def456.bin")).toEqual([
+      "namesis-names-db-ie-v2",
+    ]);
     expect(resolveMatchingCache("/assets/names-db-uk-abc123.js")).toEqual([
       "namesis-names-db-uk-v2",
     ]);
     expect(resolveMatchingCache("/assets/names-db-uk-def456.bin")).toEqual([
       "namesis-names-db-uk-v2",
     ]);
-    expect(resolveMatchingCache("/assets/names-db-ca-abc123.js")).toEqual([
-      "namesis-names-db-ca-v2",
+    expect(resolveMatchingCache("/assets/names-db-au-abc123.js")).toEqual([
+      "namesis-names-db-au-v2",
     ]);
 
     // 5. Workbox insights runtimeCaching routes each country's demographic shards to its own isolated cache
     const insightsRules = buildCountryInsightsWorkboxRuntimeCaching(syntheticDatasets);
-    expect(insightsRules).toHaveLength(6);
+    expect(insightsRules).toHaveLength(8);
     const resolveMatchingInsightsCache = (url: string): string[] =>
       insightsRules.filter((r) => r.urlPattern.test(url)).map((r) => r.options.cacheName);
     expect(resolveMatchingInsightsCache("/assets/name-insights-il-shard-00-abc.json")).toEqual([
@@ -604,16 +630,24 @@ describe("PWA service worker build output and precache manifest", () => {
     expect(resolveMatchingInsightsCache("/assets/name-insights-us-shard-000-abc.json")).toEqual([
       "namesis-name-insights-us-v1",
     ]);
+    expect(resolveMatchingInsightsCache("/assets/name-insights-ca-shard-00-abc.json")).toEqual([
+      "namesis-name-insights-ca-v1",
+    ]);
+    expect(resolveMatchingInsightsCache("/assets/name-insights-ie-shard-00-abc.json")).toEqual([
+      "namesis-name-insights-ie-v1",
+    ]);
     expect(resolveMatchingInsightsCache("/assets/name-insights-uk-shard-000-abc.json")).toEqual([
       "namesis-name-insights-uk-v1",
     ]);
-    expect(resolveMatchingInsightsCache("/assets/name-insights-ca-shard-00-abc.json")).toEqual([
-      "namesis-name-insights-ca-v1",
+    expect(resolveMatchingInsightsCache("/assets/name-insights-au-shard-00-abc.json")).toEqual([
+      "namesis-name-insights-au-v1",
     ]);
     // Non-IL .js and .bin assets must never collide with the IL cache rule
     expect(ilRule.urlPattern.test("/assets/names-db-uk-abc123.js")).toBe(false);
     expect(ilRule.urlPattern.test("/assets/names-db-uk-def456.bin")).toBe(false);
     expect(ilRule.urlPattern.test("/assets/names-db-ca-abc123.js")).toBe(false);
+    expect(ilRule.urlPattern.test("/assets/names-db-ie-abc123.js")).toBe(false);
+    expect(ilRule.urlPattern.test("/assets/names-db-au-abc123.js")).toBe(false);
   });
 });
 

@@ -425,6 +425,8 @@ describe("offlinePack background warming & readiness", () => {
       US: false,
       GB: false,
       FR: false,
+      CA: false,
+      IE: false,
     });
 
     // English requires deferredEn-abc.js -> not ready until deferredEn is warmed
@@ -435,6 +437,8 @@ describe("offlinePack background warming & readiness", () => {
       US: false,
       GB: false,
       FR: false,
+      CA: false,
+      IE: false,
     });
     buckets
       .get(LAZY_ASSETS_CACHE_NAME)
@@ -446,6 +450,8 @@ describe("offlinePack background warming & readiness", () => {
       US: false,
       GB: false,
       FR: false,
+      CA: false,
+      IE: false,
     });
 
     // Partial US cache: only JS chunk without .bin -> still false
@@ -480,6 +486,8 @@ describe("offlinePack background warming & readiness", () => {
       US: true,
       GB: false,
       FR: false,
+      CA: false,
+      IE: false,
     });
 
     // Without IL dataset cached, US can still be ready while IL is false (e.g. en + US visit)
@@ -491,6 +499,8 @@ describe("offlinePack background warming & readiness", () => {
       US: true,
       GB: false,
       FR: false,
+      CA: false,
+      IE: false,
     });
 
     // Empty US cache, but US dataset loaded in memory -> US true
@@ -506,6 +516,8 @@ describe("offlinePack background warming & readiness", () => {
       US: true,
       GB: false,
       FR: false,
+      CA: false,
+      IE: false,
     });
 
     // If cached manifest is missing, even loaded US returns false
@@ -523,6 +535,8 @@ describe("offlinePack background warming & readiness", () => {
       US: false,
       GB: false,
       FR: false,
+      CA: false,
+      IE: false,
     });
 
     __resetLoadedNamesDbForTests();
@@ -578,7 +592,7 @@ describe("offlinePack background warming & readiness", () => {
       ?.set("/assets/names-db-gb-data1.bin", new Response("bin", { status: 200 }));
     await expect(
       checkOfflinePackReadinessByCountry({ cacheStorage: storage, locale: "en" }),
-    ).resolves.toEqual({ IL: false, US: false, GB: true, FR: false });
+    ).resolves.toEqual({ IL: false, US: false, GB: true, FR: false, CA: false, IE: false });
 
     // Custom per-country cache name override for FR + in-memory override for US
     buckets.set(
@@ -602,7 +616,7 @@ describe("offlinePack background warming & readiness", () => {
         countryCacheNames: { FR: "custom-fr-cache" },
         isCountryDatasetLoaded: (code) => code === "US",
       }),
-    ).resolves.toEqual({ IL: false, US: true, GB: true, FR: true });
+    ).resolves.toEqual({ IL: false, US: true, GB: true, FR: true, CA: false, IE: false });
 
     // Standard FR Workbox cache (chunk + binary)
     buckets.set(
@@ -637,7 +651,7 @@ describe("offlinePack background warming & readiness", () => {
     );
     await expect(
       checkOfflinePackReadinessByCountry({ cacheStorage: throwingStorage }),
-    ).resolves.toEqual({ IL: false, US: false, GB: false, FR: false });
+    ).resolves.toEqual({ IL: false, US: false, GB: false, FR: false, CA: false, IE: false });
   });
 
   it("warms US, GB, and FR datasets via idlePrefetch when online with Save-Data off and notifies onCountryDatasetReady", async () => {
@@ -737,7 +751,7 @@ describe("Home offline banner readiness copy (English & Hebrew)", () => {
           errorMessage: "",
           selectedCountry: "US",
           isOffline: true,
-          offlinePackReadiness: { IL: true, US: false, GB: false, FR: false },
+          offlinePackReadiness: { IL: true, US: false, GB: false, FR: false, CA: false, IE: false },
         },
         {
           onSoloQuickPlay: vi.fn(),
@@ -768,13 +782,27 @@ describe("Home offline banner readiness copy (English & Hebrew)", () => {
       // Focus the recovery button, then verify focus transfers cleanly when hiding it via readiness update
       switchBtn?.focus();
       expect(document.activeElement).toBe(switchBtn);
-      homeView.setOfflinePackReadiness({ IL: false, US: false, GB: false, FR: false });
+      homeView.setOfflinePackReadiness({
+        IL: false,
+        US: false,
+        GB: false,
+        FR: false,
+        CA: false,
+        IE: false,
+      });
       expect(switchBtn?.hidden).toBe(true);
       expect(notice?.textContent).toContain(t("offPInc"));
       expect(document.activeElement).toBe(soloBtn);
 
       // Restore uncached US + cached IL, focus recovery button, and click to recover
-      homeView.setOfflinePackReadiness({ IL: true, US: false, GB: false, FR: false });
+      homeView.setOfflinePackReadiness({
+        IL: true,
+        US: false,
+        GB: false,
+        FR: false,
+        CA: false,
+        IE: false,
+      });
       expect(switchBtn?.hidden).toBe(false);
       switchBtn?.focus();
       switchBtn?.click();
@@ -804,7 +832,14 @@ describe("Home offline banner readiness copy (English & Hebrew)", () => {
             errorMessage: "",
             selectedCountry: activeCountry,
             isOffline: true,
-            offlinePackReadiness: { IL: false, US: true, GB: false, FR: false },
+            offlinePackReadiness: {
+              IL: false,
+              US: true,
+              GB: false,
+              FR: false,
+              CA: false,
+              IE: false,
+            },
           },
           {
             onSoloQuickPlay: vi.fn(),

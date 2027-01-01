@@ -92,11 +92,32 @@ const MOCK_FR_DB: NameDatabase = createNameDatabase(
   { country: "FR" },
 );
 
+const MOCK_CA_DB: NameDatabase = createNameDatabase(
+  {
+    William: 68025,
+    Chloe: 37663,
+    Zephyr: 351,
+  },
+  { country: "CA" },
+);
+
+const MOCK_IE_DB: NameDatabase = createNameDatabase(
+  {
+    John: 73225,
+    Sean: 32838,
+    Siobhan: 9203,
+    Croíadh: 211,
+  },
+  { country: "IE" },
+);
+
 const MOCK_DBS: Record<GameCountry, NameDatabase> = {
   IL: MOCK_IL_DB,
   US: MOCK_US_DB,
   GB: MOCK_GB_DB,
   FR: MOCK_FR_DB,
+  CA: MOCK_CA_DB,
+  IE: MOCK_IE_DB,
 };
 
 function buildMockInsights(name: string, country: GameCountry, total: number): NameInsights {
