@@ -237,7 +237,7 @@ describe("database", () => {
       });
     });
 
-    it("skips fuzzy indexing and key enumeration on misses without final-eligible Hebrew letters", () => {
+    it("skips fuzzy indexing and key enumeration on misses without final-eligible Hebrew letters and on bounded final-eligible misses", () => {
       const keysSpy = vi.spyOn(Object, "keys");
       const db = createNameDatabase(NAMES_DB, { preNormalized: true });
 
@@ -259,12 +259,115 @@ describe("database", () => {
       }
       expect(keysSpy).not.toHaveBeenCalled();
 
-      // Miss WITH a final-eligible letter triggers lazy ensureFuzzyIndex once
-      expect(db.lookup("אבגך").found).toBe(false);
+      // Bounded misses WITH final-eligible Hebrew letters probe variants directly without Object.keys
+      expect(db.lookup("אבגך")).toEqual({
+        found: false,
+        canonical: "אבגך",
+        count: 0,
+        source: "none",
+      });
+      expect(db.lookup("אבגמ")).toEqual({
+        found: false,
+        canonical: "אבגמ",
+        count: 0,
+        source: "none",
+      });
+      expect(keysSpy).not.toHaveBeenCalled();
+    });
+
+    it("resolves single-hit Hebrew final-letter variants directly without calling Object.keys", () => {
+      const keysSpy = vi.spyOn(Object, "keys");
+      const db = createNameDatabase(NAMES_DB, { preNormalized: true });
+
+      // Single-word medial -> final resolution
+      expect(db.lookup("אברהמ")).toEqual({
+        found: true,
+        canonical: "אברהם",
+        count: 70978,
+        source: "local_db",
+      });
+
+      // Compound space <-> hyphen + final-letter resolution
+      expect(db.lookup("בן ציונ")).toEqual({
+        found: true,
+        canonical: "בן-ציון",
+        count: NAMES_DB["בן-ציון"],
+        source: "local_db",
+      });
+
+      // Medial-only base entry queried with final letter
+      const medialOnlyDb = createNameDatabase({ אברהמ: 77 }, { preNormalized: true });
+      expect(medialOnlyDb.lookup("אברהם")).toEqual({
+        found: true,
+        canonical: "אברהמ",
+        count: 77,
+        source: "local_db",
+      });
+
+      expect(keysSpy).not.toHaveBeenCalled();
+    });
+
+    it("preserves remote data_gov_il fuzzy precedence without enumerating base keys", async () => {
+      const fetchMock = vi.fn().mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({
+          result: {
+            records: [{ שם: "זבולונים", 'סה"כ': "77" }],
+          },
+        }),
+      });
+      vi.stubGlobal("fetch", fetchMock);
+
+      const db = createNameDatabase(NAMES_DB, { preNormalized: true });
+      const keysSpy = vi.spyOn(Object, "keys");
+
+      const remoteHit = await db.lookupWithFallback("זבולונימ");
+      expect(remoteHit).toEqual({
+        found: true,
+        canonical: "זבולונים",
+        count: 77,
+        source: "data_gov_il",
+      });
+
+      // Only CKAN record inspection calls Object.keys; subsequent DB lookups must not enumerate NAMES_DB
+      keysSpy.mockClear();
+      expect(db.lookup("זבולונים")).toEqual(remoteHit);
+      expect(db.lookup("זבולונימ")).toEqual(remoteHit);
+      expect(keysSpy).not.toHaveBeenCalled();
+    });
+
+    it("falls back to ensureFuzzyIndex when a query exceeds 6 final-eligible letters or hits a 2-key base collision", () => {
+      const keysSpy = vi.spyOn(Object, "keys");
+      const db = createNameDatabase(NAMES_DB, { preNormalized: true });
+
+      // 7 final-eligible letters exceeds MAX_DIRECT_FUZZY_POSITIONS (6) -> builds fuzzyIndex once
+      expect(db.lookup("כמנפצכמ")).toEqual({
+        found: false,
+        canonical: "כמנפצכמ",
+        count: 0,
+        source: "none",
+      });
       expect(keysSpy).toHaveBeenCalledTimes(1);
 
-      // Subsequent eligible misses reuse the cached sparse fuzzyIndex
-      expect(db.lookup("אבגמ").found).toBe(false);
+      // Subsequent >6-letter misses reuse cached fuzzyIndex without re-enumerating
+      expect(db.lookup("כמנפצכמנ").found).toBe(false);
+      expect(keysSpy).toHaveBeenCalledTimes(1);
+
+      // 2-key base collision falls back to ensureFuzzyIndex and preserves last-key-wins ordering
+      keysSpy.mockClear();
+      const collisionDb = createNameDatabase(
+        {
+          "בן מך": 111,
+          "בן מכ": 222,
+        },
+        { preNormalized: true },
+      );
+      expect(collisionDb.lookup("בנ-מכ")).toEqual({
+        found: true,
+        canonical: "בן מכ",
+        count: 222,
+        source: "local_db",
+      });
       expect(keysSpy).toHaveBeenCalledTimes(1);
     });
 

@@ -1,13 +1,16 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { applyStatsBackup, collectLocalStatsBackup } from "./statsBackup";
 import {
+  type DailyChallengeResult,
   type DailyRoundDetail,
   getDailyResultForDate,
   loadDailyChallengeState,
+  pruneDailyHistory,
   recordDailyChallengeResult,
   sanitizeDailyRoundDetails,
   saveDailyChallengeState,
 } from "./storage";
-import { getDailyChallengeStorageKey } from "./storageKeys";
+import { DAILY_CHALLENGE_STORAGE_KEY, getDailyChallengeStorageKey } from "./storageKeys";
 
 const SAMPLE_DETAILS: DailyRoundDetail[] = [
   {
@@ -247,5 +250,222 @@ describe("Daily Challenge roundDetails storage & sanitization", () => {
     const reloaded = loadDailyChallengeState(now, "IL");
     expect(Object.keys(reloaded.history)).toEqual(["2026-03-20"]);
     expect(reloaded.history["2026-03-20"]?.roundDetails).toEqual(SAMPLE_DETAILS);
+  });
+});
+
+function makeDailyResult(dateKey: string, score: number, puzzleNumber = 1): DailyChallengeResult {
+  return {
+    dateKey,
+    puzzleNumber,
+    score,
+    rank: 1,
+    rounds: ["legendary", "very_rare", "rare", "familiar", "miss"],
+    completedAt: Date.UTC(2026, 2, 15, 12, 0, 0),
+  };
+}
+
+describe("Daily Challenge state caching & parse fast paths", () => {
+  beforeEach(() => {
+    localStorage.clear();
+  });
+
+  afterEach(() => {
+    localStorage.clear();
+    vi.restoreAllMocks();
+  });
+
+  it("caches parsed state by raw JSON string, freezes cached objects, and avoids re-parsing on warm reads", () => {
+    const key = getDailyChallengeStorageKey("IL");
+    const payload = {
+      version: 1,
+      currentStreak: 2,
+      bestStreak: 4,
+      lastCompletedDateKey: "2026-03-15",
+      updatedAt: 1773576000000,
+      history: {
+        "2026-03-15": makeDailyResult("2026-03-15", 320, 74),
+      },
+    };
+    localStorage.setItem(key, JSON.stringify(payload));
+
+    const parseSpy = vi.spyOn(JSON, "parse");
+    const first = loadDailyChallengeState(1773576000000, "IL");
+    const second = loadDailyChallengeState(1773576000000, "IL");
+
+    expect(parseSpy).toHaveBeenCalledTimes(1);
+    expect(second).toBe(first);
+    expect(Object.isFrozen(first)).toBe(true);
+    expect(Object.isFrozen(first.history)).toBe(true);
+    expect(() => {
+      (first as { currentStreak: number }).currentStreak = 999;
+    }).toThrow(TypeError);
+    expect(() => {
+      (first.history as Record<string, DailyChallengeResult>)["2026-03-16"] = makeDailyResult(
+        "2026-03-16",
+        100,
+        75,
+      );
+    }).toThrow(TypeError);
+  });
+
+  it("invalidates cached state immediately on saveDailyChallengeState, recordDailyChallengeResult, statsBackup restore, setItem, removeItem, and clear", () => {
+    const now = Date.UTC(2026, 2, 16, 12, 0, 0);
+    const key = getDailyChallengeStorageKey("IL");
+
+    // 1. Seed via saveDailyChallengeState and warm cache
+    saveDailyChallengeState(
+      {
+        version: 1,
+        currentStreak: 1,
+        bestStreak: 1,
+        lastCompletedDateKey: "2026-03-15",
+        updatedAt: now - 86_400_000,
+        history: {
+          "2026-03-15": makeDailyResult("2026-03-15", 250, 74),
+        },
+      },
+      "IL",
+    );
+    const initial = loadDailyChallengeState(now, "IL");
+    expect(initial.currentStreak).toBe(1);
+    expect(Object.keys(initial.history)).toEqual(["2026-03-15"]);
+
+    // 2. recordDailyChallengeResult invalidates cache
+    recordDailyChallengeResult(
+      {
+        dateKey: "2026-03-16",
+        puzzleNumber: 75,
+        score: 410,
+        rank: 1,
+        rounds: ["legendary", "legendary", "very_rare", "rare", "familiar"],
+      },
+      now,
+      "IL",
+    );
+    const afterRecord = loadDailyChallengeState(now, "IL");
+    expect(afterRecord.currentStreak).toBe(2);
+    expect(afterRecord.history["2026-03-16"]?.score).toBe(410);
+
+    // 3. Export backup, then mutate via direct localStorage.setItem
+    const backup = collectLocalStatsBackup(now);
+    localStorage.setItem(
+      key,
+      JSON.stringify({
+        version: 1,
+        currentStreak: 9,
+        bestStreak: 9,
+        lastCompletedDateKey: "2026-03-16",
+        updatedAt: now + 1000,
+        history: {
+          "2026-03-16": makeDailyResult("2026-03-16", 999, 75),
+        },
+      }),
+    );
+    const afterSetItem = loadDailyChallengeState(now, "IL");
+    expect(afterSetItem.currentStreak).toBe(9);
+    expect(afterSetItem.history["2026-03-16"]?.score).toBe(999);
+
+    // 4. statsBackup restore ("replace") invalidates cache
+    applyStatsBackup(backup, "replace", now + 2000);
+    const afterRestore = loadDailyChallengeState(now, "IL");
+    expect(afterRestore.currentStreak).toBe(2);
+    expect(afterRestore.history["2026-03-16"]?.score).toBe(410);
+
+    // 5. localStorage.removeItem invalidates cache
+    localStorage.removeItem(key);
+    const afterRemove = loadDailyChallengeState(now + 3000, "IL");
+    expect(afterRemove.history).toEqual({});
+    expect(afterRemove.updatedAt).toBe(now + 3000);
+
+    // 6. localStorage.clear invalidates cache
+    saveDailyChallengeState(
+      {
+        version: 1,
+        currentStreak: 3,
+        bestStreak: 3,
+        lastCompletedDateKey: "2026-03-16",
+        updatedAt: now,
+        history: { "2026-03-16": makeDailyResult("2026-03-16", 300, 75) },
+      },
+      "IL",
+    );
+    expect(loadDailyChallengeState(now, "IL").currentStreak).toBe(3);
+    localStorage.clear();
+    const afterClear = loadDailyChallengeState(now + 4000, "IL");
+    expect(afterClear.history).toEqual({});
+    expect(afterClear.updatedAt).toBe(now + 4000);
+  });
+
+  it("does not cache empty fallback objects and clears cached state when stored JSON becomes corrupt", () => {
+    const key = getDailyChallengeStorageKey("IL");
+    localStorage.setItem(
+      key,
+      JSON.stringify({
+        version: 1,
+        currentStreak: 1,
+        bestStreak: 1,
+        lastCompletedDateKey: "2026-03-15",
+        updatedAt: 1000,
+        history: { "2026-03-15": makeDailyResult("2026-03-15", 200, 74) },
+      }),
+    );
+    expect(loadDailyChallengeState(1000, "IL").currentStreak).toBe(1);
+
+    // Corrupt storage clears cached entry and returns fresh uncached fallback per `now`
+    localStorage.setItem(key, "{not-valid-json");
+    const parseSpy = vi.spyOn(JSON, "parse");
+    const fallbackA = loadDailyChallengeState(5000, "IL");
+    const fallbackB = loadDailyChallengeState(6000, "IL");
+
+    expect(fallbackA.history).toEqual({});
+    expect(fallbackA.updatedAt).toBe(5000);
+    expect(fallbackB.updatedAt).toBe(6000);
+    expect(fallbackA).not.toBe(fallbackB);
+    expect(parseSpy).toHaveBeenCalledTimes(2);
+  });
+
+  it("caches migrated legacy IL state so the immediate subsequent read is a cache hit", () => {
+    const legacyPayload = {
+      version: 1,
+      currentStreak: 2,
+      bestStreak: 2,
+      lastCompletedDateKey: "2026-03-15",
+      updatedAt: 1773576000000,
+      history: {
+        "2026-03-15": makeDailyResult("2026-03-15", 310, 74),
+      },
+    };
+    localStorage.setItem(DAILY_CHALLENGE_STORAGE_KEY, JSON.stringify(legacyPayload));
+
+    const parseSpy = vi.spyOn(JSON, "parse");
+    const migrated = loadDailyChallengeState(1773576000000, "IL");
+    const cachedHit = loadDailyChallengeState(1773576000000, "IL");
+
+    expect(parseSpy).toHaveBeenCalledTimes(1);
+    expect(cachedHit).toBe(migrated);
+    expect(localStorage.getItem(DAILY_CHALLENGE_STORAGE_KEY)).toBeNull();
+    expect(localStorage.getItem(getDailyChallengeStorageKey("IL"))).not.toBeNull();
+  });
+
+  it("skips sorting in pruneDailyHistory when entry count is within limit and keeps newest keys in chronological order when pruning", () => {
+    const history: Record<string, DailyChallengeResult> = {
+      "2026-03-18": makeDailyResult("2026-03-18", 300, 77),
+      "2026-03-15": makeDailyResult("2026-03-15", 200, 74),
+      "2026-03-17": makeDailyResult("2026-03-17", 280, 76),
+      "2026-03-16": makeDailyResult("2026-03-16", 250, 75),
+    };
+
+    const sortSpy = vi.spyOn(Array.prototype, "sort");
+    const unpruned = pruneDailyHistory(history, 4);
+    expect(unpruned).toBe(history);
+    expect(sortSpy).not.toHaveBeenCalled();
+
+    const zeroPruned = pruneDailyHistory(history, 0);
+    expect(zeroPruned).toEqual({});
+    expect(sortSpy).not.toHaveBeenCalled();
+
+    const pruned = pruneDailyHistory(history, 2);
+    expect(sortSpy).toHaveBeenCalledTimes(1);
+    expect(Object.keys(pruned)).toEqual(["2026-03-17", "2026-03-18"]);
   });
 });

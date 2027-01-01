@@ -24,6 +24,7 @@ import {
   type DailyChallengeStorage,
   getBrowserStorage,
   getDailyResultForDate,
+  invalidateDailyChallengeStateCache,
   loadDailyChallengeState,
   loadSoloCareerStats,
   parseSoloCareerStats,
@@ -93,6 +94,7 @@ export function saveDailyChallengeState(
   while (true) {
     try {
       local.setItem(key, JSON.stringify(candidate));
+      invalidateDailyChallengeStateCache(key);
       return true;
     } catch (err) {
       if (!isQuotaExceededError(err)) {
