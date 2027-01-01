@@ -21,6 +21,13 @@ const FORBIDDEN_INITIAL_PRELOAD_SUBSTRINGS = [
   "invite-panel",
   "invitePanel",
   "modals",
+  "howToPlayModal",
+  "iosInstallGuideModal",
+  "hostShortcutsModal",
+  "dailySummaryModal",
+  "statsBackupModal",
+  "dailyHubModal",
+  "roomModals",
   "hostTransport",
   "clientTransport",
   "lobby",
@@ -347,5 +354,123 @@ describe("production bundle split regression guard", () => {
     // Hidden sourcemaps must emit .map files for private CI archival
     const emittedSourceMaps = emittedAssets.filter((asset) => asset.fileName.endsWith(".map"));
     expect(emittedSourceMaps.length).toBeGreaterThan(0);
+  });
+
+  it("emits separate per-modal chunks without a monolithic modals bundle and keeps lightweight modals decoupled from heavy domains", async () => {
+    const result = await build({
+      logLevel: "silent",
+      build: {
+        write: false,
+      },
+    });
+
+    const outputs = Array.isArray(result)
+      ? result.flatMap((item) => ("output" in item ? item.output : []))
+      : "output" in result
+        ? result.output
+        : [];
+    const jsChunks = outputs.filter((item) => item.type === "chunk");
+
+    // No monolithic assets/modals-*.js chunk may be emitted
+    const monolithicModalsChunks = jsChunks.filter((chunk) =>
+      /^assets\/modals-[^/]+\.js$/.test(chunk.fileName),
+    );
+    expect(
+      monolithicModalsChunks.map((c) => c.fileName),
+      "Expected no monolithic assets/modals-*.js chunk",
+    ).toEqual([]);
+
+    const expectedModalChunks = [
+      "howToPlayModal",
+      "iosInstallGuideModal",
+      "hostShortcutsModal",
+      "dailySummaryModal",
+      "statsBackupModal",
+      "dailyHubModal",
+      "roomModals",
+    ] as const;
+
+    const modalChunkByName = new Map<string, (typeof jsChunks)[number]>();
+    for (const chunkName of expectedModalChunks) {
+      const chunk = jsChunks.find(
+        (c) => !c.isEntry && new RegExp(`^assets/${chunkName}-[^/]+\\.js$`).test(c.fileName),
+      );
+      expect(chunk, `Expected separate hashed JS chunk for "${chunkName}"`).toBeDefined();
+      if (chunk) {
+        modalChunkByName.set(chunkName, chunk);
+      }
+    }
+
+    const dialogChunk = jsChunks.find(
+      (c) => !c.isEntry && /^assets\/dialog-[^/]+\.js$/.test(c.fileName),
+    );
+    expect(dialogChunk, "Expected shared dialog chunk").toBeDefined();
+
+    // Lightweight modal chunks must not statically import dailyHubModal, statsBackup, or roomModals
+    const lightweightModals = [
+      "howToPlayModal",
+      "iosInstallGuideModal",
+      "hostShortcutsModal",
+    ] as const;
+    const forbiddenHeavyModalImports = ["dailyHubModal", "statsBackup", "roomModals"] as const;
+    for (const modalName of lightweightModals) {
+      const chunk = modalChunkByName.get(modalName);
+      expect(chunk).toBeDefined();
+      if (!chunk) continue;
+      for (const forbidden of forbiddenHeavyModalImports) {
+        expect(
+          chunk.imports.some((imp) => imp.includes(forbidden)),
+          `Lightweight modal chunk "${chunk.fileName}" must not statically import "${forbidden}"`,
+        ).toBe(false);
+        expect(
+          Object.keys(chunk.modules).some((id) => id.replace(/\\/g, "/").includes(forbidden)),
+          `Lightweight modal chunk "${chunk.fileName}" must not inline "${forbidden}"`,
+        ).toBe(false);
+      }
+    }
+
+    // howToPlayModal + shared dialog must stay under 12 KB raw and 4 KB gzip L9,
+    // and must not statically import dailyArchive, scorecardShareButton, constraints, or invitePanel
+    const howToPlayChunk = modalChunkByName.get("howToPlayModal");
+    expect(howToPlayChunk).toBeDefined();
+    if (howToPlayChunk && dialogChunk) {
+      const combinedRaw =
+        Buffer.byteLength(howToPlayChunk.code, "utf8") +
+        Buffer.byteLength(dialogChunk.code, "utf8");
+      const combinedGzip =
+        gzipSync(howToPlayChunk.code, { level: 9 }).byteLength +
+        gzipSync(dialogChunk.code, { level: 9 }).byteLength;
+      expect(combinedRaw).toBeLessThan(12 * 1024);
+      expect(combinedGzip).toBeLessThan(4 * 1024);
+
+      for (const forbidden of [
+        "dailyArchive",
+        "scorecardShareButton",
+        "constraints",
+        "invitePanel",
+      ] as const) {
+        expect(
+          howToPlayChunk.imports.some((imp) => imp.includes(forbidden)),
+          `howToPlayModal chunk must not statically import "${forbidden}"`,
+        ).toBe(false);
+      }
+    }
+
+    // roomModals must not statically import dailyArchive, scorecardShareButton, constraints, or statsBackup
+    const roomModalsChunk = modalChunkByName.get("roomModals");
+    expect(roomModalsChunk).toBeDefined();
+    if (roomModalsChunk) {
+      for (const forbidden of [
+        "dailyArchive",
+        "scorecardShareButton",
+        "constraints",
+        "statsBackup",
+      ] as const) {
+        expect(
+          roomModalsChunk.imports.some((imp) => imp.includes(forbidden)),
+          `roomModals chunk must not statically import "${forbidden}"`,
+        ).toBe(false);
+      }
+    }
   });
 });

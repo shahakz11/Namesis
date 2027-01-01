@@ -17,8 +17,12 @@ import {
 import type { HostBannerAlertStatus, HostStatusBannerView } from "../components/hostStatusBanner";
 import type { ReactionOverlayHandle } from "../components/reactions";
 import { runDeferredModule } from "../lazyLoader";
-import { hostStatusBannerLoader, modalsLoader, reactionsLoader } from "../loaders/componentLoaders";
-import type { HostReconnectOverlayHandle, HostReconnectOverlayState } from "../modals";
+import {
+  hostStatusBannerLoader,
+  reactionsLoader,
+  roomModalsLoader,
+} from "../loaders/componentLoaders";
+import type { HostReconnectOverlayHandle, HostReconnectOverlayState } from "../modals/roomModals";
 import {
   getDefaultHostNickname,
   hostPlayerIdFor,
@@ -290,7 +294,7 @@ export function createRoomOverlays(deps: RoomOverlaysDeps) {
       }
 
       runDeferredModule(
-        modalsLoader,
+        roomModalsLoader,
         (mod) => {
           if (
             services.isDisposed() ||
