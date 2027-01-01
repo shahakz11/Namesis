@@ -256,8 +256,10 @@ export function createShadowEvaluationCard(
                 "div",
                 { className: "w-full h-2 rounded-full bg-slate-950/90 overflow-hidden" },
                 el("div", {
-                  className: `rarity-bar-fill h-full rounded-full ${tierMeta?.barClass ?? "bg-cyan-400"}`,
-                  attrs: { style: `width: ${Math.max(8, Math.min(100, evaluation.rarityPct))}%` },
+                  className: `rarity-bar-fill w-full h-full rounded-full ${tierMeta?.barClass ?? "bg-cyan-400"}`,
+                  attrs: {
+                    style: `transform: scaleX(${Math.max(8, Math.min(100, evaluation.rarityPct)) / 100})`,
+                  },
                 }),
               ),
             )
