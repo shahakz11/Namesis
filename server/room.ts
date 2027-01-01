@@ -56,6 +56,11 @@ export {
   resolveBroadcastProjectionTarget,
 } from "./room/streamActions.js";
 export {
+  MAX_STREAM_OPEN_PER_IP,
+  MAX_STREAM_OPEN_PER_SESSION,
+  STREAM_OPEN_RATE_WINDOW_MS,
+} from "./room/streamRateLimit.js";
+export {
   type BlobGetWithMetadataResult,
   type BlobListResult,
   type BlobSetOptions,

@@ -17,6 +17,7 @@ import {
   resetRuntimeStateForTests,
   shouldEmitThrottledWarning,
 } from "./runtimeState.js";
+import { resetStreamOpenRateBuckets, resolveRateLimitWindowMs } from "./streamRateLimit.js";
 import {
   type BlobGetObjectWithMetadataResult,
   type BlobGetWithMetadataResult,
@@ -25,7 +26,6 @@ import {
   type BlobStoreLike,
   type BlobWriteResult,
   CapacityExceededError,
-  CLIENT_REGISTER_IP_RATE_LIMIT_KEY_PREFIX,
   CLIENT_REGISTER_RATE_WINDOW_MS,
   CLIENT_SEND_RATE_WINDOW_MS,
   CLOSED_ROOM_KEY_PREFIX,
@@ -247,9 +247,7 @@ function computeMemoryRoomUpdatedAt(entry: MemoryBlobEntry): number | undefined 
 }
 
 function computeRateLimitBucketExpiresAt(key: string, entry: MemoryBlobEntry): number | undefined {
-  const windowMs = key.startsWith(CLIENT_REGISTER_IP_RATE_LIMIT_KEY_PREFIX)
-    ? CLIENT_REGISTER_RATE_WINDOW_MS
-    : HOST_OPEN_RATE_LIMIT_WINDOW_MS;
+  const windowMs = resolveRateLimitWindowMs(key);
   let parsed: Partial<RateLimitBucket> | null;
   if (entry.hasObjectValue) {
     parsed = isPlainObject(entry.objectValue)
@@ -1004,6 +1002,7 @@ export function resetMemoryStoreForTests(): void {
   memoryRateLimitKeyEvictionCount = 0;
   cachedStoreHealthProbe = null;
   inFlightStoreHealthProbe = null;
+  resetStreamOpenRateBuckets();
   resetRuntimeStateForTests();
 }
 
