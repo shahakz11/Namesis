@@ -633,7 +633,8 @@ export function recalculateDailyStreaksFromHistory(history: Record<string, Daily
 /**
  * Deterministically merges two Daily Challenge storage records:
  * - Takes the union of `history` entries by `dateKey`, keeping the higher score on duplicates.
- * - Recalculates `currentStreak`, `bestStreak`, and `lastCompletedDateKey` from the merged history.
+ * - Recalculates `currentStreak` and `lastCompletedDateKey` from the merged history while
+ *   preserving the highest historical `bestStreak` across 365-day pruned history windows.
  */
 export function mergeDailyChallengeStates(
   local: DailyChallengeStorage | null,
@@ -673,7 +674,7 @@ export function mergeDailyChallengeStates(
   return {
     version: 1,
     currentStreak: streaks.currentStreak,
-    bestStreak: streaks.bestStreak,
+    bestStreak: Math.max(streaks.bestStreak, local.bestStreak, incoming.bestStreak),
     lastCompletedDateKey: streaks.lastCompletedDateKey,
     history: prunedHistory,
     updatedAt: Math.max(local.updatedAt, incoming.updatedAt, safeNow),

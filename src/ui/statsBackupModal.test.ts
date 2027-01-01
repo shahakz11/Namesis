@@ -171,18 +171,27 @@ describe("Backup & Transfer modal and triggers", () => {
     expect(errorBanner.hidden).toBe(false);
     expect(loadDailyChallengeState(undefined, "IL").history).toEqual({});
 
-    // Toggle Replace All mode via keyboard and click
-    const replaceBtn = handle.element.querySelector<HTMLButtonElement>("#btn-backup-mode-replace")!;
-    replaceBtn.click();
-    expect(replaceBtn.getAttribute("aria-checked")).toBe("true");
-
-    // Paste valid code -> preview shows summary counts before writing
+    // Paste valid code -> preview shows summary counts before writing and defaults to Merge
     input.value = validCode;
     previewBtn.click();
     await flushMicrotasks();
 
     const previewCard = handle.element.querySelector<HTMLElement>("#backup-preview-card")!;
+    const modeGroup = handle.element.querySelector<HTMLElement>("#backup-mode-group")!;
+    const mergeBtn = handle.element.querySelector<HTMLButtonElement>("#btn-backup-mode-merge")!;
+    const replaceBtn = handle.element.querySelector<HTMLButtonElement>("#btn-backup-mode-replace")!;
+    const confirmBtn = handle.element.querySelector<HTMLButtonElement>(
+      "#btn-backup-confirm-restore",
+    )!;
+    const replaceWarning = handle.element.querySelector<HTMLElement>("#backup-replace-warning")!;
+
     expect(previewCard.hidden).toBe(false);
+    expect(previewCard.contains(modeGroup)).toBe(true);
+    expect(mergeBtn.getAttribute("aria-checked")).toBe("true");
+    expect(replaceBtn.getAttribute("aria-checked")).toBe("false");
+    expect(replaceWarning.hidden).toBe(true);
+    expect(confirmBtn.textContent).toBe("Merge & Restore");
+
     expect(handle.element.querySelector("#backup-preview-daily-count")?.textContent?.trim()).toBe(
       "2",
     );
@@ -192,13 +201,16 @@ describe("Backup & Transfer modal and triggers", () => {
     expect(handle.element.querySelector("#backup-preview-solo-games")?.textContent?.trim()).toBe(
       "5",
     );
-    // Still not written before Confirm Restore!
+
+    // Toggle Replace All mode inside preview card
+    replaceBtn.click();
+    expect(replaceBtn.getAttribute("aria-checked")).toBe("true");
+    expect(replaceWarning.hidden).toBe(false);
+    expect(confirmBtn.textContent).toBe("Replace All Stats");
+    // Still not written before confirming restore!
     expect(loadDailyChallengeState(undefined, "IL").history).toEqual({});
 
     // Confirm Restore writes to localStorage and fires onRestored
-    const confirmBtn = handle.element.querySelector<HTMLButtonElement>(
-      "#btn-backup-confirm-restore",
-    )!;
     confirmBtn.click();
     await flushMicrotasks();
 
@@ -763,5 +775,140 @@ describe("Backup & Transfer modal and triggers", () => {
     await flushMicrotasks();
 
     handle.close();
+  });
+
+  it("mounts mode selector inside previewCard, resets to Merge on each preview, toggles danger safeguards with keyboard nav, uses sans placeholder, and pins footer note", async () => {
+    saveDailyChallengeState(makePopulatedDailyStorage(), "IL");
+    const validCode = await encodeTransferCode(collectLocalStatsBackup());
+    const validJson = serializeBackupJson(collectLocalStatsBackup());
+    window.localStorage.clear();
+
+    const handle = openStatsBackupModal(root, {});
+    await flushMicrotasks();
+
+    const transferCard = handle.element.querySelector<HTMLElement>(
+      '[data-purpose="transfer-code-card"]',
+    )!;
+    const previewCard = handle.element.querySelector<HTMLElement>("#backup-preview-card")!;
+    const modeGroup = handle.element.querySelector<HTMLElement>("#backup-mode-group")!;
+    const mergeBtn = handle.element.querySelector<HTMLButtonElement>("#btn-backup-mode-merge")!;
+    const replaceBtn = handle.element.querySelector<HTMLButtonElement>("#btn-backup-mode-replace")!;
+    const badge = handle.element.querySelector<HTMLElement>("#backup-preview-mode-badge")!;
+    const replaceWarning = handle.element.querySelector<HTMLElement>("#backup-replace-warning")!;
+    const confirmBtn = handle.element.querySelector<HTMLButtonElement>(
+      "#btn-backup-confirm-restore",
+    )!;
+    const cancelBtn = handle.element.querySelector<HTMLButtonElement>(
+      "#btn-backup-cancel-preview",
+    )!;
+    const input = handle.element.querySelector<HTMLInputElement>("#backup-restore-code-input")!;
+    const previewBtn = handle.element.querySelector<HTMLButtonElement>(
+      "#btn-backup-preview-restore",
+    )!;
+    const fileInput = handle.element.querySelector<HTMLInputElement>("#backup-import-file-input")!;
+    const footerNote = handle.element.querySelector<HTMLElement>("#backup-modal-footer-note")!;
+    const dialogFooter = handle.element.querySelector<HTMLElement>(".namesis-dialog-footer")!;
+    const scrollWrapper = handle.element.querySelector<HTMLElement>(
+      ".namesis-dialog-scroll-wrapper",
+    )!;
+
+    // Mode group lives inside previewCard, not transferCodeCard
+    expect(previewCard.contains(modeGroup)).toBe(true);
+    expect(transferCard.contains(modeGroup)).toBe(false);
+
+    // Input keeps font-mono and adds placeholder:font-sans
+    expect(input.className).toContain("font-mono");
+    expect(input.className).toContain("placeholder:font-sans");
+
+    // Footer note is pinned in dialog footer slot outside the scroll wrapper
+    expect(dialogFooter.contains(footerNote)).toBe(true);
+    expect(scrollWrapper.contains(footerNote)).toBe(false);
+
+    // Open preview via Transfer Code -> defaults to Merge (amber styling, warning hidden)
+    input.value = validCode;
+    previewBtn.click();
+    await flushMicrotasks();
+
+    expect(previewCard.hidden).toBe(false);
+    expect(mergeBtn.getAttribute("aria-checked")).toBe("true");
+    expect(previewCard.className).toContain("border-amber-400/35");
+    expect(badge.className).toContain("text-amber-200");
+    expect(replaceWarning.hidden).toBe(true);
+    expect(confirmBtn.className).toContain("bg-amber-400");
+    expect(confirmBtn.textContent).toBe("Merge & Restore");
+    expect(confirmBtn.getAttribute("aria-describedby")).toBeNull();
+
+    // Keyboard navigation: ArrowRight switches to Replace All with rose danger styling
+    modeGroup.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }));
+    expect(replaceBtn.getAttribute("aria-checked")).toBe("true");
+    expect(document.activeElement).toBe(replaceBtn);
+    expect(replaceBtn.className).toContain("bg-rose-600");
+    expect(previewCard.className).toContain("border-rose-500/45");
+    expect(badge.className).toContain("text-rose-200");
+    expect(replaceWarning.hidden).toBe(false);
+    expect(replaceWarning.textContent).toContain("across all countries");
+    expect(confirmBtn.className).toContain("bg-rose-600");
+    expect(confirmBtn.textContent).toBe("Replace All Stats");
+    expect(confirmBtn.getAttribute("aria-describedby")).toBe("backup-replace-warning");
+
+    // Keyboard navigation: Home returns to Merge, End returns to Replace All
+    modeGroup.dispatchEvent(new KeyboardEvent("keydown", { key: "Home", bubbles: true }));
+    expect(mergeBtn.getAttribute("aria-checked")).toBe("true");
+    expect(replaceWarning.hidden).toBe(true);
+    expect(confirmBtn.textContent).toBe("Merge & Restore");
+
+    modeGroup.dispatchEvent(new KeyboardEvent("keydown", { key: "End", bubbles: true }));
+    expect(replaceBtn.getAttribute("aria-checked")).toBe("true");
+    expect(replaceWarning.hidden).toBe(false);
+
+    // Cancel and re-open via JSON import -> activeMode MUST reset to Merge
+    cancelBtn.click();
+    expect(previewCard.hidden).toBe(true);
+
+    const mockFile = {
+      size: validJson.length,
+      text: vi.fn().mockResolvedValue(validJson),
+    };
+    Object.defineProperty(fileInput, "files", {
+      value: [mockFile],
+      configurable: true,
+    });
+    fileInput.dispatchEvent(new Event("change"));
+    await flushMicrotasks();
+
+    expect(previewCard.hidden).toBe(false);
+    expect(mergeBtn.getAttribute("aria-checked")).toBe("true");
+    expect(replaceBtn.getAttribute("aria-checked")).toBe("false");
+    expect(replaceWarning.hidden).toBe(true);
+    expect(confirmBtn.textContent).toBe("Merge & Restore");
+    handle.close();
+
+    // Hebrew RTL parity for Merge & Replace All labels and warning
+    await setLocale("he");
+    const heHandle = openStatsBackupModal(root, {});
+    await flushMicrotasks();
+    const heInput = heHandle.element.querySelector<HTMLInputElement>("#backup-restore-code-input")!;
+    const hePreviewBtn = heHandle.element.querySelector<HTMLButtonElement>(
+      "#btn-backup-preview-restore",
+    )!;
+    const heReplaceBtn = heHandle.element.querySelector<HTMLButtonElement>(
+      "#btn-backup-mode-replace",
+    )!;
+    const heConfirmBtn = heHandle.element.querySelector<HTMLButtonElement>(
+      "#btn-backup-confirm-restore",
+    )!;
+    const heWarning = heHandle.element.querySelector<HTMLElement>("#backup-replace-warning")!;
+
+    heInput.value = validCode;
+    hePreviewBtn.click();
+    await flushMicrotasks();
+    expect(heConfirmBtn.textContent).toBe("מיזוג ושחזור");
+    expect(heWarning.hidden).toBe(true);
+
+    heReplaceBtn.click();
+    expect(heConfirmBtn.textContent).toBe("החלף את כל הנתונים");
+    expect(heWarning.hidden).toBe(false);
+    expect(heWarning.textContent).toContain("בכל המדינות");
+    heHandle.close();
   });
 });

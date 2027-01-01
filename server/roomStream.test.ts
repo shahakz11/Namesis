@@ -759,4 +759,304 @@ describe("POST /api/room/stream SSE push endpoint", () => {
     expect(customBus.getSubscriberCount?.("BUS01")).toBe(0);
     expect(customBus.getSubscriberCount?.()).toBe(0);
   });
+
+  it("memoizes room_sync SSE frames once per broadcast across 10 clients in lobby and podium phases", async () => {
+    const { server, baseUrl } = await startServer();
+    activeServers.push(server);
+
+    const hostToken = "host_memo_tok_12345";
+    await postRoom(baseUrl, { action: "host_open", code: "MEMO1", hostToken });
+
+    const clientCount = 10;
+    const senderToPlayerId: Record<string, string> = {};
+    const players: Record<string, Record<string, unknown>> = {};
+    const streams: SseTestClient[] = [];
+
+    for (let i = 0; i < clientCount; i += 1) {
+      const senderId = `s_memo_${i}`;
+      const playerId = `p_memo_${i}`;
+      senderToPlayerId[senderId] = playerId;
+      players[playerId] = {
+        id: playerId,
+        nickname: `Player${i}`,
+        isBot: false,
+        isHost: false,
+        connected: true,
+      };
+      const joinRes = await postRoom(baseUrl, {
+        action: "client_send",
+        code: "MEMO1",
+        senderId,
+        payload: { type: "JOIN", playerId, nickname: `Player${i}` },
+      });
+      expect(joinRes.status).toBe(200);
+      const stream = await openSseStream(baseUrl, {
+        role: "client",
+        code: "MEMO1",
+        senderId,
+        clientToken: String(joinRes.data["clientToken"]),
+        afterSeq: 0,
+      });
+      streams.push(stream);
+      activeStreams.push(stream);
+    }
+
+    await Promise.all(streams.map((s) => s.waitForEvent((e) => e.event === "connected")));
+
+    const countRoomSyncStringifyCalls = (calls: readonly (readonly unknown[])[]): number =>
+      calls.filter(([arg]) => typeof arg === "object" && arg !== null && "roomSync" in arg).length;
+
+    const stringifySpy = vi.spyOn(JSON, "stringify");
+    try {
+      // 1. Lobby broadcast across 10 clients -> serialized once
+      await postRoom(baseUrl, {
+        action: "host_broadcast",
+        code: "MEMO1",
+        hostToken,
+        serverNow: Date.now(),
+        baseRoom: {
+          code: "MEMO1",
+          phase: "lobby",
+          round: 0,
+          version: 5,
+          updatedAt: Date.now(),
+          players,
+          submissions: {},
+        },
+        playerCurrentSubmissions: {},
+        senderToPlayerId,
+      });
+
+      const lobbyEvents = await Promise.all(
+        streams.map((s) =>
+          s.waitForEvent(
+            (e) =>
+              e.event === "room_sync" &&
+              (e.data["roomSync"] as { room: { version: number } }).room.version === 5,
+          ),
+        ),
+      );
+      expect(countRoomSyncStringifyCalls(stringifySpy.mock.calls)).toBe(1);
+      for (const ev of lobbyEvents) {
+        const room = (
+          ev.data["roomSync"] as {
+            room: { phase: string; version: number; sanitizedForPlayerId: string | null };
+          }
+        ).room;
+        expect(room.phase).toBe("lobby");
+        expect(room.version).toBe(5);
+        expect(room.sanitizedForPlayerId).toBeNull();
+      }
+
+      // 2. Podium broadcast across 10 clients -> serialized once
+      stringifySpy.mockClear();
+      await postRoom(baseUrl, {
+        action: "host_broadcast",
+        code: "MEMO1",
+        hostToken,
+        serverNow: Date.now(),
+        baseRoom: {
+          code: "MEMO1",
+          phase: "podium",
+          round: 10,
+          version: 6,
+          updatedAt: Date.now(),
+          players,
+          submissions: {},
+          roundResults: [{ round: 1, entries: [] }],
+        },
+        playerCurrentSubmissions: {},
+        senderToPlayerId,
+      });
+
+      const podiumEvents = await Promise.all(
+        streams.map((s) =>
+          s.waitForEvent(
+            (e) =>
+              e.event === "room_sync" &&
+              (e.data["roomSync"] as { room: { version: number } }).room.version === 6,
+          ),
+        ),
+      );
+      expect(countRoomSyncStringifyCalls(stringifySpy.mock.calls)).toBe(1);
+      for (const ev of podiumEvents) {
+        const room = (
+          ev.data["roomSync"] as {
+            room: { phase: string; version: number; sanitizedForPlayerId: string | null };
+          }
+        ).room;
+        expect(room.phase).toBe("podium");
+        expect(room.version).toBe(6);
+        expect(room.sanitizedForPlayerId).toBeNull();
+      }
+    } finally {
+      stringifySpy.mockRestore();
+    }
+  });
+
+  it("isolates secret-phase submissions per submitted player and shares one frame across unsubmitted peers and spectators", async () => {
+    const { server, baseUrl } = await startServer();
+    activeServers.push(server);
+
+    const hostToken = "host_secret_bucket_tok";
+    await postRoom(baseUrl, { action: "host_open", code: "SEC01", hostToken });
+
+    // Include a player literally named "shared" to ensure per-player buckets never collide with the shared bucket
+    const participants = [
+      { senderId: "s_sub1", playerId: "p_sub1", bound: true },
+      { senderId: "s_sub2", playerId: "shared", bound: true },
+      { senderId: "s_unsub1", playerId: "p_unsub1", bound: true },
+      { senderId: "s_unsub2", playerId: "p_unsub2", bound: true },
+      { senderId: "s_spec1", playerId: "p_spec1", bound: true },
+      { senderId: "s_spec2", playerId: "p_spec2", bound: true },
+      { senderId: "s_unbound", playerId: "p_unbound", bound: false },
+    ] as const;
+
+    const senderToPlayerId: Record<string, string> = {};
+    const players: Record<string, Record<string, unknown>> = {};
+    const streamsBySender = new Map<string, SseTestClient>();
+
+    for (const p of participants) {
+      if (p.bound) {
+        senderToPlayerId[p.senderId] = p.playerId;
+        players[p.playerId] = {
+          id: p.playerId,
+          nickname: p.playerId,
+          isBot: false,
+          isHost: false,
+          connected: true,
+        };
+      }
+      const joinRes = await postRoom(baseUrl, {
+        action: "client_send",
+        code: "SEC01",
+        senderId: p.senderId,
+        payload: { type: "JOIN", playerId: p.playerId, nickname: p.playerId },
+      });
+      expect(joinRes.status).toBe(200);
+      const stream = await openSseStream(baseUrl, {
+        role: "client",
+        code: "SEC01",
+        senderId: p.senderId,
+        clientToken: String(joinRes.data["clientToken"]),
+        afterSeq: 0,
+      });
+      streamsBySender.set(p.senderId, stream);
+      activeStreams.push(stream);
+    }
+
+    await Promise.all(
+      [...streamsBySender.values()].map((s) => s.waitForEvent((e) => e.event === "connected")),
+    );
+
+    const countRoomSyncStringifyCalls = (calls: readonly (readonly unknown[])[]): number =>
+      calls.filter(([arg]) => typeof arg === "object" && arg !== null && "roomSync" in arg).length;
+
+    const stringifySpy = vi.spyOn(JSON, "stringify");
+    try {
+      for (const [idx, phase] of (["countdown", "input", "finalizing"] as const).entries()) {
+        stringifySpy.mockClear();
+        const version = 10 + idx;
+        await postRoom(baseUrl, {
+          action: "host_broadcast",
+          code: "SEC01",
+          hostToken,
+          serverNow: Date.now(),
+          baseRoom: {
+            code: "SEC01",
+            phase,
+            round: 2,
+            version,
+            updatedAt: Date.now(),
+            players,
+            submissions: { 2: {} },
+          },
+          playerCurrentSubmissions: {
+            p_sub1: { playerId: "p_sub1", rawName: "אחיתופל", normalizedName: "אחיתופל" },
+            shared: { playerId: "shared", rawName: "עתליה", normalizedName: "עתליה" },
+          },
+          senderToPlayerId,
+        });
+
+        const boundSenders = participants.filter((p) => p.bound).map((p) => p.senderId);
+        const received = await Promise.all(
+          boundSenders.map(async (senderId) => {
+            const ev = await streamsBySender
+              .get(senderId)!
+              .waitForEvent(
+                (e) =>
+                  e.event === "room_sync" &&
+                  (e.data["roomSync"] as { room: { version: number } }).room.version === version,
+              );
+            return [
+              senderId,
+              (
+                ev.data["roomSync"] as {
+                  room: {
+                    sanitizedForPlayerId: string | null;
+                    submissions: Record<number, Record<string, { rawName?: string }>>;
+                  };
+                }
+              ).room,
+            ] as const;
+          }),
+        );
+
+        // 2 distinct submitted buckets (p_sub1, shared) + 1 shared bucket for the 4 unsubmitted/spectators = 3
+        expect(countRoomSyncStringifyCalls(stringifySpy.mock.calls)).toBe(3);
+
+        const roomBySender = new Map(received);
+
+        // Submitted players see ONLY their own submission
+        const sub1Room = roomBySender.get("s_sub1")!;
+        expect(sub1Room.sanitizedForPlayerId).toBe("p_sub1");
+        expect(Object.keys(sub1Room.submissions[2] ?? {})).toEqual(["p_sub1"]);
+        expect(sub1Room.submissions[2]?.["p_sub1"]?.rawName).toBe("אחיתופל");
+        expect(sub1Room.submissions[2]?.["shared"]).toBeUndefined();
+
+        const sub2Room = roomBySender.get("s_sub2")!;
+        expect(sub2Room.sanitizedForPlayerId).toBe("shared");
+        expect(Object.keys(sub2Room.submissions[2] ?? {})).toEqual(["shared"]);
+        expect(sub2Room.submissions[2]?.["shared"]?.rawName).toBe("עתליה");
+        expect(sub2Room.submissions[2]?.["p_sub1"]).toBeUndefined();
+
+        // Unsubmitted players and spectators share one frame with empty submissions[2] and no secret leaks
+        for (const sharedSender of ["s_unsub1", "s_unsub2", "s_spec1", "s_spec2"] as const) {
+          const peerRoom = roomBySender.get(sharedSender)!;
+          expect(peerRoom.sanitizedForPlayerId).toBeNull();
+          expect(peerRoom.submissions[2]).toEqual({});
+        }
+      }
+
+      // Unbound sender must never receive any room_sync frame
+      expect(
+        streamsBySender.get("s_unbound")!.events.filter((e) => e.event === "room_sync"),
+      ).toHaveLength(0);
+
+      // Stale version broadcast (<= lastSentVersion 12) must skip serialization and delivery for all clients
+      stringifySpy.mockClear();
+      getRoomEventBus().publish("SEC01", {
+        type: "room_broadcast",
+        roomCode: "SEC01",
+        serverNow: Date.now(),
+        roomVersion: 12,
+        baseRoom: {
+          code: "SEC01",
+          phase: "finalizing",
+          round: 2,
+          version: 12,
+          updatedAt: Date.now(),
+          players,
+          submissions: { 2: {} },
+        },
+        playerSubmissions: {
+          p_sub1: { playerId: "p_sub1", rawName: "אחיתופל", normalizedName: "אחיתופל" },
+        },
+        senderToPlayer: senderToPlayerId,
+      });
+      expect(countRoomSyncStringifyCalls(stringifySpy.mock.calls)).toBe(0);
+    } finally {
+      stringifySpy.mockRestore();
+    }
+  });
 });

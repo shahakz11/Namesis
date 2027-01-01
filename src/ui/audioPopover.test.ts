@@ -330,4 +330,167 @@ describe("Floating Dual-Channel Audio Popover & Host/Solo Music Phase Wiring", (
       dispose();
     }
   });
+
+  it("auto-unmutes when raising Music or SFX slider above 0% while muted, but stays muted when dragging to 0%", () => {
+    const dispose = mountNamesisApp(root);
+    try {
+      const muteBtn = root.querySelector<HTMLButtonElement>("#btn-mute")!;
+      const popover = root.querySelector<HTMLElement>("#audio-popover")!;
+      const muteAllBtn = root.querySelector<HTMLButtonElement>("#btn-audio-mute-all")!;
+      const musicSlider = root.querySelector<HTMLInputElement>("#slider-audio-music")!;
+      const sfxSlider = root.querySelector<HTMLInputElement>("#slider-audio-sfx")!;
+      const musicPct = root.querySelector<HTMLElement>("#audio-music-pct")!;
+      const sfxPct = root.querySelector<HTMLElement>("#audio-sfx-pct")!;
+
+      muteBtn.click();
+      muteAllBtn.click();
+
+      expect(popover.dataset.muted).toBe("true");
+      expect(muteBtn.dataset.muted).toBe("true");
+      expect(muteAllBtn.getAttribute("aria-pressed")).toBe("true");
+      expect(localStorage.getItem(AUDIO_MUTE_STORAGE_KEY)).toBe("true");
+      expect(musicSlider.disabled).toBe(false);
+      expect(sfxSlider.disabled).toBe(false);
+
+      // Muted visual dimming on rows, labels, icons, and percentage readouts
+      expect(musicSlider.parentElement?.classList.contains("opacity-75")).toBe(true);
+      expect(sfxSlider.parentElement?.classList.contains("opacity-75")).toBe(true);
+      expect(musicPct.classList.contains("text-slate-400")).toBe(true);
+      expect(sfxPct.classList.contains("text-slate-400")).toBe(true);
+
+      // Dragging Music slider to 0% while muted keeps global mute active
+      musicSlider.value = "0";
+      musicSlider.dispatchEvent(new Event("input", { bubbles: true }));
+      expect(localStorage.getItem(AUDIO_MUTE_STORAGE_KEY)).toBe("true");
+      expect(popover.dataset.muted).toBe("true");
+      expect(muteAllBtn.getAttribute("aria-pressed")).toBe("true");
+
+      // Dragging Music slider above 0% auto-unmutes and restores bright active styling
+      musicSlider.value = "55";
+      musicSlider.dispatchEvent(new Event("input", { bubbles: true }));
+      expect(localStorage.getItem(AUDIO_MUTE_STORAGE_KEY)).toBe("false");
+      expect(popover.dataset.muted).toBe("false");
+      expect(muteBtn.dataset.muted).toBe("false");
+      expect(muteAllBtn.getAttribute("aria-pressed")).toBe("false");
+      expect(musicPct.textContent).toBe("55%");
+      expect(musicSlider.parentElement?.classList.contains("opacity-75")).toBe(false);
+      expect(musicPct.classList.contains("text-amber-300")).toBe(true);
+      expect(sfxPct.classList.contains("text-emerald-300")).toBe(true);
+
+      // Mute again, then drag SFX slider to 0% (stays muted), then raise SFX above 0% (auto-unmutes)
+      muteAllBtn.click();
+      expect(popover.dataset.muted).toBe("true");
+
+      sfxSlider.value = "0";
+      sfxSlider.dispatchEvent(new Event("input", { bubbles: true }));
+      expect(localStorage.getItem(AUDIO_MUTE_STORAGE_KEY)).toBe("true");
+      expect(popover.dataset.muted).toBe("true");
+
+      sfxSlider.value = "70";
+      sfxSlider.dispatchEvent(new Event("input", { bubbles: true }));
+      expect(localStorage.getItem(AUDIO_MUTE_STORAGE_KEY)).toBe("false");
+      expect(popover.dataset.muted).toBe("false");
+      expect(muteAllBtn.getAttribute("aria-pressed")).toBe("false");
+      expect(sfxPct.textContent).toBe("70%");
+    } finally {
+      dispose();
+    }
+  });
+
+  it("syncs Mute All state with two 0% sliders and restores last non-zero volumes on Alt+M unmute", () => {
+    const dispose = mountNamesisApp(root);
+    try {
+      const muteBtn = root.querySelector<HTMLButtonElement>("#btn-mute")!;
+      const popover = root.querySelector<HTMLElement>("#audio-popover")!;
+      const muteAllBtn = root.querySelector<HTMLButtonElement>("#btn-audio-mute-all")!;
+      const musicSlider = root.querySelector<HTMLInputElement>("#slider-audio-music")!;
+      const sfxSlider = root.querySelector<HTMLInputElement>("#slider-audio-sfx")!;
+      const musicPct = root.querySelector<HTMLElement>("#audio-music-pct")!;
+      const sfxPct = root.querySelector<HTMLElement>("#audio-sfx-pct")!;
+
+      muteBtn.click();
+
+      // Set custom non-zero volumes first
+      musicSlider.value = "50";
+      musicSlider.dispatchEvent(new Event("input", { bubbles: true }));
+      sfxSlider.value = "65";
+      sfxSlider.dispatchEvent(new Event("input", { bubbles: true }));
+
+      // Drag both sliders to 0% -> effectivelySilent becomes true
+      musicSlider.value = "0";
+      musicSlider.dispatchEvent(new Event("input", { bubbles: true }));
+      sfxSlider.value = "0";
+      sfxSlider.dispatchEvent(new Event("input", { bubbles: true }));
+
+      expect(popover.dataset.muted).toBe("true");
+      expect(muteBtn.dataset.muted).toBe("true");
+      expect(muteAllBtn.getAttribute("aria-pressed")).toBe("true");
+      expect(muteAllBtn.className).toContain("bg-rose-500/20");
+
+      // Pressing Alt+M unmutes and restores the last non-zero volumes (50% and 65%)
+      document.dispatchEvent(
+        new KeyboardEvent("keydown", {
+          key: "m",
+          code: "KeyM",
+          altKey: true,
+          bubbles: true,
+          cancelable: true,
+        }),
+      );
+
+      expect(popover.dataset.muted).toBe("false");
+      expect(muteAllBtn.getAttribute("aria-pressed")).toBe("false");
+      expect(musicPct.textContent).toBe("50%");
+      expect(sfxPct.textContent).toBe("65%");
+      expect(localStorage.getItem(AUDIO_MUTE_STORAGE_KEY)).toBe("false");
+    } finally {
+      dispose();
+    }
+  });
+
+  it("restores default volumes when unmuting from persisted 0%/0% and respects prefers-reduced-motion", () => {
+    localStorage.setItem(AUDIO_MUSIC_VOLUME_STORAGE_KEY, "0");
+    localStorage.setItem(AUDIO_SFX_VOLUME_STORAGE_KEY, "0");
+
+    const dispose1 = mountNamesisApp(root);
+    try {
+      const muteAllBtn = root.querySelector<HTMLButtonElement>("#btn-audio-mute-all")!;
+      const popover = root.querySelector<HTMLElement>("#audio-popover")!;
+      expect(popover.dataset.muted).toBe("true");
+      expect(muteAllBtn.getAttribute("aria-pressed")).toBe("true");
+
+      muteAllBtn.click();
+      expect(popover.dataset.muted).toBe("false");
+      expect(root.querySelector<HTMLElement>("#audio-music-pct")?.textContent).toBe("35%");
+      expect(root.querySelector<HTMLElement>("#audio-sfx-pct")?.textContent).toBe("80%");
+    } finally {
+      dispose1();
+    }
+
+    // With prefers-reduced-motion: reduce, unmuting from 0%/0% restores SFX (80%) and keeps Music at 0%
+    localStorage.setItem(AUDIO_MUSIC_VOLUME_STORAGE_KEY, "0");
+    localStorage.setItem(AUDIO_SFX_VOLUME_STORAGE_KEY, "0");
+    const origMatchMedia = window.matchMedia;
+    window.matchMedia = vi.fn().mockImplementation((query: string) => ({
+      matches: query === "(prefers-reduced-motion: reduce)",
+      media: query,
+      onchange: null,
+      addListener: vi.fn(),
+      removeListener: vi.fn(),
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+      dispatchEvent: vi.fn(),
+    }));
+
+    const dispose2 = mountNamesisApp(root);
+    try {
+      const muteAllBtn = root.querySelector<HTMLButtonElement>("#btn-audio-mute-all")!;
+      muteAllBtn.click();
+      expect(root.querySelector<HTMLElement>("#audio-music-pct")?.textContent).toBe("0%");
+      expect(root.querySelector<HTMLElement>("#audio-sfx-pct")?.textContent).toBe("80%");
+    } finally {
+      dispose2();
+      window.matchMedia = origMatchMedia;
+    }
+  });
 });
