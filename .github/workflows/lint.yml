@@ -39,6 +39,9 @@ jobs:
       - name: Run internal export audit
         run: npm run check:exports
 
+      - name: Run architecture guardrail audit
+        run: npm run check:arch
+
   lint-and-format:
     name: Lint & Format (Biome)
     runs-on: ubuntu-latest

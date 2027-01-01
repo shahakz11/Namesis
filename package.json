@@ -21,6 +21,7 @@
     "test:e2e:update-snapshots": "playwright test --update-snapshots",
     "typecheck": "tsc --noEmit && tsc --noEmit -p tsconfig.server.json",
     "check:exports": "node scripts/check-internal-exports.mjs",
+    "check:arch": "node scripts/check-architecture.mjs",
     "lint": "biome lint .",
     "format": "biome format --write .",
     "format:check": "biome format .",
