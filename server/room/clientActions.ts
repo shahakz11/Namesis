@@ -1096,6 +1096,14 @@ export async function handleClientPoll(ctx: RoomActionContext): Promise<RoomApiR
             if (!rotation.modified) {
               return { done: false };
             }
+            getRoomEventBus().publish(code, {
+              type: "host_handoff",
+              roomCode: code,
+              targetSenderId: elected.senderId,
+              targetPlayerId: elected.playerId,
+              hostEpoch: rotation.nextEpoch,
+              reason: "auto_failover",
+            });
             return {
               done: true,
               value: isSelfElected
@@ -1110,52 +1118,43 @@ export async function handleClientPoll(ctx: RoomActionContext): Promise<RoomApiR
           () => ({ kind: "cas_exhausted" }),
         );
 
+        const rotatedMsg = "Automatic host failover rotated room host";
+        const logFailover = (
+          msg: string,
+          level: "info" | "warn",
+          reason: string,
+          extra: Record<string, unknown>,
+        ): void => {
+          logRelayDiagnostic("server.room.host_failover", msg, {
+            level,
+            action: "client_poll",
+            roomHash: hashRelayIdentifier("room", code),
+            reason,
+            casRetries: requestContext.casRetries,
+            ...extra,
+          });
+        };
         if (electionOutcome.kind === "promoted") {
           hostPromotion = buildHostPromotionPayload(electionOutcome.promotion, broadcastState);
           hostMigrating = false;
-          logRelayDiagnostic(
-            "server.room.host_failover",
+          const msg =
             electionOutcome.reason === "pending_promotion_claimed"
               ? "Pending host promotion claimed"
-              : "Automatic host failover rotated room host",
-            {
-              level: "info",
-              action: "client_poll",
-              roomHash: hashRelayIdentifier("room", code),
-              hostEpoch: electionOutcome.promotion.hostEpoch,
-              reason: electionOutcome.reason,
-              casRetries: requestContext.casRetries,
-            },
-          );
+              : rotatedMsg;
+          logFailover(msg, "info", electionOutcome.reason, {
+            hostEpoch: electionOutcome.promotion.hostEpoch,
+          });
         } else if (electionOutcome.kind === "migrating") {
           hostMigrating = true;
           if (electionOutcome.rotatedHostEpoch !== undefined) {
-            logRelayDiagnostic(
-              "server.room.host_failover",
-              "Automatic host failover rotated room host",
-              {
-                level: "info",
-                action: "client_poll",
-                roomHash: hashRelayIdentifier("room", code),
-                hostEpoch: electionOutcome.rotatedHostEpoch,
-                reason: "auto_failover_rotated",
-                casRetries: requestContext.casRetries,
-              },
-            );
+            logFailover(rotatedMsg, "info", "auto_failover_rotated", {
+              hostEpoch: electionOutcome.rotatedHostEpoch,
+            });
           }
         } else if (electionOutcome.kind === "cas_exhausted") {
-          logRelayDiagnostic(
-            "server.room.host_failover",
-            "Automatic host failover exhausted CAS retries",
-            {
-              level: "warn",
-              action: "client_poll",
-              roomHash: hashRelayIdentifier("room", code),
-              failureStage: "auto_host_failover",
-              reason: "cas_exhausted",
-              casRetries: requestContext.casRetries,
-            },
-          );
+          logFailover("Automatic host failover exhausted CAS retries", "warn", "cas_exhausted", {
+            failureStage: "auto_host_failover",
+          });
         }
       }
     }

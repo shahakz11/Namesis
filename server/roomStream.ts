@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { SseStreamRegistry } from "./apiAdapters.js";
 import { extractClientIpFromHeaders } from "./clientIp.js";
@@ -22,6 +23,7 @@ import {
   type RoomEvent,
   type RoomEventBus,
 } from "./roomEventBus.js";
+import { formatSseFrame, openSseResponse, sendJsonError } from "./roomStreamHelpers.js";
 
 export const DEFAULT_SSE_KEEPALIVE_INTERVAL_MS = 20_000;
 export const MAX_STREAM_REQUEST_BODY_BYTES = 16 * 1024;
@@ -56,36 +58,6 @@ interface HandleRoomStreamParams {
   readonly requestId: string;
   readonly isDraining: () => boolean;
   readonly applySecurityHeaders: (res: ServerResponse) => void;
-}
-
-function formatSseFrame(eventName: string, payload: unknown): string {
-  return `event: ${eventName}\ndata: ${JSON.stringify(payload)}\n\n`;
-}
-
-function sendJsonError(
-  res: ServerResponse,
-  requestId: string,
-  result: RoomApiResult,
-  applySecurityHeaders: (res: ServerResponse) => void,
-): void {
-  if (res.headersSent || res.writableEnded) return;
-  applySecurityHeaders(res);
-  res.statusCode = result.status;
-  for (const [key, value] of Object.entries(result.headers)) {
-    res.setHeader(key, value);
-  }
-  if (!res.hasHeader("Content-Type")) {
-    res.setHeader("Content-Type", "application/json; charset=utf-8");
-  }
-  if (!res.hasHeader("Cache-Control")) {
-    res.setHeader("Cache-Control", "no-store");
-  }
-  if (!res.hasHeader("X-Request-Id")) {
-    res.setHeader("X-Request-Id", requestId);
-  }
-  const serialized = result.body === null ? "" : JSON.stringify(result.body);
-  res.setHeader("Content-Length", String(Buffer.byteLength(serialized, "utf8")));
-  res.end(serialized);
 }
 
 export class RoomStreamManager {
@@ -243,6 +215,7 @@ export class RoomStreamManager {
     },
     clientIp: string,
   ) {
+    const streamId = randomUUID();
     let closed = false;
     let keepaliveTimer: ReturnType<typeof setInterval> | null = null;
     let unsubscribe: (() => void) | null = null;
@@ -328,6 +301,7 @@ export class RoomStreamManager {
 
     return {
       stream,
+      streamId,
       isClosed: () => closed,
       setUnsubscribe: (fn: () => void) => {
         unsubscribe = fn;
@@ -355,6 +329,13 @@ export class RoomStreamManager {
         }
         res.on("close", onDisconnect);
         res.on("error", onDisconnect);
+        this.getEventBus().publish(identity.code, {
+          type: "stream_superseded",
+          roomCode: identity.code,
+          role: identity.role,
+          ...(identity.senderId !== undefined ? { senderId: identity.senderId } : {}),
+          streamId,
+        });
       },
       startKeepalive: () => {
         if (closed) return;
@@ -431,21 +412,6 @@ export class RoomStreamManager {
     }
   }
 
-  private openSseResponse(
-    res: ServerResponse,
-    requestId: string,
-    applySecurityHeaders: (res: ServerResponse) => void,
-  ): void {
-    applySecurityHeaders(res);
-    res.statusCode = 200;
-    res.setHeader("Content-Type", "text/event-stream; charset=utf-8");
-    res.setHeader("Cache-Control", "no-cache, no-transform");
-    res.setHeader("Connection", "keep-alive");
-    res.setHeader("X-Accel-Buffering", "no");
-    res.setHeader("X-Request-Id", requestId);
-    res.flushHeaders?.();
-  }
-
   private async openHostStream(
     res: ServerResponse,
     session: AuthenticatedHostStreamSession,
@@ -462,7 +428,7 @@ export class RoomStreamManager {
       { code: session.code, role: "host" },
       clientIp,
     );
-    const { stream, isClosed, writeRaw } = runtime;
+    const { stream, streamId, isClosed, writeRaw } = runtime;
 
     const dispatchHostEvent = (event: RoomEvent): void => {
       if (isClosed()) return;
@@ -506,15 +472,26 @@ export class RoomStreamManager {
           stream.close();
           return;
         }
+        case "stream_superseded": {
+          if (event.role === "host" && event.streamId !== streamId) {
+            stream.close();
+          }
+          return;
+        }
         default:
           return;
       }
     };
 
     // Subscribe BEFORE reading catch-up state so no events are missed during connect
+    const eventBus = this.getEventBus();
     runtime.setUnsubscribe(
-      this.getEventBus().subscribe(session.code, (event) => {
+      eventBus.subscribe(session.code, (event) => {
         if (isClosed()) return;
+        if (event.type === "stream_superseded") {
+          dispatchHostEvent(event);
+          return;
+        }
         if (buffering) {
           bufferedEvents.push(event);
           return;
@@ -524,6 +501,10 @@ export class RoomStreamManager {
     );
 
     runtime.activate();
+    if (typeof eventBus.waitForSubscription === "function") {
+      await eventBus.waitForSubscription(session.code);
+    }
+    if (isClosed()) return;
 
     let catchUp: Awaited<ReturnType<typeof loadHostStreamCatchUp>>;
     try {
@@ -540,7 +521,7 @@ export class RoomStreamManager {
 
     if (isClosed()) return;
 
-    this.openSseResponse(res, requestId, applySecurityHeaders);
+    openSseResponse(res, requestId, applySecurityHeaders);
     if (!writeRaw(formatSseFrame("connected", { ok: true, role: "host" }))) {
       return;
     }
@@ -602,7 +583,7 @@ export class RoomStreamManager {
       { code: session.code, role: "client", senderId: session.senderId },
       clientIp,
     );
-    const { stream, isClosed, writeRaw } = runtime;
+    const { stream, streamId, isClosed, writeRaw } = runtime;
 
     const dispatchClientEvent = (event: RoomEvent): void => {
       if (isClosed()) return;
@@ -696,15 +677,30 @@ export class RoomStreamManager {
           stream.close();
           return;
         }
+        case "stream_superseded": {
+          if (
+            event.role === "client" &&
+            event.senderId === session.senderId &&
+            event.streamId !== streamId
+          ) {
+            stream.close();
+          }
+          return;
+        }
         default:
           return;
       }
     };
 
     // Subscribe BEFORE reading catch-up state so no events are missed during connect
+    const eventBus = this.getEventBus();
     runtime.setUnsubscribe(
-      this.getEventBus().subscribe(session.code, (event) => {
+      eventBus.subscribe(session.code, (event) => {
         if (isClosed()) return;
+        if (event.type === "stream_superseded") {
+          dispatchClientEvent(event);
+          return;
+        }
         if (buffering) {
           bufferedEvents.push(event);
           return;
@@ -714,6 +710,10 @@ export class RoomStreamManager {
     );
 
     runtime.activate();
+    if (typeof eventBus.waitForSubscription === "function") {
+      await eventBus.waitForSubscription(session.code);
+    }
+    if (isClosed()) return;
 
     let catchUp: Awaited<ReturnType<typeof loadClientStreamCatchUp>>;
     try {
@@ -730,7 +730,7 @@ export class RoomStreamManager {
 
     if (isClosed()) return;
 
-    this.openSseResponse(res, requestId, applySecurityHeaders);
+    openSseResponse(res, requestId, applySecurityHeaders);
     if (!writeRaw(formatSseFrame("connected", { ok: true, role: "client" }))) {
       return;
     }

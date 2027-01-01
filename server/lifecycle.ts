@@ -3,6 +3,7 @@ import type { SseStreamRegistry } from "./apiAdapters.js";
 import { type ActiveLogLevel, mapLogLevelToSeverity } from "./logger.js";
 import { checkRelayHashSaltConfiguration, sanitizeErrorMessage } from "./relayLogger.js";
 import { closeRelayStore } from "./room.js";
+import { closeRoomEventBus } from "./roomEventBus.js";
 import type { RoomStreamManager } from "./roomStream.js";
 import { serverLogger } from "./serverLogger.js";
 
@@ -167,17 +168,21 @@ export function registerServerLifecycle(
       };
 
       const closeStoreAndFinalize = (finalExitCode: number, closeErr?: Error): void => {
-        void closeRelayStore().then(
-          () => {
-            finalize(finalExitCode, false, closeErr);
-          },
-          (storeCloseErr: unknown) => {
+        void Promise.allSettled([closeRelayStore(), closeRoomEventBus()]).then((results) => {
+          const rejected = results.find(
+            (result): result is PromiseRejectedResult => result.status === "rejected",
+          );
+          if (rejected) {
             const normalizedErr =
               closeErr ??
-              (storeCloseErr instanceof Error ? storeCloseErr : new Error(String(storeCloseErr)));
+              (rejected.reason instanceof Error
+                ? rejected.reason
+                : new Error(String(rejected.reason)));
             finalize(1, false, normalizedErr);
-          },
-        );
+            return;
+          }
+          finalize(finalExitCode, false, closeErr);
+        });
       };
 
       if (!server.listening) {
