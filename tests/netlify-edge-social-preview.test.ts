@@ -223,6 +223,20 @@ describe("netlify/edge-functions/social-preview.ts", () => {
 describe("netlify.toml configuration", () => {
   const toml = readFileSync(NETLIFY_TOML_PATH, "utf8");
 
+  function findHeaderBlock(path: string): string {
+    const blocks = toml.split("[[headers]]").slice(1);
+    const match = blocks.find((block) => block.includes(`for = "${path}"`));
+    expect(match, `Expected [[headers]] block for "${path}" in netlify.toml`).toBeDefined();
+    return match ?? "";
+  }
+
+  function findRedirectBlock(from: string): string {
+    const blocks = toml.split("[[redirects]]").slice(1);
+    const match = blocks.find((block) => block.includes(`from = "${from}"`));
+    expect(match, `Expected [[redirects]] block for "${from}" in netlify.toml`).toBeDefined();
+    return match ?? "";
+  }
+
   it("declares Vite build with hidden sourcemap stripping and dist publish directory", () => {
     expect(toml).toContain('publish = "dist"');
     expect(toml).toContain("npm run build");
@@ -234,19 +248,25 @@ describe("netlify.toml configuration", () => {
     expect(toml).toContain('function = "social-preview"');
     expect(toml).toContain('path = "/*"');
 
+    const excludedPathMatch = toml.match(/excludedPath\s*=\s*\[([\s\S]*?)\]/);
+    expect(excludedPathMatch).not.toBeNull();
+    const excludedPathBlock = excludedPathMatch?.[1] ?? "";
+
     for (const excluded of [
       "/assets/*",
       "/api/*",
       "/robots.txt",
       "/sitemap.xml",
       "/sw.js",
+      "/sw-offline-pack.js",
+      "/offline-pack.json",
       "/workbox-*.js",
       "/manifest.webmanifest",
       "/manifest.en.webmanifest",
       "/og-image.jpg",
       "/og-image-en.jpg",
     ]) {
-      expect(toml).toContain(`"${excluded}"`);
+      expect(excludedPathBlock).toContain(`"${excluded}"`);
     }
   });
 
@@ -260,24 +280,59 @@ describe("netlify.toml configuration", () => {
     expect(toml).toContain('Content-Type = "application/manifest+json; charset=utf-8"');
     expect(toml).toContain('Content-Type = "application/javascript; charset=utf-8"');
     expect(toml).toContain('Cache-Control = "no-store"');
+
+    for (const { path, contentType, cacheControl } of [
+      {
+        path: "/sw.js",
+        contentType: "application/javascript; charset=utf-8",
+        cacheControl: "no-cache",
+      },
+      {
+        path: "/sw-offline-pack.js",
+        contentType: "application/javascript; charset=utf-8",
+        cacheControl: "no-cache",
+      },
+      {
+        path: "/offline-pack.json",
+        contentType: "application/json; charset=utf-8",
+        cacheControl: "no-cache",
+      },
+      {
+        path: "/workbox-*.js",
+        contentType: "application/javascript; charset=utf-8",
+        cacheControl: "no-cache",
+      },
+    ]) {
+      const headerBlock = findHeaderBlock(path);
+      expect(headerBlock).toContain(`Content-Type = "${contentType}"`);
+      expect(headerBlock).toContain(`Cache-Control = "${cacheControl}"`);
+    }
   });
 
   it("orders non-SPA 404 exclusions before the /* -> /index.html SPA fallback", () => {
     const spaFallbackIdx = toml.indexOf('to = "/index.html"');
     expect(spaFallbackIdx).toBeGreaterThan(-1);
 
-    for (const excludedFrom of [
-      'from = "/robots.txt"',
-      'from = "/sitemap.xml"',
-      'from = "/api"',
-      'from = "/api/*"',
-      'from = "/assets/*"',
-      'from = "/sw.js"',
-      'from = "/workbox-*.js"',
+    for (const excludedPath of [
+      "/robots.txt",
+      "/sitemap.xml",
+      "/api",
+      "/api/*",
+      "/assets/*",
+      "/sw.js",
+      "/sw-offline-pack.js",
+      "/offline-pack.json",
+      "/workbox-*.js",
     ]) {
+      const excludedFrom = `from = "${excludedPath}"`;
       const idx = toml.indexOf(excludedFrom);
       expect(idx, `Expected ${excludedFrom} in netlify.toml`).toBeGreaterThan(-1);
       expect(idx, `Expected ${excludedFrom} before SPA fallback`).toBeLessThan(spaFallbackIdx);
+
+      const redirectBlock = findRedirectBlock(excludedPath);
+      expect(redirectBlock).toContain('to = "/404.html"');
+      expect(redirectBlock).toContain("status = 404");
+      expect(redirectBlock).not.toContain("force = true");
     }
   });
 });
