@@ -1,7 +1,7 @@
 {
   "displayName": "[Namesis] Client Crash Rate Spike (telemetry.error)",
   "documentation": {
-    "content": "Fatal client crash events (`telemetry.error` at `ERROR` severity) exceeded 10 events in a 5-minute window on Cloud Run service `namesis` (`europe-west3`, project `famous-continuum-5c43l`).\n\nInspect Cloud Logging: https://console.cloud.google.com/logs/query;query=resource.type%3D%22cloud_run_revision%22%0Aresource.labels.service_name%3D%22namesis%22%0AjsonPayload.event%3D%22telemetry.error%22%0Aseverity%3D%22ERROR%22?project=famous-continuum-5c43l",
+    "content": "Fatal client crash events (`telemetry.error` at `ERROR` severity) exceeded 10 events in a 5-minute window on Cloud Run service `namesis` (`europe-west3`, project `famous-continuum-5c43l`).\n\nRunbook: [docs/runbooks/telemetry-client-crash-spike.md](https://github.com/shahakz11/Namesis/blob/main/docs/runbooks/telemetry-client-crash-spike.md)\n\nInspect Cloud Logging: https://console.cloud.google.com/logs/query;query=resource.type%3D%22cloud_run_revision%22%0Aresource.labels.service_name%3D%22namesis%22%0AjsonPayload.event%3D%22telemetry.error%22%0Aseverity%3D%22ERROR%22?project=famous-continuum-5c43l",
     "mimeType": "text/markdown"
   },
   "userLabels": {

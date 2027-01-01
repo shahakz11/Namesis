@@ -24,16 +24,18 @@
  */
 
 import { execFileSync } from "node:child_process";
-import { appendFileSync, readdirSync, readFileSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { appendFileSync, existsSync, readdirSync, readFileSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const LOGGING_API_BASE = "https://logging.googleapis.com/v2";
 const MONITORING_API_BASE = "https://monitoring.googleapis.com/v3";
+const DEFAULT_REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 
 const TEMPLATE_PATTERN = /\$\{([A-Z0-9_]+)(?::([^}]+))?\}/g;
 const EMAIL_PATTERN = /[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/i;
 const PHONE_PATTERN = /\+?[0-9][0-9()\-\s]{7,}[0-9]/;
+const RUNBOOK_PATH_PATTERN = /\bdocs\/runbooks\/([a-z0-9]+(?:-[a-z0-9]+)*\.md)\b/g;
 
 function compareStrings(a, b) {
   if (a < b) {
@@ -264,7 +266,10 @@ export function isManagedResource(kind, resource, config) {
  * Validates every declarative monitoring definition in a loaded bundle.
  * Returns an array of validation error strings (empty when valid).
  */
-export function validateMonitoringDefinitions(bundle) {
+export function validateMonitoringDefinitions(
+  bundle,
+  { repoRoot = DEFAULT_REPO_ROOT, fileExists = existsSync } = {},
+) {
   const errors = [];
   const { config, uptimeChecks, logMetrics, alertPolicies, slos } = bundle;
 
@@ -374,6 +379,25 @@ export function validateMonitoringDefinitions(bundle) {
       errors.push(
         `alert-policies/${fileName}: must not contain hardcoded personal contact addresses.`,
       );
+    }
+    const docContent =
+      typeof data.documentation?.content === "string" ? data.documentation.content : "";
+    const runbookMatches = [...docContent.matchAll(RUNBOOK_PATH_PATTERN)].map(
+      (match) => `docs/runbooks/${match[1]}`,
+    );
+    const uniqueRunbooks = [...new Set(runbookMatches)].sort(compareStrings);
+    if (uniqueRunbooks.length === 0) {
+      errors.push(
+        `alert-policies/${fileName}: documentation.content must reference a runbook under "docs/runbooks/<slug>.md".`,
+      );
+    } else {
+      for (const runbookPath of uniqueRunbooks) {
+        if (!fileExists(resolve(repoRoot, runbookPath))) {
+          errors.push(
+            `alert-policies/${fileName}: referenced runbook "${runbookPath}" does not exist.`,
+          );
+        }
+      }
     }
     if (!Array.isArray(data.conditions) || data.conditions.length === 0) {
       errors.push(`alert-policies/${fileName}: must define at least one condition.`);
@@ -763,9 +787,11 @@ export async function syncMonitoring({
   appendSummary = appendFileSync,
   readFile = readFileSync,
   readdir = readdirSync,
+  repoRoot = DEFAULT_REPO_ROOT,
+  fileExists = existsSync,
 } = {}) {
   const bundle = loadMonitoringDefinitions(monitoringDir, { readFile, readdir });
-  const validationErrors = validateMonitoringDefinitions(bundle);
+  const validationErrors = validateMonitoringDefinitions(bundle, { repoRoot, fileExists });
   if (validationErrors.length > 0) {
     throw new Error(`Invalid monitoring definitions:\n- ${validationErrors.join("\n- ")}`);
   }
