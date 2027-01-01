@@ -470,6 +470,7 @@ export function createResultsScreen(
     role === "spectator" && callbacks.onClaimSeat
       ? createSpectatorSeatBanner(room, {
           layout: "compact",
+          copyVariant: isFinalRound ? "nextRematch" : "nextRound",
           onClaimSeat: callbacks.onClaimSeat,
           getFocusFallback: () => leaderboard.element,
         })
