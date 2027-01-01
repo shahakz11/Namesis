@@ -1,4 +1,5 @@
-import { expect, type Locator, type Page, test } from "@playwright/test";
+import type { Locator, Page } from "@playwright/test";
+import { expect, test } from "./helpers";
 
 const FIXED_NOW_ISO = "2026-06-15T10:00:00.000Z";
 const FIXED_NOW_MS = Date.parse(FIXED_NOW_ISO);
@@ -275,22 +276,6 @@ async function prepareDeterministicPage(page: Page, options: PreparePageOptions)
   await page.emulateMedia({ reducedMotion: "reduce" });
   await page.clock.install({ time: new Date(FIXED_NOW_ISO) });
   await page.clock.setFixedTime(new Date(FIXED_NOW_ISO));
-
-  // Block or stub external requests so visual runs stay offline-safe and deterministic.
-  await page.route("**/*", async (route) => {
-    const url = route.request().url();
-    if (
-      url.startsWith("http://127.0.0.1:") ||
-      url.startsWith("http://localhost:") ||
-      url.startsWith("data:") ||
-      url.startsWith("blob:")
-    ) {
-      await route.continue();
-      return;
-    }
-
-    await route.abort("blockedbyclient");
-  });
 
   const seededStorage: Record<string, string> = {
     namesis_ui_lang_v1: options.lang,

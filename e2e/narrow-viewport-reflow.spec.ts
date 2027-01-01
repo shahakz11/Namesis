@@ -1,5 +1,5 @@
-import { expect, type Page, test } from "@playwright/test";
-import { attachE2eTelemetry } from "./helpers";
+import type { Page } from "@playwright/test";
+import { expect, test } from "./helpers";
 
 const NARROW_VIEWPORT = { width: 320, height: 568 } as const;
 const DESKTOP_VIEWPORT = { width: 1280, height: 800 } as const;
@@ -96,7 +96,6 @@ test.describe("Narrow viewport (320x568) reflow — WCAG 2.2 SC 1.4.10", () => {
     test(`Home header, Audio Popover, and Custom Rules Drawer reflow cleanly at 320x568 in ${locale} (${dir})`, async ({
       page,
     }) => {
-      const telemetry = await attachE2eTelemetry(page);
       await page.setViewportSize(NARROW_VIEWPORT);
       await page.goto(`/?lang=${locale}&country=IL`, { waitUntil: "domcontentloaded" });
 
@@ -107,8 +106,21 @@ test.describe("Narrow viewport (320x568) reflow — WCAG 2.2 SC 1.4.10", () => {
       // 1. Home header: zero horizontal overflow, single row, >=44x44px touch targets, focusable & accessible
       await assertNoHorizontalOverflow(page, `Home (${locale})`);
 
+      const fullscreenSupported = await page.evaluate(
+        () =>
+          Boolean(document.fullscreenEnabled) &&
+          typeof document.documentElement?.requestFullscreen === "function",
+      );
+      const visibleHeaderSelectors = fullscreenSupported
+        ? HOME_HEADER_BUTTON_SELECTORS
+        : HOME_HEADER_BUTTON_SELECTORS.filter((selector) => selector !== "#btn-fullscreen");
+
+      if (!fullscreenSupported) {
+        await expect(page.locator("#btn-fullscreen")).toBeHidden();
+      }
+
       const headerRects = [];
-      for (const selector of HOME_HEADER_BUTTON_SELECTORS) {
+      for (const selector of visibleHeaderSelectors) {
         const rect = await assertWithinViewportAndTouchTarget(
           page,
           selector,
@@ -126,7 +138,7 @@ test.describe("Narrow viewport (320x568) reflow — WCAG 2.2 SC 1.4.10", () => {
         ).toBeTruthy();
       }
 
-      // All 5 header buttons render in a single row at 320px width
+      // All visible header buttons render in a single row at 320px width
       const firstTop = headerRects[0]?.rect.top ?? 0;
       for (const { selector, rect } of headerRects) {
         expect(
@@ -138,7 +150,9 @@ test.describe("Narrow viewport (320x568) reflow — WCAG 2.2 SC 1.4.10", () => {
       // Accessible names preserved when visual labels collapse below sm
       await expect(page.locator("#btn-how-to-play")).toHaveAttribute("aria-label", /.+/);
       await expect(page.locator("#btn-explore-names")).toHaveAttribute("aria-label", /.+/);
-      await expect(page.locator("#btn-fullscreen")).toHaveAttribute("aria-label", /.+/);
+      if (fullscreenSupported) {
+        await expect(page.locator("#btn-fullscreen")).toHaveAttribute("aria-label", /.+/);
+      }
       await expect(page.locator("#btn-lang-switcher .sr-only")).toHaveText(/.+/);
 
       // 2. Audio Popover: zero horizontal overflow and stays within [0, 320]
@@ -171,13 +185,10 @@ test.describe("Narrow viewport (320x568) reflow — WCAG 2.2 SC 1.4.10", () => {
           `Custom Rules Drawer (${locale})`,
         );
       }
-
-      telemetry.expectNoPageErrors();
     });
   }
 
   test("desktop viewport (1280x800) preserves expanded Home header labels", async ({ page }) => {
-    const telemetry = await attachE2eTelemetry(page);
     await page.setViewportSize(DESKTOP_VIEWPORT);
     await page.goto("/?lang=en&country=IL", { waitUntil: "domcontentloaded" });
     await expect(page.locator("#btn-solo-quick-play")).toBeVisible();
@@ -188,7 +199,5 @@ test.describe("Narrow viewport (320x568) reflow — WCAG 2.2 SC 1.4.10", () => {
     for (let i = 0; i < 3; i += 1) {
       await expect(langSegments.nth(i)).toBeVisible();
     }
-
-    telemetry.expectNoPageErrors();
   });
 });

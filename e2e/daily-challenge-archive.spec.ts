@@ -1,12 +1,12 @@
-import { expect, test } from "@playwright/test";
 import { getDailyChallengeStorageKey } from "../src/network/storageKeys";
 import {
   advanceClockUntil,
   advanceInputToResults,
   advanceThroughCountdownToInput,
-  attachE2eTelemetry,
+  expect,
   IL_INSIGHTS_SHARD_PATTERN,
   IL_NAMES_DB_ASSET_PATTERN,
+  test,
 } from "./helpers";
 
 const FIXED_DAILY_DATE_KEY = "2026-06-15";
@@ -36,8 +36,8 @@ async function completeFiveRoundDailyMatch(
 test.describe("Daily Challenge and Daily Archive E2E against production bundle", () => {
   test("completes fixed-date Daily Challenge, persists completion, filters unplayed archive dates, and chains archive puzzles", async ({
     page,
+    telemetry,
   }) => {
-    const telemetry = await attachE2eTelemetry(page);
     await page.clock.install({ time: FIXED_DAILY_TIME });
 
     await page.goto("/?lang=en");
@@ -140,6 +140,5 @@ test.describe("Daily Challenge and Daily Archive E2E against production bundle",
 
     telemetry.expectHttp200(IL_NAMES_DB_ASSET_PATTERN, "IL names-db chunk");
     telemetry.expectHttp200(IL_INSIGHTS_SHARD_PATTERN, "IL name-insights shard");
-    telemetry.expectNoPageErrors();
   });
 });

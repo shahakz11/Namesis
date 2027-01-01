@@ -38,7 +38,11 @@ export default defineConfig({
   retries: isCi ? 2 : 0,
   workers: isCi ? 2 : undefined,
   timeout: 60_000,
-  reporter: [["list"], ["html", { outputFolder: "playwright-report", open: "never" }]],
+  reporter: [
+    ["list"],
+    ["html", { outputFolder: "playwright-report", open: "never" }],
+    ["json", { outputFile: "test-results/playwright-results.json" }],
+  ],
   snapshotPathTemplate:
     "{testDir}/{testFileDir}/{testFileName}-snapshots/{arg}-{projectName}-{platform}{ext}",
   expect: {
@@ -56,15 +60,33 @@ export default defineConfig({
     timezoneId: "UTC",
     trace: "retain-on-failure",
     screenshot: "only-on-failure",
-    launchOptions: {
-      ...(executablePath ? { executablePath } : {}),
-      args: ["--no-sandbox"],
-    },
   },
   projects: [
     {
       name: "chromium",
-      use: { ...devices["Desktop Chrome"] },
+      use: {
+        ...devices["Desktop Chrome"],
+        launchOptions: {
+          ...(executablePath ? { executablePath } : {}),
+          args: ["--no-sandbox"],
+        },
+      },
+    },
+    {
+      name: "mobile-webkit",
+      testMatch: [
+        "**/smoke.spec.ts",
+        "**/rtl-ltr-and-mobile-input.spec.ts",
+        "**/focus-accessibility.spec.ts",
+        "**/narrow-viewport-reflow.spec.ts",
+        "**/solo-vs-bots.spec.ts",
+        "**/daily-challenge-archive.spec.ts",
+      ],
+      use: {
+        ...devices["iPhone 14"],
+        hasTouch: true,
+        isMobile: true,
+      },
     },
   ],
   webServer: {

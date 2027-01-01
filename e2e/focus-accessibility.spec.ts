@@ -1,9 +1,7 @@
-import { expect, test } from "@playwright/test";
-import { attachE2eTelemetry } from "./helpers";
+import { expect, test } from "./helpers";
 
 test.describe("Keyboard focus preservation across modals and team roster", () => {
   test("Name Explorer keeps keyboard focus on suggestion pill when activated", async ({ page }) => {
-    const telemetry = await attachE2eTelemetry(page);
     await page.goto("/", { waitUntil: "domcontentloaded" });
 
     const exploreBtn = page.locator("#btn-home-explore-names");
@@ -28,13 +26,11 @@ test.describe("Keyboard focus preservation across modals and team roster", () =>
       };
     });
     expect(activeState).toEqual({ isBody: false, inDialog: true, isSuggestion: true });
-    telemetry.expectNoPageErrors();
   });
 
   test("Stats Backup modal opens with focus inside dialog and erasure panel keeps focus", async ({
     page,
   }) => {
-    const telemetry = await attachE2eTelemetry(page);
     await page.goto("/", { waitUntil: "domcontentloaded" });
 
     await page.locator("#btn-home-privacy").click();
@@ -63,13 +59,11 @@ test.describe("Keyboard focus preservation across modals and team roster", () =>
     const confirmPanel = backupModal.locator("#backup-erase-confirm-panel");
     await expect(confirmPanel).toBeVisible();
     await expect(confirmPanel).toHaveAttribute("tabindex", "-1");
-    telemetry.expectNoPageErrors();
   });
 
   test("Team rename save and cancel restore focus to [data-rename-team-id] in lobby", async ({
     page,
   }) => {
-    const telemetry = await attachE2eTelemetry(page);
     await page.goto("/", { waitUntil: "domcontentloaded" });
 
     await page.locator("#btn-create-room").click();
@@ -103,14 +97,11 @@ test.describe("Keyboard focus preservation across modals and team roster", () =>
     await expect(page.locator(`#inp-rename-team-${teamId}`)).toBeFocused();
     await page.keyboard.press("Escape");
     await expect(page.locator(`[data-rename-team-id="${teamId}"]`)).toBeFocused();
-    telemetry.expectNoPageErrors();
   });
 
   test("Compact country picker Tab reaches mobile sheetCloseBtn and never drops focus on desktop", async ({
     page,
   }) => {
-    const telemetry = await attachE2eTelemetry(page);
-
     // 1. Mobile viewport: Tab cycles between active option and sheetCloseBtn
     await page.setViewportSize({ width: 375, height: 812 });
     await page.goto("/", { waitUntil: "domcontentloaded" });
@@ -144,6 +135,5 @@ test.describe("Keyboard focus preservation across modals and team roster", () =>
     await expect(popup).toBeHidden();
     const activeIsBody = await page.evaluate(() => document.activeElement === document.body);
     expect(activeIsBody).toBe(false);
-    telemetry.expectNoPageErrors();
   });
 });
