@@ -372,24 +372,30 @@ export function extractRoomVersion(raw: unknown): number | undefined {
   return typeof version === "number" && Number.isFinite(version) ? version : undefined;
 }
 
+export function isSecretBroadcastPhase(phase: unknown): boolean {
+  return phase === "countdown" || phase === "input" || phase === "finalizing";
+}
+
 export function projectRoomForPlayer(
   baseRoomRaw: unknown,
   playerSubmissions: Record<string, unknown> | undefined,
-  playerId: string,
+  playerId: string | null,
 ): Record<string, unknown> | null {
   if (!isPlainObject(baseRoomRaw)) return null;
   const phase = baseRoomRaw["phase"];
   const round = baseRoomRaw["round"];
-  const isSecretPhase = phase === "countdown" || phase === "input" || phase === "finalizing";
+  const isSecretPhase = isSecretBroadcastPhase(phase);
 
   if (isSecretPhase && typeof round === "number") {
     const ownSub =
-      playerSubmissions && !isUnsafeKey(playerId) ? getOwn(playerSubmissions, playerId) : undefined;
+      playerId !== null && playerSubmissions && !isUnsafeKey(playerId)
+        ? getOwn(playerSubmissions, playerId)
+        : undefined;
     const filteredRoundSubs: Record<string, unknown> = Object.create(null) as Record<
       string,
       unknown
     >;
-    if (ownSub !== undefined && !isUnsafeKey(playerId)) {
+    if (playerId !== null && ownSub !== undefined && !isUnsafeKey(playerId)) {
       filteredRoundSubs[playerId] = ownSub;
     }
     return {

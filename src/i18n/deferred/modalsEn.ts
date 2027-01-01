@@ -180,7 +180,10 @@ export const deferredModalsEn = {
   "modals.backup.previewBestStreak": "Best streak",
   "modals.backup.previewSoloGames": "Solo games",
   "modals.backup.previewPresets": "Presets",
-  "modals.backup.confirmRestoreBtn": "Confirm Restore",
+  "modals.backup.confirmMergeBtn": "Merge & Restore",
+  "modals.backup.confirmReplaceBtn": "Replace All Stats",
+  "modals.backup.replaceWarning":
+    "Replaces your local profile, Daily history, Solo stats, and presets across all countries.",
   "modals.backup.cancelPreviewBtn": "Cancel",
   "modals.backup.restoreSuccess": "Stats restored successfully!",
   "modals.backup.restoreQuotaWarning":
