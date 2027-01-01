@@ -7,9 +7,17 @@ import { getLoadedNamesDb, getLoadedNamesTable } from "@/data/namesMeta";
 import type { NameDatabase } from "@/engine/database";
 import { t, tLocale } from "@/i18n";
 import { classifyErrorKind, reportDiagnostic } from "@/telemetry/bootBridge";
-import { DEFAULT_COUNTRY_CODE, type GameCountry, getOwnRecordValue, type RoomState } from "@/types";
+import {
+  DEFAULT_COUNTRY_CODE,
+  type GameCountry,
+  getOwnRecordValue,
+  type RoomState,
+  resolveGameCountry,
+} from "@/types";
 import { botsLoader, databaseLoader } from "../loaders/engineLoaders";
 import { getDefaultHostNickname, type SessionServices, type SessionState } from "./types";
+
+const DEFAULT_MAX_CACHED_DATABASES = 3;
 
 interface DatabaseCacheDeps {
   state: Pick<SessionState, "room" | "role">;
@@ -18,28 +26,64 @@ interface DatabaseCacheDeps {
     "connectivity" | "toastController" | "isDisposed" | "getActiveUiLocale"
   >;
   broadcastHostRoom: () => void;
+  getSelectedHomeCountry?: () => GameCountry;
+  maxCachedDatabases?: number;
 }
 
 export function createDatabaseCache(deps: DatabaseCacheDeps) {
-  const { state, services, broadcastHostRoom } = deps;
+  const { state, services, broadcastHostRoom, getSelectedHomeCountry } = deps;
+  const maxCachedDatabases = Math.max(1, deps.maxCachedDatabases ?? DEFAULT_MAX_CACHED_DATABASES);
   const dbByCountry = new Map<GameCountry, NameDatabase>();
   const dbLoadPromises = new Map<GameCountry, Promise<NameDatabase>>();
+
+  const getProtectedCountries = (incomingCountry?: GameCountry): Set<GameCountry> => {
+    const protectedSet = new Set<GameCountry>();
+    if (incomingCountry) {
+      protectedSet.add(incomingCountry);
+    }
+    if (state.room?.settings.country) {
+      protectedSet.add(resolveGameCountry(state.room.settings.country));
+    }
+    if (getSelectedHomeCountry) {
+      protectedSet.add(getSelectedHomeCountry());
+    }
+    return protectedSet;
+  };
+
+  const evictLruIfNeeded = (incomingCountry?: GameCountry): void => {
+    if (dbByCountry.size <= maxCachedDatabases) return;
+    const protectedCountries = getProtectedCountries(incomingCountry);
+    for (const candidateCountry of dbByCountry.keys()) {
+      if (dbByCountry.size <= maxCachedDatabases) break;
+      if (protectedCountries.has(candidateCountry)) continue;
+      dbByCountry.delete(candidateCountry);
+      dbLoadPromises.delete(candidateCountry);
+    }
+  };
+
+  const cacheDb = (country: GameCountry, db: NameDatabase): void => {
+    dbByCountry.delete(country);
+    dbByCountry.set(country, db);
+    evictLruIfNeeded(country);
+  };
 
   const getSyncDb = (country: GameCountry = DEFAULT_COUNTRY_CODE): NameDatabase | null => {
     const existing = dbByCountry.get(country);
     if (existing) {
+      dbByCountry.delete(country);
+      dbByCountry.set(country, existing);
       return existing;
     }
     const dbMod = databaseLoader.get();
     const cachedLoadedDb = dbMod?.getLoadedNameDatabase(country) ?? null;
     if (cachedLoadedDb) {
-      dbByCountry.set(country, cachedLoadedDb);
+      cacheDb(country, cachedLoadedDb);
       return cachedLoadedDb;
     }
     const loadedRaw = getLoadedNamesDb(country) ?? getLoadedNamesTable(country);
     if (loadedRaw && dbMod) {
       const created = dbMod.createNameDatabase(loadedRaw, { preNormalized: true, country });
-      dbByCountry.set(country, created);
+      cacheDb(country, created);
       return created;
     }
     return null;
@@ -55,9 +99,7 @@ export function createDatabaseCache(deps: DatabaseCacheDeps) {
       return existingPromise;
     }
     const loadForCountry = (dbMod: Awaited<ReturnType<typeof databaseLoader.load>>) =>
-      country === DEFAULT_COUNTRY_CODE
-        ? dbMod.loadDefaultNameDatabase()
-        : dbMod.loadNameDatabaseForCountry(country);
+      dbMod.loadNameDatabaseForCountry(country);
     const cachedDbMod = databaseLoader.get();
     const loaderPromise = cachedDbMod
       ? loadForCountry(cachedDbMod)
@@ -66,7 +108,10 @@ export function createDatabaseCache(deps: DatabaseCacheDeps) {
         );
     const pending = loaderPromise
       .then((loaded) => {
-        dbByCountry.set(country, loaded);
+        cacheDb(country, loaded);
+        if (dbLoadPromises.get(country) === pending) {
+          dbLoadPromises.delete(country);
+        }
         return loaded;
       })
       .catch((err) => {
@@ -206,6 +251,8 @@ export function createDatabaseCache(deps: DatabaseCacheDeps) {
   const getDefaultDbCount = (): number | null =>
     dbByCountry.get(DEFAULT_COUNTRY_CODE)?.getCount() ?? null;
 
+  const getCachedCountries = (): GameCountry[] => [...dbByCountry.keys()];
+
   return {
     getSyncDb,
     ensureHostDb,
@@ -216,5 +263,6 @@ export function createDatabaseCache(deps: DatabaseCacheDeps) {
     syncStoredPlayerNicknames,
     relocalizeHostBots,
     getDefaultDbCount,
+    getCachedCountries,
   };
 }

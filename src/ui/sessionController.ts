@@ -62,6 +62,7 @@ export function createSessionController(shell: AppShellContext): SessionControll
     state,
     services,
     broadcastHostRoom: () => persistence.broadcastHostRoom(),
+    getSelectedHomeCountry: profile.getSelectedHomeCountry,
   });
 
   const overlays = createRoomOverlays({

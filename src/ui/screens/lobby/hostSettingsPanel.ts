@@ -19,7 +19,6 @@ import {
   DEFAULT_COUNTRY_CODE,
   DEFAULT_PLAYER_AVATAR,
   GAME_COUNTRIES,
-  type GameCountry,
   type GameSettings,
   type PlayerAvatar,
   type ResultsAutoAdvanceSec,
@@ -31,18 +30,13 @@ import {
   resolveRoundDurationSec,
   type TeamCount,
 } from "@/types";
+import { createCountryPicker } from "../../components/countryPicker";
 import {
   createPlayerIdentityBar,
   type PlayerIdentityBarView,
 } from "../../components/playerIdentityBar";
 import { createRadioPillGroup, type RadioPillGroupView } from "../../components/radioPillGroup";
-import {
-  decorativeIcon,
-  el,
-  icon,
-  renderCountryLabel,
-  setDisabledPreservingFocus,
-} from "../../dom";
+import { decorativeIcon, el, icon, setDisabledPreservingFocus } from "../../dom";
 import type { ToastOptions } from "../../shell/toastController";
 import { createCustomRuleDrawer } from "./customRuleDrawer";
 import {
@@ -320,7 +314,6 @@ export function createHostSettingsPanel(
   });
 
   const modeBtns = new Map<LobbyConstraintMode, HTMLButtonElement>();
-  const countryBtns = new Map<GameCountry, HTMLButtonElement>();
 
   const initialCountry = getRoomCountry(initialRoom);
   const initialPresets = getLobbyModePresets(initialCountry);
@@ -418,41 +411,27 @@ export function createHostSettingsPanel(
   };
   updateModePreview(initialMode);
 
-  const countryGroup = el("div", {
+  const countryPicker = createCountryPicker({
     id: "lobby-country-selector",
-    className: soloMode
-      ? "grid grid-cols-2 gap-1 bg-slate-950/75 p-1 rounded-2xl border border-white/10"
-      : "grid grid-cols-2 gap-2",
-    attrs: { role: "group", "aria-label": t("lobby.countryLabel") },
-  });
-  for (const code of GAME_COUNTRIES) {
-    const active = initialCountry === code;
-    const meta = getCountryMeta(code);
-    const btn = el(
-      "button",
-      {
-        id: `btn-lobby-country-${code}`,
-        className: pillClass(active),
-        attrs: {
-          type: "button",
-          "aria-pressed": String(active),
-        },
-        dataset: { lobbyCountry: code },
-        on: {
-          click: () => {
-            if (resolveGameCountry(currentRoom.settings.country) === code) return;
-            onUpdateSettings({ country: code });
-          },
-        },
-      },
-      renderCountryLabel({
+    ariaLabel: t("lobby.countryLabel"),
+    countries: GAME_COUNTRIES.map((code) => {
+      const meta = getCountryMeta(code);
+      return {
+        code,
         flag: meta.flag,
         shortLabel: meta.shortLabel,
-      }),
-    );
-    countryBtns.set(code, btn);
-    countryGroup.appendChild(btn);
-  }
+      };
+    }),
+    selected: initialCountry,
+    variant: soloMode ? "lobby-solo" : "lobby",
+    datasetAttr: "lobbyCountry",
+    buttonIdPrefix: "btn-lobby-country",
+    onChange: (code) => {
+      if (resolveGameCountry(currentRoom.settings.country) === code) return;
+      onUpdateSettings({ country: code });
+    },
+  });
+  const countryGroup = countryPicker.element;
 
   const roundsGroup: RadioPillGroupView<RoundsCount> = createRadioPillGroup<RoundsCount>({
     legend: t("lobby.rounds.legend"),
@@ -847,11 +826,7 @@ export function createHostSettingsPanel(
     customRuleDrawer.sync(room, activeMode);
 
     const activeCountry = resolveGameCountry(room.settings.country);
-    for (const [code, btn] of countryBtns) {
-      const isActive = activeCountry === code;
-      btn.className = pillClass(isActive);
-      btn.setAttribute("aria-pressed", String(isActive));
-    }
+    countryPicker.setSelected(activeCountry);
     if (ffaFormatBtn && teamFormatBtn && squadCountSection) {
       const isTeamMode = room.settings.teamMode === true;
       const activeTeamCount = resolveTeamCount(room.settings.teamCount);
@@ -930,6 +905,7 @@ export function createHostSettingsPanel(
     sync,
     dispose: () => {
       flushHostNickChange();
+      countryPicker.dispose();
       identityBar.dispose();
       customRuleDrawer.dispose();
     },

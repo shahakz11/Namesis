@@ -326,7 +326,7 @@ export function mountNamesisApp(
     onOfflinePackReady: () => {
       refreshOfflinePackReadiness();
     },
-    onUsDatasetReady: () => {
+    onCountryDatasetReady: () => {
       refreshOfflinePackReadiness();
     },
   });
@@ -936,7 +936,9 @@ export function mountNamesisApp(
             unmountHomeView();
             syncHomeScreenView();
             root
-              .querySelector<HTMLButtonElement>(`#btn-home-country-${selectedHomeCountry}`)
+              .querySelector<HTMLButtonElement>(
+                `#btn-home-country-trigger, #btn-home-country-${selectedHomeCountry}`,
+              )
               ?.focus();
           }
         },
@@ -1084,9 +1086,9 @@ export function mountNamesisApp(
 
   const syncCountryPrefetch = (country: GameCountry): void => {
     if (getCountryBootMeta(country).prefetch) {
-      idlePrefetch.scheduleUsDatasetIdlePrefetch();
+      idlePrefetch.scheduleCountryDatasetIdlePrefetch(country);
     } else {
-      idlePrefetch.cancelUsDatasetIdlePrefetch();
+      idlePrefetch.cancelCountryDatasetIdlePrefetch();
     }
     idlePrefetch.scheduleOfflinePackIdleWarm();
     refreshOfflinePackReadiness();
@@ -1098,9 +1100,8 @@ export function mountNamesisApp(
   void deferredPwaInstall?.hydrate();
   void deferredSwUpdate?.hydrate();
   idlePrefetch.scheduleDeferredEnglishIdlePrefetch();
-  idlePrefetch.scheduleUsDatasetIdlePrefetch();
+  syncCountryPrefetch(selectedHomeCountry);
   idlePrefetch.scheduleAudioIdlePrefetch();
-  idlePrefetch.scheduleOfflinePackIdleWarm();
   if (isDeepLinked && !disposed && connectivity.isOnline() && !isSaveDataEnabled()) {
     prefetchAll(
       sessionControllerLoader,
@@ -1109,7 +1110,6 @@ export function mountNamesisApp(
       peerJsLoader,
     );
   }
-  refreshOfflinePackReadiness();
 
   // Lazily parse ?preset= deep links in production so preset storage & bitmask logic stay out of the initial entry bundle
   if (invalidPresetQuerySync) {
@@ -1256,10 +1256,10 @@ export function mountNamesisApp(
         !(sessionController?.isInRoom() ?? false) &&
         getCountryBootMeta(selectedHomeCountry).prefetch
       ) {
-        idlePrefetch.scheduleUsDatasetIdlePrefetch();
+        idlePrefetch.scheduleCountryDatasetIdlePrefetch();
       }
     } else {
-      idlePrefetch.cancelUsDatasetIdlePrefetch();
+      idlePrefetch.cancelCountryDatasetIdlePrefetch();
       idlePrefetch.cancelAudioIdlePrefetch();
       idlePrefetch.cancelOfflinePackIdleWarm();
       refreshOfflinePackReadiness();

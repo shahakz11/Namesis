@@ -15,11 +15,7 @@ import {
   ROUND_CONSTRAINTS,
 } from "@/engine/constraints";
 import { getDailyDateKey, getDailyPuzzleNumber } from "@/engine/dailyDate";
-import {
-  createNameDatabase,
-  loadDefaultNameDatabase,
-  loadNameDatabaseForCountry,
-} from "@/engine/database";
+import { createNameDatabase, loadNameDatabaseForCountry } from "@/engine/database";
 import { createRoomState, sanitizeRoomForPeer } from "@/engine/room";
 import { scoreRound } from "@/engine/scoring";
 import { formatRankOrdinal, getLocale, resetI18nForTests, setLocale, t } from "@/i18n";
@@ -16466,14 +16462,14 @@ describe("Scoring Error Recovery in Finalizing Phase", () => {
     view.dispose();
   });
 
-  it("holds room in finalizing when loadDefaultNameDatabase rejects, then scores preserved guesses on retry", async () => {
+  it("holds room in finalizing when loadNameDatabaseForCountry rejects, then scores preserved guesses on retry", async () => {
     const getLoadedMock = vi.mocked(getLoadedNamesDb);
-    const loadDbMock = vi.mocked(loadDefaultNameDatabase);
+    const loadDbMock = vi.mocked(loadNameDatabaseForCountry);
     const origGetLoaded = getLoadedMock.getMockImplementation();
     const origLoadDb = loadDbMock.getMockImplementation();
     const actualDb = createNameDatabase(NAMES_DB, { preNormalized: true });
 
-    // Force ensureHostDb() to call loadDefaultNameDatabase() and fail on first attempts
+    // Force ensureHostDb() to call loadNameDatabaseForCountry() and fail on first attempts
     getLoadedMock.mockReturnValue(null);
     let failDb = true;
     loadDbMock.mockImplementation(async () => {
