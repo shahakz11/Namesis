@@ -2,6 +2,7 @@
  * Party, Solo, and Daily Challenge body renderers for branded PNG scorecards.
  */
 
+import { getTeamColorTokens } from "../components/teamBadge";
 import {
   DAILY_TILE_PALETTE,
   drawCrownIcon,
@@ -22,13 +23,28 @@ export function drawPartyBody(
   const cardX = 88;
   const cardW = width - cardX * 2;
   const hasRarest = Boolean(model.rarestHighlight);
-  const podiumBottomY = hasRarest ? startY + 468 : startY + 560;
+  const hasMvp = Boolean(model.teamMvpLine);
+  const podiumBottomY = hasMvp
+    ? hasRarest
+      ? startY + 448
+      : startY + 516
+    : hasRarest
+      ? startY + 468
+      : startY + 560;
 
   if (entries.length > 0) {
-    // Visual order: [2nd, 1st, 3rd] when 3 entries, else natural order
+    // Visual order: [2nd, 1st, 3rd] when 3 entries have a sole rank-1 winner, else natural order
+    const firstEntry = entries[0];
+    const secondEntry = entries[1];
+    const thirdEntry = entries[2];
     const ordered: ScorecardPodiumItem[] =
-      entries.length === 3 && entries[0] && entries[1] && entries[2]
-        ? [entries[1], entries[0], entries[2]]
+      entries.length === 3 &&
+      firstEntry &&
+      secondEntry &&
+      thirdEntry &&
+      firstEntry.rank === 1 &&
+      secondEntry.rank !== 1
+        ? [secondEntry, firstEntry, thirdEntry]
         : Array.from(entries);
 
     const gap = 24;
@@ -40,13 +56,39 @@ export function drawPartyBody(
     ordered.forEach((entry, index) => {
       const isFirst = entry.rank === 1;
       const isSecond = entry.rank === 2;
-      const colH = isFirst ? 410 : isSecond ? 344 : 316;
+      const colH = hasMvp
+        ? isFirst
+          ? 396
+          : isSecond
+            ? 336
+            : 308
+        : isFirst
+          ? 410
+          : isSecond
+            ? 344
+            : 316;
       const x = rowStartX + index * (colW + gap);
       const y = podiumBottomY - colH;
       const cx = x + colW / 2;
+      const teamCanvas = entry.teamColor ? getTeamColorTokens(entry.teamColor).canvas : null;
 
       drawRoundedRectPath(ctx, x, y, colW, colH, 30);
-      if (isFirst) {
+      if (teamCanvas) {
+        const teamBg = ctx.createLinearGradient(x, y, x, y + colH);
+        teamBg.addColorStop(0, teamCanvas.cardTop);
+        teamBg.addColorStop(1, teamCanvas.cardBottom);
+        ctx.fillStyle = teamBg;
+        ctx.fill();
+        ctx.strokeStyle = isFirst ? "rgba(251, 191, 36, 0.78)" : teamCanvas.cardBorder;
+        ctx.lineWidth = isFirst ? 3 : 2.5;
+        ctx.stroke();
+
+        // Top squad color accent bar
+        const accentW = Math.min(96, colW - 80);
+        drawRoundedRectPath(ctx, cx - accentW / 2, y + (isFirst ? 44 : 18), accentW, 6, 3);
+        ctx.fillStyle = teamCanvas.accent;
+        ctx.fill();
+      } else if (isFirst) {
         const firstBg = ctx.createLinearGradient(x, y, x, y + colH);
         firstBg.addColorStop(0, "rgba(67, 56, 202, 0.56)");
         firstBg.addColorStop(1, "rgba(24, 28, 52, 0.90)");
@@ -77,8 +119,8 @@ export function drawPartyBody(
       }
 
       // Avatar circle
-      const avatarY = y + (isFirst ? 116 : 96);
-      const avatarR = isFirst ? 56 : 46;
+      const avatarY = y + (isFirst ? (hasMvp ? 114 : 116) : hasMvp ? 92 : 96);
+      const avatarR = isFirst ? (hasMvp ? 54 : 56) : hasMvp ? 44 : 46;
       ctx.save();
       ctx.beginPath();
       ctx.arc(cx, avatarY, avatarR, 0, Math.PI * 2);
@@ -88,7 +130,10 @@ export function drawPartyBody(
         cx + avatarR,
         avatarY + avatarR,
       );
-      if (isFirst) {
+      if (teamCanvas) {
+        avatarGrad.addColorStop(0, teamCanvas.avatarTop);
+        avatarGrad.addColorStop(1, teamCanvas.avatarBottom);
+      } else if (isFirst) {
         avatarGrad.addColorStop(0, "rgba(251, 191, 36, 0.35)");
         avatarGrad.addColorStop(1, "rgba(225, 78, 246, 0.35)");
       } else {
@@ -97,7 +142,15 @@ export function drawPartyBody(
       }
       ctx.fillStyle = avatarGrad;
       ctx.fill();
-      ctx.strokeStyle = isFirst ? "#fbbf24" : isSecond ? "#cbd5e1" : "#d97706";
+      ctx.strokeStyle = teamCanvas
+        ? isFirst
+          ? "#fbbf24"
+          : teamCanvas.accent
+        : isFirst
+          ? "#fbbf24"
+          : isSecond
+            ? "#cbd5e1"
+            : "#d97706";
       ctx.lineWidth = isFirst ? 4 : 3;
       ctx.stroke();
 
@@ -126,41 +179,64 @@ export function drawPartyBody(
       ctx.fillText(String(entry.rank), rankPillX, rankPillY + 1);
       ctx.restore();
 
-      // Nickname
+      // Nickname / Squad name
       ctx.save();
       ctx.direction = model.dir;
-      ctx.font = `800 ${isFirst ? 34 : 30}px ${FONT_STACK}`;
-      ctx.fillStyle = "#ffffff";
+      const nameFontSize = teamCanvas ? (isFirst ? 30 : 28) : isFirst ? 34 : 30;
+      ctx.font = `800 ${nameFontSize}px ${FONT_STACK}`;
+      ctx.fillStyle = teamCanvas ? teamCanvas.headerText : "#ffffff";
       ctx.textAlign = "center";
       ctx.textBaseline = "middle";
       ctx.fillText(
-        fitCanvasText(ctx, entry.nickname, colW - 32),
+        fitCanvasText(ctx, entry.nickname, colW - 28),
         cx,
-        avatarY + avatarR + (isFirst ? 56 : 48),
+        avatarY + avatarR + (isFirst ? 54 : 46),
       );
 
-      // Score
-      ctx.font = `700 ${isFirst ? 30 : 26}px ${FONT_STACK}`;
+      // Score / Average score
+      ctx.font = `700 ${isFirst ? 28 : 25}px ${FONT_STACK}`;
       ctx.fillStyle = isFirst ? "#fbbf24" : "#cbd5e1";
       ctx.fillText(
         fitCanvasText(ctx, entry.scoreLabel, colW - 28),
         cx,
-        avatarY + avatarR + (isFirst ? 104 : 92),
+        avatarY + avatarR + (isFirst ? 100 : 88),
       );
       ctx.restore();
     });
   }
 
-  if (model.rarestHighlight) {
-    drawRarestHighlightCard(
-      ctx,
-      model.rarestHighlight,
-      model,
-      cardX,
-      podiumBottomY + 34,
-      cardW,
-      204,
+  let nextY = podiumBottomY + (hasMvp ? 22 : 34);
+
+  if (model.teamMvpLine) {
+    const mvpH = hasRarest ? 56 : 64;
+    drawRoundedRectPath(ctx, cardX, nextY, cardW, mvpH, mvpH / 2);
+    const mvpGrad = ctx.createLinearGradient(cardX, nextY, cardX + cardW, nextY + mvpH);
+    mvpGrad.addColorStop(0, "rgba(251, 191, 36, 0.16)");
+    mvpGrad.addColorStop(1, "rgba(79, 70, 229, 0.22)");
+    ctx.fillStyle = mvpGrad;
+    ctx.fill();
+    ctx.strokeStyle = "rgba(251, 191, 36, 0.45)";
+    ctx.lineWidth = 2;
+    ctx.stroke();
+
+    ctx.save();
+    ctx.direction = model.dir;
+    ctx.font = `800 26px ${FONT_STACK}`;
+    ctx.fillStyle = "#fde68a";
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillText(
+      fitCanvasText(ctx, model.teamMvpLine, cardW - 64),
+      width / 2,
+      nextY + mvpH / 2 + 1,
     );
+    ctx.restore();
+
+    nextY += mvpH + 22;
+  }
+
+  if (model.rarestHighlight) {
+    drawRarestHighlightCard(ctx, model.rarestHighlight, model, cardX, nextY, cardW, 204);
   }
 }
 
