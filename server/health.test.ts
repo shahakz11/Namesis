@@ -1174,9 +1174,11 @@ describe("server/index HTTP routing for /api/health, /api/ready, and unknown /ap
     expect(httpOkBody.store.type).toBe("redis");
     expect(httpOkBody.store.ready).toBe(true);
 
-    // Simulate Redis disconnect / unreachable PING
+    // Simulate Redis disconnect / unreachable PING after the 3s readiness cache TTL elapses
     pingHealthy = false;
+    const nowSpy = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 3_001);
     const httpDown = await fetch(`${baseUrl}/api/ready`);
+    nowSpy.mockRestore();
     expect(httpDown.status).toBe(503);
     const httpDownBody = (await httpDown.json()) as ReadyResponseBody;
     expect(httpDownBody.ok).toBe(false);

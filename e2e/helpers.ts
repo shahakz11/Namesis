@@ -24,6 +24,14 @@ export interface RecordedAssetResponse {
   readonly status: number;
 }
 
+export interface AttachE2eTelemetryOptions {
+  /**
+   * When `true`, skips pre-seeding `HOW_TO_PLAY_SEEN_STORAGE_KEY` in `localStorage`
+   * so tests can verify automatic first-visit onboarding behavior.
+   */
+  readonly skipMarkHowToPlaySeen?: boolean;
+}
+
 export interface PageTelemetry {
   readonly pageErrors: Error[];
   readonly responses: RecordedAssetResponse[];
@@ -89,13 +97,18 @@ export async function markHowToPlaySeen(target: Page | BrowserContext): Promise<
  * - Captures every same-origin HTTP response for production asset assertions.
  * - Captures every uncaught `pageerror` event.
  */
-export async function attachE2eTelemetry(page: Page): Promise<PageTelemetry> {
+export async function attachE2eTelemetry(
+  page: Page,
+  options?: AttachE2eTelemetryOptions,
+): Promise<PageTelemetry> {
   const existing = attachedTelemetryByPage.get(page);
   if (existing) {
     return existing;
   }
 
-  await markHowToPlaySeen(page);
+  if (!options?.skipMarkHowToPlaySeen) {
+    await markHowToPlaySeen(page);
+  }
   const pageErrors: Error[] = [];
   const responses: RecordedAssetResponse[] = [];
 
@@ -260,14 +273,18 @@ export async function createMonitoredContext(
  * events on teardown. Pure API (`{ request }`) and multi-context (`{ browser }`) tests
  * remain lightweight without launching an unused page.
  */
-export const test = base.extend<{ telemetry: PageTelemetry }>({
-  page: async ({ page }, use) => {
-    const telemetry = await attachE2eTelemetry(page);
+export const test = base.extend<{
+  telemetry: PageTelemetry;
+  skipMarkHowToPlaySeen: boolean;
+}>({
+  skipMarkHowToPlaySeen: [false, { option: true }],
+  page: async ({ page, skipMarkHowToPlaySeen }, use) => {
+    const telemetry = await attachE2eTelemetry(page, { skipMarkHowToPlaySeen });
     await use(page);
     telemetry.expectNoPageErrors();
   },
-  telemetry: async ({ page }, use) => {
-    const telemetry = await attachE2eTelemetry(page);
+  telemetry: async ({ page, skipMarkHowToPlaySeen }, use) => {
+    const telemetry = await attachE2eTelemetry(page, { skipMarkHowToPlaySeen });
     await use(telemetry);
   },
 });
