@@ -863,7 +863,6 @@ export interface SoloRarestNameRecord {
   name: string;
   count: number;
 }
-
 export interface DailyRoundDetail {
   constraintId: ConstraintId;
   submittedName: string;
@@ -873,7 +872,6 @@ export interface DailyRoundDetail {
   points: number;
   outcome: DailyRoundOutcome;
 }
-
 export interface DailyChallengeDeepLink {
   dateKey: string;
   country: GameCountry;
@@ -887,6 +885,8 @@ export interface SoloChallengeDeepLink {
   roundsCount: RoundsCount;
   constraintMode: SoloChallengeConstraintMode;
   targetScore: number;
+  roundDurationSec?: RoundDurationSec;
+  finalRoundMultiplier?: boolean;
   challengerName?: string;
 }
 

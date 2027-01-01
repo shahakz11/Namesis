@@ -146,7 +146,7 @@ export function clearUrlPresetParams(): void {
 }
 
 export function clearUrlSoloChallengeParams(): void {
-  clearUrlParams(["solo", "c", "r", "m", "target", "by"]);
+  clearUrlParams(["solo", "c", "r", "m", "target", "t", "x", "by"]);
 }
 
 export function clearUrlModeParam(): void {
