@@ -554,19 +554,43 @@ function updateMostCommonHighlight(
   }
 }
 
+const AFK_BENCH_MISSED_ROUNDS_THRESHOLD = 2;
+
 export function applyRoundResultsToRoom(
   targetRoom: RoomState,
   targetRound: number,
   results: readonly RoundResult[],
-): void {
+  options?: { skipAfkBenching?: boolean },
+): string[] {
   targetRoom.roundResults[targetRound] = [...results];
 
+  const skipAfkBenching = Boolean(options?.skipAfkBenching);
+  const newlyBenchedPlayerIds: string[] = [];
   const duplicateGroups = new Set<string>();
   for (const res of results) {
     const player = getOwnRecordValue(targetRoom.players, res.playerId);
     if (!player) continue;
 
     player.score += res.points;
+
+    if (res.status === "no_submission") {
+      if (
+        !skipAfkBenching &&
+        !player.isBot &&
+        player.connected &&
+        !(player.isHost && !targetRoom.settings.hostPlays)
+      ) {
+        const nextMissed = (player.consecutiveMissedRounds ?? 0) + 1;
+        player.consecutiveMissedRounds = nextMissed;
+        if (nextMissed >= AFK_BENCH_MISSED_ROUNDS_THRESHOLD && !player.isAfkBenched) {
+          player.isAfkBenched = true;
+          newlyBenchedPlayerIds.push(player.id);
+        }
+      }
+    } else {
+      player.consecutiveMissedRounds = 0;
+      player.isAfkBenched = false;
+    }
 
     if (res.status === "valid") {
       player.validRounds += 1;
@@ -596,6 +620,7 @@ export function applyRoundResultsToRoom(
 
   targetRoom.totalDuplicateCollisions += duplicateGroups.size;
   targetRoom.mostConsistentPlayer = computeMostConsistent(targetRoom);
+  return newlyBenchedPlayerIds;
 }
 
 export function findPlayerRarestValidName(

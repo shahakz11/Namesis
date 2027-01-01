@@ -15,7 +15,7 @@
  *   host early-finish enablement, and `finalizing` overlay patch strictly in-place.
  */
 
-import { Calendar, Clock, Sparkles, Zap } from "lucide";
+import { Calendar, Clock, Moon, Sparkles, Zap } from "lucide";
 import { getCountryMeta } from "@/data/countryMeta";
 import { getConstraintById } from "@/engine/constraints";
 import { getLocale, t } from "@/i18n";
@@ -32,7 +32,7 @@ import { announceAssertive, announcePolite } from "../announcer";
 import { applyUiLocaleAttributes } from "../bidi";
 import { createSpectatorSeatBanner } from "../components/spectatorSeatBanner";
 import { isBrowserOffline } from "../connectivity";
-import { el, icon } from "../dom";
+import { el, formatNumber, icon, transferFocusIfContained } from "../dom";
 import { createCompactViewportController } from "./input/compactViewport";
 import { createGuessCardController } from "./input/guessCard";
 import { createHostRoundControls } from "./input/hostRoundControls";
@@ -62,6 +62,7 @@ interface InputCallbacks {
   onRetryScoring?: () => void;
   onSkipRound?: () => void;
   onClaimSeat?: () => boolean | undefined;
+  onReturnFromAfk?: () => boolean | undefined;
 }
 
 interface InputDailyChallengeInfo {
@@ -153,7 +154,9 @@ export function createInputScreen(
   let prevPausedForSr = isRoomPaused;
   let prevFinalizingForSr = isRoomFinalizing;
   let prevTotalDurationMs = initialTotalMs;
-  const initialActivePlayers = Object.values(initialRoom.players).filter((p) => !p.joinedMidRound);
+  const initialActivePlayers = Object.values(initialRoom.players).filter(
+    (p) => !p.joinedMidRound && !p.isAfkBenched,
+  );
   const initialSubmittedSet = new Set(initialRoom.submittedPlayerIds);
   let prevSubmittedCount = initialActivePlayers.filter((p) => initialSubmittedSet.has(p.id)).length;
 
@@ -342,7 +345,83 @@ export function createInputScreen(
       )
     : null;
 
-  const guessCardSlot = el("div", { id: "guess-card-slot", className: "w-full" });
+  const guessCardSlot = el("div", {
+    id: "guess-card-slot",
+    className: "w-full transition-opacity duration-200",
+    on: {
+      input: () => {
+        if (isLocalAwayBannerVisible && guessCard.getGuessInput()?.value.trim()) {
+          guessCardSlot.classList.remove("opacity-60");
+        }
+      },
+    },
+  });
+
+  const awayBannerDesc = el("p", {
+    id: "away-banner-desc",
+    className: "text-sm text-slate-300 max-w-md leading-relaxed",
+    text: t("input.awayBannerDesc", { score: formatNumber(localPlayer?.score ?? 0) }),
+  });
+
+  const awayReturnBtn = el(
+    "button",
+    {
+      id: "btn-return-from-afk",
+      className:
+        "btn-action-indigo w-full sm:w-auto min-h-[44px] px-6 py-3 rounded-2xl border border-indigo-400/50 text-white text-sm sm:text-base font-bold cursor-pointer transition active:scale-[0.98]",
+      attrs: { type: "button" },
+      on: {
+        click: () => {
+          callbacks.onReturnFromAfk?.();
+        },
+      },
+    },
+    el("span", { text: t("input.awayReturnBtn") }),
+  );
+
+  const awayBanner =
+    localCanPlay && !isSoloMode
+      ? el(
+          "section",
+          {
+            id: "away-banner",
+            className:
+              "w-full rounded-3xl border border-amber-400/30 bg-gradient-to-br from-slate-800/95 to-amber-950/50 p-5 sm:p-6 flex flex-col items-center text-center gap-3.5 shadow-lg shadow-amber-950/20",
+            attrs: { hidden: true, "aria-labelledby": "away-banner-title" },
+          },
+          el(
+            "div",
+            {
+              className:
+                "w-11 h-11 rounded-full bg-amber-400/15 border border-amber-400/30 flex items-center justify-center text-amber-300 shrink-0",
+            },
+            icon(Moon, "w-5 h-5"),
+          ),
+          el(
+            "div",
+            { className: "flex flex-col items-center gap-1" },
+            el("p", {
+              id: "away-banner-title",
+              className: "text-lg sm:text-xl font-black text-white",
+              text: t("input.awayBannerTitle"),
+            }),
+            awayBannerDesc,
+          ),
+          awayReturnBtn,
+        )
+      : null;
+
+  const awayGuessHelper =
+    localCanPlay && !isSoloMode
+      ? el("p", {
+          id: "away-guess-helper",
+          className: "text-xs font-semibold text-slate-300 text-center -mt-2",
+          attrs: { hidden: true },
+          text: t("input.awayGuessHelper"),
+        })
+      : null;
+
+  let isLocalAwayBannerVisible = false;
 
   const progressHeading = el("h2", {
     className: "text-sm font-black text-white",
@@ -524,7 +603,9 @@ export function createInputScreen(
     hostControls.finalizingBanner,
     hostControls.scoringErrorBanner,
     spectatorSeatBanner?.element ?? null,
+    awayBanner,
     isSpectator || localCanPlay || localJoinedMidRound ? guessCardSlot : null,
+    awayGuessHelper,
     progressCard,
   );
 
@@ -615,12 +696,13 @@ export function createInputScreen(
     }
 
     const activePlayers: Player[] = Object.values(room.players).filter((p) => !p.joinedMidRound);
+    const countedActivePlayers: Player[] = activePlayers.filter((p) => !p.isAfkBenched);
     const submittedSet = new Set(room.submittedPlayerIds);
 
     guessCard.syncSubmittedRoomState(room, submittedSet);
 
-    const submittedCount = activePlayers.filter((p) => submittedSet.has(p.id)).length;
-    const displayPlayers = isSoloMode ? activePlayers.filter((p) => p.isBot) : activePlayers;
+    const submittedCount = countedActivePlayers.filter((p) => submittedSet.has(p.id)).length;
+    const displayPlayers = isSoloMode ? activePlayers.filter((p) => p.isBot) : countedActivePlayers;
     const displaySubmittedCount = isSoloMode
       ? displayPlayers.filter((p) => submittedSet.has(p.id)).length
       : submittedCount;
@@ -661,6 +743,35 @@ export function createInputScreen(
     isRoomFinalizing = isFinalizing;
     isRoomPaused = isPaused;
 
+    const currentLocalPlayer =
+      !isSpectator && localPlayerId ? getOwnRecordValue(room.players, localPlayerId) : undefined;
+    const showAwayBanner = Boolean(
+      awayBanner &&
+        currentLocalPlayer?.isAfkBenched &&
+        !submittedSet.has(currentLocalPlayer.id) &&
+        !guessCard.hasSubmittedLocally() &&
+        !isFinalizing,
+    );
+    if (awayBanner) {
+      if (currentLocalPlayer) {
+        const nextAwayDesc = t("input.awayBannerDesc", {
+          score: formatNumber(currentLocalPlayer.score),
+        });
+        if (awayBannerDesc.textContent !== nextAwayDesc) {
+          awayBannerDesc.textContent = nextAwayDesc;
+        }
+      }
+      if (isLocalAwayBannerVisible && !showAwayBanner) {
+        transferFocusIfContained(awayBanner, guessCard.getGuessInput(), progressHeading);
+      }
+      awayBanner.hidden = !showAwayBanner;
+      isLocalAwayBannerVisible = showAwayBanner;
+    }
+    if (awayGuessHelper) {
+      awayGuessHelper.hidden = !showAwayBanner;
+    }
+    guessCardSlot.classList.toggle("opacity-60", showAwayBanner);
+
     spectatorSeatBanner?.sync(room);
     syncInteractiveLockState();
 
@@ -695,13 +806,13 @@ export function createInputScreen(
         announcePolite(isPaused ? t("input.srPaused") : t("input.srResumed"));
       } else if (effectiveTotalMs > prevTotalDurationMs) {
         announcePolite(t("input.srExtended15s"));
-      } else if (submittedCount !== prevSubmittedCount && activePlayers.length > 0) {
+      } else if (submittedCount !== prevSubmittedCount && countedActivePlayers.length > 0) {
         announcePolite(
-          submittedCount === activePlayers.length
-            ? t("input.srAllSubmitted", { total: activePlayers.length })
+          submittedCount === countedActivePlayers.length
+            ? t("input.srAllSubmitted", { total: countedActivePlayers.length })
             : t("input.srSomeSubmitted", {
                 submitted: submittedCount,
-                total: activePlayers.length,
+                total: countedActivePlayers.length,
               }),
         );
       }

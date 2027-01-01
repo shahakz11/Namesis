@@ -73,6 +73,7 @@ export interface ClientTransport {
   rerollNickname?(): boolean;
   setReady?(ready: boolean): boolean;
   claimSeat?(nickname?: string, avatar?: PlayerAvatar): boolean;
+  returnFromAfk?(): boolean;
   submitGuess(round: number, guess: string): Promise<boolean>;
   leave(): void;
   getDiagnostics?(): readonly TransportDiagnosticEvent[];
@@ -361,6 +362,7 @@ export function createClientTransport(
     rerollNickname: () => sendReadyMessage(() => messageHandler.buildRerollNicknameMessage()),
     setReady: (r) => sendReadyMessage(() => messageHandler.buildSetReadyMessage(r)),
     claimSeat: (n, a) => sendReadyMessage(() => messageHandler.buildClaimSeatMessage(n, a)),
+    returnFromAfk: () => sendReadyMessage(() => messageHandler.buildReturnFromAfkMessage()),
     async submitGuess(round, guess): Promise<boolean> {
       if (isInactive() || currentStatus !== "ready") return false;
       const msg = messageHandler.buildSubmitGuessMessage(round, guess);

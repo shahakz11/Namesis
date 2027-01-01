@@ -3,7 +3,7 @@
  * rendering, rank delta indicators, and host kick moderation.
  */
 
-import { ArrowDown, ArrowUp, Minus, Trophy } from "lucide";
+import { ArrowDown, ArrowUp, Minus, Moon, Trophy } from "lucide";
 import { getCountryCalibration } from "@/engine/calibration";
 import { rankLeaderboard } from "@/engine/scoring";
 import { t } from "@/i18n";
@@ -187,6 +187,18 @@ export function createLeaderboardCard(options: LeaderboardCardOptions): Leaderbo
               className: "font-bold text-white truncate",
               text: entry.player.nickname,
             }),
+            entry.player.isAfkBenched
+              ? el(
+                  "span",
+                  {
+                    className:
+                      "inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-slate-800/90 border border-slate-600/60 text-[11px] font-bold text-slate-300 shrink-0",
+                    dataset: { awayBadge: "true" },
+                  },
+                  icon(Moon, "w-3 h-3 text-amber-300/80 shrink-0"),
+                  el("span", { text: t("results.awayBadge") }),
+                )
+              : null,
             deltaNode,
           ),
           el(

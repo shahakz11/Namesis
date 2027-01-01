@@ -182,6 +182,7 @@ interface SessionLifecycleDeps {
   startRound: (targetRound?: number) => void;
   beginInputPhase: (expectedToken: number) => void;
   recordHostSubmission: (playerId: string, targetRound: number, rawGuess: string) => void;
+  returnPlayerFromAfk?: (playerId: string) => boolean;
   finalizeRound: (options?: { flushPendingBots?: boolean; allowRetry?: boolean }) => Promise<void>;
   syncHostAfterPlayerDeparture: () => void;
   syncScreenView: () => void;
@@ -247,6 +248,7 @@ export function createSessionLifecycle(deps: SessionLifecycleDeps) {
     startRound,
     beginInputPhase,
     recordHostSubmission,
+    returnPlayerFromAfk,
     finalizeRound,
     syncHostAfterPlayerDeparture,
     syncScreenView,
@@ -523,6 +525,7 @@ export function createSessionLifecycle(deps: SessionLifecycleDeps) {
       },
       playCue,
       recordHostSubmission,
+      returnPlayerFromAfk,
       dispatchHostReactionBurst,
       syncHostAfterPlayerDeparture,
       onHostSuperseded: () => {

@@ -628,6 +628,12 @@ export function createClientMessageHandler(deps: ClientMessageHandlerDeps) {
       return isValidClientMessage(msg) ? msg : null;
     },
 
+    buildReturnFromAfkMessage(): ClientToHostMessage | null {
+      if (!playerId) return null;
+      const msg: ClientToHostMessage = { type: "RETURN_FROM_AFK", playerId };
+      return isValidClientMessage(msg) ? msg : null;
+    },
+
     getLastSyncVersion(): number {
       return lastSyncVersion;
     },
