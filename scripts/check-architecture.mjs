@@ -9,7 +9,12 @@
  * 2. Acyclic module graph via Tarjan's strongly connected component (SCC)
  *    algorithm across `src/`, `server/`, and `shared/`.
  * 3. Ratcheted 800-line ceiling on production TypeScript files in `src/` and
- *    `server/` (excluding `*.test.ts`, `*.test.tsx`, `*.d.ts`, and `src/data/*.json`).
+ *    `server/` (excluding `*.test.ts`, `*.test.tsx`, `*.spec.ts`, `*.spec.tsx`,
+ *    `*.d.ts`, and `src/data/*.json`).
+ * 4. Ratcheted 1,500-line ceiling on test files (`*.test.ts`, `*.test.tsx`,
+ *    `*.spec.ts`, `*.spec.tsx`) across `src/`, `server/`, `shared/`, `tests/`,
+ *    and `e2e/` (excluded from the production import graph, layer matrix, and
+ *    cycle detection).
  *
  * Existing debt is grandfathered strictly as a ratchet in
  * `scripts/architecture-baseline.json`.
@@ -27,9 +32,11 @@ import { API } from "typescript/sync";
 const DEFAULT_REPO_ROOT = resolve(fileURLToPath(new URL("..", import.meta.url)));
 const DEFAULT_BASELINE_REL = "scripts/architecture-baseline.json";
 export const DEFAULT_MAX_FILE_LINES = 800;
+export const DEFAULT_MAX_TEST_FILE_LINES = 1500;
 
 const GRAPH_ROOT_PREFIXES = ["src/", "server/", "shared/"];
 const SIZE_ROOT_PREFIXES = ["src/", "server/"];
+const TEST_ROOT_PREFIXES = ["src/", "server/", "shared/", "tests/", "e2e/"];
 
 const FORBIDDEN_LAYER_TARGETS = {
   shared: new Set(["src", "server"]),
@@ -43,10 +50,22 @@ function toPosixPath(filePath) {
   return filePath.split(sep).join("/");
 }
 
-function isExcludedPath(relPath) {
-  if (
+function isTestFilePath(relPath) {
+  return (
     relPath.endsWith(".test.ts") ||
     relPath.endsWith(".test.tsx") ||
+    relPath.endsWith(".spec.ts") ||
+    relPath.endsWith(".spec.tsx")
+  );
+}
+
+function isTestTsFile(relPath) {
+  return TEST_ROOT_PREFIXES.some((prefix) => relPath.startsWith(prefix)) && isTestFilePath(relPath);
+}
+
+function isExcludedPath(relPath) {
+  if (
+    isTestFilePath(relPath) ||
     relPath.endsWith(".d.ts") ||
     relPath.endsWith(".d.mts") ||
     relPath.endsWith(".d.cts")
@@ -244,6 +263,8 @@ function loadBaseline(rootDir, baselinePath) {
   const defaultBaseline = {
     maxFileLines: DEFAULT_MAX_FILE_LINES,
     fileSizes: {},
+    maxTestFileLines: DEFAULT_MAX_TEST_FILE_LINES,
+    testFileLines: {},
     cycles: [],
     layerViolations: [],
   };
@@ -267,10 +288,20 @@ function loadBaseline(rootDir, baselinePath) {
     parsed.fileSizes && typeof parsed.fileSizes === "object" && !Array.isArray(parsed.fileSizes)
       ? parsed.fileSizes
       : {};
+  const maxTestFileLines =
+    typeof parsed.maxTestFileLines === "number" && parsed.maxTestFileLines > 0
+      ? parsed.maxTestFileLines
+      : DEFAULT_MAX_TEST_FILE_LINES;
+  const testFileLines =
+    parsed.testFileLines &&
+    typeof parsed.testFileLines === "object" &&
+    !Array.isArray(parsed.testFileLines)
+      ? parsed.testFileLines
+      : {};
   const cycles = Array.isArray(parsed.cycles) ? parsed.cycles.map((c) => [...c].sort()) : [];
   const layerViolations = Array.isArray(parsed.layerViolations) ? parsed.layerViolations : [];
 
-  return { maxFileLines, fileSizes, cycles, layerViolations };
+  return { maxFileLines, fileSizes, maxTestFileLines, testFileLines, cycles, layerViolations };
 }
 
 export function auditArchitecture({ rootDir = DEFAULT_REPO_ROOT, baselinePath } = {}) {
@@ -300,6 +331,7 @@ export function auditArchitecture({ rootDir = DEFAULT_REPO_ROOT, baselinePath } 
     const serverProgram = serverProject?.program ?? null;
 
     const absProdFiles = new Set();
+    const absTestFiles = new Set();
     for (const program of [clientProgram, serverProgram]) {
       if (!program) {
         continue;
@@ -314,6 +346,8 @@ export function auditArchitecture({ rootDir = DEFAULT_REPO_ROOT, baselinePath } 
         }
         if (isProductionTsFile(rel, GRAPH_ROOT_PREFIXES)) {
           absProdFiles.add(fileName);
+        } else if (isTestTsFile(rel)) {
+          absTestFiles.add(fileName);
         }
       }
     }
@@ -469,6 +503,59 @@ export function auditArchitecture({ rootDir = DEFAULT_REPO_ROOT, baselinePath } 
       }
     }
 
+    // Ratcheted file-size ceiling check for test files (kept outside the production graph)
+    const testFileSizeViolations = [];
+    const staleTestFileLines = [];
+    const seenTestFiles = new Set();
+
+    for (const absPath of absTestFiles) {
+      const fromRel = toPosixPath(relative(resolvedRoot, absPath));
+      const sf = clientProgram.getSourceFile(absPath) ?? serverProgram?.getSourceFile(absPath);
+      if (!sf) {
+        continue;
+      }
+      seenTestFiles.add(fromRel);
+      const lineCount = countLines(sf.text);
+      const hasBaselineEntry = Object.hasOwn(baseline.testFileLines, fromRel);
+      const limit = hasBaselineEntry ? baseline.testFileLines[fromRel] : baseline.maxTestFileLines;
+
+      if (lineCount > limit) {
+        testFileSizeViolations.push({
+          file: fromRel,
+          lines: lineCount,
+          limit,
+          defaultLimit: baseline.maxTestFileLines,
+          isGrandfathered: hasBaselineEntry,
+        });
+      } else if (
+        hasBaselineEntry &&
+        (lineCount < limit || lineCount <= baseline.maxTestFileLines)
+      ) {
+        const shouldRemove = lineCount <= baseline.maxTestFileLines;
+        staleTestFileLines.push({
+          file: fromRel,
+          currentLines: lineCount,
+          baselineLimit: limit,
+          action: shouldRemove ? "remove" : "lower",
+          suggestedLimit: shouldRemove ? null : lineCount,
+          reason: shouldRemove ? "below-cap" : "shrunk",
+        });
+      }
+    }
+
+    for (const [file, limit] of Object.entries(baseline.testFileLines)) {
+      if (!seenTestFiles.has(file)) {
+        staleTestFileLines.push({
+          file,
+          currentLines: 0,
+          baselineLimit: limit,
+          action: "remove",
+          suggestedLimit: null,
+          reason: "deleted",
+        });
+      }
+    }
+
     // Tarjan's SCC cycle detection
     const detectedCycles = findStronglyConnectedComponents(relFiles, edges);
     const baselineCycleMap = new Map(baseline.cycles.map((c) => [cycleKey(c), c]));
@@ -490,18 +577,28 @@ export function auditArchitecture({ rootDir = DEFAULT_REPO_ROOT, baselinePath } 
     });
     fileSizeViolations.sort((a, b) => a.file.localeCompare(b.file));
     fileSizeRatchetOpportunities.sort((a, b) => a.file.localeCompare(b.file));
+    testFileSizeViolations.sort((a, b) => a.file.localeCompare(b.file));
+    staleTestFileLines.sort((a, b) => a.file.localeCompare(b.file));
 
     const totalViolations =
-      layerViolations.length + cycleViolations.length + fileSizeViolations.length;
+      layerViolations.length +
+      cycleViolations.length +
+      fileSizeViolations.length +
+      testFileSizeViolations.length +
+      staleTestFileLines.length;
 
     return {
       ok: totalViolations === 0,
       scannedFiles: relFiles.length,
+      scannedTestFiles: seenTestFiles.size,
       maxFileLines: baseline.maxFileLines,
+      maxTestFileLines: baseline.maxTestFileLines,
       violations: {
         layer: layerViolations,
         cycles: cycleViolations,
         fileSize: fileSizeViolations,
+        testFileSize: testFileSizeViolations,
+        staleTestFileLines,
       },
       ratchetOpportunities: {
         fileSizes: fileSizeRatchetOpportunities,
@@ -516,16 +613,21 @@ export function auditArchitecture({ rootDir = DEFAULT_REPO_ROOT, baselinePath } 
 
 export function formatAuditReport(result) {
   const lines = [];
-  const { layer, cycles, fileSize } = result.violations;
-  const totalViolations = layer.length + cycles.length + fileSize.length;
+  const { layer, cycles, fileSize, testFileSize, staleTestFileLines } = result.violations;
+  const totalViolations =
+    layer.length +
+    cycles.length +
+    fileSize.length +
+    testFileSize.length +
+    staleTestFileLines.length;
 
   if (totalViolations === 0) {
     lines.push(
-      `[check:arch] OK — scanned ${result.scannedFiles} production file(s); 0 layer violations, 0 new import cycles, 0 file-size violations (cap: ${result.maxFileLines} lines).`,
+      `[check:arch] OK — scanned ${result.scannedFiles} production file(s) and ${result.scannedTestFiles} test file(s); 0 layer violations, 0 new import cycles, 0 file-size violations (cap: ${result.maxFileLines} lines), 0 test-file-size violations (cap: ${result.maxTestFileLines} lines), 0 stale test baseline entries.`,
     );
   } else {
     lines.push(
-      `[check:arch] FAILED — ${layer.length} layer violation(s), ${cycles.length} new import cycle(s), ${fileSize.length} file-size violation(s):`,
+      `[check:arch] FAILED — ${layer.length} layer violation(s), ${cycles.length} new import cycle(s), ${fileSize.length} file-size violation(s), ${testFileSize.length} test-file-size violation(s), ${staleTestFileLines.length} stale testFileLines entry(ies):`,
     );
     if (layer.length > 0) {
       lines.push("", "Layer import violations:");
@@ -546,6 +648,36 @@ export function formatAuditReport(result) {
           ? `grandfathered baseline: ${v.limit}, default cap: ${v.defaultLimit}`
           : `cap: ${v.limit}`;
         lines.push(`  ${v.file}: ${v.lines} lines (${suffix})`);
+      }
+    }
+    if (testFileSize.length > 0) {
+      lines.push("", "Test file-size ceiling violations:");
+      for (const v of testFileSize) {
+        const suffix = v.isGrandfathered
+          ? `grandfathered baseline: ${v.limit}, default cap: ${v.defaultLimit} — place new tests in a separate file`
+          : `cap: ${v.limit} — split tests into a focused file`;
+        lines.push(`  ${v.file}: ${v.lines} lines (${suffix})`);
+      }
+    }
+    if (staleTestFileLines.length > 0) {
+      lines.push(
+        "",
+        "Stale testFileLines baseline entries (update scripts/architecture-baseline.json):",
+      );
+      for (const item of staleTestFileLines) {
+        if (item.reason === "deleted") {
+          lines.push(
+            `  testFileLines: remove "${item.file}" (file deleted, was ${item.baselineLimit})`,
+          );
+        } else if (item.action === "remove") {
+          lines.push(
+            `  testFileLines: remove "${item.file}" (now ${item.currentLines} lines <= ${result.maxTestFileLines}, was ${item.baselineLimit})`,
+          );
+        } else {
+          lines.push(
+            `  testFileLines: lower "${item.file}" from ${item.baselineLimit} to ${item.suggestedLimit}`,
+          );
+        }
       }
     }
   }

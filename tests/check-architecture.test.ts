@@ -7,6 +7,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import {
   auditArchitecture,
   classifyLayer,
+  DEFAULT_MAX_TEST_FILE_LINES,
   findStronglyConnectedComponents,
   formatAuditReport,
   parseCliArgs,
@@ -36,7 +37,7 @@ function createFixtureProject(
         "@/*": ["./src/*"],
       },
     },
-    include: ["src", "server", "shared", "tests"],
+    include: ["src", "server", "shared", "tests", "e2e"],
   };
   writeFileSync(join(dir, "tsconfig.json"), JSON.stringify(tsconfig, null, 2), "utf8");
 
@@ -86,10 +87,14 @@ describe("check-architecture", () => {
     const result = auditArchitecture({ rootDir: REPO_ROOT });
     expect(result.ok).toBe(true);
     expect(result.scannedFiles).toBeGreaterThan(0);
+    expect(result.scannedTestFiles).toBeGreaterThan(0);
+    expect(result.maxTestFileLines).toBe(DEFAULT_MAX_TEST_FILE_LINES);
     expect(result.violations).toEqual({
       layer: [],
       cycles: [],
       fileSize: [],
+      testFileSize: [],
+      staleTestFileLines: [],
     });
     expect(result.ratchetOpportunities).toEqual({
       fileSizes: [],
@@ -326,9 +331,167 @@ describe("check-architecture", () => {
     expect(report).toContain('remove "src/ui/grandfatheredClean.ts"');
   });
 
-  it("exits 0 when clean, exits 1 on violation, and emits valid JSON with --json", () => {
+  it("enforces the 1,500-line test file ceiling across all roots and extensions while excluding tests from layer and cycle checks", () => {
+    const fixtureDir = createFixtureProject(
+      {
+        "src/engine/core.ts": "export const core = 1;\n",
+        "src/ui/view.ts": 'import { core } from "@/engine/core";\nexport const view = core + 1;\n',
+        "src/engine/ok.test.ts": makeLines(1500),
+        "src/ui/tooBig.test.tsx": makeLines(1501),
+        "server/api.spec.ts": makeLines(1501),
+        "shared/utils.spec.tsx": makeLines(1200),
+        "tests/integration.test.ts": makeLines(1501),
+        "e2e/smoke.spec.ts": makeLines(1501),
+        // Test file with cross-layer imports and mutual import with another test file
+        "shared/crossLayer.spec.ts": [
+          'import { core } from "../src/engine/core";',
+          'import { view } from "../src/ui/view";',
+          'import { other } from "./cyclePeer.test";',
+          "export const check = () => core + view + other;",
+        ].join("\n"),
+        "shared/cyclePeer.test.ts": [
+          'import { check } from "./crossLayer.spec";',
+          "export const other = typeof check === 'function' ? 1 : 0;",
+        ].join("\n"),
+      },
+      { includeServerTsconfig: true },
+    );
+
+    const result = auditArchitecture({ rootDir: fixtureDir });
+    expect(result.ok).toBe(false);
+    expect(result.scannedFiles).toBe(2);
+    expect(result.scannedTestFiles).toBe(8);
+    expect(result.maxTestFileLines).toBe(1500);
+    expect(result.violations.layer).toEqual([]);
+    expect(result.violations.cycles).toEqual([]);
+    expect(result.violations.fileSize).toEqual([]);
+    expect(result.violations.staleTestFileLines).toEqual([]);
+    expect(result.violations.testFileSize).toEqual([
+      {
+        file: "e2e/smoke.spec.ts",
+        lines: 1501,
+        limit: 1500,
+        defaultLimit: 1500,
+        isGrandfathered: false,
+      },
+      {
+        file: "server/api.spec.ts",
+        lines: 1501,
+        limit: 1500,
+        defaultLimit: 1500,
+        isGrandfathered: false,
+      },
+      {
+        file: "src/ui/tooBig.test.tsx",
+        lines: 1501,
+        limit: 1500,
+        defaultLimit: 1500,
+        isGrandfathered: false,
+      },
+      {
+        file: "tests/integration.test.ts",
+        lines: 1501,
+        limit: 1500,
+        defaultLimit: 1500,
+        isGrandfathered: false,
+      },
+    ]);
+
+    const report = formatAuditReport(result);
+    expect(report).toContain("4 test-file-size violation(s)");
+    expect(report).toContain(
+      "e2e/smoke.spec.ts: 1501 lines (cap: 1500 — split tests into a focused file)",
+    );
+    expect(report).toContain(
+      "src/ui/tooBig.test.tsx: 1501 lines (cap: 1500 — split tests into a focused file)",
+    );
+  });
+
+  it("fails on grandfathered test file growth and on stale/shrunk/deleted testFileLines baseline entries", () => {
+    const fixtureDir = createFixtureProject({
+      "src/engine/core.ts": "export const core = 1;\n",
+      "src/ui/grandfatheredExact.test.ts": makeLines(1700),
+      "src/ui/grandfatheredGrew.test.ts": makeLines(1801),
+      "src/ui/grandfatheredShrank.test.ts": makeLines(1620),
+      "src/ui/grandfatheredBelowCap.test.ts": makeLines(1500),
+      "scripts/architecture-baseline.json": JSON.stringify(
+        {
+          maxFileLines: 800,
+          fileSizes: {},
+          maxTestFileLines: 1500,
+          testFileLines: {
+            "src/ui/grandfatheredExact.test.ts": 1700,
+            "src/ui/grandfatheredGrew.test.ts": 1800,
+            "src/ui/grandfatheredShrank.test.ts": 1900,
+            "src/ui/grandfatheredBelowCap.test.ts": 1650,
+            "server/deletedSuite.test.ts": 2100,
+          },
+          cycles: [],
+          layerViolations: [],
+        },
+        null,
+        2,
+      ),
+    });
+
+    const result = auditArchitecture({ rootDir: fixtureDir });
+    expect(result.ok).toBe(false);
+    expect(result.violations.testFileSize).toEqual([
+      {
+        file: "src/ui/grandfatheredGrew.test.ts",
+        lines: 1801,
+        limit: 1800,
+        defaultLimit: 1500,
+        isGrandfathered: true,
+      },
+    ]);
+    expect(result.violations.staleTestFileLines).toEqual([
+      {
+        file: "server/deletedSuite.test.ts",
+        currentLines: 0,
+        baselineLimit: 2100,
+        action: "remove",
+        suggestedLimit: null,
+        reason: "deleted",
+      },
+      {
+        file: "src/ui/grandfatheredBelowCap.test.ts",
+        currentLines: 1500,
+        baselineLimit: 1650,
+        action: "remove",
+        suggestedLimit: null,
+        reason: "below-cap",
+      },
+      {
+        file: "src/ui/grandfatheredShrank.test.ts",
+        currentLines: 1620,
+        baselineLimit: 1900,
+        action: "lower",
+        suggestedLimit: 1620,
+        reason: "shrunk",
+      },
+    ]);
+
+    const report = formatAuditReport(result);
+    expect(report).toContain("1 test-file-size violation(s), 3 stale testFileLines entry(ies)");
+    expect(report).toContain(
+      "src/ui/grandfatheredGrew.test.ts: 1801 lines (grandfathered baseline: 1800, default cap: 1500 — place new tests in a separate file)",
+    );
+    expect(report).toContain(
+      'testFileLines: remove "server/deletedSuite.test.ts" (file deleted, was 2100)',
+    );
+    expect(report).toContain(
+      'testFileLines: remove "src/ui/grandfatheredBelowCap.test.ts" (now 1500 lines <= 1500, was 1650)',
+    );
+    expect(report).toContain(
+      'testFileLines: lower "src/ui/grandfatheredShrank.test.ts" from 1900 to 1620',
+    );
+  });
+
+  it("exits 0 when clean, exits 1 on violation or stale testFileLines, and emits valid JSON with --json", () => {
     const cleanDir = createFixtureProject({
       "src/engine/clean.ts": "export const value = 42;\n",
+      "src/engine/clean.test.ts": makeLines(100),
     });
     const passRun = spawnSync(process.execPath, [SCRIPT_PATH, "--root", cleanDir, "--json"], {
       encoding: "utf8",
@@ -336,7 +499,15 @@ describe("check-architecture", () => {
     expect(passRun.status).toBe(0);
     const passJson = JSON.parse(passRun.stdout);
     expect(passJson.ok).toBe(true);
-    expect(passJson.violations).toEqual({ layer: [], cycles: [], fileSize: [] });
+    expect(passJson.scannedTestFiles).toBe(1);
+    expect(passJson.maxTestFileLines).toBe(1500);
+    expect(passJson.violations).toEqual({
+      layer: [],
+      cycles: [],
+      fileSize: [],
+      testFileSize: [],
+      staleTestFileLines: [],
+    });
 
     const failingDir = createFixtureProject({
       "src/network/store.ts": "export const store = 1;\n",
@@ -354,6 +525,44 @@ describe("check-architecture", () => {
       target: "src/network/store.ts",
       rule: "src/engine -> src/network",
     });
+
+    const staleTestBaselineDir = createFixtureProject({
+      "src/engine/clean.ts": "export const value = 42;\n",
+      "src/engine/shrunk.test.ts": makeLines(1550),
+      "scripts/architecture-baseline.json": JSON.stringify(
+        {
+          maxFileLines: 800,
+          fileSizes: {},
+          maxTestFileLines: 1500,
+          testFileLines: {
+            "src/engine/shrunk.test.ts": 1700,
+          },
+          cycles: [],
+          layerViolations: [],
+        },
+        null,
+        2,
+      ),
+    });
+    const staleRun = spawnSync(
+      process.execPath,
+      [SCRIPT_PATH, "--root", staleTestBaselineDir, "--json"],
+      { encoding: "utf8" },
+    );
+    expect(staleRun.status).toBe(1);
+    const staleJson = JSON.parse(staleRun.stdout);
+    expect(staleJson.ok).toBe(false);
+    expect(staleJson.violations.testFileSize).toEqual([]);
+    expect(staleJson.violations.staleTestFileLines).toEqual([
+      {
+        file: "src/engine/shrunk.test.ts",
+        currentLines: 1550,
+        baselineLimit: 1700,
+        action: "lower",
+        suggestedLimit: 1550,
+        reason: "shrunk",
+      },
+    ]);
   });
 
   it("parses CLI arguments and rejects unknown flags", () => {
