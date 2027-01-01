@@ -160,6 +160,7 @@ interface ScreenRouterDeps {
   ensureHostPlayer: (targetRoom: RoomState, enabled: boolean, rawNick: string) => void;
   startRound: (targetRound?: number) => void;
   recordHostSubmission: (playerId: string, targetRound: number, rawGuess: string) => void;
+  returnPlayerFromAfk?: (playerId: string) => boolean;
   finalizeRound: (options?: { flushPendingBots?: boolean; allowRetry?: boolean }) => Promise<void>;
   retryFinalizeRound: () => void;
   skipFailedRound: () => void;
@@ -246,6 +247,7 @@ export function createScreenRouter(deps: ScreenRouterDeps) {
     ensureHostPlayer,
     startRound,
     recordHostSubmission,
+    returnPlayerFromAfk,
     finalizeRound,
     retryFinalizeRound,
     skipFailedRound,
@@ -828,6 +830,20 @@ export function createScreenRouter(deps: ScreenRouterDeps) {
             skipFailedRound();
           },
           onClaimSeat: () => claimOpenSeat(),
+          onReturnFromAfk: () => {
+            if (!state.room) return false;
+            if (state.role === "host" && state.localPlayerId) {
+              return returnPlayerFromAfk?.(state.localPlayerId) ?? false;
+            }
+            if (state.role === "player" && state.clientTransport) {
+              const sent = state.clientTransport.returnFromAfk?.() ?? false;
+              if (!sent) {
+                showToast(t("input.awayReturnFailed"));
+              }
+              return sent;
+            }
+            return false;
+          },
           onKickPlayer: (pid) => kickPlayerFromRoom(pid),
         },
         {

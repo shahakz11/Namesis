@@ -10,6 +10,7 @@ import {
 import { createNameDatabase } from "./database";
 import { createRoomState } from "./room";
 import {
+  applyRoundResultsToRoom,
   computeMostConsistent,
   computePodium,
   computeRarityPct,
@@ -1623,6 +1624,121 @@ describe("scoring", () => {
       expect(usDailyHe.trim().split("\n").pop()).toBe(
         "https://namesis.app/?daily=2026-03-15&c=US&target=500&lang=he",
       );
+    });
+  });
+
+  describe("applyRoundResultsToRoom AFK benching", () => {
+    const makeNoSubResult = (playerId: string, nickname: string) => ({
+      playerId,
+      nickname,
+      submittedName: "",
+      canonicalName: "",
+      count: 0,
+      status: "no_submission" as const,
+      rank: null,
+      basePoints: 0,
+      rarityBonus: 0,
+      points: 0,
+      rarityTier: null,
+      rarityPct: 0,
+      source: "none" as const,
+    });
+
+    const makeSubmittedResult = (
+      playerId: string,
+      nickname: string,
+      status: "valid" | "duplicate" | "invalid_constraint" | "not_found" = "valid",
+    ) => ({
+      playerId,
+      nickname,
+      submittedName: "נועה",
+      canonicalName: status === "valid" ? "נועה" : "",
+      count: status === "valid" ? 250 : 0,
+      status,
+      rank: status === "valid" ? 1 : null,
+      basePoints: status === "valid" ? 100 : 0,
+      rarityBonus: 0,
+      points: status === "valid" ? 100 : 0,
+      rarityTier: status === "valid" ? ("very_rare" as const) : null,
+      rarityPct: status === "valid" ? 75 : 0,
+      source: "local_db" as const,
+    });
+
+    it("increments consecutiveMissedRounds on no_submission, auto-benches at 2 misses, and resets on any submission", () => {
+      const room = createRoomState("AFK01", { hostPlays: true });
+      room.players = {
+        p_active: makePlayer({ id: "p_active", nickname: "Maya", score: 100 }),
+        p_idle: makePlayer({ id: "p_idle", nickname: "Dan", score: 420 }),
+      };
+
+      // Miss #1: consecutiveMissedRounds -> 1, not benched yet
+      const benchedR1 = applyRoundResultsToRoom(room, 1, [
+        makeSubmittedResult("p_active", "Maya", "valid"),
+        makeNoSubResult("p_idle", "Dan"),
+      ]);
+      expect(benchedR1).toEqual([]);
+      expect(room.players["p_idle"]?.consecutiveMissedRounds).toBe(1);
+      expect(room.players["p_idle"]?.isAfkBenched).toBeFalsy();
+      expect(room.players["p_idle"]?.score).toBe(420);
+
+      // Miss #2: consecutiveMissedRounds -> 2, auto-benched and returned once
+      const benchedR2 = applyRoundResultsToRoom(room, 2, [
+        makeSubmittedResult("p_active", "Maya", "valid"),
+        makeNoSubResult("p_idle", "Dan"),
+      ]);
+      expect(benchedR2).toEqual(["p_idle"]);
+      expect(room.players["p_idle"]?.consecutiveMissedRounds).toBe(2);
+      expect(room.players["p_idle"]?.isAfkBenched).toBe(true);
+      expect(room.players["p_idle"]?.score).toBe(420);
+
+      // Miss #3 while already benched: stays benched, not re-reported as newly benched
+      const benchedR3 = applyRoundResultsToRoom(room, 3, [
+        makeSubmittedResult("p_active", "Maya", "valid"),
+        makeNoSubResult("p_idle", "Dan"),
+      ]);
+      expect(benchedR3).toEqual([]);
+      expect(room.players["p_idle"]?.consecutiveMissedRounds).toBe(3);
+      expect(room.players["p_idle"]?.isAfkBenched).toBe(true);
+
+      // Submitting even a non-scoring guess (e.g. not_found) resets streak and unbenches
+      const benchedR4 = applyRoundResultsToRoom(room, 4, [
+        makeSubmittedResult("p_active", "Maya", "valid"),
+        makeSubmittedResult("p_idle", "Dan", "not_found"),
+      ]);
+      expect(benchedR4).toEqual([]);
+      expect(room.players["p_idle"]?.consecutiveMissedRounds).toBe(0);
+      expect(room.players["p_idle"]?.isAfkBenched).toBe(false);
+    });
+
+    it("never auto-benches bots, disconnected players, non-playing hosts, or solo/Daily sessions", () => {
+      const room = createRoomState("AFK02", { hostPlays: false });
+      room.players = {
+        bot_1: makePlayer({ id: "bot_1", nickname: "Bot", isBot: true }),
+        p_dc: makePlayer({ id: "p_dc", nickname: "Offline", connected: false }),
+        host_AFK02: makePlayer({ id: "host_AFK02", nickname: "Host", isHost: true }),
+        p_human: makePlayer({ id: "p_human", nickname: "SoloHuman" }),
+      };
+
+      const roundRes = [
+        makeNoSubResult("bot_1", "Bot"),
+        makeNoSubResult("p_dc", "Offline"),
+        makeNoSubResult("host_AFK02", "Host"),
+        makeNoSubResult("p_human", "SoloHuman"),
+      ];
+
+      // Solo/Daily session skips AFK benching completely
+      expect(applyRoundResultsToRoom(room, 1, roundRes, { skipAfkBenching: true })).toEqual([]);
+      expect(applyRoundResultsToRoom(room, 2, roundRes, { skipAfkBenching: true })).toEqual([]);
+      expect(room.players["p_human"]?.isAfkBenched).toBeFalsy();
+      expect(room.players["p_human"]?.consecutiveMissedRounds).toBeUndefined();
+
+      // Multiplayer mode benches connected human after 2 misses, never bot/dc/non-playing host
+      expect(applyRoundResultsToRoom(room, 3, roundRes)).toEqual([]);
+      expect(applyRoundResultsToRoom(room, 4, roundRes)).toEqual(["p_human"]);
+      expect(room.players["p_human"]?.isAfkBenched).toBe(true);
+      expect(room.players["bot_1"]?.isAfkBenched).toBeFalsy();
+      expect(room.players["p_dc"]?.isAfkBenched).toBeFalsy();
+      expect(room.players["host_AFK02"]?.isAfkBenched).toBeFalsy();
     });
   });
 });
