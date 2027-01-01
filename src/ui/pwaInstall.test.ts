@@ -8,6 +8,7 @@ import {
 import {
   isPwaInstallPromptInCooldown,
   loadPwaInstallDismissedAt,
+  markHowToPlaySeen,
   savePwaInstallDismissedAt,
 } from "@/network/storage";
 import { mountNamesisApp } from "./app";
@@ -649,6 +650,7 @@ describe("createPwaInstallController", () => {
 describe("Home, Podium, iOS guide modal, and app integration", () => {
   beforeEach(() => {
     window.localStorage.clear();
+    markHowToPlaySeen();
     resetI18nForTests();
     document.body.innerHTML = "";
   });

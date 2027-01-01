@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { getDailyDateKey, getDailyPuzzleNumber } from "@/engine/daily";
 import { createRoomState } from "@/engine/room";
 import { resetI18nForTests, setLocale } from "@/i18n";
+import { markHowToPlaySeen } from "@/network/storage";
 import type { Player, RoomState } from "@/types";
 import { mountNamesisApp } from "./app";
 import { openHostShortcutsModal } from "./modals";
@@ -79,6 +80,7 @@ function makeInputCallbacks() {
 describe("Daily Challenge input badge and locked timer controls", () => {
   beforeEach(async () => {
     window.localStorage.clear();
+    markHowToPlaySeen();
     resetI18nForTests();
     await setLocale("en");
   });

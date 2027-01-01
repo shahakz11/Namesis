@@ -15,6 +15,7 @@ import {
   getEffectiveDailyStreak,
   loadDailyChallengeState,
   loadPlayerProfile,
+  markHowToPlaySeen,
 } from "@/network/storage";
 import {
   buildDailyChallengeUrl,
@@ -45,6 +46,7 @@ interface OpenDeferredModalOptions<T> {
   reopenForLocale?: () => void;
   preserveSoloPauseOnReplace?: boolean;
   getErrorMessage: () => string;
+  suppressErrorToast?: boolean;
 }
 
 interface ModalLaunchersDeps {
@@ -60,6 +62,7 @@ interface ModalLaunchersDeps {
   getPreferredNickname: () => string;
   setPreferredAvatar: (avatar: PlayerAvatar) => void;
   syncHomeScreenIfMounted: () => void;
+  isOnHomeScreen?: () => boolean;
   startDailyChallengeSession: (country: GameCountry, targetDateKey?: string) => void;
   getShortcutsContext: () => ShortcutsContext;
   isFullscreenSupported: () => boolean;
@@ -82,7 +85,7 @@ interface ModalLaunchersController {
   closeShortcutsModalIfOpen: () => void;
   closeIosInstallGuideIfOpen: () => void;
   reopenActiveModalForLocaleIfNeeded: () => boolean;
-  openHowToPlayModalForCurrentContext: () => void;
+  openHowToPlayModalForCurrentContext: (options?: { automatic?: boolean }) => void;
   openShortcutsModalForCurrentContext: () => void;
   toggleShortcutsModal: () => void;
   handleInstallAction: () => void;
@@ -177,7 +180,9 @@ export function createModalLaunchers(deps: ModalLaunchersDeps): ModalLaunchersCo
           if (activeModal === null) {
             releaseModalOwnedSoloPauseIfNeeded();
           }
-          showToast(modalOptions.getErrorMessage());
+          if (!modalOptions.suppressErrorToast) {
+            showToast(modalOptions.getErrorMessage());
+          }
         }
       },
     );
@@ -238,15 +243,22 @@ export function createModalLaunchers(deps: ModalLaunchersDeps): ModalLaunchersCo
     return true;
   };
 
-  const openHowToPlayModalForCurrentContext = (): void => {
+  const openHowToPlayModalForCurrentContext = (options?: { automatic?: boolean }): void => {
+    const isAutomatic = Boolean(options?.automatic);
     openDeferredModal({
       loader: howToPlayModalLoader,
+      guard: isAutomatic
+        ? () => (deps.isOnHomeScreen?.() ?? true) && activeModal === null
+        : undefined,
       preserveSoloPauseOnReplace: true,
+      suppressErrorToast: isAutomatic,
       open: (mod) => {
+        markHowToPlaySeen();
         const roundTimer = prepareRoundTimerForInGameModal();
         return mod.openHowToPlayModal(
           modalRoot,
           () => {
+            markHowToPlaySeen();
             clearActiveModalState();
             releaseModalOwnedSoloPauseIfNeeded();
           },
@@ -254,7 +266,7 @@ export function createModalLaunchers(deps: ModalLaunchersDeps): ModalLaunchersCo
           roundTimer ? { roundTimer } : undefined,
         );
       },
-      reopenForLocale: openHowToPlayModalForCurrentContext,
+      reopenForLocale: () => openHowToPlayModalForCurrentContext(),
       getErrorMessage: () => t("nav.helpErr"),
     });
   };

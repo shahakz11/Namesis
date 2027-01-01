@@ -63,6 +63,8 @@ import {
   clearHostSession,
   clearHostSettings,
   clearPlayerSession,
+  hasPriorGameplayHistory,
+  hasSeenHowToPlay,
   loadHomeCountry,
   loadHostSession,
   loadHostSettings,
@@ -71,6 +73,7 @@ import {
   loadPlayerSession,
   loadSoloCareerStats,
   loadUiLanguage,
+  markHowToPlaySeen,
   recordSoloGameResult,
   type SoloCareerStats,
   saveHomeCountry,
@@ -82,6 +85,11 @@ import {
   saveSoloCareerStats,
   saveUiLanguage,
 } from "./storage";
+import {
+  DAILY_CHALLENGE_STORAGE_KEY,
+  getDailyChallengeStorageKey,
+  HOW_TO_PLAY_SEEN_STORAGE_KEY,
+} from "./storageKeys";
 import { createTransportDiagnosticBus } from "./transportHelpers";
 import {
   buildCountryShareUrl,
@@ -8883,6 +8891,70 @@ describe("network module", () => {
 
       client.dispose();
       host.dispose();
+    });
+  });
+
+  describe("First-visit How to Play onboarding & returning-player storage helpers", () => {
+    beforeEach(() => {
+      localStorage.clear();
+      sessionStorage.clear();
+    });
+
+    afterEach(() => {
+      vi.restoreAllMocks();
+      localStorage.clear();
+      sessionStorage.clear();
+    });
+
+    it("persists and reads the How to Play seen flag safely", () => {
+      expect(HOW_TO_PLAY_SEEN_STORAGE_KEY).toBe("namesis_how_to_play_seen_v1");
+      expect(hasSeenHowToPlay()).toBe(false);
+
+      expect(markHowToPlaySeen()).toBe(true);
+      expect(localStorage.getItem(HOW_TO_PLAY_SEEN_STORAGE_KEY)).toBe("1");
+      expect(hasSeenHowToPlay()).toBe(true);
+    });
+
+    it("detects returning-player history across Solo stats, Daily state, sessions, and profile keys", () => {
+      expect(hasPriorGameplayHistory()).toBe(false);
+
+      const historyKeys = [
+        SOLO_CAREER_STATS_STORAGE_KEY,
+        getSoloCareerStatsStorageKey("IL"),
+        getSoloCareerStatsStorageKey("US"),
+        DAILY_CHALLENGE_STORAGE_KEY,
+        getDailyChallengeStorageKey("IL"),
+        getDailyChallengeStorageKey("US"),
+        PLAYER_SESSION_STORAGE_KEY,
+        HOST_SESSION_STORAGE_KEY,
+        PLAYER_PROFILE_STORAGE_KEY,
+      ];
+
+      for (const key of historyKeys) {
+        localStorage.clear();
+        expect(hasPriorGameplayHistory()).toBe(false);
+        localStorage.setItem(key, '{"version":1}');
+        expect(hasPriorGameplayHistory()).toBe(true);
+      }
+    });
+
+    it("handles blocked or unavailable localStorage gracefully without throwing", () => {
+      const origDesc = Object.getOwnPropertyDescriptor(window, "localStorage");
+      Object.defineProperty(window, "localStorage", {
+        configurable: true,
+        get() {
+          throw new DOMException("Storage blocked", "SecurityError");
+        },
+      });
+      try {
+        expect(hasSeenHowToPlay()).toBe(false);
+        expect(markHowToPlaySeen()).toBe(false);
+        expect(hasPriorGameplayHistory()).toBe(false);
+      } finally {
+        if (origDesc) {
+          Object.defineProperty(window, "localStorage", origDesc);
+        }
+      }
     });
   });
 });

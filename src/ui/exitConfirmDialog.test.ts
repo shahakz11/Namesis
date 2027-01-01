@@ -20,6 +20,7 @@ import * as hostTransport from "@/network/hostTransport";
 import {
   loadHostSession,
   loadPlayerSession,
+  markHowToPlaySeen,
   saveHostSession,
   savePlayerSession,
 } from "@/network/storage";
@@ -139,6 +140,7 @@ describe("Core bundled exit confirmation dialog and direct screen recovery exit"
     window.history.replaceState({}, "", "/");
     localStorage.clear();
     sessionStorage.clear();
+    markHowToPlaySeen();
     resetI18nForTests();
     registerHeCatalog(deferredHeCatalog);
     resetLoadedDeferredModules();

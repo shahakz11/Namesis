@@ -8,6 +8,7 @@ import {
   type SoundController,
 } from "@/audio";
 import { resetI18nForTests, setLocale } from "@/i18n";
+import { markHowToPlaySeen } from "@/network/storage";
 import { mountNamesisApp } from "./app";
 import { audioLoader } from "./loaders/engineLoaders";
 
@@ -80,6 +81,7 @@ describe("Floating Dual-Channel Audio Popover & Host/Solo Music Phase Wiring", (
     stopMusicCallCount = 0;
     localStorage.clear();
     sessionStorage.clear();
+    markHowToPlaySeen();
     window.history.replaceState({}, "", "/");
     resetI18nForTests();
     root = document.createElement("div");

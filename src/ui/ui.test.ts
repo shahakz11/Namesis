@@ -48,6 +48,7 @@ import {
   loadPlayerProfile,
   loadPlayerSession,
   loadSoloCareerStats,
+  markHowToPlaySeen,
   recordDailyChallengeResult,
   saveHostSession,
   saveHostSettings,
@@ -326,6 +327,7 @@ const onTestEscape = (ev: KeyboardEvent): void => {
 beforeEach(() => {
   if (typeof window !== "undefined") {
     window.scrollTo = vi.fn();
+    markHowToPlaySeen();
   }
   const dialogProto = HTMLDialogElement.prototype as HTMLDialogElement & {
     showModal?: () => void;
@@ -6692,6 +6694,7 @@ describe("WCAG 2.2 AA & Hebrew ARIA Remediation", () => {
     window.history.replaceState({}, "", "/");
     localStorage.clear();
     sessionStorage.clear();
+    markHowToPlaySeen();
   });
 
   afterEach(() => {
@@ -7362,6 +7365,7 @@ describe("Context-aware Solo exit, Party upgrade, and host copy", () => {
     window.history.replaceState({}, "", "/");
     localStorage.clear();
     sessionStorage.clear();
+    markHowToPlaySeen();
     root = document.createElement("div");
     document.body.appendChild(root);
   });
@@ -8402,6 +8406,7 @@ describe("Accessibility: Skip Link, Semantic h1 Headings & Route-Change Focus", 
     window.history.replaceState({}, "", "/");
     localStorage.clear();
     sessionStorage.clear();
+    markHowToPlaySeen();
     root = document.createElement("div");
     document.body.appendChild(root);
   });
@@ -14673,6 +14678,7 @@ describe("Solo Input Screen: Simplified Progress Card & Personal Time Controls",
   beforeEach(() => {
     localStorage.clear();
     sessionStorage.clear();
+    markHowToPlaySeen();
     root = document.createElement("div");
     document.body.replaceChildren(root);
     vi.clearAllMocks();
@@ -16810,6 +16816,7 @@ describe("RTL bidi isolation, Hebrew singular counts, and mobile nickname placeh
     document.body.replaceChildren(root);
     localStorage.clear();
     sessionStorage.clear();
+    markHowToPlaySeen();
     window.history.replaceState({}, "", "/");
   });
 
@@ -18576,6 +18583,7 @@ describe("Status overlay landmarks and heading hierarchy (WCAG 2.2 SC 1.3.1)", (
     window.history.replaceState({}, "", "/");
     localStorage.clear();
     sessionStorage.clear();
+    markHowToPlaySeen();
     root = document.createElement("div");
     document.body.innerHTML = "";
     document.body.appendChild(root);
@@ -26343,6 +26351,7 @@ describe("topNav fullscreen presentation toggle", () => {
   beforeEach(() => {
     localStorage.clear();
     sessionStorage.clear();
+    markHowToPlaySeen();
     history.replaceState({}, "", "/");
     resetI18nForTests();
     root = document.createElement("div");

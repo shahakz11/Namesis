@@ -4,6 +4,7 @@ import { createServer } from "node:net";
 import { resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { expect, type Page, test } from "@playwright/test";
+import { markHowToPlaySeen } from "./helpers";
 
 const REPO_ROOT = resolve(import.meta.dirname, "..");
 const DIST_INDEX = resolve(REPO_ROOT, "dist", "index.html");
@@ -331,6 +332,7 @@ test.describe("Offline PWA reload E2E", () => {
     const context = await browser.newContext({
       serviceWorkers: "allow",
     });
+    await markHowToPlaySeen(context);
     const page = await context.newPage();
 
     const pageErrors: string[] = [];
@@ -569,6 +571,7 @@ test.describe("Offline PWA reload E2E", () => {
         serviceWorkers: "allow",
         locale,
       });
+      await markHowToPlaySeen(context);
       await context.addInitScript(() => {
         Object.defineProperty(navigator, "connection", {
           configurable: true,
@@ -615,6 +618,7 @@ test.describe("Offline PWA reload E2E", () => {
       serviceWorkers: "allow",
       locale: "en-US",
     });
+    await markHowToPlaySeen(context);
     const page = await context.newPage();
 
     const pageErrors: string[] = [];

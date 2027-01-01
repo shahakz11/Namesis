@@ -1,4 +1,5 @@
 import { type BrowserContext, expect, type Page, test } from "@playwright/test";
+import { markHowToPlaySeen } from "./helpers";
 
 interface RelayCallRecord {
   readonly action: string;
@@ -71,6 +72,7 @@ test.describe("HTTP relay multiplayer room synchronization", () => {
       permissions: ["clipboard-read", "clipboard-write"],
     });
     const playerContext: BrowserContext = await browser.newContext();
+    await Promise.all([markHowToPlaySeen(hostContext), markHowToPlaySeen(playerContext)]);
 
     const pageErrors: string[] = [];
 

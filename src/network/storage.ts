@@ -18,6 +18,7 @@ import {
   type CountryCode,
   DEFAULT_COUNTRY_CODE,
   DEFAULT_GAME_SETTINGS,
+  GAME_COUNTRIES,
   type GameCountry,
   type GameSettings,
   getOwnRecordValue,
@@ -45,6 +46,7 @@ import {
   HOME_COUNTRY_STORAGE_KEY,
   HOST_SESSION_STORAGE_KEY,
   HOST_SETTINGS_STORAGE_KEY,
+  HOW_TO_PLAY_SEEN_STORAGE_KEY,
   PLAYER_AVATAR_STORAGE_KEY,
   PLAYER_PROFILE_STORAGE_KEY,
   PLAYER_SESSION_STORAGE_KEY,
@@ -1232,6 +1234,53 @@ export function loadHideRoomCodePreference(): boolean {
 export function saveHideRoomCodePreference(enabled: boolean): boolean {
   const storage = getBrowserStorage("localStorage");
   return writeStorageItem(storage, STREAMER_MODE_STORAGE_KEY, enabled ? "true" : "false");
+}
+
+/**
+ * Safely reads whether the player has already seen the How to Play onboarding modal
+ * from `localStorage`. Defaults to `false` when unset or storage is unavailable.
+ */
+export function hasSeenHowToPlay(): boolean {
+  const storage = getBrowserStorage("localStorage");
+  const raw = readStorageItem(storage, HOW_TO_PLAY_SEEN_STORAGE_KEY);
+  return raw === "1" || raw === "true";
+}
+
+/**
+ * Safely records in `localStorage` that the player has seen the How to Play modal,
+ * guarding against private-browsing and quota errors.
+ */
+export function markHowToPlaySeen(): boolean {
+  const storage = getBrowserStorage("localStorage");
+  return writeStorageItem(storage, HOW_TO_PLAY_SEEN_STORAGE_KEY, "1");
+}
+
+/**
+ * Detects whether the current browser has prior Namesis gameplay history in `localStorage`
+ * (Solo career stats, Daily Challenge state, active player/host session, or saved profile),
+ * so returning players are not interrupted by first-visit onboarding.
+ */
+export function hasPriorGameplayHistory(): boolean {
+  const storage = getBrowserStorage("localStorage");
+  if (!storage) {
+    return false;
+  }
+
+  const historyKeys: string[] = [
+    SOLO_CAREER_STATS_STORAGE_KEY,
+    DAILY_CHALLENGE_STORAGE_KEY,
+    PLAYER_SESSION_STORAGE_KEY,
+    HOST_SESSION_STORAGE_KEY,
+    PLAYER_PROFILE_STORAGE_KEY,
+  ];
+  for (const country of GAME_COUNTRIES) {
+    historyKeys.push(getSoloCareerStatsStorageKey(country), getDailyChallengeStorageKey(country));
+  }
+
+  return historyKeys.some((key) => {
+    const raw = readStorageItem(storage, key);
+    return raw !== null && raw.trim().length > 0;
+  });
 }
 
 export {
