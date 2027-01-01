@@ -7,7 +7,7 @@ import {
   COUNTRY_DATASET_LIST,
   COUNTRY_DATASET_MANIFEST,
   getCountryDatasetAssetMatchers,
-  getCountryDatasetCacheName,
+  SHARED_DATASET_CACHE_NAME,
 } from "@/data/countryDatasetManifest";
 import { getLoadedNamesDb, getLoadedNamesTable } from "@/data/namesStore";
 import { getLocale, type UiLocale } from "@/i18n";
@@ -17,7 +17,6 @@ import { isSaveDataEnabled } from "./saveData";
 
 const OFFLINE_PACK_CACHE_PREFIX = "namesis-offline-pack-";
 export const OFFLINE_PACK_MANIFEST_URL = "/offline-pack.json";
-export const US_NAMES_DB_CACHE_NAME = getCountryDatasetCacheName("US");
 
 const DEFERRED_HE_CHUNK_PATTERN = /\/assets\/deferredHe-[^/]+\.js$/i;
 const DEFERRED_EN_CHUNK_PATTERN = /\/assets\/deferredEn-[^/]+\.js$/i;
@@ -286,7 +285,7 @@ async function isOnDemandDatasetCachedInStorage(
   country: GameCountry,
   cacheNameOverride?: string,
 ): Promise<boolean> {
-  const cacheName = cacheNameOverride ?? getCountryDatasetCacheName(country);
+  const cacheName = cacheNameOverride ?? SHARED_DATASET_CACHE_NAME;
   const matchers = getCountryDatasetAssetMatchers(COUNTRY_DATASET_MANIFEST[country]);
   const chunkPattern = matchers.chunkPattern;
   const binaryPattern = matchers.binaryPattern ?? matchers.chunkPattern;
