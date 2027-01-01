@@ -21,6 +21,7 @@ import {
   getEffectiveDailyStreak,
   loadDailyChallengeState,
   loadDailyCheckpoint,
+  loadHideRoomCodePreference,
   loadHomeCountry,
   loadHostSession,
   loadHostSettings,
@@ -402,6 +403,9 @@ export function mountNamesisApp(
     isSingleKeyShortcutsEnabled: headerBar.isSingleKeyShortcutsEnabled,
     setSingleKeyShortcutsEnabled: headerBar.setSingleKeyShortcutsEnabled,
     syncHostShortcutsButton: headerBar.syncHostShortcutsButton,
+    getActiveRoundTimerState: () => sessionController?.getActiveRoundTimerState() ?? null,
+    pauseSoloRoundForModal: () => sessionController?.pauseSoloRoundForModal() ?? false,
+    resumeSoloRoundFromModal: () => sessionController?.resumeSoloRoundFromModal() ?? false,
   });
 
   root.append(
@@ -712,6 +716,7 @@ export function mountNamesisApp(
           activeSavedSession?.nickname || preferredNickname || latestProfile.nickname || "",
         initialAvatar: preferredAvatar,
         isDeepLinked,
+        hideRoomCode: loadHideRoomCodePreference(),
         isJoining,
         errorMessage: resolveHomeErrorMessage(),
         errorField: homeErrorField,

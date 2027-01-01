@@ -6,6 +6,7 @@
 import {
   Crown,
   Eye,
+  EyeOff,
   LoaderCircle,
   LogIn,
   RotateCcw,
@@ -21,7 +22,7 @@ import { DEFAULT_PLAYER_AVATAR, type PlayerAvatar, sanitizeRoomCode } from "@/ty
 import { announcePolite } from "../../announcer";
 import { createAvatarControlGroup } from "../../components/avatarControlGroup";
 import { createRecoveryActionButton, createRecoveryBanner } from "../../components/recoveryBanner";
-import { el, icon, setDisabledPreservingFocus, setFieldError } from "../../dom";
+import { el, icon, renderMaskedValue, setDisabledPreservingFocus, setFieldError } from "../../dom";
 import type { HomeJoinErrorField } from "../../sessionTypes";
 
 export interface HomeJoinOptions {
@@ -38,6 +39,7 @@ interface HomeJoinCardOptions {
   initialNickname: string;
   initialAvatar?: PlayerAvatar;
   initialDeepLinked: boolean;
+  hideRoomCode?: boolean;
   initialIsJoining: boolean;
   initialIsOffline: boolean;
   getFocusFallbacks: () => ReadonlyArray<HTMLElement | null>;
@@ -91,6 +93,8 @@ function createJoinOfflineNotice(): HTMLElement {
 
 export function createHomeJoinCard(options: HomeJoinCardOptions): HomeJoinCardView {
   let deepLinked = options.initialDeepLinked && Boolean(options.initialRoomCode);
+  const hideRoomCode = Boolean(options.hideRoomCode);
+  let isRoomCodeRevealed = !hideRoomCode;
   let currentIsJoining = Boolean(options.initialIsJoining);
   let isOffline = Boolean(options.initialIsOffline);
 
@@ -101,7 +105,17 @@ export function createHomeJoinCard(options: HomeJoinCardOptions): HomeJoinCardVi
         "h2",
         { className: "text-lg sm:text-xl font-black text-white" },
         t("home.joinRoomDeepLinkPrefix"),
-        el("bdi", { text: sanitizedInitialCode }),
+        hideRoomCode
+          ? el(
+              "bdi",
+              {
+                className: "tracking-[0.2em] select-none",
+                attrs: { dir: "ltr" },
+                dataset: { masked: "true" },
+              },
+              renderMaskedValue("••••", t("home.roomCodeHiddenSr")),
+            )
+          : el("bdi", { text: sanitizedInitialCode }),
       )
     : el("h2", {
         className: "text-lg sm:text-xl font-black text-white",
@@ -130,10 +144,11 @@ export function createHomeJoinCard(options: HomeJoinCardOptions): HomeJoinCardVi
 
   const roomInput = el("input", {
     id: "inp-room",
-    className:
-      "namesis-input w-full min-h-[48px] rounded-2xl bg-slate-950/75 focus:border-amber-400 px-4 text-center text-xl font-black tracking-[0.22em] text-white placeholder:tracking-normal placeholder:font-medium transition",
+    className: hideRoomCode
+      ? "namesis-input flex-1 min-w-0 min-h-[48px] rounded-2xl bg-slate-950/75 focus:border-amber-400 px-4 text-center text-xl font-black tracking-[0.22em] text-white placeholder:tracking-normal placeholder:font-medium transition"
+      : "namesis-input w-full min-h-[48px] rounded-2xl bg-slate-950/75 focus:border-amber-400 px-4 text-center text-xl font-black tracking-[0.22em] text-white placeholder:tracking-normal placeholder:font-medium transition",
     attrs: {
-      type: "text",
+      type: hideRoomCode ? "password" : "text",
       name: "roomCode",
       dir: sanitizedInitialCode ? "ltr" : getLocaleDir(),
       inputmode: "text",
@@ -146,7 +161,44 @@ export function createHomeJoinCard(options: HomeJoinCardOptions): HomeJoinCardVi
       placeholder: t("home.roomCodePlaceholder"),
       value: sanitizedInitialCode,
     },
+    dataset: hideRoomCode ? { masked: "true" } : undefined,
   });
+
+  let roomRevealBtn: HTMLButtonElement | null = null;
+  if (hideRoomCode) {
+    const syncRoomRevealUi = (): void => {
+      roomInput.type = isRoomCodeRevealed ? "text" : "password";
+      if (isRoomCodeRevealed) {
+        delete roomInput.dataset.masked;
+      } else {
+        roomInput.dataset.masked = "true";
+      }
+      if (!roomRevealBtn) return;
+      const label = isRoomCodeRevealed ? t("home.hideRoomCode") : t("home.revealRoomCode");
+      roomRevealBtn.setAttribute("aria-pressed", String(isRoomCodeRevealed));
+      roomRevealBtn.setAttribute("aria-label", label);
+      roomRevealBtn.setAttribute("title", label);
+      roomRevealBtn.className = isRoomCodeRevealed
+        ? "min-h-[48px] min-w-[48px] rounded-2xl bg-amber-500/20 hover:bg-amber-500/30 border border-amber-400/50 text-amber-200 inline-flex items-center justify-center shrink-0 active:scale-95 transition"
+        : "min-h-[48px] min-w-[48px] rounded-2xl bg-slate-900/75 hover:bg-slate-800 border border-slate-600/70 text-slate-200 hover:text-white inline-flex items-center justify-center shrink-0 active:scale-95 transition";
+      roomRevealBtn.replaceChildren(icon(isRoomCodeRevealed ? EyeOff : Eye, "w-5 h-5"));
+    };
+
+    roomRevealBtn = el("button", {
+      id: "btn-home-room-reveal",
+      attrs: {
+        type: "button",
+        "aria-controls": "inp-room",
+      },
+      on: {
+        click: () => {
+          isRoomCodeRevealed = !isRoomCodeRevealed;
+          syncRoomRevealUi();
+        },
+      },
+    });
+    syncRoomRevealUi();
+  }
 
   const syncRoomInputDir = (): void => {
     roomInput.dir = roomInput.value.length > 0 ? "ltr" : getLocaleDir();
@@ -281,7 +333,9 @@ export function createHomeJoinCard(options: HomeJoinCardOptions): HomeJoinCardVi
       text: t("home.roomCodeLabel"),
       attrs: { for: "inp-room" },
     }),
-    roomInput,
+    roomRevealBtn
+      ? el("div", { className: "flex items-center gap-2" }, roomInput, roomRevealBtn)
+      : roomInput,
   );
 
   const clearDeepLink = (clearOpts?: { preserveRoomCode?: boolean }): void => {

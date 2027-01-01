@@ -19,6 +19,7 @@ import {
   loadDailyChallengeState,
 } from "@/network/storage";
 import type { RoomState } from "@/types";
+import * as announcer from "./announcer";
 import { openDailyHubModal, openStatsBackupModal } from "./modals";
 import { createPodiumScreen } from "./screens/podium";
 
@@ -315,7 +316,8 @@ describe("Backup & Transfer modal and triggers", () => {
     expect(handle.element.isConnected).toBe(true);
     expect(input.value).toBe(validCode);
     expect(errorBanner.hidden).toBe(false);
-    expect(errorBanner.getAttribute("role")).toBe("alert");
+    expect(errorBanner.getAttribute("role")).toBeNull();
+    expect(errorBanner.getAttribute("aria-live")).toBeNull();
     expect(errorBanner.textContent).toContain("browser storage is full or blocked");
     expect(successBanner.hidden).toBe(true);
     expect(onRestored).not.toHaveBeenCalled();
@@ -668,6 +670,97 @@ describe("Backup & Transfer modal and triggers", () => {
     expect(errorBanner.hidden).toBe(false);
     expect(input.getAttribute("aria-invalid")).toBeNull();
     expect(input.getAttribute("aria-describedby")).toBeNull();
+
+    handle.close();
+  });
+
+  it("announces errors and restore success once via shared announcer and restores focus when hiding preview card", async () => {
+    saveDailyChallengeState(makePopulatedDailyStorage(), "IL");
+    const validCode = await encodeTransferCode(collectLocalStatsBackup());
+    window.localStorage.clear();
+
+    const assertiveSpy = vi.spyOn(announcer, "announceAssertive");
+    const politeSpy = vi.spyOn(announcer, "announcePolite");
+
+    const handle = openStatsBackupModal(root, {});
+    await flushMicrotasks();
+
+    const input = handle.element.querySelector<HTMLInputElement>("#backup-restore-code-input")!;
+    const copyBtn = handle.element.querySelector<HTMLButtonElement>("#btn-backup-copy-code")!;
+    const previewBtn = handle.element.querySelector<HTMLButtonElement>(
+      "#btn-backup-preview-restore",
+    )!;
+    const previewCard = handle.element.querySelector<HTMLElement>("#backup-preview-card")!;
+    const confirmBtn = handle.element.querySelector<HTMLButtonElement>(
+      "#btn-backup-confirm-restore",
+    )!;
+    const errorBanner = handle.element.querySelector<HTMLElement>("#backup-error-banner")!;
+    const successBanner = handle.element.querySelector<HTMLElement>("#backup-success-banner")!;
+
+    // Neither visual banner carries raw live-region attributes
+    expect(errorBanner.getAttribute("role")).toBeNull();
+    expect(errorBanner.getAttribute("aria-live")).toBeNull();
+    expect(successBanner.getAttribute("role")).toBeNull();
+    expect(successBanner.getAttribute("aria-live")).toBeNull();
+
+    // Invalid code error calls announceAssertive once
+    input.value = "INVALID";
+    previewBtn.click();
+    await flushMicrotasks();
+    expect(errorBanner.hidden).toBe(false);
+    expect(assertiveSpy).toHaveBeenCalledTimes(1);
+
+    // Valid code -> preview focuses confirmRestoreBtn
+    input.value = validCode;
+    previewBtn.click();
+    await flushMicrotasks();
+    expect(previewCard.hidden).toBe(false);
+    expect(document.activeElement).toBe(confirmBtn);
+
+    // Confirm restore hides previewCard, announces once politely, and transfers focus to restoreInput
+    politeSpy.mockClear();
+    confirmBtn.click();
+    await flushMicrotasks();
+    expect(previewCard.hidden).toBe(true);
+    expect(successBanner.hidden).toBe(false);
+    expect(politeSpy).toHaveBeenCalledTimes(1);
+    expect(document.activeElement).toBe(input);
+
+    // Fallback: if restoreInput is disabled when hiding preview with focus inside previewCard, focus falls back to copyCodeBtn
+    input.value = validCode;
+    previewBtn.click();
+    await flushMicrotasks();
+    expect(document.activeElement).toBe(confirmBtn);
+    input.disabled = true;
+    confirmBtn.click();
+    await flushMicrotasks();
+    expect(previewCard.hidden).toBe(true);
+    expect(document.activeElement).toBe(copyBtn);
+    input.disabled = false;
+
+    // Non-stealing: hiding preview when focus is outside previewCard must not move focus
+    input.value = validCode;
+    previewBtn.click();
+    await flushMicrotasks();
+    expect(previewCard.hidden).toBe(false);
+    copyBtn.focus();
+    expect(document.activeElement).toBe(copyBtn);
+    // Clicking previewBtn while focus is outside previewCard hides preview before decoding; keep focus on previewBtn
+    input.value = validCode;
+    previewBtn.focus();
+    const origDecode = statsBackup.decodeTransferCode;
+    let resolveDecode!: (value: Awaited<ReturnType<typeof origDecode>>) => void;
+    vi.spyOn(statsBackup, "decodeTransferCode").mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveDecode = resolve;
+        }),
+    );
+    previewBtn.click();
+    expect(previewCard.hidden).toBe(true);
+    expect(document.activeElement).toBe(previewBtn);
+    resolveDecode({ ok: false, errorCode: "invalid_code" });
+    await flushMicrotasks();
 
     handle.close();
   });
