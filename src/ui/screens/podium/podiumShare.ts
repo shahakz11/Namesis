@@ -13,7 +13,13 @@ import { getLocale, t, tLocale } from "@/i18n";
 import { buildSoloChallengeUrl } from "@/network/soloChallengeUrl";
 import { buildCountryShareUrl, buildDailyChallengeUrl, sanitizeBaseUrl } from "@/network/url";
 import type { SoloChallengeDeepLink, SoloRarestNameRecord } from "@/types";
-import { type GameCountry, getOwnRecordValue, type RoomState, type UiLocale } from "@/types";
+import {
+  type GameCountry,
+  getOwnRecordValue,
+  type RoomState,
+  resolveRoundDurationSec,
+  type UiLocale,
+} from "@/types";
 import { shareOrDownloadScorecard } from "@/ui/share/scorecardExport";
 import { buildRoomScorecardModel } from "@/ui/share/scorecardModel";
 import { formatShareSummary } from "@/ui/share/shareSummary";
@@ -107,6 +113,11 @@ export function createPodiumShare(options: PodiumShareOptions): PodiumShareView 
             roundsCount: soloChallenge.roundsCount,
             constraintMode: soloChallenge.constraintMode,
             targetScore: localPlayerScore,
+            roundDurationSec: resolveRoundDurationSec(room.settings.roundDurationSec, {
+              soloMode: true,
+              dailyChallenge: false,
+            }),
+            finalRoundMultiplier: room.settings.finalRoundMultiplier !== false,
             challengerName,
             locale: activeLocale,
           })
