@@ -346,7 +346,7 @@ export async function claimHostPromotionForStream(
 
 export async function loadClientStreamCatchUp(
   session: AuthenticatedClientStreamSession,
-): Promise<ClientStreamCatchUp> {
+): Promise<ClientStreamCatchUp | null> {
   const { store } = resolveStore();
   const { code, senderId, afterSeq, sinceVersion, afterReactionSeq, senderCreatedAt, rejectedAt } =
     session;
@@ -354,15 +354,7 @@ export async function loadClientStreamCatchUp(
   const loadedMeta = await loadRoomMetaWithEtag(store, code);
   const meta = loadedMeta?.meta ?? null;
   if (!meta) {
-    return {
-      messages: [],
-      roomSync: null,
-      roomVersion: null,
-      reactions: [],
-      reactionSeq: afterReactionSeq,
-      hostPromotion: null,
-      hostMigrating: false,
-    };
+    return null;
   }
 
   const now = Date.now();

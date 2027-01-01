@@ -110,6 +110,13 @@ function makeHealthyFetch(): typeof fetch {
       }
     }
 
+    if (parsed.pathname === "/api/room/stream" && method === "POST") {
+      return new Response('event: connected\ndata: {"ok":true,"role":"host"}\n\n', {
+        status: 200,
+        headers: { "content-type": "text/event-stream; charset=utf-8" },
+      });
+    }
+
     if (parsed.pathname === "/robots.txt" && method === "GET") {
       return new Response(SAMPLE_ROBOTS_TXT, {
         status: 200,
@@ -159,6 +166,7 @@ describe("scripts/smoke-check-server.mjs", () => {
       const localOpts = parseCliArgs([]);
       expect(localOpts.url).toBeNull();
       expect(localOpts.seoOnly).toBe(false);
+      expect(localOpts.expectedStoreType).toBeNull();
       expect(localOpts.retries).toBeGreaterThan(0);
       expect(localOpts.retryDelayMs).toBeGreaterThan(0);
       expect(localOpts.timeoutMs).toBeGreaterThan(0);
@@ -166,6 +174,8 @@ describe("scripts/smoke-check-server.mjs", () => {
       const remoteOpts = parseCliArgs([
         "--url",
         "https://namesis.example.run.app/",
+        "--expected-store-type",
+        "redis",
         "--retries",
         "5",
         "--retry-delay-ms=1000",
@@ -175,13 +185,23 @@ describe("scripts/smoke-check-server.mjs", () => {
       ]);
       expect(remoteOpts.url).toBe("https://namesis.example.run.app");
       expect(remoteOpts.seoOnly).toBe(true);
+      expect(remoteOpts.expectedStoreType).toBe("redis");
       expect(remoteOpts.retries).toBe(5);
       expect(remoteOpts.retryDelayMs).toBe(1000);
       expect(remoteOpts.timeoutMs).toBe(4000);
+
+      const eqOpts = parseCliArgs(["--expected-store-type=redis"]);
+      expect(eqOpts.expectedStoreType).toBe("redis");
     });
 
     it("rejects unknown or malformed flags", () => {
       expect(() => parseCliArgs(["--url"])).toThrow(/Missing value for --url/);
+      expect(() => parseCliArgs(["--expected-store-type"])).toThrow(
+        /Missing value for --expected-store-type/,
+      );
+      expect(() => parseCliArgs(["--expected-store-type="])).toThrow(
+        /Missing value for --expected-store-type/,
+      );
       expect(() => parseCliArgs(["--retries", "0"])).toThrow(/positive integer/);
       expect(() => parseCliArgs(["--unknown-flag"])).toThrow(/Unknown argument/);
     });
@@ -213,6 +233,8 @@ describe("scripts/smoke-check-server.mjs", () => {
       expect(result.root.status).toBe(200);
       expect(result.root.contentType).toContain("text/html");
       expect(result.room).toEqual({ ok: true, closed: true });
+      expect(result.roomStream?.status).toBe(200);
+      expect(result.roomStream?.contentType).toContain("text/event-stream");
       expect(result.seo.robots.status).toBe(200);
       expect(result.seo.sitemap.status).toBe(200);
       expect(result.seo.englishHtml.status).toBe(200);
@@ -346,6 +368,7 @@ describe("scripts/smoke-check-server.mjs", () => {
       expect(result.health).toBeNull();
       expect(result.ready).toBeNull();
       expect(result.room).toBeNull();
+      expect(result.roomStream).toBeNull();
       expect(result.root.status).toBe(200);
       expect(result.seo.robots.status).toBe(200);
       expect(result.seo.sitemap.status).toBe(200);
@@ -427,6 +450,73 @@ describe("scripts/smoke-check-server.mjs", () => {
       await expect(
         verifyServerEndpoints("https://namesis.netlify.app", { fetchImpl, seoOnly: true }),
       ).rejects.toThrow(/expected rewritten <title> referencing Maya and 420/);
+    });
+
+    it("fails when expectedStoreType does not match /api/ready store.type and passes when it matches", async () => {
+      const memoryFetch = makeHealthyFetch();
+      await expect(
+        verifyServerEndpoints("https://namesis.example.run.app", {
+          fetchImpl: memoryFetch,
+          expectedStoreType: "redis",
+        }),
+      ).rejects.toThrow(/GET \/api\/ready expected store\.type === "redis", got "memory"/);
+
+      const redisFetch = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+        const url = String(input);
+        if (url.endsWith("/api/ready")) {
+          return makeJsonResponse({
+            ok: true,
+            status: "ok",
+            store: { type: "redis", ready: true },
+          });
+        }
+        return await memoryFetch(input, init);
+      }) as unknown as typeof fetch;
+
+      const result = await verifyServerEndpoints("https://namesis.example.run.app", {
+        fetchImpl: redisFetch,
+        expectedStoreType: "redis",
+      });
+      expect(result.ready?.store?.type).toBe("redis");
+      expect(result.roomStream?.status).toBe(200);
+    });
+
+    it("fails when POST /api/room/stream does not return an SSE stream and still closes the temporary room", async () => {
+      const roomActions: string[] = [];
+      const baseHealthyFetch = makeHealthyFetch();
+      const fetchImpl = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+        const url = String(input);
+        if (url.endsWith("/api/room")) {
+          const payload = JSON.parse(String(init?.body ?? "{}")) as { action: string };
+          roomActions.push(payload.action);
+        }
+        if (url.endsWith("/api/room/stream")) {
+          return makeJsonResponse({ ok: true });
+        }
+        return await baseHealthyFetch(input, init);
+      }) as unknown as typeof fetch;
+
+      await expect(
+        verifyServerEndpoints("https://namesis.example.run.app", { fetchImpl }),
+      ).rejects.toThrow(/POST \/api\/room\/stream expected text\/event-stream content-type/);
+      expect(roomActions).toEqual(["host_open", "host_poll", "host_close"]);
+    });
+
+    it("aborts the POST /api/room/stream request signal cleanly after reading the connected SSE frame", async () => {
+      let streamSignal: AbortSignal | null = null;
+      const baseHealthyFetch = makeHealthyFetch();
+      const fetchImpl = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+        const url = String(input);
+        if (url.endsWith("/api/room/stream")) {
+          streamSignal = init?.signal ?? null;
+        }
+        return await baseHealthyFetch(input, init);
+      }) as unknown as typeof fetch;
+
+      const result = await verifyServerEndpoints("https://namesis.example.run.app", { fetchImpl });
+      expect(result.roomStream?.status).toBe(200);
+      expect(streamSignal).not.toBeNull();
+      expect((streamSignal as unknown as AbortSignal).aborted).toBe(true);
     });
   });
 
@@ -546,6 +636,14 @@ const server = createServer((req, res) => {
       } else {
         res.end(JSON.stringify({ ok: false }));
       }
+    });
+    return;
+  }
+  if (req.url === "/api/room/stream" && req.method === "POST") {
+    res.writeHead(200, { "content-type": "text/event-stream; charset=utf-8" });
+    res.write('event: connected\\ndata: {"ok":true,"role":"host"}\\n\\n');
+    req.on("close", () => {
+      res.end();
     });
     return;
   }

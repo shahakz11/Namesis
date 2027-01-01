@@ -1,5 +1,5 @@
-import { expect, type Page, test } from "@playwright/test";
-import { markHowToPlaySeen } from "./helpers";
+import type { Page } from "@playwright/test";
+import { expect, test } from "./helpers";
 
 type UiLocale = "he" | "en";
 type GameCountry = "IL" | "US";
@@ -49,21 +49,6 @@ const LOCALE_COUNTRY_CASES: readonly LocaleCountryCase[] = [
 ];
 
 const MIN_TOUCH_TARGET_PX = 44;
-
-async function blockExternalNetwork(page: Page): Promise<void> {
-  await page.route("**/*", (route) => {
-    const url = route.request().url();
-    if (
-      url.startsWith("http://127.0.0.1") ||
-      url.startsWith("http://localhost") ||
-      url.startsWith("data:") ||
-      url.startsWith("blob:")
-    ) {
-      return route.continue();
-    }
-    return route.abort();
-  });
-}
 
 async function assertNoHorizontalOverflow(page: Page): Promise<void> {
   const metrics = await page.evaluate(() => ({
@@ -127,11 +112,6 @@ async function expectHomeCountrySelected(page: Page, country: GameCountry): Prom
     "true",
   );
 }
-
-test.beforeEach(async ({ page }) => {
-  await markHowToPlaySeen(page);
-  await blockExternalNetwork(page);
-});
 
 test.describe("RTL/LTR switching and cross-locale input direction", () => {
   test("live-switches between he/en and IL/US on home screen with aligned layout and zero overflow", async ({
@@ -392,5 +372,226 @@ test.describe("Mobile portrait and compact landscape input layout", () => {
     await expect
       .poll(async () => scrollFade.evaluate((el) => getComputedStyle(el).opacity))
       .toBe("0");
+  });
+});
+
+test.describe("Touch and WebKit overlay, compact viewport, and audio unlock", () => {
+  test('stacks popover="manual" toast above open showModal() dialog and restores it on close', async ({
+    page,
+    hasTouch,
+  }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.goto("/?lang=en&country=IL");
+
+    const activate = async (selector: string): Promise<void> => {
+      const locator = page.locator(selector);
+      await expect(locator).toBeVisible();
+      if (hasTouch) {
+        await locator.tap();
+      } else {
+        await locator.click();
+      }
+    };
+
+    await activate("#btn-home-privacy");
+    await expect(page.locator("#modal-privacy-notice")).toBeVisible();
+    await activate("#btn-privacy-erase-trigger");
+    await activate("#btn-privacy-erase-export-backup");
+
+    const backupDialog = page.locator("#stats-backup-modal");
+    await expect(backupDialog).toBeVisible();
+
+    // Triggering a backup download calls showToast() while #stats-backup-modal is open in top layer
+    await activate("#btn-backup-download-json");
+
+    const toastBanner = page.locator("#toast-banner");
+    await expect(toastBanner).toHaveAttribute("popover", "manual");
+
+    await expect
+      .poll(async () =>
+        page.evaluate(() => {
+          const dialog = document.querySelector("#stats-backup-modal");
+          const toast = document.querySelector("#toast-banner");
+          if (!dialog || !toast) return null;
+          let matchesPopoverOpen = false;
+          try {
+            matchesPopoverOpen = toast.matches(":popover-open");
+          } catch {
+            // benign-catch: fallback when :popover-open selector is unsupported
+          }
+          return {
+            dialogOpen: dialog.hasAttribute("open"),
+            mountedInDialog: dialog.contains(toast),
+            matchesPopoverOpen,
+            isVisible: toast.classList.contains("opacity-100"),
+          };
+        }),
+      )
+      .toEqual({
+        dialogOpen: true,
+        mountedInDialog: true,
+        matchesPopoverOpen: true,
+        isVisible: true,
+      });
+
+    // Closing the modal must restore #toast-banner back to #toast-region without losing top-layer visibility
+    const closeModalBtn = backupDialog
+      .locator('button[aria-label="Close"], .namesis-dialog-close')
+      .first();
+    if (await closeModalBtn.isVisible()) {
+      if (hasTouch) {
+        await closeModalBtn.tap();
+      } else {
+        await closeModalBtn.click();
+      }
+    } else {
+      await page.keyboard.press("Escape");
+    }
+    await expect(backupDialog).toBeHidden();
+
+    await expect
+      .poll(async () =>
+        page.evaluate(() => {
+          const toastRegion = document.querySelector("#toast-region");
+          const toast = document.querySelector("#toast-banner");
+          return Boolean(toastRegion && toast && toastRegion.contains(toast));
+        }),
+      )
+      .toBe(true);
+  });
+
+  test("toggles compact rule description via touch/click while keeping #inp-guess clear of sticky header", async ({
+    page,
+    hasTouch,
+  }) => {
+    await page.setViewportSize({ width: 667, height: 375 });
+    await page.goto("/?lang=en&country=IL");
+
+    await enterOfflineInputRound(page);
+
+    const inputScreen = page.locator(".input-screen");
+    await expect(inputScreen).toHaveAttribute("data-compact-mobile", "true");
+
+    const ruleToggle = page.locator("button.input-rule-desc[data-rule-expanded]");
+    await expect(ruleToggle).toBeVisible();
+    await expect(ruleToggle).toHaveAttribute("data-rule-expanded", "false");
+    await expect(ruleToggle).toHaveAttribute("aria-expanded", "false");
+
+    if (hasTouch) {
+      await ruleToggle.tap();
+    } else {
+      await ruleToggle.click();
+    }
+    await expect(ruleToggle).toHaveAttribute("data-rule-expanded", "true");
+    await expect(ruleToggle).toHaveAttribute("aria-expanded", "true");
+
+    if (hasTouch) {
+      await ruleToggle.tap();
+    } else {
+      await ruleToggle.click();
+    }
+    await expect(ruleToggle).toHaveAttribute("data-rule-expanded", "false");
+    await expect(ruleToggle).toHaveAttribute("aria-expanded", "false");
+
+    await assertNoHorizontalOverflow(page);
+  });
+
+  test("unlocks AudioContext synchronously on touchstart gesture without page errors", async ({
+    page,
+    hasTouch,
+  }) => {
+    await page.addInitScript(() => {
+      const probe: {
+        constructedCount: number;
+        resumeCallCount: number;
+        lastState: string | null;
+      } = {
+        constructedCount: 0,
+        resumeCallCount: 0,
+        lastState: null,
+      };
+      (
+        window as unknown as { __namesisAudioUnlockProbe?: typeof probe }
+      ).__namesisAudioUnlockProbe = probe;
+
+      const wrapAudioContext = (key: "AudioContext" | "webkitAudioContext"): void => {
+        const win = window as unknown as Record<string, unknown>;
+        const NativeCtor = win[key] as (new (...args: unknown[]) => AudioContext) | undefined;
+        if (typeof NativeCtor !== "function") return;
+        const Wrapped = function WrappedAudioContext(
+          this: AudioContext,
+          ...args: unknown[]
+        ): AudioContext {
+          probe.constructedCount += 1;
+          const instance = new NativeCtor(...args);
+          probe.lastState = instance.state;
+          const originalResume = instance.resume.bind(instance);
+          instance.resume = (...resumeArgs: Parameters<AudioContext["resume"]>) => {
+            probe.resumeCallCount += 1;
+            const result = originalResume(...resumeArgs);
+            probe.lastState = instance.state;
+            return result;
+          };
+          return instance;
+        };
+        Wrapped.prototype = NativeCtor.prototype;
+        win[key] = Wrapped;
+      };
+
+      wrapAudioContext("AudioContext");
+      wrapAudioContext("webkitAudioContext");
+    });
+
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.goto("/?lang=en&country=IL");
+    await expect(page.locator("#btn-solo-quick-play")).toBeVisible();
+
+    const beforeGesture = await page.evaluate(
+      () =>
+        (
+          window as unknown as {
+            __namesisAudioUnlockProbe?: {
+              constructedCount: number;
+              resumeCallCount: number;
+              lastState: string | null;
+            };
+          }
+        ).__namesisAudioUnlockProbe ?? null,
+    );
+    expect(beforeGesture).toEqual({
+      constructedCount: 0,
+      resumeCallCount: 0,
+      lastState: null,
+    });
+
+    if (hasTouch) {
+      const heading = page.getByRole("heading", { level: 1 });
+      await expect(heading).toBeVisible();
+      await heading.tap();
+    } else {
+      await page.evaluate(() => {
+        document.dispatchEvent(new Event("touchstart", { bubbles: true }));
+      });
+    }
+
+    await expect
+      .poll(async () =>
+        page.evaluate(() => {
+          const probe = (
+            window as unknown as {
+              __namesisAudioUnlockProbe?: {
+                constructedCount: number;
+                resumeCallCount: number;
+                lastState: string | null;
+              };
+            }
+          ).__namesisAudioUnlockProbe;
+          return {
+            constructed: (probe?.constructedCount ?? 0) > 0,
+            unlocked: (probe?.resumeCallCount ?? 0) > 0 || probe?.lastState === "running",
+          };
+        }),
+      )
+      .toEqual({ constructed: true, unlocked: true });
   });
 });

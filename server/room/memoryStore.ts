@@ -1,8 +1,10 @@
 import { hashRelayIdentifier, logRelayDiagnostic, type RelayStoreMode } from "../relayLogger.js";
 import {
   createRelayStore,
+  isExternalRelayStoreRequired,
   isRelayStoreAdapter,
   type RelayStoreAdapter,
+  type RelayStoreReadiness,
   resolveConfiguredRelayStoreUrl,
 } from "../store.js";
 import {
@@ -17,6 +19,11 @@ import {
   resetRuntimeStateForTests,
   shouldEmitThrottledWarning,
 } from "./runtimeState.js";
+import {
+  buildExternalStoreHealthMetadata,
+  probeStoreHealthWithTimeout,
+  type StoreHealthProbeOutcome,
+} from "./storeHealthProbe.js";
 import { resetStreamOpenRateBuckets, resolveRateLimitWindowMs } from "./streamRateLimit.js";
 import {
   type BlobGetObjectWithMetadataResult,
@@ -94,6 +101,7 @@ let lastClosedTombstoneSweepAt = -Infinity;
 let storeOverrideForTests: BlobStoreLike | null = null;
 let activeRelayStore: RelayStoreAdapter | null = null;
 let activeRelayStoreUrl: string | null = null;
+let activeRelayStoreRequireExternal = false;
 
 let outboxSenderDropCount = 0;
 let outboxRoomDropCount = 0;
@@ -973,9 +981,7 @@ export async function buildMissingRoomResponse(
   if (await isRoomClosedTombstoneActive(store, code, now)) {
     return jsonResponse({ ok: false, error: "ROOM_CLOSED" }, 410);
   }
-  if (recordFailure) {
-    await recordIpLookupFailure(store, clientIp, now);
-  }
+  if (recordFailure) await recordIpLookupFailure(store, clientIp, now);
   return jsonResponse({ ok: false, error: "ROOM_NOT_FOUND" }, 404);
 }
 
@@ -992,11 +998,10 @@ export function resetMemoryStoreForTests(): void {
   lastRateLimitKeySweepAt = -Infinity;
   lastClosedTombstoneSweepAt = -Infinity;
   storeOverrideForTests = null;
-  if (activeRelayStore && activeRelayStore !== memoryStore) {
-    void activeRelayStore.close();
-  }
+  if (activeRelayStore && activeRelayStore !== memoryStore) void activeRelayStore.close();
   activeRelayStore = null;
   activeRelayStoreUrl = null;
+  activeRelayStoreRequireExternal = false;
   outboxSenderDropCount = 0;
   outboxRoomDropCount = 0;
   memoryRateLimitKeyEvictionCount = 0;
@@ -1053,16 +1058,15 @@ export interface RoomStoreHealthMetadata {
 const STORE_HEALTH_PROBE_TIMEOUT_MS = 1500;
 const STORE_HEALTH_CACHE_TTL_MS = 3000;
 
-interface CachedStoreHealthProbe {
+interface CachedStoreHealthProbe extends StoreHealthProbeOutcome {
   readonly store: BlobStoreLike;
-  readonly healthy: boolean;
   readonly checkedAt: number;
 }
 
 let cachedStoreHealthProbe: CachedStoreHealthProbe | null = null;
 let inFlightStoreHealthProbe: {
   readonly store: BlobStoreLike;
-  readonly promise: Promise<boolean>;
+  readonly promise: Promise<StoreHealthProbeOutcome>;
 } | null = null;
 
 function buildStoreHealthMetadata(
@@ -1089,70 +1093,40 @@ function buildStoreHealthMetadata(
   };
 }
 
-function probeStoreHealthWithTimeout(store: BlobStoreLike, timeoutMs: number): Promise<boolean> {
-  const checkHealth = store.checkHealth;
-  if (typeof checkHealth !== "function") {
-    return Promise.resolve(true);
-  }
-  return new Promise<boolean>((resolve) => {
-    let settled = false;
-    const finish = (healthy: boolean): void => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      resolve(healthy);
-    };
-
-    const timer = setTimeout(() => {
-      logRelayDiagnostic("room.store.health_probe", new Error("STORE_HEALTH_PROBE_TIMEOUT"), {
-        reason: "store_health_probe_timeout",
-      });
-      finish(false);
-    }, timeoutMs);
-    timer.unref?.();
-
-    Promise.resolve()
-      .then(() => checkHealth.call(store))
-      .then(
-        (result) => {
-          finish(result === true);
-        },
-        (err: unknown) => {
-          logRelayDiagnostic("room.store.health_probe", err, {
-            reason: "store_health_probe_failed",
-          });
-          finish(false);
-        },
-      );
-  });
-}
-
 function getOrCreateConfiguredRelayStore(): RelayStoreAdapter {
   const configuredUrl = resolveConfiguredRelayStoreUrl();
-  if (activeRelayStore !== null && activeRelayStoreUrl === configuredUrl) {
+  const requireExternal = isExternalRelayStoreRequired();
+  if (
+    activeRelayStore !== null &&
+    activeRelayStoreUrl === configuredUrl &&
+    activeRelayStoreRequireExternal === requireExternal
+  ) {
     return activeRelayStore;
   }
-  if (activeRelayStore !== null && activeRelayStore !== memoryStore) {
-    void activeRelayStore.close();
-  }
-  activeRelayStoreUrl = configuredUrl;
-  activeRelayStore = createRelayStore({
+  if (activeRelayStore !== null && activeRelayStore !== memoryStore) void activeRelayStore.close();
+  activeRelayStore = null;
+  activeRelayStoreUrl = null;
+  activeRelayStoreRequireExternal = requireExternal;
+  const created = createRelayStore({
     ...(configuredUrl !== null ? { url: configuredUrl } : {}),
+    requireExternalStore: requireExternal,
     fallbackStore: memoryStore,
     roomTtlMs: ROOM_TTL_MS,
     idleRoomTtlMs: IDLE_ROOM_TTL_MS,
+    closedRoomTombstoneTtlMs: CLOSED_ROOM_TOMBSTONE_TTL_MS,
+    maxRooms: DEFAULT_MAX_MEMORY_ROOMS,
     hostOpenRateLimitWindowMs: HOST_OPEN_RATE_LIMIT_WINDOW_MS,
     clientRegisterRateWindowMs: CLIENT_REGISTER_RATE_WINDOW_MS,
     clientSendRateWindowMs: CLIENT_SEND_RATE_WINDOW_MS,
   });
-  return activeRelayStore;
+  activeRelayStoreUrl = configuredUrl;
+  activeRelayStore = created;
+  return created;
 }
 
 export function getActiveStoreModeForContext(): RelayStoreMode {
   if (storeOverrideForTests) {
-    if (isRelayStoreAdapter(storeOverrideForTests)) {
-      return storeOverrideForTests.mode;
-    }
+    if (isRelayStoreAdapter(storeOverrideForTests)) return storeOverrideForTests.mode;
     return storeOverrideForTests.storeType ?? "test_override";
   }
   return resolveConfiguredRelayStoreUrl() !== null ? "redis" : "memory";
@@ -1164,84 +1138,84 @@ export async function closeRelayStore(): Promise<void> {
     storesToClose.push(activeRelayStore);
     activeRelayStore = null;
     activeRelayStoreUrl = null;
+    activeRelayStoreRequireExternal = false;
   }
   if (storeOverrideForTests && isRelayStoreAdapter(storeOverrideForTests)) {
     storesToClose.push(storeOverrideForTests);
   }
-  for (const store of storesToClose) {
-    await store.close();
-  }
+  cachedStoreHealthProbe = null;
+  inFlightStoreHealthProbe = null;
+  for (const store of storesToClose) await store.close();
 }
 
 export function getRoomStoreHealthMetadata(now: number = Date.now()): RoomStoreHealthMetadata {
-  const { store, storeMode } = resolveStore();
-  if (isRelayStoreAdapter(store) && store.isExternal) {
-    return {
-      type: storeMode,
-      ready: store.getLastKnownReady ? store.getLastKnownReady() : true,
-      activeRooms: 0,
-      maxRooms: 0,
-      atCapacity: false,
-      utilizationPercent: 0,
-    };
+  const requireExternal = isExternalRelayStoreRequired();
+  if (!storeOverrideForTests && requireExternal && resolveConfiguredRelayStoreUrl() === null) {
+    return buildStoreHealthMetadata("memory", now, false);
   }
-  const externalHealthy =
-    cachedStoreHealthProbe !== null && cachedStoreHealthProbe.store === store
-      ? cachedStoreHealthProbe.healthy
-      : true;
-  return buildStoreHealthMetadata(storeMode, now, externalHealthy);
+  const { store, storeMode } = resolveStore();
+  const modeAllowed = !requireExternal || storeMode === "redis";
+  const cached = cachedStoreHealthProbe?.store === store ? cachedStoreHealthProbe : null;
+  if (isRelayStoreAdapter(store) && store.isExternal) {
+    const lastKnownReady = store.getLastKnownReady ? store.getLastKnownReady() : true;
+    const readiness = cached?.readiness ?? store.getLastKnownReadiness?.();
+    const ready = modeAllowed && lastKnownReady && (cached ? cached.healthy : true);
+    return buildExternalStoreHealthMetadata(storeMode, ready, readiness);
+  }
+  return buildStoreHealthMetadata(storeMode, now, modeAllowed && (cached ? cached.healthy : true));
 }
 
 export async function checkRoomStoreHealthMetadata(
   now: number = Date.now(),
 ): Promise<RoomStoreHealthMetadata> {
-  const { store, storeMode } = resolveStore();
-  if (isRelayStoreAdapter(store) && store.isExternal) {
-    const readiness = await store.checkReadiness();
-    return {
-      type: storeMode,
-      ready: readiness.ready,
-      activeRooms: readiness.activeRooms ?? 0,
-      maxRooms: readiness.maxRooms ?? 0,
-      atCapacity: readiness.atCapacity ?? false,
-      utilizationPercent: readiness.utilizationPercent ?? 0,
-    };
+  const requireExternal = isExternalRelayStoreRequired();
+  if (!storeOverrideForTests && requireExternal && resolveConfiguredRelayStoreUrl() === null) {
+    return buildStoreHealthMetadata("memory", now, false);
   }
-  if (typeof store.checkHealth !== "function") {
+  const { store, storeMode } = resolveStore();
+  const modeAllowed = !requireExternal || storeMode === "redis";
+  const isExternalAdapter = isRelayStoreAdapter(store) && store.isExternal;
+  const formatResult = (healthy: boolean, readiness?: RelayStoreReadiness) =>
+    isExternalAdapter
+      ? buildExternalStoreHealthMetadata(storeMode, modeAllowed && healthy, readiness)
+      : buildStoreHealthMetadata(storeMode, now, modeAllowed && healthy);
+  if (!modeAllowed) {
+    const cached = cachedStoreHealthProbe?.store === store ? cachedStoreHealthProbe : null;
+    return formatResult(false, cached?.readiness);
+  }
+  if (!isExternalAdapter && typeof store.checkHealth !== "function") {
     return buildStoreHealthMetadata(storeMode, now, true);
   }
-
   if (
     cachedStoreHealthProbe !== null &&
     cachedStoreHealthProbe.store === store &&
     now >= cachedStoreHealthProbe.checkedAt &&
     now - cachedStoreHealthProbe.checkedAt < STORE_HEALTH_CACHE_TTL_MS
   ) {
-    return buildStoreHealthMetadata(storeMode, now, cachedStoreHealthProbe.healthy);
+    return formatResult(cachedStoreHealthProbe.healthy, cachedStoreHealthProbe.readiness);
   }
-
-  let probePromise: Promise<boolean>;
+  let probePromise: Promise<StoreHealthProbeOutcome>;
   if (inFlightStoreHealthProbe !== null && inFlightStoreHealthProbe.store === store) {
     probePromise = inFlightStoreHealthProbe.promise;
   } else {
     probePromise = probeStoreHealthWithTimeout(store, STORE_HEALTH_PROBE_TIMEOUT_MS);
     inFlightStoreHealthProbe = { store, promise: probePromise };
   }
-
-  let healthy: boolean;
+  let outcome: StoreHealthProbeOutcome;
   try {
-    healthy = await probePromise;
+    outcome = await probePromise;
   } finally {
-    if (inFlightStoreHealthProbe?.promise === probePromise) {
-      inFlightStoreHealthProbe = null;
-    }
+    if (inFlightStoreHealthProbe?.promise === probePromise) inFlightStoreHealthProbe = null;
   }
-
   if (resolveStore().store === store) {
-    cachedStoreHealthProbe = { store, healthy, checkedAt: now };
+    cachedStoreHealthProbe = {
+      store,
+      healthy: outcome.healthy,
+      ...(outcome.readiness ? { readiness: outcome.readiness } : {}),
+      checkedAt: now,
+    };
   }
-
-  return buildStoreHealthMetadata(storeMode, now, healthy);
+  return formatResult(outcome.healthy, outcome.readiness);
 }
 
 export function resolveStore(): {
@@ -1251,11 +1225,8 @@ export function resolveStore(): {
 } {
   if (storeOverrideForTests) {
     if (isRelayStoreAdapter(storeOverrideForTests)) {
-      return {
-        store: storeOverrideForTests,
-        storeMode: storeOverrideForTests.mode,
-        isExternal: storeOverrideForTests.isExternal,
-      };
+      const { mode: storeMode, isExternal } = storeOverrideForTests;
+      return { store: storeOverrideForTests, storeMode, isExternal };
     }
     return {
       store: storeOverrideForTests,

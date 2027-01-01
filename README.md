@@ -92,9 +92,11 @@ All scripts defined in `package.json`:
 | `test` | `npm test` | Run the Vitest unit test suite once (`vitest run`) |
 | `test:coverage` | `npm run test:coverage` | Run Vitest with V8 coverage reporting and baseline threshold enforcement (`vitest run --coverage`) |
 | `test:watch` | `npm run test:watch` | Run Vitest in interactive watch mode |
-| `test:e2e` | `npm run test:e2e` | Run the Chromium Playwright E2E suite in `e2e/` (`playwright test`) against the built server |
-| `test:e2e:install` | `npm run test:e2e:install` | Install the Playwright Chromium browser binary (`playwright install chromium`) |
-| `test:e2e:update-snapshots` | `npm run test:e2e:update-snapshots` | Update Playwright visual/snapshot baselines (`playwright test --update-snapshots`) |
+| `test:e2e` | `npm run test:e2e` | Run the Chromium Playwright E2E suite in `e2e/` (`playwright test --project=chromium`) against the built server |
+| `test:e2e:mobile-webkit` | `npm run test:e2e:mobile-webkit` | Run the Mobile WebKit (iPhone 14 touch) Playwright E2E suite (`playwright test --project=mobile-webkit`) against the built server |
+| `test:e2e:all` | `npm run test:e2e:all` | Run all Playwright E2E projects (`chromium` and `mobile-webkit`) against the built server |
+| `test:e2e:install` | `npm run test:e2e:install` | Install the Playwright Chromium and WebKit browser binaries (`playwright install chromium webkit`) |
+| `test:e2e:update-snapshots` | `npm run test:e2e:update-snapshots` | Update Chromium Playwright visual/snapshot baselines (`playwright test --project=chromium --update-snapshots`) |
 | `typecheck` | `npm run typecheck` | Run strict TypeScript typechecking for both `tsconfig.json` and `tsconfig.server.json` |
 | `check:exports` | `npm run check:exports` | Verify no `src/` or `server/` module exports unused internal symbols (`scripts/check-internal-exports.mjs`) |
 | `check:arch` | `npm run check:arch` | Enforce layer import boundaries, acyclic dependencies, and file-size ceilings (`scripts/check-architecture.mjs`) |

@@ -1174,9 +1174,11 @@ describe("server/index HTTP routing for /api/health, /api/ready, and unknown /ap
     expect(httpOkBody.store.type).toBe("redis");
     expect(httpOkBody.store.ready).toBe(true);
 
-    // Simulate Redis disconnect / unreachable PING
+    // Simulate Redis disconnect / unreachable PING after the 3s readiness cache TTL elapses
     pingHealthy = false;
+    const nowSpy = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 3_001);
     const httpDown = await fetch(`${baseUrl}/api/ready`);
+    nowSpy.mockRestore();
     expect(httpDown.status).toBe(503);
     const httpDownBody = (await httpDown.json()) as ReadyResponseBody;
     expect(httpDownBody.ok).toBe(false);
@@ -1193,5 +1195,103 @@ describe("server/index HTTP routing for /api/health, /api/ready, and unknown /ap
     expect(healthBody.store.ready).toBe(false);
 
     await redisStore.close();
+  });
+
+  it("returns HTTP 503 with ok: false and store.ready: false on /api/ready when RELAY_REQUIRE_EXTERNAL_STORE=1 and store is not redis", async () => {
+    const savedRequireExternal = process.env["RELAY_REQUIRE_EXTERNAL_STORE"];
+    const savedStoreUrl = process.env["RELAY_STORE_URL"];
+    const savedRedisUrl = process.env["REDIS_URL"];
+    delete process.env["RELAY_STORE_URL"];
+    delete process.env["REDIS_URL"];
+    process.env["RELAY_REQUIRE_EXTERNAL_STORE"] = "1";
+
+    try {
+      // Default in-memory fallback must fail closed on /api/ready without crashing
+      const readyRes = await handleReadyRequest(
+        new Request("http://localhost:8080/api/ready", { method: "GET" }),
+      );
+      expect(readyRes.status).toBe(503);
+      const readyBody = (await readyRes.json()) as ReadyResponseBody;
+      expect(readyBody.ok).toBe(false);
+      expect(readyBody.status).toBe("degraded");
+      expect(readyBody.store.type).toBe("memory");
+      expect(readyBody.store.ready).toBe(false);
+
+      // Liveness (/api/health) stays HTTP 200 while reporting store.ready: false
+      const healthRes = handleHealthRequest(
+        new Request("http://localhost:8080/api/health", { method: "GET" }),
+      );
+      expect(healthRes.status).toBe(200);
+      const healthBody = (await healthRes.json()) as HealthResponseBody;
+      expect(healthBody.ok).toBe(true);
+      expect(healthBody.store.type).toBe("memory");
+      expect(healthBody.store.ready).toBe(false);
+
+      // Direct metadata check also reports ready: false
+      expect((await checkRoomStoreHealthMetadata()).ready).toBe(false);
+      expect(getRoomStoreHealthMetadata().ready).toBe(false);
+
+      // Even if getStoreMetadata reports memory ready: true, handleReadyRequest enforces 503
+      const overrideRes = await handleReadyRequest(
+        new Request("http://localhost:8080/api/ready", { method: "GET" }),
+        {
+          getStoreMetadata: () => ({
+            type: "memory",
+            ready: true,
+            activeRooms: 0,
+            maxRooms: DEFAULT_MAX_MEMORY_ROOMS,
+            atCapacity: false,
+            utilizationPercent: 0,
+          }),
+        },
+      );
+      expect(overrideRes.status).toBe(503);
+      const overrideBody = (await overrideRes.json()) as ReadyResponseBody;
+      expect(overrideBody.ok).toBe(false);
+      expect(overrideBody.store.ready).toBe(false);
+
+      // When store.type is "redis" and healthy, /api/ready returns 200 unless draining or index.html is unreadable
+      const redisReadyMeta = {
+        type: "redis" as const,
+        ready: true,
+        activeRooms: 0,
+        maxRooms: 0,
+        atCapacity: false,
+        utilizationPercent: 0,
+      };
+      const redisOkRes = await handleReadyRequest(
+        new Request("http://localhost:8080/api/ready", { method: "GET" }),
+        { getStoreMetadata: () => redisReadyMeta },
+      );
+      expect(redisOkRes.status).toBe(200);
+
+      const drainingRes = await handleReadyRequest(
+        new Request("http://localhost:8080/api/ready", { method: "GET" }),
+        { getStoreMetadata: () => redisReadyMeta, isDraining: () => true },
+      );
+      expect(drainingRes.status).toBe(503);
+
+      const unreadableRes = await handleReadyRequest(
+        new Request("http://localhost:8080/api/ready", { method: "GET" }),
+        { getStoreMetadata: () => redisReadyMeta, isIndexHtmlReadable: () => false },
+      );
+      expect(unreadableRes.status).toBe(503);
+    } finally {
+      if (savedRequireExternal === undefined) {
+        delete process.env["RELAY_REQUIRE_EXTERNAL_STORE"];
+      } else {
+        process.env["RELAY_REQUIRE_EXTERNAL_STORE"] = savedRequireExternal;
+      }
+      if (savedStoreUrl === undefined) {
+        delete process.env["RELAY_STORE_URL"];
+      } else {
+        process.env["RELAY_STORE_URL"] = savedStoreUrl;
+      }
+      if (savedRedisUrl === undefined) {
+        delete process.env["REDIS_URL"];
+      } else {
+        process.env["REDIS_URL"] = savedRedisUrl;
+      }
+    }
   });
 });
