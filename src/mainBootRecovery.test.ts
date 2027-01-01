@@ -1,0 +1,508 @@
+import { afterEach, beforeEach, describe, expect, it, type Mock, vi } from "vitest";
+import {
+  initAppBootstrap,
+  isBenignRuntimeError,
+  PRELOAD_RELOAD_COOLDOWN_MS,
+  PRELOAD_RELOAD_STORAGE_KEY,
+  renderStartupRecoveryCard,
+  resolveRecoveryLocale,
+  showRuntimeRecoveryBanner,
+} from "./main";
+
+vi.mock("@/i18n", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/i18n")>();
+  return {
+    ...actual,
+    setLocale: vi.fn(actual.setLocale),
+  };
+});
+
+import {
+  setupMainBootHarness,
+  teardownMainBootHarness,
+} from "../tests/helpers/mainBootTestHelpers";
+
+describe("src/main.ts startup & runtime error recovery", () => {
+  let root: HTMLDivElement;
+  let cleanup: (() => void) | null = null;
+  let markMountedSpy: Mock<() => void>;
+
+  beforeEach(() => {
+    ({ root, markMountedSpy } = setupMainBootHarness());
+  });
+
+  afterEach(() => {
+    teardownMainBootHarness(cleanup);
+    cleanup = null;
+  });
+
+  it("mounts the app and clears the boot watchdog on healthy startup", () => {
+    const unmountSpy = vi.fn();
+    const mountSpy = vi.fn((container: HTMLElement) => {
+      container.replaceChildren();
+      const home = document.createElement("div");
+      home.id = "home-mounted";
+      container.appendChild(home);
+      return unmountSpy;
+    });
+
+    cleanup = initAppBootstrap({ mount: mountSpy, reload: vi.fn() });
+
+    expect(mountSpy).toHaveBeenCalledTimes(1);
+    expect(mountSpy).toHaveBeenCalledWith(root);
+    expect(markMountedSpy).toHaveBeenCalledTimes(1);
+    expect(document.getElementById("home-mounted")).not.toBeNull();
+    expect(document.getElementById("namesis-boot-shell")).toBeNull();
+    expect(document.getElementById("namesis-startup-recovery")).toBeNull();
+  });
+
+  it("renders the Hebrew recovery card with a working reload button when mount throws", () => {
+    const reloadSpy = vi.fn();
+    const throwingMount = vi.fn(() => {
+      throw new Error("SECRET_INTERNAL_STACK_TRACE_42");
+    });
+
+    cleanup = initAppBootstrap({ mount: throwingMount, reload: reloadSpy });
+
+    expect(markMountedSpy).toHaveBeenCalledTimes(1);
+    const recovery = document.getElementById("namesis-startup-recovery");
+    expect(recovery).not.toBeNull();
+    expect(recovery?.textContent).toContain("המשחק לא נטען");
+    expect(recovery?.textContent).toContain("רענן עמוד");
+    expect(recovery?.textContent).not.toContain("SECRET_INTERNAL_STACK_TRACE_42");
+
+    const reloadBtn = document.getElementById("namesis-recovery-reload-btn");
+    expect(reloadBtn).not.toBeNull();
+    reloadBtn?.click();
+    expect(reloadSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it("renders the Hebrew recovery card into document.body when #app is missing", () => {
+    root.remove();
+    const reloadSpy = vi.fn();
+    const mountSpy = vi.fn(() => () => {});
+
+    cleanup = initAppBootstrap({ mount: mountSpy, reload: reloadSpy });
+
+    expect(mountSpy).not.toHaveBeenCalled();
+    expect(markMountedSpy).toHaveBeenCalledTimes(1);
+    const recovery = document.getElementById("namesis-startup-recovery");
+    expect(recovery).not.toBeNull();
+    expect(recovery?.textContent).toContain("המשחק לא נטען");
+
+    document.getElementById("namesis-recovery-reload-btn")?.click();
+    expect(reloadSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it("renders startup recovery UI when an unhandledrejection fires before mount completes", () => {
+    const reloadSpy = vi.fn();
+    const readyStateDescriptor = Object.getOwnPropertyDescriptor(document, "readyState");
+    Object.defineProperty(document, "readyState", {
+      configurable: true,
+      get: () => "loading",
+    });
+
+    try {
+      cleanup = initAppBootstrap({ mount: vi.fn(() => () => {}), reload: reloadSpy });
+
+      const rejectionEvent = new Event("unhandledrejection") as PromiseRejectionEvent;
+      Object.defineProperty(rejectionEvent, "reason", {
+        value: new Error("Startup promise failed"),
+      });
+      window.dispatchEvent(rejectionEvent);
+
+      expect(markMountedSpy).toHaveBeenCalledTimes(1);
+      const recovery = document.getElementById("namesis-startup-recovery");
+      expect(recovery).not.toBeNull();
+      expect(recovery?.textContent).toContain("המשחק לא נטען");
+      expect(recovery?.textContent).not.toContain("Startup promise failed");
+
+      document.getElementById("namesis-recovery-reload-btn")?.click();
+      expect(reloadSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      if (readyStateDescriptor) {
+        Object.defineProperty(document, "readyState", readyStateDescriptor);
+      } else {
+        Object.defineProperty(document, "readyState", {
+          configurable: true,
+          get: () => "complete",
+        });
+      }
+    }
+  });
+
+  it("ignores benign non-fatal errors after mount succeeds", () => {
+    cleanup = initAppBootstrap({
+      mount: (container) => {
+        container.replaceChildren();
+        const active = document.createElement("div");
+        active.id = "active-game";
+        container.appendChild(active);
+        return () => {};
+      },
+      reload: vi.fn(),
+    });
+
+    window.dispatchEvent(
+      new ErrorEvent("error", {
+        message: "ResizeObserver loop completed with undelivered notifications.",
+      }),
+    );
+    window.dispatchEvent(
+      new ErrorEvent("error", {
+        message: "Script error.",
+      }),
+    );
+    window.dispatchEvent(
+      new ErrorEvent("error", {
+        message: "Extension failure",
+        filename: "chrome-extension://abcdef/content.js",
+      }),
+    );
+
+    expect(document.getElementById("namesis-runtime-error-banner")).toBeNull();
+    expect(document.getElementById("active-game")).not.toBeNull();
+  });
+
+  it("shows a non-destructive dismissible Hebrew recovery banner for real post-mount errors", () => {
+    const reloadSpy = vi.fn();
+    cleanup = initAppBootstrap({
+      mount: (container) => {
+        container.replaceChildren();
+        const active = document.createElement("div");
+        active.id = "active-game";
+        container.appendChild(active);
+        return () => {};
+      },
+      reload: reloadSpy,
+    });
+
+    window.dispatchEvent(
+      new ErrorEvent("error", {
+        message: "Cannot read properties of undefined",
+        error: new TypeError("Cannot read properties of undefined"),
+      }),
+    );
+    // Second error should not create duplicate banners
+    window.dispatchEvent(
+      new ErrorEvent("error", {
+        message: "Another runtime crash",
+        error: new Error("Another runtime crash"),
+      }),
+    );
+
+    const banners = document.querySelectorAll("#namesis-runtime-error-banner");
+    expect(banners.length).toBe(1);
+    expect(document.getElementById("active-game")).not.toBeNull();
+    expect(banners[0]?.textContent).toContain("אירעה תקלה זמנית במשחק");
+    expect(banners[0]?.textContent).not.toContain("Cannot read properties of undefined");
+
+    document.getElementById("namesis-banner-reload-btn")?.click();
+    expect(reloadSpy).toHaveBeenCalledTimes(1);
+
+    const dismissBtn = document.getElementById("namesis-banner-dismiss-btn");
+    expect(dismissBtn).not.toBeNull();
+    expect(dismissBtn?.textContent?.trim()).toBe("סגור");
+    expect(dismissBtn?.getAttribute("aria-label")).toBe("סגור הודעת תקלה");
+    expect(
+      dismissBtn?.getAttribute("aria-label")?.startsWith(dismissBtn.textContent?.trim() ?? ""),
+    ).toBe(true);
+
+    dismissBtn?.click();
+    expect(document.getElementById("namesis-runtime-error-banner")).toBeNull();
+  });
+
+  it("classifies benign vs real runtime errors accurately", () => {
+    expect(isBenignRuntimeError({ message: "ResizeObserver loop limit exceeded" })).toBe(true);
+    expect(isBenignRuntimeError({ message: "Script error." })).toBe(true);
+    expect(
+      isBenignRuntimeError({
+        message: "Something broke",
+        filename: "moz-extension://1234/script.js",
+      }),
+    ).toBe(true);
+    expect(isBenignRuntimeError({ error: { name: "AbortError", message: "aborted" } })).toBe(true);
+    expect(isBenignRuntimeError({})).toBe(true);
+
+    expect(
+      isBenignRuntimeError({
+        message: "Unexpected token",
+        error: new SyntaxError("Unexpected token"),
+      }),
+    ).toBe(false);
+  });
+
+  it("exposes standalone recovery render helpers for direct usage", () => {
+    const reloadSpy = vi.fn();
+    const card = renderStartupRecoveryCard(root, reloadSpy);
+    expect(card.getAttribute("role")).toBe("alert");
+    expect(root.contains(card)).toBe(true);
+
+    const banner = showRuntimeRecoveryBanner(reloadSpy);
+    expect(banner.getAttribute("role")).toBe("alert");
+    expect(banner.getAttribute("popover")).toBe("manual");
+    expect(document.body.contains(banner)).toBe(true);
+    banner.remove();
+  });
+
+  it("promotes #namesis-runtime-error-banner via Popover API when available and re-promotes on repeat calls", () => {
+    const callOrder: string[] = [];
+    const origShow = HTMLElement.prototype.showPopover;
+    const origHide = HTMLElement.prototype.hidePopover;
+
+    const showSpy = vi.fn(() => {
+      callOrder.push("show");
+    });
+    const hideSpy = vi.fn(() => {
+      callOrder.push("hide");
+    });
+
+    Object.defineProperty(HTMLElement.prototype, "showPopover", {
+      configurable: true,
+      value: showSpy,
+    });
+    Object.defineProperty(HTMLElement.prototype, "hidePopover", {
+      configurable: true,
+      value: hideSpy,
+    });
+
+    try {
+      const banner = showRuntimeRecoveryBanner(vi.fn());
+      expect(banner.getAttribute("popover")).toBe("manual");
+      expect(callOrder).toEqual(["show"]);
+
+      // Re-calling promotes existing banner back to top of Top Layer
+      const sameBanner = showRuntimeRecoveryBanner(vi.fn());
+      expect(sameBanner).toBe(banner);
+      expect(callOrder).toEqual(["show", "hide", "show"]);
+
+      // Dismissing hides popover before removing
+      document.getElementById("namesis-banner-dismiss-btn")?.click();
+      expect(callOrder).toEqual(["show", "hide", "show", "hide"]);
+      expect(document.getElementById("namesis-runtime-error-banner")).toBeNull();
+    } finally {
+      if (origShow) {
+        Object.defineProperty(HTMLElement.prototype, "showPopover", {
+          configurable: true,
+          value: origShow,
+        });
+      } else {
+        delete (HTMLElement.prototype as { showPopover?: unknown }).showPopover;
+      }
+      if (origHide) {
+        Object.defineProperty(HTMLElement.prototype, "hidePopover", {
+          configurable: true,
+          value: origHide,
+        });
+      } else {
+        delete (HTMLElement.prototype as { hidePopover?: unknown }).hidePopover;
+      }
+    }
+  });
+
+  it("reloads once on vite:preloadError and suppresses a second reload during the guard cooldown", () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-01-01T00:00:00Z"));
+    const reloadSpy = vi.fn();
+
+    cleanup = initAppBootstrap({ mount: vi.fn(() => () => {}), reload: reloadSpy });
+
+    const firstEvent = new Event("vite:preloadError", { cancelable: true });
+    window.dispatchEvent(firstEvent);
+
+    expect(reloadSpy).toHaveBeenCalledTimes(1);
+    expect(firstEvent.defaultPrevented).toBe(true);
+    expect(window.sessionStorage.getItem(PRELOAD_RELOAD_STORAGE_KEY)).toBe(String(Date.now()));
+
+    // A second preload error within the cooldown window must not reload again
+    vi.advanceTimersByTime(PRELOAD_RELOAD_COOLDOWN_MS - 1000);
+    const secondEvent = new Event("vite:preloadError", { cancelable: true });
+    window.dispatchEvent(secondEvent);
+
+    expect(reloadSpy).toHaveBeenCalledTimes(1);
+    expect(secondEvent.defaultPrevented).toBe(true);
+  });
+
+  it("clears the preload reload guard after cooldown expires on a mounted app and allows future recovery", () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-01-01T00:00:00Z"));
+    const reloadSpy = vi.fn();
+
+    // Simulate a page that just reloaded 2 seconds ago
+    window.sessionStorage.setItem(PRELOAD_RELOAD_STORAGE_KEY, String(Date.now() - 2000));
+    cleanup = initAppBootstrap({ mount: vi.fn(() => () => {}), reload: reloadSpy });
+
+    // Still inside cooldown -> suppressed
+    window.dispatchEvent(new Event("vite:preloadError", { cancelable: true }));
+    expect(reloadSpy).toHaveBeenCalledTimes(0);
+
+    // Advance past remaining cooldown -> mount timer clears the flag
+    vi.advanceTimersByTime(PRELOAD_RELOAD_COOLDOWN_MS);
+    expect(window.sessionStorage.getItem(PRELOAD_RELOAD_STORAGE_KEY)).toBeNull();
+
+    // Future deployment preload error triggers a clean one-shot reload
+    const nextEvent = new Event("vite:preloadError", { cancelable: true });
+    window.dispatchEvent(nextEvent);
+    expect(reloadSpy).toHaveBeenCalledTimes(1);
+    expect(nextEvent.defaultPrevented).toBe(true);
+  });
+
+  it("clears expired preload guard flags immediately on healthy mount", () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-01-01T00:01:00Z"));
+
+    window.sessionStorage.setItem(
+      PRELOAD_RELOAD_STORAGE_KEY,
+      String(Date.now() - PRELOAD_RELOAD_COOLDOWN_MS - 5000),
+    );
+    cleanup = initAppBootstrap({ mount: vi.fn(() => () => {}), reload: vi.fn() });
+
+    expect(window.sessionStorage.getItem(PRELOAD_RELOAD_STORAGE_KEY)).toBeNull();
+  });
+
+  it("survives restricted sessionStorage without crashing or triggering an unguarded reload loop", () => {
+    const reloadSpy = vi.fn();
+    vi.spyOn(Storage.prototype, "getItem").mockImplementation(() => {
+      throw new DOMException("Storage disabled", "SecurityError");
+    });
+    vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
+      throw new DOMException("Storage disabled", "SecurityError");
+    });
+    vi.spyOn(Storage.prototype, "removeItem").mockImplementation(() => {
+      throw new DOMException("Storage disabled", "SecurityError");
+    });
+
+    const mountSpy = vi.fn(() => () => {});
+    cleanup = initAppBootstrap({ mount: mountSpy, reload: reloadSpy });
+    expect(mountSpy).toHaveBeenCalledTimes(1);
+
+    const preloadEvent = new Event("vite:preloadError", { cancelable: true });
+    expect(() => window.dispatchEvent(preloadEvent)).not.toThrow();
+    expect(reloadSpy).not.toHaveBeenCalled();
+  });
+
+  it("suppresses automatic reload on vite:preloadError during active unpersisted Solo or Daily runs", () => {
+    const reloadSpy = vi.fn();
+    let inUnpersistedRun = true;
+
+    cleanup = initAppBootstrap({
+      mount: vi.fn(() =>
+        Object.assign(() => {}, {
+          hasActiveUnpersistedSession: () => inUnpersistedRun,
+        }),
+      ),
+      reload: reloadSpy,
+    });
+
+    const soloPreloadEvent = new Event("vite:preloadError", { cancelable: true });
+    window.dispatchEvent(soloPreloadEvent);
+
+    expect(soloPreloadEvent.defaultPrevented).toBe(true);
+    expect(reloadSpy).not.toHaveBeenCalled();
+    expect(window.sessionStorage.getItem(PRELOAD_RELOAD_STORAGE_KEY)).toBeNull();
+
+    // Once back on Home (or in a persisted Party room), guarded single-reload resumes
+    inUnpersistedRun = false;
+    const homePreloadEvent = new Event("vite:preloadError", { cancelable: true });
+    window.dispatchEvent(homePreloadEvent);
+
+    expect(homePreloadEvent.defaultPrevented).toBe(true);
+    expect(reloadSpy).toHaveBeenCalledTimes(1);
+    expect(window.sessionStorage.getItem(PRELOAD_RELOAD_STORAGE_KEY)).not.toBeNull();
+  });
+
+  it("integrates with mountNamesisApp to suppress vite:preloadError reload during Solo and Daily runs but reload on Home", () => {
+    const reloadSpy = vi.fn();
+    cleanup = initAppBootstrap({ reload: reloadSpy });
+
+    // Start Solo Quick Play -> active unpersisted session
+    root.querySelector<HTMLButtonElement>("#btn-solo-quick-play")?.click();
+    const soloEvent = new Event("vite:preloadError", { cancelable: true });
+    window.dispatchEvent(soloEvent);
+    expect(soloEvent.defaultPrevented).toBe(true);
+    expect(reloadSpy).not.toHaveBeenCalled();
+
+    // Return to Home -> start Daily Challenge -> active unpersisted session
+    root.querySelector<HTMLButtonElement>("#btn-exit-room")?.click();
+    root.querySelector<HTMLButtonElement>("#btn-daily-challenge")?.click();
+    const dailyEvent = new Event("vite:preloadError", { cancelable: true });
+    window.dispatchEvent(dailyEvent);
+    expect(dailyEvent.defaultPrevented).toBe(true);
+    expect(reloadSpy).not.toHaveBeenCalled();
+
+    // Return to Home (unmount and remount cleanly on Home) -> guarded single reload triggers
+    cleanup();
+    cleanup = initAppBootstrap({ reload: reloadSpy });
+    const homeEvent = new Event("vite:preloadError", { cancelable: true });
+    window.dispatchEvent(homeEvent);
+    expect(homeEvent.defaultPrevented).toBe(true);
+    expect(reloadSpy).toHaveBeenCalledTimes(1);
+  });
+  it("renders English LTR and Hebrew RTL recovery cards and runtime banners with accessible dismiss labels", () => {
+    window.localStorage.setItem("namesis_ui_lang_v1", "en");
+
+    const reloadEn = vi.fn();
+    const cardEn = renderStartupRecoveryCard(root, reloadEn);
+    expect(cardEn.getAttribute("dir")).toBe("ltr");
+    expect(cardEn.getAttribute("lang")).toBe("en");
+    expect(cardEn.textContent).toContain("Game failed to load");
+    expect(cardEn.textContent).toContain("Reload page");
+    document.getElementById("namesis-recovery-reload-btn")?.click();
+    expect(reloadEn).toHaveBeenCalledTimes(1);
+
+    const bannerEn = showRuntimeRecoveryBanner(reloadEn);
+    expect(bannerEn.getAttribute("dir")).toBe("ltr");
+    expect(bannerEn.getAttribute("lang")).toBe("en");
+    expect(bannerEn.textContent).toContain("A temporary error occurred in the game");
+    expect(bannerEn.textContent).toContain("Reload page");
+    const dismissEn = document.getElementById("namesis-banner-dismiss-btn");
+    expect(dismissEn?.textContent?.trim()).toBe("Dismiss");
+    expect(dismissEn?.getAttribute("aria-label")).toBe("Dismiss error message");
+    expect(
+      dismissEn?.getAttribute("aria-label")?.startsWith(dismissEn.textContent?.trim() ?? ""),
+    ).toBe(true);
+
+    // Switching back to Hebrew updates existing runtime banner in place
+    window.localStorage.setItem("namesis_ui_lang_v1", "he");
+    const bannerHe = showRuntimeRecoveryBanner(reloadEn);
+    expect(bannerHe).toBe(bannerEn);
+    expect(bannerHe.getAttribute("dir")).toBe("rtl");
+    expect(bannerHe.getAttribute("lang")).toBe("he");
+    expect(bannerHe.textContent).toContain("אירעה תקלה זמנית במשחק");
+    expect(document.getElementById("namesis-banner-dismiss-btn")?.textContent?.trim()).toBe("סגור");
+    expect(document.getElementById("namesis-banner-dismiss-btn")?.getAttribute("aria-label")).toBe(
+      "סגור הודעת תקלה",
+    );
+    bannerHe.remove();
+
+    const cardHe = renderStartupRecoveryCard(root, vi.fn());
+    expect(cardHe.getAttribute("dir")).toBe("rtl");
+    expect(cardHe.getAttribute("lang")).toBe("he");
+    expect(cardHe.textContent).toContain("המשחק לא נטען");
+  });
+
+  it("falls back safely when localStorage throws SecurityError during recovery locale resolution", () => {
+    vi.spyOn(Storage.prototype, "getItem").mockImplementation(() => {
+      throw new DOMException("Storage disabled", "SecurityError");
+    });
+
+    // Falls back to document.documentElement.lang when localStorage is blocked
+    document.documentElement.lang = "en";
+    expect(resolveRecoveryLocale()).toBe("en");
+    const cardEn = renderStartupRecoveryCard(root, vi.fn());
+    expect(cardEn.getAttribute("dir")).toBe("ltr");
+    expect(cardEn.textContent).toContain("Game failed to load");
+
+    // Falls back to window.__NAMESIS_LOCALE__ when documentElement.lang is empty
+    document.documentElement.lang = "";
+    window.__NAMESIS_LOCALE__ = "en";
+    expect(resolveRecoveryLocale()).toBe("en");
+
+    // Defaults to Hebrew RTL when no locale hint is present
+    delete window.__NAMESIS_LOCALE__;
+    expect(resolveRecoveryLocale()).toBe("he");
+    const cardHe = renderStartupRecoveryCard(root, vi.fn());
+    expect(cardHe.getAttribute("dir")).toBe("rtl");
+    expect(cardHe.textContent).toContain("המשחק לא נטען");
+  });
+});
