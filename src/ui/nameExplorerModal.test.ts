@@ -7,11 +7,14 @@ import {
   ensureDeferredHebrewCatalog,
   resetI18nForTests,
   setLocale,
+  t,
 } from "@/i18n";
 import { recordDailyChallengeResult } from "@/network/matchRecorder";
 import type { DailyChallengeResult } from "@/network/storage/dailyHistory";
 import { markHowToPlaySeen } from "@/network/storage/preferences";
 import type { DailyRoundDetail, GameCountry } from "@/types";
+import * as announcer from "./announcer";
+import { getActiveAnnouncerElement } from "./announcer";
 import { mountNamesisApp } from "./app";
 import { openDailySummaryModal } from "./modals/dailySummaryModal";
 import { openNameExplorerModal, searchNameDatabaseSuggestions } from "./modals/nameExplorerModal";
@@ -516,6 +519,107 @@ describe("Name Explorer modal", () => {
 
     handle.close();
   });
+
+  it("debounces and announces zero-match queries once via dialog announcer without moving focus, resets on recovery/clear/country switch, and cancels on close", async () => {
+    await setLocale("en");
+    vi.useFakeTimers();
+    const politeSpy = vi.spyOn(announcer, "announcePolite");
+
+    const handle = openNameExplorerModal(root, {
+      country: "US",
+      loadDatabase: async (country) => MOCK_DBS[country],
+      insightsLoader: async () => null,
+    });
+
+    try {
+      await flushMicrotasks();
+      politeSpy.mockClear();
+
+      const searchInput = handle.element.querySelector<HTMLInputElement>(
+        "#inp-name-explorer-search",
+      )!;
+      searchInput.focus();
+      const expectedMsg = t("modals.explorer.noMatches");
+
+      // Rapidly typing unmatched characters debounces into a single announcement
+      searchInput.value = "zz";
+      searchInput.dispatchEvent(new Event("input", { bubbles: true }));
+      vi.advanceTimersByTime(150);
+      expect(politeSpy).not.toHaveBeenCalled();
+
+      searchInput.value = "zzz";
+      searchInput.dispatchEvent(new Event("input", { bubbles: true }));
+      vi.advanceTimersByTime(150);
+      expect(politeSpy).not.toHaveBeenCalled();
+
+      expect(handle.element.querySelector("#name-explorer-no-matches")?.textContent).toBe(
+        expectedMsg,
+      );
+      expect(document.activeElement).toBe(searchInput);
+
+      vi.advanceTimersByTime(150);
+      expect(politeSpy).toHaveBeenCalledTimes(1);
+      expect(politeSpy).toHaveBeenLastCalledWith(expectedMsg);
+      const activeScope = getActiveAnnouncerElement();
+      expect(activeScope).not.toBeNull();
+      expect(handle.element.contains(activeScope)).toBe(true);
+      expect(activeScope?.textContent).toContain(expectedMsg);
+      expect(document.activeElement).toBe(searchInput);
+
+      // Additional unmatched keystrokes while still in zero-match state do not re-announce
+      searchInput.value = "zzzz";
+      searchInput.dispatchEvent(new Event("input", { bubbles: true }));
+      vi.advanceTimersByTime(500);
+      expect(politeSpy).toHaveBeenCalledTimes(1);
+
+      // Matching query resets zero-match guard so next empty transition announces again
+      searchInput.value = "Noah";
+      searchInput.dispatchEvent(new Event("input", { bubbles: true }));
+      expect(handle.element.querySelector("#name-explorer-no-matches")).toBeNull();
+
+      searchInput.value = "qqq";
+      searchInput.dispatchEvent(new Event("input", { bubbles: true }));
+      vi.advanceTimersByTime(300);
+      expect(politeSpy).toHaveBeenCalledTimes(2);
+      expect(politeSpy).toHaveBeenLastCalledWith(expectedMsg);
+
+      // Clearing query resets zero-match guard
+      searchInput.value = "";
+      searchInput.dispatchEvent(new Event("input", { bubbles: true }));
+      searchInput.value = "vvv";
+      searchInput.dispatchEvent(new Event("input", { bubbles: true }));
+      vi.advanceTimersByTime(300);
+      expect(politeSpy).toHaveBeenCalledTimes(3);
+
+      // Switching country resets zero-match guard
+      handle.element
+        .querySelector<HTMLButtonElement>("#btn-name-explorer-country-trigger")
+        ?.click();
+      handle.element.querySelector<HTMLButtonElement>("#btn-name-explorer-country-IL")?.click();
+      await flushMicrotasks();
+      politeSpy.mockClear();
+
+      searchInput.value = "ששש";
+      searchInput.dispatchEvent(new Event("input", { bubbles: true }));
+      vi.advanceTimersByTime(300);
+      expect(politeSpy).toHaveBeenCalledTimes(1);
+      expect(politeSpy).toHaveBeenLastCalledWith(expectedMsg);
+
+      // Closing modal while debounce timer is pending cancels announcement
+      searchInput.value = "";
+      searchInput.dispatchEvent(new Event("input", { bubbles: true }));
+      politeSpy.mockClear();
+      searchInput.value = "שששש";
+      searchInput.dispatchEvent(new Event("input", { bubbles: true }));
+      vi.advanceTimersByTime(100);
+      handle.close();
+      vi.advanceTimersByTime(500);
+      expect(politeSpy).not.toHaveBeenCalled();
+    } finally {
+      handle.close();
+      vi.useRealTimers();
+    }
+  });
 });
 
 describe("Daily Summary clickable answers and Home/Header integration", () => {
@@ -592,6 +696,13 @@ describe("Daily Summary clickable answers and Home/Header integration", () => {
     );
     expect(row1Btn).not.toBeNull();
     expect(row1Btn?.dataset.dailyReviewInspectName).toBe("נועם");
+    // WCAG 2.2 SC 3.1.2: inspect button inherits active UI locale (en); dataset lang/dir stay scoped to inner <bdi>
+    expect(row1Btn?.getAttribute("lang")).toBeNull();
+    expect(row1Btn?.getAttribute("dir")).toBeNull();
+    const innerBdi = row1Btn?.querySelector("bdi");
+    expect(innerBdi?.getAttribute("lang")).toBe("he");
+    expect(innerBdi?.getAttribute("dir")).toBe("rtl");
+    expect(innerBdi?.textContent).toBe("נועם");
     expect(row2Btn).toBeNull();
 
     row1Btn?.click();

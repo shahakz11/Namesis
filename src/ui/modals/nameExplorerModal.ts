@@ -45,6 +45,7 @@ import type { ModalHandle } from "../exitConfirmDialog";
 import { createAccessibleDialog } from "./dialog";
 
 const MAX_NAME_EXPLORER_SUGGESTIONS = 8;
+const ZERO_MATCH_ANNOUNCE_DEBOUNCE_MS = 300;
 
 interface NameExplorerSuggestion {
   readonly name: string;
@@ -228,6 +229,20 @@ export function openNameExplorerModal(
   let disposed = false;
   let programmaticClose = false;
   let activeInsightsCard: NameInsightsCardHandle | null = null;
+  let hasAnnouncedZeroMatches = false;
+  let zeroMatchAnnounceTimer: ReturnType<typeof setTimeout> | null = null;
+
+  const clearZeroMatchAnnouncementTimer = (): void => {
+    if (zeroMatchAnnounceTimer !== null) {
+      clearTimeout(zeroMatchAnnounceTimer);
+      zeroMatchAnnounceTimer = null;
+    }
+  };
+
+  const resetZeroMatchState = (): void => {
+    clearZeroMatchAnnouncementTimer();
+    hasAnnouncedZeroMatches = false;
+  };
 
   const disposeInsightsCard = (): void => {
     if (activeInsightsCard) {
@@ -257,6 +272,7 @@ export function openNameExplorerModal(
       activeCountry = code;
       selectedName = null;
       searchInput.value = "";
+      resetZeroMatchState();
       syncCountryUi();
       void loadActiveCountryDataset();
     },
@@ -379,6 +395,7 @@ export function openNameExplorerModal(
     };
 
     if (!activeDb) {
+      resetZeroMatchState();
       replaceChildrenPreservingFocus(suggestionsContainer, [], suggestionFocusOptions);
       return;
     }
@@ -401,8 +418,21 @@ export function openNameExplorerModal(
         ],
         suggestionFocusOptions,
       );
+      if (query.trim().length === 0) {
+        resetZeroMatchState();
+      } else if (!hasAnnouncedZeroMatches) {
+        clearZeroMatchAnnouncementTimer();
+        zeroMatchAnnounceTimer = setTimeout(() => {
+          zeroMatchAnnounceTimer = null;
+          if (disposed || !activeDb) return;
+          hasAnnouncedZeroMatches = true;
+          announcePolite(t("modals.explorer.noMatches"));
+        }, ZERO_MATCH_ANNOUNCE_DEBOUNCE_MS);
+      }
       return;
     }
+
+    resetZeroMatchState();
 
     const pills = suggestions.map((item) => {
       const isActive = selectedName !== null && item.name === selectedName;
@@ -562,6 +592,7 @@ export function openNameExplorerModal(
     }
 
     activeDb = null;
+    resetZeroMatchState();
     replaceChildrenPreservingFocus(suggestionsContainer, [], {
       itemSelector: "[data-explorer-suggestion]",
       fallbacks: [searchInput],
@@ -647,6 +678,7 @@ export function openNameExplorerModal(
   const cleanupExplorer = (): void => {
     disposed = true;
     loadGeneration += 1;
+    clearZeroMatchAnnouncementTimer();
     handle?.element.removeEventListener("cancel", onDialogCancelCapture, true);
     countryPicker.dispose();
     disposeInsightsCard();
