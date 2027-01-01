@@ -7,7 +7,7 @@
     "server/room/memoryStore.ts": 1268,
     "server/room/runtimeState.ts": 1098,
     "server/room/types.ts": 805,
-    "server/socialPreview.ts": 924,
+    "server/socialPreview.ts": 878,
     "server/store.ts": 815,
     "src/audio/index.ts": 838,
     "src/engine/database.ts": 863,
