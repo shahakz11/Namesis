@@ -1,7 +1,7 @@
 // @vitest-environment node
 import { gzipSync } from "node:zlib";
-import { build } from "vite";
 import { describe, expect, it } from "vitest";
+import { getDefaultProductionBuildFixture } from "./viteBuildFixtures.ts";
 
 const DEFERRED_LEAF_CHUNKS = [
   "names-db",
@@ -124,24 +124,11 @@ const MAX_FR_BINARY_GZIP_BYTES = 145 * 1024;
 
 describe("production bundle split regression guard", () => {
   it("keeps initial JS <= 70 KB gzip and excludes deferred screens, transports, modals, and heavy UI from the initial entry graph", async () => {
-    const result = await build({
-      logLevel: "silent",
-      build: {
-        write: false,
-      },
-    });
+    const fixture = await getDefaultProductionBuildFixture();
 
-    const outputs = Array.isArray(result)
-      ? result.flatMap((item) => ("output" in item ? item.output : []))
-      : "output" in result
-        ? result.output
-        : [];
-
-    const htmlAsset = outputs.find(
-      (item) => item.type === "asset" && item.fileName === "index.html",
-    );
+    const htmlAsset = fixture.assets.find((item) => item.fileName === "index.html");
     expect(htmlAsset).toBeDefined();
-    const htmlSource = htmlAsset && htmlAsset.type === "asset" ? String(htmlAsset.source) : "";
+    const htmlSource = htmlAsset ? fixture.readText(htmlAsset.fileName) : "";
 
     const scriptSrcs = [
       ...htmlSource.matchAll(/<script[^>]*type="module"[^>]*src="([^"]+)"[^>]*>/g),
@@ -163,7 +150,7 @@ describe("production bundle split regression guard", () => {
       ).toBe(false);
     }
 
-    const jsChunks = outputs.filter((item) => item.type === "chunk");
+    const jsChunks = fixture.chunks;
     const chunkByFileName = new Map(jsChunks.map((chunk) => [chunk.fileName, chunk]));
 
     const entryChunks = jsChunks.filter((chunk) => chunk.isEntry);
@@ -196,7 +183,7 @@ describe("production bundle split regression guard", () => {
       }
 
       // Neither the entry chunk nor any modulepreloaded chunk may inline deferred modules
-      const moduleIds = Object.keys(chunk.modules);
+      const moduleIds = chunk.moduleIds;
       for (const forbiddenModule of FORBIDDEN_INITIAL_MODULE_SUBSTRINGS) {
         expect(
           moduleIds.some((id) => id.replace(/\\/g, "/").includes(forbiddenModule)),
@@ -224,7 +211,7 @@ describe("production bundle split regression guard", () => {
         (c) =>
           !c.isEntry &&
           !initialFileNames.has(c.fileName) &&
-          Object.keys(c.modules).some((id) => id.replace(/\\/g, "/").endsWith(moduleSuffix)),
+          c.moduleIds.some((id) => id.replace(/\\/g, "/").endsWith(moduleSuffix)),
       );
       expect(
         asyncChunk,
@@ -246,15 +233,12 @@ describe("production bundle split regression guard", () => {
     // and core en must never import or inline deferredEn
     const enCoreChunk = jsChunks.find(
       (c) =>
-        !c.isEntry &&
-        Object.keys(c.modules).some((id) => id.replace(/\\/g, "/").endsWith("src/i18n/en.ts")),
+        !c.isEntry && c.moduleIds.some((id) => id.replace(/\\/g, "/").endsWith("src/i18n/en.ts")),
     );
     const deferredEnChunk = jsChunks.find(
       (c) =>
         !c.isEntry &&
-        Object.keys(c.modules).some((id) =>
-          id.replace(/\\/g, "/").endsWith("src/i18n/deferredEn.ts"),
-        ),
+        c.moduleIds.some((id) => id.replace(/\\/g, "/").endsWith("src/i18n/deferredEn.ts")),
     );
     expect(enCoreChunk, "Expected separate async chunk for core src/i18n/en.ts").toBeDefined();
     expect(
@@ -268,7 +252,7 @@ describe("production bundle split regression guard", () => {
       "Core en chunk must not import deferredEn",
     ).toBe(false);
     expect(
-      Object.keys(enCoreChunk?.modules ?? {}).some((id) =>
+      (enCoreChunk?.moduleIds ?? []).some((id) =>
         id.replace(/\\/g, "/").includes("src/i18n/deferredEn"),
       ),
       "Core en chunk must not inline src/i18n/deferredEn",
@@ -279,9 +263,7 @@ describe("production bundle split regression guard", () => {
     const deferredHeChunk = jsChunks.find(
       (c) =>
         !c.isEntry &&
-        Object.keys(c.modules).some((id) =>
-          id.replace(/\\/g, "/").endsWith("src/i18n/deferredHe.ts"),
-        ),
+        c.moduleIds.some((id) => id.replace(/\\/g, "/").endsWith("src/i18n/deferredHe.ts")),
     );
     expect(
       deferredHeChunk,
@@ -298,9 +280,7 @@ describe("production bundle split regression guard", () => {
     for (const chunk of jsChunks) {
       if (chunk.fileName === deferredHeChunk?.fileName) continue;
       expect(
-        Object.keys(chunk.modules).some((id) =>
-          id.replace(/\\/g, "/").includes("src/i18n/deferredHe"),
-        ),
+        chunk.moduleIds.some((id) => id.replace(/\\/g, "/").includes("src/i18n/deferredHe")),
         `JS chunk "${chunk.fileName}" must not inline src/i18n/deferredHe`,
       ).toBe(false);
     }
@@ -311,12 +291,12 @@ describe("production bundle split regression guard", () => {
     expect(israelDbChunk).toBeDefined();
     expect(israelDbChunk?.imports.some((imp) => imp.includes("names-db-us"))).toBe(false);
     expect(
-      Object.keys(israelDbChunk?.modules ?? {}).some((id) =>
+      (israelDbChunk?.moduleIds ?? []).some((id) =>
         id.replace(/\\/g, "/").includes("src/data/usa/"),
       ),
     ).toBe(false);
     expect(
-      Object.keys(israelDbChunk?.modules ?? {}).some((id) =>
+      (israelDbChunk?.moduleIds ?? []).some((id) =>
         id.replace(/\\/g, "/").includes("namesDbData.json"),
       ),
     ).toBe(false);
@@ -335,7 +315,7 @@ describe("production bundle split regression guard", () => {
       usaDbChunk?.imports.some((imp) => imp.includes("names-db") && !imp.includes("names-db-us")),
     ).toBe(false);
     expect(
-      Object.keys(usaDbChunk?.modules ?? {}).some((id) =>
+      (usaDbChunk?.moduleIds ?? []).some((id) =>
         id.replace(/\\/g, "/").includes("namesDbData.json"),
       ),
     ).toBe(false);
@@ -358,16 +338,14 @@ describe("production bundle split regression guard", () => {
     expect(Buffer.byteLength(frDbChunk?.code ?? "", "utf8")).toBeLessThan(MAX_FR_LOADER_RAW_BYTES);
 
     // Per-country name insights shards + static IL and US binary dataset assets
-    const emittedAssets = outputs.filter((item) => item.type === "asset");
+    const emittedAssets = fixture.assets;
     const ilBinAssets = emittedAssets.filter((asset) =>
       /^assets\/names-db-il-[^/]+\.bin$/.test(asset.fileName),
     );
     expect(ilBinAssets).toHaveLength(1);
-    const ilBinSource = ilBinAssets[0]?.source;
-    const ilBinBytes =
-      ilBinSource instanceof Uint8Array
-        ? ilBinSource
-        : Buffer.from(String(ilBinSource ?? ""), "utf8");
+    const ilBinBytes = ilBinAssets[0]
+      ? fixture.readBytes(ilBinAssets[0].fileName)
+      : Buffer.alloc(0);
     expect(ilBinBytes.byteLength).toBeGreaterThan(100 * 1024);
     expect(ilBinBytes.byteLength).toBeLessThan(MAX_IL_BINARY_RAW_BYTES);
     const ilBinGzipBytes = gzipSync(ilBinBytes, { level: 6 }).byteLength;
@@ -377,11 +355,9 @@ describe("production bundle split regression guard", () => {
       /^assets\/names-db-us-[^/]+\.bin$/.test(asset.fileName),
     );
     expect(usaBinAssets).toHaveLength(1);
-    const usaBinSource = usaBinAssets[0]?.source;
-    const usaBinBytes =
-      usaBinSource instanceof Uint8Array
-        ? usaBinSource
-        : Buffer.from(String(usaBinSource ?? ""), "utf8");
+    const usaBinBytes = usaBinAssets[0]
+      ? fixture.readBytes(usaBinAssets[0].fileName)
+      : Buffer.alloc(0);
     expect(usaBinBytes.byteLength).toBeGreaterThan(400 * 1024);
     expect(usaBinBytes.byteLength).toBeLessThan(MAX_US_BINARY_RAW_BYTES);
     const usaBinGzipBytes = gzipSync(usaBinBytes, { level: 6 }).byteLength;
@@ -391,11 +367,9 @@ describe("production bundle split regression guard", () => {
       /^assets\/names-db-gb-[^/]+\.bin$/.test(asset.fileName),
     );
     expect(gbBinAssets).toHaveLength(1);
-    const gbBinSource = gbBinAssets[0]?.source;
-    const gbBinBytes =
-      gbBinSource instanceof Uint8Array
-        ? gbBinSource
-        : Buffer.from(String(gbBinSource ?? ""), "utf8");
+    const gbBinBytes = gbBinAssets[0]
+      ? fixture.readBytes(gbBinAssets[0].fileName)
+      : Buffer.alloc(0);
     expect(gbBinBytes.byteLength).toBeGreaterThan(150 * 1024);
     expect(gbBinBytes.byteLength).toBeLessThan(MAX_GB_BINARY_RAW_BYTES);
     expect(gzipSync(gbBinBytes, { level: 6 }).byteLength).toBeLessThan(MAX_GB_BINARY_GZIP_BYTES);
@@ -404,11 +378,9 @@ describe("production bundle split regression guard", () => {
       /^assets\/names-db-fr-[^/]+\.bin$/.test(asset.fileName),
     );
     expect(frBinAssets).toHaveLength(1);
-    const frBinSource = frBinAssets[0]?.source;
-    const frBinBytes =
-      frBinSource instanceof Uint8Array
-        ? frBinSource
-        : Buffer.from(String(frBinSource ?? ""), "utf8");
+    const frBinBytes = frBinAssets[0]
+      ? fixture.readBytes(frBinAssets[0].fileName)
+      : Buffer.alloc(0);
     expect(frBinBytes.byteLength).toBeGreaterThan(150 * 1024);
     expect(frBinBytes.byteLength).toBeLessThan(MAX_FR_BINARY_RAW_BYTES);
     expect(gzipSync(frBinBytes, { level: 6 }).byteLength).toBeLessThan(MAX_FR_BINARY_GZIP_BYTES);
@@ -454,9 +426,7 @@ describe("production bundle split regression guard", () => {
     const nameInsightsChunk = jsChunks.find(
       (c) =>
         !c.isEntry &&
-        Object.keys(c.modules).some((id) =>
-          id.replace(/\\/g, "/").endsWith("src/data/nameInsights.ts"),
-        ),
+        c.moduleIds.some((id) => id.replace(/\\/g, "/").endsWith("src/data/nameInsights.ts")),
     );
     expect(
       nameInsightsChunk,
@@ -475,7 +445,7 @@ describe("production bundle split regression guard", () => {
 
     // Ensure monolithic insights JSONs are never inlined into any JS chunk
     for (const chunk of jsChunks) {
-      const moduleIds = Object.keys(chunk.modules);
+      const moduleIds = chunk.moduleIds;
       expect(
         moduleIds.some((id) => id.replace(/\\/g, "/").includes("nameInsightsData.json")),
         `JS chunk "${chunk.fileName}" must not inline monolithic nameInsightsData`,
@@ -489,22 +459,11 @@ describe("production bundle split regression guard", () => {
     // Hidden sourcemaps must emit .map files for private CI archival
     const emittedSourceMaps = emittedAssets.filter((asset) => asset.fileName.endsWith(".map"));
     expect(emittedSourceMaps.length).toBeGreaterThan(0);
-  });
+  }, 60_000);
 
   it("emits separate per-modal chunks without a monolithic modals bundle and keeps lightweight modals decoupled from heavy domains", async () => {
-    const result = await build({
-      logLevel: "silent",
-      build: {
-        write: false,
-      },
-    });
-
-    const outputs = Array.isArray(result)
-      ? result.flatMap((item) => ("output" in item ? item.output : []))
-      : "output" in result
-        ? result.output
-        : [];
-    const jsChunks = outputs.filter((item) => item.type === "chunk");
+    const fixture = await getDefaultProductionBuildFixture();
+    const jsChunks = fixture.chunks;
 
     // No monolithic assets/modals-*.js chunk may be emitted
     const monolithicModalsChunks = jsChunks.filter((chunk) =>
@@ -558,7 +517,7 @@ describe("production bundle split regression guard", () => {
           `Lightweight modal chunk "${chunk.fileName}" must not statically import "${forbidden}"`,
         ).toBe(false);
         expect(
-          Object.keys(chunk.modules).some((id) => id.replace(/\\/g, "/").includes(forbidden)),
+          chunk.moduleIds.some((id) => id.replace(/\\/g, "/").includes(forbidden)),
           `Lightweight modal chunk "${chunk.fileName}" must not inline "${forbidden}"`,
         ).toBe(false);
       }
@@ -607,5 +566,5 @@ describe("production bundle split regression guard", () => {
         ).toBe(false);
       }
     }
-  });
+  }, 60_000);
 });

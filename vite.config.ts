@@ -4,7 +4,7 @@ import { brotliDecompressSync } from "node:zlib";
 import tailwindcss from "@tailwindcss/vite";
 import { defineConfig, type Plugin } from "vite";
 import { VitePWA } from "vite-plugin-pwa";
-import type { ViteUserConfig } from "vitest/config";
+import { configDefaults, type ViteUserConfig } from "vitest/config";
 import { resolveCanonicalOrigin } from "./src/config/site.ts";
 import {
   buildCountryCodeSplittingGroups,
@@ -900,6 +900,31 @@ function offlinePackManifestPlugin(): Plugin {
 
 const BUILD_RELEASE_SHA = resolveBuildReleaseSha();
 
+export const VITEST_NODE_TEST_INCLUDES = [
+  "server/**/*.test.ts",
+  "src/data/ukFrDatasets.test.ts",
+  "src/ui/overscrollBehavior.test.ts",
+  "tests/audio-slider-contrast.test.ts",
+  "tests/bundle-split.test.ts",
+  "tests/canonical-origin-html.test.ts",
+  "tests/check-architecture.test.ts",
+  "tests/check-internal-exports.test.ts",
+  "tests/check-staged-hygiene.test.ts",
+  "tests/crawl-assets.test.ts",
+  "tests/english-boot-preload.test.ts",
+  "tests/gcloudignore.test.ts",
+  "tests/netlify-edge-social-preview.test.ts",
+  "tests/og-image.test.ts",
+  "tests/pre-commit-config.test.ts",
+  "tests/programmatic-focus-outline.test.ts",
+  "tests/pwa-service-worker.test.ts",
+  "tests/smoke-check-server.test.ts",
+  "tests/sync-branch-protection.test.ts",
+  "tests/sync-monitoring.test.ts",
+  "tests/ui-module-graph.test.ts",
+  "tests/vitest-projects.test.ts",
+] as const;
+
 export default defineConfig({
   base: "/",
   define: {
@@ -1128,10 +1153,29 @@ export default defineConfig({
     },
   },
   test: {
-    environment: "jsdom",
     globals: true,
     testTimeout: 15000,
-    setupFiles: ["./src/data/namesDb.ts", "./tests/setupDeferredModules.ts"],
-    include: ["src/**/*.test.ts", "tests/**/*.test.ts", "server/**/*.test.ts"],
+    globalSetup: ["./tests/vitestGlobalSetup.ts"],
+    projects: [
+      {
+        extends: true,
+        test: {
+          name: "jsdom",
+          environment: "jsdom",
+          setupFiles: ["./src/data/namesDb.ts", "./tests/setupDeferredModules.ts"],
+          include: ["src/**/*.test.ts", "tests/**/*.test.ts"],
+          exclude: [...configDefaults.exclude, ...VITEST_NODE_TEST_INCLUDES],
+        },
+      },
+      {
+        extends: true,
+        test: {
+          name: "node",
+          environment: "node",
+          setupFiles: [],
+          include: [...VITEST_NODE_TEST_INCLUDES],
+        },
+      },
+    ],
   },
 });
