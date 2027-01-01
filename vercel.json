@@ -44,6 +44,33 @@
       ]
     },
     {
+      "source": "/privacy",
+      "headers": [
+        {
+          "key": "Cache-Control",
+          "value": "no-cache"
+        }
+      ]
+    },
+    {
+      "source": "/privacy/",
+      "headers": [
+        {
+          "key": "Cache-Control",
+          "value": "no-cache"
+        }
+      ]
+    },
+    {
+      "source": "/privacy/index.html",
+      "headers": [
+        {
+          "key": "Cache-Control",
+          "value": "no-cache"
+        }
+      ]
+    },
+    {
       "source": "/assets/(.*)",
       "headers": [
         {
@@ -212,7 +239,7 @@
   ],
   "rewrites": [
     {
-      "source": "/((?!assets/|api(?:/|$)|robots\\.txt$|sitemap\\.xml$|sw\\.js$|sw-offline-pack\\.js$|offline-pack\\.json$|workbox(?:-[^/]+)?\\.js$).*)",
+      "source": "/((?!assets/|api(?:/|$)|privacy(?:/|$)|robots\\.txt$|sitemap\\.xml$|sw\\.js$|sw-offline-pack\\.js$|offline-pack\\.json$|workbox(?:-[^/]+)?\\.js$).*)",
       "destination": "/index.html"
     }
   ]

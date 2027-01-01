@@ -9,7 +9,7 @@
 import type { SoundController } from "@/audio";
 import { CANONICAL_ORIGIN } from "@/config/site";
 import { getDailyDateKey, isValidDailyDateKey } from "@/engine/dailyDate";
-import { t, tLocale } from "@/i18n";
+import { type TranslationKey, t, tLocale } from "@/i18n";
 import {
   getDailyResultForDate,
   getEffectiveDailyStreak,
@@ -30,6 +30,7 @@ import {
   howToPlayModalLoader,
   iosInstallGuideModalLoader,
   nameExplorerModalLoader,
+  privacyNoticeModalLoader,
   statsBackupModalLoader,
 } from "../loaders/componentLoaders";
 import type { ModalRoundTimerSource } from "../modals/roundTimerSubbar";
@@ -43,7 +44,8 @@ interface OpenDeferredModalOptions<T> {
   open: (mod: T) => ModalHandle | null;
   reopenForLocale?: () => void;
   preserveSoloPauseOnReplace?: boolean;
-  getErrorMessage: () => string;
+  errorKey?: TranslationKey;
+  getErrorMessage?: () => string;
   suppressErrorToast?: boolean;
 }
 
@@ -95,6 +97,7 @@ interface ModalLaunchersController {
   closeIosInstallGuideIfOpen: () => void;
   reopenActiveModalForLocaleIfNeeded: () => boolean;
   openHowToPlayModalForCurrentContext: (options?: { automatic?: boolean }) => void;
+  openPrivacyNoticeModal: () => void;
   openNameExplorerModal: (options?: OpenNameExplorerModalOptions) => void;
   openShortcutsModalForCurrentContext: () => void;
   toggleShortcutsModal: () => void;
@@ -117,6 +120,7 @@ interface ModalLaunchersController {
 
 export function createModalLaunchers(deps: ModalLaunchersDeps): ModalLaunchersController {
   const { modalRoot, sound, pwaInstall, publicBaseUrl, showToast, syncToastBottomOffset } = deps;
+  const baseShareUrl = sanitizeBaseUrl(publicBaseUrl) || CANONICAL_ORIGIN;
   let localDisposed = false;
   let activeModal: ModalHandle | null = null;
   let activeHostShortcutsModal: ModalHandle | null = null;
@@ -153,6 +157,22 @@ export function createModalLaunchers(deps: ModalLaunchersDeps): ModalLaunchersCo
     };
   };
 
+  const releaseSoloPauseIfIdle = (): void => {
+    if (activeModal === null) releaseModalOwnedSoloPauseIfNeeded();
+  };
+
+  const closeActiveModalPreservingPause = (preserve: boolean): void => {
+    if (!activeModal) return;
+    const prev = preservingSoloPauseForReopen;
+    if (preserve && modalOwnedSoloPause) preservingSoloPauseForReopen = true;
+    try {
+      activeModal.close();
+    } finally {
+      preservingSoloPauseForReopen = prev;
+    }
+    activeModal = null;
+  };
+
   const openDeferredModal = <T>(modalOptions: OpenDeferredModalOptions<T>): void => {
     const gen = ++modalGeneration;
     runDeferredModule(
@@ -163,28 +183,13 @@ export function createModalLaunchers(deps: ModalLaunchersDeps): ModalLaunchersCo
           gen !== modalGeneration ||
           (modalOptions.guard && !modalOptions.guard())
         ) {
-          if (!isClosedOut() && activeModal === null) {
-            releaseModalOwnedSoloPauseIfNeeded();
-          }
+          if (!isClosedOut()) releaseSoloPauseIfIdle();
           return;
         }
-        if (activeModal) {
-          const prevPreserving = preservingSoloPauseForReopen;
-          if (modalOptions.preserveSoloPauseOnReplace && modalOwnedSoloPause) {
-            preservingSoloPauseForReopen = true;
-          }
-          try {
-            activeModal.close();
-          } finally {
-            preservingSoloPauseForReopen = prevPreserving;
-          }
-          activeModal = null;
-        }
+        closeActiveModalPreservingPause(Boolean(modalOptions.preserveSoloPauseOnReplace));
         const modal = modalOptions.open(mod);
         if (!modal) {
-          if (activeModal === null) {
-            releaseModalOwnedSoloPauseIfNeeded();
-          }
+          releaseSoloPauseIfIdle();
           return;
         }
         activeModal = modal;
@@ -194,30 +199,37 @@ export function createModalLaunchers(deps: ModalLaunchersDeps): ModalLaunchersCo
       },
       () => {
         if (!isClosedOut() && gen === modalGeneration) {
-          if (activeModal === null) {
-            releaseModalOwnedSoloPauseIfNeeded();
-          }
+          releaseSoloPauseIfIdle();
           if (!modalOptions.suppressErrorToast) {
-            showToast(modalOptions.getErrorMessage());
+            const msg = modalOptions.errorKey
+              ? t(modalOptions.errorKey)
+              : modalOptions.getErrorMessage?.();
+            if (msg) showToast(msg);
           }
         }
       },
     );
   };
 
-  const clearActiveModalState = (): void => {
+  const clearModalOnly = (): void => {
     activeModal = null;
     reopenActiveModalForLocale = null;
+  };
+
+  const clearActiveModalState = (): void => {
+    clearModalOnly();
     syncToastBottomOffset(false);
+  };
+
+  const closeInGameModal = (): void => {
+    clearActiveModalState();
+    releaseModalOwnedSoloPauseIfNeeded();
   };
 
   const closeActiveModal = (): void => {
     modalOwnedSoloPause = false;
-    if (activeModal) {
-      activeModal.close();
-      activeModal = null;
-    }
-    reopenActiveModalForLocale = null;
+    activeModal?.close();
+    clearModalOnly();
   };
 
   const isShortcutsModalOpen = (): boolean =>
@@ -228,8 +240,7 @@ export function createModalLaunchers(deps: ModalLaunchersDeps): ModalLaunchersCo
     const shortcutsToClose = activeHostShortcutsModal;
     activeHostShortcutsModal = null;
     if (activeModal === shortcutsToClose) {
-      activeModal = null;
-      reopenActiveModalForLocale = null;
+      clearModalOnly();
     }
     shortcutsToClose.close();
   };
@@ -237,8 +248,7 @@ export function createModalLaunchers(deps: ModalLaunchersDeps): ModalLaunchersCo
   const closeIosInstallGuideIfOpen = (): void => {
     if (activeModal?.element.id === "ios-install-guide-dialog") {
       activeModal.close();
-      activeModal = null;
-      reopenActiveModalForLocale = null;
+      clearModalOnly();
     }
   };
 
@@ -248,14 +258,7 @@ export function createModalLaunchers(deps: ModalLaunchersDeps): ModalLaunchersCo
     }
     const reopen = reopenActiveModalForLocale;
     reopenActiveModalForLocale = null;
-    const prevPreserving = preservingSoloPauseForReopen;
-    preservingSoloPauseForReopen = modalOwnedSoloPause;
-    try {
-      activeModal.close();
-    } finally {
-      preservingSoloPauseForReopen = prevPreserving;
-    }
-    activeModal = null;
+    closeActiveModalPreservingPause(true);
     reopen();
     return true;
   };
@@ -276,15 +279,31 @@ export function createModalLaunchers(deps: ModalLaunchersDeps): ModalLaunchersCo
           modalRoot,
           () => {
             markHowToPlaySeen();
-            clearActiveModalState();
-            releaseModalOwnedSoloPauseIfNeeded();
+            closeInGameModal();
           },
           deps.getActiveCountry(),
-          roundTimer ? { roundTimer } : undefined,
+          {
+            ...(roundTimer ? { roundTimer } : {}),
+            onOpenPrivacyNotice: openPrivacyNoticeModal,
+          },
         );
       },
       reopenForLocale: () => openHowToPlayModalForCurrentContext(),
-      getErrorMessage: () => t("nav.helpErr"),
+      errorKey: "nav.helpErr",
+    });
+  };
+
+  const openPrivacyNoticeModal = (): void => {
+    openDeferredModal({
+      loader: privacyNoticeModalLoader,
+      preserveSoloPauseOnReplace: true,
+      open: (mod) =>
+        mod.openPrivacyNoticeModal(modalRoot, {
+          roundTimer: prepareRoundTimerForInGameModal(),
+          onClose: closeInGameModal,
+        }),
+      reopenForLocale: openPrivacyNoticeModal,
+      errorKey: "nav.privacyErr",
     });
   };
 
@@ -299,7 +318,7 @@ export function createModalLaunchers(deps: ModalLaunchersDeps): ModalLaunchersCo
           pwaInstall.getState().iosBrowser ?? "safari",
         ),
       reopenForLocale: openIosInstallGuideModalForCurrentContext,
-      getErrorMessage: () => t("pwa.guideLoadErr"),
+      errorKey: "pwa.guideLoadErr",
     });
   };
 
@@ -350,7 +369,7 @@ export function createModalLaunchers(deps: ModalLaunchersDeps): ModalLaunchersCo
         return shortcutsModal;
       },
       reopenForLocale: openShortcutsModalForCurrentContext,
-      getErrorMessage: () => t("nav.hostShortcutsErr"),
+      errorKey: "nav.hostShortcutsErr",
     });
   };
 
@@ -368,7 +387,6 @@ export function createModalLaunchers(deps: ModalLaunchersDeps): ModalLaunchersCo
     let currentCountry: GameCountry = options?.country ?? deps.getActiveCountry();
     let currentName: string | null = options?.initialName?.trim() || null;
     const returnToDailySummary = options?.returnToDailySummary;
-    const baseShareUrl = sanitizeBaseUrl(publicBaseUrl) || CANONICAL_ORIGIN;
 
     openDeferredModal({
       loader: nameExplorerModalLoader,
@@ -406,7 +424,7 @@ export function createModalLaunchers(deps: ModalLaunchersDeps): ModalLaunchersCo
           initialName: currentName ?? undefined,
           returnToDailySummary,
         }),
-      getErrorMessage: () => t("nav.exploreNamesErr"),
+      errorKey: "nav.exploreNamesErr",
     });
   };
 
@@ -422,21 +440,17 @@ export function createModalLaunchers(deps: ModalLaunchersDeps): ModalLaunchersCo
         },
   ): void => {
     const todayDateKey = getDailyDateKey(undefined, country);
-    const requestedDateKey =
-      typeof dateKeyOrOptions === "string" ? dateKeyOrOptions : dateKeyOrOptions?.dateKey;
-    const challenger =
-      typeof dateKeyOrOptions === "string" ? null : (dateKeyOrOptions?.challenger ?? null);
-    const expandReview =
-      typeof dateKeyOrOptions === "string" ? false : Boolean(dateKeyOrOptions?.expandReview);
-    const focusReviewRound =
-      typeof dateKeyOrOptions === "string" ? undefined : dateKeyOrOptions?.focusReviewRound;
+    const opts =
+      typeof dateKeyOrOptions === "string" ? { dateKey: dateKeyOrOptions } : dateKeyOrOptions;
+    const challenger = opts?.challenger ?? null;
+    const expandReview = Boolean(opts?.expandReview);
+    const focusReviewRound = opts?.focusReviewRound;
     const dateKey =
-      requestedDateKey && isValidDailyDateKey(requestedDateKey) ? requestedDateKey : todayDateKey;
+      opts?.dateKey && isValidDailyDateKey(opts.dateKey) ? opts.dateKey : todayDateKey;
     const dailyStorage = loadDailyChallengeState(undefined, country);
     const targetResult = getDailyResultForDate(dailyStorage, dateKey);
     if (!targetResult) return;
 
-    const baseShareUrl = sanitizeBaseUrl(publicBaseUrl) || CANONICAL_ORIGIN;
     const profileNick = (deps.getPreferredNickname() || loadPlayerProfile().nickname || "").trim();
     const defaultPlayerNick = t("app.defaultPlayerNick");
     const heDefaultPlayerNick = tLocale("he", "app.defaultPlayerNick");
@@ -485,13 +499,10 @@ export function createModalLaunchers(deps: ModalLaunchersDeps): ModalLaunchersCo
           },
           onOpenDailyHub: (initialTab) => openDailyHubModalForCountry(country, initialTab),
           onPlayTodayDaily: () => deps.startDailyChallengeSession(country),
-          onClose: () => {
-            activeModal = null;
-            reopenActiveModalForLocale = null;
-          },
+          onClose: clearModalOnly,
         }),
       reopenForLocale: () => openTodayDailySummaryModal(country, { dateKey, challenger }),
-      getErrorMessage: () => t("app.dailySummaryLoadErr"),
+      errorKey: "app.dailySummaryLoadErr",
     });
   };
 
@@ -514,14 +525,12 @@ export function createModalLaunchers(deps: ModalLaunchersDeps): ModalLaunchersCo
               openDailyHubModalForCountry(returnCountry, "stats");
             }
           },
+          onOpenPrivacyNotice: openPrivacyNoticeModal,
           onNotify: showToast,
-          onClose: () => {
-            activeModal = null;
-            reopenActiveModalForLocale = null;
-          },
+          onClose: clearModalOnly,
         }),
       reopenForLocale: () => openStatsBackupModal(options),
-      getErrorMessage: () => t("modals.backup.loadErr"),
+      errorKey: "modals.backup.loadErr",
     });
   };
 
@@ -547,13 +556,10 @@ export function createModalLaunchers(deps: ModalLaunchersDeps): ModalLaunchersCo
           onViewResult: (dateKey) => openTodayDailySummaryModal(country, dateKey),
           onOpenBackup: () => openStatsBackupModal({ returnToDailyHubCountry: country }),
           onNotify: showToast,
-          onClose: () => {
-            activeModal = null;
-            reopenActiveModalForLocale = null;
-          },
+          onClose: clearModalOnly,
         }),
       reopenForLocale: () => openDailyHubModalForCountry(country, activeTab),
-      getErrorMessage: () => t("app.dailyArchiveLoadErr"),
+      errorKey: "app.dailyArchiveLoadErr",
     });
   };
 
@@ -588,6 +594,7 @@ export function createModalLaunchers(deps: ModalLaunchersDeps): ModalLaunchersCo
     closeIosInstallGuideIfOpen,
     reopenActiveModalForLocaleIfNeeded,
     openHowToPlayModalForCurrentContext,
+    openPrivacyNoticeModal,
     openNameExplorerModal,
     openShortcutsModalForCurrentContext,
     toggleShortcutsModal,

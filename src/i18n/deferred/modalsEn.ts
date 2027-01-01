@@ -240,4 +240,30 @@ export const deferredModalsEn = {
   "modals.explorer.noMatches": "No matching names found in this dataset.",
   "modals.explorer.selectedAnnouncement": "Loading insights for {name}",
   "modals.daily.inspectNameHint": "View name insights in Name Explorer",
+
+  // Privacy & Data Notice modal
+  "modals.privacy.title": "Privacy & Data",
+  "modals.privacy.closeAria": "Close Privacy & Data notice",
+  "modals.privacy.intro":
+    "Namesis runs without user accounts, advertising cookies, or third-party ad trackers. The game ships 6 official name registries (Israel, USA, UK, France, Canada, and Ireland) and runs primarily in your browser.",
+  "modals.privacy.storageTitle": "Local Browser Storage (namesis_*)",
+  "modals.privacy.storageBody":
+    "To keep your progress and preferences across visits, your browser stores local namesis_* keys in localStorage and sessionStorage: local profile (nickname and avatar), Daily Challenge history and streaks, Solo career stats and temporary checkpoints across all 6 countries, custom rule presets, host settings and temporary room recovery tokens, UI language, default country, audio levels, keyboard shortcuts, streamer mode, PWA install prompt state, and shadow-guess state. This data stays on your device.",
+  "modals.privacy.backupTitle": "Manual Backups & Transfer Codes",
+  "modals.privacy.backupBody":
+    "Transfer codes (NMS1-...) and JSON backup files are generated and imported locally in your browser. They are never uploaded to Namesis servers, and sharing or storing them is entirely under your control.",
+  "modals.privacy.multiplayerTitle": "Multiplayer Party Rooms",
+  "modals.privacy.multiplayerBody":
+    "When you host or join a party room, nicknames, avatars, guesses, and room state are relayed in real time via WebRTC (PeerJS), same-browser BroadcastChannel, or the ephemeral /api/room HTTP relay. Relay traffic is held only in temporary session memory while a room is active and expires automatically.",
+  "modals.privacy.telemetryTitle": "Diagnostics & Performance Beacons",
+  "modals.privacy.telemetryBody":
+    "In production builds, the app may send lightweight boot/error diagnostics (/api/telemetry) and Core Web Vitals or chunk-load performance beacons (/api/rum) to detect crashes and improve speed. These beacons contain no accounts, cookies, player nicknames, room codes, or raw query strings — sensitive values are redacted client-side before sending.",
+  "modals.privacy.fontsTitle": "Fonts & External Requests",
+  "modals.privacy.fontsBody":
+    "The page loads typography (Rubik and Heebo) from Google Fonts (fonts.googleapis.com and fonts.gstatic.com). When loading fonts, your browser sends standard HTTP request metadata such as IP address and user-agent to Google.",
+  "modals.privacy.clearTitle": "How to Clear Your Data",
+  "modals.privacy.clearBody":
+    "You can remove all locally stored Namesis data at any time through your browser's site data or storage settings for this site, or by removing the installed PWA from your device.",
+  "modals.privacy.standaloneLink": "Open standalone privacy page (/privacy)",
+  "modals.privacy.closeBtn": "Got it",
 } satisfies Record<keyof typeof deferredModalsHe, string>;

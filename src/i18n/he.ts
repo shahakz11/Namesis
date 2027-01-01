@@ -28,6 +28,8 @@ export const heCatalog = {
   "nav.openAria": "החדר פתוח — לחצו לנעילת החדר",
   "nav.help": "איך משחקים?",
   "nav.helpErr": "שגיאה בטעינת מדריך המשחק — נסו שוב",
+  "nav.privacy": "פרטיות ונתונים",
+  "nav.privacyErr": "שגיאה בטעינת הודעת הפרטיות — נסו שוב",
   "nav.exploreNames": "חקר שמות",
   "nav.exploreNamesErr": "שגיאה בטעינת חקר השמות — נסו שוב",
   "nav.hostShortcuts": "קיצורי מארח",

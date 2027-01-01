@@ -9,11 +9,12 @@ import { type CountryCalibrationInput, getCountryCalibration } from "@/engine/ca
 import { t } from "@/i18n";
 import { decorativeIcon, el, formatNumber, icon } from "../dom";
 import type { ModalHandle } from "../exitConfirmDialog";
-import { createAccessibleDialog } from "./dialog";
+import { createAccessibleDialog, createFooterWithPrivacyButton } from "./dialog";
 import { createModalRoundTimerSubbar, type ModalRoundTimerSource } from "./roundTimerSubbar";
 
 interface HowToPlayModalOptions {
   roundTimer?: ModalRoundTimerSource;
+  onOpenPrivacyNotice?: () => void;
 }
 
 /**
@@ -142,6 +143,12 @@ export function openHowToPlayModal(
     on: { click: () => handle.close() },
   });
 
+  const footer = createFooterWithPrivacyButton(
+    okBtn,
+    "btn-htp-privacy",
+    options?.onOpenPrivacyNotice,
+  );
+
   const timerSubbar = createModalRoundTimerSubbar(options?.roundTimer);
 
   handle = createAccessibleDialog(container, {
@@ -162,7 +169,7 @@ export function openHowToPlayModal(
     ),
     headerSubbar: timerSubbar?.element,
     body,
-    footer: okBtn,
+    footer,
     closeLabel: t("modals.htp.closeAria"),
     maxWidthClass: "max-w-xl",
     onClose: () => {

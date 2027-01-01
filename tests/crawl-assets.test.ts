@@ -151,6 +151,7 @@ describe("crawl assets: sitemap.xml and robots.txt", () => {
     const canonicalOrigin = extractCanonicalOriginFromIndexHtml(indexHtml);
     const expectedRootUrl = `${canonicalOrigin}/`;
     const expectedEnglishUrl = `${canonicalOrigin}/?lang=en`;
+    const expectedPrivacyUrl = `${canonicalOrigin}/privacy`;
     const expectedAlternates = [
       { hreflang: "he-IL", href: expectedRootUrl },
       { hreflang: "en", href: expectedEnglishUrl },
@@ -164,10 +165,16 @@ describe("crawl assets: sitemap.xml and robots.txt", () => {
       expect(entry.lastmod).toBeDefined();
       expect(entry.lastmod).toMatch(/^\d{4}-\d{2}-\d{2}$/);
       expect(Number.isNaN(Date.parse(entry.lastmod!))).toBe(false);
-      expect(entry.alternates).toEqual(expectedAlternates);
+      if (entry.loc !== expectedPrivacyUrl) {
+        expect(entry.alternates).toEqual(expectedAlternates);
+      }
     }
 
-    expect(urls.map((u) => u.loc)).toEqual([expectedRootUrl, expectedEnglishUrl]);
+    expect(urls.map((u) => u.loc)).toEqual([
+      expectedRootUrl,
+      expectedEnglishUrl,
+      expectedPrivacyUrl,
+    ]);
   });
 
   it("configures public/robots.txt with Allow: /, Disallow: /api/, and canonical Sitemap directive", () => {

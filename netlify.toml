@@ -12,6 +12,8 @@
     "/assets/*",
     "/screenshots/*",
     "/api/*",
+    "/privacy",
+    "/privacy/*",
     "/robots.txt",
     "/sitemap.xml",
     "/sw.js",
@@ -48,6 +50,21 @@
 
 [[headers]]
   for = "/index.html"
+  [headers.values]
+    Cache-Control = "no-cache"
+
+[[headers]]
+  for = "/privacy"
+  [headers.values]
+    Cache-Control = "no-cache"
+
+[[headers]]
+  for = "/privacy/"
+  [headers.values]
+    Cache-Control = "no-cache"
+
+[[headers]]
+  for = "/privacy/index.html"
   [headers.values]
     Cache-Control = "no-cache"
 

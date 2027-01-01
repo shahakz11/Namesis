@@ -232,4 +232,30 @@ export const deferredModalsHe = {
   "modals.explorer.noMatches": "לא נמצאו שמות תואמים במאגר.",
   "modals.explorer.selectedAnnouncement": "נטענים נתונים עבור {name}",
   "modals.daily.inspectNameHint": "צפייה בנתוני השם בחקר השמות",
+
+  // Privacy & Data Notice modal
+  "modals.privacy.title": "פרטיות ונתונים",
+  "modals.privacy.closeAria": "סגירת הודעת פרטיות ונתונים",
+  "modals.privacy.intro":
+    "Namesis פועל ללא חשבונות משתמשים, ללא עוגיות פרסום וללא כלי מעקב צד שלישי. המשחק כולל 6 מאגרי שמות רשמיים (ישראל, ארה״ב, בריטניה, צרפת, קנדה ואירלנד) ופועל בעיקר בדפדפן שלך.",
+  "modals.privacy.storageTitle": "אחסון מקומי בדפדפן (namesis_*)",
+  "modals.privacy.storageBody":
+    "כדי לשמור את ההתקדמות וההעדפות שלך בין ביקורים, הדפדפן שומר מפתחות מקומיים בתחילית namesis_* ב-localStorage וב-sessionStorage: פרופיל מקומי (כינוי ואווטאר), היסטוריית אתגר יומי ורצפים, סטטיסטיקת סולו ונקודות שמירה זמניות בכל 6 המדינות, ערכות חוקים מותאמות, הגדרות מארח ומזהי שחזור זמניים לחדרים, שפת ממשק, מדינת ברירת מחדל, הגדרות שמע, קיצורי מקלדת, מצב סטרימר, סטטוס התקנת PWA וניחושי תרגול. נתונים אלה נשארים במכשיר שלך בלבד.",
+  "modals.privacy.backupTitle": "גיבוי ידני וקודי העברה",
+  "modals.privacy.backupBody":
+    "קודי העברה (NMS1-...) וקובצי גיבוי JSON נוצרים ונקראים מקומית בדפדפן בלבד. הם אינם נשלחים לשרתי Namesis, ושיתופם או שמירתם נמצאים בשליטתך המלאה.",
+  "modals.privacy.multiplayerTitle": "חדרי מסיבה מרובי משתתפים",
+  "modals.privacy.multiplayerBody":
+    "בעת יצירה או הצטרפות לחדר מסיבה, כינויים, אווטארים, ניחושים ומצב החדר מועברים בזמן אמת דרך WebRTC (PeerJS), ערוץ דפדפן מקומי (BroadcastChannel) או ממסר HTTP זמני (/api/room). תעבורת הממסר נשמרת בזיכרון זמני בלבד למשך החדר הפעיל ונמחקת אוטומטית עם תום הפעילות.",
+  "modals.privacy.telemetryTitle": "אבחון תקלות ומדדי ביצועים",
+  "modals.privacy.telemetryBody":
+    "בגרסאות ייצור, האפליקציה עשויה לשלוח אותות אבחון קלים (/api/telemetry) ומדדי ביצועי טעינה ורשת (/api/rum) כדי לזהות תקלות טעינה ולשפר מהירות. אותות אלה אינם כוללים חשבונות, עוגיות, כינויי שחקנים, קודי חדר או פרמטרי כתובת רגישים — ערכים רגישים מסוננים מראש בצד הדפדפן.",
+  "modals.privacy.fontsTitle": "גופנים ובקשות חיצוניות",
+  "modals.privacy.fontsBody":
+    "האפליקציה טוענת גופנים (Rubik ו-Heebo) מ-Google Fonts (fonts.googleapis.com ו-fonts.gstatic.com). בעת טעינת הגופנים, הדפדפן שולח ל-Google פרטי בקשת HTTP שגרתיים כגון כתובת IP וזיהוי דפדפן.",
+  "modals.privacy.clearTitle": "מחיקת נתונים מקומיים",
+  "modals.privacy.clearBody":
+    "ניתן למחוק את כל נתוני Namesis השמורים במכשיר בכל עת דרך הגדרות הדפדפן (ניקוי נתוני אתר / אחסון מקומי עבור הדומיין) או על ידי הסרת אפליקציית ה-PWA מהמכשיר.",
+  "modals.privacy.standaloneLink": "פתיחת עמוד הפרטיות המלא (/privacy)",
+  "modals.privacy.closeBtn": "הבנתי",
 } as const;
