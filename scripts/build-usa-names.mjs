@@ -2,12 +2,19 @@
 /**
  * Reproducible SSA U.S. baby names dataset builder for Namesis.
  *
+ * Thin SSA source adapter delegating front-coding, NFCB v1 binary encoding,
+ * round-trip verification, unisex derivation, and Brotli compression to
+ * `scripts/lib/dataset-packager.mjs`.
+ *
  * Ingests official U.S. Social Security Administration `names.zip`
  * (or a directory containing `yob1880.txt`–`yob2025.txt`), aggregates
  * male + female counts per canonical ASCII name, excludes the 26 unedited
  * SSA placeholder tokens, and emits:
+ *   - `src/data/usa/namesDbData.bin`: NFCB v1 compact binary lookup payload
  *   - `src/data/usa/namesDbData.json`: front-coded `{ n, c }` lookup payload
- *   - `src/data/usa/namesMeta.ts`: counts, attribution, and derived unisex set
+ *   - `src/data/usa/namesMeta.ts`: counts, attribution, and derived unisex re-exports
+ *   - `src/data/usaUnisexNames.ts`: standalone unisex reference set
+ *   - `src/data/usa/nameInsightsData.json.br`: Brotli-compressed demographic insights
  *
  * Source: U.S. Social Security Administration (https://www.ssa.gov/oact/babynames/limits.html)
  * License: Public Domain (17 U.S.C. 105)
@@ -20,12 +27,32 @@
 import { mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { gzipSync } from "node:zlib";
 import {
-  brotliCompressSync,
-  gzipSync,
-  inflateRawSync,
-  constants as zlibConstants,
-} from "node:zlib";
+  BINARY_NAMES_HEADER_BYTES,
+  BINARY_NAMES_MAGIC,
+  BINARY_NAMES_SEPARATOR,
+  BINARY_NAMES_VERSION,
+  compressInsightsBrotli,
+  DEFAULT_UNISEX_MIN_MINORITY_RATIO,
+  DEFAULT_UNISEX_MIN_TOTAL,
+  deriveUnisexNames,
+  encodeFrontCoded,
+  encodeFrontCodedBinary,
+  readZipEntries,
+  sortLexicographically,
+  verifyFrontCodedBinary,
+} from "./lib/dataset-packager.mjs";
+
+export {
+  BINARY_NAMES_HEADER_BYTES,
+  BINARY_NAMES_MAGIC,
+  BINARY_NAMES_SEPARATOR,
+  BINARY_NAMES_VERSION,
+  encodeFrontCoded,
+  encodeFrontCodedBinary,
+  verifyFrontCodedBinary,
+};
 
 export const SSA_PLACEHOLDER_LIST = Object.freeze([
   "Anon",
@@ -60,9 +87,8 @@ const SSA_PLACEHOLDER_SET = new Set(SSA_PLACEHOLDER_LIST.map((name) => name.toLo
 const YOB_FILE_REGEX = /^yob(\d{4})\.txt$/;
 const ASCII_NAME_REGEX = /^[A-Za-z]+$/;
 
-// Unisex derivation criteria: >= 1,000 total births and >= 10% share in each sex (1880-2025)
-const UNISEX_MIN_TOTAL = 1_000;
-const UNISEX_MIN_MINORITY_RATIO = 0.1;
+const UNISEX_MIN_TOTAL = DEFAULT_UNISEX_MIN_TOTAL;
+const UNISEX_MIN_MINORITY_RATIO = DEFAULT_UNISEX_MIN_MINORITY_RATIO;
 
 /**
  * Normalizes a raw SSA ASCII name to canonical TitleCase (e.g. "MARY" -> "Mary").
@@ -76,70 +102,23 @@ export function canonicalizeSsaName(rawName) {
 }
 
 /**
- * Reads `yobYYYY.txt` entries from a standard ZIP buffer using Node built-in zlib.
+ * Reads `yobYYYY.txt` entries from a standard ZIP buffer using the shared ZIP reader.
  */
 export function readYobFilesFromZipBuffer(zipBuffer) {
-  // Locate End of Central Directory (EOCD) signature 0x06054b50 from the tail
-  const minEocdOffset = Math.max(0, zipBuffer.length - 65557);
-  let eocdOffset = -1;
-  for (let i = zipBuffer.length - 22; i >= minEocdOffset; i -= 1) {
-    if (zipBuffer.readUInt32LE(i) === 0x06054b50) {
-      eocdOffset = i;
-      break;
-    }
-  }
-  if (eocdOffset === -1) {
-    throw new Error("Invalid ZIP archive: End of Central Directory record not found");
-  }
+  const zipEntries = readZipEntries(zipBuffer, (fileName) => {
+    const baseName = fileName.split("/").pop() ?? "";
+    return YOB_FILE_REGEX.test(baseName);
+  });
 
-  const totalEntries = zipBuffer.readUInt16LE(eocdOffset + 10);
-  const centralDirOffset = zipBuffer.readUInt32LE(eocdOffset + 16);
-
-  const entries = [];
-  let cursor = centralDirOffset;
-  for (let i = 0; i < totalEntries; i += 1) {
-    if (zipBuffer.readUInt32LE(cursor) !== 0x02014b50) {
-      throw new Error(`Invalid ZIP central directory entry at offset ${cursor}`);
-    }
-    const compressionMethod = zipBuffer.readUInt16LE(cursor + 10);
-    const compressedSize = zipBuffer.readUInt32LE(cursor + 20);
-    const fileNameLength = zipBuffer.readUInt16LE(cursor + 28);
-    const extraLength = zipBuffer.readUInt16LE(cursor + 30);
-    const commentLength = zipBuffer.readUInt16LE(cursor + 32);
-    const localHeaderOffset = zipBuffer.readUInt32LE(cursor + 42);
-
-    const fileName = zipBuffer.subarray(cursor + 46, cursor + 46 + fileNameLength).toString("utf8");
-    cursor += 46 + fileNameLength + extraLength + commentLength;
-
+  const entries = zipEntries.map(({ fileName, data }) => {
     const baseName = fileName.split("/").pop() ?? "";
     const match = YOB_FILE_REGEX.exec(baseName);
-    if (!match) {
-      continue;
-    }
-
-    if (zipBuffer.readUInt32LE(localHeaderOffset) !== 0x04034b50) {
-      throw new Error(`Invalid ZIP local file header for "${fileName}"`);
-    }
-    const localNameLength = zipBuffer.readUInt16LE(localHeaderOffset + 26);
-    const localExtraLength = zipBuffer.readUInt16LE(localHeaderOffset + 28);
-    const dataStart = localHeaderOffset + 30 + localNameLength + localExtraLength;
-    const compressedData = zipBuffer.subarray(dataStart, dataStart + compressedSize);
-
-    let contentBuffer;
-    if (compressionMethod === 0) {
-      contentBuffer = compressedData;
-    } else if (compressionMethod === 8) {
-      contentBuffer = inflateRawSync(compressedData);
-    } else {
-      throw new Error(`Unsupported ZIP compression method ${compressionMethod} for "${fileName}"`);
-    }
-
-    entries.push({
+    return {
       year: Number.parseInt(match[1], 10),
       fileName: baseName,
-      content: contentBuffer.toString("utf8"),
-    });
-  }
+      content: data.toString("utf8"),
+    };
+  });
 
   entries.sort((a, b) => a.year - b.year);
   return entries;
@@ -151,7 +130,7 @@ export function readYobFilesFromZipBuffer(zipBuffer) {
 export function readYobEntriesFromPath(inputPath) {
   const stats = statSync(inputPath);
   if (stats.isDirectory()) {
-    const files = readdirSync(inputPath)
+    return readdirSync(inputPath)
       .map((fileName) => {
         const match = YOB_FILE_REGEX.exec(fileName);
         if (!match) return null;
@@ -163,7 +142,6 @@ export function readYobEntriesFromPath(inputPath) {
       })
       .filter((entry) => entry !== null)
       .sort((a, b) => a.year - b.year);
-    return files;
   }
 
   return readYobFilesFromZipBuffer(readFileSync(inputPath));
@@ -236,24 +214,11 @@ export function aggregateSsaRecords(yobEntries) {
 
   excludedPlaceholders.sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
 
-  const sortedNames = Array.from(filteredCounts.keys()).sort((a, b) =>
-    a < b ? -1 : a > b ? 1 : 0,
-  );
-
-  const unisexNames = sortedNames
-    .filter((name) => {
-      const total = filteredCounts.get(name) ?? 0;
-      if (total < UNISEX_MIN_TOTAL) return false;
-      const m = maleCounts.get(name) ?? 0;
-      const f = femaleCounts.get(name) ?? 0;
-      if (m <= 0 || f <= 0) return false;
-      return Math.min(m, f) / total >= UNISEX_MIN_MINORITY_RATIO;
-    })
-    .sort((a, b) => {
-      const diff = (filteredCounts.get(b) ?? 0) - (filteredCounts.get(a) ?? 0);
-      if (diff !== 0) return diff;
-      return a < b ? -1 : a > b ? 1 : 0;
-    });
+  const sortedNames = sortLexicographically(filteredCounts.keys());
+  const unisexNames = deriveUnisexNames(sortedNames, filteredCounts, maleCounts, femaleCounts, {
+    minTotal: UNISEX_MIN_TOTAL,
+    minMinorityRatio: UNISEX_MIN_MINORITY_RATIO,
+  });
 
   return {
     sortedNames,
@@ -276,189 +241,8 @@ export function aggregateSsaRecords(yobEntries) {
 }
 
 /**
- * Encodes sorted names + counts into a compact front-coded `{ n, c }` payload.
- * Each line in `n` is `<commonPrefixLen><suffix>` joined by `\n`.
- */
-export function encodeFrontCoded(sortedNames, countsMap) {
-  const lines = new Array(sortedNames.length);
-  const counts = new Array(sortedNames.length);
-  let prev = "";
-
-  for (let i = 0; i < sortedNames.length; i += 1) {
-    const name = sortedNames[i];
-    const maxPrefix = Math.min(prev.length, name.length);
-    let prefixLen = 0;
-    while (prefixLen < maxPrefix && prev.charCodeAt(prefixLen) === name.charCodeAt(prefixLen)) {
-      prefixLen += 1;
-    }
-    lines[i] = `${prefixLen}${name.slice(prefixLen)}`;
-    counts[i] = countsMap.get(name);
-    prev = name;
-  }
-
-  return {
-    n: lines.join("\n"),
-    c: counts,
-  };
-}
-
-export const BINARY_NAMES_MAGIC = Object.freeze([0x4e, 0x46, 0x43, 0x42]);
-export const BINARY_NAMES_VERSION = 1;
-export const BINARY_NAMES_HEADER_BYTES = 9;
-export const BINARY_NAMES_SEPARATOR = 0x00;
-
-/**
- * Encodes a front-coded `{ n, c }` payload into the versioned compact binary format:
- * - Bytes 0..3: Magic `"NFCB"` (`0x4e, 0x46, 0x43, 0x42`)
- * - Byte  4:    Version (`0x01`)
- * - Bytes 5..8: Unsigned 32-bit little-endian entry count
- * - Names:      Raw UTF-8 front-coded names string
- * - Separator:  Single `0x00` byte
- * - Counts:     Unsigned LEB128 varint counts
- */
-export function encodeFrontCodedBinary(payload) {
-  const encodedNames = payload.n;
-  const counts = payload.c;
-  const entryCount = counts.length;
-
-  if (entryCount > 0xffffffff) {
-    throw new Error(`Too many entries for binary format: ${entryCount}`);
-  }
-  if (encodedNames.includes("\0")) {
-    throw new Error("Front-coded names payload must not contain NUL bytes");
-  }
-
-  const namesBytes = Buffer.from(encodedNames, "utf8");
-  const maxByteLength = BINARY_NAMES_HEADER_BYTES + namesBytes.byteLength + 1 + entryCount * 5;
-  const output = new Uint8Array(maxByteLength);
-
-  output[0] = BINARY_NAMES_MAGIC[0];
-  output[1] = BINARY_NAMES_MAGIC[1];
-  output[2] = BINARY_NAMES_MAGIC[2];
-  output[3] = BINARY_NAMES_MAGIC[3];
-  output[4] = BINARY_NAMES_VERSION;
-  new DataView(output.buffer).setUint32(5, entryCount, true);
-
-  let pos = BINARY_NAMES_HEADER_BYTES;
-  output.set(namesBytes, pos);
-  pos += namesBytes.byteLength;
-  output[pos] = BINARY_NAMES_SEPARATOR;
-  pos += 1;
-
-  for (let i = 0; i < entryCount; i += 1) {
-    const count = counts[i];
-    if (!Number.isInteger(count) || count < 1 || count > 0xffffffff) {
-      throw new Error(`Missing or invalid count at index ${i}`);
-    }
-    let remaining = count >>> 0;
-    while (remaining >= 0x80) {
-      output[pos] = (remaining & 0x7f) | 0x80;
-      pos += 1;
-      remaining >>>= 7;
-    }
-    output[pos] = remaining;
-    pos += 1;
-  }
-
-  return output.slice(0, pos);
-}
-
-/**
- * Deterministically verifies a compact binary payload by decoding it back and
- * asserting exact equivalence with `sortedNames` and `countsMap`.
- */
-export function verifyFrontCodedBinary(bytes, sortedNames, countsMap) {
-  if (bytes.byteLength < BINARY_NAMES_HEADER_BYTES + 1) {
-    throw new Error("Binary dataset verification failed: truncated header");
-  }
-  for (let i = 0; i < BINARY_NAMES_MAGIC.length; i += 1) {
-    if (bytes[i] !== BINARY_NAMES_MAGIC[i]) {
-      throw new Error("Binary dataset verification failed: invalid magic header");
-    }
-  }
-  if (bytes[4] !== BINARY_NAMES_VERSION) {
-    throw new Error(`Binary dataset verification failed: unexpected version ${bytes[4]}`);
-  }
-  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-  const entryCount = view.getUint32(5, true);
-  if (entryCount !== sortedNames.length) {
-    throw new Error(
-      `Binary dataset verification failed: entry count ${entryCount} !== ${sortedNames.length}`,
-    );
-  }
-  const separatorIndex = bytes.indexOf(BINARY_NAMES_SEPARATOR, BINARY_NAMES_HEADER_BYTES);
-  if (separatorIndex === -1) {
-    throw new Error("Binary dataset verification failed: missing separator byte");
-  }
-
-  const encodedNames = Buffer.from(
-    bytes.buffer,
-    bytes.byteOffset + BINARY_NAMES_HEADER_BYTES,
-    separatorIndex - BINARY_NAMES_HEADER_BYTES,
-  ).toString("utf8");
-
-  let pos = 0;
-  let countPos = separatorIndex + 1;
-  let index = 0;
-  let prev = "";
-
-  while (pos < encodedNames.length) {
-    let prefixLen = 0;
-    let digits = 0;
-    while (pos < encodedNames.length) {
-      const code = encodedNames.charCodeAt(pos);
-      if (code < 48 || code > 57) break;
-      prefixLen = prefixLen * 10 + (code - 48);
-      digits += 1;
-      pos += 1;
-    }
-    if (digits === 0 || prefixLen > prev.length) {
-      throw new Error(`Binary dataset verification failed: invalid prefix at index ${index}`);
-    }
-    let newlinePos = encodedNames.indexOf("\n", pos);
-    if (newlinePos === -1) newlinePos = encodedNames.length;
-    const suffix = encodedNames.slice(pos, newlinePos);
-    const name = prefixLen === 0 ? suffix : prev.slice(0, prefixLen) + suffix;
-
-    let count = 0;
-    let shift = 0;
-    while (true) {
-      if (countPos >= bytes.byteLength) {
-        throw new Error(`Binary dataset verification failed: truncated varint at index ${index}`);
-      }
-      const byte = bytes[countPos];
-      countPos += 1;
-      if (shift === 28 && (byte & 0xf0) !== 0) {
-        throw new Error(`Binary dataset verification failed: varint overflow at index ${index}`);
-      }
-      count |= (byte & 0x7f) << shift;
-      if ((byte & 0x80) === 0) break;
-      shift += 7;
-    }
-    const unsignedCount = count >>> 0;
-    const expectedName = sortedNames[index];
-    const expectedCount = countsMap.get(expectedName);
-    if (name !== expectedName || unsignedCount !== expectedCount) {
-      throw new Error(
-        `Binary dataset verification mismatch at index ${index}: got (${name}, ${unsignedCount}) expected (${expectedName}, ${expectedCount})`,
-      );
-    }
-    prev = name;
-    index += 1;
-    pos = newlinePos + 1;
-  }
-
-  if (index !== entryCount || countPos !== bytes.byteLength) {
-    throw new Error(
-      `Binary dataset verification failed: decoded ${index}/${entryCount} entries, cursor ${countPos}/${bytes.byteLength}`,
-    );
-  }
-}
-
-/**
  * Generates deterministic TypeScript source for `src/data/usaUnisexNames.ts`.
- * Kept outside `src/data/usa/` so constraints can evaluate US unisex rules
- * synchronously without pulling the lazy `names-db-us` chunk into the entry bundle.
+ * Kept byte-identical to the pre-refactor SSA output.
  */
 export function renderUsaUnisexNamesTs(stats, unisexNames) {
   const yearRange = `${stats.minYear}-${stats.maxYear}`;
@@ -486,6 +270,7 @@ export const USA_UNISEX_NAMES_COUNT = ${stats.unisexCount} as const;
 
 /**
  * Generates deterministic TypeScript source for `src/data/usa/namesMeta.ts`.
+ * Kept byte-identical to the pre-refactor SSA output.
  */
 export function renderUsaNamesMetaTs(stats, _unisexNames) {
   const yearRange = `${stats.minYear}-${stats.maxYear}`;
@@ -589,7 +374,7 @@ export function buildUsaNameInsights(yobEntries) {
     }
   }
 
-  const sortedNames = Array.from(byName.keys()).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+  const sortedNames = sortLexicographically(byName.keys());
   const packed = {};
   for (const name of sortedNames) {
     packed[name] = byName.get(name);
@@ -638,10 +423,7 @@ function runCli() {
   const unisexTs = renderUsaUnisexNamesTs(stats, unisexNames);
   const metaTs = renderUsaNamesMetaTs(stats, unisexNames);
   const insightsMap = buildUsaNameInsights(yobEntries);
-  const insightsJsonText = JSON.stringify(insightsMap);
-  const insightsBrotli = brotliCompressSync(Buffer.from(insightsJsonText, "utf8"), {
-    params: { [zlibConstants.BROTLI_PARAM_QUALITY]: 11 },
-  });
+  const insightsBrotli = compressInsightsBrotli(insightsMap);
 
   mkdirSync(targetDir, { recursive: true });
   const dataPath = join(targetDir, "namesDbData.json");

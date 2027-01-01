@@ -5,6 +5,15 @@
 import type { deferredLobbyHe } from "./lobbyHe";
 
 export const deferredLobbyEn = {
+  // Shared host-transfer controls (Lobby, Input, Results, Podium)
+  "lobby.makeHost": "Make Host",
+  "lobby.makeHostAria": "Make Host — transfer host to {nickname}",
+  "lobby.transferConfirmPrompt": "Transfer host to {nickname}?",
+  "lobby.transferConfirmBtn": "Confirm",
+  "lobby.transferConfirmAria": "Confirm transferring host to {nickname}",
+  "lobby.transferCancelBtn": "Cancel",
+  "lobby.transferCancelAria": "Cancel transferring host to {nickname}",
+
   // Lobby screen
   "lobby.heading": "Game Lobby",
   "lobby.playersHeading": "Players ({count})",
@@ -32,18 +41,30 @@ export const deferredLobbyEn = {
   "lobby.mode.classic.guestBadge": "Classic Mode",
   "lobby.mode.classic.ilTier": "Classic IL Pack",
   "lobby.mode.classic.usTier": "Classic US Pack",
+  "lobby.mode.classic.gbTier": "Classic UK Pack",
+  "lobby.mode.classic.frTier": "Classic France Pack",
   "lobby.mode.classic.ilPreview":
     "Round 1 is open for warm-up, then classic Hebrew rules like starting letter, name length, and unisex names.",
   "lobby.mode.classic.usPreview":
     "Round 1 is open for warm-up, then classic English rules like starting letter (A, J, M), name length, vowel ending, and US unisex names.",
+  "lobby.mode.classic.gbPreview":
+    "Round 1 is open for warm-up, then classic UK rules like starting letter (A, J, M), name length, vowel ending, and UK unisex names.",
+  "lobby.mode.classic.frPreview":
+    "Round 1 is open for warm-up, then classic French rules like starting letter (A, J, M), name length, vowel ending, and French unisex names.",
   "lobby.mode.spicy.label": "Spicy",
   "lobby.mode.spicy.guestBadge": "Spicy Mode",
   "lobby.mode.spicy.ilTier": "Spicy IL Pack",
   "lobby.mode.spicy.usTier": "Spicy US Pack",
+  "lobby.mode.spicy.gbTier": "Spicy UK Pack",
+  "lobby.mode.spicy.frTier": "Spicy France Pack",
   "lobby.mode.spicy.ilPreview":
     "Advanced Hebrew challenges from Round 1 — all unique letters, no Yod/Vav, rare starting letters, and more.",
   "lobby.mode.spicy.usPreview":
     "Advanced English challenges from Round 1 — all unique letters, double letters, no A/E, rare starting letters (Q/X/Z), and more.",
+  "lobby.mode.spicy.gbPreview":
+    "Advanced UK challenges from Round 1 — all unique letters, double letters, no A/E, rare starting letters (Q/X/Z), and more.",
+  "lobby.mode.spicy.frPreview":
+    "Advanced French challenges from Round 1 — all unique letters, double letters, no A/E, rare starting letters (Q/X/Z), and more.",
   "lobby.mode.none.label": "Open",
   "lobby.mode.none.guestBadge": "Open Mode",
   "lobby.mode.none.tier": "No Restrictions",
@@ -51,14 +72,24 @@ export const deferredLobbyEn = {
     "Open game with no restrictions — any valid Israeli Hebrew first name is accepted every round.",
   "lobby.mode.none.usPreview":
     "Open game with no restrictions — any valid US English first name is accepted every round.",
+  "lobby.mode.none.gbPreview":
+    "Open game with no restrictions — any valid UK first name (England & Wales) is accepted every round.",
+  "lobby.mode.none.frPreview":
+    "Open game with no restrictions — any valid French first name (accented or plain ASCII) is accepted every round.",
   "lobby.mode.custom.label": "Custom",
   "lobby.mode.custom.guestBadge": "Custom",
   "lobby.mode.custom.ilTier": "Custom IL Pool",
   "lobby.mode.custom.usTier": "Custom US Pool",
+  "lobby.mode.custom.gbTier": "Custom UK Pool",
+  "lobby.mode.custom.frTier": "Custom France Pool",
   "lobby.mode.custom.ilPreview":
     "Choose exactly which classic and spicy Hebrew rules to include in your game pool.",
   "lobby.mode.custom.usPreview":
     "Choose exactly which classic and spicy English rules to include in your game pool.",
+  "lobby.mode.custom.gbPreview":
+    "Choose exactly which classic and spicy UK rules to include in your game pool.",
+  "lobby.mode.custom.frPreview":
+    "Choose exactly which classic and spicy French rules to include in your game pool.",
   "lobby.customRuleOne": "1 rule",
   "lobby.customRuleOther": "rules",
   "lobby.customBadgeWithCount": "Custom ({countLabel})",

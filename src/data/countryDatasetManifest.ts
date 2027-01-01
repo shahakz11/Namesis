@@ -15,7 +15,7 @@ import { GAME_COUNTRIES, type GameCountry, SHARED_COUNTRIES } from "../../shared
 type CountryDatasetFormat = "binary" | "json";
 type CountryOfflinePackPolicy = "default" | "on-demand";
 export type CountryFuzzyStrategy = "hebrew_final_letters" | "dedupe_key" | "none";
-export type InsightsShardKeyNormalizer = "hebrew" | "latin";
+export type InsightsShardKeyNormalizer = "hebrew" | "latin" | "latin_nfc";
 export type InsightsTupleLayout = "sectors" | "decades-only";
 export type InsightsSourceCompression = "none" | "br";
 
@@ -33,10 +33,10 @@ interface CountryInsightsManifestSpec {
   readonly shardKeyNormalizer: InsightsShardKeyNormalizer;
   readonly sourceFilePath: string;
   readonly compression: InsightsSourceCompression;
-  readonly sourceNameKey: "iIlS" | "iUsS";
-  readonly shortNameKey: "iIlN" | "iUsN";
-  readonly shareTriviaKey: "iShIl" | "iShUs";
-  readonly totalBadgeKey: "iTIl" | "iTUs";
+  readonly sourceNameKey: "iIlS" | "iUsS" | "iGbS" | "iFrS";
+  readonly shortNameKey: "iIlN" | "iUsN" | "iGbN" | "iFrN";
+  readonly shareTriviaKey: "iShIl" | "iShUs" | "iShGb" | "iShFr";
+  readonly totalBadgeKey: "iTIl" | "iTUs" | "iTGb" | "iTFr";
   readonly yearRange: string;
   readonly metricKind: "residents" | "births";
   readonly tupleLayout: InsightsTupleLayout;
@@ -76,6 +76,29 @@ const IL_DECADE_SPECS: readonly CountryInsightsDecadeSpec[] = /* @__PURE__ */ Ob
 const US_DECADE_SPECS: readonly CountryInsightsDecadeSpec[] = /* @__PURE__ */ Object.freeze([
   { fixedLabel: "1880s", fixedShortLabel: "1880s", startYear: 1880, endYear: 1889 },
   { fixedLabel: "1890s", fixedShortLabel: "1890s", startYear: 1890, endYear: 1899 },
+  { fixedLabel: "1900s", fixedShortLabel: "1900s", startYear: 1900, endYear: 1909 },
+  { fixedLabel: "1910s", fixedShortLabel: "1910s", startYear: 1910, endYear: 1919 },
+  { fixedLabel: "1920s", fixedShortLabel: "1920s", startYear: 1920, endYear: 1929 },
+  { fixedLabel: "1930s", fixedShortLabel: "1930s", startYear: 1930, endYear: 1939 },
+  { fixedLabel: "1940s", fixedShortLabel: "1940s", startYear: 1940, endYear: 1949 },
+  { fixedLabel: "1950s", fixedShortLabel: "1950s", startYear: 1950, endYear: 1959 },
+  { fixedLabel: "1960s", fixedShortLabel: "1960s", startYear: 1960, endYear: 1969 },
+  { fixedLabel: "1970s", fixedShortLabel: "1970s", startYear: 1970, endYear: 1979 },
+  { fixedLabel: "1980s", fixedShortLabel: "1980s", startYear: 1980, endYear: 1989 },
+  { fixedLabel: "1990s", fixedShortLabel: "1990s", startYear: 1990, endYear: 1999 },
+  { fixedLabel: "2000s", fixedShortLabel: "2000s", startYear: 2000, endYear: 2009 },
+  { fixedLabel: "2010s", fixedShortLabel: "2010s", startYear: 2010, endYear: 2019 },
+  { fixedLabel: "2020–2025", fixedShortLabel: "2020s", startYear: 2020, endYear: 2025 },
+]);
+
+const GB_DECADE_SPECS: readonly CountryInsightsDecadeSpec[] = /* @__PURE__ */ Object.freeze([
+  { fixedLabel: "1996–1999", fixedShortLabel: "1996–99", startYear: 1996, endYear: 1999 },
+  { fixedLabel: "2000s", fixedShortLabel: "2000s", startYear: 2000, endYear: 2009 },
+  { fixedLabel: "2010s", fixedShortLabel: "2010s", startYear: 2010, endYear: 2019 },
+  { fixedLabel: "2020–2025", fixedShortLabel: "2020s", startYear: 2020, endYear: 2025 },
+]);
+
+const FR_DECADE_SPECS: readonly CountryInsightsDecadeSpec[] = /* @__PURE__ */ Object.freeze([
   { fixedLabel: "1900s", fixedShortLabel: "1900s", startYear: 1900, endYear: 1909 },
   { fixedLabel: "1910s", fixedShortLabel: "1910s", startYear: 1910, endYear: 1919 },
   { fixedLabel: "1920s", fixedShortLabel: "1920s", startYear: 1920, endYear: 1929 },
@@ -149,6 +172,60 @@ export const COUNTRY_DATASET_MANIFEST: Readonly<Record<GameCountry, CountryDatas
         metricKind: "births",
         tupleLayout: "decades-only",
         decadeSpecs: US_DECADE_SPECS,
+      }),
+    }),
+    GB: /* @__PURE__ */ Object.freeze({
+      code: "GB",
+      slug: SHARED_COUNTRIES.GB.slug,
+      datasetFormat: "binary",
+      sourceFilePath: "src/data/uk/namesDbData.bin",
+      virtualModuleId: "virtual:names-db-gb",
+      binaryAssetName: "names-db-gb.bin",
+      chunkName: "names-db-gb",
+      chunkModuleMatchers: /* @__PURE__ */ Object.freeze(["src/data/uk/"]),
+      offlinePackPolicy: "on-demand",
+      idlePrefetchEligible: SHARED_COUNTRIES.GB.idlePrefetchEligible,
+      fuzzyStrategy: "dedupe_key",
+      insights: /* @__PURE__ */ Object.freeze({
+        shardCount: 128,
+        shardKeyNormalizer: "latin_nfc",
+        sourceFilePath: "src/data/uk/nameInsightsData.json.br",
+        compression: "br",
+        sourceNameKey: "iGbS",
+        shortNameKey: "iGbN",
+        shareTriviaKey: "iShGb",
+        totalBadgeKey: "iTGb",
+        yearRange: "1996–2025",
+        metricKind: "births",
+        tupleLayout: "decades-only",
+        decadeSpecs: GB_DECADE_SPECS,
+      }),
+    }),
+    FR: /* @__PURE__ */ Object.freeze({
+      code: "FR",
+      slug: SHARED_COUNTRIES.FR.slug,
+      datasetFormat: "binary",
+      sourceFilePath: "src/data/fr/namesDbData.bin",
+      virtualModuleId: "virtual:names-db-fr",
+      binaryAssetName: "names-db-fr.bin",
+      chunkName: "names-db-fr",
+      chunkModuleMatchers: /* @__PURE__ */ Object.freeze(["src/data/fr/"]),
+      offlinePackPolicy: "on-demand",
+      idlePrefetchEligible: SHARED_COUNTRIES.FR.idlePrefetchEligible,
+      fuzzyStrategy: "dedupe_key",
+      insights: /* @__PURE__ */ Object.freeze({
+        shardCount: 128,
+        shardKeyNormalizer: "latin_nfc",
+        sourceFilePath: "src/data/fr/nameInsightsData.json.br",
+        compression: "br",
+        sourceNameKey: "iFrS",
+        shortNameKey: "iFrN",
+        shareTriviaKey: "iShFr",
+        totalBadgeKey: "iTFr",
+        yearRange: "1900–2025",
+        metricKind: "births",
+        tupleLayout: "decades-only",
+        decadeSpecs: FR_DECADE_SPECS,
       }),
     }),
   });

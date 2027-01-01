@@ -110,6 +110,24 @@ async function enterOfflineInputRound(page: Page): Promise<void> {
   await expect(guessInput).toBeVisible({ timeout: 15_000 });
 }
 
+async function selectHomeCountry(page: Page, country: GameCountry): Promise<void> {
+  const trigger = page.locator("#btn-home-country-trigger");
+  if (await trigger.isVisible()) {
+    await trigger.click();
+  }
+  await page.locator(`#btn-home-country-${country}`).click();
+}
+
+async function expectHomeCountrySelected(page: Page, country: GameCountry): Promise<void> {
+  const trigger = page.locator("#btn-home-country-trigger");
+  await expect(trigger).toBeVisible();
+  await expect(trigger).toHaveAttribute("data-home-country", country);
+  await expect(page.locator(`#btn-home-country-${country}`)).toHaveAttribute(
+    "aria-selected",
+    "true",
+  );
+}
+
 test.beforeEach(async ({ page }) => {
   await markHowToPlaySeen(page);
   await blockExternalNetwork(page);
@@ -124,11 +142,12 @@ test.describe("RTL/LTR switching and cross-locale input direction", () => {
 
     const langSwitcher = page.locator("#btn-lang-switcher");
     const countrySelector = page.locator("#home-country-selector");
-    const ilBtn = page.locator("#btn-home-country-IL");
-    const usBtn = page.locator("#btn-home-country-US");
+    const countryTrigger = page.locator("#btn-home-country-trigger");
+    const exploreNamesBtn = page.locator("#btn-home-explore-names");
 
     await expect(langSwitcher).toBeVisible();
     await expect(countrySelector).toBeVisible();
+    await expect(countryTrigger).toBeVisible();
 
     const verifyHomeLocaleState = async (
       expectedLocale: UiLocale,
@@ -138,10 +157,7 @@ test.describe("RTL/LTR switching and cross-locale input direction", () => {
       await expect(page.locator("html")).toHaveAttribute("lang", expectedLocale);
       await expect(page.locator("html")).toHaveAttribute("dir", expectedDir);
       await expect(langSwitcher).toHaveAttribute("data-ui-locale", expectedLocale);
-      await expect(page.locator(`#btn-home-country-${expectedCountry}`)).toHaveAttribute(
-        "aria-pressed",
-        "true",
-      );
+      await expectHomeCountrySelected(page, expectedCountry);
 
       const directions = await page.evaluate(() => {
         const htmlDir = getComputedStyle(document.documentElement).direction;
@@ -158,22 +174,22 @@ test.describe("RTL/LTR switching and cross-locale input direction", () => {
       expect(directions.appDir).toBe(expectedDir);
       expect(directions.selectorDir).toBe(expectedDir);
 
-      // Verify real horizontal alignment in the country selector reflects RTL vs LTR
-      const [ilRect, usRect] = await Promise.all([
-        ilBtn.evaluate((el) => {
+      // Verify real horizontal alignment in the hero controls row reflects RTL vs LTR
+      const [pickerRect, exploreRect] = await Promise.all([
+        countryTrigger.evaluate((el) => {
           const r = el.getBoundingClientRect();
           return { left: r.left, right: r.right };
         }),
-        usBtn.evaluate((el) => {
+        exploreNamesBtn.evaluate((el) => {
           const r = el.getBoundingClientRect();
           return { left: r.left, right: r.right };
         }),
       ]);
 
       if (expectedDir === "rtl") {
-        expect(ilRect.left).toBeGreaterThanOrEqual(usRect.right - 1);
+        expect(pickerRect.left).toBeGreaterThanOrEqual(exploreRect.right - 1);
       } else {
-        expect(usRect.left).toBeGreaterThanOrEqual(ilRect.right - 1);
+        expect(exploreRect.left).toBeGreaterThanOrEqual(pickerRect.right - 1);
       }
 
       await assertNoHorizontalOverflow(page);
@@ -183,7 +199,7 @@ test.describe("RTL/LTR switching and cross-locale input direction", () => {
     await verifyHomeLocaleState("he", "rtl", "IL");
 
     // 2. Switch country to US -> he + US
-    await usBtn.click();
+    await selectHomeCountry(page, "US");
     await verifyHomeLocaleState("he", "rtl", "US");
 
     // 3. Switch language to en -> en + US
@@ -191,7 +207,7 @@ test.describe("RTL/LTR switching and cross-locale input direction", () => {
     await verifyHomeLocaleState("en", "ltr", "US");
 
     // 4. Switch country to IL -> en + IL
-    await ilBtn.click();
+    await selectHomeCountry(page, "IL");
     await verifyHomeLocaleState("en", "ltr", "IL");
 
     // 5. Switch language back to he -> he + IL
@@ -208,10 +224,7 @@ test.describe("RTL/LTR switching and cross-locale input direction", () => {
 
       await expect(page.locator("html")).toHaveAttribute("lang", scenario.locale);
       await expect(page.locator("html")).toHaveAttribute("dir", scenario.expectedUiDir);
-      await expect(page.locator(`#btn-home-country-${scenario.country}`)).toHaveAttribute(
-        "aria-pressed",
-        "true",
-      );
+      await expectHomeCountrySelected(page, scenario.country);
 
       await enterOfflineInputRound(page);
 
@@ -261,8 +274,7 @@ test.describe("Mobile portrait and compact landscape input layout", () => {
 
     await assertNoHorizontalOverflow(page);
     await assertTouchTargetSize(page, "#btn-lang-switcher");
-    await assertTouchTargetSize(page, "#btn-home-country-IL");
-    await assertTouchTargetSize(page, "#btn-home-country-US");
+    await assertTouchTargetSize(page, "#btn-home-country-trigger");
 
     await enterOfflineInputRound(page);
 
@@ -283,8 +295,7 @@ test.describe("Mobile portrait and compact landscape input layout", () => {
 
     await assertNoHorizontalOverflow(page);
     await assertTouchTargetSize(page, "#btn-lang-switcher");
-    await assertTouchTargetSize(page, "#btn-home-country-IL");
-    await assertTouchTargetSize(page, "#btn-home-country-US");
+    await assertTouchTargetSize(page, "#btn-home-country-trigger");
 
     await enterOfflineInputRound(page);
 

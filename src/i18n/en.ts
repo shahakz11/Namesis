@@ -29,8 +29,6 @@ export const enCatalog: Record<TranslationKey, string> = {
   "nav.open": "Room open",
   "nav.lockedAria": "Room locked — click to unlock room",
   "nav.openAria": "Room open — click to lock room",
-  "nav.blockedBtn": "Blocked ({count})",
-  "nav.blockedBtnAria": "Blocked ({count}) — view and unblock players",
   "nav.help": "How to play?",
   "nav.helpErr": "Failed to load game guide — please try again",
   "nav.exploreNames": "Explore names",
@@ -87,13 +85,9 @@ export const enCatalog: Record<TranslationKey, string> = {
 
   // App controller defaults and Home/loader errors
   "app.defaultPlayerNick": "Player",
-  "app.inviteLoadErr": "Failed to load invite dialog — please try again",
-  "app.blockedLoadErr": "Failed to load blocked players list — please try again",
-  "app.hostConnectionLost": "Lost connection to host — try reconnecting",
   "app.namesDbLoadErr": "Failed to load names dataset — please try again",
   "app.namesDbOfflineErr":
     "You're offline — this names dataset requires a one-time internet connection to download",
-  "app.botsLoadErr": "Failed to load bots — please try again",
   "app.transportLoadErr": "Failed to load networking module — check your connection and try again",
   "app.invalidRoomCode": "Room code must be 4 to 6 English letters or digits",
   "app.invalidNickname": "Nickname must be 2 to 18 characters long",
@@ -137,20 +131,23 @@ export const enCatalog: Record<TranslationKey, string> = {
 
   // Country dataset labels & Home metadata
   "country.selectorAria": "Choose name dataset country",
+  "country.closePickerAria": "Close country picker",
   "country.il.short": "Israel",
-  "country.il.sourceShort": "CBS",
-  "country.il.datasetName": "Israeli CBS Names Dataset",
   "country.il.homeBadge": "Full Israeli CBS Dataset • {count} Israeli names",
   "country.il.homeTagline":
     "Pick a real Israeli first name held by as few people as possible — but at least one!",
-  "country.il.inCountry": "in Israel",
   "country.us.short": "USA",
-  "country.us.sourceShort": "SSA",
-  "country.us.datasetName": "US SSA Names Dataset",
   "country.us.homeBadge": "US SSA Names Dataset • {count} US names",
   "country.us.homeTagline":
     "Pick a real US first name held by as few people as possible — but at least one!",
-  "country.us.inCountry": "in the US",
+  "country.gb.short": "UK",
+  "country.gb.homeBadge": "UK ONS Names Dataset • {count} UK names",
+  "country.gb.homeTagline":
+    "Pick a real UK first name held by as few people in England & Wales as possible — but at least one!",
+  "country.fr.short": "France",
+  "country.fr.homeBadge": "France INSEE Names Dataset • {count} French names",
+  "country.fr.homeTagline":
+    "Pick a real French first name held by as few people in France as possible — but at least one!",
   "country.selectedAnnouncement": "Selected name dataset: {country}",
 
   // Count nouns
@@ -256,15 +253,6 @@ export const enCatalog: Record<TranslationKey, string> = {
   // Default fallback role nicknames
   "role.host": "Host",
   "role.spectator": "Spectator",
-
-  // Shared host-transfer controls (Lobby, Input, Results, Podium)
-  "lobby.makeHost": "Make Host",
-  "lobby.makeHostAria": "Make Host — transfer host to {nickname}",
-  "lobby.transferConfirmPrompt": "Transfer host to {nickname}?",
-  "lobby.transferConfirmBtn": "Confirm",
-  "lobby.transferConfirmAria": "Confirm transferring host to {nickname}",
-  "lobby.transferCancelBtn": "Cancel",
-  "lobby.transferCancelAria": "Cancel transferring host to {nickname}",
 
   // PWA install & update (Home & app-level)
   "pwa.homeBtnPrefix": "Install ",

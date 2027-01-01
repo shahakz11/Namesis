@@ -297,7 +297,12 @@ export function mountNamesisApp(
     toastController.dismissToastByTag(SW_UPDATE_TOAST_TAG);
   };
 
-  let offlinePackReadiness: OfflinePackReadinessByCountry = { IL: false, US: false };
+  let offlinePackReadiness: OfflinePackReadinessByCountry = {
+    IL: false,
+    US: false,
+    GB: false,
+    FR: false,
+  };
   let offlinePackReadinessSeq = 0;
 
   const setOfflinePackReadiness = (readiness: OfflinePackReadinessByCountry): void => {

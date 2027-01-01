@@ -26,8 +26,6 @@ export const heCatalog = {
   "nav.open": "החדר פתוח",
   "nav.lockedAria": "החדר נעול — לחצו לפתיחת החדר",
   "nav.openAria": "החדר פתוח — לחצו לנעילת החדר",
-  "nav.blockedBtn": "חסומים ({count})",
-  "nav.blockedBtnAria": "חסומים ({count}) — צפייה וביטול חסימת שחקנים",
   "nav.help": "איך משחקים?",
   "nav.helpErr": "שגיאה בטעינת מדריך המשחק — נסו שוב",
   "nav.exploreNames": "חקר שמות",
@@ -84,12 +82,8 @@ export const heCatalog = {
 
   // App controller defaults and Home/loader errors
   "app.defaultPlayerNick": "שחקן",
-  "app.inviteLoadErr": "שגיאה בטעינת חלון ההזמנה — נסו שוב",
-  "app.blockedLoadErr": "שגיאה בטעינת רשימת החסומים — נסו שוב",
-  "app.hostConnectionLost": "החיבור למארח אבד — נסו להתחבר מחדש",
   "app.namesDbLoadErr": "שגיאה בטעינת מאגר השמות — נסו שוב",
   "app.namesDbOfflineErr": "אין אינטרנט — מאגר השמות דורש חיבור חד-פעמי להורדה לפני משחק אופליין",
-  "app.botsLoadErr": "שגיאה בטעינת הבוטים — נסו שוב",
   "app.transportLoadErr": "שגיאה בטעינת רכיב התקשורת — בדקו את החיבור ונסו שוב",
   "app.invalidRoomCode": "קוד חדר חייב להכיל 4 עד 6 אותיות או ספרות באנגלית",
   "app.invalidNickname": "הכינוי חייב להיות באורך 2 עד 18 תווים",
@@ -132,20 +126,23 @@ export const heCatalog = {
 
   // Country dataset labels & Home metadata
   "country.selectorAria": "בחירת מדינת מאגר השמות",
+  "country.closePickerAria": "סגירת בחירת המדינה",
   "country.il.short": "ישראל",
-  "country.il.sourceShort": "למ״ס",
-  "country.il.datasetName": "מאגר הלמ״ס המלא",
   "country.il.homeBadge": "מאגר הלמ״ס המלא • {count} שמות ישראליים",
   "country.il.homeTagline":
     "בחרו שם פרטי ישראלי שקיים אצל כמה שפחות אנשים במדינה — אבל אצל לפחות אדם אחד!",
-  "country.il.inCountry": "בישראל",
   "country.us.short": "ארה״ב",
-  "country.us.sourceShort": "SSA",
-  "country.us.datasetName": "מאגר השמות האמריקאי (SSA)",
   "country.us.homeBadge": "מאגר השמות האמריקאי (SSA) • {count} שמות בארה״ב",
   "country.us.homeTagline":
     "בחרו שם פרטי אמריקאי באנגלית שקיים אצל כמה שפחות אנשים בארה״ב — אבל אצל לפחות אדם אחד!",
-  "country.us.inCountry": "בארה״ב",
+  "country.gb.short": "בריטניה",
+  "country.gb.homeBadge": "מאגר השמות הבריטי (ONS) • {count} שמות בבריטניה",
+  "country.gb.homeTagline":
+    "בחרו שם פרטי בריטי שקיים אצל כמה שפחות אנשים באנגליה ובוויילס — אבל אצל לפחות אדם אחד!",
+  "country.fr.short": "צרפת",
+  "country.fr.homeBadge": "מאגר השמות הצרפתי (INSEE) • {count} שמות בצרפת",
+  "country.fr.homeTagline":
+    "בחרו שם פרטי צרפתי שקיים אצל כמה שפחות אנשים בצרפת — אבל אצל לפחות אדם אחד!",
   "country.selectedAnnouncement": "נבחר מאגר שמות: {country}",
 
   // Count nouns
@@ -250,15 +247,6 @@ export const heCatalog = {
   // Default fallback role nicknames
   "role.host": "מארח",
   "role.spectator": "צופה",
-
-  // Shared host-transfer controls (Lobby, Input, Results, Podium)
-  "lobby.makeHost": "הפוך למארח",
-  "lobby.makeHostAria": "הפוך למארח — העבר ניהול חדר אל {nickname}",
-  "lobby.transferConfirmPrompt": "להעביר ניהול אל {nickname}?",
-  "lobby.transferConfirmBtn": "אישור",
-  "lobby.transferConfirmAria": "אישור העברת ניהול חדר אל {nickname}",
-  "lobby.transferCancelBtn": "ביטול",
-  "lobby.transferCancelAria": "ביטול העברת ניהול חדר אל {nickname}",
 
   // PWA install & update (Home & app-level)
   "pwa.homeBtnPrefix": "התקינו את ",

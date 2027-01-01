@@ -33,6 +33,8 @@ type BootMetaTuple = readonly [
 const BOOT_META_TUPLES: Readonly<Record<GameCountry, BootMetaTuple>> = {
   IL: [19_734, IL_ACTIVE_CONSTRAINT_IDS, "🇮🇱"],
   US: [105_940, US_ACTIVE_CONSTRAINT_IDS, "🇺🇸"],
+  GB: [39_385, US_ACTIVE_CONSTRAINT_IDS, "🇬🇧"],
+  FR: [43_459, US_ACTIVE_CONSTRAINT_IDS, "🇫🇷"],
 };
 
 const bootMetaCache = new Map<GameCountry, CountryBootMeta>();

@@ -219,11 +219,16 @@ function getShardFuzzyIndex(
 ): ReadonlyMap<string, FuzzyHit> {
   if (!shard.fuzzy) {
     const fuzzy = new Map<string, FuzzyHit>();
-    const useHebrewFuzzy =
-      getCountryDescriptor(country).database.fuzzyStrategy === "hebrew_final_letters";
+    const fuzzyStrategy = getCountryDescriptor(country).database.fuzzyStrategy;
+    const normalizer = getCountryNormalizer(country);
     for (const [canonical, row] of Object.entries(shard.raw)) {
       const total = (row[0] ?? 0) + (row[1] ?? 0);
-      const fuzzyKey = useHebrewFuzzy ? unifyFinalLetters(canonical) : canonical.toLowerCase();
+      const fuzzyKey =
+        fuzzyStrategy === "hebrew_final_letters"
+          ? unifyFinalLetters(canonical)
+          : fuzzyStrategy === "dedupe_key"
+            ? normalizer.toDedupeKey(canonical)
+            : canonical.toLowerCase();
       const existing = fuzzy.get(fuzzyKey);
       const existingTotal = existing ? (existing.row[0] ?? 0) + (existing.row[1] ?? 0) : -1;
       if (!existing || total > existingTotal) {

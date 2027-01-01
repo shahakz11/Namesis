@@ -501,6 +501,8 @@ describe("PWA service worker build output and precache manifest", () => {
     expect(splitGroups.map((g) => g.name)).toEqual([
       "names-db",
       "names-db-us",
+      "names-db-gb",
+      "names-db-fr",
       "names-db-uk",
       "names-db-ca",
     ]);
@@ -546,7 +548,7 @@ describe("PWA service worker build output and precache manifest", () => {
 
     // 4. Workbox runtimeCaching routes each country to its own CacheFirst bucket with bounded capacity and zero collisions
     const runtimeRules = buildCountryWorkboxRuntimeCaching(syntheticDatasets);
-    expect(runtimeRules).toHaveLength(4);
+    expect(runtimeRules).toHaveLength(6);
     const ilRule = runtimeRules.find((r) => r.options.cacheName === "namesis-names-db-il-v2")!;
     const usRule = runtimeRules.find((r) => r.options.cacheName === "namesis-names-db-us-v2")!;
     const ukRule = runtimeRules.find((r) => r.options.cacheName === "namesis-names-db-uk-v2")!;

@@ -202,7 +202,9 @@ describe("app.ts per-country offline readiness refresh & one-tap IL recovery", (
       await flushAsync();
 
       const ilBtn = root.querySelector<HTMLButtonElement>("#btn-home-country-IL");
-      expect(ilBtn?.getAttribute("aria-pressed")).toBe("true");
+      expect(ilBtn?.getAttribute("aria-selected") ?? ilBtn?.getAttribute("aria-pressed")).toBe(
+        "true",
+      );
       notice = root.querySelector<HTMLElement>("#home-party-offline-notice");
       switchBtn = root.querySelector<HTMLButtonElement>("#btn-home-offline-switch-il");
       expect(notice?.dataset.offlinePackReady).toBe("true");

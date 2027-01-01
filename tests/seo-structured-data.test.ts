@@ -119,7 +119,9 @@ describe("extractCountryFromUrl and ?country= startup integration", () => {
     expect(extractRoomCodeFromUrl("https://namesis.netlify.app/?country=US&room=K7P2M")).toBe(
       "K7P2M",
     );
-    expect(extractCountryFromUrl("?country=FR")).toBeNull();
+    expect(extractCountryFromUrl("?country=GB")).toBe("GB");
+    expect(extractCountryFromUrl("?country=FR")).toBe("FR");
+    expect(extractCountryFromUrl("?country=DE")).toBeNull();
     expect(extractCountryFromUrl("?country=USA")).toBeNull();
     expect(extractCountryFromUrl("?country=")).toBeNull();
     expect(extractCountryFromUrl("?room=K7P2M")).toBeNull();

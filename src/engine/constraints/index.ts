@@ -16,7 +16,7 @@ import {
 } from "@/types";
 import { getCountryNormalizer } from "../normalize";
 import { IL_RAW_CONSTRAINTS } from "./catalogIl";
-import { US_RAW_CONSTRAINTS } from "./catalogUs";
+import { FR_RAW_CONSTRAINTS, GB_RAW_CONSTRAINTS, US_RAW_CONSTRAINTS } from "./catalogUs";
 import { defaultLocaleForCountry, materializeConstraint } from "./matchers";
 import { validateLiveInputWithConstraint } from "./validation";
 
@@ -96,9 +96,27 @@ function buildCountryPack(
   });
 }
 
+const GB_ROUND_CONSTRAINTS: readonly ConstraintDefinition[] = Object.freeze(
+  GB_RAW_CONSTRAINTS.map((raw) => materializeConstraint(raw, "en")),
+);
+
+const GB_HE_ROUND_CONSTRAINTS: readonly ConstraintDefinition[] = Object.freeze(
+  GB_RAW_CONSTRAINTS.map((raw) => materializeConstraint(raw, "he")),
+);
+
+const FR_ROUND_CONSTRAINTS: readonly ConstraintDefinition[] = Object.freeze(
+  FR_RAW_CONSTRAINTS.map((raw) => materializeConstraint(raw, "en")),
+);
+
+const FR_HE_ROUND_CONSTRAINTS: readonly ConstraintDefinition[] = Object.freeze(
+  FR_RAW_CONSTRAINTS.map((raw) => materializeConstraint(raw, "he")),
+);
+
 const COUNTRY_PACKS: Readonly<Record<CountryCode, CountryConstraintPack>> = Object.freeze({
   IL: buildCountryPack("he", ROUND_CONSTRAINTS, IL_EN_ROUND_CONSTRAINTS),
   US: buildCountryPack("en", US_HE_ROUND_CONSTRAINTS, US_ROUND_CONSTRAINTS),
+  GB: buildCountryPack("en", GB_HE_ROUND_CONSTRAINTS, GB_ROUND_CONSTRAINTS),
+  FR: buildCountryPack("en", FR_HE_ROUND_CONSTRAINTS, FR_ROUND_CONSTRAINTS),
 });
 
 function getCountryPack(country: CountryCode = DEFAULT_COUNTRY_CODE): CountryConstraintPack {

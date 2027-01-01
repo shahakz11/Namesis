@@ -6,6 +6,8 @@ import { describe, expect, it } from "vitest";
 const DEFERRED_LEAF_CHUNKS = [
   "names-db",
   "names-db-us",
+  "names-db-gb",
+  "names-db-fr",
   "peerjs",
   "qrcode",
   "canvas-confetti",
@@ -37,6 +39,8 @@ const FORBIDDEN_INITIAL_PRELOAD_SUBSTRINGS = [
   "podium",
   "unisexNames",
   "usaUnisexNames",
+  "ukUnisexNames",
+  "frUnisexNames",
   "constraints",
   "room",
   "protocol",
@@ -60,8 +64,12 @@ const FORBIDDEN_INITIAL_MODULE_SUBSTRINGS = [
   "src/data/frontCode",
   "src/data/loadIlNamesDb",
   "src/data/usa/",
+  "src/data/uk/",
+  "src/data/fr/",
   "src/data/unisexNames",
   "src/data/usaUnisexNames",
+  "src/data/ukUnisexNames",
+  "src/data/frUnisexNames",
   "node_modules/peerjs",
   "node_modules/qrcode",
   "node_modules/canvas-confetti",
@@ -104,6 +112,12 @@ const MAX_IL_BINARY_GZIP_BYTES = 55 * 1024;
 const MAX_US_LOADER_RAW_BYTES = 10 * 1024;
 const MAX_US_BINARY_RAW_BYTES = 560 * 1024;
 const MAX_US_BINARY_GZIP_BYTES = 285 * 1024;
+const MAX_GB_LOADER_RAW_BYTES = 10 * 1024;
+const MAX_GB_BINARY_RAW_BYTES = 260 * 1024;
+const MAX_GB_BINARY_GZIP_BYTES = 130 * 1024;
+const MAX_FR_LOADER_RAW_BYTES = 10 * 1024;
+const MAX_FR_BINARY_RAW_BYTES = 290 * 1024;
+const MAX_FR_BINARY_GZIP_BYTES = 145 * 1024;
 
 describe("production bundle split regression guard", () => {
   it("keeps initial JS <= 70 KB gzip and excludes deferred screens, transports, modals, and heavy UI from the initial entry graph", async () => {
@@ -325,6 +339,21 @@ describe("production bundle split regression guard", () => {
     const usaLoaderRawBytes = Buffer.byteLength(usaDbChunk?.code ?? "", "utf8");
     expect(usaLoaderRawBytes).toBeLessThan(MAX_US_LOADER_RAW_BYTES);
 
+    // UK names-db-gb and France names-db-fr JS loader chunks must stay isolated and tiny (< 10 KiB raw)
+    const gbDbChunk = jsChunks.find((c) => !c.isEntry && c.name === "names-db-gb");
+    expect(gbDbChunk).toBeDefined();
+    expect(
+      gbDbChunk?.imports.some((imp) => imp.includes("names-db") && !imp.includes("names-db-gb")),
+    ).toBe(false);
+    expect(Buffer.byteLength(gbDbChunk?.code ?? "", "utf8")).toBeLessThan(MAX_GB_LOADER_RAW_BYTES);
+
+    const frDbChunk = jsChunks.find((c) => !c.isEntry && c.name === "names-db-fr");
+    expect(frDbChunk).toBeDefined();
+    expect(
+      frDbChunk?.imports.some((imp) => imp.includes("names-db") && !imp.includes("names-db-fr")),
+    ).toBe(false);
+    expect(Buffer.byteLength(frDbChunk?.code ?? "", "utf8")).toBeLessThan(MAX_FR_LOADER_RAW_BYTES);
+
     // Per-country name insights shards + static IL and US binary dataset assets
     const emittedAssets = outputs.filter((item) => item.type === "asset");
     const ilBinAssets = emittedAssets.filter((asset) =>
@@ -354,14 +383,49 @@ describe("production bundle split regression guard", () => {
     expect(usaBinBytes.byteLength).toBeLessThan(MAX_US_BINARY_RAW_BYTES);
     const usaBinGzipBytes = gzipSync(usaBinBytes, { level: 6 }).byteLength;
     expect(usaBinGzipBytes).toBeLessThan(MAX_US_BINARY_GZIP_BYTES);
+
+    const gbBinAssets = emittedAssets.filter((asset) =>
+      /^assets\/names-db-gb-[^/]+\.bin$/.test(asset.fileName),
+    );
+    expect(gbBinAssets).toHaveLength(1);
+    const gbBinSource = gbBinAssets[0]?.source;
+    const gbBinBytes =
+      gbBinSource instanceof Uint8Array
+        ? gbBinSource
+        : Buffer.from(String(gbBinSource ?? ""), "utf8");
+    expect(gbBinBytes.byteLength).toBeGreaterThan(150 * 1024);
+    expect(gbBinBytes.byteLength).toBeLessThan(MAX_GB_BINARY_RAW_BYTES);
+    expect(gzipSync(gbBinBytes, { level: 6 }).byteLength).toBeLessThan(MAX_GB_BINARY_GZIP_BYTES);
+
+    const frBinAssets = emittedAssets.filter((asset) =>
+      /^assets\/names-db-fr-[^/]+\.bin$/.test(asset.fileName),
+    );
+    expect(frBinAssets).toHaveLength(1);
+    const frBinSource = frBinAssets[0]?.source;
+    const frBinBytes =
+      frBinSource instanceof Uint8Array
+        ? frBinSource
+        : Buffer.from(String(frBinSource ?? ""), "utf8");
+    expect(frBinBytes.byteLength).toBeGreaterThan(150 * 1024);
+    expect(frBinBytes.byteLength).toBeLessThan(MAX_FR_BINARY_RAW_BYTES);
+    expect(gzipSync(frBinBytes, { level: 6 }).byteLength).toBeLessThan(MAX_FR_BINARY_GZIP_BYTES);
+
     const ilInsightShards = emittedAssets.filter((asset) =>
       /name-insights-il-shard-\d{2}(?:-[^./]+)?\.json$/.test(asset.fileName),
     );
     const usInsightShards = emittedAssets.filter((asset) =>
       /name-insights-us-shard-\d{3}(?:-[^./]+)?\.json$/.test(asset.fileName),
     );
+    const gbInsightShards = emittedAssets.filter((asset) =>
+      /name-insights-gb-shard-\d{3}(?:-[^./]+)?\.json$/.test(asset.fileName),
+    );
+    const frInsightShards = emittedAssets.filter((asset) =>
+      /name-insights-fr-shard-\d{3}(?:-[^./]+)?\.json$/.test(asset.fileName),
+    );
     expect(ilInsightShards).toHaveLength(64);
     expect(usInsightShards).toHaveLength(256);
+    expect(gbInsightShards).toHaveLength(128);
+    expect(frInsightShards).toHaveLength(128);
 
     // Ensure monolithic insights JSONs are never inlined into any JS chunk
     for (const chunk of jsChunks) {

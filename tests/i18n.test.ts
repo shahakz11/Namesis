@@ -1454,7 +1454,9 @@ describe("URL ?lang= parity, manifest neutrality, and bilingual landmarks", () =
     expect(extractCountryHintFromUrl("?country=IL&c=US")).toBe("IL");
     expect(extractCountryHintFromUrl("?country=INVALID&c=US")).toBe("US");
     expect(extractCountryHintFromUrl("https://namesis.netlify.app/?c=US#top")).toBe("US");
-    expect(extractCountryHintFromUrl("?c=FR")).toBeNull();
+    expect(extractCountryHintFromUrl("?c=GB")).toBe("GB");
+    expect(extractCountryHintFromUrl("?c=FR")).toBe("FR");
+    expect(extractCountryHintFromUrl("?c=DE")).toBeNull();
     expect(extractCountryHintFromUrl("?c=")).toBeNull();
     expect(extractCountryHintFromUrl("javascript:alert(1)?c=US")).toBeNull();
     expect(extractCountryHintFromUrl("")).toBeNull();

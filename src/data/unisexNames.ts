@@ -7,6 +7,8 @@
  * the initial bundle.
  */
 
+export { FR_UNISEX_NAMES } from "./frUnisexNames";
+export { UK_UNISEX_NAMES } from "./ukUnisexNames";
 export { USA_UNISEX_NAMES } from "./usaUnisexNames";
 
 export const UNISEX_NAMES: ReadonlySet<string> = new Set<string>(
