@@ -65,8 +65,10 @@ import {
 } from "../loaders/engineLoaders";
 import {
   clientTransportLoader,
+  countdownScreenLoader,
   hostTransportBridgeLoader,
   hostTransportLoader,
+  inputScreenLoader,
   lobbyScreenLoader,
 } from "../loaders/screenLoaders";
 import type { HomeJoinErrorField } from "../sessionTypes";
@@ -1035,6 +1037,7 @@ export function createSessionLifecycle(deps: SessionLifecycleDeps) {
     profile.prefetchDeferredEnglishIfNeeded();
     lobbyScreenLoader.prefetch();
     roomEngineLoader.prefetch();
+    prefetchPeerConstructor();
 
     const shouldSendAvatar =
       hasExplicitAvatar ||
@@ -1547,6 +1550,10 @@ export function createSessionLifecycle(deps: SessionLifecycleDeps) {
     };
 
     const proceedCreateHostSession = (): void => {
+      if (options.dailyChallenge) {
+        countdownScreenLoader.prefetch();
+        inputScreenLoader.prefetch();
+      }
       const syncRoomEngine = roomEngineLoader.get();
       const syncConstraints = constraintsLoader.get();
       const syncDailyEngine = options.dailyChallenge ? dailyEngineLoader.get() : null;
