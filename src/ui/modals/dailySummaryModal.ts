@@ -18,7 +18,7 @@ import { type CountryCode, DEFAULT_COUNTRY_CODE, type GameCountry, type UiLocale
 import { shareOrDownloadScorecard } from "@/ui/share/scorecardExport";
 import { buildDailyScorecardModel } from "@/ui/share/scorecardModel";
 import { formatDailyShareSummary, normalizeShareUrl } from "@/ui/share/shareSummary";
-import { applyCountryNameAttributes, renderCanonicalizedName } from "../bidi";
+import { renderCanonicalizedName } from "../bidi";
 import { createDailyChallengeComparisonCard } from "../components/dailyChallengeComparison";
 import { createDailyRarityGrid } from "../components/dailyRarityGrid";
 import {
@@ -166,7 +166,6 @@ function createDailyRoundBreakdownSection(
                 text: ` — ${t("modals.daily.inspectNameHint")}`,
               }),
             );
-            applyCountryNameAttributes(inspectBtn, country);
             if (options?.focusReviewRound === roundNum) {
               focusedAnswerButton = inspectBtn;
             }

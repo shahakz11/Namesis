@@ -807,14 +807,12 @@ export function createInputScreen(
         !guessCard.hasSubmittedLocally() &&
         !isFinalizing,
     );
+    const didShowAwayBanner = Boolean(awayBanner && !isLocalAwayBannerVisible && showAwayBanner);
     if (awayBanner) {
       if (currentLocalPlayer) {
-        const nextAwayDesc = t("input.awayBannerDesc", {
-          score: formatNumber(currentLocalPlayer.score),
-        });
-        if (awayBannerDesc.textContent !== nextAwayDesc) {
-          awayBannerDesc.textContent = nextAwayDesc;
-        }
+        const score = formatNumber(currentLocalPlayer.score);
+        const nextAwayDesc = t("input.awayBannerDesc", { score });
+        if (awayBannerDesc.textContent !== nextAwayDesc) awayBannerDesc.textContent = nextAwayDesc;
       }
       if (isLocalAwayBannerVisible && !showAwayBanner) {
         transferFocusIfContained(awayBanner, guessCard.getGuessInput(), progressHeading);
@@ -822,9 +820,7 @@ export function createInputScreen(
       awayBanner.hidden = !showAwayBanner;
       isLocalAwayBannerVisible = showAwayBanner;
     }
-    if (awayGuessHelper) {
-      awayGuessHelper.hidden = !showAwayBanner;
-    }
+    if (awayGuessHelper) awayGuessHelper.hidden = !showAwayBanner;
     guessCardSlot.classList.toggle("namesis-muted-card", showAwayBanner);
 
     spectatorSeatBanner?.sync(room);
@@ -861,6 +857,10 @@ export function createInputScreen(
         announcePolite(isPaused ? t("input.srPaused") : t("input.srResumed"));
       } else if (effectiveTotalMs > prevTotalDurationMs) {
         announcePolite(t("input.srExtended15s"));
+      } else if (didShowAwayBanner) {
+        announcePolite(
+          `${t("input.awayBannerTitle")}. ${awayBannerDesc.textContent} ${t("input.awayGuessHelper")}`,
+        );
       } else if (submittedCount !== prevSubmittedCount && countedActivePlayers.length > 0) {
         announcePolite(
           submittedCount === countedActivePlayers.length
