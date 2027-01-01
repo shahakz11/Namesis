@@ -853,7 +853,11 @@ describe("database", () => {
   describe("country-keyed loadDefaultNameDatabase()", () => {
     it("caches IL and US NameDatabase instances independently and retries per country on failure", async () => {
       const loader = vi
-        .fn<(country: "IL" | "US" | "GB" | "FR") => Promise<Readonly<Record<string, number>>>>()
+        .fn<
+          (
+            country: "IL" | "US" | "GB" | "FR" | "CA" | "IE",
+          ) => Promise<Readonly<Record<string, number>>>
+        >()
         .mockImplementation(async (country): Promise<Readonly<Record<string, number>>> => {
           if (country === "US") {
             return { Mary: 4140000, James: 5274520 };
@@ -880,7 +884,11 @@ describe("database", () => {
       // Failure on US clears only US cache while IL remains cached
       let failUs = true;
       const flakyLoader = vi
-        .fn<(country: "IL" | "US" | "GB" | "FR") => Promise<Readonly<Record<string, number>>>>()
+        .fn<
+          (
+            country: "IL" | "US" | "GB" | "FR" | "CA" | "IE",
+          ) => Promise<Readonly<Record<string, number>>>
+        >()
         .mockImplementation(async (country): Promise<Readonly<Record<string, number>>> => {
           if (country === "US" && failUs) {
             throw new Error("US chunk failed");

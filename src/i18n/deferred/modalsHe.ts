@@ -221,6 +221,8 @@ export const deferredModalsHe = {
   "modals.explorer.searchPlaceholderUs": "חפשו שם אמריקאי (למשל: Olivia, Noah)...",
   "modals.explorer.searchPlaceholderGb": "חפשו שם בריטי (למשל: Oliver, Amelia)...",
   "modals.explorer.searchPlaceholderFr": "חפשו שם צרפתי (למשל: Chloé, Léo)...",
+  "modals.explorer.searchPlaceholderCa": "חפשו שם קנדי (למשל: William, Chloé)...",
+  "modals.explorer.searchPlaceholderIe": "חפשו שם אירי (למשל: Seán, Siobhán)...",
   "modals.explorer.surpriseBtn": "הפתיעו אותי",
   "modals.explorer.surpriseAria": "בחירת שם אקראי מהמאגר",
   "modals.explorer.suggestionsAria": "הצעות שמות",

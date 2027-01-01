@@ -15,7 +15,9 @@ import {
   isLowerAsciiVowel,
   lastLowerLatinCode,
   makeConstraint,
+  matchesCaUnisex,
   matchesFrUnisex,
+  matchesIeUnisex,
   matchesUkUnisex,
   matchesUsUnisex,
   type RawConstraintDefinition,
@@ -49,8 +51,10 @@ function buildLatinRawConstraints(config: {
   unisexDescHe: string;
   unisexDescEn: string;
   matchesUnisex: (norm: string) => boolean;
+  excludeIds?: readonly ConstraintId[];
 }): readonly RawConstraintDefinition[] {
-  return Object.freeze([
+  const excluded = config.excludeIds ? new Set<ConstraintId>(config.excludeIds) : null;
+  const all: RawConstraintDefinition[] = [
     // 0. Open / Warm-up
     makeConstraint(
       "none",
@@ -196,7 +200,8 @@ function buildLatinRawConstraints(config: {
         return s.length > 0 && isLowerAsciiRareStart(s.charCodeAt(0));
       },
     ),
-  ]);
+  ];
+  return Object.freeze(excluded ? all.filter((c) => !excluded.has(c.id)) : all);
 }
 
 export const US_RAW_CONSTRAINTS: readonly RawConstraintDefinition[] = buildLatinRawConstraints({
@@ -221,4 +226,26 @@ export const FR_RAW_CONSTRAINTS: readonly RawConstraintDefinition[] = buildLatin
   unisexDescHe: "שם הנפוץ אצל בנים ובנות בצרפת",
   unisexDescEn: "Popular for both boys and girls in France",
   matchesUnisex: matchesFrUnisex,
+});
+
+export const CA_RAW_CONSTRAINTS: readonly RawConstraintDefinition[] = buildLatinRawConstraints({
+  openDescHe: "כל שם פרטי קנדי תקף",
+  openDescEn: "Any valid Canadian first name",
+  unisexDescHe: "שם הנפוץ אצל בנים ובנות בקנדה",
+  unisexDescEn: "Popular for both boys and girls in Canada",
+  matchesUnisex: matchesCaUnisex,
+});
+
+/**
+ * Ireland (`IE`) verified constraints (`none` + 9 Classic + 7 Spicy = 17 total).
+ * Excludes `unisex` after auditing Ireland's 6,051-name CSO pool (< 100 unisex names),
+ * ensuring every active constraint matches >= 250 valid Irish names.
+ */
+export const IE_RAW_CONSTRAINTS: readonly RawConstraintDefinition[] = buildLatinRawConstraints({
+  openDescHe: "כל שם פרטי אירי תקף",
+  openDescEn: "Any valid Irish first name",
+  unisexDescHe: "שם הנפוץ אצל בנים ובנות באירלנד",
+  unisexDescEn: "Popular for both boys and girls in Ireland",
+  matchesUnisex: matchesIeUnisex,
+  excludeIds: ["unisex"],
 });

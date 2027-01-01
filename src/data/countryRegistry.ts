@@ -120,14 +120,57 @@ function buildLocaleCopy(
   });
 }
 
+type CountryManifestEntry = (typeof COUNTRY_DATASET_MANIFEST)[GameCountry];
+
+function buildDatabaseCapabilities(
+  manifest: CountryManifestEntry,
+  overrides?: {
+    defaultSkipNetwork?: boolean;
+    supportsRemoteFallback?: boolean;
+    supportsLatinCaseFallback?: boolean;
+  },
+): CountryDatabaseCapabilities {
+  return Object.freeze({
+    defaultSkipNetwork: overrides?.defaultSkipNetwork ?? true,
+    supportsRemoteFallback: overrides?.supportsRemoteFallback ?? false,
+    fuzzyStrategy: manifest.fuzzyStrategy,
+    supportsLatinCaseFallback: overrides?.supportsLatinCaseFallback ?? false,
+    hasBundledOfflineCoreDataset: manifest.offlinePackPolicy === "default",
+    supportsIdleDatasetPrefetch: manifest.idlePrefetchEligible,
+  });
+}
+
+function buildInsightsDescriptor(
+  manifest: CountryManifestEntry,
+  hebrewDefiniteArticlePrefix = false,
+): CountryInsightsDescriptor {
+  return Object.freeze({
+    available: true,
+    sourceNameKey: manifest.insights.sourceNameKey,
+    shortNameKey: manifest.insights.shortNameKey,
+    yearRange: manifest.insights.yearRange,
+    metricKind: manifest.insights.metricKind,
+    hasSectors: manifest.insights.tupleLayout === "sectors",
+    hebrewDefiniteArticlePrefix,
+    shareTriviaKey: manifest.insights.shareTriviaKey,
+    totalBadgeKey: manifest.insights.totalBadgeKey,
+    tupleLayout: manifest.insights.tupleLayout,
+    decadeSpecs: manifest.insights.decadeSpecs,
+  });
+}
+
 const IL_BOOT = getCountryBootMeta("IL");
 const US_BOOT = getCountryBootMeta("US");
 const GB_BOOT = getCountryBootMeta("GB");
 const FR_BOOT = getCountryBootMeta("FR");
+const CA_BOOT = getCountryBootMeta("CA");
+const IE_BOOT = getCountryBootMeta("IE");
 const IL_MANIFEST = COUNTRY_DATASET_MANIFEST.IL;
 const US_MANIFEST = COUNTRY_DATASET_MANIFEST.US;
 const GB_MANIFEST = COUNTRY_DATASET_MANIFEST.GB;
 const FR_MANIFEST = COUNTRY_DATASET_MANIFEST.FR;
+const CA_MANIFEST = COUNTRY_DATASET_MANIFEST.CA;
+const IE_MANIFEST = COUNTRY_DATASET_MANIFEST.IE;
 
 const IL_COPY = buildLocaleCopy(IL_BOOT.bootCopy, {
   he: {
@@ -301,6 +344,92 @@ const FR_COPY = buildLocaleCopy(FR_BOOT.bootCopy, {
   },
 });
 
+const CA_COPY = buildLocaleCopy(CA_BOOT.bootCopy, {
+  he: {
+    sourceShort: "Statistics Canada",
+    datasetName: "מאגר השמות הקנדי (Statistics Canada)",
+    inCountry: "בקנדה",
+    metricUnit: "לידות",
+    adjective: "קנדי",
+    inputPrompt: "באנגלית או צרפתית (קנדה)",
+    inputHint: "",
+    inputPlaceholderSuffix: " (למשל Chloé או William)",
+    datasetBannerName: "מאגר השמות של קנדה (Statistics Canada)",
+    howToPlayStep2Pick: "קנדי אמיתי (עם או בלי אקסנטים)",
+    howToPlayStep2Location: " בקנדה",
+    howToPlayDataset: "קנדי",
+    lobbyPackLabel: "Canada",
+    lobbyTierSuffix: " (קנדה)",
+    lobbyRulesQualifier: "לקנדה",
+    lobbyUnisexQualifier: "",
+    lobbyOpenPreviewName: "קנדי תקין (עם או בלי אקסנטים)",
+    lobbyCustomRulesQualifier: " לקנדה",
+  },
+  en: {
+    sourceShort: "Statistics Canada",
+    datasetName: "Canada Statistics Canada Dataset",
+    inCountry: "in Canada",
+    metricUnit: "births",
+    adjective: "Canadian",
+    inputPrompt: "a Canadian",
+    inputHint: " (e.g. Chloé or Chloe)",
+    inputPlaceholderSuffix: "",
+    datasetBannerName: "Statistics Canada",
+    howToPlayStep2Pick: "Canadian first name (accented or plain ASCII)",
+    howToPlayStep2Location: " in Canada",
+    howToPlayDataset: "Canadian",
+    lobbyPackLabel: "Canada",
+    lobbyTierSuffix: "",
+    lobbyRulesQualifier: "Canadian",
+    lobbyUnisexQualifier: "Canadian",
+    lobbyOpenPreviewName: "Canadian first name (accented or plain ASCII)",
+    lobbyCustomRulesQualifier: "",
+  },
+});
+
+const IE_COPY = buildLocaleCopy(IE_BOOT.bootCopy, {
+  he: {
+    sourceShort: "CSO Ireland",
+    datasetName: "מאגר השמות האירי (CSO)",
+    inCountry: "באירלנד",
+    metricUnit: "לידות",
+    adjective: "אירי",
+    inputPrompt: "באנגלית או אירית",
+    inputHint: "",
+    inputPlaceholderSuffix: " (למשל Seán או Siobhán)",
+    datasetBannerName: "מאגר השמות של אירלנד (CSO)",
+    howToPlayStep2Pick: "אירי אמיתי (עם או בלי פאדה)",
+    howToPlayStep2Location: " באירלנד",
+    howToPlayDataset: "אירי",
+    lobbyPackLabel: "Ireland",
+    lobbyTierSuffix: " (אירלנד)",
+    lobbyRulesQualifier: "לאירלנד",
+    lobbyUnisexQualifier: "",
+    lobbyOpenPreviewName: "אירי תקין (עם או בלי פאדה)",
+    lobbyCustomRulesQualifier: " לאירלנד",
+  },
+  en: {
+    sourceShort: "CSO Ireland",
+    datasetName: "Ireland CSO Names Dataset",
+    inCountry: "in Ireland",
+    metricUnit: "births",
+    adjective: "Irish",
+    inputPrompt: "an Irish",
+    inputHint: " (e.g. Seán or Sean)",
+    inputPlaceholderSuffix: "",
+    datasetBannerName: "CSO Ireland",
+    howToPlayStep2Pick: "Irish first name (with or without fada)",
+    howToPlayStep2Location: " in Ireland",
+    howToPlayDataset: "Irish",
+    lobbyPackLabel: "Ireland",
+    lobbyTierSuffix: "",
+    lobbyRulesQualifier: "Irish",
+    lobbyUnisexQualifier: "Irish",
+    lobbyOpenPreviewName: "Irish first name (with or without fada)",
+    lobbyCustomRulesQualifier: "",
+  },
+});
+
 export const COUNTRY_REGISTRY: Readonly<Record<GameCountry, CountryDescriptor>> = Object.freeze({
   IL: Object.freeze({
     code: "IL",
@@ -308,29 +437,14 @@ export const COUNTRY_REGISTRY: Readonly<Record<GameCountry, CountryDescriptor>> 
     defaultNameCount: IL_BOOT.nameCount,
     activeConstraintIds: IL_BOOT.constraints,
     activeConstraintIdSet: IL_BOOT.constraintSet,
-    database: Object.freeze({
+    database: buildDatabaseCapabilities(IL_MANIFEST, {
       defaultSkipNetwork: false,
       supportsRemoteFallback: true,
-      fuzzyStrategy: IL_MANIFEST.fuzzyStrategy,
       supportsLatinCaseFallback: true,
-      hasBundledOfflineCoreDataset: IL_MANIFEST.offlinePackPolicy === "default",
-      supportsIdleDatasetPrefetch: IL_MANIFEST.idlePrefetchEligible,
     }),
     loadDb: async () => (await import("./loadIlNamesDb")).loadIlNamesDbData(),
     loadTable: async () => (await import("./loadIlNamesDb")).loadIlNamesDbTable(),
-    insights: Object.freeze({
-      available: true,
-      sourceNameKey: IL_MANIFEST.insights.sourceNameKey,
-      shortNameKey: IL_MANIFEST.insights.shortNameKey,
-      yearRange: IL_MANIFEST.insights.yearRange,
-      metricKind: IL_MANIFEST.insights.metricKind,
-      hasSectors: IL_MANIFEST.insights.tupleLayout === "sectors",
-      hebrewDefiniteArticlePrefix: true,
-      shareTriviaKey: IL_MANIFEST.insights.shareTriviaKey,
-      totalBadgeKey: IL_MANIFEST.insights.totalBadgeKey,
-      tupleLayout: IL_MANIFEST.insights.tupleLayout,
-      decadeSpecs: IL_MANIFEST.insights.decadeSpecs,
-    }),
+    insights: buildInsightsDescriptor(IL_MANIFEST, true),
     ui: Object.freeze({
       flag: IL_BOOT.flag,
       copy: IL_COPY,
@@ -375,29 +489,10 @@ export const COUNTRY_REGISTRY: Readonly<Record<GameCountry, CountryDescriptor>> 
     defaultNameCount: US_BOOT.nameCount,
     activeConstraintIds: US_BOOT.constraints,
     activeConstraintIdSet: US_BOOT.constraintSet,
-    database: Object.freeze({
-      defaultSkipNetwork: true,
-      supportsRemoteFallback: false,
-      fuzzyStrategy: US_MANIFEST.fuzzyStrategy,
-      supportsLatinCaseFallback: false,
-      hasBundledOfflineCoreDataset: US_MANIFEST.offlinePackPolicy === "default",
-      supportsIdleDatasetPrefetch: US_MANIFEST.idlePrefetchEligible,
-    }),
+    database: buildDatabaseCapabilities(US_MANIFEST),
     loadDb: async () => (await import("./usa/loadUsaNamesDb")).loadUsaNamesDbData(),
     loadTable: async () => (await import("./usa/loadUsaNamesDb")).loadUsaNamesDbTable(),
-    insights: Object.freeze({
-      available: true,
-      sourceNameKey: US_MANIFEST.insights.sourceNameKey,
-      shortNameKey: US_MANIFEST.insights.shortNameKey,
-      yearRange: US_MANIFEST.insights.yearRange,
-      metricKind: US_MANIFEST.insights.metricKind,
-      hasSectors: US_MANIFEST.insights.tupleLayout === "sectors",
-      hebrewDefiniteArticlePrefix: false,
-      shareTriviaKey: US_MANIFEST.insights.shareTriviaKey,
-      totalBadgeKey: US_MANIFEST.insights.totalBadgeKey,
-      tupleLayout: US_MANIFEST.insights.tupleLayout,
-      decadeSpecs: US_MANIFEST.insights.decadeSpecs,
-    }),
+    insights: buildInsightsDescriptor(US_MANIFEST),
     ui: Object.freeze({
       flag: US_BOOT.flag,
       copy: US_COPY,
@@ -442,29 +537,10 @@ export const COUNTRY_REGISTRY: Readonly<Record<GameCountry, CountryDescriptor>> 
     defaultNameCount: GB_BOOT.nameCount,
     activeConstraintIds: GB_BOOT.constraints,
     activeConstraintIdSet: GB_BOOT.constraintSet,
-    database: Object.freeze({
-      defaultSkipNetwork: true,
-      supportsRemoteFallback: false,
-      fuzzyStrategy: GB_MANIFEST.fuzzyStrategy,
-      supportsLatinCaseFallback: false,
-      hasBundledOfflineCoreDataset: GB_MANIFEST.offlinePackPolicy === "default",
-      supportsIdleDatasetPrefetch: GB_MANIFEST.idlePrefetchEligible,
-    }),
+    database: buildDatabaseCapabilities(GB_MANIFEST),
     loadDb: async () => (await import("./uk/loadUkNamesDb")).loadUkNamesDbData(),
     loadTable: async () => (await import("./uk/loadUkNamesDb")).loadUkNamesDbTable(),
-    insights: Object.freeze({
-      available: true,
-      sourceNameKey: GB_MANIFEST.insights.sourceNameKey,
-      shortNameKey: GB_MANIFEST.insights.shortNameKey,
-      yearRange: GB_MANIFEST.insights.yearRange,
-      metricKind: GB_MANIFEST.insights.metricKind,
-      hasSectors: GB_MANIFEST.insights.tupleLayout === "sectors",
-      hebrewDefiniteArticlePrefix: false,
-      shareTriviaKey: GB_MANIFEST.insights.shareTriviaKey,
-      totalBadgeKey: GB_MANIFEST.insights.totalBadgeKey,
-      tupleLayout: GB_MANIFEST.insights.tupleLayout,
-      decadeSpecs: GB_MANIFEST.insights.decadeSpecs,
-    }),
+    insights: buildInsightsDescriptor(GB_MANIFEST),
     ui: Object.freeze({
       flag: GB_BOOT.flag,
       copy: GB_COPY,
@@ -509,29 +585,10 @@ export const COUNTRY_REGISTRY: Readonly<Record<GameCountry, CountryDescriptor>> 
     defaultNameCount: FR_BOOT.nameCount,
     activeConstraintIds: FR_BOOT.constraints,
     activeConstraintIdSet: FR_BOOT.constraintSet,
-    database: Object.freeze({
-      defaultSkipNetwork: true,
-      supportsRemoteFallback: false,
-      fuzzyStrategy: FR_MANIFEST.fuzzyStrategy,
-      supportsLatinCaseFallback: false,
-      hasBundledOfflineCoreDataset: FR_MANIFEST.offlinePackPolicy === "default",
-      supportsIdleDatasetPrefetch: FR_MANIFEST.idlePrefetchEligible,
-    }),
+    database: buildDatabaseCapabilities(FR_MANIFEST),
     loadDb: async () => (await import("./fr/loadFrNamesDb")).loadFrNamesDbData(),
     loadTable: async () => (await import("./fr/loadFrNamesDb")).loadFrNamesDbTable(),
-    insights: Object.freeze({
-      available: true,
-      sourceNameKey: FR_MANIFEST.insights.sourceNameKey,
-      shortNameKey: FR_MANIFEST.insights.shortNameKey,
-      yearRange: FR_MANIFEST.insights.yearRange,
-      metricKind: FR_MANIFEST.insights.metricKind,
-      hasSectors: FR_MANIFEST.insights.tupleLayout === "sectors",
-      hebrewDefiniteArticlePrefix: false,
-      shareTriviaKey: FR_MANIFEST.insights.shareTriviaKey,
-      totalBadgeKey: FR_MANIFEST.insights.totalBadgeKey,
-      tupleLayout: FR_MANIFEST.insights.tupleLayout,
-      decadeSpecs: FR_MANIFEST.insights.decadeSpecs,
-    }),
+    insights: buildInsightsDescriptor(FR_MANIFEST),
     ui: Object.freeze({
       flag: FR_BOOT.flag,
       copy: FR_COPY,
@@ -562,6 +619,102 @@ export const COUNTRY_REGISTRY: Readonly<Record<GameCountry, CountryDescriptor>> 
         Object.freeze({
           name: "Émée",
           fallbackCount: 5,
+          badgeKey: "country.example.ultraRare",
+          badgeGlyph: "💎",
+          tone: "border-violet-400/45 bg-violet-500/15 text-violet-200",
+          dir: "ltr",
+        }),
+      ]),
+    }),
+  }),
+  CA: Object.freeze({
+    code: "CA",
+    shared: SHARED_COUNTRIES.CA,
+    defaultNameCount: CA_BOOT.nameCount,
+    activeConstraintIds: CA_BOOT.constraints,
+    activeConstraintIdSet: CA_BOOT.constraintSet,
+    database: buildDatabaseCapabilities(CA_MANIFEST),
+    loadDb: async () => (await import("./ca/loadCaNamesDb")).loadCaNamesDbData(),
+    loadTable: async () => (await import("./ca/loadCaNamesDb")).loadCaNamesDbTable(),
+    insights: buildInsightsDescriptor(CA_MANIFEST),
+    ui: Object.freeze({
+      flag: CA_BOOT.flag,
+      copy: CA_COPY,
+      onlyInCountryEnFallback: (formattedCount: string) =>
+        `only ${formattedCount} ${CA_COPY.en.inCountry}`,
+      ultraRareThreshold: 15,
+      constraintScript: "latin",
+      inputDir: "ltr",
+      inputLang: "en",
+      explorerSearchPlaceholderKey: "modals.explorer.searchPlaceholderCa",
+      howToPlayExamples: Object.freeze<CountryHowToPlayExampleSpec[]>([
+        Object.freeze({
+          name: "William",
+          fallbackCount: 68025,
+          badgeKey: "country.example.tooCommon",
+          badgeGlyph: "😅",
+          tone: "border-rose-400/30 bg-rose-500/10 text-rose-200",
+          dir: "ltr",
+        }),
+        Object.freeze({
+          name: "Zephyr",
+          fallbackCount: 351,
+          badgeKey: "country.example.greatPick",
+          badgeGlyph: "✨",
+          tone: "border-amber-400/35 bg-amber-500/10 text-amber-200",
+          dir: "ltr",
+        }),
+        Object.freeze({
+          name: "Aabir",
+          fallbackCount: 5,
+          badgeKey: "country.example.ultraRare",
+          badgeGlyph: "💎",
+          tone: "border-violet-400/45 bg-violet-500/15 text-violet-200",
+          dir: "ltr",
+        }),
+      ]),
+    }),
+  }),
+  IE: Object.freeze({
+    code: "IE",
+    shared: SHARED_COUNTRIES.IE,
+    defaultNameCount: IE_BOOT.nameCount,
+    activeConstraintIds: IE_BOOT.constraints,
+    activeConstraintIdSet: IE_BOOT.constraintSet,
+    database: buildDatabaseCapabilities(IE_MANIFEST),
+    loadDb: async () => (await import("./ie/loadIeNamesDb")).loadIeNamesDbData(),
+    loadTable: async () => (await import("./ie/loadIeNamesDb")).loadIeNamesDbTable(),
+    insights: buildInsightsDescriptor(IE_MANIFEST),
+    ui: Object.freeze({
+      flag: IE_BOOT.flag,
+      copy: IE_COPY,
+      onlyInCountryEnFallback: (formattedCount: string) =>
+        `only ${formattedCount} ${IE_COPY.en.inCountry}`,
+      ultraRareThreshold: 10,
+      constraintScript: "latin",
+      inputDir: "ltr",
+      inputLang: "en",
+      explorerSearchPlaceholderKey: "modals.explorer.searchPlaceholderIe",
+      howToPlayExamples: Object.freeze<CountryHowToPlayExampleSpec[]>([
+        Object.freeze({
+          name: "John",
+          fallbackCount: 73225,
+          badgeKey: "country.example.tooCommon",
+          badgeGlyph: "😅",
+          tone: "border-rose-400/30 bg-rose-500/10 text-rose-200",
+          dir: "ltr",
+        }),
+        Object.freeze({
+          name: "Croíadh",
+          fallbackCount: 211,
+          badgeKey: "country.example.greatPick",
+          badgeGlyph: "✨",
+          tone: "border-amber-400/35 bg-amber-500/10 text-amber-200",
+          dir: "ltr",
+        }),
+        Object.freeze({
+          name: "Abigeál",
+          fallbackCount: 3,
           badgeKey: "country.example.ultraRare",
           badgeGlyph: "💎",
           tone: "border-violet-400/45 bg-violet-500/15 text-violet-200",

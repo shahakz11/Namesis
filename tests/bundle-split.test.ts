@@ -8,6 +8,8 @@ const DEFERRED_LEAF_CHUNKS = [
   "names-db-us",
   "names-db-gb",
   "names-db-fr",
+  "names-db-ca",
+  "names-db-ie",
   "peerjs",
   "qrcode",
   "canvas-confetti",
@@ -41,6 +43,8 @@ const FORBIDDEN_INITIAL_PRELOAD_SUBSTRINGS = [
   "usaUnisexNames",
   "ukUnisexNames",
   "frUnisexNames",
+  "caUnisexNames",
+  "ieUnisexNames",
   "constraints",
   "room",
   "protocol",
@@ -66,10 +70,14 @@ const FORBIDDEN_INITIAL_MODULE_SUBSTRINGS = [
   "src/data/usa/",
   "src/data/uk/",
   "src/data/fr/",
+  "src/data/ca/",
+  "src/data/ie/",
   "src/data/unisexNames",
   "src/data/usaUnisexNames",
   "src/data/ukUnisexNames",
   "src/data/frUnisexNames",
+  "src/data/caUnisexNames",
+  "src/data/ieUnisexNames",
   "node_modules/peerjs",
   "node_modules/qrcode",
   "node_modules/canvas-confetti",
@@ -121,6 +129,12 @@ const MAX_GB_BINARY_GZIP_BYTES = 130 * 1024;
 const MAX_FR_LOADER_RAW_BYTES = 10 * 1024;
 const MAX_FR_BINARY_RAW_BYTES = 290 * 1024;
 const MAX_FR_BINARY_GZIP_BYTES = 145 * 1024;
+const MAX_CA_LOADER_RAW_BYTES = 10 * 1024;
+const MAX_CA_BINARY_RAW_BYTES = 130 * 1024;
+const MAX_CA_BINARY_GZIP_BYTES = 70 * 1024;
+const MAX_IE_LOADER_RAW_BYTES = 10 * 1024;
+const MAX_IE_BINARY_RAW_BYTES = 50 * 1024;
+const MAX_IE_BINARY_GZIP_BYTES = 30 * 1024;
 
 describe("production bundle split regression guard", () => {
   it("keeps initial JS <= 70 KB gzip and excludes deferred screens, transports, modals, and heavy UI from the initial entry graph", async () => {
@@ -337,6 +351,21 @@ describe("production bundle split regression guard", () => {
     ).toBe(false);
     expect(Buffer.byteLength(frDbChunk?.code ?? "", "utf8")).toBeLessThan(MAX_FR_LOADER_RAW_BYTES);
 
+    // Canada names-db-ca and Ireland names-db-ie JS loader chunks must stay isolated and tiny (< 10 KiB raw)
+    const caDbChunk = jsChunks.find((c) => !c.isEntry && c.name === "names-db-ca");
+    expect(caDbChunk).toBeDefined();
+    expect(
+      caDbChunk?.imports.some((imp) => imp.includes("names-db") && !imp.includes("names-db-ca")),
+    ).toBe(false);
+    expect(Buffer.byteLength(caDbChunk?.code ?? "", "utf8")).toBeLessThan(MAX_CA_LOADER_RAW_BYTES);
+
+    const ieDbChunk = jsChunks.find((c) => !c.isEntry && c.name === "names-db-ie");
+    expect(ieDbChunk).toBeDefined();
+    expect(
+      ieDbChunk?.imports.some((imp) => imp.includes("names-db") && !imp.includes("names-db-ie")),
+    ).toBe(false);
+    expect(Buffer.byteLength(ieDbChunk?.code ?? "", "utf8")).toBeLessThan(MAX_IE_LOADER_RAW_BYTES);
+
     // Per-country name insights shards + static IL and US binary dataset assets
     const emittedAssets = fixture.assets;
     const ilBinAssets = emittedAssets.filter((asset) =>
@@ -385,6 +414,28 @@ describe("production bundle split regression guard", () => {
     expect(frBinBytes.byteLength).toBeLessThan(MAX_FR_BINARY_RAW_BYTES);
     expect(gzipSync(frBinBytes, { level: 6 }).byteLength).toBeLessThan(MAX_FR_BINARY_GZIP_BYTES);
 
+    const caBinAssets = emittedAssets.filter((asset) =>
+      /^assets\/names-db-ca-[^/]+\.bin$/.test(asset.fileName),
+    );
+    expect(caBinAssets).toHaveLength(1);
+    const caBinBytes = caBinAssets[0]
+      ? fixture.readBytes(caBinAssets[0].fileName)
+      : Buffer.alloc(0);
+    expect(caBinBytes.byteLength).toBeGreaterThan(80 * 1024);
+    expect(caBinBytes.byteLength).toBeLessThan(MAX_CA_BINARY_RAW_BYTES);
+    expect(gzipSync(caBinBytes, { level: 6 }).byteLength).toBeLessThan(MAX_CA_BINARY_GZIP_BYTES);
+
+    const ieBinAssets = emittedAssets.filter((asset) =>
+      /^assets\/names-db-ie-[^/]+\.bin$/.test(asset.fileName),
+    );
+    expect(ieBinAssets).toHaveLength(1);
+    const ieBinBytes = ieBinAssets[0]
+      ? fixture.readBytes(ieBinAssets[0].fileName)
+      : Buffer.alloc(0);
+    expect(ieBinBytes.byteLength).toBeGreaterThan(25 * 1024);
+    expect(ieBinBytes.byteLength).toBeLessThan(MAX_IE_BINARY_RAW_BYTES);
+    expect(gzipSync(ieBinBytes, { level: 6 }).byteLength).toBeLessThan(MAX_IE_BINARY_GZIP_BYTES);
+
     const ilInsightShards = emittedAssets.filter((asset) =>
       /name-insights-il-shard-\d{2}(?:-[^./]+)?\.json$/.test(asset.fileName),
     );
@@ -397,10 +448,18 @@ describe("production bundle split regression guard", () => {
     const frInsightShards = emittedAssets.filter((asset) =>
       /name-insights-fr-shard-\d{3}(?:-[^./]+)?\.json$/.test(asset.fileName),
     );
+    const caInsightShards = emittedAssets.filter((asset) =>
+      /name-insights-ca-shard-\d{2}(?:-[^./]+)?\.json$/.test(asset.fileName),
+    );
+    const ieInsightShards = emittedAssets.filter((asset) =>
+      /name-insights-ie-shard-\d{2}(?:-[^./]+)?\.json$/.test(asset.fileName),
+    );
     expect(ilInsightShards).toHaveLength(64);
     expect(usInsightShards).toHaveLength(256);
     expect(gbInsightShards).toHaveLength(128);
     expect(frInsightShards).toHaveLength(128);
+    expect(caInsightShards).toHaveLength(64);
+    expect(ieInsightShards).toHaveLength(64);
 
     // Each country's shard URL manifest must be emitted in its own lazy async chunk,
     // never statically imported by initial chunks or inlined into the shared nameInsights chunk
@@ -409,6 +468,8 @@ describe("production bundle split regression guard", () => {
       { chunkName: "name-insights-shards-us", slug: "us" },
       { chunkName: "name-insights-shards-gb", slug: "gb" },
       { chunkName: "name-insights-shards-fr", slug: "fr" },
+      { chunkName: "name-insights-shards-ca", slug: "ca" },
+      { chunkName: "name-insights-shards-ie", slug: "ie" },
     ] as const;
     for (const { chunkName, slug } of expectedShardManifestChunks) {
       const manifestChunk = jsChunks.find((c) => !c.isEntry && c.name === chunkName);

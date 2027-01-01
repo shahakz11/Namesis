@@ -7,7 +7,7 @@
  * Runtime-neutral ES2022 only: no DOM globals, no Node built-ins, no `src/` imports.
  */
 
-export const GAME_COUNTRIES = ["IL", "US", "GB", "FR"] as const;
+export const GAME_COUNTRIES = ["IL", "US", "GB", "FR", "CA", "IE"] as const;
 
 export type GameCountry = (typeof GAME_COUNTRIES)[number];
 
@@ -32,65 +32,43 @@ export interface SharedCountrySocialLabels {
 
 export interface SharedCountryConfig {
   readonly code: GameCountry;
-  readonly slug: "il" | "us" | "gb" | "fr";
+  readonly slug: "il" | "us" | "gb" | "fr" | "ca" | "ie";
   readonly defaultLocale: SharedCountryLocale;
   readonly dailyTimezone: string;
   readonly idlePrefetchEligible: boolean;
 }
 
-const VALID_GAME_COUNTRIES: ReadonlySet<string> = new Set<string>(GAME_COUNTRIES);
+const TZ_HE_PREFIX = "שעון ";
 
-export const SHARED_COUNTRIES: Readonly<Record<GameCountry, SharedCountryConfig>> = {
-  IL: {
-    code: "IL",
-    slug: "il",
-    defaultLocale: "he",
-    dailyTimezone: "Asia/Jerusalem",
-    idlePrefetchEligible: false,
-  },
-  US: {
-    code: "US",
-    slug: "us",
-    defaultLocale: "en",
-    dailyTimezone: "America/New_York",
-    idlePrefetchEligible: true,
-  },
-  GB: {
-    code: "GB",
-    slug: "gb",
-    defaultLocale: "en",
-    dailyTimezone: "Europe/London",
-    idlePrefetchEligible: true,
-  },
-  FR: {
-    code: "FR",
-    slug: "fr",
-    defaultLocale: "en",
-    dailyTimezone: "Europe/Paris",
-    idlePrefetchEligible: true,
-  },
+type SharedCountryTuple = readonly [
+  dailyTimezone: string,
+  tzHe: string,
+  tzEn: string,
+  tzAbbr?: string,
+];
+
+const SHARED_COUNTRY_TUPLES: Readonly<Record<GameCountry, SharedCountryTuple>> = {
+  IL: ["Asia/Jerusalem", "ישראל", "Israel Time (IST)"],
+  US: ["America/New_York", "החוף המזרחי (ארה״ב)", "ET (US Eastern)"],
+  GB: ["Europe/London", "בריטניה", "UK", "GMT/BST"],
+  FR: ["Europe/Paris", "צרפת", "France", "CET/CEST"],
+  CA: ["America/Toronto", "קנדה", "Canada", "ET"],
+  IE: ["Europe/Dublin", "אירלנד", "Ireland", "GMT/IST"],
 };
 
-const SHARED_COUNTRY_TIMEZONE_LABELS: Readonly<
-  Record<GameCountry, Readonly<Record<SharedCountryLocale, string>>>
-> = {
-  IL: {
-    he: "שעון ישראל",
-    en: "Israel Time (IST)",
-  },
-  US: {
-    he: "שעון החוף המזרחי (ארה״ב)",
-    en: "ET (US Eastern)",
-  },
-  GB: {
-    he: "שעון בריטניה (GMT/BST)",
-    en: "UK Time (GMT/BST)",
-  },
-  FR: {
-    he: "שעון צרפת (CET/CEST)",
-    en: "France Time (CET/CEST)",
-  },
-};
+export const SHARED_COUNTRIES: Readonly<Record<GameCountry, SharedCountryConfig>> =
+  Object.fromEntries(
+    GAME_COUNTRIES.map((code) => [
+      code,
+      {
+        code,
+        slug: code.toLowerCase() as SharedCountryConfig["slug"],
+        defaultLocale: (code === "IL" ? "he" : "en") as SharedCountryLocale,
+        dailyTimezone: SHARED_COUNTRY_TUPLES[code][0],
+        idlePrefetchEligible: code !== "IL",
+      },
+    ]),
+  ) as Readonly<Record<GameCountry, SharedCountryConfig>>;
 
 export const SHARED_COUNTRY_SOCIAL_LABELS: Readonly<
   Record<GameCountry, SharedCountrySocialLabels>
@@ -134,10 +112,30 @@ export const SHARED_COUNTRY_SOCIAL_LABELS: Readonly<
     homeDescriptionHe:
       "משחק מסיבות בזמן אמת עם מאגר השמות הרשמי של צרפת (INSEE) — בחרו את השם הפרטי הכי נדיר ונצחו את החברים!",
   }),
+  CA: /*#__PURE__*/ Object.freeze({
+    en: "Canadian",
+    he: "קנדה",
+    homeTitleEn: "Namesis — Canada Rare Names Party Game",
+    homeTitleHe: "Namesis — משחק השמות הנדירים (מאגר קנדה)",
+    homeDescriptionEn:
+      "Real-time multiplayer party game powered by Statistics Canada baby name data. Pick the rarest real first name across 5 timed rounds — duplicate guesses score 0!",
+    homeDescriptionHe:
+      "משחק מסיבות בזמן אמת עם מאגר השמות הרשמי של קנדה (Statistics Canada) — בחרו את השם הפרטי הכי נדיר ונצחו את החברים!",
+  }),
+  IE: /*#__PURE__*/ Object.freeze({
+    en: "Irish",
+    he: "אירלנד",
+    homeTitleEn: "Namesis — Ireland Rare Names Party Game",
+    homeTitleHe: "Namesis — משחק השמות הנדירים (מאגר אירלנד)",
+    homeDescriptionEn:
+      "Real-time multiplayer party game powered by CSO Ireland baby name data. Pick the rarest real first name across 5 timed rounds — duplicate guesses score 0!",
+    homeDescriptionHe:
+      "משחק מסיבות בזמן אמת עם מאגר השמות הרשמי של אירלנד (CSO) — בחרו את השם הפרטי הכי נדיר ונצחו את החברים!",
+  }),
 });
 
 export function isValidGameCountry(value: unknown): value is GameCountry {
-  return typeof value === "string" && VALID_GAME_COUNTRIES.has(value);
+  return typeof value === "string" && Object.hasOwn(SHARED_COUNTRIES, value);
 }
 
 export function resolveGameCountry(value: unknown): GameCountry {
@@ -173,5 +171,8 @@ export function getDailyTimezoneForGameCountry(
 export function getDailyTimezoneLabelsForGameCountry(
   country: GameCountry = DEFAULT_GAME_COUNTRY,
 ): Readonly<Record<SharedCountryLocale, string>> {
-  return SHARED_COUNTRY_TIMEZONE_LABELS[country];
+  const [, he, en, abbr] = SHARED_COUNTRY_TUPLES[country];
+  return abbr
+    ? { he: `${TZ_HE_PREFIX}${he} (${abbr})`, en: `${en} Time (${abbr})` }
+    : { he: `${TZ_HE_PREFIX}${he}`, en };
 }

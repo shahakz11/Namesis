@@ -228,6 +228,8 @@ export const deferredModalsEn = {
   "modals.explorer.searchPlaceholderUs": "Search a US name (e.g. Olivia, Noah)...",
   "modals.explorer.searchPlaceholderGb": "Search a UK name (e.g. Oliver, Amelia)...",
   "modals.explorer.searchPlaceholderFr": "Search a French name (e.g. Chloé, Léo)...",
+  "modals.explorer.searchPlaceholderCa": "Search a Canadian name (e.g. William, Chloé)...",
+  "modals.explorer.searchPlaceholderIe": "Search an Irish name (e.g. Seán, Siobhán)...",
   "modals.explorer.surpriseBtn": "Surprise me",
   "modals.explorer.surpriseAria": "Pick a random name from the dataset",
   "modals.explorer.suggestionsAria": "Name suggestions",
