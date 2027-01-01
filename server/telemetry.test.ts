@@ -124,9 +124,9 @@ describe("server/telemetry ingestion handler", () => {
 
     const dirtyPayload = makeValidPayload({
       message:
-        'Crash at https://namesis.app/join?room=ABCDE#secret with hostToken=htok_999 clientToken="ctok_888" reconnectToken=rtok_777 nickname="דנה" hostNickname=YaelPrivate',
+        'Crash at https://namesis.app/join?room=ABCDE#secret with hostToken=htok_999 clientToken="ctok_888" reconnectToken=rtok_777 nickname="דנה" hostNickname=YaelPrivate challengerName=RivalKvSecret',
       stack:
-        'Error: boom\n    at join (https://namesis.app/assets/app.js?room=ABCDE&reconnectToken=rtok_stack#frag:10:5)\n    at payload ({"hostToken":"htok_json","clientToken":"ctok_json","reconnectToken":"rtok_json","nickname":"NoamSecret"})',
+        'Error: boom\n    at join (https://namesis.app/assets/app.js?room=ABCDE&reconnectToken=rtok_stack#frag:10:5)\n    at payload ({"hostToken":"htok_json","clientToken":"ctok_json","reconnectToken":"rtok_json","nickname":"NoamSecret","challengerName":"RivalJsonSecret"})',
       path: "/room?room=ABCDE#hash",
     });
 
@@ -151,6 +151,8 @@ describe("server/telemetry ingestion handler", () => {
     expect(logLine).not.toContain("דנה");
     expect(logLine).not.toContain("YaelPrivate");
     expect(logLine).not.toContain("NoamSecret");
+    expect(logLine).not.toContain("RivalKvSecret");
+    expect(logLine).not.toContain("RivalJsonSecret");
   });
 
   it("rejects non-POST methods with 405 Method Not Allowed", async () => {
