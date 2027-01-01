@@ -2,6 +2,63 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import type { loadClientStreamCatchUp, loadHostStreamCatchUp, RoomApiResult } from "./room.js";
 
 export const DEFAULT_SSE_MAX_BUFFERED_BYTES = 64 * 1024;
+const DEFAULT_SSE_MAX_GLOBAL_STREAMS = 200;
+const DEFAULT_SSE_MAX_PER_IP_STREAMS = 8;
+const DEFAULT_SSE_KEEPALIVE_INTERVAL_MS = 25_000;
+const DEFAULT_SSE_RECONNECT_RETRY_MS = 1_500;
+const DEFAULT_SSE_RECONNECT_JITTER_MS = 3_000;
+const MAX_SSE_RECONNECT_RETRY_MS = 30_000;
+
+function normalizeNonNegativeMs(value: number | undefined, fallback: number): number {
+  if (typeof value !== "number" || !Number.isFinite(value)) {
+    return fallback;
+  }
+  return Math.max(0, Math.trunc(value));
+}
+
+export function resolveSseRegistryConfig(options?: {
+  readonly maxGlobalStreams?: number;
+  readonly maxPerIpStreams?: number;
+  readonly keepaliveIntervalMs?: number;
+  readonly reconnectRetryMs?: number;
+  readonly reconnectRetryJitterMs?: number;
+  readonly maxBufferedBytes?: number;
+}) {
+  return {
+    maxGlobalStreams: Math.max(
+      1,
+      Math.trunc(options?.maxGlobalStreams ?? DEFAULT_SSE_MAX_GLOBAL_STREAMS),
+    ),
+    maxPerIpStreams: Math.max(
+      1,
+      Math.trunc(options?.maxPerIpStreams ?? DEFAULT_SSE_MAX_PER_IP_STREAMS),
+    ),
+    keepaliveIntervalMs: normalizeNonNegativeMs(
+      options?.keepaliveIntervalMs,
+      DEFAULT_SSE_KEEPALIVE_INTERVAL_MS,
+    ),
+    reconnectRetryMs: normalizeNonNegativeMs(
+      options?.reconnectRetryMs,
+      DEFAULT_SSE_RECONNECT_RETRY_MS,
+    ),
+    reconnectRetryJitterMs: normalizeNonNegativeMs(
+      options?.reconnectRetryJitterMs,
+      DEFAULT_SSE_RECONNECT_JITTER_MS,
+    ),
+    maxBufferedBytes: normalizeMaxBufferedBytes(options?.maxBufferedBytes),
+  };
+}
+
+export function formatShutdownReconnectFrame(baseMs: number, jitterMs: number): string {
+  const safeBase = Math.min(
+    MAX_SSE_RECONNECT_RETRY_MS,
+    normalizeNonNegativeMs(baseMs, DEFAULT_SSE_RECONNECT_RETRY_MS),
+  );
+  const safeJitter = normalizeNonNegativeMs(jitterMs, DEFAULT_SSE_RECONNECT_JITTER_MS);
+  const jitterOffset = safeJitter > 0 ? Math.floor(Math.random() * (safeJitter + 1)) : 0;
+  const retryMs = Math.min(MAX_SSE_RECONNECT_RETRY_MS, safeBase + jitterOffset);
+  return formatSseEventFrame("reconnect", { reason: "server_shutdown" }, { retryMs });
+}
 
 export function normalizeMaxBufferedBytes(value?: number): number {
   if (typeof value !== "number" || !Number.isFinite(value)) {

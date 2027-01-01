@@ -1,7 +1,7 @@
 {
   "maxFileLines": 800,
   "fileSizes": {
-    "server/apiAdapters.ts": 915,
+    "server/apiAdapters.ts": 902,
     "server/room/clientActions.ts": 1172,
     "server/room/hostActions.ts": 1230,
     "server/room/memoryStore.ts": 1239,
@@ -14,7 +14,7 @@
     "src/main.ts": 918,
     "src/network/clientRelayChannel.ts": 879,
     "src/network/hostPeerChannel.ts": 848,
-    "src/network/hostRelayChannel.ts": 1903,
+    "src/network/hostRelayChannel.ts": 1900,
     "src/network/statsBackup.ts": 891,
     "src/types.ts": 893,
     "src/ui/app.ts": 1360,
