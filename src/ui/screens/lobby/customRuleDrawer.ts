@@ -1001,7 +1001,7 @@ export function createCustomRuleDrawer(options: CustomRuleDrawerOptions): Custom
       customPresetNameInput,
       el(
         "div",
-        { className: "flex items-center gap-1.5 shrink-0" },
+        { className: "flex flex-wrap items-center gap-1.5 min-w-0 max-w-full" },
         saveCustomPresetBtn,
         copyPresetLinkBtn,
         shareMoreBtn,

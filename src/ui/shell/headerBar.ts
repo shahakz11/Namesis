@@ -300,7 +300,7 @@ export function createHeaderBar(deps: HeaderBarDeps): HeaderBarController {
   );
 
   const helpBtnLabel = el("span", {
-    className: "whitespace-nowrap",
+    className: "hidden sm:inline whitespace-nowrap",
     text: t("nav.help"),
   });
 
@@ -309,7 +309,7 @@ export function createHeaderBar(deps: HeaderBarDeps): HeaderBarController {
     {
       id: "btn-how-to-play",
       className:
-        "min-h-[44px] min-w-[44px] px-3 sm:px-3.5 rounded-xl glass-pill hover:bg-slate-800/90 text-slate-100 text-xs sm:text-sm font-bold inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 transition",
+        "min-h-[44px] min-w-[44px] px-0 sm:px-3.5 rounded-xl glass-pill hover:bg-slate-800/90 text-slate-100 text-xs sm:text-sm font-bold inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 transition",
       attrs: { type: "button", "aria-label": t("nav.help"), title: t("nav.help") },
       on: {
         click: () => {
@@ -347,7 +347,7 @@ export function createHeaderBar(deps: HeaderBarDeps): HeaderBarController {
     {
       id: "btn-lang-switcher",
       className:
-        "min-h-[44px] min-w-[44px] px-2.5 sm:px-3 rounded-xl glass-pill hover:bg-slate-800/90 text-xs font-bold inline-flex items-center justify-center gap-1 whitespace-nowrap shrink-0 transition disabled:opacity-60 disabled:cursor-wait",
+        "min-h-[44px] min-w-[44px] px-0 sm:px-3 rounded-xl glass-pill hover:bg-slate-800/90 text-xs font-bold inline-flex items-center justify-center gap-1 whitespace-nowrap shrink-0 transition disabled:opacity-60 disabled:cursor-wait",
       attrs: {
         type: "button",
         dir: "ltr",
@@ -427,20 +427,15 @@ export function createHeaderBar(deps: HeaderBarDeps): HeaderBarController {
       title: t("nav.langTitle"),
     });
     langActionSr.textContent = isEn ? t("nav.langHeAria") : t("nav.langEnAria");
-    langSwitcherBtn.className = `min-h-[44px] min-w-[44px] ${inRoom ? "px-0 lg:px-3" : "px-2.5 sm:px-3"} rounded-xl glass-pill hover:bg-slate-800/90 text-xs font-bold inline-flex items-center justify-center gap-1 whitespace-nowrap shrink-0 transition disabled:opacity-60 disabled:cursor-wait`;
-    langHeSegment.className = isEn
-      ? inRoom
-        ? "hidden lg:inline text-slate-400 font-semibold"
-        : "text-slate-400 font-semibold"
-      : "text-amber-300 font-black";
+    const inactiveCls = inRoom
+      ? "hidden lg:inline text-slate-400 font-semibold"
+      : "hidden sm:inline text-slate-400 font-semibold";
+    langSwitcherBtn.className = `min-h-[44px] min-w-[44px] ${inRoom ? "px-0 lg:px-3" : "px-0 sm:px-3"} rounded-xl glass-pill hover:bg-slate-800/90 text-xs font-bold inline-flex items-center justify-center gap-1 whitespace-nowrap shrink-0 transition disabled:opacity-60 disabled:cursor-wait`;
+    langHeSegment.className = isEn ? inactiveCls : "text-amber-300 font-black";
     langDivider.className = inRoom
       ? "hidden lg:inline text-slate-500 font-normal"
-      : "text-slate-500 font-normal";
-    langEnSegment.className = isEn
-      ? "text-amber-300 font-black"
-      : inRoom
-        ? "hidden lg:inline text-slate-400 font-semibold"
-        : "text-slate-400 font-semibold";
+      : "hidden sm:inline text-slate-500 font-normal";
+    langEnSegment.className = isEn ? "text-amber-300 font-black" : inactiveCls;
   };
   syncLangSwitcherButton();
 
@@ -722,7 +717,7 @@ export function createHeaderBar(deps: HeaderBarDeps): HeaderBarController {
 
   const headerEndGroup = el(
     "div",
-    { className: "flex items-center gap-1.5 sm:gap-2 shrink-0 ms-auto" },
+    { className: "flex flex-wrap items-center gap-1.5 sm:gap-2 min-w-0 max-w-full ms-auto" },
     headerLockBtn,
     langSwitcherBtn,
     exploreNamesBtn,
@@ -766,12 +761,14 @@ export function createHeaderBar(deps: HeaderBarDeps): HeaderBarController {
     ) {
       deps.focusMountedScreen(true);
     }
-    // Keep "How to play?" label visible on Home (plenty of space) and icon-only on <lg inside a room so compact landscape viewports never overlap header controls
+    // Collapse "How to play?" label below sm on Home (320px reflow) and below lg inside a room so header controls never overflow
     helpBtnLabel.textContent = t("nav.help");
     helpBtn.setAttribute("aria-label", t("nav.help"));
     helpBtn.setAttribute("title", t("nav.help"));
-    helpBtnLabel.className = inRoom ? "hidden lg:inline whitespace-nowrap" : "whitespace-nowrap";
-    helpBtn.className = `min-h-[44px] min-w-[44px] ${inRoom ? "px-0 lg:px-3.5" : "px-3.5"} rounded-xl glass-pill hover:bg-slate-800/90 text-slate-100 text-xs lg:text-sm font-bold inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 transition`;
+    helpBtnLabel.className = inRoom
+      ? "hidden lg:inline whitespace-nowrap"
+      : "hidden sm:inline whitespace-nowrap";
+    helpBtn.className = `min-h-[44px] min-w-[44px] ${inRoom ? "px-0 lg:px-3.5" : "px-0 sm:px-3.5"} rounded-xl glass-pill hover:bg-slate-800/90 text-slate-100 text-xs lg:text-sm font-bold inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 transition`;
     syncLangSwitcherButton();
     syncHostShortcutsButton();
     deps.syncRoomHeaderChrome();
