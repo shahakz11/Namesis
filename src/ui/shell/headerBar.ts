@@ -270,7 +270,7 @@ export function createHeaderBar(deps: HeaderBarDeps): HeaderBarController {
   });
 
   const exploreNamesBtnLabel = el("span", {
-    className: "whitespace-nowrap",
+    className: "hidden sm:inline whitespace-nowrap",
     text: t("nav.exploreNames"),
   });
 
@@ -279,7 +279,7 @@ export function createHeaderBar(deps: HeaderBarDeps): HeaderBarController {
     {
       id: "btn-explore-names",
       className:
-        "min-h-[44px] min-w-[44px] px-3 sm:px-3.5 rounded-xl glass-pill hover:bg-slate-800/90 text-slate-100 text-xs sm:text-sm font-bold inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 transition",
+        "min-h-[44px] min-w-[44px] px-0 sm:px-3.5 rounded-xl glass-pill hover:bg-slate-800/90 text-slate-100 text-xs sm:text-sm font-bold inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 transition",
       attrs: {
         type: "button",
         "aria-label": t("nav.exploreNames"),
