@@ -2,16 +2,16 @@
  * Typed client country descriptor registry (`Record<GameCountry, CountryDescriptor>`).
  *
  * Centralizes per-country dataset loaders, database capabilities, active constraint
- * sets, insights metadata, prefetch/offline policies, and UI copy keys so adding any
- * new country code to `GAME_COUNTRIES` triggers TypeScript compile-time exhaustiveness
- * checks everywhere a descriptor entry is incomplete.
+ * sets, insights metadata, prefetch/offline policies, and locale interpolation tokens
+ * so adding any new country code to `GAME_COUNTRIES` triggers TypeScript compile-time
+ * exhaustiveness checks everywhere a descriptor entry is incomplete.
  *
  * Static imports are strictly limited to initial-bundle-safe leaf modules; heavy
  * per-country datasets remain behind lazy dynamic `import()` calls to preserve
  * isolated async chunks.
  */
 
-import type { TranslationKey } from "@/i18n";
+import type { TranslationKey, UiLocale } from "@/i18n";
 import type { ConstraintId } from "@/types";
 import {
   type GameCountry,
@@ -19,7 +19,7 @@ import {
   SHARED_COUNTRIES,
   type SharedCountryConfig,
 } from "../../shared/countries";
-import { getCountryBootMeta } from "./countryBootMeta";
+import { type CountryBootLocaleTokens, getCountryBootMeta } from "./countryBootMeta";
 import {
   COUNTRY_DATASET_MANIFEST,
   type CountryFuzzyStrategy,
@@ -53,47 +53,39 @@ interface CountryInsightsDescriptor {
   readonly decadeSpecs: readonly CountryInsightsDecadeSpec[];
 }
 
-interface CountryLobbyModeKeys {
-  readonly classicTier: TranslationKey;
-  readonly classicPreview: TranslationKey;
-  readonly spicyTier: TranslationKey;
-  readonly spicyPreview: TranslationKey;
-  readonly nonePreview: TranslationKey;
-  readonly customTier: TranslationKey;
-  readonly customPreview: TranslationKey;
+interface CountryUiLocaleTokens extends CountryBootLocaleTokens {
+  readonly sourceShort: string;
+  readonly datasetName: string;
+  readonly inCountry: string;
+  readonly metricUnit: string;
+  readonly adjective: string;
+  readonly inputPrompt: string;
+  readonly inputHint: string;
+  readonly inputPlaceholderSuffix: string;
+  readonly datasetBannerName: string;
+  readonly howToPlayStep2Pick: string;
+  readonly howToPlayStep2Location: string;
+  readonly howToPlayDataset: string;
+  readonly lobbyPackLabel: string;
+  readonly lobbyTierSuffix: string;
+  readonly lobbyRulesQualifier: string;
+  readonly lobbyUnisexQualifier: string;
+  readonly lobbyOpenPreviewName: string;
+  readonly lobbyCustomRulesQualifier: string;
 }
+
+type CountryConstraintScript = "hebrew" | "latin";
 
 interface CountryUiDescriptor {
   readonly flag: string;
-  readonly shortLabelKey: TranslationKey;
-  readonly datasetSourceShortKey: TranslationKey;
-  readonly datasetNameKey: TranslationKey;
-  readonly homeBadgeKey: TranslationKey;
-  readonly homeTaglineKey: TranslationKey;
-  readonly inCountryKey: TranslationKey;
-  readonly peopleInCountryKey: TranslationKey;
-  readonly onlyInCountryKey: TranslationKey;
+  readonly copy: Readonly<Record<UiLocale, CountryUiLocaleTokens>>;
   readonly onlyInCountryEnFallback: (formattedCount: string) => string;
-  readonly countInCountryKey: TranslationKey;
-  readonly ultraRareBonusKey: TranslationKey;
+  readonly ultraRareThreshold: number;
+  readonly constraintScript: CountryConstraintScript;
   readonly inputDir: "rtl" | "ltr";
   readonly inputLang: string;
-  readonly inputLabelKey: TranslationKey;
-  readonly inputPlaceholderKey: TranslationKey;
-  readonly openConstraintKey: TranslationKey;
-  readonly finalizingBannerKey: TranslationKey;
-  readonly insightsButtonKey: TranslationKey;
-  readonly insightsButtonAriaKey: TranslationKey;
-  readonly roundInsightsAriaKey: TranslationKey;
-  readonly podiumInsightsAriaKey: TranslationKey;
   readonly explorerSearchPlaceholderKey: TranslationKey;
-  readonly howToPlay: {
-    readonly step2DescKey: TranslationKey;
-    readonly step4DescKey: TranslationKey;
-    readonly exampleHeadingKey: TranslationKey;
-    readonly examples: readonly CountryHowToPlayExampleSpec[];
-  };
-  readonly lobbyModeKeys: CountryLobbyModeKeys;
+  readonly howToPlayExamples: readonly CountryHowToPlayExampleSpec[];
 }
 
 interface CountryDatabaseCapabilities {
@@ -118,6 +110,16 @@ export interface CountryDescriptor {
   readonly ui: CountryUiDescriptor;
 }
 
+function buildLocaleCopy(
+  bootCopy: Readonly<Record<UiLocale, CountryBootLocaleTokens>>,
+  extra: Readonly<Record<UiLocale, Omit<CountryUiLocaleTokens, keyof CountryBootLocaleTokens>>>,
+): Readonly<Record<UiLocale, CountryUiLocaleTokens>> {
+  return Object.freeze({
+    he: Object.freeze({ ...bootCopy.he, ...extra.he }),
+    en: Object.freeze({ ...bootCopy.en, ...extra.en }),
+  });
+}
+
 const IL_BOOT = getCountryBootMeta("IL");
 const US_BOOT = getCountryBootMeta("US");
 const GB_BOOT = getCountryBootMeta("GB");
@@ -126,6 +128,178 @@ const IL_MANIFEST = COUNTRY_DATASET_MANIFEST.IL;
 const US_MANIFEST = COUNTRY_DATASET_MANIFEST.US;
 const GB_MANIFEST = COUNTRY_DATASET_MANIFEST.GB;
 const FR_MANIFEST = COUNTRY_DATASET_MANIFEST.FR;
+
+const IL_COPY = buildLocaleCopy(IL_BOOT.bootCopy, {
+  he: {
+    sourceShort: "למ״ס",
+    datasetName: "מאגר הלמ״ס המלא",
+    inCountry: "בישראל",
+    metricUnit: "אנשים",
+    adjective: "ישראלי",
+    inputPrompt: "בעברית",
+    inputHint: "",
+    inputPlaceholderSuffix: " בעברית",
+    datasetBannerName: "מאגר הלמ״ס",
+    howToPlayStep2Pick: "ישראלי אמיתי",
+    howToPlayStep2Location: " בארץ",
+    howToPlayDataset: "ישראלי",
+    lobbyPackLabel: "IL",
+    lobbyTierSuffix: "",
+    lobbyRulesQualifier: "",
+    lobbyUnisexQualifier: "",
+    lobbyOpenPreviewName: "תקין בעברית",
+    lobbyCustomRulesQualifier: "",
+  },
+  en: {
+    sourceShort: "CBS",
+    datasetName: "Israeli CBS Names Dataset",
+    inCountry: "in Israel",
+    metricUnit: "people",
+    adjective: "Israeli",
+    inputPrompt: "a Hebrew",
+    inputHint: "",
+    inputPlaceholderSuffix: "",
+    datasetBannerName: "Israeli CBS",
+    howToPlayStep2Pick: "Israeli first name",
+    howToPlayStep2Location: " in Israel",
+    howToPlayDataset: "Israeli",
+    lobbyPackLabel: "IL",
+    lobbyTierSuffix: "",
+    lobbyRulesQualifier: "Hebrew",
+    lobbyUnisexQualifier: "",
+    lobbyOpenPreviewName: "Israeli Hebrew first name",
+    lobbyCustomRulesQualifier: "",
+  },
+});
+
+const US_COPY = buildLocaleCopy(US_BOOT.bootCopy, {
+  he: {
+    sourceShort: "SSA",
+    datasetName: "מאגר השמות האמריקאי (SSA)",
+    inCountry: "בארה״ב",
+    metricUnit: "אנשים",
+    adjective: "אמריקאי",
+    inputPrompt: "באנגלית",
+    inputHint: "",
+    inputPlaceholderSuffix: " באנגלית",
+    datasetBannerName: "מאגר השמות של ארה״ב (SSA)",
+    howToPlayStep2Pick: "אמריקאי אמיתי באנגלית",
+    howToPlayStep2Location: " בארה״ב",
+    howToPlayDataset: "אמריקאי",
+    lobbyPackLabel: "US",
+    lobbyTierSuffix: " (ארה״ב)",
+    lobbyRulesQualifier: "באנגלית",
+    lobbyUnisexQualifier: "",
+    lobbyOpenPreviewName: "תקין באנגלית (ארה״ב)",
+    lobbyCustomRulesQualifier: " באנגלית",
+  },
+  en: {
+    sourceShort: "SSA",
+    datasetName: "US SSA Names Dataset",
+    inCountry: "in the US",
+    metricUnit: "people",
+    adjective: "US",
+    inputPrompt: "an English",
+    inputHint: "",
+    inputPlaceholderSuffix: "",
+    datasetBannerName: "US SSA",
+    howToPlayStep2Pick: "US first name in English",
+    howToPlayStep2Location: " in the US",
+    howToPlayDataset: "US",
+    lobbyPackLabel: "US",
+    lobbyTierSuffix: "",
+    lobbyRulesQualifier: "English",
+    lobbyUnisexQualifier: "US",
+    lobbyOpenPreviewName: "US English first name",
+    lobbyCustomRulesQualifier: "",
+  },
+});
+
+const GB_COPY = buildLocaleCopy(GB_BOOT.bootCopy, {
+  he: {
+    sourceShort: "ONS",
+    datasetName: "מאגר השמות הבריטי (ONS)",
+    inCountry: "בבריטניה",
+    metricUnit: "לידות",
+    adjective: "בריטי",
+    inputPrompt: "באנגלית (בריטניה)",
+    inputHint: "",
+    inputPlaceholderSuffix: " באנגלית",
+    datasetBannerName: "מאגר השמות של בריטניה (ONS)",
+    howToPlayStep2Pick: "בריטי אמיתי (אנגליה וויילס)",
+    howToPlayStep2Location: "",
+    howToPlayDataset: "בריטי",
+    lobbyPackLabel: "UK",
+    lobbyTierSuffix: " (בריטניה)",
+    lobbyRulesQualifier: "לבריטניה",
+    lobbyUnisexQualifier: "",
+    lobbyOpenPreviewName: "בריטי תקין (אנגליה וויילס)",
+    lobbyCustomRulesQualifier: " לבריטניה",
+  },
+  en: {
+    sourceShort: "ONS",
+    datasetName: "UK ONS Names Dataset",
+    inCountry: "in the UK",
+    metricUnit: "births",
+    adjective: "UK",
+    inputPrompt: "a UK",
+    inputHint: "",
+    inputPlaceholderSuffix: "",
+    datasetBannerName: "UK ONS",
+    howToPlayStep2Pick: "UK first name (England & Wales)",
+    howToPlayStep2Location: "",
+    howToPlayDataset: "UK",
+    lobbyPackLabel: "UK",
+    lobbyTierSuffix: "",
+    lobbyRulesQualifier: "UK",
+    lobbyUnisexQualifier: "UK",
+    lobbyOpenPreviewName: "UK first name (England & Wales)",
+    lobbyCustomRulesQualifier: "",
+  },
+});
+
+const FR_COPY = buildLocaleCopy(FR_BOOT.bootCopy, {
+  he: {
+    sourceShort: "INSEE",
+    datasetName: "מאגר השמות הצרפתי (INSEE)",
+    inCountry: "בצרפת",
+    metricUnit: "לידות",
+    adjective: "צרפתי",
+    inputPrompt: "בצרפתית",
+    inputHint: "",
+    inputPlaceholderSuffix: " (למשל Chloé או Chloe)",
+    datasetBannerName: "מאגר השמות של צרפת (INSEE)",
+    howToPlayStep2Pick: "צרפתי אמיתי (עם או בלי אקסנטים)",
+    howToPlayStep2Location: " בצרפת",
+    howToPlayDataset: "צרפתי",
+    lobbyPackLabel: "France",
+    lobbyTierSuffix: " (צרפת)",
+    lobbyRulesQualifier: "לצרפת",
+    lobbyUnisexQualifier: "",
+    lobbyOpenPreviewName: "צרפתי תקין (עם או בלי אקסנטים)",
+    lobbyCustomRulesQualifier: " לצרפת",
+  },
+  en: {
+    sourceShort: "INSEE",
+    datasetName: "France INSEE Names Dataset",
+    inCountry: "in France",
+    metricUnit: "births",
+    adjective: "French",
+    inputPrompt: "a French",
+    inputHint: " (e.g. Chloé or Chloe)",
+    inputPlaceholderSuffix: "",
+    datasetBannerName: "France INSEE",
+    howToPlayStep2Pick: "French first name (accented or plain ASCII)",
+    howToPlayStep2Location: " in France",
+    howToPlayDataset: "France",
+    lobbyPackLabel: "France",
+    lobbyTierSuffix: "",
+    lobbyRulesQualifier: "French",
+    lobbyUnisexQualifier: "French",
+    lobbyOpenPreviewName: "French first name (accented or plain ASCII)",
+    lobbyCustomRulesQualifier: "",
+  },
+});
 
 export const COUNTRY_REGISTRY: Readonly<Record<GameCountry, CountryDescriptor>> = Object.freeze({
   IL: Object.freeze({
@@ -159,68 +333,40 @@ export const COUNTRY_REGISTRY: Readonly<Record<GameCountry, CountryDescriptor>> 
     }),
     ui: Object.freeze({
       flag: IL_BOOT.flag,
-      shortLabelKey: IL_BOOT.shortKey,
-      datasetSourceShortKey: "country.il.sourceShort",
-      datasetNameKey: "country.il.datasetName",
-      homeBadgeKey: IL_BOOT.badgeKey,
-      homeTaglineKey: IL_BOOT.taglineKey,
-      inCountryKey: "country.il.inCountry",
-      peopleInCountryKey: "country.il.peopleInCountry",
-      onlyInCountryKey: "country.il.onlyInCountry",
-      onlyInCountryEnFallback: (formattedCount: string) => `only ${formattedCount} in Israel`,
-      countInCountryKey: "country.il.countInCountry",
-      ultraRareBonusKey: "country.il.ultraRareBonus",
+      copy: IL_COPY,
+      onlyInCountryEnFallback: (formattedCount: string) =>
+        `only ${formattedCount} ${IL_COPY.en.inCountry}`,
+      ultraRareThreshold: 15,
+      constraintScript: "hebrew",
       inputDir: "rtl",
       inputLang: "he",
-      inputLabelKey: "country.il.inputLabel",
-      inputPlaceholderKey: "country.il.inputPlaceholder",
-      openConstraintKey: "country.il.openConstraint",
-      finalizingBannerKey: "country.il.finalizingBanner",
-      insightsButtonKey: "country.il.insightsBtn",
-      insightsButtonAriaKey: "country.il.insightsBtnAria",
-      roundInsightsAriaKey: "country.il.roundInsightsAria",
-      podiumInsightsAriaKey: "country.il.podiumInsightsAria",
       explorerSearchPlaceholderKey: "modals.explorer.searchPlaceholderIl",
-      howToPlay: Object.freeze({
-        step2DescKey: "country.il.howToPlayStep2",
-        step4DescKey: "country.il.howToPlayStep4",
-        exampleHeadingKey: "country.il.howToPlayHeading",
-        examples: Object.freeze<CountryHowToPlayExampleSpec[]>([
-          Object.freeze({
-            name: "דוד",
-            fallbackCount: 97354,
-            badgeKey: "country.example.tooCommon",
-            badgeGlyph: "😅",
-            tone: "border-rose-400/30 bg-rose-500/10 text-rose-200",
-            dir: "rtl",
-          }),
-          Object.freeze({
-            name: "עתליה",
-            fallbackCount: 615,
-            badgeKey: "country.example.greatPick",
-            badgeGlyph: "✨",
-            tone: "border-amber-400/35 bg-amber-500/10 text-amber-200",
-            dir: "rtl",
-          }),
-          Object.freeze({
-            name: "מתושלח",
-            fallbackCount: 5,
-            badgeKey: "country.example.ultraRare",
-            badgeGlyph: "💎",
-            tone: "border-violet-400/45 bg-violet-500/15 text-violet-200",
-            dir: "rtl",
-          }),
-        ]),
-      }),
-      lobbyModeKeys: Object.freeze({
-        classicTier: "lobby.mode.classic.ilTier",
-        classicPreview: "lobby.mode.classic.ilPreview",
-        spicyTier: "lobby.mode.spicy.ilTier",
-        spicyPreview: "lobby.mode.spicy.ilPreview",
-        nonePreview: "lobby.mode.none.ilPreview",
-        customTier: "lobby.mode.custom.ilTier",
-        customPreview: "lobby.mode.custom.ilPreview",
-      }),
+      howToPlayExamples: Object.freeze<CountryHowToPlayExampleSpec[]>([
+        Object.freeze({
+          name: "דוד",
+          fallbackCount: 97354,
+          badgeKey: "country.example.tooCommon",
+          badgeGlyph: "😅",
+          tone: "border-rose-400/30 bg-rose-500/10 text-rose-200",
+          dir: "rtl",
+        }),
+        Object.freeze({
+          name: "עתליה",
+          fallbackCount: 615,
+          badgeKey: "country.example.greatPick",
+          badgeGlyph: "✨",
+          tone: "border-amber-400/35 bg-amber-500/10 text-amber-200",
+          dir: "rtl",
+        }),
+        Object.freeze({
+          name: "מתושלח",
+          fallbackCount: 5,
+          badgeKey: "country.example.ultraRare",
+          badgeGlyph: "💎",
+          tone: "border-violet-400/45 bg-violet-500/15 text-violet-200",
+          dir: "rtl",
+        }),
+      ]),
     }),
   }),
   US: Object.freeze({
@@ -254,68 +400,40 @@ export const COUNTRY_REGISTRY: Readonly<Record<GameCountry, CountryDescriptor>> 
     }),
     ui: Object.freeze({
       flag: US_BOOT.flag,
-      shortLabelKey: US_BOOT.shortKey,
-      datasetSourceShortKey: "country.us.sourceShort",
-      datasetNameKey: "country.us.datasetName",
-      homeBadgeKey: US_BOOT.badgeKey,
-      homeTaglineKey: US_BOOT.taglineKey,
-      inCountryKey: "country.us.inCountry",
-      peopleInCountryKey: "country.us.peopleInCountry",
-      onlyInCountryKey: "country.us.onlyInCountry",
-      onlyInCountryEnFallback: (formattedCount: string) => `only ${formattedCount} in the US`,
-      countInCountryKey: "country.us.countInCountry",
-      ultraRareBonusKey: "country.us.ultraRareBonus",
+      copy: US_COPY,
+      onlyInCountryEnFallback: (formattedCount: string) =>
+        `only ${formattedCount} ${US_COPY.en.inCountry}`,
+      ultraRareThreshold: 50,
+      constraintScript: "latin",
       inputDir: "ltr",
       inputLang: "en",
-      inputLabelKey: "country.us.inputLabel",
-      inputPlaceholderKey: "country.us.inputPlaceholder",
-      openConstraintKey: "country.us.openConstraint",
-      finalizingBannerKey: "country.us.finalizingBanner",
-      insightsButtonKey: "country.us.insightsBtn",
-      insightsButtonAriaKey: "country.us.insightsBtnAria",
-      roundInsightsAriaKey: "country.us.roundInsightsAria",
-      podiumInsightsAriaKey: "country.us.podiumInsightsAria",
       explorerSearchPlaceholderKey: "modals.explorer.searchPlaceholderUs",
-      howToPlay: Object.freeze({
-        step2DescKey: "country.us.howToPlayStep2",
-        step4DescKey: "country.us.howToPlayStep4",
-        exampleHeadingKey: "country.us.howToPlayHeading",
-        examples: Object.freeze<CountryHowToPlayExampleSpec[]>([
-          Object.freeze({
-            name: "James",
-            fallbackCount: 5274520,
-            badgeKey: "country.example.tooCommon",
-            badgeGlyph: "😅",
-            tone: "border-rose-400/30 bg-rose-500/10 text-rose-200",
-            dir: "ltr",
-          }),
-          Object.freeze({
-            name: "Calliope",
-            fallbackCount: 6098,
-            badgeKey: "country.example.greatPick",
-            badgeGlyph: "✨",
-            tone: "border-amber-400/35 bg-amber-500/10 text-amber-200",
-            dir: "ltr",
-          }),
-          Object.freeze({
-            name: "Methuselah",
-            fallbackCount: 5,
-            badgeKey: "country.example.ultraRare",
-            badgeGlyph: "💎",
-            tone: "border-violet-400/45 bg-violet-500/15 text-violet-200",
-            dir: "ltr",
-          }),
-        ]),
-      }),
-      lobbyModeKeys: Object.freeze({
-        classicTier: "lobby.mode.classic.usTier",
-        classicPreview: "lobby.mode.classic.usPreview",
-        spicyTier: "lobby.mode.spicy.usTier",
-        spicyPreview: "lobby.mode.spicy.usPreview",
-        nonePreview: "lobby.mode.none.usPreview",
-        customTier: "lobby.mode.custom.usTier",
-        customPreview: "lobby.mode.custom.usPreview",
-      }),
+      howToPlayExamples: Object.freeze<CountryHowToPlayExampleSpec[]>([
+        Object.freeze({
+          name: "James",
+          fallbackCount: 5274520,
+          badgeKey: "country.example.tooCommon",
+          badgeGlyph: "😅",
+          tone: "border-rose-400/30 bg-rose-500/10 text-rose-200",
+          dir: "ltr",
+        }),
+        Object.freeze({
+          name: "Calliope",
+          fallbackCount: 6098,
+          badgeKey: "country.example.greatPick",
+          badgeGlyph: "✨",
+          tone: "border-amber-400/35 bg-amber-500/10 text-amber-200",
+          dir: "ltr",
+        }),
+        Object.freeze({
+          name: "Methuselah",
+          fallbackCount: 5,
+          badgeKey: "country.example.ultraRare",
+          badgeGlyph: "💎",
+          tone: "border-violet-400/45 bg-violet-500/15 text-violet-200",
+          dir: "ltr",
+        }),
+      ]),
     }),
   }),
   GB: Object.freeze({
@@ -349,68 +467,40 @@ export const COUNTRY_REGISTRY: Readonly<Record<GameCountry, CountryDescriptor>> 
     }),
     ui: Object.freeze({
       flag: GB_BOOT.flag,
-      shortLabelKey: GB_BOOT.shortKey,
-      datasetSourceShortKey: "country.gb.sourceShort",
-      datasetNameKey: "country.gb.datasetName",
-      homeBadgeKey: GB_BOOT.badgeKey,
-      homeTaglineKey: GB_BOOT.taglineKey,
-      inCountryKey: "country.gb.inCountry",
-      peopleInCountryKey: "country.gb.peopleInCountry",
-      onlyInCountryKey: "country.gb.onlyInCountry",
-      onlyInCountryEnFallback: (formattedCount: string) => `only ${formattedCount} in the UK`,
-      countInCountryKey: "country.gb.countInCountry",
-      ultraRareBonusKey: "country.gb.ultraRareBonus",
+      copy: GB_COPY,
+      onlyInCountryEnFallback: (formattedCount: string) =>
+        `only ${formattedCount} ${GB_COPY.en.inCountry}`,
+      ultraRareThreshold: 15,
+      constraintScript: "latin",
       inputDir: "ltr",
       inputLang: "en",
-      inputLabelKey: "country.gb.inputLabel",
-      inputPlaceholderKey: "country.gb.inputPlaceholder",
-      openConstraintKey: "country.gb.openConstraint",
-      finalizingBannerKey: "country.gb.finalizingBanner",
-      insightsButtonKey: "country.gb.insightsBtn",
-      insightsButtonAriaKey: "country.gb.insightsBtnAria",
-      roundInsightsAriaKey: "country.gb.roundInsightsAria",
-      podiumInsightsAriaKey: "country.gb.podiumInsightsAria",
       explorerSearchPlaceholderKey: "modals.explorer.searchPlaceholderGb",
-      howToPlay: Object.freeze({
-        step2DescKey: "country.gb.howToPlayStep2",
-        step4DescKey: "country.gb.howToPlayStep4",
-        exampleHeadingKey: "country.gb.howToPlayHeading",
-        examples: Object.freeze<CountryHowToPlayExampleSpec[]>([
-          Object.freeze({
-            name: "Jack",
-            fallbackCount: 190333,
-            badgeKey: "country.example.tooCommon",
-            badgeGlyph: "😅",
-            tone: "border-rose-400/30 bg-rose-500/10 text-rose-200",
-            dir: "ltr",
-          }),
-          Object.freeze({
-            name: "Zephyr",
-            fallbackCount: 431,
-            badgeKey: "country.example.greatPick",
-            badgeGlyph: "✨",
-            tone: "border-amber-400/35 bg-amber-500/10 text-amber-200",
-            dir: "ltr",
-          }),
-          Object.freeze({
-            name: "Zyren",
-            fallbackCount: 3,
-            badgeKey: "country.example.ultraRare",
-            badgeGlyph: "💎",
-            tone: "border-violet-400/45 bg-violet-500/15 text-violet-200",
-            dir: "ltr",
-          }),
-        ]),
-      }),
-      lobbyModeKeys: Object.freeze({
-        classicTier: "lobby.mode.classic.gbTier",
-        classicPreview: "lobby.mode.classic.gbPreview",
-        spicyTier: "lobby.mode.spicy.gbTier",
-        spicyPreview: "lobby.mode.spicy.gbPreview",
-        nonePreview: "lobby.mode.none.gbPreview",
-        customTier: "lobby.mode.custom.gbTier",
-        customPreview: "lobby.mode.custom.gbPreview",
-      }),
+      howToPlayExamples: Object.freeze<CountryHowToPlayExampleSpec[]>([
+        Object.freeze({
+          name: "Jack",
+          fallbackCount: 190333,
+          badgeKey: "country.example.tooCommon",
+          badgeGlyph: "😅",
+          tone: "border-rose-400/30 bg-rose-500/10 text-rose-200",
+          dir: "ltr",
+        }),
+        Object.freeze({
+          name: "Zephyr",
+          fallbackCount: 431,
+          badgeKey: "country.example.greatPick",
+          badgeGlyph: "✨",
+          tone: "border-amber-400/35 bg-amber-500/10 text-amber-200",
+          dir: "ltr",
+        }),
+        Object.freeze({
+          name: "Zyren",
+          fallbackCount: 3,
+          badgeKey: "country.example.ultraRare",
+          badgeGlyph: "💎",
+          tone: "border-violet-400/45 bg-violet-500/15 text-violet-200",
+          dir: "ltr",
+        }),
+      ]),
     }),
   }),
   FR: Object.freeze({
@@ -444,68 +534,40 @@ export const COUNTRY_REGISTRY: Readonly<Record<GameCountry, CountryDescriptor>> 
     }),
     ui: Object.freeze({
       flag: FR_BOOT.flag,
-      shortLabelKey: FR_BOOT.shortKey,
-      datasetSourceShortKey: "country.fr.sourceShort",
-      datasetNameKey: "country.fr.datasetName",
-      homeBadgeKey: FR_BOOT.badgeKey,
-      homeTaglineKey: FR_BOOT.taglineKey,
-      inCountryKey: "country.fr.inCountry",
-      peopleInCountryKey: "country.fr.peopleInCountry",
-      onlyInCountryKey: "country.fr.onlyInCountry",
-      onlyInCountryEnFallback: (formattedCount: string) => `only ${formattedCount} in France`,
-      countInCountryKey: "country.fr.countInCountry",
-      ultraRareBonusKey: "country.fr.ultraRareBonus",
+      copy: FR_COPY,
+      onlyInCountryEnFallback: (formattedCount: string) =>
+        `only ${formattedCount} ${FR_COPY.en.inCountry}`,
+      ultraRareThreshold: 30,
+      constraintScript: "latin",
       inputDir: "ltr",
       inputLang: "fr",
-      inputLabelKey: "country.fr.inputLabel",
-      inputPlaceholderKey: "country.fr.inputPlaceholder",
-      openConstraintKey: "country.fr.openConstraint",
-      finalizingBannerKey: "country.fr.finalizingBanner",
-      insightsButtonKey: "country.fr.insightsBtn",
-      insightsButtonAriaKey: "country.fr.insightsBtnAria",
-      roundInsightsAriaKey: "country.fr.roundInsightsAria",
-      podiumInsightsAriaKey: "country.fr.podiumInsightsAria",
       explorerSearchPlaceholderKey: "modals.explorer.searchPlaceholderFr",
-      howToPlay: Object.freeze({
-        step2DescKey: "country.fr.howToPlayStep2",
-        step4DescKey: "country.fr.howToPlayStep4",
-        exampleHeadingKey: "country.fr.howToPlayHeading",
-        examples: Object.freeze<CountryHowToPlayExampleSpec[]>([
-          Object.freeze({
-            name: "Marie",
-            fallbackCount: 2256975,
-            badgeKey: "country.example.tooCommon",
-            badgeGlyph: "😅",
-            tone: "border-rose-400/30 bg-rose-500/10 text-rose-200",
-            dir: "ltr",
-          }),
-          Object.freeze({
-            name: "Anne-France",
-            fallbackCount: 1000,
-            badgeKey: "country.example.greatPick",
-            badgeGlyph: "✨",
-            tone: "border-amber-400/35 bg-amber-500/10 text-amber-200",
-            dir: "ltr",
-          }),
-          Object.freeze({
-            name: "Émée",
-            fallbackCount: 5,
-            badgeKey: "country.example.ultraRare",
-            badgeGlyph: "💎",
-            tone: "border-violet-400/45 bg-violet-500/15 text-violet-200",
-            dir: "ltr",
-          }),
-        ]),
-      }),
-      lobbyModeKeys: Object.freeze({
-        classicTier: "lobby.mode.classic.frTier",
-        classicPreview: "lobby.mode.classic.frPreview",
-        spicyTier: "lobby.mode.spicy.frTier",
-        spicyPreview: "lobby.mode.spicy.frPreview",
-        nonePreview: "lobby.mode.none.frPreview",
-        customTier: "lobby.mode.custom.frTier",
-        customPreview: "lobby.mode.custom.frPreview",
-      }),
+      howToPlayExamples: Object.freeze<CountryHowToPlayExampleSpec[]>([
+        Object.freeze({
+          name: "Marie",
+          fallbackCount: 2256975,
+          badgeKey: "country.example.tooCommon",
+          badgeGlyph: "😅",
+          tone: "border-rose-400/30 bg-rose-500/10 text-rose-200",
+          dir: "ltr",
+        }),
+        Object.freeze({
+          name: "Anne-France",
+          fallbackCount: 1000,
+          badgeKey: "country.example.greatPick",
+          badgeGlyph: "✨",
+          tone: "border-amber-400/35 bg-amber-500/10 text-amber-200",
+          dir: "ltr",
+        }),
+        Object.freeze({
+          name: "Émée",
+          fallbackCount: 5,
+          badgeKey: "country.example.ultraRare",
+          badgeGlyph: "💎",
+          tone: "border-violet-400/45 bg-violet-500/15 text-violet-200",
+          dir: "ltr",
+        }),
+      ]),
     }),
   }),
 });

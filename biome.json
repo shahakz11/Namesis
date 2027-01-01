@@ -19,9 +19,7 @@
       "!**/playwright-report",
       "!**/test-results",
       "!**/*.md",
-      "!src/data/nameInsightsData.json",
-      "!src/data/namesDbData.json",
-      "!src/data/usa/namesDbData.json"
+      "!src/data/nameInsightsData.json"
     ]
   },
   "formatter": {

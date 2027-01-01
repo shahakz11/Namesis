@@ -5,14 +5,6 @@
 import type { deferredMetaHe } from "./metaHe";
 
 export const deferredMetaEn = {
-  // Deferred country dataset labels (IL/US)
-  "country.il.sourceShort": "CBS",
-  "country.il.datasetName": "Israeli CBS Names Dataset",
-  "country.il.inCountry": "in Israel",
-  "country.us.sourceShort": "SSA",
-  "country.us.datasetName": "US SSA Names Dataset",
-  "country.us.inCountry": "in the US",
-
   // In-room app controller toasts & host join/claim errors
   "nav.blockedBtn": "Blocked ({count})",
   "nav.blockedBtnAria": "Blocked ({count}) — view and unblock players",
@@ -55,87 +47,26 @@ export const deferredMetaEn = {
   "app.newGameSeatsAvailable": "New game opened! Open seats are available in the lobby — join now",
   "app.seatClaimRetry": "Cannot claim a seat right now — please try again",
 
-  // Deferred country metadata (screens & modals)
-  "country.il.peopleInCountry": "{count} people in Israel",
-  "country.il.onlyInCountry": "Only {count} in Israel",
-  "country.il.countInCountry": "{count} in Israel",
-  "country.il.ultraRareBonus":
-    "Ultra-rare bonus +{bonusPoints} (fewer than {threshold} people in Israel) for {namesList}",
-  "country.il.inputLabel": "Type a Hebrew first name",
-  "country.il.inputPlaceholder": "Type a Hebrew first name...",
-  "country.il.openConstraint": "Any valid Israeli first name",
-  "country.il.finalizingBanner":
-    "Checking names in the Israeli CBS dataset and calculating scores...",
-  "country.il.insightsBtn": "CBS Stats",
-  "country.il.insightsBtnAria": "Show CBS stats for {name}",
-  "country.il.roundInsightsAria": "Pick a name from this round to view CBS stats",
-  "country.il.podiumInsightsAria": "Pick a highlight name to view CBS stats",
-  "country.il.howToPlayStep2":
-    "Each round gives you a rule — pick a real Israeli first name held by as few people in Israel as possible.",
-  "country.il.howToPlayStep4":
-    "1st place earns 100 pts, 2nd earns 70, 3rd earns 50, and any valid name earns 25. A name with fewer than 15 people in Israel earns a +20 ultra-rare bonus!",
-  "country.il.howToPlayHeading": "Example from the Israeli dataset (CBS)",
-  "country.us.peopleInCountry": "{count} people in the US",
-  "country.us.onlyInCountry": "Only {count} in the US",
-  "country.us.countInCountry": "{count} in the US",
-  "country.us.ultraRareBonus":
-    "Ultra-rare bonus +{bonusPoints} (fewer than {threshold} people in the US) for {namesList}",
-  "country.us.inputLabel": "Type an English first name",
-  "country.us.inputPlaceholder": "Type an English first name...",
-  "country.us.openConstraint": "Any valid US first name",
-  "country.us.finalizingBanner": "Checking names in the US SSA dataset and calculating scores...",
-  "country.us.insightsBtn": "SSA Stats",
-  "country.us.insightsBtnAria": "Show SSA stats for {name}",
-  "country.us.roundInsightsAria": "Pick a name from this round to view SSA stats",
-  "country.us.podiumInsightsAria": "Pick a highlight name to view SSA stats",
-  "country.us.howToPlayStep2":
-    "Each round gives you a rule — pick a real US first name in English held by as few people in the US as possible.",
-  "country.us.howToPlayStep4":
-    "1st place earns 100 pts, 2nd earns 70, 3rd earns 50, and any valid name earns 25. A name with fewer than 50 people in the US earns a +20 ultra-rare bonus!",
-  "country.us.howToPlayHeading": "Example from the US dataset (SSA)",
-  "country.gb.sourceShort": "ONS",
-  "country.gb.datasetName": "UK ONS Names Dataset",
-  "country.gb.inCountry": "in the UK",
-  "country.gb.peopleInCountry": "{count} births in the UK",
-  "country.gb.onlyInCountry": "Only {count} in the UK",
-  "country.gb.countInCountry": "{count} in the UK",
-  "country.gb.ultraRareBonus":
-    "Ultra-rare bonus +{bonusPoints} (fewer than {threshold} births in the UK) for {namesList}",
-  "country.gb.inputLabel": "Type a UK first name",
-  "country.gb.inputPlaceholder": "Type a UK first name...",
-  "country.gb.openConstraint": "Any valid UK first name",
-  "country.gb.finalizingBanner": "Checking names in the UK ONS dataset and calculating scores...",
-  "country.gb.insightsBtn": "ONS Stats",
-  "country.gb.insightsBtnAria": "Show ONS stats for {name}",
-  "country.gb.roundInsightsAria": "Pick a name from this round to view ONS stats",
-  "country.gb.podiumInsightsAria": "Pick a highlight name to view ONS stats",
-  "country.gb.howToPlayStep2":
-    "Each round gives you a rule — pick a real UK first name (England & Wales) held by as few people as possible.",
-  "country.gb.howToPlayStep4":
-    "1st place earns 100 pts, 2nd earns 70, 3rd earns 50, and any valid name earns 25. A name with fewer than 15 births in the UK earns a +20 ultra-rare bonus!",
-  "country.gb.howToPlayHeading": "Example from the UK dataset (ONS)",
-  "country.fr.sourceShort": "INSEE",
-  "country.fr.datasetName": "France INSEE Names Dataset",
-  "country.fr.inCountry": "in France",
-  "country.fr.peopleInCountry": "{count} births in France",
-  "country.fr.onlyInCountry": "Only {count} in France",
-  "country.fr.countInCountry": "{count} in France",
-  "country.fr.ultraRareBonus":
-    "Ultra-rare bonus +{bonusPoints} (fewer than {threshold} births in France) for {namesList}",
-  "country.fr.inputLabel": "Type a French first name",
-  "country.fr.inputPlaceholder": "Type a French first name (e.g. Chloé or Chloe)...",
-  "country.fr.openConstraint": "Any valid French first name",
-  "country.fr.finalizingBanner":
-    "Checking names in the France INSEE dataset and calculating scores...",
-  "country.fr.insightsBtn": "INSEE Stats",
-  "country.fr.insightsBtnAria": "Show INSEE stats for {name}",
-  "country.fr.roundInsightsAria": "Pick a name from this round to view INSEE stats",
-  "country.fr.podiumInsightsAria": "Pick a highlight name to view INSEE stats",
-  "country.fr.howToPlayStep2":
-    "Each round gives you a rule — pick a real French first name (accented or plain ASCII) held by as few people in France as possible.",
-  "country.fr.howToPlayStep4":
-    "1st place earns 100 pts, 2nd earns 70, 3rd earns 50, and any valid name earns 25. A name with fewer than 30 births in France earns a +20 ultra-rare bonus!",
-  "country.fr.howToPlayHeading": "Example from the France dataset (INSEE)",
+  // Deferred country metadata templates (screens & modals)
+  "country.peopleInCountry": "{count} {metricUnit} {inCountry}",
+  "country.onlyInCountry": "Only {count} {inCountry}",
+  "country.countInCountry": "{count} {inCountry}",
+  "country.ultraRareBonus":
+    "Ultra-rare bonus +{bonusPoints} (fewer than {threshold} {metricUnit} {inCountry}) for {namesList}",
+  "country.inputLabel": "Type {inputPrompt} first name",
+  "country.inputPlaceholder": "Type {inputPrompt} first name{inputHint}...",
+  "country.openConstraint": "Any valid {adjective} first name",
+  "country.finalizingBanner":
+    "Checking names in the {datasetBannerName} dataset and calculating scores...",
+  "country.insightsBtn": "{source} Stats",
+  "country.insightsBtnAria": "Show {source} stats for {name}",
+  "country.roundInsightsAria": "Pick a name from this round to view {source} stats",
+  "country.podiumInsightsAria": "Pick a highlight name to view {source} stats",
+  "country.howToPlayStep2":
+    "Each round gives you a rule — pick a real {howToPlayStep2Pick} held by as few people{howToPlayStep2Location} as possible.",
+  "country.howToPlayStep4":
+    "1st place earns 100 pts, 2nd earns 70, 3rd earns 50, and any valid name earns 25. A name with fewer than {threshold} {metricUnit} {inCountry} earns a +20 ultra-rare bonus!",
+  "country.howToPlayHeading": "Example from the {howToPlayDataset} dataset ({source})",
   "country.example.tooCommon": "Too common",
   "country.example.greatPick": "Great pick",
   "country.example.ultraRare": "Ultra-rare bonus +20",

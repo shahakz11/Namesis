@@ -11,7 +11,7 @@
 import { Download, Search, Sparkles } from "lucide";
 import { getCountryBootMeta } from "@/data/countryBootMeta";
 import { NAMES_DB_COUNT } from "@/data/namesMeta";
-import { t } from "@/i18n";
+import { getLocale, t } from "@/i18n";
 import type { RulePresetDeepLink } from "@/network/rulePresets";
 import type { SoloCareerStats } from "@/network/storage/soloStats";
 import type { DailyChallengeDeepLink, SoloChallengeDeepLink } from "@/types";
@@ -198,10 +198,16 @@ export function createHomeScreen(
 
   const syncHomeCountryUi = (): void => {
     const desc = getCountryBootMeta(activeCountry);
-    heroBadgeText.textContent = t(desc.badgeKey, {
+    const bootTokens = desc.bootCopy[getLocale()];
+    heroBadgeText.textContent = t("country.homeBadge", {
+      datasetName: bootTokens.badgeDatasetName,
       count: formatNumber(activeCountry === DEFAULT_COUNTRY_CODE ? defaultDbCount : desc.nameCount),
+      badgeQualifier: bootTokens.badgeQualifier,
     });
-    heroTagline.textContent = t(desc.taglineKey);
+    heroTagline.textContent = t("country.homeTagline", {
+      taglineAdjective: bootTokens.taglineAdjective,
+      taglineLocation: bootTokens.taglineLocation,
+    });
     countryPicker.setSelected(activeCountry);
   };
 
@@ -212,17 +218,20 @@ export function createHomeScreen(
     startCardView.setActiveCountry(code);
     callbacks.onCountryChange?.(code);
     announcePolite(
-      t("country.selectedAnnouncement", { country: t(getCountryBootMeta(code).shortKey) }),
+      t("country.selectedAnnouncement", {
+        country: getCountryBootMeta(code).bootCopy[getLocale()].short,
+      }),
     );
   };
 
   let disposed = false;
+  const activeLocale = getLocale();
   const countryPickerOptions = {
     id: "home-country-selector",
     ariaLabel: t("country.selectorAria"),
     countries: GAME_COUNTRIES.map((code) => {
       const m = getCountryBootMeta(code);
-      return { code, flag: m.flag, shortLabel: t(m.shortKey) };
+      return { code, flag: m.flag, shortLabel: m.bootCopy[activeLocale].short };
     }),
     selected: activeCountry,
     variant: "home" as const,

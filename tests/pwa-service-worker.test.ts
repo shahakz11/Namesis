@@ -18,6 +18,7 @@ import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
 import { createAppServer } from "../server/index.js";
 import {
   buildCountryCodeSplittingGroups,
+  buildCountryInsightsWorkboxRuntimeCaching,
   buildCountryOfflinePackRules,
   buildCountryWorkboxGlobIgnores,
   buildCountryWorkboxRuntimeCaching,
@@ -25,6 +26,8 @@ import {
   type CountryDatasetManifestEntry,
   DATASET_CACHE_VERSION,
   getCountryDatasetCacheName,
+  getCountryInsightsShardCacheName,
+  INSIGHTS_CACHE_VERSION,
 } from "../src/data/countryDatasetManifest.js";
 
 const REPO_ROOT = resolve(import.meta.dirname, "..");
@@ -250,12 +253,33 @@ describe("PWA service worker build output and precache manifest", () => {
     expect(manifestRoute).toMatch(/maxEntries:\s*1\b/);
     expect(manifestRoute).toMatch(/statuses:\s*\[0,\s*200\]/);
 
-    // Bounded runtime caching rule for demographic shards
-    const shardRoute = findRouteSegment("namesis-name-insights-shards-v1");
-    expect(shardRoute).toMatch(/CacheFirst/);
-    expect(shardRoute).toMatch(/maxEntries:\s*64\b/);
-    expect(shardRoute).toMatch(/maxAgeSeconds:\s*2592e3|maxAgeSeconds:\s*2592000\b/);
-    expect(shardRoute).toMatch(/statuses:\s*\[0,\s*200\]/);
+    // Bounded per-country runtime caching rules for demographic shards (no shared cross-country bucket)
+    expect(
+      routeSegments.some((entry) => entry.includes('"namesis-name-insights-shards-v1"')),
+      "Legacy shared namesis-name-insights-shards-v1 route must not be registered",
+    ).toBe(false);
+    for (const entry of COUNTRY_DATASET_LIST) {
+      const cacheName = getCountryInsightsShardCacheName(entry.code);
+      expect(cacheName).toBe(`namesis-name-insights-${entry.slug}-${INSIGHTS_CACHE_VERSION}`);
+      const shardRoute = findRouteSegment(cacheName);
+      const shardRegex = extractRouteRegex(shardRoute);
+      const paddedZero = "0".repeat(entry.insights.shardCount > 100 ? 3 : 2);
+      expect(
+        shardRegex.test(`/assets/name-insights-${entry.slug}-shard-${paddedZero}-abc.json`),
+      ).toBe(true);
+      for (const other of COUNTRY_DATASET_LIST) {
+        if (other.code === entry.code) continue;
+        expect(
+          shardRegex.test(`/assets/name-insights-${other.slug}-shard-00-abc.json`),
+          `Expected ${cacheName} route not to match ${other.slug} shards`,
+        ).toBe(false);
+      }
+      const expectedMaxEntries = Math.min(128, Math.max(64, entry.insights.shardCount));
+      expect(shardRoute).toMatch(/CacheFirst/);
+      expect(shardRoute).toMatch(new RegExp(`maxEntries:\\s*${expectedMaxEntries}\\b`));
+      expect(shardRoute).toMatch(/maxAgeSeconds:\s*2592e3|maxAgeSeconds:\s*2592000\b/);
+      expect(shardRoute).toMatch(/statuses:\s*\[0,\s*200\]/);
+    }
 
     // Bounded runtime caching rule for optional US dataset (.js loader + .bin data asset)
     const usDatasetRoute = findRouteSegment(getCountryDatasetCacheName("US"));
@@ -579,6 +603,24 @@ describe("PWA service worker build output and precache manifest", () => {
     ]);
     expect(resolveMatchingCache("/assets/names-db-ca-abc123.js")).toEqual([
       "namesis-names-db-ca-v2",
+    ]);
+
+    // 5. Workbox insights runtimeCaching routes each country's demographic shards to its own isolated cache
+    const insightsRules = buildCountryInsightsWorkboxRuntimeCaching(syntheticDatasets);
+    expect(insightsRules).toHaveLength(6);
+    const resolveMatchingInsightsCache = (url: string): string[] =>
+      insightsRules.filter((r) => r.urlPattern.test(url)).map((r) => r.options.cacheName);
+    expect(resolveMatchingInsightsCache("/assets/name-insights-il-shard-00-abc.json")).toEqual([
+      "namesis-name-insights-il-v1",
+    ]);
+    expect(resolveMatchingInsightsCache("/assets/name-insights-us-shard-000-abc.json")).toEqual([
+      "namesis-name-insights-us-v1",
+    ]);
+    expect(resolveMatchingInsightsCache("/assets/name-insights-uk-shard-000-abc.json")).toEqual([
+      "namesis-name-insights-uk-v1",
+    ]);
+    expect(resolveMatchingInsightsCache("/assets/name-insights-ca-shard-00-abc.json")).toEqual([
+      "namesis-name-insights-ca-v1",
     ]);
     // Non-IL .js and .bin assets must never collide with the IL cache rule
     expect(ilRule.urlPattern.test("/assets/names-db-uk-abc123.js")).toBe(false);

@@ -13,7 +13,6 @@ import {
   UNISEX_NAMES,
   UNISEX_NAMES_COUNT,
 } from "@/data/namesDb";
-import rawIlNamesDb from "@/data/namesDbData.json";
 import { loadCountryNamesDataset, loadNamesTable } from "@/data/namesLoader";
 import { isValidHebrewName } from "@/engine/normalize";
 import { createRoomState, sanitizeRoomForPeer } from "@/engine/room";
@@ -65,20 +64,21 @@ describe("NAMES_DB & UNISEX_NAMES integrity", () => {
     }
   });
 
-  it("matches bundled src/data/namesDbData.bin byte-for-byte with namesDbData.json across all 19,734 Hebrew entries", async () => {
+  it("round-trips bundled src/data/namesDbData.bin byte-for-byte across all 19,734 Hebrew entries", async () => {
     const binPath = resolve(import.meta.dirname, "namesDbData.bin");
     const bundledBin = new Uint8Array(readFileSync(binPath));
-    const jsonEntries = Object.entries(rawIlNamesDb as Record<string, number>).sort(([a], [b]) =>
-      a < b ? -1 : a > b ? 1 : 0,
-    );
+    const binaryTable = decodeFrontCodedBinaryTable(bundledBin);
+    expect(binaryTable.names.length).toBe(NAMES_DB_COUNT);
+    expect(binaryTable.counts.length).toBe(NAMES_DB_COUNT);
+    expect(Object.isFrozen(binaryTable)).toBe(true);
+    expect(Object.isFrozen(binaryTable.names)).toBe(true);
 
-    const frontCodedLines = new Array<string>(jsonEntries.length);
-    const counts = new Array<number>(jsonEntries.length);
+    const frontCodedLines = new Array<string>(binaryTable.names.length);
+    const counts = new Array<number>(binaryTable.counts.length);
     let prev = "";
-    for (let i = 0; i < jsonEntries.length; i += 1) {
-      const entry = jsonEntries[i];
-      expect(entry).toBeDefined();
-      const [name, count] = entry!;
+    for (let i = 0; i < binaryTable.names.length; i += 1) {
+      const name = binaryTable.names[i]!;
+      const count = binaryTable.counts[i]!;
       let prefixLen = 0;
       const maxPrefix = Math.min(prev.length, name.length);
       while (prefixLen < maxPrefix && prev.charCodeAt(prefixLen) === name.charCodeAt(prefixLen)) {
@@ -93,24 +93,9 @@ describe("NAMES_DB & UNISEX_NAMES integrity", () => {
     expect(bundledBin.byteLength).toBe(reEncodedBin.byteLength);
     expect(Buffer.from(bundledBin).equals(Buffer.from(reEncodedBin))).toBe(true);
 
-    const binaryTable = decodeFrontCodedBinaryTable(bundledBin);
-    expect(binaryTable.names.length).toBe(NAMES_DB_COUNT);
-    expect(binaryTable.counts.length).toBe(NAMES_DB_COUNT);
-    expect(Object.isFrozen(binaryTable)).toBe(true);
-    expect(Object.isFrozen(binaryTable.names)).toBe(true);
-
-    let mismatches = 0;
-    for (let i = 0; i < jsonEntries.length; i += 1) {
-      const [expectedName, expectedCount] = jsonEntries[i]!;
-      if (binaryTable.names[i] !== expectedName || binaryTable.counts[i] !== expectedCount) {
-        mismatches += 1;
-      }
-    }
-    expect(mismatches).toBe(0);
-
     const binaryRecord = decodeFrontCodedBinaryNames(bundledBin);
     expect(Object.keys(binaryRecord).length).toBe(NAMES_DB_COUNT);
-    expect(binaryRecord).toEqual(rawIlNamesDb);
+    expect(binaryRecord).toEqual(NAMES_DB);
 
     const [loadedTable, loadedDataset] = await Promise.all([
       loadNamesTable("IL"),

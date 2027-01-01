@@ -10,7 +10,12 @@
  * import this module directly.
  */
 
-import { GAME_COUNTRIES, type GameCountry, SHARED_COUNTRIES } from "../../shared/countries.ts";
+import {
+  GAME_COUNTRIES,
+  type GameCountry,
+  SHARED_COUNTRIES,
+  type SharedCountryConfig,
+} from "../../shared/countries.ts";
 
 type CountryDatasetFormat = "binary" | "json";
 type CountryOfflinePackPolicy = "default" | "on-demand";
@@ -28,24 +33,47 @@ export interface CountryInsightsDecadeSpec {
   readonly endYear: number;
 }
 
-interface CountryInsightsManifestSpec {
+function capitalizeSlug<TSlug extends string>(slug: TSlug): Capitalize<TSlug> {
+  return (slug.charAt(0).toUpperCase() + slug.slice(1)) as Capitalize<TSlug>;
+}
+
+interface CountryInsightsAttributionKeys<TSlug extends string = string> {
+  readonly sourceNameKey: `i${Capitalize<TSlug>}S`;
+  readonly shortNameKey: `i${Capitalize<TSlug>}N`;
+  readonly shareTriviaKey: `iSh${Capitalize<TSlug>}`;
+  readonly totalBadgeKey: `iT${Capitalize<TSlug>}`;
+}
+
+export function deriveCountryInsightsAttributionKeys<TSlug extends string>(
+  slug: TSlug,
+): CountryInsightsAttributionKeys<TSlug> {
+  const cap = capitalizeSlug(slug);
+  return /* @__PURE__ */ Object.freeze({
+    sourceNameKey: `i${cap}S` as `i${Capitalize<TSlug>}S`,
+    shortNameKey: `i${cap}N` as `i${Capitalize<TSlug>}N`,
+    shareTriviaKey: `iSh${cap}` as `iSh${Capitalize<TSlug>}`,
+    totalBadgeKey: `iT${cap}` as `iT${Capitalize<TSlug>}`,
+  });
+}
+
+interface CountryInsightsManifestSpec<TSlug extends string = string>
+  extends CountryInsightsAttributionKeys<TSlug> {
   readonly shardCount: number;
   readonly shardKeyNormalizer: InsightsShardKeyNormalizer;
   readonly sourceFilePath: string;
   readonly compression: InsightsSourceCompression;
-  readonly sourceNameKey: "iIlS" | "iUsS" | "iGbS" | "iFrS";
-  readonly shortNameKey: "iIlN" | "iUsN" | "iGbN" | "iFrN";
-  readonly shareTriviaKey: "iShIl" | "iShUs" | "iShGb" | "iShFr";
-  readonly totalBadgeKey: "iTIl" | "iTUs" | "iTGb" | "iTFr";
   readonly yearRange: string;
   readonly metricKind: "residents" | "births";
   readonly tupleLayout: InsightsTupleLayout;
   readonly decadeSpecs: readonly CountryInsightsDecadeSpec[];
 }
 
-export interface CountryDatasetManifestEntry<TCode extends string = GameCountry> {
+export interface CountryDatasetManifestEntry<
+  TCode extends string = GameCountry,
+  TSlug extends string = TCode extends GameCountry ? SharedCountryConfig["slug"] : string,
+> {
   readonly code: TCode;
-  readonly slug: string;
+  readonly slug: TSlug;
   readonly datasetFormat: CountryDatasetFormat;
   readonly sourceFilePath: string;
   readonly virtualModuleId: string;
@@ -55,12 +83,15 @@ export interface CountryDatasetManifestEntry<TCode extends string = GameCountry>
   readonly offlinePackPolicy: CountryOfflinePackPolicy;
   readonly idlePrefetchEligible: boolean;
   readonly fuzzyStrategy: CountryFuzzyStrategy;
-  readonly insights: CountryInsightsManifestSpec;
+  readonly insights: CountryInsightsManifestSpec<TSlug>;
 }
 
 export const DATASET_CACHE_VERSION = "v2";
 const DATASET_CACHE_PREFIX = "namesis-names-db-";
 const DATASET_CACHE_MAX_AGE_SECONDS = 2_592_000;
+export const INSIGHTS_CACHE_VERSION = "v1";
+const INSIGHTS_CACHE_PREFIX = "namesis-name-insights-";
+const INSIGHTS_CACHE_MAX_ENTRIES_CAP = 128;
 
 const IL_DECADE_SPECS: readonly CountryInsightsDecadeSpec[] = /* @__PURE__ */ Object.freeze([
   { heToken: "50", enToken: "1950", startYear: 1949, endYear: 1959 },
@@ -137,10 +168,7 @@ export const COUNTRY_DATASET_MANIFEST: Readonly<Record<GameCountry, CountryDatas
         shardKeyNormalizer: "hebrew",
         sourceFilePath: "src/data/nameInsightsData.json",
         compression: "none",
-        sourceNameKey: "iIlS",
-        shortNameKey: "iIlN",
-        shareTriviaKey: "iShIl",
-        totalBadgeKey: "iTIl",
+        ...deriveCountryInsightsAttributionKeys(SHARED_COUNTRIES.IL.slug),
         yearRange: "1949–2024",
         metricKind: "residents",
         tupleLayout: "sectors",
@@ -164,10 +192,7 @@ export const COUNTRY_DATASET_MANIFEST: Readonly<Record<GameCountry, CountryDatas
         shardKeyNormalizer: "latin",
         sourceFilePath: "src/data/usa/nameInsightsData.json.br",
         compression: "br",
-        sourceNameKey: "iUsS",
-        shortNameKey: "iUsN",
-        shareTriviaKey: "iShUs",
-        totalBadgeKey: "iTUs",
+        ...deriveCountryInsightsAttributionKeys(SHARED_COUNTRIES.US.slug),
         yearRange: "1880–2025",
         metricKind: "births",
         tupleLayout: "decades-only",
@@ -191,10 +216,7 @@ export const COUNTRY_DATASET_MANIFEST: Readonly<Record<GameCountry, CountryDatas
         shardKeyNormalizer: "latin_nfc",
         sourceFilePath: "src/data/uk/nameInsightsData.json.br",
         compression: "br",
-        sourceNameKey: "iGbS",
-        shortNameKey: "iGbN",
-        shareTriviaKey: "iShGb",
-        totalBadgeKey: "iTGb",
+        ...deriveCountryInsightsAttributionKeys(SHARED_COUNTRIES.GB.slug),
         yearRange: "1996–2025",
         metricKind: "births",
         tupleLayout: "decades-only",
@@ -218,10 +240,7 @@ export const COUNTRY_DATASET_MANIFEST: Readonly<Record<GameCountry, CountryDatas
         shardKeyNormalizer: "latin_nfc",
         sourceFilePath: "src/data/fr/nameInsightsData.json.br",
         compression: "br",
-        sourceNameKey: "iFrS",
-        shortNameKey: "iFrN",
-        shareTriviaKey: "iShFr",
-        totalBadgeKey: "iTFr",
+        ...deriveCountryInsightsAttributionKeys(SHARED_COUNTRIES.FR.slug),
         yearRange: "1900–2025",
         metricKind: "births",
         tupleLayout: "decades-only",
@@ -282,6 +301,16 @@ export function getCountryDatasetCacheName(countryOrSlug: GameCountry | string):
       : undefined;
   const slug = entry ? entry.slug : normalized.toLowerCase();
   return `${DATASET_CACHE_PREFIX}${slug}-${DATASET_CACHE_VERSION}`;
+}
+
+export function getCountryInsightsShardCacheName(countryOrSlug: GameCountry | string): string {
+  const normalized = countryOrSlug.trim();
+  const entry =
+    normalized in COUNTRY_DATASET_MANIFEST
+      ? COUNTRY_DATASET_MANIFEST[normalized as GameCountry]
+      : undefined;
+  const slug = entry ? entry.slug : normalized.toLowerCase();
+  return `${INSIGHTS_CACHE_PREFIX}${slug}-${INSIGHTS_CACHE_VERSION}`;
 }
 
 interface CountryDatasetAssetMatchers {
@@ -442,4 +471,26 @@ export function buildCountryWorkboxRuntimeCaching<TCode extends string>(
       },
     };
   });
+}
+
+export function buildCountryInsightsWorkboxRuntimeCaching<TCode extends string>(
+  datasets: readonly CountryDatasetManifestEntry<TCode>[],
+): CountryWorkboxRuntimeCacheRule[] {
+  return datasets.map((entry) => ({
+    urlPattern: new RegExp(
+      `\\/assets\\/name-insights-${escapeRegex(entry.slug)}-shard-\\d+(?:-[^./]+)?\\.json$`,
+      "i",
+    ),
+    handler: "CacheFirst" as const,
+    options: {
+      cacheName: getCountryInsightsShardCacheName(entry.slug),
+      expiration: {
+        maxEntries: Math.min(entry.insights.shardCount, INSIGHTS_CACHE_MAX_ENTRIES_CAP),
+        maxAgeSeconds: DATASET_CACHE_MAX_AGE_SECONDS,
+      },
+      cacheableResponse: {
+        statuses: [0, 200],
+      },
+    },
+  }));
 }

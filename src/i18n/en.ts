@@ -132,22 +132,9 @@ export const enCatalog: Record<TranslationKey, string> = {
   // Country dataset labels & Home metadata
   "country.selectorAria": "Choose name dataset country",
   "country.closePickerAria": "Close country picker",
-  "country.il.short": "Israel",
-  "country.il.homeBadge": "Full Israeli CBS Dataset • {count} Israeli names",
-  "country.il.homeTagline":
-    "Pick a real Israeli first name held by as few people as possible — but at least one!",
-  "country.us.short": "USA",
-  "country.us.homeBadge": "US SSA Names Dataset • {count} US names",
-  "country.us.homeTagline":
-    "Pick a real US first name held by as few people as possible — but at least one!",
-  "country.gb.short": "UK",
-  "country.gb.homeBadge": "UK ONS Names Dataset • {count} UK names",
-  "country.gb.homeTagline":
-    "Pick a real UK first name held by as few people in England & Wales as possible — but at least one!",
-  "country.fr.short": "France",
-  "country.fr.homeBadge": "France INSEE Names Dataset • {count} French names",
-  "country.fr.homeTagline":
-    "Pick a real French first name held by as few people in France as possible — but at least one!",
+  "country.homeBadge": "{datasetName} • {count} {badgeQualifier} names",
+  "country.homeTagline":
+    "Pick a real {taglineAdjective} first name held by as few people{taglineLocation} as possible — but at least one!",
   "country.selectedAnnouncement": "Selected name dataset: {country}",
 
   // Count nouns
