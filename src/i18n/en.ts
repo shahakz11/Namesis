@@ -137,7 +137,6 @@ export const enCatalog: Record<TranslationKey, string> = {
 
   // Country dataset labels & Home metadata
   "country.selectorAria": "Choose name dataset country",
-  "country.closePickerAria": "Close country picker",
   "country.il.short": "Israel",
   "country.il.sourceShort": "CBS",
   "country.il.datasetName": "Israeli CBS Names Dataset",

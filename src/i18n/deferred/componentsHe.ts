@@ -236,4 +236,7 @@ export const deferredComponentsHe = {
   "dailyComp.challengerTargetPrefix": "היעד של ",
   "dailyComp.challengerTargetSuffix": ": {score} נק׳",
   "dailyComp.challengeTarget": "יעד האתגר: {score} נק׳",
+
+  // Compact country picker (deferred component)
+  "country.closePickerAria": "סגירת בחירת המדינה",
 } as const;

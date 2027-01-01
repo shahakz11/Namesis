@@ -70,15 +70,36 @@ export function createInlineCountryPicker<TCode extends string = GameCountry>(
     getButtonClass = getHomeInlineButtonClass,
   } = options;
   let activeCode: TCode = options.selected;
-  const inlineButtons = new Map<TCode, HTMLButtonElement>();
+  const buttons = countries.map((opt) => {
+    const selected = opt.code === activeCode;
+    return el(
+      "button",
+      {
+        id: `${buttonIdPrefix}-${opt.code}`,
+        className: getButtonClass(selected),
+        attrs: { type: "button", "aria-pressed": String(selected) },
+        dataset: { [datasetAttr]: opt.code },
+        on: {
+          click: () => {
+            if (activeCode === opt.code) return;
+            setSelected(opt.code);
+            onChange(opt.code);
+          },
+        },
+      },
+      renderCountryLabel(opt),
+    );
+  });
 
   const setSelected = (code: TCode): void => {
     activeCode = code;
-    for (const [optCode, btn] of inlineButtons) {
-      const selected = optCode === activeCode;
+    countries.forEach((opt, i) => {
+      const selected = opt.code === activeCode;
+      const btn = buttons[i];
+      if (!btn) return;
       btn.className = getButtonClass(selected);
       btn.setAttribute("aria-pressed", String(selected));
-    }
+    });
   };
 
   const container = el(
@@ -89,37 +110,18 @@ export function createInlineCountryPicker<TCode extends string = GameCountry>(
       attrs: { role: "group", "aria-label": ariaLabel },
       dataset: { countryPickerMode: "inline" },
     },
-    ...countries.map((opt) => {
-      const selected = opt.code === activeCode;
-      const btn = el(
-        "button",
-        {
-          id: `${buttonIdPrefix}-${opt.code}`,
-          className: getButtonClass(selected),
-          attrs: {
-            type: "button",
-            "aria-pressed": String(selected),
-          },
-          dataset: { [datasetAttr]: opt.code },
-          on: {
-            click: () => {
-              if (activeCode === opt.code) return;
-              setSelected(opt.code);
-              onChange(opt.code);
-            },
-          },
-        },
-        renderCountryLabel({ flag: opt.flag, shortLabel: opt.shortLabel }),
-      );
-      inlineButtons.set(opt.code, btn);
-      return btn;
-    }),
+    ...buttons,
   );
 
   return {
     element: container,
     setSelected,
     getFocusTarget: () =>
-      inlineButtons.get(activeCode) ?? inlineButtons.values().next().value ?? null,
+      buttons[
+        Math.max(
+          0,
+          countries.findIndex((o) => o.code === activeCode),
+        )
+      ] ?? null,
   };
 }

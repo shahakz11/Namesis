@@ -132,7 +132,6 @@ export const heCatalog = {
 
   // Country dataset labels & Home metadata
   "country.selectorAria": "בחירת מדינת מאגר השמות",
-  "country.closePickerAria": "סגירת בחירת המדינה",
   "country.il.short": "ישראל",
   "country.il.sourceShort": "למ״ס",
   "country.il.datasetName": "מאגר הלמ״ס המלא",

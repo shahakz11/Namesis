@@ -240,4 +240,7 @@ export const deferredComponentsEn = {
   "dailyComp.challengerTargetPrefix": "Target from ",
   "dailyComp.challengerTargetSuffix": ": {score} pts",
   "dailyComp.challengeTarget": "Challenge target: {score} pts",
+
+  // Compact country picker (deferred component)
+  "country.closePickerAria": "Close country picker",
 } satisfies Record<keyof typeof deferredComponentsHe, string>;
