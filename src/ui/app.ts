@@ -59,6 +59,23 @@ import { createDeferredSwUpdateCoordinator } from "./deferredSwUpdate";
 import { el } from "./dom";
 import { runDeferredModule } from "./lazyLoader";
 import { importedPresetBannerLoader } from "./loaders/componentLoaders";
+import {
+  botsLoader,
+  constraintsLoader,
+  dailyEngineLoader,
+  databaseLoader,
+  roomEngineLoader,
+  scoringLoader,
+} from "./loaders/engineLoaders";
+import {
+  clientTransportLoader,
+  countdownScreenLoader,
+  hostTransportBridgeLoader,
+  hostTransportLoader,
+  inputScreenLoader,
+  lobbyScreenLoader,
+  peerJsLoader,
+} from "./loaders/entryScreenLoaders";
 import { sessionControllerLoader } from "./loaders/sessionLoaders";
 import type { PwaInstallController } from "./pwaInstall";
 import { createHomeScreen, type HomeScreenView } from "./screens/home";
@@ -71,6 +88,7 @@ import { createLazySoundController } from "./shell/lazySoundController";
 import { createModalLaunchers } from "./shell/modalLaunchers";
 import {
   checkOfflinePackReadinessByCountry,
+  isSaveDataEnabled,
   type OfflinePackReadinessByCountry,
 } from "./shell/offlinePack";
 import {
@@ -566,9 +584,57 @@ export function mountNamesisApp(
     clearUrlDailyParams,
   };
 
+  const prefetchAll = (...loaders: readonly { prefetch: () => void }[]): void => {
+    for (const loader of loaders) loader.prefetch();
+  };
+
+  const prefetchNamesDb = (country: GameCountry): void => {
+    const db = databaseLoader.get();
+    if (db?.getLoadedNameDatabase(country)) return;
+    void (
+      db
+        ? db.loadNameDatabaseForCountry(country)
+        : databaseLoader.load().then((m) => m.loadNameDatabaseForCountry(country))
+    ).catch(() => {
+      // benign-catch: best-effort country names database prefetch; session creation surfaces load errors
+    });
+  };
+
+  const prefetchHostBase = (
+    country: GameCountry,
+    ...extra: readonly { prefetch: () => void }[]
+  ): void => {
+    prefetchAll(roomEngineLoader, constraintsLoader, botsLoader, scoringLoader, ...extra);
+    prefetchNamesDb(country);
+  };
+
+  const prefetchSoloChunks = (country: GameCountry): void =>
+    prefetchHostBase(country, lobbyScreenLoader);
+
+  const prefetchDailyChunks = (country: GameCountry): void =>
+    prefetchHostBase(country, dailyEngineLoader, countdownScreenLoader, inputScreenLoader);
+
+  const prefetchHostPartyChunks = (country: GameCountry): void =>
+    prefetchHostBase(
+      country,
+      lobbyScreenLoader,
+      hostTransportLoader,
+      hostTransportBridgeLoader,
+      peerJsLoader,
+    );
+
+  const prefetchJoinPartyChunks = (): void =>
+    prefetchAll(
+      clientTransportLoader,
+      hostTransportBridgeLoader,
+      lobbyScreenLoader,
+      roomEngineLoader,
+      peerJsLoader,
+    );
+
   const withSessionController = (
     action: (ctrl: SessionController) => void,
-    loadOptions?: { isJoiningAction?: boolean },
+    loadOptions?: { isJoiningAction?: boolean; prefetch?: () => void },
   ): void => {
     if (disposed) return;
     if (sessionController) {
@@ -587,6 +653,9 @@ export function mountNamesisApp(
         canSpectate: false,
         spectatorCount: 0,
       });
+    }
+    if (isColdAsyncLoad) {
+      loadOptions?.prefetch?.();
     }
     runDeferredModule(
       sessionControllerLoader,
@@ -627,7 +696,9 @@ export function mountNamesisApp(
     country: GameCountry = DEFAULT_COUNTRY_CODE,
     targetDateKey?: string,
   ): void => {
-    withSessionController((ctrl) => ctrl.startDailyChallengeSession(country, targetDateKey));
+    withSessionController((ctrl) => ctrl.startDailyChallengeSession(country, targetDateKey), {
+      prefetch: () => prefetchDailyChunks(country),
+    });
   };
 
   const syncHomeScreenView = (): void => {
@@ -748,13 +819,16 @@ export function mountNamesisApp(
       },
       {
         onSoloQuickPlay: (nickname) =>
-          withSessionController((ctrl) =>
-            ctrl.createHostSession({ soloMode: true, initialNickname: nickname }),
+          withSessionController(
+            (ctrl) => ctrl.createHostSession({ soloMode: true, initialNickname: nickname }),
+            { prefetch: () => prefetchSoloChunks(selectedHomeCountry) },
           ),
         onResumeSoloCheckpoint: () => {
           const latestSoloCheckpoint = loadSoloCheckpoint();
           if (latestSoloCheckpoint) {
-            withSessionController((ctrl) => ctrl.resumeSoloDailyCheckpoint(latestSoloCheckpoint));
+            withSessionController((ctrl) => ctrl.resumeSoloDailyCheckpoint(latestSoloCheckpoint), {
+              prefetch: () => prefetchSoloChunks(resolveGameCountry(latestSoloCheckpoint.country)),
+            });
           } else {
             unmountHomeView();
             syncHomeScreenView();
@@ -771,7 +845,9 @@ export function mountNamesisApp(
           rerenderHomeIfNotInRoom();
         },
         onAcceptDailyChallenge: (challenge) =>
-          withSessionController((ctrl) => ctrl.acceptDailyChallenge(challenge)),
+          withSessionController((ctrl) => ctrl.acceptDailyChallenge(challenge), {
+            prefetch: () => prefetchDailyChunks(challenge.country),
+          }),
         onDismissDailyChallenge: () => {
           pendingDailyChallenge = null;
           clearUrlDailyParams();
@@ -779,8 +855,9 @@ export function mountNamesisApp(
         },
         onHostImportedPreset: (preset) => {
           selectedHomeCountry = preset.country;
-          withSessionController((ctrl) =>
-            ctrl.createHostSession({ soloMode: false, initialCustomPreset: preset }),
+          withSessionController(
+            (ctrl) => ctrl.createHostSession({ soloMode: false, initialCustomPreset: preset }),
+            { prefetch: () => prefetchHostPartyChunks(preset.country) },
           );
         },
         onImportedPresetSaveResult: (saved, toastMessage) => {
@@ -800,7 +877,9 @@ export function mountNamesisApp(
         onOpenDailyHub: () => modalLaunchers.openDailyHubModalForCountry(selectedHomeCountry),
         onDailyRollover: rerenderHomeIfNotInRoom,
         onCreateHostRoom: () =>
-          withSessionController((ctrl) => ctrl.createHostSession({ soloMode: false })),
+          withSessionController((ctrl) => ctrl.createHostSession({ soloMode: false }), {
+            prefetch: () => prefetchHostPartyChunks(selectedHomeCountry),
+          }),
         onCountryChange: (country) => {
           const nextCountry = resolveGameCountry(country);
           if (nextCountry === selectedHomeCountry) return;
@@ -827,7 +906,7 @@ export function mountNamesisApp(
           withSessionController(
             (ctrl) =>
               ctrl.joinExistingRoom(code, nick, avatar, { asSpectator: joinOpts?.asSpectator }),
-            { isJoiningAction: true },
+            { isJoiningAction: true, prefetch: prefetchJoinPartyChunks },
           ),
         onNicknameChange: (nickname) => {
           const trimmed = nickname.trim().slice(0, 18);
@@ -848,6 +927,7 @@ export function mountNamesisApp(
         onResumeSession: (code, nick) =>
           withSessionController((ctrl) => ctrl.joinExistingRoom(code, nick), {
             isJoiningAction: true,
+            prefetch: prefetchJoinPartyChunks,
           }),
         onDismissResumeSession: () => {
           clearPlayerSession();
@@ -856,7 +936,12 @@ export function mountNamesisApp(
         onResumeHostSession: () => {
           const latestHostSession = loadHostSession();
           if (latestHostSession) {
-            withSessionController((ctrl) => ctrl.resumeHostSession(latestHostSession));
+            withSessionController((ctrl) => ctrl.resumeHostSession(latestHostSession), {
+              prefetch: () =>
+                prefetchHostPartyChunks(
+                  resolveGameCountry(latestHostSession.room.settings.country),
+                ),
+            });
           } else {
             syncHomeScreenView();
           }
@@ -966,6 +1051,14 @@ export function mountNamesisApp(
   idlePrefetch.scheduleUsDatasetIdlePrefetch();
   idlePrefetch.scheduleAudioIdlePrefetch();
   idlePrefetch.scheduleOfflinePackIdleWarm();
+  if (isDeepLinked && !disposed && connectivity.isOnline() && !isSaveDataEnabled()) {
+    prefetchAll(
+      sessionControllerLoader,
+      clientTransportLoader,
+      hostTransportBridgeLoader,
+      peerJsLoader,
+    );
+  }
   refreshOfflinePackReadiness();
 
   // Lazily parse ?preset= deep links in production so preset storage & bitmask logic stay out of the initial entry bundle
@@ -1033,7 +1126,9 @@ export function mountNamesisApp(
     if (urlLaunchMode === "daily") {
       startDailyChallengeSession(selectedHomeCountry);
     } else {
-      withSessionController((ctrl) => ctrl.createHostSession({ soloMode: true }));
+      withSessionController((ctrl) => ctrl.createHostSession({ soloMode: true }), {
+        prefetch: () => prefetchSoloChunks(selectedHomeCountry),
+      });
     }
   }
 
@@ -1099,7 +1194,7 @@ export function mountNamesisApp(
         ctrl.joinExistingRoom(savedSession.roomCode, savedSession.nickname, undefined, {
           asSpectator: savedSession.role === "spectator",
         }),
-      { isJoiningAction: true },
+      { isJoiningAction: true, prefetch: prefetchJoinPartyChunks },
     );
   }
 
