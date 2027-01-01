@@ -6,7 +6,7 @@
 import { Clock, RotateCcw } from "lucide";
 import { getCountryDescriptor } from "@/data/countryRegistry";
 import type { DailyRoundOutcome } from "@/engine/dailyRarity";
-import { type TranslationKey, t } from "@/i18n";
+import { getLocale, type TranslationKey, t } from "@/i18n";
 import type { GameCountry, RoomState } from "@/types";
 import {
   decorativeSeparator,
@@ -235,7 +235,7 @@ export function createSoloResumeStrip(options: SoloResumeStripOptions): HTMLElem
           },
           renderCountryLabel({
             flag: getCountryDescriptor(soloCheckpointInfo.country).ui.flag,
-            shortLabel: t(getCountryDescriptor(soloCheckpointInfo.country).ui.shortLabelKey),
+            shortLabel: getCountryDescriptor(soloCheckpointInfo.country).ui.copy[getLocale()].short,
           }),
         ),
         el("span", {

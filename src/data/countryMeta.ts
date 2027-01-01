@@ -1,5 +1,5 @@
 /**
- * Shared country metadata configuration map for Namesis (`"IL"` | `"US"`).
+ * Shared country metadata configuration map for Namesis (`"IL"` | `"US"` | `"GB"` | `"FR"`).
  *
  * Single source of truth for country-specific dataset attribution, population
  * phrasing, `#inp-guess` direction/language/placeholder, finalizing copy, and
@@ -7,7 +7,7 @@
  *
  * UI copy resolves against the active or requested UI locale (`"he"` | `"en"`),
  * while `#inp-guess` direction (`inputDir`) and script (`inputLang`) stay
- * strictly bound to the game country dataset (`"IL"` -> RTL/he, `"US"` -> LTR/en).
+ * strictly bound to the game country dataset (`"IL"` -> RTL/he, `"US"` -> LTR/en, etc.).
  */
 
 import {
@@ -87,48 +87,75 @@ function buildCountryMeta(code: GameCountry, lang: UiLocale): CountryMetadata {
   const tr = (key: TranslationKey, params?: TranslationParams) => tLocale(lang, key, params);
   const descriptor = getCountryDescriptor(code);
   const { ui, insights, defaultNameCount } = descriptor;
+  const tokens = ui.copy[lang];
+  const isHebrewScript = ui.constraintScript === "hebrew";
 
   return Object.freeze({
     code: descriptor.code,
     flag: ui.flag,
-    shortLabel: tr(ui.shortLabelKey),
-    datasetSourceShort: tr(ui.datasetSourceShortKey),
-    datasetName: tr(ui.datasetNameKey),
+    shortLabel: tokens.short,
+    datasetSourceShort: tokens.sourceShort,
+    datasetName: tokens.datasetName,
     defaultNameCount,
     formatHomeBadge: (count?: number) => {
       const n = (count ?? defaultNameCount).toLocaleString(numLocale);
-      return tr(ui.homeBadgeKey, { count: n });
+      return tr("country.homeBadge", {
+        datasetName: tokens.badgeDatasetName,
+        count: n,
+        badgeQualifier: tokens.badgeQualifier,
+      });
     },
-    homeTagline: tr(ui.homeTaglineKey),
-    inCountryPhrase: tr(ui.inCountryKey),
+    homeTagline: tr("country.homeTagline", {
+      taglineAdjective: tokens.taglineAdjective,
+      taglineLocation: tokens.taglineLocation,
+    }),
+    inCountryPhrase: tokens.inCountry,
     formatPeopleInCountry: (formattedCount: string) =>
-      tr(ui.peopleInCountryKey, { count: formattedCount }),
+      tr("country.peopleInCountry", {
+        count: formattedCount,
+        metricUnit: tokens.metricUnit,
+        inCountry: tokens.inCountry,
+      }),
     formatOnlyInCountry: (formattedCount: string, locale?: UiLocale) => {
       const effectiveLocale = locale ? resolveUiLocale(locale) : lang;
       if (effectiveLocale === "en" && !isDeferredEnglishCatalogLoaded()) {
         return ui.onlyInCountryEnFallback(formattedCount);
       }
-      return tLocale(effectiveLocale, ui.onlyInCountryKey, {
+      return tLocale(effectiveLocale, "country.onlyInCountry", {
         count: formattedCount,
+        inCountry: ui.copy[effectiveLocale].inCountry,
       });
     },
     formatCountInCountry: (formattedCount: string) =>
-      tr(ui.countInCountryKey, { count: formattedCount }),
+      tr("country.countInCountry", {
+        count: formattedCount,
+        inCountry: tokens.inCountry,
+      }),
     formatUltraRareBonus: (bonusPoints: number, threshold: number, namesList: string) =>
-      tr(ui.ultraRareBonusKey, { bonusPoints, threshold, namesList }),
+      tr("country.ultraRareBonus", {
+        bonusPoints,
+        threshold,
+        metricUnit: tokens.metricUnit,
+        inCountry: tokens.inCountry,
+        namesList,
+      }),
     inputDir: ui.inputDir,
     inputLang: ui.inputLang,
     get inputLabel() {
-      return tr(ui.inputLabelKey);
+      return tr("country.inputLabel", { inputPrompt: tokens.inputPrompt });
     },
     get inputPlaceholder() {
-      return tr(ui.inputPlaceholderKey);
+      return tr("country.inputPlaceholder", {
+        inputPrompt: tokens.inputPrompt,
+        inputHint: tokens.inputHint,
+        inputPlaceholderSuffix: tokens.inputPlaceholderSuffix,
+      });
     },
     get openConstraintDescription() {
-      return tr(ui.openConstraintKey);
+      return tr("country.openConstraint", { adjective: tokens.adjective });
     },
     get finalizingBannerText() {
-      return tr(ui.finalizingBannerKey);
+      return tr("country.finalizingBanner", { datasetBannerName: tokens.datasetBannerName });
     },
     hasInsightsData: insights.available,
     defaultUiLocale: descriptor.shared.defaultLocale,
@@ -147,32 +174,67 @@ function buildCountryMeta(code: GameCountry, lang: UiLocale): CountryMetadata {
       }),
     get lobbyModePresets() {
       return Object.freeze({
-        classicTier: tr(ui.lobbyModeKeys.classicTier),
-        classicPreview: tr(ui.lobbyModeKeys.classicPreview),
-        spicyTier: tr(ui.lobbyModeKeys.spicyTier),
-        spicyPreview: tr(ui.lobbyModeKeys.spicyPreview),
-        nonePreview: tr(ui.lobbyModeKeys.nonePreview),
-        customTier: tr(ui.lobbyModeKeys.customTier),
-        customPreview: tr(ui.lobbyModeKeys.customPreview),
+        classicTier: tr("lobby.mode.classic.tier", {
+          packLabel: tokens.lobbyPackLabel,
+          tierSuffix: tokens.lobbyTierSuffix,
+        }),
+        classicPreview: isHebrewScript
+          ? tr("lobby.mode.classic.previewHebrew")
+          : tr("lobby.mode.classic.previewLatin", {
+              rulesQualifier: tokens.lobbyRulesQualifier,
+              unisexQualifier: tokens.lobbyUnisexQualifier,
+            }),
+        spicyTier: tr("lobby.mode.spicy.tier", {
+          packLabel: tokens.lobbyPackLabel,
+          tierSuffix: tokens.lobbyTierSuffix,
+        }),
+        spicyPreview: isHebrewScript
+          ? tr("lobby.mode.spicy.previewHebrew")
+          : tr("lobby.mode.spicy.previewLatin", {
+              rulesQualifier: tokens.lobbyRulesQualifier,
+            }),
+        nonePreview: tr("lobby.mode.none.preview", {
+          openPreviewName: tokens.lobbyOpenPreviewName,
+        }),
+        customTier: tr("lobby.mode.custom.tier", {
+          packLabel: tokens.lobbyPackLabel,
+          tierSuffix: tokens.lobbyTierSuffix,
+        }),
+        customPreview: tr("lobby.mode.custom.preview", {
+          rulesQualifier: tokens.lobbyRulesQualifier,
+          customRulesQualifier: tokens.lobbyCustomRulesQualifier,
+        }),
       });
     },
     get insightsButtonLabel() {
-      return tr(ui.insightsButtonKey);
+      return tr("country.insightsBtn", { source: tokens.sourceShort });
     },
-    formatInsightsButtonAriaLabel: (name: string) => tr(ui.insightsButtonAriaKey, { name }),
+    formatInsightsButtonAriaLabel: (name: string) =>
+      tr("country.insightsBtnAria", { source: tokens.sourceShort, name }),
     get roundInsightsSwitcherAriaLabel() {
-      return tr(ui.roundInsightsAriaKey);
+      return tr("country.roundInsightsAria", { source: tokens.sourceShort });
     },
     get podiumInsightsSwitcherAriaLabel() {
-      return tr(ui.podiumInsightsAriaKey);
+      return tr("country.podiumInsightsAria", { source: tokens.sourceShort });
     },
     get howToPlay() {
       return Object.freeze({
-        step2Desc: tr(ui.howToPlay.step2DescKey),
-        step4Desc: tr(ui.howToPlay.step4DescKey),
-        exampleHeading: tr(ui.howToPlay.exampleHeadingKey),
+        step2Desc: tr("country.howToPlayStep2", {
+          howToPlayStep2Pick: tokens.howToPlayStep2Pick,
+          howToPlayStep2Location: tokens.howToPlayStep2Location,
+        }),
+        step4Desc: tr("country.howToPlayStep4", {
+          threshold: ui.ultraRareThreshold,
+          metricUnit: tokens.metricUnit,
+          inCountry: tokens.inCountry,
+        }),
+        exampleHeading: tr("country.howToPlayHeading", {
+          howToPlayDataset: tokens.howToPlayDataset,
+          adjective: tokens.adjective,
+          source: tokens.sourceShort,
+        }),
         examples: Object.freeze<CountryHowToPlayExample[]>(
-          ui.howToPlay.examples.map((example) => ({
+          ui.howToPlayExamples.map((example) => ({
             name: example.name,
             fallbackCount: example.fallbackCount,
             badge: tr(example.badgeKey),

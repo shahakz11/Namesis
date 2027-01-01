@@ -11,7 +11,6 @@
  * male + female counts per canonical ASCII name, excludes the 26 unedited
  * SSA placeholder tokens, and emits:
  *   - `src/data/usa/namesDbData.bin`: NFCB v1 compact binary lookup payload
- *   - `src/data/usa/namesDbData.json`: front-coded `{ n, c }` lookup payload
  *   - `src/data/usa/namesMeta.ts`: counts, attribution, and derived unisex re-exports
  *   - `src/data/usaUnisexNames.ts`: standalone unisex reference set
  *   - `src/data/usa/nameInsightsData.json.br`: Brotli-compressed demographic insights
@@ -419,26 +418,21 @@ function runCli() {
   const payload = encodeFrontCoded(sortedNames, filteredCounts);
   const binaryPayload = encodeFrontCodedBinary(payload);
   verifyFrontCodedBinary(binaryPayload, sortedNames, filteredCounts);
-  const jsonText = JSON.stringify(payload);
   const unisexTs = renderUsaUnisexNamesTs(stats, unisexNames);
   const metaTs = renderUsaNamesMetaTs(stats, unisexNames);
   const insightsMap = buildUsaNameInsights(yobEntries);
   const insightsBrotli = compressInsightsBrotli(insightsMap);
 
   mkdirSync(targetDir, { recursive: true });
-  const dataPath = join(targetDir, "namesDbData.json");
   const binPath = join(targetDir, "namesDbData.bin");
   const metaPath = join(targetDir, "namesMeta.ts");
   const unisexPath = resolve(targetDir, "..", "usaUnisexNames.ts");
   const insightsPath = join(targetDir, "nameInsightsData.json.br");
-  writeFileSync(dataPath, jsonText, "utf8");
   writeFileSync(binPath, binaryPayload);
   writeFileSync(unisexPath, unisexTs, "utf8");
   writeFileSync(metaPath, metaTs, "utf8");
   writeFileSync(insightsPath, insightsBrotli);
 
-  const rawBytes = Buffer.byteLength(jsonText, "utf8");
-  const gzipBytes = gzipSync(Buffer.from(jsonText, "utf8"), { level: 9 }).byteLength;
   const binRawBytes = binaryPayload.byteLength;
   const binGzipBytes = gzipSync(binaryPayload, { level: 6 }).byteLength;
 
@@ -450,10 +444,8 @@ function runCli() {
       `  Valid unique names:    ${stats.count.toLocaleString()}`,
       `  Derived unisex names:  ${stats.unisexCount.toLocaleString()}`,
       `  Count range:           ${stats.minCount} – ${stats.maxCount.toLocaleString()}`,
-      `  Front-coded JSON:      ${(rawBytes / 1024).toFixed(1)} KB raw / ${(gzipBytes / 1024).toFixed(1)} KB gzip`,
       `  Compact binary (.bin): ${(binRawBytes / 1024).toFixed(1)} KB raw / ${(binGzipBytes / 1024).toFixed(1)} KB gzip (L6)`,
       `  Insights Brotli:       ${(insightsBrotli.byteLength / 1024).toFixed(1)} KB (${Object.keys(insightsMap).length.toLocaleString()} names)`,
-      `  Wrote: ${dataPath}`,
       `  Wrote: ${binPath}`,
       `  Wrote: ${unisexPath}`,
       `  Wrote: ${metaPath}`,

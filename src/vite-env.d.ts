@@ -16,14 +16,17 @@ interface ImportMeta {
 
 declare module "virtual:name-insights-shards" {
   import type { GameCountry } from "../shared/countries";
-  export const SHARD_URLS_BY_COUNTRY: Readonly<Record<GameCountry, readonly string[]>>;
-  export const SHARD_URLS: readonly string[];
+  export function loadShardUrlsForCountry(country: GameCountry): Promise<readonly string[]>;
   export const loadShardInTest:
     | ((
         countryOrIndex: GameCountry | number,
         shardIndex?: number,
       ) => Promise<Record<string, readonly number[]>>)
     | undefined;
+}
+
+declare module "virtual:name-insights-shards-*" {
+  export const SHARD_URLS: readonly string[];
 }
 
 declare module "virtual:names-db-*" {

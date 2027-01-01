@@ -191,7 +191,7 @@ export function searchNameDatabaseSuggestions(
 }
 
 function getCountryShortLabel(country: GameCountry): string {
-  return t(getCountryDescriptor(country).ui.shortLabelKey);
+  return getCountryDescriptor(country).ui.copy[getLocale()].short;
 }
 
 function getSearchPlaceholder(country: GameCountry): string {

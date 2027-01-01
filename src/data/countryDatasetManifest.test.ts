@@ -13,7 +13,10 @@ import {
   COUNTRY_DATASET_LIST,
   COUNTRY_DATASET_MANIFEST,
   DATASET_CACHE_VERSION,
+  deriveCountryInsightsAttributionKeys,
   getCountryDatasetCacheName,
+  getCountryInsightsShardCacheName,
+  INSIGHTS_CACHE_VERSION,
 } from "@/data/countryDatasetManifest";
 import { unpackInsightTuple } from "@/data/nameInsights";
 import {
@@ -47,7 +50,31 @@ describe("shared country dataset manifest, binary codec, and declarative insight
       expect(getCountryDatasetCacheName(entry.code)).toBe(
         `namesis-names-db-${entry.slug}-${DATASET_CACHE_VERSION}`,
       );
+      expect(getCountryInsightsShardCacheName(entry.code)).toBe(
+        `namesis-name-insights-${entry.slug}-${INSIGHTS_CACHE_VERSION}`,
+      );
     }
+  });
+
+  it("derives deterministic insights attribution i18n keys from country slugs", () => {
+    expect(deriveCountryInsightsAttributionKeys("il")).toEqual({
+      sourceNameKey: "iIlS",
+      shortNameKey: "iIlN",
+      shareTriviaKey: "iShIl",
+      totalBadgeKey: "iTIl",
+    });
+    expect(deriveCountryInsightsAttributionKeys("us")).toEqual({
+      sourceNameKey: "iUsS",
+      shortNameKey: "iUsN",
+      shareTriviaKey: "iShUs",
+      totalBadgeKey: "iTUs",
+    });
+    expect(deriveCountryInsightsAttributionKeys("ca")).toEqual({
+      sourceNameKey: "iCaS",
+      shortNameKey: "iCaN",
+      shareTriviaKey: "iShCa",
+      totalBadgeKey: "iTCa",
+    });
   });
 
   it("preserves NFCB v1 wire format in binaryNamesCodec.ts without regenerating .bin payloads", () => {

@@ -430,6 +430,49 @@ describe("production bundle split regression guard", () => {
     expect(gbInsightShards).toHaveLength(128);
     expect(frInsightShards).toHaveLength(128);
 
+    // Each country's shard URL manifest must be emitted in its own lazy async chunk,
+    // never statically imported by initial chunks or inlined into the shared nameInsights chunk
+    const expectedShardManifestChunks = [
+      { chunkName: "name-insights-shards-il", slug: "il" },
+      { chunkName: "name-insights-shards-us", slug: "us" },
+      { chunkName: "name-insights-shards-gb", slug: "gb" },
+      { chunkName: "name-insights-shards-fr", slug: "fr" },
+    ] as const;
+    for (const { chunkName, slug } of expectedShardManifestChunks) {
+      const manifestChunk = jsChunks.find((c) => !c.isEntry && c.name === chunkName);
+      expect(manifestChunk, `Expected lazy shard manifest chunk "${chunkName}"`).toBeDefined();
+      expect(initialFileNames.has(manifestChunk?.fileName ?? "")).toBe(false);
+      expect(manifestChunk?.code).toContain(`name-insights-${slug}-shard-`);
+      for (const other of expectedShardManifestChunks) {
+        if (other.slug === slug) continue;
+        expect(
+          manifestChunk?.code.includes(`name-insights-${other.slug}-shard-`),
+          `Shard manifest chunk "${chunkName}" must not inline "${other.slug}" shard URLs`,
+        ).toBe(false);
+      }
+    }
+    const nameInsightsChunk = jsChunks.find(
+      (c) =>
+        !c.isEntry &&
+        Object.keys(c.modules).some((id) =>
+          id.replace(/\\/g, "/").endsWith("src/data/nameInsights.ts"),
+        ),
+    );
+    expect(
+      nameInsightsChunk,
+      "Expected async chunk containing src/data/nameInsights.ts",
+    ).toBeDefined();
+    for (const { chunkName, slug } of expectedShardManifestChunks) {
+      expect(
+        nameInsightsChunk?.imports.some((imp) => imp.includes(chunkName)),
+        `nameInsights chunk must not statically import "${chunkName}"`,
+      ).toBe(false);
+      expect(
+        nameInsightsChunk?.code.includes(`name-insights-${slug}-shard-`),
+        `nameInsights chunk must not inline "${slug}" shard URLs`,
+      ).toBe(false);
+    }
+
     // Ensure monolithic insights JSONs are never inlined into any JS chunk
     for (const chunk of jsChunks) {
       const moduleIds = Object.keys(chunk.modules);

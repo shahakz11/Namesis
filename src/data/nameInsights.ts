@@ -14,7 +14,7 @@
  * ~4.5 KB gzip) containing the winning name.
  */
 
-import { loadShardInTest, SHARD_URLS_BY_COUNTRY } from "virtual:name-insights-shards";
+import { loadShardInTest, loadShardUrlsForCountry } from "virtual:name-insights-shards";
 import {
   type CountryCode,
   DEFAULT_COUNTRY_CODE,
@@ -123,7 +123,21 @@ type ShardFetcher = (
 ) => Promise<Record<string, PackedInsightRow>>;
 
 const shardCache = new Map<string, Promise<ShardEntry>>();
+const shardUrlsCache = new Map<CountryCode, Promise<readonly string[]>>();
 let customShardFetcher: ShardFetcher | null = null;
+
+function getShardUrls(country: CountryCode): Promise<readonly string[]> {
+  const existing = shardUrlsCache.get(country);
+  if (existing) {
+    return existing;
+  }
+  const promise = loadShardUrlsForCountry(country).catch((err) => {
+    shardUrlsCache.delete(country);
+    throw err;
+  });
+  shardUrlsCache.set(country, promise);
+  return promise;
+}
 
 function getShardCacheKey(country: CountryCode, shardIndex: number): string {
   return `${country}:${shardIndex}`;
@@ -165,17 +179,6 @@ export async function fetchNameInsightsShard(
   }
 }
 
-async function defaultFetchShard(
-  country: CountryCode,
-  shardIndex: number,
-  url: string,
-): Promise<Record<string, PackedInsightRow>> {
-  if (loadShardInTest) {
-    return loadShardInTest(country, shardIndex);
-  }
-  return fetchNameInsightsShard(country, shardIndex, url);
-}
-
 function getShard(country: CountryCode, shardIndex: number): Promise<ShardEntry> {
   const cacheKey = getShardCacheKey(country, shardIndex);
   const existing = shardCache.get(cacheKey);
@@ -183,24 +186,26 @@ function getShard(country: CountryCode, shardIndex: number): Promise<ShardEntry>
     return existing;
   }
 
-  const urls = SHARD_URLS_BY_COUNTRY[country];
-  const url = urls?.[shardIndex];
-  if (!url) {
-    return Promise.reject(new Error(`Invalid name insights shard index: ${country}:${shardIndex}`));
-  }
-
-  const fetchPromise = customShardFetcher
-    ? country === DEFAULT_COUNTRY_CODE
-      ? customShardFetcher(shardIndex, url)
-      : customShardFetcher(shardIndex, url, country)
-    : defaultFetchShard(country, shardIndex, url);
-
-  const promise = fetchPromise
-    .then((raw): ShardEntry => ({ raw, fuzzy: null }))
-    .catch((err) => {
-      shardCache.delete(cacheKey);
-      throw err;
-    });
+  const promise = (async (): Promise<ShardEntry> => {
+    if (!customShardFetcher && loadShardInTest) {
+      const raw = await loadShardInTest(country, shardIndex);
+      return { raw, fuzzy: null };
+    }
+    const urls = await getShardUrls(country);
+    const url = urls[shardIndex];
+    if (!url) {
+      throw new Error(`Invalid name insights shard index: ${country}:${shardIndex}`);
+    }
+    const raw = customShardFetcher
+      ? country === DEFAULT_COUNTRY_CODE
+        ? await customShardFetcher(shardIndex, url)
+        : await customShardFetcher(shardIndex, url, country)
+      : await fetchNameInsightsShard(country, shardIndex, url);
+    return { raw, fuzzy: null };
+  })().catch((err) => {
+    shardCache.delete(cacheKey);
+    throw err;
+  });
 
   shardCache.set(cacheKey, promise);
   return promise;
@@ -387,6 +392,7 @@ export async function loadNameInsights(
  */
 export function __resetNameInsightsForTests(fetcher?: ShardFetcher | null): void {
   shardCache.clear();
+  shardUrlsCache.clear();
   if (fetcher !== undefined) {
     customShardFetcher = fetcher;
   }

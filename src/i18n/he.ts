@@ -127,22 +127,9 @@ export const heCatalog = {
   // Country dataset labels & Home metadata
   "country.selectorAria": "בחירת מדינת מאגר השמות",
   "country.closePickerAria": "סגירת בחירת המדינה",
-  "country.il.short": "ישראל",
-  "country.il.homeBadge": "מאגר הלמ״ס המלא • {count} שמות ישראליים",
-  "country.il.homeTagline":
-    "בחרו שם פרטי ישראלי שקיים אצל כמה שפחות אנשים במדינה — אבל אצל לפחות אדם אחד!",
-  "country.us.short": "ארה״ב",
-  "country.us.homeBadge": "מאגר השמות האמריקאי (SSA) • {count} שמות בארה״ב",
-  "country.us.homeTagline":
-    "בחרו שם פרטי אמריקאי באנגלית שקיים אצל כמה שפחות אנשים בארה״ב — אבל אצל לפחות אדם אחד!",
-  "country.gb.short": "בריטניה",
-  "country.gb.homeBadge": "מאגר השמות הבריטי (ONS) • {count} שמות בבריטניה",
-  "country.gb.homeTagline":
-    "בחרו שם פרטי בריטי שקיים אצל כמה שפחות אנשים באנגליה ובוויילס — אבל אצל לפחות אדם אחד!",
-  "country.fr.short": "צרפת",
-  "country.fr.homeBadge": "מאגר השמות הצרפתי (INSEE) • {count} שמות בצרפת",
-  "country.fr.homeTagline":
-    "בחרו שם פרטי צרפתי שקיים אצל כמה שפחות אנשים בצרפת — אבל אצל לפחות אדם אחד!",
+  "country.homeBadge": "{datasetName} • {count} שמות {badgeQualifier}",
+  "country.homeTagline":
+    "בחרו שם פרטי {taglineAdjective} שקיים אצל כמה שפחות אנשים {taglineLocation} — אבל אצל לפחות אדם אחד!",
   "country.selectedAnnouncement": "נבחר מאגר שמות: {country}",
 
   // Count nouns
