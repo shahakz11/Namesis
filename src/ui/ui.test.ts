@@ -12318,7 +12318,7 @@ describe("Host Moderation: Room Lock, Universal Kick, Rejoin Blocklist & Rematch
 
     // Host kicks "יוסי" from the lobby via two-tap confirmation
     const kickBtn = root.querySelector<HTMLButtonElement>(
-      '#player-list button[aria-label*="יוסי"]',
+      '#player-list button[data-kick-btn="true"][aria-label*="יוסי"]',
     )!;
     kickBtn.click();
     const confirmKickBtn = root.querySelector<HTMLButtonElement>(

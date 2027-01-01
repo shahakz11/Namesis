@@ -127,6 +127,7 @@ export const deferredMetaEn = {
   "we.FRIENDLY_NICKNAMES_INACTIVE":
     "Nickname reroll is only available while Friendly Nicknames mode is active",
   "we.NICKNAME_REROLLS_EXHAUSTED": "No nickname rerolls remaining",
+  "we.NICKNAME_LOCKED_BY_HOST": "Your nickname was locked by the host",
   "we.READY_LOBBY_ONLY": "You can only toggle ready status in the lobby or on the podium",
   "we.INVALID_ROLE": "Only spectators can claim an open seat",
   "we.CLAIM_SEAT_REJECTED": "Cannot claim a seat right now",

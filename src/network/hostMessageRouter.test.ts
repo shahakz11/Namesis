@@ -231,4 +231,69 @@ describe("hostMessageRouter (isolated)", () => {
     expect(conn.afterLeave).toHaveBeenCalledTimes(1);
     expect(router.getReconnectTokensSnapshot().p_spec).toBeUndefined();
   });
+
+  it("rejects UPDATE_NICKNAME with NICKNAME_LOCKED_BY_HOST when player nickname is locked by host", () => {
+    const onClientUpdateNickname = vi.fn();
+    const room = makeRoom("lobby");
+    room.players = {
+      p_locked: {
+        id: "p_locked",
+        nickname: "SafeFox",
+        score: 0,
+        isBot: false,
+        isHost: false,
+        connected: true,
+        joinedMidRound: false,
+        nicknameLockedByHost: true,
+        streak: 0,
+        validRounds: 0,
+        firstPlaceCount: 0,
+        bestRarityCount: null,
+      },
+      p_unlocked: {
+        id: "p_unlocked",
+        nickname: "OpenOwl",
+        score: 0,
+        isBot: false,
+        isHost: false,
+        connected: true,
+        joinedMidRound: false,
+        streak: 0,
+        validRounds: 0,
+        firstPlaceCount: 0,
+        bestRarityCount: null,
+      },
+    };
+
+    const router = createHostMessageRouter({
+      callbacks: {
+        onClientJoin: vi.fn().mockReturnValue({ accepted: true, role: "player" as const }),
+        onClientSubmit: vi.fn(),
+        onClientLeave: vi.fn(),
+        onClientUpdateNickname,
+      },
+      getLatestRoom: () => room,
+      getActiveBoundPlayerIds: () => ["p_locked", "p_unlocked"],
+      nicknameUpdateThrottleMs: 0,
+    });
+
+    const lockedConn = createMockContext("p_locked");
+    router.handleMessage(
+      { type: "UPDATE_NICKNAME", playerId: "p_locked", nickname: "BypassName" },
+      lockedConn.ctx,
+    );
+    expect(lockedConn.replies[0]).toMatchObject({
+      type: "ERROR",
+      code: "NICKNAME_LOCKED_BY_HOST",
+    });
+    expect(onClientUpdateNickname).not.toHaveBeenCalled();
+
+    const unlockedConn = createMockContext("p_unlocked");
+    router.handleMessage(
+      { type: "UPDATE_NICKNAME", playerId: "p_unlocked", nickname: "NewName" },
+      unlockedConn.ctx,
+    );
+    expect(unlockedConn.replies).toHaveLength(0);
+    expect(onClientUpdateNickname).toHaveBeenCalledWith("p_unlocked", "NewName");
+  });
 });

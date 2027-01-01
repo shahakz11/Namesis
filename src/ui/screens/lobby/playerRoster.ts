@@ -44,6 +44,8 @@ import type { ToastOptions } from "../../shell/toastController";
 
 const TRANSFER_ARMED_ROW_CLASS =
   "bg-amber-950/20 border-amber-400/50 shadow-[0_0_16px_rgba(245,158,11,0.12)]";
+const HOST_RENAME_ROW_CLASS =
+  "bg-slate-800/75 border-indigo-400/50 shadow-[0_0_16px_rgba(99,102,241,0.16)]";
 
 function formatPlayersHeading(count: number, maxPlayers?: number): string {
   return maxPlayers != null
@@ -55,7 +57,7 @@ function getPlayerListSignature(room: RoomState): string {
   return Object.values(room.players)
     .map(
       (p) =>
-        `${p.id}|${p.nickname}|${p.isHost ? 1 : 0}|${p.isBot ? 1 : 0}|${p.avatarEmoji ?? ""}|${p.avatarColor ?? ""}|${p.botEmoji ?? ""}|${p.botTag ?? ""}|${p.connected ? 1 : 0}|${p.ready ? 1 : 0}|${p.nicknameRerollsRemaining ?? ""}`,
+        `${p.id}|${p.nickname}|${p.isHost ? 1 : 0}|${p.isBot ? 1 : 0}|${p.avatarEmoji ?? ""}|${p.avatarColor ?? ""}|${p.botEmoji ?? ""}|${p.botTag ?? ""}|${p.connected ? 1 : 0}|${p.ready ? 1 : 0}|${p.nicknameRerollsRemaining ?? ""}|${p.nicknameLockedByHost ? 1 : 0}`,
     )
     .join("\n");
 }
@@ -84,6 +86,8 @@ interface PlayerRosterOptions {
   onUpdateNickname?: (nickname: string) => void;
   onRerollNickname?: () => void;
   onKickPlayer: (playerId: string) => void;
+  onRenamePlayer?: (playerId: string, nickname: string) => void;
+  onRerollPlayerNickname?: (playerId: string) => void;
   onTransferHost?: (playerId: string) => void;
   onUnblockPlayer?: (playerId: string) => void;
   onUnblockAllPlayers?: () => void;
@@ -118,6 +122,8 @@ export function createPlayerRoster(options: PlayerRosterOptions): PlayerRosterHa
     onUpdateNickname,
     onRerollNickname,
     onKickPlayer,
+    onRenamePlayer,
+    onRerollPlayerNickname,
     onTransferHost,
     onUnblockPlayer,
     onUnblockAllPlayers,
@@ -129,6 +135,9 @@ export function createPlayerRoster(options: PlayerRosterOptions): PlayerRosterHa
   let disposed = false;
   let relayFailoverActive = Boolean(options.relayFailoverActive);
   let transferArmedPlayerId: string | null = null;
+  let hostRenamePlayerId: string | null = null;
+  let hostRenameDraft = "";
+  let hostRenameError: string | null = null;
   let isLobbyPickerOpen = false;
   let lobbyAvatarPicker: AvatarPickerView | null = null;
   let isEditingGuestNick = false;
@@ -245,8 +254,26 @@ export function createPlayerRoster(options: PlayerRosterOptions): PlayerRosterHa
     }
   };
 
+  const clearHostRenameState = (): void => {
+    hostRenamePlayerId = null;
+    hostRenameDraft = "";
+    hostRenameError = null;
+  };
+
+  const isHostRenameEligiblePlayer = (player: Player): boolean =>
+    Boolean(
+      isHost &&
+        !soloMode &&
+        currentRoom.phase === "lobby" &&
+        (onRenamePlayer || onRerollPlayerNickname) &&
+        !player.isHost &&
+        !player.isBot &&
+        player.connected,
+    );
+
   const armTransferHost = (playerId: string): void => {
     kickConfirmController.reset();
+    clearHostRenameState();
     transferArmedPlayerId = playerId;
     renderPlayerList(currentRoom);
     playerList
@@ -293,6 +320,7 @@ export function createPlayerRoster(options: PlayerRosterOptions): PlayerRosterHa
     onStateChange: (change) => {
       if (change.reason === "arm") {
         transferArmedPlayerId = null;
+        clearHostRenameState();
       }
       renderPlayerList(currentRoom, change.focusConfirmForId, change.focusKickForId);
     },
@@ -312,6 +340,12 @@ export function createPlayerRoster(options: PlayerRosterOptions): PlayerRosterHa
       const target = players.find((p) => p.id === transferArmedPlayerId);
       if (!target || !isTransferEligiblePlayer(target)) {
         transferArmedPlayerId = null;
+      }
+    }
+    if (hostRenamePlayerId !== null) {
+      const target = players.find((p) => p.id === hostRenamePlayerId);
+      if (!target || room.phase !== "lobby" || !isHostRenameEligiblePlayer(target)) {
+        clearHostRenameState();
       }
     }
 
@@ -379,6 +413,20 @@ export function createPlayerRoster(options: PlayerRosterOptions): PlayerRosterHa
           start: activeGuestNickInput.selectionStart,
           end: activeGuestNickInput.selectionEnd,
           direction: activeGuestNickInput.selectionDirection ?? undefined,
+        }
+      : null;
+
+    const activeHostRenameInput =
+      typeof document !== "undefined" &&
+      document.activeElement instanceof HTMLInputElement &&
+      document.activeElement.id === "inp-host-rename-player"
+        ? document.activeElement
+        : null;
+    const savedHostRenameSelection = activeHostRenameInput
+      ? {
+          start: activeHostRenameInput.selectionStart,
+          end: activeHostRenameInput.selectionEnd,
+          direction: activeHostRenameInput.selectionDirection ?? undefined,
         }
       : null;
 
@@ -528,9 +576,13 @@ export function createPlayerRoster(options: PlayerRosterOptions): PlayerRosterHa
             : avatarBadge;
 
         const friendlyNicknamesActive = room.settings.friendlyNicknames === true;
-        const canEditGuestNickname = isMe && !player.isHost && !friendlyNicknamesActive;
+        const canEditGuestNickname =
+          isMe &&
+          !player.isHost &&
+          !friendlyNicknamesActive &&
+          player.nicknameLockedByHost !== true;
         const canRerollGuestNickname = isMe && !player.isHost && friendlyNicknamesActive;
-        if (friendlyNicknamesActive && isEditingGuestNick) {
+        if (isMe && !canEditGuestNickname && isEditingGuestNick) {
           isEditingGuestNick = false;
           guestNickDraft = "";
           guestNickError = null;
@@ -742,8 +794,199 @@ export function createPlayerRoster(options: PlayerRosterOptions): PlayerRosterHa
         const isArmed = isHost && !player.isHost && kickConfirmController.isArmed(player.id);
         const canTransferToPlayer = isTransferEligiblePlayer(player);
         const isTransferArmed = canTransferToPlayer && transferArmedPlayerId === player.id;
+        const canHostRenamePlayer = isHostRenameEligiblePlayer(player);
+        const isHostRenaming = canHostRenamePlayer && hostRenamePlayerId === player.id;
+
+        const startHostRename = (): void => {
+          kickConfirmController.reset();
+          transferArmedPlayerId = null;
+          hostRenamePlayerId = player.id;
+          hostRenameDraft = player.nickname;
+          hostRenameError = null;
+          renderPlayerList(currentRoom);
+          const nextInput = playerList.querySelector<HTMLInputElement>("#inp-host-rename-player");
+          if (nextInput) {
+            nextInput.focus();
+            nextInput.setSelectionRange(nextInput.value.length, nextInput.value.length);
+          }
+        };
+
+        const cancelHostRename = (): void => {
+          clearHostRenameState();
+          renderPlayerList(currentRoom);
+          playerList
+            .querySelector<HTMLButtonElement>(`[data-host-rename-player-id="${player.id}"]`)
+            ?.focus();
+        };
+
+        const commitHostRename = (): void => {
+          const trimmed = hostRenameDraft.trim().slice(0, 18);
+          if (trimmed.length < 2) {
+            hostRenameError = t("lobby.guestNickMinError");
+            announceAssertive(hostRenameError);
+            renderPlayerList(currentRoom);
+            playerList.querySelector<HTMLInputElement>("#inp-host-rename-player")?.focus();
+            return;
+          }
+          clearHostRenameState();
+          onRenamePlayer?.(player.id, trimmed);
+          renderPlayerList(currentRoom);
+          playerList
+            .querySelector<HTMLButtonElement>(`[data-host-rename-player-id="${player.id}"]`)
+            ?.focus();
+        };
+
+        const applyHostSafeName = (): void => {
+          clearHostRenameState();
+          onRerollPlayerNickname?.(player.id);
+          renderPlayerList(currentRoom);
+          playerList
+            .querySelector<HTMLButtonElement>(`[data-host-rename-player-id="${player.id}"]`)
+            ?.focus();
+        };
+
+        let hostRenameContent: HTMLElement | null = null;
+        if (isHostRenaming) {
+          const hostRenameErrorEl = el("p", {
+            id: "host-rename-error",
+            className: "text-xs font-semibold text-rose-300",
+            text: hostRenameError ?? "",
+            attrs: {
+              hidden: !hostRenameError,
+            },
+          });
+
+          const hostRenameInput = el("input", {
+            id: "inp-host-rename-player",
+            className:
+              "namesis-input min-h-[44px] w-full rounded-xl bg-slate-950/90 border border-amber-400/80 ring-2 ring-amber-400/35 focus:border-amber-400 focus:ring-2 focus:ring-amber-400/50 px-3 text-base sm:text-sm font-bold text-white text-start placeholder:text-slate-400",
+            attrs: {
+              type: "text",
+              lang: getLocale(),
+              dir: getLocaleDir(),
+              enterkeyhint: "done",
+              maxlength: "18",
+              "aria-label": t("lobby.hostRenameInputAria", { nickname: player.nickname }),
+              placeholder: t("lobby.guestNickPlaceholder"),
+            },
+            dataset: {
+              hostRenameInput: "true",
+              hostRenameTargetId: player.id,
+            },
+            on: {
+              input: (ev) => {
+                const target = ev.currentTarget as HTMLInputElement;
+                hostRenameDraft = target.value;
+                if (hostRenameError && hostRenameDraft.trim().length >= 2) {
+                  hostRenameError = null;
+                  hostRenameErrorEl.hidden = true;
+                  hostRenameErrorEl.textContent = "";
+                  setFieldError(target, "host-rename-error", false);
+                }
+              },
+              keydown: (ev) => {
+                if (ev.key === "Enter") {
+                  ev.preventDefault();
+                  commitHostRename();
+                } else if (ev.key === "Escape") {
+                  ev.preventDefault();
+                  cancelHostRename();
+                }
+              },
+            },
+          });
+          hostRenameInput.value = hostRenameDraft;
+          setFieldError(hostRenameInput, "host-rename-error", Boolean(hostRenameError));
+
+          const safeNameBtn = onRerollPlayerNickname
+            ? el(
+                "button",
+                {
+                  className:
+                    "min-h-[44px] px-3.5 rounded-xl bg-amber-500/15 hover:bg-amber-500/25 border border-amber-400/40 text-amber-200 hover:text-amber-100 text-xs font-bold inline-flex items-center justify-center gap-1.5 transition-colors active:scale-95 whitespace-nowrap",
+                  attrs: {
+                    type: "button",
+                    "aria-label": t("lobby.hostSafeNameAria", { nickname: player.nickname }),
+                  },
+                  dataset: {
+                    hostSafeNameBtn: "true",
+                    hostSafeNamePlayerId: player.id,
+                  },
+                  on: { click: applyHostSafeName },
+                },
+                icon(Sparkles, "w-3.5 h-3.5 shrink-0"),
+                el("span", { text: t("lobby.hostSafeNameBtn") }),
+              )
+            : null;
+
+          const saveHostRenameBtn = onRenamePlayer
+            ? el("button", {
+                className:
+                  "min-h-[44px] px-4 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-bold inline-flex items-center justify-center transition-colors active:scale-95 whitespace-nowrap",
+                text: t("lobby.save"),
+                attrs: { type: "button" },
+                dataset: {
+                  hostRenameSaveBtn: "true",
+                  hostRenameSavePlayerId: player.id,
+                },
+                on: { click: commitHostRename },
+              })
+            : null;
+
+          const cancelHostRenameBtn = el("button", {
+            className:
+              "min-h-[44px] px-4 rounded-xl bg-white/5 hover:bg-white/10 border border-white/15 text-slate-200 hover:text-white text-xs font-bold inline-flex items-center justify-center transition-colors active:scale-95 whitespace-nowrap",
+            text: t("lobby.cancel"),
+            attrs: { type: "button" },
+            dataset: {
+              hostRenameCancelBtn: "true",
+              hostRenameCancelPlayerId: player.id,
+            },
+            on: { click: cancelHostRename },
+          });
+
+          hostRenameContent = el(
+            "div",
+            {
+              className: "flex flex-col gap-2 min-w-0 flex-1",
+              dataset: { hostRenameEditor: "true" },
+            },
+            hostRenameInput,
+            hostRenameErrorEl,
+            el(
+              "div",
+              { className: "flex flex-wrap items-center gap-2" },
+              safeNameBtn,
+              saveHostRenameBtn,
+              cancelHostRenameBtn,
+            ),
+          );
+        }
+
+        const hostRenameBtn =
+          canHostRenamePlayer && !isHostRenaming && !isArmed && !isTransferArmed
+            ? el(
+                "button",
+                {
+                  className:
+                    "min-h-[44px] min-w-[44px] rounded-xl bg-white/5 hover:bg-white/10 border border-white/15 text-slate-300 hover:text-white inline-flex items-center justify-center transition-colors active:scale-95 shrink-0",
+                  attrs: {
+                    type: "button",
+                    "aria-label": t("lobby.hostRenameAria", { nickname: player.nickname }),
+                    title: t("lobby.hostRenameBtn"),
+                  },
+                  dataset: {
+                    hostRenameBtn: "true",
+                    hostRenamePlayerId: player.id,
+                  },
+                  on: { click: startHostRename },
+                },
+                icon(Pencil, "w-4 h-4"),
+              )
+            : null;
+
         const kickControls =
-          isHost && !player.isHost && !isTransferArmed
+          isHost && !player.isHost && !isTransferArmed && !isHostRenaming
             ? createKickPlayerControls({
                 player,
                 controller: kickConfirmController,
@@ -752,7 +995,7 @@ export function createPlayerRoster(options: PlayerRosterOptions): PlayerRosterHa
             : null;
 
         const transferControls =
-          canTransferToPlayer && !isArmed
+          canTransferToPlayer && !isArmed && !isHostRenaming
             ? isTransferArmed
               ? el(
                   "div",
@@ -830,24 +1073,28 @@ export function createPlayerRoster(options: PlayerRosterOptions): PlayerRosterHa
           el(
             "li",
             {
-              className: isArmed
-                ? `flex items-center justify-between gap-2 rounded-2xl border px-3.5 py-2 transition ${KICK_ARMED_ROW_CLASS}`
-                : isTransferArmed
-                  ? `flex items-center justify-between gap-2 rounded-2xl border px-3.5 py-2 transition ${TRANSFER_ARMED_ROW_CLASS}`
-                  : "flex items-center justify-between gap-3 rounded-2xl bg-slate-900/65 border border-slate-700/60 px-3.5 py-2 transition",
+              className: isHostRenaming
+                ? `flex items-start justify-between gap-3 rounded-2xl border px-3.5 py-3 transition ${HOST_RENAME_ROW_CLASS}`
+                : isArmed
+                  ? `flex items-center justify-between gap-2 rounded-2xl border px-3.5 py-2 transition ${KICK_ARMED_ROW_CLASS}`
+                  : isTransferArmed
+                    ? `flex items-center justify-between gap-2 rounded-2xl border px-3.5 py-2 transition ${TRANSFER_ARMED_ROW_CLASS}`
+                    : "flex items-center justify-between gap-3 rounded-2xl bg-slate-900/65 border border-slate-700/60 px-3.5 py-2 transition",
               dataset: {
                 lobbyPlayerId: player.id,
                 ...(isArmed ? { kickArmed: "true" } : {}),
                 ...(isTransferArmed ? { transferArmed: "true" } : {}),
+                ...(isHostRenaming ? { hostRenaming: "true" } : {}),
               },
             },
             el(
               "div",
               {
-                className: `flex ${isEditingThisRow ? "items-start" : "items-center"} gap-3 min-w-0 flex-1`,
+                className: `flex ${isEditingThisRow || isHostRenaming ? "items-start" : "items-center"} gap-3 min-w-0 flex-1`,
               },
               avatarNode,
-              guestEditContent ??
+              hostRenameContent ??
+                guestEditContent ??
                 el(
                   "div",
                   { className: "min-w-0" },
@@ -886,30 +1133,33 @@ export function createPlayerRoster(options: PlayerRosterOptions): PlayerRosterHa
                         : null,
                 ),
             ),
-            el(
-              "div",
-              { className: "flex items-center gap-1.5 shrink-0" },
-              !isArmed && !isTransferArmed
-                ? el("span", {
-                    className: `w-2.5 h-2.5 rounded-full ${player.connected || player.isBot ? "bg-emerald-400" : "bg-rose-400"}`,
-                    attrs: {
-                      title:
-                        player.connected || player.isBot
-                          ? t("lobby.statusConnected")
-                          : t("lobby.badge.disconnected"),
-                      "aria-hidden": "true",
-                    },
-                  })
-                : null,
-              !isArmed && !isTransferArmed && (player.connected || player.isBot)
-                ? el("span", {
-                    className: "sr-only",
-                    text: t("lobby.statusConnected"),
-                  })
-                : null,
-              transferControls,
-              kickControls,
-            ),
+            isHostRenaming
+              ? null
+              : el(
+                  "div",
+                  { className: "flex items-center gap-1.5 shrink-0" },
+                  !isArmed && !isTransferArmed
+                    ? el("span", {
+                        className: `w-2.5 h-2.5 rounded-full ${player.connected || player.isBot ? "bg-emerald-400" : "bg-rose-400"}`,
+                        attrs: {
+                          title:
+                            player.connected || player.isBot
+                              ? t("lobby.statusConnected")
+                              : t("lobby.badge.disconnected"),
+                          "aria-hidden": "true",
+                        },
+                      })
+                    : null,
+                  !isArmed && !isTransferArmed && (player.connected || player.isBot)
+                    ? el("span", {
+                        className: "sr-only",
+                        text: t("lobby.statusConnected"),
+                      })
+                    : null,
+                  hostRenameBtn,
+                  transferControls,
+                  kickControls,
+                ),
           ),
         );
 
@@ -974,6 +1224,22 @@ export function createPlayerRoster(options: PlayerRosterOptions): PlayerRosterHa
         }
       }
     }
+
+    if (savedHostRenameSelection) {
+      const restoredHostInput =
+        playerList.querySelector<HTMLInputElement>("#inp-host-rename-player");
+      if (restoredHostInput && document.activeElement === restoredHostInput) {
+        try {
+          restoredHostInput.setSelectionRange(
+            savedHostRenameSelection.start,
+            savedHostRenameSelection.end,
+            savedHostRenameSelection.direction,
+          );
+        } catch {
+          // benign-catch: ignore selection restoration errors on unsupported input types
+        }
+      }
+    }
   };
 
   let autoFailoverPill: HTMLElement | null = null;
@@ -1031,7 +1297,7 @@ export function createPlayerRoster(options: PlayerRosterOptions): PlayerRosterHa
     }
     renderBlockedPlayersBanner(blockedPlayers);
 
-    const nextPlayerListSignature = `${getPlayerListSignature(room)}|failover:${relayFailoverActive ? 1 : 0}|fn:${room.settings.friendlyNicknames === true ? 1 : 0}|peer:${peerStatus === "ready" ? 1 : 0}`;
+    const nextPlayerListSignature = `${getPlayerListSignature(room)}|phase:${room.phase}|failover:${relayFailoverActive ? 1 : 0}|fn:${room.settings.friendlyNicknames === true ? 1 : 0}|peer:${peerStatus === "ready" ? 1 : 0}`;
     if (nextPlayerListSignature !== lastPlayerListSignature) {
       lastPlayerListSignature = nextPlayerListSignature;
       renderPlayerList(room);
@@ -1075,6 +1341,7 @@ export function createPlayerRoster(options: PlayerRosterOptions): PlayerRosterHa
       blockedPlayersController.dispose();
       kickConfirmController.dispose();
       transferArmedPlayerId = null;
+      clearHostRenameState();
       if (isHost && !soloMode && typeof document !== "undefined") {
         document.removeEventListener("pointerdown", handleTransferDocumentPointerDown);
         document.removeEventListener("keydown", handleTransferDocumentKeyDown);

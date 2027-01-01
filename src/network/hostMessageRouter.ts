@@ -411,6 +411,15 @@ export function createHostMessageRouter(deps: HostMessageRouterDeps) {
           });
           return;
         }
+        const currentPlayer = getOwnRecordValue(latestRoom?.players, boundId);
+        if (currentPlayer?.nicknameLockedByHost === true) {
+          transport.sendReply({
+            type: "ERROR",
+            code: "NICKNAME_LOCKED_BY_HOST" satisfies HostErrorCode,
+            message: "Your nickname was locked by the host",
+          });
+          return;
+        }
         const now = Date.now();
         const lastAt = lastNicknameUpdateAt.get(boundId) ?? 0;
         if (nicknameUpdateThrottleMs > 0 && now - lastAt < nicknameUpdateThrottleMs) {
