@@ -7,6 +7,7 @@ import { type TranslationKey, t } from "@/i18n";
 import { el, icon } from "../dom";
 import type { ModalHandle } from "../exitConfirmDialog";
 import { createAccessibleDialog } from "./dialog";
+import { createModalRoundTimerSubbar, type ModalRoundTimerSource } from "./roundTimerSubbar";
 
 interface HostShortcutsModalOptions {
   showFullscreenShortcut?: boolean;
@@ -15,6 +16,7 @@ interface HostShortcutsModalOptions {
   isDailyChallenge?: boolean;
   singleKeyShortcutsEnabled?: boolean;
   onToggleSingleKeyShortcuts?: (enabled: boolean) => void;
+  roundTimer?: ModalRoundTimerSource;
   onClose?: () => void;
 }
 
@@ -248,8 +250,9 @@ export function openHostShortcutsModal(
   );
 
   const body = el("div", {}, switchCard, list);
+  const timerSubbar = createModalRoundTimerSubbar(options.roundTimer);
 
-  return createAccessibleDialog(container, {
+  const handle = createAccessibleDialog(container, {
     id: "host-shortcuts-dialog",
     titleId: "host-shortcuts-title",
     titleText: isMultiplayerHost
@@ -263,11 +266,19 @@ export function openHostShortcutsModal(
       },
       icon(Keyboard, "w-5 h-5"),
     ),
+    headerSubbar: timerSubbar?.element,
     body,
     closeLabel: isMultiplayerHost
       ? t("modals.shortcuts.closeAria")
       : t("modals.shortcuts.keyboardCloseAria"),
     maxWidthClass: "max-w-md",
-    onClose: options.onClose,
+    onClose: () => {
+      timerSubbar?.dispose();
+      options.onClose?.();
+    },
   });
+
+  timerSubbar?.announceAutoPauseIfNeeded();
+
+  return handle;
 }

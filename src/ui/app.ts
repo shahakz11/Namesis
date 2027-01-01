@@ -402,6 +402,9 @@ export function mountNamesisApp(
     isSingleKeyShortcutsEnabled: headerBar.isSingleKeyShortcutsEnabled,
     setSingleKeyShortcutsEnabled: headerBar.setSingleKeyShortcutsEnabled,
     syncHostShortcutsButton: headerBar.syncHostShortcutsButton,
+    getActiveRoundTimerState: () => sessionController?.getActiveRoundTimerState() ?? null,
+    pauseSoloRoundForModal: () => sessionController?.pauseSoloRoundForModal() ?? false,
+    resumeSoloRoundFromModal: () => sessionController?.resumeSoloRoundFromModal() ?? false,
   });
 
   root.append(

@@ -40,7 +40,7 @@ import type { InputView } from "../screens/input";
 import type { LobbyView } from "../screens/lobby";
 import type { PodiumDailyChallengeInfo, PodiumView } from "../screens/podium";
 import type { ResultsView } from "../screens/results";
-import type { HomeJoinErrorField } from "../sessionTypes";
+import type { ActiveRoundTimerState, HomeJoinErrorField } from "../sessionTypes";
 import type { ToastController } from "../shell/toastController";
 import type { SwUpdateCoordinator } from "../swUpdate";
 
@@ -187,6 +187,9 @@ export interface SessionController {
   clearHostSessionAndCancel: () => void;
   isInRoom: () => boolean;
   getRoomSnapshot: () => RoomSnapshot;
+  getActiveRoundTimerState: () => ActiveRoundTimerState | null;
+  pauseSoloRoundForModal: () => boolean;
+  resumeSoloRoundFromModal: () => boolean;
   getDefaultDbCount: () => number | null;
   hasReconnectOverlay: () => boolean;
   hasRecoveryView: () => boolean;
