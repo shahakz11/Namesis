@@ -8,6 +8,7 @@ on:
       - main
     paths:
       - "monitoring/**"
+      - "docs/runbooks/**"
       - "scripts/sync-monitoring.mjs"
       - ".github/workflows/sync_monitoring.yml"
   push:
@@ -15,6 +16,7 @@ on:
       - main
     paths:
       - "monitoring/**"
+      - "docs/runbooks/**"
       - "scripts/sync-monitoring.mjs"
       - ".github/workflows/sync_monitoring.yml"
   workflow_dispatch:

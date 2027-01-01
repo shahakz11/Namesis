@@ -1,7 +1,7 @@
 {
   "displayName": "[Namesis] Fatal Server Events",
   "documentation": {
-    "content": "One or more fatal server events (`server.error`, `server.uncaught_exception`, `server.unhandled_rejection`, or failed `server.shutdown` with `ok: false`) were logged by Cloud Run service `namesis` (`europe-west3`, project `famous-continuum-5c43l`).\n\nInspect Cloud Logging: https://console.cloud.google.com/logs/query;query=resource.type%3D%22cloud_run_revision%22%0Aresource.labels.service_name%3D%22namesis%22%0Aseverity%3E%3DERROR?project=famous-continuum-5c43l",
+    "content": "One or more fatal server events (`server.error`, `server.uncaught_exception`, `server.unhandled_rejection`, or failed `server.shutdown` with `ok: false`) were logged by Cloud Run service `namesis` (`europe-west3`, project `famous-continuum-5c43l`).\n\nRunbook: [docs/runbooks/fatal-server-events.md](https://github.com/shahakz11/Namesis/blob/main/docs/runbooks/fatal-server-events.md)\n\nInspect Cloud Logging: https://console.cloud.google.com/logs/query;query=resource.type%3D%22cloud_run_revision%22%0Aresource.labels.service_name%3D%22namesis%22%0Aseverity%3E%3DERROR?project=famous-continuum-5c43l",
     "mimeType": "text/markdown"
   },
   "userLabels": {

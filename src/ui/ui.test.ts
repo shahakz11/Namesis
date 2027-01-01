@@ -71,6 +71,7 @@ import {
   type RoundResult,
 } from "@/types";
 import relayHandler, { resetMemoryStoreForTests } from "../../server/room";
+import { makePlayer } from "../../tests/helpers/roomFixtures";
 import type { NameInsights } from "../data/nameInsights";
 import { getActiveAnnouncerElement, mountAnnouncerScope } from "./announcer";
 import { formatDocumentTitle, mountNamesisApp, SEAT_CLAIM_TIMEOUT_MS } from "./app";
@@ -137,26 +138,6 @@ import { createPodiumScreen } from "./screens/podium";
 import { createResultsScreen } from "./screens/results";
 import { createToastController } from "./shell/toastController";
 import { createSwUpdateCoordinator } from "./swUpdate";
-
-// Mock qrcode & canvas-confetti for fast hermetic jsdom tests
-vi.mock("qrcode", () => ({
-  default: {
-    toDataURL: vi.fn(async () => "data:image/png;base64,MOCK_QR"),
-  },
-}));
-
-vi.mock("canvas-confetti", () => {
-  const confettiFn = Object.assign(
-    vi.fn(() => null),
-    { reset: vi.fn() },
-  );
-  const confettiMock = Object.assign(confettiFn, {
-    create: vi.fn(() => confettiFn),
-  });
-  return {
-    default: confettiMock,
-  };
-});
 
 const MOCK_INSIGHTS_MAP: Record<string, NameInsights> = {
   עתליה: {
@@ -292,71 +273,11 @@ vi.mock("@/network/clientTransport", () => ({
   })),
 }));
 
-function makePlayer(overrides: Partial<Player> & { id: string; nickname: string }): Player {
-  return {
-    score: 0,
-    isBot: false,
-    isHost: false,
-    connected: true,
-    joinedMidRound: false,
-    streak: 0,
-    validRounds: 0,
-    firstPlaceCount: 0,
-    bestRarityCount: null,
-    ...overrides,
-  };
-}
-
-const openModalDialogs: HTMLDialogElement[] = [];
-
-const onTestEscape = (ev: KeyboardEvent): void => {
-  if (ev.key !== "Escape") return;
-  for (let i = openModalDialogs.length - 1; i >= 0; i -= 1) {
-    const dlg = openModalDialogs[i];
-    if (!dlg?.isConnected || !dlg.hasAttribute("open")) continue;
-    const cancelEv = new Event("cancel", { cancelable: true });
-    dlg.dispatchEvent(cancelEv);
-    if (!cancelEv.defaultPrevented && typeof dlg.close === "function") {
-      dlg.close();
-    }
-    break;
-  }
-};
-
 beforeEach(() => {
   if (typeof window !== "undefined") {
     window.scrollTo = vi.fn();
     markHowToPlaySeen();
   }
-  const dialogProto = HTMLDialogElement.prototype as HTMLDialogElement & {
-    showModal?: () => void;
-    close?: () => void;
-  };
-  if (typeof dialogProto.showModal !== "function") {
-    dialogProto.showModal = function showModal(this: HTMLDialogElement) {
-      this.setAttribute("open", "");
-      if (!openModalDialogs.includes(this)) {
-        openModalDialogs.push(this);
-      }
-    };
-  }
-  if (typeof dialogProto.close !== "function") {
-    dialogProto.close = function close(this: HTMLDialogElement) {
-      const wasOpen = this.hasAttribute("open");
-      this.removeAttribute("open");
-      const idx = openModalDialogs.indexOf(this);
-      if (idx >= 0) openModalDialogs.splice(idx, 1);
-      if (wasOpen) {
-        this.dispatchEvent(new Event("close"));
-      }
-    };
-  }
-  document.addEventListener("keydown", onTestEscape);
-});
-
-afterEach(() => {
-  document.removeEventListener("keydown", onTestEscape);
-  openModalDialogs.length = 0;
 });
 
 describe("UI Security & XSS Helpers", () => {
