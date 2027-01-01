@@ -12,6 +12,7 @@ import {
   validateDailyDateKey,
 } from "@/engine/dailyDate";
 import type { NameDatabase } from "@/engine/database";
+import { ensureRoomTeams } from "@/engine/teams";
 import { getLocale, isDeferredEnglishCatalogLoaded, t } from "@/i18n";
 import type { ClientReconnectState } from "@/network/clientTransport";
 import type { HostTransport } from "@/network/hostTransport";
@@ -1366,6 +1367,7 @@ export function createSessionLifecycle(deps: SessionLifecycleDeps) {
             constraintMode: "classic",
             botDifficulty: "medium",
             finalRoundMultiplier: false,
+            teamMode: false,
           }
         : preserved
           ? {
@@ -1375,12 +1377,14 @@ export function createSessionLifecycle(deps: SessionLifecycleDeps) {
                 ? [...preserved.settings.customConstraintPool]
                 : undefined,
               hostPlays: true,
+              ...(options.soloMode ? { teamMode: false } : {}),
             }
           : {
               ...savedHostSettings,
               country: sessionCountry,
               hostPlays: options.soloMode ? true : (savedHostSettings?.hostPlays ?? false),
               botDifficulty: savedHostSettings?.botDifficulty ?? "medium",
+              ...(options.soloMode ? { teamMode: false } : {}),
               ...(presetToApply
                 ? {
                     constraintMode: "custom" as const,
@@ -1390,6 +1394,9 @@ export function createSessionLifecycle(deps: SessionLifecycleDeps) {
                 : {}),
             };
       const newRoom = roomEngineMod.createRoomState(code, initialSettings);
+      if (!options.soloMode && !options.dailyChallenge && newRoom.settings.teamMode === true) {
+        ensureRoomTeams(newRoom, services.getActiveUiLocale());
+      }
 
       state.role = "host";
       state.room = newRoom;

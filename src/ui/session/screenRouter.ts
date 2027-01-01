@@ -9,6 +9,7 @@ import { getCountryMeta } from "@/data/countryMeta";
 import { findNextUnplayedDailyDateKey } from "@/engine/dailyArchive";
 import { getDailyDateKey } from "@/engine/dailyDate";
 import type { NameDatabase } from "@/engine/database";
+import { assignPlayerToTeam, autoBalanceTeams, ensureRoomTeams, renameTeam } from "@/engine/teams";
 import { t } from "@/i18n";
 import {
   isCuratedFriendlyNickname,
@@ -581,6 +582,14 @@ export function createScreenRouter(deps: ScreenRouterDeps) {
                   : t("app.finalRoundMultiplierDisabled"),
               );
             }
+            if (
+              !state.isSoloSession &&
+              !state.activeDailyChallenge &&
+              (patch.teamMode !== undefined || patch.teamCount !== undefined) &&
+              state.room.settings.teamMode === true
+            ) {
+              ensureRoomTeams(state.room, services.getActiveUiLocale());
+            }
             persistRoomSettings(state.room.settings);
             broadcastHostRoom();
             lobbyView.patch(state.room, getEffectiveRoomPeerStatus());
@@ -689,6 +698,28 @@ export function createScreenRouter(deps: ScreenRouterDeps) {
             ),
           onClaimSeat: (nextNickname, nextAvatar) => claimOpenSeat(nextNickname, nextAvatar),
           onAddBot: (count) => addBotsToRoom(count),
+          onAssignPlayerTeam: (playerId, teamId) => {
+            if (!state.room || state.role !== "host" || state.room.phase !== "lobby") return;
+            if (assignPlayerToTeam(state.room, playerId, teamId)) {
+              broadcastHostRoom();
+              lobbyView.patch(state.room, getEffectiveRoomPeerStatus());
+            }
+          },
+          onRenameTeam: (teamId, name) => {
+            if (!state.room || state.role !== "host" || state.room.phase !== "lobby") return;
+            if (renameTeam(state.room, teamId, name)) {
+              broadcastHostRoom();
+              lobbyView.patch(state.room, getEffectiveRoomPeerStatus());
+            }
+          },
+          onAutoBalanceTeams: () => {
+            if (!state.room || state.role !== "host" || state.room.phase !== "lobby") return;
+            ensureRoomTeams(state.room, services.getActiveUiLocale());
+            autoBalanceTeams(state.room);
+            broadcastHostRoom();
+            lobbyView.patch(state.room, getEffectiveRoomPeerStatus());
+            showToast(t("lobby.teamAutoBalancedToast"));
+          },
           onKickPlayer: (pid) => kickPlayerFromRoom(pid),
           onRenamePlayer: renamePlayerInRoom
             ? (pid, nickname) => renamePlayerInRoom(pid, nickname)

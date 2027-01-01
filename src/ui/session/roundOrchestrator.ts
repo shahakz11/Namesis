@@ -7,6 +7,7 @@
 import { findNextUnplayedDailyDateKey } from "@/engine/dailyArchive";
 import { DAILY_ROUNDS_COUNT, getDailyDateKey, validateDailyDateKey } from "@/engine/dailyDate";
 import type { NameDatabase } from "@/engine/database";
+import { canStartTeamGame, ensureRoomTeams, pickSmallestTeamId } from "@/engine/teams";
 import { t } from "@/i18n";
 import {
   clearDailyCheckpoint,
@@ -170,6 +171,13 @@ export function createRoundOrchestrator(deps: RoundOrchestratorDeps) {
           )
         : desired;
       const preferredAvatar = profile.getPreferredAvatar();
+      let hostTeamId = existing?.teamId;
+      if (targetRoom.settings.teamMode === true) {
+        ensureRoomTeams(targetRoom, services.getActiveUiLocale());
+        if (!hostTeamId || !getOwnRecordValue(targetRoom.teams, hostTeamId)) {
+          hostTeamId = pickSmallestTeamId(targetRoom);
+        }
+      }
       targetRoom.players[hId] = existing
         ? {
             ...existing,
@@ -178,6 +186,7 @@ export function createRoundOrchestrator(deps: RoundOrchestratorDeps) {
             avatarColor: existing.avatarColor ?? preferredAvatar.color,
             connected: true,
             isHost: true,
+            ...(hostTeamId ? { teamId: hostTeamId } : {}),
           }
         : {
             id: hId,
@@ -189,6 +198,7 @@ export function createRoundOrchestrator(deps: RoundOrchestratorDeps) {
             avatarColor: preferredAvatar.color,
             connected: true,
             joinedMidRound: false,
+            ...(hostTeamId ? { teamId: hostTeamId } : {}),
             streak: 0,
             validRounds: 0,
             firstPlaceCount: 0,
@@ -478,6 +488,11 @@ export function createRoundOrchestrator(deps: RoundOrchestratorDeps) {
 
     if (countActivePlayers(state.room) < 2) {
       showToast(t("app.minPlayersToStart"));
+      return;
+    }
+
+    if (!canStartTeamGame(state.room).canStart) {
+      showToast(t("lobby.teamNeedTwoSquads"));
       return;
     }
 

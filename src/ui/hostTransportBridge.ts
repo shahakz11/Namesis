@@ -1,3 +1,4 @@
+import { ensureRoomTeams, pickSmallestTeamId } from "@/engine/teams";
 import { t } from "@/i18n";
 import { MAX_NICKNAME_REROLLS, pickUniqueFriendlyNickname } from "@/i18n/friendlyNicknames";
 import type { ClientReconnectState, ClientTransport } from "@/network/clientTransport";
@@ -112,6 +113,11 @@ export function createAppHostTransportWithBridge(
     joinedMidRound: boolean,
   ): void => {
     const fallbackAvatar = getFallbackAvatar(playerId);
+    let assignedTeamId: string | undefined;
+    if (targetRoom.settings.teamMode === true) {
+      ensureRoomTeams(targetRoom, ctx.getActiveUiLocale());
+      assignedTeamId = pickSmallestTeamId(targetRoom);
+    }
     const player: Player = {
       id: playerId,
       nickname: assignedNickname,
@@ -123,6 +129,7 @@ export function createAppHostTransportWithBridge(
       connected: true,
       joinedMidRound,
       ready: false,
+      ...(assignedTeamId ? { teamId: assignedTeamId } : {}),
       ...(targetRoom.settings.friendlyNicknames === true
         ? { nicknameRerollsRemaining: MAX_NICKNAME_REROLLS }
         : {}),

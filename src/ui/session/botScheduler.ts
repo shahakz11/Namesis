@@ -3,6 +3,7 @@
  */
 
 import type { NameDatabase } from "@/engine/database";
+import { ensureRoomTeams, pickSmallestTeamId } from "@/engine/teams";
 import { t } from "@/i18n";
 import { classifyErrorKind, reportDiagnostic } from "@/telemetry/bootBridge";
 import {
@@ -368,6 +369,9 @@ export function createBotScheduler(deps: BotSchedulerDeps) {
     if (!state.room || state.role !== "host") return;
     const applyAddBots = (botsMod: typeof import("@/engine/bots")): void => {
       if (!state.room || state.role !== "host") return;
+      if (state.room.settings.teamMode === true) {
+        ensureRoomTeams(state.room, services.getActiveUiLocale());
+      }
       let added = 0;
       let hitRoomCap = false;
       for (let i = 0; i < count; i += 1) {
@@ -385,6 +389,9 @@ export function createBotScheduler(deps: BotSchedulerDeps) {
           services.getActiveUiLocale(),
         );
         if (!bot) break;
+        if (state.room.settings.teamMode === true) {
+          bot.teamId = pickSmallestTeamId(state.room);
+        }
         state.room.players[bot.id] = bot;
         added += 1;
       }

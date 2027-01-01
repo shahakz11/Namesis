@@ -1,5 +1,6 @@
-import { Crown, Pencil, Sparkles, Users, X } from "lucide";
+import { ArrowLeftRight, Crown, Pencil, Shuffle, Sparkles, Users, X } from "lucide";
 import { getCountryCalibration, stripBotSuffix } from "@/engine/calibration";
+import { getNextTeamId, getOrderedTeams } from "@/engine/teams";
 import { getLocale, getLocaleDir, t, type UiLocale } from "@/i18n";
 import { MAX_NICKNAME_REROLLS } from "@/i18n/friendlyNicknames";
 import {
@@ -31,6 +32,7 @@ import {
   createKickPlayerControls,
   KICK_ARMED_ROW_CLASS,
 } from "../../components/kickPlayerButton";
+import { getTeamColorTokens } from "../../components/teamBadge";
 import {
   decorativeIcon,
   el,
@@ -54,12 +56,19 @@ function formatPlayersHeading(count: number, maxPlayers?: number): string {
 }
 
 function getPlayerListSignature(room: RoomState): string {
-  return Object.values(room.players)
+  const teamHeader =
+    room.settings.teamMode === true
+      ? `tm:1:${room.settings.teamCount ?? 2}:${getOrderedTeams(room)
+          .map((tm) => `${tm.id}=${tm.name}=${tm.color}`)
+          .join(",")}`
+      : "tm:0";
+  const playerLines = Object.values(room.players)
     .map(
       (p) =>
-        `${p.id}|${p.nickname}|${p.isHost ? 1 : 0}|${p.isBot ? 1 : 0}|${p.avatarEmoji ?? ""}|${p.avatarColor ?? ""}|${p.botEmoji ?? ""}|${p.botTag ?? ""}|${p.connected ? 1 : 0}|${p.ready ? 1 : 0}|${p.nicknameRerollsRemaining ?? ""}|${p.nicknameLockedByHost ? 1 : 0}`,
+        `${p.id}|${p.nickname}|${p.teamId ?? ""}|${p.isHost ? 1 : 0}|${p.isBot ? 1 : 0}|${p.avatarEmoji ?? ""}|${p.avatarColor ?? ""}|${p.botEmoji ?? ""}|${p.botTag ?? ""}|${p.connected ? 1 : 0}|${p.ready ? 1 : 0}|${p.nicknameRerollsRemaining ?? ""}|${p.nicknameLockedByHost ? 1 : 0}`,
     )
     .join("\n");
+  return `${teamHeader}\n${playerLines}`;
 }
 
 export function resolveEditableAvatar(player: Player): PlayerAvatar {
@@ -88,6 +97,9 @@ interface PlayerRosterOptions {
   onKickPlayer: (playerId: string) => void;
   onRenamePlayer?: (playerId: string, nickname: string) => void;
   onRerollPlayerNickname?: (playerId: string) => void;
+  onAssignPlayerTeam?: (playerId: string, teamId: string) => void;
+  onRenameTeam?: (teamId: string, name: string) => void;
+  onAutoBalanceTeams?: () => void;
   onTransferHost?: (playerId: string) => void;
   onUnblockPlayer?: (playerId: string) => void;
   onUnblockAllPlayers?: () => void;
@@ -124,6 +136,9 @@ export function createPlayerRoster(options: PlayerRosterOptions): PlayerRosterHa
     onKickPlayer,
     onRenamePlayer,
     onRerollPlayerNickname,
+    onAssignPlayerTeam,
+    onRenameTeam,
+    onAutoBalanceTeams,
     onTransferHost,
     onUnblockPlayer,
     onUnblockAllPlayers,
@@ -138,6 +153,8 @@ export function createPlayerRoster(options: PlayerRosterOptions): PlayerRosterHa
   let hostRenamePlayerId: string | null = null;
   let hostRenameDraft = "";
   let hostRenameError: string | null = null;
+  let editingTeamId: string | null = null;
+  let teamRenameDraft = "";
   let isLobbyPickerOpen = false;
   let lobbyAvatarPicker: AvatarPickerView | null = null;
   let isEditingGuestNick = false;
@@ -446,7 +463,15 @@ export function createPlayerRoster(options: PlayerRosterOptions): PlayerRosterHa
       );
     } else {
       let hasEditableSelf = false;
-      for (const player of players) {
+      const isTeamMode = !soloMode && room.settings.teamMode === true;
+      const orderedTeams = isTeamMode ? getOrderedTeams(room) : [];
+      if (!isTeamMode || (editingTeamId && !orderedTeams.some((tm) => tm.id === editingTeamId))) {
+        editingTeamId = null;
+        teamRenameDraft = "";
+      }
+
+      const buildPlayerRowNodes = (player: Player): HTMLElement[] => {
+        const nodes: HTMLElement[] = [];
         const isMe = isEditableSelf(player);
         if (isMe) hasEditableSelf = true;
 
@@ -1069,7 +1094,41 @@ export function createPlayerRoster(options: PlayerRosterOptions): PlayerRosterHa
           ? t("lobby.transferConfirmPrompt", { nickname: "\u0000" }).split("\u0000")
           : null;
 
-        fragment.appendChild(
+        const teamSwitchBtn =
+          isTeamMode &&
+          isHost &&
+          onAssignPlayerTeam &&
+          orderedTeams.length >= 2 &&
+          !isArmed &&
+          !isTransferArmed &&
+          !isHostRenaming
+            ? el(
+                "button",
+                {
+                  className:
+                    "min-h-[36px] px-2.5 rounded-xl bg-slate-800/90 hover:bg-slate-700/90 border border-slate-600/70 text-slate-100 text-xs font-bold inline-flex items-center gap-1 transition shrink-0",
+                  attrs: {
+                    type: "button",
+                    "aria-label": t("lobby.teamSwitchAria", { nickname: player.nickname }),
+                  },
+                  dataset: {
+                    teamSwitchPlayerId: player.id,
+                  },
+                  on: {
+                    click: () => {
+                      const nextTeamId = getNextTeamId(room, player.teamId);
+                      if (nextTeamId) {
+                        onAssignPlayerTeam(player.id, nextTeamId);
+                      }
+                    },
+                  },
+                },
+                icon(ArrowLeftRight, "w-3.5 h-3.5 shrink-0"),
+                el("span", { text: t("lobby.teamSwitch") }),
+              )
+            : null;
+
+        nodes.push(
           el(
             "li",
             {
@@ -1156,6 +1215,7 @@ export function createPlayerRoster(options: PlayerRosterOptions): PlayerRosterHa
                         text: t("lobby.statusConnected"),
                       })
                     : null,
+                  teamSwitchBtn,
                   hostRenameBtn,
                   transferControls,
                   kickControls,
@@ -1182,7 +1242,7 @@ export function createPlayerRoster(options: PlayerRosterOptions): PlayerRosterHa
           }
 
           if (lobbyAvatarPicker) {
-            fragment.appendChild(
+            nodes.push(
               el(
                 "li",
                 {
@@ -1192,6 +1252,181 @@ export function createPlayerRoster(options: PlayerRosterOptions): PlayerRosterHa
                 lobbyAvatarPicker.element,
               ),
             );
+          }
+        }
+        return nodes;
+      };
+
+      if (isTeamMode && orderedTeams.length > 0) {
+        const membersByTeam = new Map<string, Player[]>();
+        for (const tm of orderedTeams) {
+          membersByTeam.set(tm.id, []);
+        }
+        const fallbackTeamId = orderedTeams[0]?.id;
+        for (const player of players) {
+          const bucket =
+            (player.teamId ? membersByTeam.get(player.teamId) : undefined) ??
+            (fallbackTeamId ? membersByTeam.get(fallbackTeamId) : undefined);
+          bucket?.push(player);
+        }
+
+        for (const team of orderedTeams) {
+          const tokens = getTeamColorTokens(team.color);
+          const members = membersByTeam.get(team.id) ?? [];
+          const isEditingThisTeam = isHost && editingTeamId === team.id;
+
+          let teamHeaderLeft: HTMLElement;
+          if (isEditingThisTeam) {
+            const commitTeamRename = (): void => {
+              const trimmed = teamRenameDraft.trim().slice(0, 20);
+              editingTeamId = null;
+              teamRenameDraft = "";
+              if (trimmed.length > 0) {
+                onRenameTeam?.(team.id, trimmed);
+              }
+              renderPlayerList(currentRoom);
+            };
+            const cancelTeamRename = (): void => {
+              editingTeamId = null;
+              teamRenameDraft = "";
+              renderPlayerList(currentRoom);
+            };
+            const renameInput = el("input", {
+              id: `inp-rename-team-${team.id}`,
+              className:
+                "namesis-input min-h-[36px] flex-1 min-w-0 rounded-xl bg-slate-950/80 border border-white/20 px-2.5 text-sm font-bold text-white",
+              attrs: {
+                type: "text",
+                maxlength: "20",
+                "aria-label": t("lobby.teamRenameInputAria"),
+              },
+              on: {
+                input: (ev) => {
+                  teamRenameDraft = (ev.currentTarget as HTMLInputElement).value;
+                },
+                keydown: (ev) => {
+                  if (ev.key === "Enter") {
+                    ev.preventDefault();
+                    commitTeamRename();
+                  } else if (ev.key === "Escape") {
+                    ev.preventDefault();
+                    cancelTeamRename();
+                  }
+                },
+              },
+            });
+            renameInput.value = teamRenameDraft;
+            teamHeaderLeft = el(
+              "div",
+              { className: "flex items-center gap-1.5 flex-1 min-w-0" },
+              el("span", {
+                className: `w-2.5 h-2.5 rounded-full shrink-0 ${tokens.dot}`,
+                attrs: { "aria-hidden": "true" },
+              }),
+              renameInput,
+              el("button", {
+                className:
+                  "min-h-[36px] px-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-bold shrink-0",
+                text: t("lobby.save"),
+                attrs: { type: "button" },
+                on: { click: commitTeamRename },
+              }),
+              el("button", {
+                className:
+                  "min-h-[36px] px-2.5 rounded-xl bg-white/10 hover:bg-white/15 text-slate-200 text-xs font-bold shrink-0",
+                text: t("lobby.cancel"),
+                attrs: { type: "button" },
+                on: { click: cancelTeamRename },
+              }),
+            );
+          } else {
+            teamHeaderLeft = el(
+              "div",
+              { className: "flex items-center gap-2 min-w-0" },
+              el("span", {
+                className: `w-2.5 h-2.5 rounded-full shrink-0 ${tokens.dot}`,
+                attrs: { "aria-hidden": "true" },
+              }),
+              el("bdi", {
+                className: `text-sm font-black truncate ${tokens.headerText}`,
+                text: team.name,
+              }),
+              el("span", {
+                className:
+                  "text-xs font-bold text-slate-300 bg-slate-950/50 border border-white/10 rounded-full px-2 py-0.5 shrink-0",
+                text: String(members.length),
+              }),
+            );
+          }
+
+          const renameTeamBtn =
+            isHost && onRenameTeam && !isEditingThisTeam
+              ? el(
+                  "button",
+                  {
+                    className:
+                      "min-h-[36px] min-w-[36px] rounded-xl bg-white/5 hover:bg-white/15 border border-white/10 text-slate-200 inline-flex items-center justify-center transition shrink-0",
+                    attrs: {
+                      type: "button",
+                      "aria-label": t("lobby.teamRenameAria", { name: team.name }),
+                      title: t("lobby.teamRenameAria", { name: team.name }),
+                    },
+                    dataset: { renameTeamId: team.id },
+                    on: {
+                      click: () => {
+                        editingTeamId = team.id;
+                        teamRenameDraft = team.name;
+                        renderPlayerList(currentRoom);
+                        const inputEl = playerList.querySelector<HTMLInputElement>(
+                          `#inp-rename-team-${team.id}`,
+                        );
+                        inputEl?.focus();
+                        inputEl?.select();
+                      },
+                    },
+                  },
+                  icon(Pencil, "w-3.5 h-3.5"),
+                )
+              : null;
+
+          const teamMembersList = el("ul", { className: "space-y-2" });
+          if (members.length === 0) {
+            teamMembersList.appendChild(
+              el("li", {
+                className:
+                  "rounded-xl border border-dashed border-white/15 bg-slate-950/30 px-3 py-2.5 text-center text-xs text-slate-400",
+                text: t("lobby.teamEmpty"),
+              }),
+            );
+          } else {
+            for (const member of members) {
+              for (const node of buildPlayerRowNodes(member)) {
+                teamMembersList.appendChild(node);
+              }
+            }
+          }
+
+          fragment.appendChild(
+            el(
+              "li",
+              {
+                className: `rounded-2xl border p-3 space-y-2.5 ${tokens.card}`,
+                dataset: { teamCardId: team.id, teamColor: team.color },
+              },
+              el(
+                "div",
+                { className: "flex items-center justify-between gap-2" },
+                teamHeaderLeft,
+                renameTeamBtn,
+              ),
+              teamMembersList,
+            ),
+          );
+        }
+      } else {
+        for (const player of players) {
+          for (const node of buildPlayerRowNodes(player)) {
+            fragment.appendChild(node);
           }
         }
       }
@@ -1243,6 +1478,7 @@ export function createPlayerRoster(options: PlayerRosterOptions): PlayerRosterHa
   };
 
   let autoFailoverPill: HTMLElement | null = null;
+  let autoBalanceTeamsBtn: HTMLButtonElement | null = null;
   let playersCard: HTMLElement | null = null;
 
   if (!soloMode) {
@@ -1261,6 +1497,27 @@ export function createPlayerRoster(options: PlayerRosterOptions): PlayerRosterHa
       el("span", { text: t("lobby.autoFailoverActive") }),
     );
 
+    if (isHost && onAutoBalanceTeams) {
+      autoBalanceTeamsBtn = el(
+        "button",
+        {
+          id: "btn-auto-balance-teams",
+          className:
+            "min-h-[36px] px-3 rounded-xl bg-indigo-500/20 hover:bg-indigo-500/30 border border-indigo-400/40 text-indigo-100 text-xs font-bold inline-flex items-center gap-1.5 transition shrink-0",
+          attrs: {
+            type: "button",
+            "aria-label": t("lobby.teamAutoBalanceAria"),
+            hidden: initialRoom.settings.teamMode !== true,
+          },
+          on: {
+            click: () => onAutoBalanceTeams(),
+          },
+        },
+        icon(Shuffle, "w-3.5 h-3.5 shrink-0"),
+        el("span", { text: t("lobby.teamAutoBalance") }),
+      );
+    }
+
     playersCard = el(
       "section",
       { className: "glass-card rounded-3xl p-5 space-y-3.5" },
@@ -1273,7 +1530,12 @@ export function createPlayerRoster(options: PlayerRosterOptions): PlayerRosterHa
           icon(Users, "w-5 h-5 text-indigo-300"),
           playerCountHeading,
         ),
-        autoFailoverPill,
+        el(
+          "div",
+          { className: "flex items-center gap-2 flex-wrap" },
+          autoBalanceTeamsBtn,
+          autoFailoverPill,
+        ),
       ),
       playerList,
       isHost ? blockedPlayersBanner : null,
@@ -1296,6 +1558,12 @@ export function createPlayerRoster(options: PlayerRosterOptions): PlayerRosterHa
       }
     }
     renderBlockedPlayersBanner(blockedPlayers);
+
+    if (autoBalanceTeamsBtn) {
+      const showAutoBalance =
+        !soloMode && room.settings.teamMode === true && Object.keys(room.players).length >= 2;
+      autoBalanceTeamsBtn.hidden = !showAutoBalance;
+    }
 
     const nextPlayerListSignature = `${getPlayerListSignature(room)}|phase:${room.phase}|failover:${relayFailoverActive ? 1 : 0}|fn:${room.settings.friendlyNicknames === true ? 1 : 0}|peer:${peerStatus === "ready" ? 1 : 0}`;
     if (nextPlayerListSignature !== lastPlayerListSignature) {

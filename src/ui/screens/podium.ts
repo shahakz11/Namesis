@@ -24,7 +24,12 @@ import {
 } from "lucide";
 import { getCountryMeta } from "@/data/countryMeta";
 import { getCountryCalibration } from "@/engine/calibration";
-import { computePodium, rankLeaderboard } from "@/engine/scoring";
+import {
+  computePodium,
+  computeTeamPodium,
+  rankLeaderboard,
+  rankTeamLeaderboard,
+} from "@/engine/scoring";
 import { formatRankOrdinal, getLocale, t } from "@/i18n";
 import {
   loadSingleKeyShortcutsEnabled,
@@ -39,6 +44,7 @@ import {
   type PodiumEntry,
   type ReactionEmoji,
   type RoomState,
+  type TeamPodiumEntry,
   type UiLocale,
 } from "@/types";
 import { announcePolite } from "../announcer";
@@ -52,6 +58,7 @@ import {
 import { createReactionTray } from "../components/reactions";
 import { createSoloCareerStrip } from "../components/soloCareerStrip";
 import { createSpectatorSeatBanner } from "../components/spectatorSeatBanner";
+import { createTeamBadge, getTeamColorTokens } from "../components/teamBadge";
 import { triggerConfetti } from "../confetti";
 import { decorativeIcon, el, formatNumber, icon, shortcutKeycap, syncToggleButton } from "../dom";
 import { mutateContainerPreservingFocus } from "../domFocus";
@@ -176,6 +183,76 @@ function buildPodiumColumn(
   );
 }
 
+function buildTeamPodiumColumn(
+  entry: TeamPodiumEntry,
+  slot: 1 | 2 | 3,
+  isMyTeam: boolean,
+  useCenterFirstOrder: boolean,
+): HTMLElement {
+  const medal = entry.rank === 1 ? "🥇" : entry.rank === 2 ? "🥈" : "🥉";
+  const tokens = getTeamColorTokens(entry.team.color);
+  const rankClasses =
+    entry.rank === 1
+      ? "podium-first sm:min-h-[250px] sm:-mt-4"
+      : entry.rank === 2
+        ? "podium-second sm:min-h-[210px]"
+        : "podium-third sm:min-h-[190px]";
+  const orderClasses = useCenterFirstOrder
+    ? slot === 1
+      ? "order-1 sm:order-2"
+      : slot === 2
+        ? "order-2 sm:order-1"
+        : "order-3"
+    : slot === 1
+      ? "order-1"
+      : slot === 2
+        ? "order-2"
+        : "order-3";
+
+  return el(
+    "article",
+    {
+      className: `rounded-3xl p-5 flex flex-col items-center justify-end text-center gap-2 border ${tokens.card} ${orderClasses} ${rankClasses} ${
+        isMyTeam ? "ring-2 ring-indigo-400/70" : ""
+      }`,
+      dataset: {
+        podiumSlot: String(slot),
+        podiumRank: String(entry.rank),
+        podiumTeamId: entry.team.id,
+      },
+    },
+    entry.rank === 1 ? el("span", { className: "text-amber-300" }, icon(Crown, "w-7 h-7")) : null,
+    el("div", {
+      className: "text-3xl leading-none",
+      text: medal,
+      attrs: { "aria-hidden": "true" },
+    }),
+    el("div", {
+      className: "text-xs font-bold text-slate-300",
+      text: t("podium.rankLabel", { rank: formatRankOrdinal(entry.rank) }),
+    }),
+    el(
+      "div",
+      { className: "flex items-center justify-center gap-1.5 flex-wrap my-1" },
+      ...entry.members.map((member) => createPlayerAvatarBadge(member, { size: "md" })),
+    ),
+    el(
+      "h2",
+      { className: `text-xl font-black break-words max-w-full ${tokens.headerText}` },
+      entry.team.name,
+    ),
+    el("p", {
+      className: "text-xs font-semibold text-slate-300 max-w-full truncate",
+      text: entry.members.map((m) => m.nickname).join(" · "),
+    }),
+    el("div", {
+      className:
+        "px-3.5 py-1 rounded-full bg-slate-950/75 border border-slate-700/80 text-base font-black text-amber-300 tabular-nums",
+      text: t("podium.avgScore", { score: formatNumber(entry.averageScore) }),
+    }),
+  );
+}
+
 export function createPodiumScreen(
   room: RoomState,
   role: AppRole,
@@ -201,6 +278,32 @@ export function createPodiumScreen(
   const activeUiLocale = options.locale ?? getLocale();
   const country = room.settings.country ?? DEFAULT_COUNTRY_CODE;
   const isArchiveDaily = Boolean(dailyChallenge?.isArchive);
+  const isTeamMode =
+    !soloMode &&
+    !dailyChallenge &&
+    room.settings.teamMode === true &&
+    Boolean(room.teams && Object.keys(room.teams).length > 0);
+  const teamPodiumEntries =
+    isTeamMode && room.teams
+      ? computeTeamPodium(room.teams, players, {
+          roundResults: room.roundResults,
+          calibration,
+        })
+      : [];
+  let activePodiumTab: "team" | "individual" = isTeamMode ? "team" : "individual";
+  const localPlayerInitial = localPlayerId
+    ? getOwnRecordValue(room.players, localPlayerId)
+    : undefined;
+  const localTeamId = localPlayerInitial?.teamId ?? null;
+
+  const headerHeading = el("h1", {
+    className: "text-3xl sm:text-4xl font-black brand-wordmark",
+    text: dailyChallenge
+      ? t("podium.dailyHeading")
+      : isTeamMode
+        ? t("podium.teamHeading")
+        : t("podium.heading"),
+  });
 
   const header = el(
     "header",
@@ -222,10 +325,7 @@ export function createPodiumScreen(
           )
         : el("span", { text: t("podium.gameOverRounds", { count: room.settings.roundsCount }) }),
     ),
-    el("h1", {
-      className: "text-3xl sm:text-4xl font-black brand-wordmark",
-      text: dailyChallenge ? t("podium.dailyHeading") : t("podium.heading"),
-    }),
+    headerHeading,
   );
 
   const podiumShare = createPodiumShare({
@@ -253,34 +353,132 @@ export function createPodiumScreen(
     onReturnHome: callbacks.onReturnHome,
   });
 
-  // Adaptive podium grid: centered 1-col, centered 2-col, or 3-col
-  const firstPlaceCount = podiumEntries.filter((entry) => entry.rank === 1).length;
-  const useCenterFirstOrder = podiumEntries.length === 3 && firstPlaceCount === 1;
-  const podiumGridClass =
-    podiumEntries.length <= 1
-      ? "grid grid-cols-1 max-w-sm mx-auto w-full gap-4 items-end pt-3"
-      : podiumEntries.length === 2
-        ? "grid grid-cols-1 sm:grid-cols-2 max-w-2xl mx-auto w-full gap-4 items-end pt-3"
-        : "grid grid-cols-1 sm:grid-cols-3 gap-4 items-end pt-3";
+  const podiumGrid = el("section", {
+    id: "podium-grid",
+    className: "",
+    attrs: { "aria-label": t("podium.topThreeAria") },
+  });
 
-  const podiumGrid = el(
-    "section",
-    {
-      id: "podium-grid",
-      className: podiumGridClass,
-      attrs: { "aria-label": t("podium.topThreeAria") },
-    },
-    ...podiumEntries.map((entry, idx) => {
-      const isMe = entry.player.id === localPlayerId;
-      return buildPodiumColumn(
-        entry,
-        (idx + 1) as 1 | 2 | 3,
-        isMe,
-        useCenterFirstOrder,
-        soloMode && isMe && Boolean(options.isNewBestScore),
+  const renderPodiumGrid = (): void => {
+    if (isTeamMode && activePodiumTab === "team") {
+      const teamFirstCount = teamPodiumEntries.filter((entry) => entry.rank === 1).length;
+      const useTeamCenterFirst = teamPodiumEntries.length === 3 && teamFirstCount === 1;
+      podiumGrid.className =
+        teamPodiumEntries.length <= 1
+          ? "grid grid-cols-1 max-w-sm mx-auto w-full gap-4 items-end pt-3"
+          : teamPodiumEntries.length === 2
+            ? "grid grid-cols-1 sm:grid-cols-2 max-w-2xl mx-auto w-full gap-4 items-end pt-3"
+            : "grid grid-cols-1 sm:grid-cols-3 gap-4 items-end pt-3";
+      podiumGrid.replaceChildren(
+        ...teamPodiumEntries.map((entry, idx) =>
+          buildTeamPodiumColumn(
+            entry,
+            (idx + 1) as 1 | 2 | 3,
+            Boolean(localTeamId && entry.team.id === localTeamId),
+            useTeamCenterFirst,
+          ),
+        ),
       );
-    }),
-  );
+      return;
+    }
+
+    const firstPlaceCount = podiumEntries.filter((entry) => entry.rank === 1).length;
+    const useCenterFirstOrder = podiumEntries.length === 3 && firstPlaceCount === 1;
+    podiumGrid.className =
+      podiumEntries.length <= 1
+        ? "grid grid-cols-1 max-w-sm mx-auto w-full gap-4 items-end pt-3"
+        : podiumEntries.length === 2
+          ? "grid grid-cols-1 sm:grid-cols-2 max-w-2xl mx-auto w-full gap-4 items-end pt-3"
+          : "grid grid-cols-1 sm:grid-cols-3 gap-4 items-end pt-3";
+    podiumGrid.replaceChildren(
+      ...podiumEntries.map((entry, idx) => {
+        const isMe = entry.player.id === localPlayerId;
+        return buildPodiumColumn(
+          entry,
+          (idx + 1) as 1 | 2 | 3,
+          isMe,
+          useCenterFirstOrder,
+          soloMode && isMe && Boolean(options.isNewBestScore),
+        );
+      }),
+    );
+  };
+
+  renderPodiumGrid();
+
+  const podiumTabBtnClass = (selected: boolean): string =>
+    selected
+      ? "min-h-[40px] px-4 rounded-xl bg-amber-400 text-slate-950 font-black text-xs sm:text-sm inline-flex items-center gap-1.5 transition"
+      : "min-h-[40px] px-4 rounded-xl bg-slate-900/80 hover:bg-slate-800 border border-slate-700/80 text-slate-200 font-bold text-xs sm:text-sm inline-flex items-center gap-1.5 transition";
+
+  let podiumTeamTabBtn: HTMLButtonElement | null = null;
+  let podiumIndividualTabBtn: HTMLButtonElement | null = null;
+  let podiumTabBar: HTMLElement | null = null;
+
+  if (isTeamMode) {
+    const syncPodiumTabs = (): void => {
+      if (podiumTeamTabBtn) {
+        podiumTeamTabBtn.className = podiumTabBtnClass(activePodiumTab === "team");
+        podiumTeamTabBtn.setAttribute("aria-selected", String(activePodiumTab === "team"));
+      }
+      if (podiumIndividualTabBtn) {
+        podiumIndividualTabBtn.className = podiumTabBtnClass(activePodiumTab === "individual");
+        podiumIndividualTabBtn.setAttribute(
+          "aria-selected",
+          String(activePodiumTab === "individual"),
+        );
+      }
+      renderPodiumGrid();
+      lastStandingsSignature = null;
+      renderStandings(latestRoom);
+    };
+
+    podiumTeamTabBtn = el(
+      "button",
+      {
+        id: "btn-podium-tab-team",
+        className: podiumTabBtnClass(true),
+        attrs: { type: "button", role: "tab", "aria-selected": "true" },
+        on: {
+          click: () => {
+            if (activePodiumTab === "team") return;
+            activePodiumTab = "team";
+            syncPodiumTabs();
+          },
+        },
+      },
+      icon(Users, "w-4 h-4 shrink-0"),
+      el("span", { text: t("podium.teamTab") }),
+    );
+
+    podiumIndividualTabBtn = el(
+      "button",
+      {
+        id: "btn-podium-tab-individual",
+        className: podiumTabBtnClass(false),
+        attrs: { type: "button", role: "tab", "aria-selected": "false" },
+        on: {
+          click: () => {
+            if (activePodiumTab === "individual") return;
+            activePodiumTab = "individual";
+            syncPodiumTabs();
+          },
+        },
+      },
+      el("span", { text: t("podium.individualTab") }),
+    );
+
+    podiumTabBar = el(
+      "div",
+      {
+        id: "podium-view-tabs",
+        className: "flex items-center justify-center gap-2",
+        attrs: { role: "tablist", "aria-label": t("podium.viewToggleAria") },
+      },
+      podiumTeamTabBtn,
+      podiumIndividualTabBtn,
+    );
+  }
 
   // 3 Highlight Cards & lazy NameInsightsCard controller
   const countryMeta = getCountryMeta(room.settings.country, activeUiLocale);
@@ -319,6 +517,10 @@ export function createPodiumScreen(
 
   // Full Standings (always shown for 4+ players, or for host moderation when kickable players exist)
   const extraStandingsList = el("ol", { className: "space-y-1.5" });
+  const extraStandingsHeading = el("h2", {
+    className: "text-sm font-black text-slate-200",
+    text: isTeamMode ? t("podium.teamStandingsTitle") : t("podium.fullStandings"),
+  });
   let latestRoom = room;
   const extraStandings = el(
     "section",
@@ -326,10 +528,7 @@ export function createPodiumScreen(
       id: "podium-standings-card",
       className: "glass-card rounded-3xl p-4 space-y-2",
     },
-    el("h2", {
-      className: "text-sm font-black text-slate-200",
-      text: t("podium.fullStandings"),
-    }),
+    extraStandingsHeading,
     extraStandingsList,
   );
 
@@ -352,15 +551,61 @@ export function createPodiumScreen(
   ): void => {
     latestRoom = targetRoom;
     const currentPlayers = Object.values(targetRoom.players);
-    const { shouldRender, signature } = reconcileStandingsKickRender({
+    const { signature } = reconcileStandingsKickRender({
       players: currentPlayers,
       controller: kickConfirmController,
       lastSignature: lastStandingsSignature,
       focusConfirmForId,
       focusKickForId,
     });
-    if (!shouldRender) return;
-    lastStandingsSignature = signature;
+    const fullStandingsSig = `${activePodiumTab}|${signature}`;
+    const needsFocus = Boolean(focusConfirmForId) || Boolean(focusKickForId);
+    if (!needsFocus && fullStandingsSig === lastStandingsSignature) return;
+    lastStandingsSignature = fullStandingsSig;
+
+    extraStandingsHeading.textContent =
+      isTeamMode && activePodiumTab === "team"
+        ? t("podium.teamStandingsTitle")
+        : t("podium.fullStandings");
+
+    if (isTeamMode && activePodiumTab === "team" && targetRoom.teams) {
+      const teamStandings = rankTeamLeaderboard(targetRoom.teams, currentPlayers, {
+        roundResults: targetRoom.roundResults,
+        calibration: getCountryCalibration(targetRoom.settings.country),
+      });
+      const fragment = document.createDocumentFragment();
+      for (const entry of teamStandings) {
+        const tokens = getTeamColorTokens(entry.team.color);
+        fragment.appendChild(
+          el(
+            "li",
+            {
+              className: `flex flex-wrap items-center justify-between gap-2 rounded-xl border px-3.5 py-2 text-sm ${tokens.card}`,
+              dataset: { podiumStandingTeamId: entry.team.id },
+            },
+            el(
+              "span",
+              {
+                className: "inline-flex items-center gap-2 font-bold text-white min-w-0 flex-wrap",
+              },
+              el("bdi", { attrs: { dir: "ltr" }, text: `#${entry.rank}` }),
+              createTeamBadge(entry.team),
+              el("span", {
+                className: "text-xs font-semibold text-slate-300",
+                text: entry.members.map((m) => m.nickname).join(" · "),
+              }),
+            ),
+            el("span", {
+              className: "font-black text-amber-300 tabular-nums shrink-0 ms-auto",
+              text: t("podium.avgScore", { score: formatNumber(entry.averageScore) }),
+            }),
+          ),
+        );
+      }
+      extraStandings.hidden = teamStandings.length === 0;
+      extraStandingsList.replaceChildren(fragment);
+      return;
+    }
 
     const standings = rankLeaderboard(
       currentPlayers,
@@ -400,6 +645,11 @@ export function createPodiumScreen(
         onKick: (id) => callbacks.onKickPlayer?.(id),
       });
 
+      const entryTeam =
+        isTeamMode && entry.player.teamId
+          ? getOwnRecordValue(targetRoom.teams, entry.player.teamId)
+          : undefined;
+
       fragment.appendChild(
         el(
           "li",
@@ -420,6 +670,7 @@ export function createPodiumScreen(
             el("bdi", { attrs: { dir: "ltr" }, text: `#${entry.rank}` }),
             createPlayerAvatarBadge(entry.player, { size: "xs" }),
             el("bdi", { className: "truncate", text: entry.player.nickname }),
+            entryTeam ? createTeamBadge(entryTeam, { compact: true }) : null,
             showReadyBadge
               ? el(
                   "span",
@@ -723,6 +974,7 @@ export function createPodiumScreen(
     header,
     spectatorSeatBanner?.element ?? null,
     dailySummary.element,
+    podiumTabBar,
     podiumGrid,
     highlightsGrid,
     podiumInsights.slot,

@@ -17,6 +17,7 @@ import {
   renderStatusBadgeContent,
   type StatusBadge,
 } from "../../components/roundBadges";
+import { createTeamBadge } from "../../components/teamBadge";
 import { decorativeIcon, el, formatNumber, icon } from "../../dom";
 
 function formatRankBadge(result: RoundResult): StatusBadge {
@@ -190,6 +191,10 @@ export function createResultCards(options: ResultCardsOptions): ResultCardsView 
 
   for (const res of results) {
     const player = getOwnRecordValue(room.players, res.playerId);
+    const playerTeam =
+      room.settings.teamMode === true && player?.teamId
+        ? getOwnRecordValue(room.teams, player.teamId)
+        : undefined;
     const isMe = res.playerId === localPlayerId;
     const rankBadge = formatRankBadge(res);
     const tierMeta = res.rarityTier ? RARITY_TIER_META[res.rarityTier] : null;
@@ -380,6 +385,7 @@ export function createResultCards(options: ResultCardsOptions): ResultCardsView 
               className: "font-black text-white text-base truncate max-w-[170px]",
               text: res.nickname,
             }),
+            playerTeam ? createTeamBadge(playerTeam, { compact: true }) : null,
             isMe
               ? el("span", {
                   className:

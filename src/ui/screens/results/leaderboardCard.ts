@@ -3,11 +3,11 @@
  * rendering, rank delta indicators, and host kick moderation.
  */
 
-import { ArrowDown, ArrowUp, Minus, Moon, Trophy } from "lucide";
+import { ArrowDown, ArrowUp, Minus, Moon, Trophy, Users } from "lucide";
 import { getCountryCalibration } from "@/engine/calibration";
-import { rankLeaderboard } from "@/engine/scoring";
+import { rankLeaderboard, rankTeamLeaderboard } from "@/engine/scoring";
 import { t } from "@/i18n";
-import type { RoomState } from "@/types";
+import { getOwnRecordValue, type RoomState } from "@/types";
 import { createPlayerAvatarBadge } from "../../components/avatarBadge";
 import {
   createKickConfirmationController,
@@ -15,6 +15,7 @@ import {
   KICK_ARMED_ROW_CLASS,
   reconcileStandingsKickRender,
 } from "../../components/kickPlayerButton";
+import { createTeamBadge, getTeamColorTokens } from "../../components/teamBadge";
 import { el, formatNumber, icon } from "../../dom";
 import { replaceChildrenPreservingFocus } from "../../domFocus";
 
@@ -41,6 +42,79 @@ export function createLeaderboardCard(options: LeaderboardCardOptions): Leaderbo
   const leaderboardList = el("ol", { className: "space-y-2" });
   let latestRoom = options.initialRoom;
   let lastLeaderboardSignature: string | null = null;
+  const hasTeams = (room: RoomState): boolean =>
+    room.settings.teamMode === true && Boolean(room.teams && Object.keys(room.teams).length > 0);
+  let activeTab: "team" | "individual" = hasTeams(options.initialRoom) ? "team" : "individual";
+
+  const headingEl = el("h2", {
+    className: "text-lg font-black text-white",
+    text: activeTab === "team" ? t("results.teamCumulativeTitle") : t("results.cumulativeTitle"),
+  });
+
+  const tabBtnClass = (selected: boolean): string =>
+    selected
+      ? "min-h-[36px] px-3 rounded-xl bg-amber-400 text-slate-950 font-black text-xs inline-flex items-center gap-1.5 transition"
+      : "min-h-[36px] px-3 rounded-xl bg-slate-900/80 hover:bg-slate-800 border border-slate-700/80 text-slate-200 font-bold text-xs inline-flex items-center gap-1.5 transition";
+
+  const teamTabBtn = el(
+    "button",
+    {
+      id: "btn-results-tab-team",
+      className: tabBtnClass(activeTab === "team"),
+      attrs: {
+        type: "button",
+        role: "tab",
+        "aria-selected": String(activeTab === "team"),
+      },
+      on: {
+        click: () => {
+          if (activeTab === "team") return;
+          activeTab = "team";
+          lastLeaderboardSignature = null;
+          renderLeaderboard(latestRoom);
+        },
+      },
+    },
+    icon(Users, "w-3.5 h-3.5 shrink-0"),
+    el("span", { text: t("results.teamTab") }),
+  );
+
+  const individualTabBtn = el(
+    "button",
+    {
+      id: "btn-results-tab-individual",
+      className: tabBtnClass(activeTab === "individual"),
+      attrs: {
+        type: "button",
+        role: "tab",
+        "aria-selected": String(activeTab === "individual"),
+      },
+      on: {
+        click: () => {
+          if (activeTab === "individual") return;
+          activeTab = "individual";
+          lastLeaderboardSignature = null;
+          renderLeaderboard(latestRoom);
+        },
+      },
+    },
+    el("span", { text: t("results.individualTab") }),
+  );
+
+  const tabList = el(
+    "div",
+    {
+      id: "results-standings-tabs",
+      className: "inline-flex items-center gap-1.5",
+      attrs: {
+        role: "tablist",
+        "aria-label": t("results.standingsTabAria"),
+        hidden: !hasTeams(options.initialRoom),
+      },
+    },
+    teamTabBtn,
+    individualTabBtn,
+  );
 
   const leaderboardCard = el(
     "section",
@@ -51,9 +125,14 @@ export function createLeaderboardCard(options: LeaderboardCardOptions): Leaderbo
     },
     el(
       "div",
-      { className: "flex items-center gap-2" },
-      icon(Trophy, "w-5 h-5 text-amber-300"),
-      el("h2", { className: "text-lg font-black text-white", text: t("results.cumulativeTitle") }),
+      { className: "flex items-center justify-between gap-2 flex-wrap" },
+      el(
+        "div",
+        { className: "flex items-center gap-2" },
+        icon(Trophy, "w-5 h-5 text-amber-300"),
+        headingEl,
+      ),
+      tabList,
     ),
     leaderboardList,
   );
@@ -79,26 +158,141 @@ export function createLeaderboardCard(options: LeaderboardCardOptions): Leaderbo
     focusKickForId?: string,
   ): void => {
     latestRoom = targetRoom;
+    const isTeamMode = hasTeams(targetRoom);
+    if (!isTeamMode) {
+      activeTab = "individual";
+    }
+    tabList.hidden = !isTeamMode;
+    teamTabBtn.className = tabBtnClass(activeTab === "team");
+    teamTabBtn.setAttribute("aria-selected", String(activeTab === "team"));
+    individualTabBtn.className = tabBtnClass(activeTab === "individual");
+    individualTabBtn.setAttribute("aria-selected", String(activeTab === "individual"));
+    headingEl.textContent =
+      isTeamMode && activeTab === "team"
+        ? t("results.teamCumulativeTitle")
+        : t("results.cumulativeTitle");
+
     const players = Object.values(targetRoom.players);
     if (kickConfirmController.reconcile(players)) {
       options.onClearKickPause?.();
     }
-    const { shouldRender, signature } = reconcileStandingsKickRender({
+    const { signature } = reconcileStandingsKickRender({
       players,
       controller: kickConfirmController,
       lastSignature: lastLeaderboardSignature,
       focusConfirmForId,
       focusKickForId,
     });
-    if (!shouldRender) return;
-    lastLeaderboardSignature = signature;
+    const fullSignature = `${activeTab}|${isTeamMode ? 1 : 0}|${signature}`;
+    const needsFocus = Boolean(focusConfirmForId) || Boolean(focusKickForId);
+    if (!needsFocus && fullSignature === lastLeaderboardSignature) return;
+    lastLeaderboardSignature = fullSignature;
+
+    const fragment = document.createDocumentFragment();
+
+    if (isTeamMode && activeTab === "team" && targetRoom.teams) {
+      const teamStandings = rankTeamLeaderboard(targetRoom.teams, players, {
+        roundResults: targetRoom.roundResults,
+        currentRound: targetRoom.round,
+        calibration: getCountryCalibration(targetRoom.settings.country),
+      });
+      const localPlayer = localPlayerId
+        ? getOwnRecordValue(targetRoom.players, localPlayerId)
+        : undefined;
+
+      for (const entry of teamStandings) {
+        const tokens = getTeamColorTokens(entry.team.color);
+        const isMyTeam = Boolean(localPlayer?.teamId && localPlayer.teamId === entry.team.id);
+        const roundAvg = entry.roundAveragePoints;
+        const memberCountLabel =
+          entry.members.length === 1
+            ? t("results.teamMemberOne")
+            : t("results.teamMembersCount", { count: entry.members.length });
+
+        fragment.appendChild(
+          el(
+            "li",
+            {
+              className: `flex items-center justify-between gap-3 rounded-2xl px-3.5 py-2.5 border transition ${tokens.card} ${
+                isMyTeam ? "ring-2 ring-indigo-400/60" : ""
+              }`,
+              dataset: { leaderboardTeamId: entry.team.id },
+            },
+            el(
+              "div",
+              { className: "flex-1 flex items-center gap-2.5 min-w-0" },
+              el("span", {
+                className:
+                  "w-8 h-8 rounded-xl bg-slate-900/80 border border-white/15 flex items-center justify-center font-black text-sm text-amber-300 shrink-0",
+                text: `#${entry.rank}`,
+                attrs: { dir: "ltr" },
+              }),
+              el(
+                "div",
+                { className: "min-w-0 space-y-1" },
+                el(
+                  "div",
+                  { className: "flex items-center gap-2 flex-wrap" },
+                  createTeamBadge(entry.team),
+                  el("span", {
+                    className: "text-xs font-semibold text-slate-300",
+                    text: memberCountLabel,
+                  }),
+                ),
+                el(
+                  "div",
+                  { className: "flex items-center gap-1 flex-wrap" },
+                  ...entry.members.map((member) =>
+                    el(
+                      "span",
+                      {
+                        className:
+                          "inline-flex items-center gap-1 text-xs font-semibold text-slate-200 bg-slate-950/45 rounded-full ps-1 pe-2 py-0.5",
+                      },
+                      createPlayerAvatarBadge(member, { size: "xs" }),
+                      el("bdi", { className: "truncate max-w-[90px]", text: member.nickname }),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+            el(
+              "div",
+              { className: "text-end shrink-0 space-y-0.5" },
+              el(
+                "div",
+                { className: "font-black text-base text-amber-200 tabular-nums" },
+                t("count.points", { score: formatNumber(entry.averageScore) }),
+                " ",
+                el("span", {
+                  className: "text-[11px] font-bold text-slate-300",
+                  text: t("results.teamAvgSuffix"),
+                }),
+              ),
+              roundAvg > 0
+                ? el("div", {
+                    className: "text-xs font-bold text-emerald-300 tabular-nums",
+                    text: `+${formatNumber(roundAvg)}`,
+                    attrs: { dir: "ltr" },
+                  })
+                : null,
+            ),
+          ),
+        );
+      }
+
+      replaceChildrenPreservingFocus(leaderboardList, fragment, {
+        itemSelector: 'button[data-kick-btn="true"]',
+        fallbacks: [options.getFallbackFocusTarget(), leaderboardCard],
+      });
+      return;
+    }
 
     const standings = rankLeaderboard(
       players,
       previousRanks,
       getCountryCalibration(targetRoom.settings.country),
     );
-    const fragment = document.createDocumentFragment();
 
     for (const entry of standings) {
       const isMe = entry.player.id === localPlayerId;
@@ -157,6 +351,10 @@ export function createLeaderboardCard(options: LeaderboardCardOptions): Leaderbo
                 }),
               );
 
+      const entryTeam =
+        isTeamMode && entry.player.teamId
+          ? getOwnRecordValue(targetRoom.teams, entry.player.teamId)
+          : undefined;
       fragment.appendChild(
         el(
           "li",
@@ -187,6 +385,7 @@ export function createLeaderboardCard(options: LeaderboardCardOptions): Leaderbo
               className: "font-bold text-white truncate",
               text: entry.player.nickname,
             }),
+            entryTeam ? createTeamBadge(entryTeam, { compact: true }) : null,
             entry.player.isAfkBenched
               ? el(
                   "span",

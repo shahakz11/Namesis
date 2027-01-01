@@ -59,9 +59,16 @@ export const UI_LOCALES = ["he", "en"] as const;
 
 export type UiLocale = (typeof UI_LOCALES)[number];
 
+export const TEAM_COLORS = ["crimson", "cobalt", "emerald", "amber"] as const;
+
+export type TeamColor = (typeof TEAM_COLORS)[number];
+
+export type TeamCount = 2 | 3 | 4;
+
 export const VALID_AVATAR_EMOJIS: ReadonlySet<string> = new Set<string>(AVATAR_EMOJIS);
 export const VALID_AVATAR_COLORS: ReadonlySet<string> = new Set<string>(AVATAR_COLORS);
 export const VALID_REACTION_EMOJIS: ReadonlySet<string> = new Set<string>(REACTION_EMOJIS);
+export const VALID_TEAM_COLORS: ReadonlySet<string> = new Set<string>(TEAM_COLORS);
 
 export const RECONNECT_TOKEN_REGEX = /^[A-Za-z0-9_-]{32,128}$/;
 export const SAFE_IDENTIFIER_REGEX = /^[A-Za-z0-9_-]+$/;
@@ -116,6 +123,14 @@ export function isValidReactionEmoji(value: unknown): value is ReactionEmoji {
 
 export function isValidUiLocale(value: unknown): value is UiLocale {
   return value === "he" || value === "en";
+}
+
+export function isValidTeamColor(value: unknown): value is TeamColor {
+  return typeof value === "string" && VALID_TEAM_COLORS.has(value);
+}
+
+export function isValidTeamCount(value: unknown): value is TeamCount {
+  return value === 2 || value === 3 || value === 4;
 }
 
 export function isPlainObject(value: unknown): value is Record<string, unknown> {
@@ -211,6 +226,22 @@ export type ClientToHostMessage =
       emoji: ReactionEmoji;
     }
   | {
+      type: "ASSIGN_TEAM";
+      playerId: string;
+      targetPlayerId: string;
+      teamId: string;
+    }
+  | {
+      type: "RENAME_TEAM";
+      playerId: string;
+      teamId: string;
+      name: string;
+    }
+  | {
+      type: "AUTO_BALANCE_TEAMS";
+      playerId: string;
+    }
+  | {
       type: "LEAVE";
       playerId: string;
     }
@@ -251,6 +282,9 @@ export const CLIENT_MESSAGE_ALLOWED_KEYS: Readonly<Record<ClientMessageType, Rea
     SUBMIT_GUESS: new Set(["type", "playerId", "round", "guess"]),
     RETURN_FROM_AFK: new Set(["type", "playerId"]),
     SEND_REACTION: new Set(["type", "playerId", "emoji"]),
+    ASSIGN_TEAM: new Set(["type", "playerId", "targetPlayerId", "teamId"]),
+    RENAME_TEAM: new Set(["type", "playerId", "teamId", "name"]),
+    AUTO_BALANCE_TEAMS: new Set(["type", "playerId"]),
     LEAVE: new Set(["type", "playerId"]),
     PING: new Set(["type", "playerId", "ts"]),
   };
@@ -320,6 +354,20 @@ export function isValidClientMessage(value: unknown): value is ClientToHostMessa
       return isValidClientPlayerId(value["playerId"]);
     case "SEND_REACTION":
       return isValidClientPlayerId(value["playerId"]) && isValidReactionEmoji(value["emoji"]);
+    case "ASSIGN_TEAM":
+      return (
+        isValidClientPlayerId(value["playerId"]) &&
+        isSafeIdentifier(value["targetPlayerId"], 2, 64) &&
+        isSafeIdentifier(value["teamId"], 2, 64)
+      );
+    case "RENAME_TEAM":
+      return (
+        isValidClientPlayerId(value["playerId"]) &&
+        isSafeIdentifier(value["teamId"], 2, 64) &&
+        isNonEmptyString(value["name"], 1, 24)
+      );
+    case "AUTO_BALANCE_TEAMS":
+      return isValidClientPlayerId(value["playerId"]);
     case "LEAVE":
       return isValidClientPlayerId(value["playerId"]);
     case "PING":
