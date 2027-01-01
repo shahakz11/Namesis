@@ -3,11 +3,7 @@ import { __resetLoadedNamesDbForTests, registerLoadedNamesDb } from "@/data/name
 import { setLocale, t } from "@/i18n";
 import { mountNamesisApp } from "./app";
 import { databaseLoader } from "./loaders/engineLoaders";
-import {
-  OFFLINE_PACK_CACHE_NAME,
-  OFFLINE_PACK_MANIFEST_URL,
-  US_NAMES_DB_CACHE_NAME,
-} from "./shell/offlinePack";
+import { OFFLINE_PACK_MANIFEST_URL, US_NAMES_DB_CACHE_NAME } from "./shell/offlinePack";
 
 vi.mock("qrcode", () => ({
   default: { toDataURL: vi.fn(async () => "data:image/png;base64,") },
@@ -85,7 +81,14 @@ function createFakeCacheStorage(): {
     },
     delete: async (name: string) => buckets.delete(name),
     has: async (name: string) => buckets.has(name),
-    match: async () => undefined,
+    match: async (request: RequestInfo | URL) => {
+      const key = normalizeKey(request);
+      for (const entries of buckets.values()) {
+        const found = entries.get(key);
+        if (found) return found.clone();
+      }
+      return undefined;
+    },
   } as unknown as CacheStorage;
 
   return { storage, buckets };
@@ -94,22 +97,30 @@ function createFakeCacheStorage(): {
 function seedCompleteIlPack(buckets: Map<string, Map<string, Response>>): void {
   const manifest = {
     version: 1,
-    cacheName: OFFLINE_PACK_CACHE_NAME,
-    urls: ["/assets/sessionController-abc.js", "/assets/names-db-abc.js", "/icon-192.png"],
+    urls: ["/assets/sessionController-abc.js", "/assets/names-db-abc.js"],
   };
-  const entries = new Map<string, Response>([
-    [
-      OFFLINE_PACK_MANIFEST_URL,
-      new Response(JSON.stringify(manifest), {
-        status: 200,
-        headers: { "Content-Type": "application/json" },
-      }),
-    ],
-    ["/assets/sessionController-abc.js", new Response("ok", { status: 200 })],
-    ["/assets/names-db-abc.js", new Response("ok", { status: 200 })],
-    ["/icon-192.png", new Response("ok", { status: 200 })],
-  ]);
-  buckets.set(OFFLINE_PACK_CACHE_NAME, entries);
+  buckets.set(
+    "namesis-offline-manifest-v1",
+    new Map<string, Response>([
+      [
+        OFFLINE_PACK_MANIFEST_URL,
+        new Response(JSON.stringify(manifest), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        }),
+      ],
+    ]),
+  );
+  buckets.set(
+    "namesis-lazy-assets-v1",
+    new Map<string, Response>([
+      ["/assets/sessionController-abc.js", new Response("ok", { status: 200 })],
+    ]),
+  );
+  buckets.set(
+    "namesis-names-db-il-v1",
+    new Map<string, Response>([["/assets/names-db-abc.js", new Response("ok", { status: 200 })]]),
+  );
 }
 
 describe("app.ts per-country offline readiness refresh & one-tap IL recovery", () => {

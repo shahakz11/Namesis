@@ -813,6 +813,7 @@ export function mountNamesisApp(
           } else {
             idlePrefetch.cancelUsDatasetIdlePrefetch();
           }
+          idlePrefetch.scheduleOfflinePackIdleWarm();
           refreshOfflinePackReadiness();
           if (!(sessionController?.isInRoom() ?? false)) {
             unmountHomeView();
@@ -885,6 +886,8 @@ export function mountNamesisApp(
   const unsubscribeLocale = subscribeLocale(() => {
     if (disposed) return;
     idlePrefetch.scheduleDeferredEnglishIdlePrefetch();
+    idlePrefetch.scheduleOfflinePackIdleWarm();
+    refreshOfflinePackReadiness();
     const switcherHadFocus = document.activeElement === headerBar.langSwitcherBtn;
     const readDraft = (selector: string): string =>
       root.querySelector<HTMLInputElement>(selector)?.value ?? "";
@@ -987,6 +990,7 @@ export function mountNamesisApp(
         } else {
           idlePrefetch.cancelUsDatasetIdlePrefetch();
         }
+        idlePrefetch.scheduleOfflinePackIdleWarm();
         refreshOfflinePackReadiness();
         clearUrlPresetParams();
         unmountHomeView();

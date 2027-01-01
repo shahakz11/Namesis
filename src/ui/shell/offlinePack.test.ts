@@ -7,12 +7,17 @@ import { createIdlePrefetchController } from "./idlePrefetch";
 import {
   checkOfflinePackReadiness,
   checkOfflinePackReadinessByCountry,
-  OFFLINE_PACK_CACHE_NAME,
+  filterOfflinePackUrls,
   OFFLINE_PACK_MANIFEST_URL,
   purgeOutdatedOfflinePackCaches,
   US_NAMES_DB_CACHE_NAME,
   warmOfflinePack,
 } from "./offlinePack";
+
+const LEGACY_OFFLINE_PACK_CACHE_NAME = "namesis-offline-pack-v1";
+const MANIFEST_CACHE_NAME = "namesis-offline-manifest-v1";
+const LAZY_ASSETS_CACHE_NAME = "namesis-lazy-assets-v1";
+const IL_NAMES_DB_CACHE_NAME = "namesis-names-db-il-v1";
 
 function createFakeCacheStorage(): {
   storage: CacheStorage;
@@ -60,10 +65,53 @@ function createFakeCacheStorage(): {
     },
     delete: async (name: string) => buckets.delete(name),
     has: async (name: string) => buckets.has(name),
-    match: async () => undefined,
+    match: async (request: RequestInfo | URL) => {
+      const key = normalizeKey(request);
+      for (const entries of buckets.values()) {
+        const found = entries.get(key);
+        if (found) return found.clone();
+      }
+      return undefined;
+    },
   } as unknown as CacheStorage;
 
   return { storage, buckets };
+}
+
+function createControllingServiceWorker(): ServiceWorkerContainer {
+  return {
+    controller: {} as ServiceWorker,
+    ready: Promise.resolve({
+      active: {
+        state: "activated",
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+      },
+    } as unknown as ServiceWorkerRegistration),
+    addEventListener: vi.fn(),
+    removeEventListener: vi.fn(),
+  } as unknown as ServiceWorkerContainer;
+}
+
+function routeUrlToWorkboxBucket(url: string): string {
+  if (url === OFFLINE_PACK_MANIFEST_URL) return MANIFEST_CACHE_NAME;
+  if (/\/assets\/names-db-us-[^/]+\.(?:js|bin)$/i.test(url)) return US_NAMES_DB_CACHE_NAME;
+  if (/\/assets\/names-db-(?!us-)[^/]+\.(?:js|bin)$/i.test(url)) return IL_NAMES_DB_CACHE_NAME;
+  return LAZY_ASSETS_CACHE_NAME;
+}
+
+function cacheInBucket(
+  buckets: Map<string, Map<string, Response>>,
+  bucketName: string,
+  url: string,
+  response: Response,
+): void {
+  let entries = buckets.get(bucketName);
+  if (!entries) {
+    entries = new Map();
+    buckets.set(bucketName, entries);
+  }
+  entries.set(url, response.clone());
 }
 
 describe("offlinePack background warming & readiness", () => {
@@ -80,7 +128,7 @@ describe("offlinePack background warming & readiness", () => {
       isOnline: () => true,
       isSaveData: () => true,
       cacheStorage: storage,
-      serviceWorker: null,
+      serviceWorker: createControllingServiceWorker(),
       fetchFn,
     });
 
@@ -90,12 +138,60 @@ describe("offlinePack background warming & readiness", () => {
     await expect(checkOfflinePackReadiness({ cacheStorage: storage })).resolves.toBe(false);
   });
 
-  it("handles partial fetch failure gracefully and retries only missing URLs on next online warm", async () => {
+  it("skips warming completely when no active service worker controls the page", async () => {
     const { storage, buckets } = createFakeCacheStorage();
+    const fetchFn = vi.fn<typeof fetch>();
+
+    const noSwResult = await warmOfflinePack({
+      isOnline: () => true,
+      isSaveData: () => false,
+      cacheStorage: storage,
+      serviceWorker: null,
+      fetchFn,
+    });
+    expect(noSwResult).toEqual({ ready: false, skipped: true, fetchedCount: 0, failedCount: 0 });
+
+    const uncontrolledSw = {
+      controller: null,
+      ready: Promise.resolve({
+        active: { state: "activated" },
+      } as unknown as ServiceWorkerRegistration),
+    } as unknown as ServiceWorkerContainer;
+
+    const uncontrolledResult = await warmOfflinePack({
+      isOnline: () => true,
+      isSaveData: () => false,
+      cacheStorage: storage,
+      serviceWorker: uncontrolledSw,
+      fetchFn,
+    });
+    expect(uncontrolledResult).toEqual({
+      ready: false,
+      skipped: true,
+      fetchedCount: 0,
+      failedCount: 0,
+    });
+    expect(fetchFn).not.toHaveBeenCalled();
+    expect(buckets.size).toBe(0);
+  });
+
+  it("warms Workbox caches directly without writing to namesis-offline-pack-v1 and retries only missing URLs", async () => {
+    const { storage, buckets } = createFakeCacheStorage();
+    const openSpy = vi.spyOn(storage, "open");
+    // Seed a legacy bucket to confirm warmOfflinePack purges it before warming
+    buckets.set(
+      LEGACY_OFFLINE_PACK_CACHE_NAME,
+      new Map([["/assets/legacy-stale.js", new Response("stale", { status: 200 })]]),
+    );
+
     const manifest = {
       version: 1,
-      cacheName: OFFLINE_PACK_CACHE_NAME,
-      urls: ["/assets/sessionController-abc.js", "/assets/names-db-abc.js", "/icon-192.png"],
+      urls: [
+        "/assets/sessionController-abc.js",
+        "/assets/names-db-abc.js",
+        "/assets/names-db-il-abc.bin",
+        "/assets/deferredHe-abc.js",
+      ],
     };
 
     let failNamesDb = true;
@@ -104,37 +200,43 @@ describe("offlinePack background warming & readiness", () => {
       const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
       requestedUrls.push(url);
       if (url === OFFLINE_PACK_MANIFEST_URL) {
-        return new Response(JSON.stringify(manifest), {
+        const res = new Response(JSON.stringify(manifest), {
           status: 200,
           headers: { "Content-Type": "application/json" },
         });
+        cacheInBucket(buckets, routeUrlToWorkboxBucket(url), url, res);
+        return res;
       }
       if (url === "/assets/names-db-abc.js" && failNamesDb) {
         throw new Error("Simulated transient network failure");
       }
-      return new Response("ok", { status: 200 });
+      const res = new Response("ok", { status: 200 });
+      cacheInBucket(buckets, routeUrlToWorkboxBucket(url), url, res);
+      return res;
     });
 
-    // First attempt: 1 asset fails -> no unhandled rejection, pack remains incomplete
+    // First attempt: 1 asset fails -> no unhandled rejection, pack remains incomplete, zero legacy cache writes
     const first = await warmOfflinePack({
       isOnline: () => true,
       isSaveData: () => false,
       cacheStorage: storage,
-      serviceWorker: null,
+      serviceWorker: createControllingServiceWorker(),
       fetchFn,
+      locale: "he",
+      country: "IL",
     });
 
     expect(first.ready).toBe(false);
     expect(first.skipped).toBe(false);
-    expect(first.fetchedCount).toBe(2);
+    expect(first.fetchedCount).toBe(3);
     expect(first.failedCount).toBe(1);
-    await expect(checkOfflinePackReadiness({ cacheStorage: storage })).resolves.toBe(false);
+    expect(openSpy).not.toHaveBeenCalled();
+    expect(buckets.has(LEGACY_OFFLINE_PACK_CACHE_NAME)).toBe(false);
+    await expect(
+      checkOfflinePackReadiness("IL", { cacheStorage: storage, locale: "he" }),
+    ).resolves.toBe(false);
 
-    // Seed a stale asset entry to confirm pruning after successful completion
-    const bucket = buckets.get(OFFLINE_PACK_CACHE_NAME)!;
-    bucket.set("/assets/old-stale-chunk-xyz.js", new Response("stale", { status: 200 }));
-
-    // Second attempt: retries only the missing asset, commits manifest marker, and prunes stale entry
+    // Second attempt: retries only the missing asset via Workbox cache lookup
     failNamesDb = false;
     requestedUrls.length = 0;
 
@@ -142,38 +244,144 @@ describe("offlinePack background warming & readiness", () => {
       isOnline: () => true,
       isSaveData: () => false,
       cacheStorage: storage,
-      serviceWorker: null,
+      serviceWorker: createControllingServiceWorker(),
       fetchFn,
+      locale: "he",
+      country: "IL",
     });
 
     expect(second).toEqual({ ready: true, skipped: false, fetchedCount: 1, failedCount: 0 });
     expect(requestedUrls).toEqual([OFFLINE_PACK_MANIFEST_URL, "/assets/names-db-abc.js"]);
-    expect(bucket.has("/assets/old-stale-chunk-xyz.js")).toBe(false);
-    await expect(checkOfflinePackReadiness({ cacheStorage: storage })).resolves.toBe(true);
+    expect(openSpy).not.toHaveBeenCalled();
+    expect(buckets.has(LEGACY_OFFLINE_PACK_CACHE_NAME)).toBe(false);
+    await expect(
+      checkOfflinePackReadiness("IL", { cacheStorage: storage, locale: "he" }),
+    ).resolves.toBe(true);
   });
 
-  it("purges outdated namesis-offline-pack-* cache versions while keeping active and unrelated caches", async () => {
+  it("filters manifest URLs by active locale and country and fetches only delta URLs on context switch", async () => {
+    const manifestUrls = [
+      "/assets/sessionController-abc.js",
+      "/assets/lobby-abc.js",
+      "/assets/deferredHe-abc.js",
+      "/assets/deferredEn-abc.js",
+      "/assets/names-db-abc.js",
+      "/assets/names-db-il-abc.bin",
+    ];
+
+    expect(filterOfflinePackUrls(manifestUrls, { locale: "en", country: "US" })).toEqual([
+      "/assets/sessionController-abc.js",
+      "/assets/lobby-abc.js",
+      "/assets/deferredEn-abc.js",
+    ]);
+    expect(filterOfflinePackUrls(manifestUrls, { locale: "he", country: "IL" })).toEqual([
+      "/assets/sessionController-abc.js",
+      "/assets/lobby-abc.js",
+      "/assets/deferredHe-abc.js",
+      "/assets/names-db-abc.js",
+      "/assets/names-db-il-abc.bin",
+    ]);
+
+    const { storage, buckets } = createFakeCacheStorage();
+    const requestedUrls: string[] = [];
+    const fetchFn = vi.fn<typeof fetch>(async (input) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      requestedUrls.push(url);
+      if (url === OFFLINE_PACK_MANIFEST_URL) {
+        const res = new Response(JSON.stringify({ version: 1, urls: manifestUrls }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+        cacheInBucket(buckets, routeUrlToWorkboxBucket(url), url, res);
+        return res;
+      }
+      const res = new Response("ok", { status: 200 });
+      cacheInBucket(buckets, routeUrlToWorkboxBucket(url), url, res);
+      return res;
+    });
+
+    // 1. Warm in en + US -> skips deferredHe, IL names-db JS, and IL names-db binary
+    const enUsWarm = await warmOfflinePack({
+      isOnline: () => true,
+      isSaveData: () => false,
+      cacheStorage: storage,
+      serviceWorker: createControllingServiceWorker(),
+      fetchFn,
+      locale: "en",
+      country: "US",
+    });
+    expect(enUsWarm).toEqual({ ready: true, skipped: false, fetchedCount: 3, failedCount: 0 });
+    expect(requestedUrls).toEqual([
+      OFFLINE_PACK_MANIFEST_URL,
+      "/assets/sessionController-abc.js",
+      "/assets/lobby-abc.js",
+      "/assets/deferredEn-abc.js",
+    ]);
+    expect(buckets.has(LEGACY_OFFLINE_PACK_CACHE_NAME)).toBe(false);
+    expect(buckets.has(IL_NAMES_DB_CACHE_NAME)).toBe(false);
+
+    // 2. Switch to he + US -> delta warm fetches ONLY deferredHe
+    requestedUrls.length = 0;
+    const heUsWarm = await warmOfflinePack({
+      isOnline: () => true,
+      isSaveData: () => false,
+      cacheStorage: storage,
+      serviceWorker: createControllingServiceWorker(),
+      fetchFn,
+      locale: "he",
+      country: "US",
+    });
+    expect(heUsWarm).toEqual({ ready: true, skipped: false, fetchedCount: 1, failedCount: 0 });
+    expect(requestedUrls).toEqual([OFFLINE_PACK_MANIFEST_URL, "/assets/deferredHe-abc.js"]);
+
+    // 3. Switch to he + IL -> delta warm fetches ONLY IL names-db JS + binary
+    requestedUrls.length = 0;
+    const heIlWarm = await warmOfflinePack({
+      isOnline: () => true,
+      isSaveData: () => false,
+      cacheStorage: storage,
+      serviceWorker: createControllingServiceWorker(),
+      fetchFn,
+      locale: "he",
+      country: "IL",
+    });
+    expect(heIlWarm).toEqual({ ready: true, skipped: false, fetchedCount: 2, failedCount: 0 });
+    expect(requestedUrls).toEqual([
+      OFFLINE_PACK_MANIFEST_URL,
+      "/assets/names-db-abc.js",
+      "/assets/names-db-il-abc.bin",
+    ]);
+  });
+
+  it("purges all legacy namesis-offline-pack-* cache versions while keeping Workbox caches", async () => {
     const { storage, buckets } = createFakeCacheStorage();
     buckets.set("namesis-offline-pack-v0", new Map());
-    buckets.set("namesis-offline-pack-v1", new Map());
-    buckets.set("namesis-lazy-assets-v1", new Map());
+    buckets.set(LEGACY_OFFLINE_PACK_CACHE_NAME, new Map());
+    buckets.set(LAZY_ASSETS_CACHE_NAME, new Map());
+    buckets.set(MANIFEST_CACHE_NAME, new Map());
 
-    const deleted = await purgeOutdatedOfflinePackCaches(OFFLINE_PACK_CACHE_NAME, storage);
-    expect(deleted).toEqual(["namesis-offline-pack-v0"]);
+    const deleted = await purgeOutdatedOfflinePackCaches(storage);
+    expect(deleted).toEqual(["namesis-offline-pack-v0", LEGACY_OFFLINE_PACK_CACHE_NAME]);
     expect(buckets.has("namesis-offline-pack-v0")).toBe(false);
-    expect(buckets.has("namesis-offline-pack-v1")).toBe(true);
-    expect(buckets.has("namesis-lazy-assets-v1")).toBe(true);
+    expect(buckets.has(LEGACY_OFFLINE_PACK_CACHE_NAME)).toBe(false);
+    expect(buckets.has(LAZY_ASSETS_CACHE_NAME)).toBe(true);
+    expect(buckets.has(MANIFEST_CACHE_NAME)).toBe(true);
   });
 
-  it("checks offline pack readiness per country across CacheStorage and in-memory US datasets", async () => {
+  it("checks Workbox-only offline pack readiness per country and locale across CacheStorage and in-memory US datasets", async () => {
     const { storage, buckets } = createFakeCacheStorage();
     const manifest = {
       version: 1,
-      cacheName: OFFLINE_PACK_CACHE_NAME,
-      urls: ["/assets/sessionController-abc.js", "/assets/names-db-abc.js"],
+      urls: [
+        "/assets/sessionController-abc.js",
+        "/assets/deferredHe-abc.js",
+        "/assets/deferredEn-abc.js",
+        "/assets/names-db-abc.js",
+        "/assets/names-db-il-abc.bin",
+      ],
     };
     buckets.set(
-      OFFLINE_PACK_CACHE_NAME,
+      MANIFEST_CACHE_NAME,
       new Map([
         [
           OFFLINE_PACK_MANIFEST_URL,
@@ -182,17 +390,52 @@ describe("offlinePack background warming & readiness", () => {
             headers: { "Content-Type": "application/json" },
           }),
         ],
+      ]),
+    );
+    buckets.set(
+      LAZY_ASSETS_CACHE_NAME,
+      new Map([
         ["/assets/sessionController-abc.js", new Response("ok", { status: 200 })],
+        ["/assets/deferredHe-abc.js", new Response("ok", { status: 200 })],
+      ]),
+    );
+    buckets.set(
+      IL_NAMES_DB_CACHE_NAME,
+      new Map([
         ["/assets/names-db-abc.js", new Response("ok", { status: 200 })],
+        ["/assets/names-db-il-abc.bin", new Response("bin", { status: 200 })],
       ]),
     );
 
     __resetLoadedNamesDbForTests();
 
-    // Base IL pack complete, US cache absent and not in memory
-    await expect(checkOfflinePackReadiness("IL", { cacheStorage: storage })).resolves.toBe(true);
-    await expect(checkOfflinePackReadiness("US", { cacheStorage: storage })).resolves.toBe(false);
-    await expect(checkOfflinePackReadinessByCountry({ cacheStorage: storage })).resolves.toEqual({
+    // Hebrew IL pack complete in Workbox caches (no namesis-offline-pack-v1), US cache absent
+    await expect(
+      checkOfflinePackReadiness("IL", { cacheStorage: storage, locale: "he" }),
+    ).resolves.toBe(true);
+    await expect(
+      checkOfflinePackReadiness("US", { cacheStorage: storage, locale: "he" }),
+    ).resolves.toBe(false);
+    await expect(
+      checkOfflinePackReadinessByCountry({ cacheStorage: storage, locale: "he" }),
+    ).resolves.toEqual({
+      IL: true,
+      US: false,
+    });
+
+    // English requires deferredEn-abc.js -> not ready until deferredEn is warmed
+    await expect(
+      checkOfflinePackReadinessByCountry({ cacheStorage: storage, locale: "en" }),
+    ).resolves.toEqual({
+      IL: false,
+      US: false,
+    });
+    buckets
+      .get(LAZY_ASSETS_CACHE_NAME)
+      ?.set("/assets/deferredEn-abc.js", new Response("ok", { status: 200 }));
+    await expect(
+      checkOfflinePackReadinessByCountry({ cacheStorage: storage, locale: "en" }),
+    ).resolves.toEqual({
       IL: true,
       US: false,
     });
@@ -202,39 +445,66 @@ describe("offlinePack background warming & readiness", () => {
       US_NAMES_DB_CACHE_NAME,
       new Map([["/assets/names-db-us-chunk1.js", new Response("export {}", { status: 200 })]]),
     );
-    await expect(checkOfflinePackReadiness("US", { cacheStorage: storage })).resolves.toBe(false);
+    await expect(
+      checkOfflinePackReadiness("US", { cacheStorage: storage, locale: "he" }),
+    ).resolves.toBe(false);
 
     // Partial US cache: only .bin without JS chunk -> still false
     buckets.set(
       US_NAMES_DB_CACHE_NAME,
       new Map([["/assets/names-db-us-data1.bin", new Response("bin", { status: 200 })]]),
     );
-    await expect(checkOfflinePackReadiness("US", { cacheStorage: storage })).resolves.toBe(false);
+    await expect(
+      checkOfflinePackReadiness("US", { cacheStorage: storage, locale: "he" }),
+    ).resolves.toBe(false);
 
     // Complete US cache: both JS chunk and .bin present -> true
     buckets
       .get(US_NAMES_DB_CACHE_NAME)
       ?.set("/assets/names-db-us-chunk1.js", new Response("export {}", { status: 200 }));
-    await expect(checkOfflinePackReadiness("US", { cacheStorage: storage })).resolves.toBe(true);
-    await expect(checkOfflinePackReadinessByCountry({ cacheStorage: storage })).resolves.toEqual({
+    await expect(
+      checkOfflinePackReadiness("US", { cacheStorage: storage, locale: "he" }),
+    ).resolves.toBe(true);
+    await expect(
+      checkOfflinePackReadinessByCountry({ cacheStorage: storage, locale: "he" }),
+    ).resolves.toEqual({
       IL: true,
       US: true,
     });
 
-    // Empty US cache, but US dataset loaded in memory -> true
+    // Without IL dataset cached, US can still be ready while IL is false (e.g. en + US visit)
+    buckets.delete(IL_NAMES_DB_CACHE_NAME);
+    await expect(
+      checkOfflinePackReadinessByCountry({ cacheStorage: storage, locale: "en" }),
+    ).resolves.toEqual({
+      IL: false,
+      US: true,
+    });
+
+    // Empty US cache, but US dataset loaded in memory -> US true
     buckets.delete(US_NAMES_DB_CACHE_NAME);
     registerLoadedNamesDb("US", { James: 5000000 });
-    await expect(checkOfflinePackReadiness("US", { cacheStorage: storage })).resolves.toBe(true);
-    await expect(checkOfflinePackReadinessByCountry({ cacheStorage: storage })).resolves.toEqual({
-      IL: true,
+    await expect(
+      checkOfflinePackReadiness("US", { cacheStorage: storage, locale: "en" }),
+    ).resolves.toBe(true);
+    await expect(
+      checkOfflinePackReadinessByCountry({ cacheStorage: storage, locale: "en" }),
+    ).resolves.toEqual({
+      IL: false,
       US: true,
     });
 
-    // If base offline pack is missing, even loaded US returns false
-    buckets.delete(OFFLINE_PACK_CACHE_NAME);
-    await expect(checkOfflinePackReadiness("IL", { cacheStorage: storage })).resolves.toBe(false);
-    await expect(checkOfflinePackReadiness("US", { cacheStorage: storage })).resolves.toBe(false);
-    await expect(checkOfflinePackReadinessByCountry({ cacheStorage: storage })).resolves.toEqual({
+    // If cached manifest is missing, even loaded US returns false
+    buckets.delete(MANIFEST_CACHE_NAME);
+    await expect(
+      checkOfflinePackReadiness("IL", { cacheStorage: storage, locale: "he" }),
+    ).resolves.toBe(false);
+    await expect(
+      checkOfflinePackReadiness("US", { cacheStorage: storage, locale: "he" }),
+    ).resolves.toBe(false);
+    await expect(
+      checkOfflinePackReadinessByCountry({ cacheStorage: storage, locale: "he" }),
+    ).resolves.toEqual({
       IL: false,
       US: false,
     });
@@ -245,6 +515,9 @@ describe("offlinePack background warming & readiness", () => {
   it("falls back safely to false when CacheStorage inspection throws", async () => {
     const throwingStorage = {
       keys: async () => {
+        throw new Error("SecurityError: CacheStorage blocked");
+      },
+      match: async () => {
         throw new Error("SecurityError: CacheStorage blocked");
       },
     } as unknown as CacheStorage;

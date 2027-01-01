@@ -43,7 +43,8 @@ export function createIdlePrefetchController(deps: IdlePrefetchDeps): IdlePrefet
   let audioIdleCancel: (() => void) | null = null;
   let offlinePackIdleCancel: (() => void) | null = null;
   let offlinePackWarmInFlight = false;
-  let offlinePackWarmed = false;
+  let offlinePackRewarmRequested = false;
+  const warmedOfflinePackContexts = new Set<string>();
 
   const prefetchDeferredEnglishIfNeeded = (): void => {
     if (getLocale() !== "en" || isDeferredEnglishCatalogLoaded()) {
@@ -190,29 +191,40 @@ export function createIdlePrefetchController(deps: IdlePrefetchDeps): IdlePrefet
     };
   };
 
+  const getOfflinePackContextKey = (): string => `${getLocale()}:${deps.getSelectedHomeCountry()}`;
+
   const cancelOfflinePackIdleWarm = (): void => {
     offlinePackIdleCancel?.();
     offlinePackIdleCancel = null;
   };
 
   const scheduleOfflinePackIdleWarm = (): void => {
+    const contextKey = getOfflinePackContextKey();
     if (
       deps.isDisposed() ||
-      offlinePackIdleCancel ||
-      offlinePackWarmInFlight ||
-      offlinePackWarmed ||
+      warmedOfflinePackContexts.has(contextKey) ||
       !deps.isOnline() ||
       isSaveDataEnabled() ||
       typeof caches === "undefined"
     ) {
       return;
     }
+    if (offlinePackWarmInFlight) {
+      offlinePackRewarmRequested = true;
+      return;
+    }
+    if (offlinePackIdleCancel) {
+      return;
+    }
     const run = (): void => {
       offlinePackIdleCancel = null;
+      const activeLocale = getLocale();
+      const activeCountry = deps.getSelectedHomeCountry();
+      const runContextKey = `${activeLocale}:${activeCountry}`;
       if (
         deps.isDisposed() ||
         offlinePackWarmInFlight ||
-        offlinePackWarmed ||
+        warmedOfflinePackContexts.has(runContextKey) ||
         !deps.isOnline() ||
         isSaveDataEnabled()
       ) {
@@ -222,11 +234,13 @@ export function createIdlePrefetchController(deps: IdlePrefetchDeps): IdlePrefet
       void warmOfflinePack({
         isOnline: deps.isOnline,
         isDisposed: deps.isDisposed,
+        locale: activeLocale,
+        country: activeCountry,
       })
         .then((result) => {
           if (deps.isDisposed()) return;
           if (result.ready) {
-            offlinePackWarmed = true;
+            warmedOfflinePackContexts.add(runContextKey);
             deps.onOfflinePackReady?.(true);
           }
         })
@@ -235,6 +249,10 @@ export function createIdlePrefetchController(deps: IdlePrefetchDeps): IdlePrefet
         })
         .finally(() => {
           offlinePackWarmInFlight = false;
+          if (offlinePackRewarmRequested && !deps.isDisposed()) {
+            offlinePackRewarmRequested = false;
+            scheduleOfflinePackIdleWarm();
+          }
         });
     };
     const ric = window.requestIdleCallback;

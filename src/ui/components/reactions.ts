@@ -340,7 +340,7 @@ export function createReactionOverlay(): ReactionOverlayHandle {
         "div",
         {
           className: [
-            "reaction-reduced-chip inline-flex items-center gap-1.5 rounded-full border bg-[#1a1d38]/90 px-2.5 py-1 shadow-lg backdrop-blur-md",
+            "reaction-reduced-chip inline-flex items-center gap-1.5 rounded-full border bg-[#1a1d38]/95 px-2.5 py-1 shadow-lg",
             borderClass,
           ].join(" "),
           dataset: {
@@ -367,7 +367,7 @@ export function createReactionOverlay(): ReactionOverlayHandle {
       "div",
       {
         className: [
-          "reaction-bubble absolute flex items-center gap-1.5 rounded-full border bg-[#1a1d38]/85 px-2.5 py-1 shadow-lg backdrop-blur-md",
+          "reaction-bubble absolute flex items-center gap-1.5 rounded-full border bg-[#1a1d38]/95 px-2.5 py-1 shadow-lg",
           borderClass,
         ].join(" "),
         dataset: {
