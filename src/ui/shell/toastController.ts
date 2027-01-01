@@ -189,11 +189,11 @@ export function createToastController(
   const syncBottomOffset = (mountedInModal: boolean): void => {
     let barHeight = 0;
     if (!mountedInModal) {
-      const startBar = root.querySelector<HTMLElement>("#lobby-start-bar");
-      if (startBar && !startBar.hidden) {
-        const computed = window.getComputedStyle(startBar);
+      const stickyBar = root.querySelector<HTMLElement>("#lobby-start-bar, #results-action-bar");
+      if (stickyBar && !stickyBar.hidden) {
+        const computed = window.getComputedStyle(stickyBar);
         if (computed.display !== "none" && computed.visibility !== "hidden") {
-          barHeight = startBar.getBoundingClientRect().height || startBar.offsetHeight;
+          barHeight = stickyBar.getBoundingClientRect().height || stickyBar.offsetHeight;
         }
       }
     }

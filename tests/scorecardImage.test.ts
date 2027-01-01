@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createRoomState } from "@/engine/room";
+import { computeTeamPodium } from "@/engine/scoring";
 import {
   isDeferredEnglishCatalogLoaded,
   isEnglishCatalogLoaded,
@@ -16,6 +17,7 @@ import {
   SCORECARD_HEIGHT,
   SCORECARD_WIDTH,
 } from "@/ui/share/scorecardModel";
+import { formatShareSummary } from "@/ui/share/shareSummary";
 
 vi.mock("canvas-confetti", () => ({ default: vi.fn() }));
 
@@ -791,5 +793,375 @@ describe("Podium & Daily Summary modal scorecard share UI", () => {
     });
     expect(button.getAttribute("aria-busy")).toBeNull();
     expect(button.textContent).toContain("Share Scorecard Image");
+  });
+});
+
+function createSampleTeamRoom(options?: { squadCount?: 2 | 3; tiedFirst?: boolean }) {
+  const squadCount = options?.squadCount ?? 3;
+  const tiedFirst = options?.tiedFirst ?? false;
+  const room = createRoomState("TEAM9", { roundsCount: 5, teamMode: true, country: "IL" });
+  room.phase = "podium";
+  room.round = 5;
+  room.teams = {
+    t1: { id: "t1", name: "Crimson Foxes", color: "crimson" },
+    t2: { id: "t2", name: "Cobalt Storm", color: "cobalt" },
+    ...(squadCount === 3 ? { t3: { id: "t3", name: "Emerald Owls", color: "emerald" } } : {}),
+  };
+  room.players = {
+    p1: {
+      id: "p1",
+      nickname: "Maya",
+      score: 480,
+      isBot: false,
+      isHost: true,
+      connected: true,
+      joinedMidRound: false,
+      streak: 4,
+      validRounds: 5,
+      firstPlaceCount: 3,
+      bestRarityCount: 19,
+      teamId: "t1",
+    },
+    p2: {
+      id: "p2",
+      nickname: "Liam",
+      score: 360,
+      isBot: false,
+      isHost: false,
+      connected: true,
+      joinedMidRound: false,
+      streak: 2,
+      validRounds: 5,
+      firstPlaceCount: 1,
+      bestRarityCount: 85,
+      teamId: "t1",
+    },
+    p3: {
+      id: "p3",
+      nickname: "Daniel",
+      score: tiedFirst ? 480 : 410,
+      isBot: false,
+      isHost: false,
+      connected: true,
+      joinedMidRound: false,
+      streak: 2,
+      validRounds: 5,
+      firstPlaceCount: tiedFirst ? 3 : 1,
+      bestRarityCount: tiedFirst ? 19 : 54,
+      teamId: "t2",
+    },
+    p4: {
+      id: "p4",
+      nickname: "Noa",
+      score: tiedFirst ? 360 : 330,
+      isBot: false,
+      isHost: false,
+      connected: true,
+      joinedMidRound: false,
+      streak: 1,
+      validRounds: 4,
+      firstPlaceCount: tiedFirst ? 1 : 0,
+      bestRarityCount: tiedFirst ? 85 : 140,
+      teamId: "t2",
+    },
+    ...(squadCount === 3
+      ? {
+          p5: {
+            id: "p5",
+            nickname: "Omer",
+            score: 310,
+            isBot: false,
+            isHost: false,
+            connected: true,
+            joinedMidRound: false,
+            streak: 1,
+            validRounds: 4,
+            firstPlaceCount: 0,
+            bestRarityCount: 210,
+            teamId: "t3",
+          },
+        }
+      : {}),
+  };
+  room.rarestOverall = {
+    name: "זוהר",
+    count: 19,
+    nickname: "Maya",
+    playerId: "p1",
+    round: 3,
+  };
+  return room;
+}
+
+describe("Team Mode share summaries and scorecards", () => {
+  beforeEach(() => {
+    resetI18nForTests();
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    resetI18nForTests();
+  });
+
+  it("formats Team Mode share summaries in English and Hebrew with ranked squads, average points, MVP, rarest name, and sanitized URL", () => {
+    const room = createSampleTeamRoom();
+    const expectedPodium = computeTeamPodium(room.teams!, Object.values(room.players), {
+      roundResults: room.roundResults,
+      calibration: "IL",
+    });
+
+    const enSummary = formatShareSummary(
+      room,
+      "https://namesis.netlify.app/?room=TEAM9&token=secret#frag",
+      { locale: "en" },
+      "IL",
+      "en",
+    );
+    expect(enSummary).toContain("🏆 Namesis — Team Mode Summary!");
+    expect(enSummary).toContain(
+      `🥇 #1: ${expectedPodium[0]!.team.name} (${expectedPodium[0]!.averageScore} avg pts)`,
+    );
+    expect(enSummary).toContain(
+      `🥈 #2: ${expectedPodium[1]!.team.name} (${expectedPodium[1]!.averageScore} avg pts)`,
+    );
+    expect(enSummary).toContain(
+      `🥉 #3: ${expectedPodium[2]!.team.name} (${expectedPodium[2]!.averageScore} avg pts)`,
+    );
+    expect(enSummary).toContain("⭐ MVP: Maya (480 pts)");
+    expect(enSummary).toContain('💎 Rarest name: "זוהר"');
+    expect(enSummary).toContain("https://namesis.netlify.app/?lang=en");
+    expect(enSummary).not.toContain("TEAM9");
+    expect(enSummary).not.toContain("secret");
+
+    const heSummary = formatShareSummary(
+      room,
+      "https://namesis.netlify.app/?room=TEAM9&token=secret",
+      { locale: "he" },
+      "IL",
+      "he",
+    );
+    expect(heSummary).toContain("🏆 Namesis — סיכום משחק קבוצתי!");
+    expect(heSummary).toContain("🥇 מקום 1: Crimson Foxes (420 נק׳ ממוצע)");
+    expect(heSummary).toContain("🥈 מקום 2: Cobalt Storm (370 נק׳ ממוצע)");
+    expect(heSummary).toContain("🥉 מקום 3: Emerald Owls (310 נק׳ ממוצע)");
+    expect(heSummary).toContain("⭐ מצטיין/ת המשחק: Maya (480 נק׳)");
+    expect(heSummary).toContain('💎 השם הכי נדיר: "זוהר"');
+    expect(heSummary).toContain("https://namesis.netlify.app/");
+    expect(heSummary).not.toContain("TEAM9");
+    expect(heSummary).not.toContain("secret");
+  });
+
+  it("builds Team Mode ScorecardModel in English (fallback & loaded) and Hebrew with squad color metadata and MVP callout", async () => {
+    const room = createSampleTeamRoom();
+
+    // 1. English with deferred catalog unloaded (EN_FALLBACK_STRINGS)
+    resetI18nForTests({ clearCatalogCache: true, clearExtraHeCatalog: true });
+    await setLocale("en", { persist: false, includeDeferred: false });
+    expect(isDeferredEnglishCatalogLoaded()).toBe(false);
+
+    const enFallback = buildRoomScorecardModel(
+      room,
+      "https://namesis.netlify.app/?room=TEAM9",
+      { locale: "en" },
+      "IL",
+      "en",
+    );
+    expect(enFallback.kind).toBe("party");
+    expect(enFallback.isTeamMode).toBe(true);
+    expect(enFallback.dir).toBe("ltr");
+    expect(enFallback.badge).toBe("Team Mode • 5 rounds");
+    expect(enFallback.title).toBe("Team Winners Podium!");
+    expect(enFallback.teamMvpLine).toBe("MVP: Maya (480 pts)");
+    expect(enFallback.filename).toBe("namesis-team-scorecard.png");
+    expect(enFallback.shareTitle).toBe("Namesis — Team Mode Summary!");
+    expect(enFallback.podium).toEqual([
+      {
+        rank: 1,
+        nickname: "Crimson Foxes",
+        score: 420,
+        scoreLabel: "420 avg pts",
+        initial: "C",
+        teamColor: "crimson",
+      },
+      {
+        rank: 2,
+        nickname: "Cobalt Storm",
+        score: 370,
+        scoreLabel: "370 avg pts",
+        initial: "C",
+        teamColor: "cobalt",
+      },
+      {
+        rank: 3,
+        nickname: "Emerald Owls",
+        score: 310,
+        scoreLabel: "310 avg pts",
+        initial: "E",
+        teamColor: "emerald",
+      },
+    ]);
+    expect(enFallback.shareText).toContain("🏆 Namesis — Team Mode Summary!");
+    expect(enFallback.displayUrl).toBe("namesis.netlify.app");
+    expect(JSON.stringify(enFallback)).not.toMatch(/\bscorecard\.(?!png\b)\w+/);
+    expect(JSON.stringify(enFallback)).not.toMatch(/\bpodium\.\w+/);
+
+    // 2. English with deferred catalog loaded
+    await setLocale("en", { persist: false, includeDeferred: true });
+    const enLoaded = buildRoomScorecardModel(
+      room,
+      "https://namesis.netlify.app/?room=TEAM9",
+      { locale: "en" },
+      "IL",
+      "en",
+    );
+    expect(enLoaded.title).toBe("Team Winners Podium!");
+    expect(enLoaded.teamMvpLine).toBe("MVP: Maya (480 pts)");
+
+    // 3. Hebrew RTL
+    await setLocale("he", { persist: false, includeDeferred: true });
+    const heModel = buildRoomScorecardModel(
+      room,
+      "https://namesis.netlify.app/?room=TEAM9",
+      { locale: "he" },
+      "IL",
+      "he",
+    );
+    expect(heModel.dir).toBe("rtl");
+    expect(heModel.isTeamMode).toBe(true);
+    expect(heModel.badge).toBe("משחק קבוצות • 5 סיבובים");
+    expect(heModel.title).toBe("פודיום הקבוצות!");
+    expect(heModel.podium[0]?.scoreLabel).toBe("420 נק׳ ממוצע");
+    expect(heModel.teamMvpLine).toBe("מצטיין/ת המשחק: Maya (480 נק׳)");
+    expect(heModel.shareTitle).toBe("Namesis — סיכום משחק קבוצתי!");
+  });
+
+  it("preserves tied squad ranks from computeTeamPodium in both text summaries and scorecard models", () => {
+    const tiedRoom = createSampleTeamRoom({ squadCount: 3, tiedFirst: true });
+
+    const summary = formatShareSummary(
+      tiedRoom,
+      "https://namesis.netlify.app",
+      { locale: "en" },
+      "IL",
+      "en",
+    );
+    expect(summary).toContain("🥇 #1: Cobalt Storm (420 avg pts)");
+    expect(summary).toContain("🥇 #1: Crimson Foxes (420 avg pts)");
+    expect(summary).toContain("🥉 #3: Emerald Owls (310 avg pts)");
+
+    const model = buildRoomScorecardModel(
+      tiedRoom,
+      "https://namesis.netlify.app",
+      { locale: "en" },
+      "IL",
+      "en",
+    );
+    expect(model.podium.map((p) => p.rank)).toEqual([1, 1, 3]);
+    expect(model.podium.map((p) => p.nickname)).toEqual([
+      "Cobalt Storm",
+      "Crimson Foxes",
+      "Emerald Owls",
+    ]);
+  });
+
+  it("renders 2-squad and 3-squad Team Mode scorecards in LTR and RTL and truncates long custom squad names safely", () => {
+    const twoSquadRoom = createSampleTeamRoom({ squadCount: 2 });
+    twoSquadRoom.teams!.t1!.name = "Ultra Long Championship Squad Name Beyond Card Width";
+
+    const enTwoModel = buildRoomScorecardModel(
+      twoSquadRoom,
+      "https://namesis.netlify.app",
+      { locale: "en" },
+      "IL",
+      "en",
+    );
+    const enTwoRecorder = createMockCanvasContext();
+    drawScorecardToCanvas(enTwoRecorder.ctx, enTwoModel, SCORECARD_WIDTH, SCORECARD_HEIGHT);
+    expect(enTwoRecorder.directions).toContain("ltr");
+    expect(enTwoRecorder.directions).not.toContain("rtl");
+    expect(enTwoRecorder.texts).toContain("Team Winners Podium!");
+    expect(enTwoRecorder.texts).toContain("MVP: Maya (480 pts)");
+    expect(enTwoRecorder.texts.some((t) => t.endsWith("…"))).toBe(true);
+
+    const threeSquadRoom = createSampleTeamRoom({ squadCount: 3 });
+    const heThreeModel = buildRoomScorecardModel(
+      threeSquadRoom,
+      "https://namesis.netlify.app",
+      { locale: "he" },
+      "IL",
+      "he",
+    );
+    const heThreeRecorder = createMockCanvasContext();
+    drawScorecardToCanvas(heThreeRecorder.ctx, heThreeModel, SCORECARD_WIDTH, SCORECARD_HEIGHT);
+    expect(heThreeRecorder.directions).toContain("rtl");
+    expect(heThreeRecorder.texts).toContain("פודיום הקבוצות!");
+    expect(heThreeRecorder.texts).toContain("מצטיין/ת המשחק: Maya (480 נק׳)");
+    expect(heThreeRecorder.texts).toContain("420 נק׳ ממוצע");
+  });
+
+  it("falls back to individual Party rankings when room.teams is empty and leaves Solo and Daily Challenge unchanged", () => {
+    const emptyTeamsRoom = createSampleTeamRoom();
+    emptyTeamsRoom.teams = {};
+
+    const fallbackSummary = formatShareSummary(
+      emptyTeamsRoom,
+      "https://namesis.netlify.app",
+      { locale: "en" },
+      "IL",
+      "en",
+    );
+    expect(fallbackSummary).toContain("🏆 Namesis — Game Summary!");
+    expect(fallbackSummary).toContain("🥇 #1: Maya (480 pts)");
+    expect(fallbackSummary).not.toContain("avg pts");
+
+    const fallbackModel = buildRoomScorecardModel(
+      emptyTeamsRoom,
+      "https://namesis.netlify.app",
+      { locale: "en" },
+      "IL",
+      "en",
+    );
+    expect(fallbackModel.isTeamMode).toBeUndefined();
+    expect(fallbackModel.title).toBe("Winners Podium!");
+    expect(fallbackModel.podium[0]?.nickname).toBe("Maya");
+    expect(fallbackModel.podium[0]?.teamColor).toBeUndefined();
+    expect(fallbackModel.teamMvpLine).toBeUndefined();
+    expect(fallbackModel.filename).toBe("namesis-scorecard.png");
+
+    // Solo Mode ignores teamMode even when room.teams is populated
+    const soloRoom = createSampleTeamRoom();
+    const soloModel = buildRoomScorecardModel(
+      soloRoom,
+      "https://namesis.netlify.app",
+      { soloMode: true, soloPlayerId: "p1", locale: "en" },
+      "IL",
+      "en",
+    );
+    expect(soloModel.kind).toBe("solo");
+    expect(soloModel.isTeamMode).toBeUndefined();
+    expect(soloModel.shareText).toContain("🏆 Namesis — Solo Challenge!");
+
+    // Daily Challenge ignores teamMode even when room.teams is populated
+    const dailyModel = buildRoomScorecardModel(
+      soloRoom,
+      "https://namesis.netlify.app/?daily=2026-12-29",
+      {
+        soloMode: true,
+        soloPlayerId: "p1",
+        dailyChallenge: {
+          puzzleNumber: 42,
+          streak: 3,
+          rounds: ["legendary", "very_rare", "rare", "familiar", "miss"],
+          score: 430,
+          rank: 1,
+        },
+        locale: "en",
+      },
+      "IL",
+      "en",
+    );
+    expect(dailyModel.kind).toBe("daily");
+    expect(dailyModel.isTeamMode).toBeUndefined();
+    expect(dailyModel.shareText).toContain("Namesis #42 📅");
   });
 });

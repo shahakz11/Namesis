@@ -146,7 +146,17 @@ export interface HostPromotionPayload {
   };
   readonly playerSubmissions: Record<string, unknown>;
   readonly senderToPlayer: Record<string, string>;
+  readonly demotedPlayerId?: string;
+  readonly demotedReconnectToken?: string;
 }
+
+export type HostTransferResult =
+  | {
+      readonly ok: true;
+      readonly demotedPlayerId?: string;
+      readonly demotedReconnectToken?: string;
+    }
+  | { readonly ok: false };
 
 export type TransportDiagnosticEvent =
   | (TransportDiagnosticBase & {

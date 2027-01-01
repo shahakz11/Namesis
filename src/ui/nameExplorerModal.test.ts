@@ -642,6 +642,142 @@ describe("Name Explorer modal", () => {
       vi.useRealTimers();
     }
   });
+
+  it("uses type=text with search hints, toggles custom clear button with localized aria-label, and resets bidi/focus/suggestions on clear", async () => {
+    await setLocale("en");
+    const handle = openNameExplorerModal(root, {
+      country: "IL",
+      loadDatabase: async (country) => MOCK_DBS[country],
+      insightsLoader: async (rawName, country) => {
+        const count = MOCK_DBS[country].getCountForKey(rawName) ?? 0;
+        return count > 0 ? buildMockInsights(rawName, country, count) : null;
+      },
+    });
+    await flushMicrotasks();
+
+    const searchInput = handle.element.querySelector<HTMLInputElement>("#inp-name-explorer-search");
+    const clearBtn = handle.element.querySelector<HTMLButtonElement>("#btn-name-explorer-clear");
+    expect(searchInput).not.toBeNull();
+    expect(clearBtn).not.toBeNull();
+
+    expect(searchInput?.type).toBe("text");
+    expect(searchInput?.getAttribute("inputmode")).toBe("search");
+    expect(searchInput?.getAttribute("enterkeyhint")).toBe("search");
+    expect(searchInput?.className).toContain("ps-10");
+    expect(searchInput?.className).toContain("pe-11");
+
+    expect(clearBtn?.className).toContain("end-1");
+    expect(clearBtn?.className).toContain("min-h-[44px]");
+    expect(clearBtn?.className).toContain("min-w-[44px]");
+    expect(clearBtn?.getAttribute("aria-label")).toBe(t("modals.explorer.clearSearchAria"));
+    expect(clearBtn?.hidden).toBe(true);
+
+    // Empty input follows EN UI locale direction
+    expect(searchInput?.getAttribute("dir")).toBe("ltr");
+    expect(searchInput?.getAttribute("lang")).toBe("en");
+
+    // Typing Hebrew switches input direction to IL script and reveals custom clear button
+    if (searchInput) {
+      searchInput.value = "נועם";
+      searchInput.dispatchEvent(new Event("input", { bubbles: true }));
+    }
+    expect(searchInput?.getAttribute("dir")).toBe("rtl");
+    expect(searchInput?.getAttribute("lang")).toBe("he");
+    expect(clearBtn?.hidden).toBe(false);
+
+    // Activating custom clear button empties input, resets bidi to UI locale, focuses input, and restores default suggestions
+    clearBtn?.click();
+    expect(searchInput?.value).toBe("");
+    expect(searchInput?.getAttribute("dir")).toBe("ltr");
+    expect(searchInput?.getAttribute("lang")).toBe("en");
+    expect(clearBtn?.hidden).toBe(true);
+    expect(document.activeElement).toBe(searchInput);
+    expect(handle.element.querySelectorAll("[data-explorer-suggestion]")).toHaveLength(8);
+
+    handle.close();
+
+    // Verify Hebrew UI localized aria-label with US dataset
+    await setLocale("he");
+    const heHandle = openNameExplorerModal(root, {
+      country: "US",
+      loadDatabase: async (country) => MOCK_DBS[country],
+      insightsLoader: async () => null,
+    });
+    await flushMicrotasks();
+    const heClearBtn = heHandle.element.querySelector<HTMLButtonElement>(
+      "#btn-name-explorer-clear",
+    );
+    expect(heClearBtn?.getAttribute("aria-label")).toBe(t("modals.explorer.clearSearchAria"));
+    expect(heClearBtn?.getAttribute("aria-label")).toBe("ניקוי חיפוש");
+    heHandle.close();
+  });
+
+  it("hides stale insights card on zero-match query, renders compact empty-state card with Clear search and Surprise me, and closes on Escape with typed text", async () => {
+    await setLocale("en");
+    const handle = openNameExplorerModal(root, {
+      country: "IL",
+      loadDatabase: async (country) => MOCK_DBS[country],
+      insightsLoader: async (rawName, country) => {
+        const count = MOCK_DBS[country].getCountForKey(rawName) ?? 0;
+        return count > 0 ? buildMockInsights(rawName, country, count) : null;
+      },
+      random: () => 0.25,
+    });
+    await flushMicrotasks();
+
+    const searchInput = handle.element.querySelector<HTMLInputElement>("#inp-name-explorer-search");
+    const insightsSlot = handle.element.querySelector<HTMLElement>("#name-explorer-insights-slot");
+    expect(insightsSlot?.hidden).toBe(false);
+    expect(handle.element.querySelector("#name-explorer-insights-card")).not.toBeNull();
+
+    // Typing a zero-match query hides stale insights card and renders compact empty-state card
+    if (searchInput) {
+      searchInput.value = "zzzznotaname999";
+      searchInput.dispatchEvent(new Event("input", { bubbles: true }));
+    }
+    expect(insightsSlot?.hidden).toBe(true);
+    expect(handle.element.querySelector("#name-explorer-empty-state")).not.toBeNull();
+    expect(handle.element.querySelector("#name-explorer-no-matches")?.textContent).toBe(
+      t("modals.explorer.noMatches"),
+    );
+
+    const emptyClearBtn = handle.element.querySelector<HTMLButtonElement>(
+      "#btn-name-explorer-empty-clear",
+    );
+    const emptySurpriseBtn = handle.element.querySelector<HTMLButtonElement>(
+      "#btn-name-explorer-empty-surprise",
+    );
+    expect(emptyClearBtn).not.toBeNull();
+    expect(emptySurpriseBtn).not.toBeNull();
+
+    // Clicking empty-state Clear search restores input focus, default suggestions, and insights card
+    emptyClearBtn?.click();
+    expect(searchInput?.value).toBe("");
+    expect(document.activeElement).toBe(searchInput);
+    expect(insightsSlot?.hidden).toBe(false);
+    expect(handle.element.querySelector("#name-explorer-empty-state")).toBeNull();
+    expect(handle.element.querySelectorAll("[data-explorer-suggestion]")).toHaveLength(8);
+
+    // Re-enter zero-match state and click empty-state Surprise me -> picks a name and restores insights card
+    if (searchInput) {
+      searchInput.value = "zzzznotaname999";
+      searchInput.dispatchEvent(new Event("input", { bubbles: true }));
+    }
+    expect(insightsSlot?.hidden).toBe(true);
+    handle.element.querySelector<HTMLButtonElement>("#btn-name-explorer-empty-surprise")?.click();
+    await flushMicrotasks();
+
+    expect(searchInput?.value).not.toBe("zzzznotaname999");
+    expect(searchInput?.value.length).toBeGreaterThan(0);
+    expect(insightsSlot?.hidden).toBe(false);
+    expect(handle.element.querySelector("#name-explorer-empty-state")).toBeNull();
+
+    // With non-empty text and focus in search input (and picker closed), cancel event closes the modal
+    searchInput?.focus();
+    const cancelEvent = new Event("cancel", { cancelable: true });
+    handle.element.dispatchEvent(cancelEvent);
+    expect(root.querySelector("#name-explorer-modal")).toBeNull();
+  });
 });
 
 describe("Daily Summary clickable answers and Home/Header integration", () => {

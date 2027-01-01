@@ -1,5 +1,6 @@
 // @vitest-environment node
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { isReservedLocalPlayerId, isValidReconnectToken } from "../shared/clientPrimitives";
 import handler, {
   HOST_FAILOVER_GRACE_MS,
   listMemoryStoreKeysForTests,
@@ -453,5 +454,139 @@ describe("relay host failover & manual transfer", () => {
     const promo = specPoll.data["hostPromotion"] as Record<string, unknown>;
     expect(promo).toBeTruthy();
     expect(promo["promotedPlayerId"]).toBe("p-spec");
+    expect(promo["demotedPlayerId"]).toBeUndefined();
+    expect(promo["demotedReconnectToken"]).toBeUndefined();
+  });
+
+  it("mints a non-reserved demotedPlayerId and one-time demotedReconnectToken on manual host_transfer and delivers identical credentials to promoted host", async () => {
+    const code = "DMT01";
+    const oldToken = "host-token-dmt01-secret";
+    const { guestsByPlayerId } = await setupRoomWithGuests(
+      code,
+      oldToken,
+      [
+        { senderId: "s-1", playerId: "p-1", nickname: "Maya", connected: true },
+        { senderId: "s-2", playerId: "p-2", nickname: "Dan", connected: true },
+      ],
+      { phase: "input", round: 2 },
+    );
+
+    const xferRes = await post({
+      action: "host_transfer",
+      code,
+      hostToken: oldToken,
+      targetPlayerId: "p-2",
+    });
+    expect(xferRes.status).toBe(200);
+    expect(xferRes.data["ok"]).toBe(true);
+    const demotedPlayerId = xferRes.data["demotedPlayerId"];
+    const demotedReconnectToken = xferRes.data["demotedReconnectToken"];
+    expect(typeof demotedPlayerId).toBe("string");
+    expect(isReservedLocalPlayerId(String(demotedPlayerId))).toBe(false);
+    expect(demotedPlayerId).not.toBe("p-2");
+    expect(isValidReconnectToken(demotedReconnectToken)).toBe(true);
+
+    const danPoll = await post({
+      action: "client_poll",
+      code,
+      senderId: guestsByPlayerId["p-2"]!.senderId,
+      clientToken: guestsByPlayerId["p-2"]!.clientToken,
+    });
+    expect(danPoll.status).toBe(200);
+    const promo = danPoll.data["hostPromotion"] as Record<string, unknown>;
+    expect(promo["promotedPlayerId"]).toBe("p-2");
+    expect(promo["demotedPlayerId"]).toBe(demotedPlayerId);
+    expect(promo["demotedReconnectToken"]).toBe(demotedReconnectToken);
+
+    // Subsequent host_transfer from previously promoted host preserves their non-reserved player ID ("p-2")
+    const secondHostToken = String(promo["hostToken"]);
+    const secondBroadcast = await post({
+      action: "host_broadcast",
+      code,
+      hostToken: secondHostToken,
+      baseRoom: {
+        code,
+        phase: "input",
+        round: 2,
+        version: 3,
+        players: {
+          "p-2": {
+            id: "p-2",
+            nickname: "Dan",
+            isHost: true,
+            isBot: false,
+            connected: true,
+            score: 85,
+            streak: 2,
+          },
+          "p-1": {
+            id: "p-1",
+            nickname: "Maya",
+            isHost: false,
+            isBot: false,
+            connected: true,
+            score: 90,
+            streak: 1,
+          },
+        },
+        spectators: {},
+        submissions: {},
+        submittedPlayerIds: [],
+        settings: { hostPlays: true, country: "IL", roundsCount: 5, roundDurationSec: 45 },
+      },
+      playerCurrentSubmissions: {},
+      senderToPlayerId: { "s-1": "p-1" },
+      serverNow: Date.now(),
+    });
+    expect(secondBroadcast.status).toBe(200);
+
+    const secondXfer = await post({
+      action: "host_transfer",
+      code,
+      hostToken: secondHostToken,
+      targetPlayerId: "p-1",
+    });
+    expect(secondXfer.status).toBe(200);
+    expect(secondXfer.data["demotedPlayerId"]).toBe("p-2");
+    expect(isValidReconnectToken(secondXfer.data["demotedReconnectToken"])).toBe(true);
+    expect(secondXfer.data["demotedReconnectToken"]).not.toBe(demotedReconnectToken);
+
+    const mayaPoll = await post({
+      action: "client_poll",
+      code,
+      senderId: guestsByPlayerId["p-1"]!.senderId,
+      clientToken: guestsByPlayerId["p-1"]!.clientToken,
+    });
+    const secondPromo = mayaPoll.data["hostPromotion"] as Record<string, unknown>;
+    expect(secondPromo["demotedPlayerId"]).toBe("p-2");
+    expect(secondPromo["demotedReconnectToken"]).toBe(secondXfer.data["demotedReconnectToken"]);
+  });
+
+  it("does not emit demotion credentials on host_leave or host_close", async () => {
+    const code = "LVE02";
+    const hostToken = "host-token-lve02-secret";
+    const { guestsByPlayerId } = await setupRoomWithGuests(code, hostToken, [
+      { senderId: "s-maya", playerId: "p-maya", nickname: "Maya", connected: true },
+    ]);
+
+    const leaveRes = await post({
+      action: "host_leave",
+      code,
+      hostToken,
+    });
+    expect(leaveRes.status).toBe(200);
+    expect(leaveRes.data["demotedPlayerId"]).toBeUndefined();
+    expect(leaveRes.data["demotedReconnectToken"]).toBeUndefined();
+
+    const mayaPoll = await post({
+      action: "client_poll",
+      code,
+      senderId: guestsByPlayerId["p-maya"]!.senderId,
+      clientToken: guestsByPlayerId["p-maya"]!.clientToken,
+    });
+    const promo = mayaPoll.data["hostPromotion"] as Record<string, unknown>;
+    expect(promo["promotedPlayerId"]).toBe("p-maya");
+    expect(promo["demotedPlayerId"]).toBeUndefined();
+    expect(promo["demotedReconnectToken"]).toBeUndefined();
   });
 });

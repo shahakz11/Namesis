@@ -233,7 +233,10 @@ export const deferredModalsHe = {
   "modals.explorer.offlineDatasetError":
     "אין אינטרנט — מאגר השמות של {country} עדיין לא שמור באופליין. מאגר {fallback} שמור ומוכן לחקר שמות.",
   "modals.explorer.retryBtn": "נסו שוב",
+  "modals.explorer.clearSearchAria": "ניקוי חיפוש",
+  "modals.explorer.clearSearchBtn": "ניקוי חיפוש",
   "modals.explorer.noMatches": "לא נמצאו שמות תואמים במאגר.",
+  "modals.explorer.noMatchesHint": "נסו איות אחר, נקו את החיפוש או גלו שם אקראי.",
   "modals.explorer.selectedAnnouncement": "נטענים נתונים עבור {name}",
   "modals.daily.inspectNameHint": "צפייה בנתוני השם בחקר השמות",
 

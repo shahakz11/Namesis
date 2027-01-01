@@ -5,7 +5,7 @@
  */
 
 import { Eye, QrCode, TriangleAlert } from "lucide";
-import { type AudioCue, resolveGameCountry } from "@/types";
+import { type AudioCue, isUntimedRound, resolveGameCountry } from "@/types";
 import { stopActiveConfetti } from "./confettiStop";
 import { icon } from "./dom";
 import { createBotScheduler } from "./session/botScheduler";
@@ -309,8 +309,17 @@ export function createSessionController(shell: AppShellContext): SessionControll
   const hasActiveRoomSession = (): boolean =>
     !services.isDisposed() && state.screen === "room" && state.room !== null;
 
+  const isActiveUntimedRound = (): boolean =>
+    Boolean(
+      state.room &&
+        isUntimedRound(state.room.settings, {
+          soloMode: state.isSoloSession,
+          dailyChallenge: state.activeDailyChallenge !== null,
+        }),
+    );
+
   const getActiveRoundTimerState = (): ActiveRoundTimerState | null => {
-    if (services.isDisposed() || state.screen !== "room" || !state.room) {
+    if (services.isDisposed() || state.screen !== "room" || !state.room || isActiveUntimedRound()) {
       return null;
     }
     return {
@@ -333,7 +342,8 @@ export function createSessionController(shell: AppShellContext): SessionControll
     state.isSoloSession &&
     state.activeDailyChallenge === null &&
     state.room.phase === "input" &&
-    !state.room.isFinalizingRound;
+    !state.room.isFinalizingRound &&
+    !isActiveUntimedRound();
 
   const pauseSoloRoundForModal = (): boolean => {
     if (!canAutoPauseSoloRound() || !state.room || state.room.isPaused) {

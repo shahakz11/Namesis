@@ -20,6 +20,8 @@ interface RevealSequencerOptions {
   cardByPlayerId: ReadonlyMap<string, { card: HTMLElement; result: RoundResult }>;
   ultraRareThreshold: number;
   postRevealSection: HTMLElement;
+  actionBar?: HTMLElement | null;
+  onPostRevealUnlocked?: () => void;
   getPostRevealTargets: () => ReadonlyArray<HTMLElement | null>;
   unlockInspectButtons: () => void;
   nextRoundBtn: HTMLButtonElement | null;
@@ -48,6 +50,7 @@ export function createRevealSequencer(options: RevealSequencerOptions): RevealSe
     cardByPlayerId,
     ultraRareThreshold,
     postRevealSection,
+    actionBar,
     nextRoundBtn,
     leaderboardCard,
   } = options;
@@ -95,12 +98,20 @@ export function createRevealSequencer(options: RevealSequencerOptions): RevealSe
     if (animate) {
       postRevealSection.classList.add("post-reveal-enter");
     }
+    if (actionBar) {
+      actionBar.hidden = false;
+      actionBar.removeAttribute("aria-hidden");
+      if (animate) {
+        actionBar.classList.add("post-reveal-enter");
+      }
+    }
     options.unlockInspectButtons();
     for (const section of options.getPostRevealTargets()) {
       if (!section) continue;
       section.classList.add("reveal-card-visible");
       section.removeAttribute("aria-hidden");
     }
+    options.onPostRevealUnlocked?.();
   };
 
   const finishReveal = (animate: boolean): void => {

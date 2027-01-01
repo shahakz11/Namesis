@@ -241,7 +241,11 @@ export const deferredModalsEn = {
   "modals.explorer.offlineDatasetError":
     "You're offline — the {country} dataset isn't cached yet. {fallback} is cached and ready to explore.",
   "modals.explorer.retryBtn": "Try again",
+  "modals.explorer.clearSearchAria": "Clear search",
+  "modals.explorer.clearSearchBtn": "Clear search",
   "modals.explorer.noMatches": "No matching names found in this dataset.",
+  "modals.explorer.noMatchesHint":
+    "Try a different spelling, clear your search, or explore a random name.",
   "modals.explorer.selectedAnnouncement": "Loading insights for {name}",
   "modals.daily.inspectNameHint": "View name insights in Name Explorer",
 

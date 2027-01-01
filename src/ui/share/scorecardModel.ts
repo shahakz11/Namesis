@@ -21,7 +21,7 @@ import {
   resolveSoloRarestName,
   resolveSoloStanding,
 } from "@/engine/matchSummaryData";
-import { computePodium } from "@/engine/scoring";
+import { computePodium, computeTeamPodium } from "@/engine/scoring";
 import {
   formatRankOrdinal,
   isDeferredEnglishCatalogLoaded,
@@ -29,7 +29,7 @@ import {
   type TranslationParams,
   tLocale,
 } from "@/i18n";
-import { DEFAULT_UI_LOCALE, type RoomState, type UiLocale } from "@/types";
+import { DEFAULT_UI_LOCALE, type RoomState, type TeamColor, type UiLocale } from "@/types";
 import {
   formatDailyShareSummary,
   formatShareSummary,
@@ -50,6 +50,7 @@ export interface ScorecardPodiumItem {
   readonly scoreLabel: string;
   readonly initial: string;
   readonly isMe?: boolean;
+  readonly teamColor?: TeamColor;
 }
 
 export interface ScorecardRarestHighlight {
@@ -64,8 +65,10 @@ export interface ScorecardModel {
   readonly dir: "rtl" | "ltr";
   readonly badge: string;
   readonly title: string;
+  readonly isTeamMode?: boolean;
   readonly puzzleNumber?: number;
   readonly podium: readonly ScorecardPodiumItem[];
+  readonly teamMvpLine?: string;
   readonly soloRankLine?: string;
   readonly soloScoreLabel?: string;
   readonly isNewBestScore?: boolean;
@@ -105,9 +108,14 @@ interface BuildRoomScorecardOptions extends RoomSummaryOptionsBase {
 const EN_FALLBACK_STRINGS: Readonly<Record<string, string>> = {
   "podium.shareTitleSolo": "Namesis — Solo Challenge!",
   "podium.shareTitleGame": "Namesis — Game Summary!",
+  "podium.shareTitleTeam": "Namesis — Team Mode Summary!",
   "modals.daily.rankVsBots": "{rank} Place vs. bots",
   "scorecard.partyBadge": "Game Over • {count} rounds",
   "scorecard.partyTitle": "Winners Podium!",
+  "scorecard.teamBadge": "Team Mode • {count} rounds",
+  "scorecard.teamTitle": "Team Winners Podium!",
+  "scorecard.avgPoints": "{score} avg pts",
+  "scorecard.teamMvp": "MVP: {nickname} ({score} pts)",
   "scorecard.soloBadge": "Solo Challenge • {count} rounds",
   "scorecard.soloTitle": "Solo Challenge!",
   "scorecard.soloRankLine": "Finished #{rank} vs bots",
@@ -347,16 +355,17 @@ export function buildRoomScorecardModel(
     };
   }
 
-  const podiumEntries = computePodium(Object.values(room.players), cal);
-  const podium: ScorecardPodiumItem[] = podiumEntries.slice(0, 3).map((entry) => ({
-    rank: entry.rank,
-    nickname: entry.player.nickname,
-    score: entry.player.score,
-    scoreLabel: resolveCardText(resolvedLocale, "scorecard.points", {
-      score: entry.player.score.toLocaleString(numberLocale),
-    }),
-    initial: extractInitial(entry.player.nickname),
-  }));
+  const players = Object.values(room.players);
+  const podiumEntries = computePodium(players, cal);
+  const isTeamMode =
+    room.settings.teamMode === true && Boolean(room.teams && Object.keys(room.teams).length > 0);
+  const teamPodiumEntries =
+    isTeamMode && room.teams
+      ? computeTeamPodium(room.teams, players, {
+          roundResults: room.roundResults,
+          calibration: cal,
+        })
+      : [];
 
   let rarestHighlight: ScorecardRarestHighlight | null = null;
   if (room.rarestOverall && room.rarestOverall.count > 0 && room.rarestOverall.name.trim()) {
@@ -372,6 +381,60 @@ export function buildRoomScorecardModel(
       detail: `${onlyText} • ${pickedBy}`,
     };
   }
+
+  if (teamPodiumEntries.length > 0) {
+    const squadPodium: ScorecardPodiumItem[] = teamPodiumEntries.slice(0, 3).map((entry) => ({
+      rank: entry.rank,
+      nickname: entry.team.name,
+      score: entry.averageScore,
+      scoreLabel: resolveCardText(resolvedLocale, "scorecard.avgPoints", {
+        score: entry.averageScore.toLocaleString(numberLocale),
+      }),
+      initial: extractInitial(entry.team.name),
+      teamColor: entry.team.color,
+    }));
+
+    const topIndividual = podiumEntries[0];
+    const teamMvpLine = topIndividual
+      ? resolveCardText(resolvedLocale, "scorecard.teamMvp", {
+          nickname: topIndividual.player.nickname,
+          score: topIndividual.player.score.toLocaleString(numberLocale),
+        })
+      : undefined;
+
+    return {
+      kind: "party",
+      locale: resolvedLocale,
+      dir,
+      badge: resolveCardText(resolvedLocale, "scorecard.teamBadge", { count: roundsCount }),
+      title: resolveCardText(resolvedLocale, "scorecard.teamTitle"),
+      isTeamMode: true,
+      podium: squadPodium,
+      teamMvpLine,
+      rarestHighlight,
+      ctaText: resolveCardText(resolvedLocale, "scorecard.ctaParty"),
+      displayUrl: formatDisplayHost(cleanBaseUrl),
+      filename: "namesis-team-scorecard.png",
+      shareTitle: resolveCardText(resolvedLocale, "podium.shareTitleTeam"),
+      shareText: formatShareSummary(
+        room,
+        cleanBaseUrl,
+        { locale: resolvedLocale },
+        cal,
+        resolvedLocale,
+      ),
+    };
+  }
+
+  const podium: ScorecardPodiumItem[] = podiumEntries.slice(0, 3).map((entry) => ({
+    rank: entry.rank,
+    nickname: entry.player.nickname,
+    score: entry.player.score,
+    scoreLabel: resolveCardText(resolvedLocale, "scorecard.points", {
+      score: entry.player.score.toLocaleString(numberLocale),
+    }),
+    initial: extractInitial(entry.player.nickname),
+  }));
 
   return {
     kind: "party",
