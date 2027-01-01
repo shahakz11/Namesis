@@ -20,6 +20,7 @@ import {
   type NameLookupResult,
 } from "@/types";
 import {
+  foldLatinForMatching,
   getCountryNormalizer,
   getFuzzyHebrewNameVariants,
   hasFinalEligibleLetter,
@@ -443,7 +444,11 @@ export function createNameDatabase(
   function ensureFuzzyIndex(): Map<string, IndexedEntry> {
     if (fuzzyIndex) return fuzzyIndex;
     const next = new Map<string, IndexedEntry>();
-    const toFuzzyKey = isHebrewFuzzy ? unifyFinalLetters : normalizer.toDedupeKey;
+    const toFuzzyKey = isHebrewFuzzy
+      ? unifyFinalLetters
+      : isPreNormalizedBase && normalizer.script === "latin"
+        ? foldLatinForMatching
+        : normalizer.toDedupeKey;
     const preferHighestCount = !isHebrewFuzzy && fuzzyStrategy === "dedupe_key";
 
     const upsert = (key: string, entry: IndexedEntry) => {
@@ -474,11 +479,7 @@ export function createNameDatabase(
         if (key === undefined) continue;
         const count = counts[i];
         if (count !== undefined) {
-          upsert(key, {
-            canonical: key,
-            count,
-            source: "local_db",
-          });
+          upsert(key, { canonical: key, count, source: "local_db" });
         }
       }
     } else if (baseRecord) {
@@ -486,11 +487,7 @@ export function createNameDatabase(
       for (const key of keys) {
         const count = baseRecord[key];
         if (count !== undefined) {
-          upsert(key, {
-            canonical: key,
-            count,
-            source: "local_db",
-          });
+          upsert(key, { canonical: key, count, source: "local_db" });
         }
       }
     }

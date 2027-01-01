@@ -10,7 +10,7 @@
     "server/socialPreview.ts": 924,
     "server/store.ts": 815,
     "src/audio/index.ts": 838,
-    "src/engine/database.ts": 866,
+    "src/engine/database.ts": 863,
     "src/engine/scoring.ts": 949,
     "src/main.ts": 919,
     "src/network/clientRelayChannel.ts": 895,

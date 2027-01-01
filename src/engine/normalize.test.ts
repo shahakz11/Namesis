@@ -725,6 +725,106 @@ describe("normalize", () => {
         ),
       ).toBe("");
     });
+
+    it("resolves lowercase, uppercase, mixed-case, hyphenated, apostrophe, and diacritic GB/FR queries via segment Title-Case exactLookup without invoking fuzzyLookup", () => {
+      const gb = getCountryNormalizer("GB");
+      const fr = getCountryNormalizer("FR");
+
+      const exactTable = new Map<string, string>([
+        ["Oliver", "Oliver"],
+        ["Amelia-Rose", "Amelia-Rose"],
+        ["O'Brien", "O'Brien"],
+        ["Anne Marie", "Anne Marie"],
+        ["Chloé", "Chloé"],
+        ["Jean-Luc", "Jean-Luc"],
+        ["D'Angelo", "D'Angelo"],
+        ["Éloïse", "Éloïse"],
+        ["Lætitia", "Lætitia"],
+      ]);
+
+      const gbCases: readonly [string, string][] = [
+        ["oliver", "Oliver"],
+        ["OLIVER", "Oliver"],
+        ["oLiVeR", "Oliver"],
+        ["amelia-rose", "Amelia-Rose"],
+        ["AMELIA-ROSE", "Amelia-Rose"],
+        ["amelia rose", "Amelia-Rose"],
+        ["o'brien", "O'Brien"],
+        ["O'BRIEN", "O'Brien"],
+        ["anne marie", "Anne Marie"],
+        ["anne-marie", "Anne Marie"],
+      ];
+
+      for (const [raw, expected] of gbCases) {
+        const fuzzySpy = vi.fn(() => "should-not-be-called");
+        expect(
+          gb.resolve(gb.normalize(raw), (v) => exactTable.get(v), fuzzySpy),
+          `GB resolve("${raw}")`,
+        ).toBe(expected);
+        expect(fuzzySpy, `GB fuzzyLookup for "${raw}"`).not.toHaveBeenCalled();
+      }
+
+      const frCases: readonly [string, string][] = [
+        ["chloé", "Chloé"],
+        ["CHLOÉ", "Chloé"],
+        ["cHlOé", "Chloé"],
+        ["jean-luc", "Jean-Luc"],
+        ["JEAN-LUC", "Jean-Luc"],
+        ["jean luc", "Jean-Luc"],
+        ["d'angelo", "D'Angelo"],
+        ["D'ANGELO", "D'Angelo"],
+        ["éloïse", "Éloïse"],
+        ["ÉLOÏSE", "Éloïse"],
+        ["lætitia", "Lætitia"],
+        ["LÆTITIA", "Lætitia"],
+      ];
+
+      for (const [raw, expected] of frCases) {
+        const fuzzySpy = vi.fn(() => "should-not-be-called");
+        expect(
+          fr.resolve(fr.normalize(raw), (v) => exactTable.get(v), fuzzySpy),
+          `FR resolve("${raw}")`,
+        ).toBe(expected);
+        expect(fuzzySpy, `FR fuzzyLookup for "${raw}"`).not.toHaveBeenCalled();
+      }
+    });
+
+    it("skips redundant exactLookup calls when input is already Title-Case and still falls back to fuzzyLookup for accent-stripped or ligature-folded queries", () => {
+      const fr = getCountryNormalizer("FR");
+
+      // Already Title-Case input should not repeat exactLookup with the same strings
+      const exactSpy = vi.fn((_variant: string) => undefined);
+      const fuzzySpy = vi.fn((_variant: string) => undefined);
+      expect(fr.resolve("Jean-Luc", exactSpy, fuzzySpy)).toBeNull();
+      expect(exactSpy.mock.calls.map(([v]) => v)).toEqual(["Jean-Luc", "Jean Luc"]);
+      expect(fuzzySpy.mock.calls.map(([v]) => v)).toEqual(["jean-luc", "jean luc"]);
+
+      // Exact NFC match takes precedence over Title-Case fallback
+      const exactWithLower = new Map<string, string>([
+        ["de-la", "exact-lower"],
+        ["De-La", "title-case"],
+      ]);
+      expect(fr.resolve("de-la", (v) => exactWithLower.get(v), fuzzySpy)).toBe("exact-lower");
+
+      // Accent-stripped and ligature-folded queries miss exact Title-Case and resolve via fuzzyLookup
+      const exactOnlyAccented = new Map<string, string>([
+        ["Chloé", "Chloé"],
+        ["Lætitia", "Lætitia"],
+      ]);
+      const fuzzyMap = new Map<string, string>([
+        ["chloe", "Chloé"],
+        ["laetitia", "Lætitia"],
+      ]);
+      const accentFuzzySpy = vi.fn((v: string) => fuzzyMap.get(v));
+      expect(fr.resolve("chloe", (v) => exactOnlyAccented.get(v), accentFuzzySpy)).toBe("Chloé");
+      expect(accentFuzzySpy).toHaveBeenCalledWith("chloe");
+
+      accentFuzzySpy.mockClear();
+      expect(fr.resolve("laetitia", (v) => exactOnlyAccented.get(v), accentFuzzySpy)).toBe(
+        "Lætitia",
+      );
+      expect(accentFuzzySpy).toHaveBeenCalledWith("laetitia");
+    });
   });
 
   describe("invisible BiDi and zero-width format characters", () => {

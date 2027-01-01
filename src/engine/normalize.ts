@@ -413,13 +413,35 @@ function buildLatinSeparatorRegexes(allowedSeparators: readonly string[]): {
 }
 
 /**
+ * Converts each segment separated by space, hyphen, or apostrophe to Title-Case
+ * in Unicode NFC, matching the canonical key casing of bundled GB and FR tables.
+ */
+function titleCaseLatinSegments(input: string): string {
+  const str = String(input ?? "");
+  if (!str) return "";
+  return str
+    .split(/([ \-'])/)
+    .map((part) => {
+      if (!part || part === " " || part === "-" || part === "'") {
+        return part;
+      }
+      const chars = Array.from(part);
+      const first = chars[0] ?? "";
+      return first.toUpperCase() + chars.slice(1).join("").toLowerCase();
+    })
+    .join("")
+    .normalize("NFC");
+}
+
+/**
  * Factory creating a pure `CountryNormalizer` for Latin-script registries.
  *
  * - `"ascii-compact"` mode (e.g. US SSA): NFD diacritic folding, separator stripping,
  *   and Title-Case canonicalization.
  * - `"nfc"` mode (e.g. European / bilingual registries): Unicode NFC preservation,
  *   optional separator preservation, non-NFD ligature/letter folding, and multi-stage
- *   resolution (exact NFC -> bidirectional space/hyphen exact -> diacritic-and-ligature-folded fuzzy).
+ *   resolution (exact NFC -> bidirectional space/hyphen exact -> segment Title-Case exact ->
+ *   diacritic-and-ligature-folded fuzzy).
  */
 export function createLatinNormalizer<TCountry extends string = CountryCode>(
   config: LatinNormalizerConfig<TCountry>,
@@ -551,6 +573,18 @@ export function createLatinNormalizer<TCountry extends string = CountryCode>(
       const variants = getHebrewNameVariants(normalizedName);
       for (const variant of variants) {
         const hit = exactLookup(variant);
+        if (hit !== null && hit !== undefined) {
+          return hit;
+        }
+      }
+
+      // Stage 2b: segment Title-Case exact fallback (space, hyphen, and apostrophe boundaries)
+      for (const variant of variants) {
+        const titleCased = titleCaseLatinSegments(variant);
+        if (!titleCased || titleCased === variant || variants.includes(titleCased)) {
+          continue;
+        }
+        const hit = exactLookup(titleCased);
         if (hit !== null && hit !== undefined) {
           return hit;
         }
