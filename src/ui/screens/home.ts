@@ -82,6 +82,7 @@ interface HomeScreenCallbacks {
   onDismissResumeHostSession?: () => void;
   onExploreNames?: () => void;
   onInstallClick?: () => void;
+  onOpenPrivacyNotice?: () => void;
 }
 
 interface HomeScreenState {
@@ -130,6 +131,8 @@ export interface HomeScreenView {
   focusPrimaryInput: () => void;
   dispose?: () => void;
 }
+
+const HOME_PILL_BTN_CLASS = "glass-pill home-pill-btn";
 
 export function createHomeScreen(
   initial: HomeScreenState,
@@ -193,7 +196,7 @@ export function createHomeScreen(
   const heroBadgeText = el("span", { id: "home-dataset-badge-text" });
   const heroTagline = el("p", {
     id: "home-tagline",
-    className: "text-slate-200 text-base sm:text-lg max-w-md mx-auto leading-relaxed",
+    className: "home-tagline",
   });
 
   const syncHomeCountryUi = (): void => {
@@ -256,8 +259,7 @@ export function createHomeScreen(
     "button",
     {
       id: "btn-home-explore-names",
-      className:
-        "min-h-[44px] min-w-[44px] px-4 rounded-2xl glass-pill bg-slate-900/75 hover:bg-slate-800/90 border border-amber-400/35 hover:border-amber-300/60 text-slate-100 text-xs sm:text-sm font-bold inline-flex items-center justify-center gap-2 transition",
+      className: `${HOME_PILL_BTN_CLASS} home-pill-amber`,
       attrs: {
         type: "button",
       },
@@ -273,29 +275,23 @@ export function createHomeScreen(
 
   const hero = el(
     "header",
-    { className: "text-center space-y-3.5 pt-2 pb-1" },
+    { className: "home-hero" },
     el(
       "div",
       {
         id: "home-dataset-badge",
-        className:
-          "inline-flex items-center gap-2 px-4 py-1.5 rounded-full bg-amber-400/15 border border-amber-400/35 text-amber-200 text-xs sm:text-sm font-bold",
+        className: "home-dataset-badge",
       },
       icon(Sparkles, "w-4 h-4 text-amber-300"),
       heroBadgeText,
     ),
     el("h1", {
-      className: "brand-wordmark text-5xl sm:text-6xl font-black tracking-tight leading-none",
+      className: "brand-wordmark home-wordmark",
       text: "Namesis",
       attrs: { dir: "ltr" },
     }),
     heroTagline,
-    el(
-      "div",
-      { className: "flex flex-wrap items-center justify-center gap-2.5 pt-0.5" },
-      countrySelector,
-      homeExploreNamesBtn,
-    ),
+    el("div", { className: "home-hero-actions" }, countrySelector, homeExploreNamesBtn),
   );
 
   const resumeBannersView = createHomeResumeBanners({
@@ -364,8 +360,7 @@ export function createHomeScreen(
     "button",
     {
       id: "btn-home-install",
-      className:
-        "min-h-[44px] min-w-[44px] px-4 py-2 rounded-2xl glass-pill bg-slate-900/75 hover:bg-slate-800/90 border border-indigo-400/35 hover:border-indigo-300/60 text-slate-100 text-xs sm:text-sm font-bold inline-flex items-center justify-center gap-2 transition",
+      className: `${HOME_PILL_BTN_CLASS} home-pill-indigo`,
       attrs: {
         type: "button",
         "aria-label": isIosInstallMode(initialInstallMode)
@@ -393,11 +388,26 @@ export function createHomeScreen(
     homeInstallBtn,
   );
 
+  const homeFooter = el(
+    "footer",
+    {
+      id: "home-footer",
+      className: "home-footer",
+      attrs: { "aria-label": t("nav.privacy") },
+    },
+    el("button", {
+      id: "btn-home-privacy",
+      className: "home-privacy-btn min-h-[44px] min-w-[44px]",
+      text: t("nav.privacy"),
+      attrs: { type: "button" },
+      on: { click: () => callbacks.onOpenPrivacyNotice?.() },
+    }),
+  );
+
   const main = el(
     "div",
     {
-      className:
-        "relative z-10 flex-1 w-full max-w-4xl mx-auto px-4 pt-2 safe-bottom-clearance flex flex-col gap-4 sm:gap-5",
+      className: "home-shell max-w-4xl safe-bottom-clearance",
     },
     hero,
     resumeBannersView.importedPresetBanner,
@@ -408,6 +418,7 @@ export function createHomeScreen(
     cardsGrid,
     initialDeepLinked ? dailyCardView.element : null,
     homeInstallBar,
+    homeFooter,
   );
 
   const syncOfflineState = (): void => {

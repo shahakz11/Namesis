@@ -3,7 +3,7 @@
  */
 
 import { ArrowLeftRight, Check, ChevronLeft, Copy, Download, TriangleAlert, Upload } from "lucide";
-import { getLocaleDir, t } from "@/i18n";
+import { getLocaleDir, type TranslationKey, t } from "@/i18n";
 import {
   type ApplyBackupStatus,
   applyStatsBackup,
@@ -23,33 +23,27 @@ import { announcePolite } from "../announcer";
 import { createRecoveryBanner } from "../components/recoveryBanner";
 import { el, formatNumber, icon, setFieldError, transferFocusIfContained } from "../dom";
 import type { ModalHandle } from "../exitConfirmDialog";
-import { createAccessibleDialog } from "./dialog";
+import { createAccessibleDialog, createFooterWithPrivacyButton } from "./dialog";
 
 interface StatsBackupModalOptions {
   onBack?: () => void;
   onRestored?: (summary: StatsBackupSummary, status?: ApplyBackupStatus) => void;
+  onOpenPrivacyNotice?: () => void;
   onNotify?: (message: string) => void;
   onClose?: () => void;
 }
 
-function getBackupErrorMessage(code: BackupErrorCode): string {
-  switch (code) {
-    case "empty_input":
-      return t("modals.backup.errEmpty");
-    case "invalid_prefix":
-      return t("modals.backup.errInvalidPrefix");
-    case "invalid_code":
-      return t("modals.backup.errInvalidCode");
-    case "payload_too_large":
-      return t("modals.backup.errTooLarge");
-    case "invalid_json":
-      return t("modals.backup.errInvalidJson");
-    case "unsupported_version":
-      return t("modals.backup.errUnsupportedVersion");
-    case "invalid_format":
-      return t("modals.backup.errInvalidFormat");
-  }
-}
+const BACKUP_ERROR_KEYS: Readonly<Record<BackupErrorCode, TranslationKey>> = {
+  empty_input: "modals.backup.errEmpty",
+  invalid_prefix: "modals.backup.errInvalidPrefix",
+  invalid_code: "modals.backup.errInvalidCode",
+  payload_too_large: "modals.backup.errTooLarge",
+  invalid_json: "modals.backup.errInvalidJson",
+  unsupported_version: "modals.backup.errUnsupportedVersion",
+  invalid_format: "modals.backup.errInvalidFormat",
+};
+
+const getBackupErrorMessage = (code: BackupErrorCode): string => t(BACKUP_ERROR_KEYS[code]);
 
 /**
  * Opens the accessible Backup & Transfer modal allowing players to:
@@ -748,10 +742,7 @@ export function openStatsBackupModal(
           id: "btn-backup-back",
           className:
             "min-w-[44px] min-h-[44px] -ms-1.5 rounded-xl flex items-center justify-center text-slate-300 hover:text-white hover:bg-white/10 transition-colors shrink-0",
-          attrs: {
-            type: "button",
-            "aria-label": t("modals.backup.backAria"),
-          },
+          attrs: { type: "button", "aria-label": t("modals.backup.backAria") },
           on: {
             click: () => {
               const onBack = options.onBack;
@@ -771,6 +762,12 @@ export function openStatsBackupModal(
         icon(ArrowLeftRight, "w-5 h-5"),
       );
 
+  const cleanup = (): void => {
+    disposed = true;
+    clearCopyTimer();
+    restoreInput.removeEventListener("input", handleRestoreInput);
+  };
+
   dialogHandle = createAccessibleDialog(container, {
     id: "stats-backup-modal",
     titleId: "stats-backup-modal-title",
@@ -778,14 +775,17 @@ export function openStatsBackupModal(
     titleIcon,
     descriptionId: "backup-modal-subtitle",
     body,
-    footer: footerNoteEl,
+    footer: createFooterWithPrivacyButton(
+      footerNoteEl,
+      "btn-backup-privacy",
+      options.onOpenPrivacyNotice,
+      "compact",
+    ),
     closeLabel: t("modals.backup.closeAria"),
     maxWidthClass: "max-w-md",
     initialFocus: copyCodeBtn,
     onClose: () => {
-      disposed = true;
-      clearCopyTimer();
-      restoreInput.removeEventListener("input", handleRestoreInput);
+      cleanup();
       options.onClose?.();
     },
   });
@@ -793,9 +793,7 @@ export function openStatsBackupModal(
   return {
     element: dialogHandle.element,
     close: () => {
-      disposed = true;
-      clearCopyTimer();
-      restoreInput.removeEventListener("input", handleRestoreInput);
+      cleanup();
       dialogHandle?.close();
     },
   };

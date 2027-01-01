@@ -354,7 +354,9 @@ export function createAppServer(options?: AppServerOptions): Server {
           return;
         }
 
-        const safeRelPath = normalize(pathname)
+        const resolvedPathname =
+          pathname === "/privacy" || pathname === "/privacy/" ? "/privacy/index.html" : pathname;
+        const safeRelPath = normalize(resolvedPathname)
           .replace(/^(\.\.[/\\])+/, "")
           .replace(/^[/\\]+/, "");
         const candidatePath = resolve(staticRoot, safeRelPath);
@@ -365,7 +367,7 @@ export function createAppServer(options?: AppServerOptions): Server {
               req,
               res,
               candidatePath,
-              pathname,
+              resolvedPathname,
               staticCache,
               statFn,
               readFileFn,
@@ -384,7 +386,7 @@ export function createAppServer(options?: AppServerOptions): Server {
               req,
               res,
               candidatePath,
-              pathname,
+              resolvedPathname,
               staticCache,
               statFn,
               readFileFn,

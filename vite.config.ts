@@ -1022,11 +1022,26 @@ export default defineConfig({
           navigateFallback: "/index.html",
           navigateFallbackDenylist: [
             /^\/api(?:\/|$)/,
+            /^\/privacy(?:\/|$)/,
             /^\/sitemap\.xml$/,
             /^\/robots\.txt$/,
             /^\/offline-pack\.json$/,
           ],
           runtimeCaching: [
+            {
+              urlPattern: /^\/privacy(?:\/|$)/i,
+              handler: "NetworkFirst",
+              options: {
+                cacheName: "namesis-privacy-page-v1",
+                expiration: {
+                  maxEntries: 2,
+                  maxAgeSeconds: 2_592_000,
+                },
+                cacheableResponse: {
+                  statuses: [0, 200],
+                },
+              },
+            },
             {
               urlPattern: /\/offline-pack\.json$/i,
               handler: "NetworkFirst",

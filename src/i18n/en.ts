@@ -31,6 +31,8 @@ export const enCatalog: Record<TranslationKey, string> = {
   "nav.openAria": "Room open — click to lock room",
   "nav.help": "How to play?",
   "nav.helpErr": "Failed to load game guide — please try again",
+  "nav.privacy": "Privacy & Data",
+  "nav.privacyErr": "Failed to load Privacy & Data notice — please try again",
   "nav.exploreNames": "Explore names",
   "nav.exploreNamesErr": "Failed to load Name Explorer — please try again",
   "nav.hostShortcuts": "Host shortcuts",

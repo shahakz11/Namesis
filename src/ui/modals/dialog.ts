@@ -7,7 +7,7 @@
  * affordance, and focus restoration on close.
  */
 
-import { X } from "lucide";
+import { ShieldCheck, X } from "lucide";
 import { t } from "@/i18n";
 import { mountAnnouncerScope } from "../announcer";
 import { type DomChild, el, icon } from "../dom";
@@ -414,4 +414,30 @@ export function createAccessibleDialog(container: HTMLElement, config: DialogCon
   focusTarget.focus();
 
   return { element: dialog, close };
+}
+
+export function createFooterWithPrivacyButton(
+  primaryNode: HTMLElement,
+  buttonId: string,
+  onOpenPrivacyNotice?: () => void,
+  variant: "default" | "compact" = "default",
+): HTMLElement {
+  if (!onOpenPrivacyNotice) return primaryNode;
+  const isCompact = variant === "compact";
+  return el(
+    "div",
+    { className: isCompact ? "flex flex-col items-center gap-1" : "flex flex-col gap-1.5" },
+    primaryNode,
+    el(
+      "button",
+      {
+        id: buttonId,
+        className: `min-h-[44px] min-w-[44px] px-3 py-1.5 rounded-xl text-slate-300 hover:text-white ${isCompact ? "hover:bg-white/10 text-xs" : "hover:bg-slate-800/70 text-xs sm:text-sm"} font-medium inline-flex items-center justify-center gap-1.5 transition self-center`,
+        attrs: { type: "button" },
+        on: { click: onOpenPrivacyNotice },
+      },
+      icon(ShieldCheck, "w-4 h-4 text-emerald-300 shrink-0"),
+      el("span", { text: t("nav.privacy") }),
+    ),
+  );
 }

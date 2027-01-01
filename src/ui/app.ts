@@ -1006,9 +1006,8 @@ export function mountNamesisApp(
         },
         onExploreNames: () =>
           modalLaunchers.openNameExplorerModal({ country: selectedHomeCountry }),
-        onInstallClick: () => {
-          modalLaunchers.handleInstallAction();
-        },
+        onInstallClick: modalLaunchers.handleInstallAction,
+        onOpenPrivacyNotice: modalLaunchers.openPrivacyNoticeModal,
       },
     );
     screenMount.replaceChildren(homeView.element);

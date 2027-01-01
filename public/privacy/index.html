@@ -1,0 +1,338 @@
+<!doctype html>
+<html lang="he" dir="rtl">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <title>Namesis — פרטיות ונתונים | Privacy &amp; Data Notice</title>
+  <meta
+    name="description"
+    content="הודעת פרטיות ונתונים דו-לשונית עבור Namesis: אחסון מקומי בדפדפן, גיבויים ידניים, חדרי מסיבה זמניים, אבחון טכני וגופנים. Bilingual Privacy &amp; Data Notice for Namesis."
+  />
+  <meta name="theme-color" content="#050816" />
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+  <link rel="canonical" href="https://namesis.netlify.app/privacy" />
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg: #050816;
+      --surface: rgba(20, 24, 52, 0.9);
+      --surface-soft: rgba(15, 19, 42, 0.85);
+      --border: rgba(148, 163, 184, 0.24);
+      --text: #f8fafc;
+      --muted: #cbd5e1;
+      --accent: #fbbf24;
+      --accent-soft: rgba(251, 191, 36, 0.16);
+      --emerald: #6ee7b7;
+    }
+
+    * {
+      box-sizing: border-box;
+    }
+
+    html {
+      scroll-behavior: smooth;
+    }
+
+    body {
+      margin: 0;
+      min-height: 100dvh;
+      font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background:
+        radial-gradient(circle at 18% 12%, rgba(99, 102, 241, 0.22), transparent 42%),
+        radial-gradient(circle at 82% 16%, rgba(16, 185, 129, 0.14), transparent 38%),
+        var(--bg);
+      color: var(--text);
+      line-height: 1.65;
+      padding: 1.5rem 1rem 3rem;
+    }
+
+    .container {
+      max-width: 52rem;
+      margin: 0 auto;
+    }
+
+    .topbar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.75rem;
+      margin-bottom: 1.5rem;
+    }
+
+    .brand {
+      font-size: 1.6rem;
+      font-weight: 900;
+      letter-spacing: -0.02em;
+      color: #fda4af;
+      text-decoration: none;
+    }
+
+    .nav-actions {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 0.5rem;
+    }
+
+    .nav-link {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      min-height: 44px;
+      min-width: 44px;
+      padding: 0.5rem 1rem;
+      border-radius: 0.875rem;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      color: var(--text);
+      font-size: 0.9rem;
+      font-weight: 600;
+      text-decoration: none;
+      transition: border-color 140ms ease, background-color 140ms ease;
+    }
+
+    .nav-link:hover,
+    .nav-link:focus-visible {
+      border-color: var(--accent);
+      background: rgba(30, 41, 79, 0.95);
+      outline: 2px solid var(--accent);
+      outline-offset: 2px;
+    }
+
+    .nav-link--accent {
+      border-color: rgba(251, 191, 36, 0.45);
+      background: var(--accent-soft);
+      color: #fef3c7;
+    }
+
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 1.5rem;
+      padding: 1.5rem;
+      box-shadow: 0 20px 50px rgba(2, 6, 23, 0.55);
+      margin-bottom: 1.5rem;
+    }
+
+    @media (min-width: 640px) {
+      .card {
+        padding: 2rem;
+      }
+    }
+
+    .lang-header {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.75rem;
+      padding-bottom: 1rem;
+      margin-bottom: 1.25rem;
+      border-bottom: 1px solid var(--border);
+    }
+
+    h1 {
+      margin: 0;
+      font-size: 1.65rem;
+      line-height: 1.25;
+      color: #ffffff;
+    }
+
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.35rem;
+      padding: 0.3rem 0.75rem;
+      border-radius: 999px;
+      background: rgba(16, 185, 129, 0.16);
+      border: 1px solid rgba(110, 231, 183, 0.35);
+      color: var(--emerald);
+      font-size: 0.8rem;
+      font-weight: 700;
+    }
+
+    .intro {
+      margin: 0 0 1.25rem;
+      color: #e2e8f0;
+      font-size: 1rem;
+    }
+
+    .section-grid {
+      display: grid;
+      gap: 0.9rem;
+    }
+
+    .notice-block {
+      background: var(--surface-soft);
+      border: 1px solid rgba(148, 163, 184, 0.2);
+      border-radius: 1rem;
+      padding: 1rem 1.15rem;
+    }
+
+    .notice-block h2 {
+      margin: 0 0 0.45rem;
+      font-size: 1.05rem;
+      color: #ffffff;
+    }
+
+    .notice-block p {
+      margin: 0;
+      color: var(--muted);
+      font-size: 0.94rem;
+    }
+
+    code {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      font-size: 0.88em;
+      padding: 0.1rem 0.35rem;
+      border-radius: 0.35rem;
+      background: rgba(15, 23, 42, 0.9);
+      color: #fde68a;
+    }
+
+    footer {
+      text-align: center;
+      margin-top: 1.5rem;
+      display: flex;
+      justify-content: center;
+      gap: 0.75rem;
+      flex-wrap: wrap;
+    }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <header class="topbar">
+      <a href="/" class="brand" dir="ltr">Namesis</a>
+      <nav class="nav-actions" aria-label="Language and navigation">
+        <a href="#en" class="nav-link" dir="ltr" lang="en">English version</a>
+        <a href="#he" class="nav-link" dir="rtl" lang="he">לגרסה בעברית</a>
+        <a href="/" class="nav-link nav-link--accent">
+          <span dir="rtl" lang="he">חזרה למשחק</span>
+          <span aria-hidden="true">&nbsp;·&nbsp;</span>
+          <span dir="ltr" lang="en">Back to Namesis</span>
+        </a>
+      </nav>
+    </header>
+
+    <main>
+      <section id="he" class="card" dir="rtl" lang="he" aria-labelledby="privacy-heading-he">
+        <div class="lang-header">
+          <h1 id="privacy-heading-he">פרטיות ונתונים — Namesis</h1>
+          <span class="badge">ללא חשבונות · ללא פרסומות</span>
+        </div>
+        <p class="intro">
+          Namesis פועל ללא חשבונות משתמשים, ללא עוגיות פרסום וללא כלי מעקב צד שלישי. המשחק כולל 6 מאגרי שמות רשמיים (ישראל, ארה״ב, בריטניה, צרפת, קנדה ואירלנד) ופועל בעיקר ישירות בדפדפן שלך.
+        </p>
+
+        <div class="section-grid">
+          <article class="notice-block">
+            <h2>1. אחסון מקומי בדפדפן (<code dir="ltr">namesis_*</code>)</h2>
+            <p>
+              כדי לשמור את ההתקדמות וההעדפות שלך בין ביקורים, הדפדפן שומר מפתחות מקומיים בתחילית <code dir="ltr">namesis_*</code> ב-<code dir="ltr">localStorage</code> וב-<code dir="ltr">sessionStorage</code>: פרופיל מקומי (כינוי ואווטאר), היסטוריית אתגר יומי ורצפים, סטטיסטיקת סולו ונקודות שמירה זמניות בכל 6 המדינות (<code dir="ltr">IL</code>, <code dir="ltr">US</code>, <code dir="ltr">GB</code>, <code dir="ltr">FR</code>, <code dir="ltr">CA</code>, <code dir="ltr">IE</code>), ערכות חוקים מותאמות, הגדרות מארח ומזהי שחזור זמניים לחדרים, שפת ממשק, מדינת ברירת מחדל, הגדרות שמע, קיצורי מקלדת, מצב סטרימר, סטטוס התקנת PWA, ניחושי תרגול וחותמת זמן להגנת טעינה חוזרת. נתונים אלה נשארים במכשיר שלך בלבד.
+            </p>
+          </article>
+
+          <article class="notice-block">
+            <h2>2. גיבוי ידני וקודי העברה</h2>
+            <p>
+              קודי העברה (<code dir="ltr">NMS1-...</code>) וקובצי גיבוי JSON נוצרים ונקראים מקומית בדפדפן בלבד. הם אינם נשלחים לשרתי Namesis, ושיתופם או שמירתם נמצאים בשליטתך המלאה.
+            </p>
+          </article>
+
+          <article class="notice-block">
+            <h2>3. חדרי מסיבה מרובי משתתפים</h2>
+            <p>
+              בעת יצירה או הצטרפות לחדר מסיבה, כינויים, אווטארים, ניחושים ומצב החדר מועברים בזמן אמת דרך WebRTC (<code dir="ltr">PeerJS</code>), ערוץ דפדפן מקומי (<code dir="ltr">BroadcastChannel</code>) או ממסר HTTP זמני (<code dir="ltr">/api/room</code>). תעבורת הממסר נשמרת בזיכרון זמני בלבד למשך החדר הפעיל ונמחקת אוטומטית עם תום הפעילות.
+            </p>
+          </article>
+
+          <article class="notice-block">
+            <h2>4. אבחון תקלות ומדדי ביצועים (<code dir="ltr">/api/telemetry</code> ו-<code dir="ltr">/api/rum</code>)</h2>
+            <p>
+              בגרסאות ייצור, האפליקציה עשויה לשלוח אותות אבחון קלים (<code dir="ltr">/api/telemetry</code>) ומדדי ביצועי טעינה ורשת (<code dir="ltr">/api/rum</code>) כדי לזהות תקלות טעינה ולשפר מהירות. אותות אלה אינם כוללים חשבונות, עוגיות, כינויי שחקנים, קודי חדר או פרמטרי כתובת רגישים — ערכים רגישים מסוננים מראש בצד הדפדפן.
+            </p>
+          </article>
+
+          <article class="notice-block">
+            <h2>5. גופנים ובקשות חיצוניות</h2>
+            <p>
+              האפליקציה טוענת גופנים (<code dir="ltr">Rubik</code> ו-<code dir="ltr">Heebo</code>) מ-Google Fonts (<code dir="ltr">fonts.googleapis.com</code> ו-<code dir="ltr">fonts.gstatic.com</code>). בעת טעינת הגופנים, הדפדפן שולח ל-Google פרטי בקשת HTTP שגרתיים כגון כתובת IP וזיהוי דפדפן.
+            </p>
+          </article>
+
+          <article class="notice-block">
+            <h2>6. כיצד למחוק נתונים מקומיים</h2>
+            <p>
+              ניתן למחוק את כל נתוני Namesis השמורים במכשיר בכל עת דרך הגדרות הדפדפן (ניקוי נתוני אתר / אחסון מקומי עבור הדומיין) או על ידי הסרת אפליקציית ה-PWA מהמכשיר.
+            </p>
+          </article>
+        </div>
+      </section>
+
+      <section id="en" class="card" dir="ltr" lang="en" aria-labelledby="privacy-heading-en">
+        <div class="lang-header">
+          <h1 id="privacy-heading-en">Privacy &amp; Data Notice — Namesis</h1>
+          <span class="badge">No accounts · No ad trackers</span>
+        </div>
+        <p class="intro">
+          Namesis runs without user accounts, advertising cookies, or third-party ad trackers. The game ships 6 official name registries (Israel, USA, UK, France, Canada, and Ireland) and runs primarily directly in your browser.
+        </p>
+
+        <div class="section-grid">
+          <article class="notice-block">
+            <h2>1. Local Browser Storage (<code>namesis_*</code>)</h2>
+            <p>
+              To preserve your progress and preferences across visits, your browser stores local <code>namesis_*</code> keys in <code>localStorage</code> and <code>sessionStorage</code>: local profile (nickname and avatar), Daily Challenge history and streaks, Solo career stats and temporary checkpoints across all 6 countries (<code>IL</code>, <code>US</code>, <code>GB</code>, <code>FR</code>, <code>CA</code>, <code>IE</code>), custom rule presets, host settings and temporary room recovery tokens, UI language, default country, audio levels, keyboard shortcuts, streamer mode, PWA install prompt state, shadow-guess state, and a preload-reload guard timestamp. This data stays on your device.
+            </p>
+          </article>
+
+          <article class="notice-block">
+            <h2>2. Manual Backups &amp; Transfer Codes</h2>
+            <p>
+              Transfer codes (<code>NMS1-...</code>) and JSON backup files are generated and imported locally in your browser. They are never uploaded to Namesis servers, and sharing or storing them is entirely under your control.
+            </p>
+          </article>
+
+          <article class="notice-block">
+            <h2>3. Multiplayer Party Rooms</h2>
+            <p>
+              When you host or join a party room, nicknames, avatars, guesses, and room state are relayed in real time via WebRTC (<code>PeerJS</code>), same-browser <code>BroadcastChannel</code>, or the ephemeral <code>/api/room</code> HTTP relay. Relay traffic is held only in temporary session memory while a room is active and expires automatically.
+            </p>
+          </article>
+
+          <article class="notice-block">
+            <h2>4. Diagnostics &amp; Performance Beacons (<code>/api/telemetry</code> &amp; <code>/api/rum</code>)</h2>
+            <p>
+              In production builds, the app may send lightweight boot/error diagnostics (<code>/api/telemetry</code>) and Core Web Vitals or chunk-load performance beacons (<code>/api/rum</code>) to detect crashes and improve speed. These beacons contain no accounts, cookies, player nicknames, room codes, or raw query strings — sensitive values are redacted client-side before sending.
+            </p>
+          </article>
+
+          <article class="notice-block">
+            <h2>5. Fonts &amp; External Requests</h2>
+            <p>
+              The app loads typography (<code>Rubik</code> and <code>Heebo</code>) from Google Fonts (<code>fonts.googleapis.com</code> and <code>fonts.gstatic.com</code>). When loading fonts, your browser sends standard HTTP request metadata such as IP address and user-agent to Google.
+            </p>
+          </article>
+
+          <article class="notice-block">
+            <h2>6. How to Clear Local Data</h2>
+            <p>
+              You can remove all locally stored Namesis data at any time through your browser's site data or storage settings for this site, or by removing the installed PWA from your device.
+            </p>
+          </article>
+        </div>
+      </section>
+    </main>
+
+    <footer>
+      <a href="/" class="nav-link nav-link--accent">
+        <span dir="rtl" lang="he">חזרה ל-Namesis</span>
+        <span aria-hidden="true">&nbsp;·&nbsp;</span>
+        <span dir="ltr" lang="en">Return to Namesis</span>
+      </a>
+    </footer>
+  </div>
+</body>
+</html>
