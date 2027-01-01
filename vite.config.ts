@@ -749,6 +749,21 @@ function releaseShaHtmlPlugin(releaseSha: string): Plugin {
   };
 }
 
+function stripHtmlCommentsPlugin(): Plugin {
+  return {
+    name: "namesis-strip-html-comments",
+    apply: "build",
+    transformIndexHtml: {
+      order: "post",
+      handler(html) {
+        return html
+          .replace(/<!--[\s\S]*?-->\s*\n?/g, "")
+          .replace(/^[ \t]*\/\/\s*biome-ignore[^\n]*\n/gm, "");
+      },
+    },
+  };
+}
+
 const OFFLINE_PACK_CACHE_PREFIX = "namesis-offline-pack-";
 const OFFLINE_PACK_FILENAME = "offline-pack.json";
 const SW_OFFLINE_PACK_FILENAME = "sw-offline-pack.js";
@@ -978,6 +993,7 @@ export default defineConfig({
     countryDefaultLocalesHtmlPlugin(),
     englishBootPreloadHtmlPlugin(),
     releaseShaHtmlPlugin(BUILD_RELEASE_SHA),
+    stripHtmlCommentsPlugin(),
     nameInsightsShardsPlugin(),
     countryNamesDbAssetsPlugin(),
     offlinePackManifestPlugin(),

@@ -15,7 +15,12 @@ import {
 } from "@/engine/activeConstraintIds";
 import type { UiLocale } from "@/i18n";
 import type { ConstraintId } from "@/types";
-import { type GameCountry, resolveGameCountry, SHARED_COUNTRIES } from "../../shared/countries";
+import {
+  type GameCountry,
+  resolveGameCountry,
+  SHARED_COUNTRIES,
+  SHARED_COUNTRY_TUPLES,
+} from "../../shared/countries";
 
 export interface CountryBootLocaleTokens {
   readonly short: string;
@@ -37,13 +42,13 @@ interface CountryBootMeta {
 type BootMetaTuple = readonly [
   nameCount: number,
   flag: string,
-  heShort: string,
   heAdj: string,
-  heAgencyOrDataset: string,
-  enShort: string,
-  enDataset: string,
+  agency: string,
   enQual: string,
+  enDataset?: string,
   enLoc?: string,
+  heShort?: string,
+  enShort?: string,
   heQual?: string,
   heLoc?: string,
 ];
@@ -51,85 +56,46 @@ type BootMetaTuple = readonly [
 const HE_NAMES_PREFIX = "מאגר השמות ה";
 const EN_NAMES_SUFFIX = " Names Dataset";
 const UK_AGENCIES = "(ONS · NRS · NISRA)";
-const CA_AGENCY = "Statistics Canada";
 
 const BOOT_META_TUPLES: Readonly<Record<GameCountry, BootMetaTuple>> = {
   IL: [
     19_734,
     "🇮🇱",
-    "ישראל",
     "ישראלי",
     "מאגר הלמ״ס המלא",
-    "Israel",
-    "Full Israeli CBS Dataset",
     "Israeli",
+    "Full Israeli CBS Dataset",
     "",
+    undefined,
+    "Israel",
     "ישראליים",
     "במדינה",
   ],
   US: [
     105_937,
     "🇺🇸",
-    "ארה״ב",
     "אמריקאי באנגלית",
     `${HE_NAMES_PREFIX}אמריקאי (SSA)`,
-    "USA",
-    `US SSA${EN_NAMES_SUFFIX}`,
     "US",
+    `US SSA${EN_NAMES_SUFFIX}`,
     "",
+    "ארה״ב",
+    "USA",
   ],
   GB: [
     39_749,
     "🇬🇧",
-    "בריטניה",
     "בריטי",
     UK_AGENCIES,
     "UK",
     `UK${EN_NAMES_SUFFIX} ${UK_AGENCIES}`,
-    "UK",
     " in the UK",
   ],
-  FR: [
-    43_456,
-    "🇫🇷",
-    "צרפת",
-    "צרפתי",
-    "(INSEE)",
-    "France",
-    `France INSEE${EN_NAMES_SUFFIX}`,
-    "French",
-  ],
-  CA: [
-    18_992,
-    "🇨🇦",
-    "קנדה",
-    "קנדי",
-    `(${CA_AGENCY})`,
-    "Canada",
-    `${CA_AGENCY}${EN_NAMES_SUFFIX}`,
-    "Canadian",
-  ],
-  IE: [6_047, "🇮🇪", "אירלנד", "אירי", "(CSO)", "Ireland", `Ireland CSO${EN_NAMES_SUFFIX}`, "Irish"],
-  CH: [
-    64_925,
-    "🇨🇭",
-    "שווייץ",
-    "שווייצרי",
-    "(BFS)",
-    "Switzerland",
-    `Switzerland BFS${EN_NAMES_SUFFIX}`,
-    "Swiss",
-  ],
-  AT: [
-    23_848,
-    "🇦🇹",
-    "אוסטריה",
-    "אוסטרי",
-    "(Statistik Austria)",
-    "Austria",
-    `Austria Statistik Austria${EN_NAMES_SUFFIX}`,
-    "Austrian",
-  ],
+  FR: [43_456, "🇫🇷", "צרפתי", "INSEE", "French"],
+  CA: [18_992, "🇨🇦", "קנדי", "Statistics Canada", "Canadian"],
+  IE: [6_047, "🇮🇪", "אירי", "CSO", "Irish"],
+  CH: [64_925, "🇨🇭", "שווייצרי", "BFS", "Swiss"],
+  AT: [23_848, "🇦🇹", "אוסטרי", "Statistik Austria", "Austrian"],
 };
 
 const freeze = Object.freeze;
@@ -158,25 +124,33 @@ export function getCountryBootMeta(country?: GameCountry | null): CountryBootMet
     const [
       nameCount,
       flag,
-      heShort,
       heAdj,
-      heAgencyOrDataset,
-      enShort,
-      enDataset,
+      agency,
       enQual,
+      explicitEnDataset,
       enLoc,
+      explicitHeShort,
+      explicitEnShort,
       heQual,
       heLoc,
     ] = BOOT_META_TUPLES[code];
+    const [, tzHe, tzEn] = SHARED_COUNTRY_TUPLES[code];
+    const heShort = explicitHeShort ?? tzHe;
+    const enShort = explicitEnShort ?? tzEn;
     const constraints =
       code === "IL"
         ? IL_ACTIVE_CONSTRAINT_IDS
         : code === "IE" || code === "CH" || code === "AT"
           ? IE_ACTIVE_CONSTRAINT_IDS
           : US_ACTIVE_CONSTRAINT_IDS;
-    const heDataset = heAgencyOrDataset.startsWith("(")
-      ? `${HE_NAMES_PREFIX}${heAdj} ${heAgencyOrDataset}`
-      : heAgencyOrDataset;
+    const heDataset = explicitEnDataset
+      ? agency.startsWith("(")
+        ? `${HE_NAMES_PREFIX}${heAdj} ${agency}`
+        : agency
+      : `${HE_NAMES_PREFIX}${heAdj} (${agency})`;
+    const enDataset =
+      explicitEnDataset ??
+      `${agency.includes(enShort) ? agency : `${enShort} ${agency}`}${EN_NAMES_SUFFIX}`;
     const inHe = `ב${heShort}`;
     cached = {
       nameCount,

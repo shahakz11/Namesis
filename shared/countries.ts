@@ -47,7 +47,7 @@ type SharedCountryTuple = readonly [
   tzAbbr?: string,
 ];
 
-const SHARED_COUNTRY_TUPLES: Readonly<Record<GameCountry, SharedCountryTuple>> = {
+export const SHARED_COUNTRY_TUPLES: Readonly<Record<GameCountry, SharedCountryTuple>> = {
   IL: ["Asia/Jerusalem", "ישראל", "Israel Time (IST)"],
   US: ["America/New_York", "החוף המזרחי (ארה״ב)", "ET (US Eastern)"],
   GB: ["Europe/London", "בריטניה", "UK", "GMT/BST"],
