@@ -78,9 +78,9 @@ export const enCatalog: Record<TranslationKey, string> = {
   offP: "You're offline — Party rooms require internet access. Solo and Daily Challenge are ready to play.",
   offPInc:
     "You're offline — Party rooms require internet access. Solo and Daily Challenge need a brief online visit to finish downloading.",
-  offPUsInc:
-    "You're offline — the U.S. names dataset needs a brief online visit to download. Israel is cached and ready to play.",
-  offPSwitchIl: "Switch to Israel (cached)",
+  offPC:
+    "You're offline — the names dataset for {country} needs a brief online visit to download. {fallback} is cached and ready to play.",
+  offPS: "Switch to {fallback} (cached)",
   offJ: "You're offline — joining a room requires internet access.",
 
   // App controller defaults and Home/loader errors

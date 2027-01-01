@@ -4,6 +4,7 @@
  */
 
 import { Bot, Crown, WifiOff } from "lucide";
+import { getCountryBootMeta } from "@/data/countryBootMeta";
 import {
   getLocale,
   isDeferredEnglishCatalogLoaded,
@@ -91,23 +92,22 @@ export function createHomeStartCard(options: HomeStartCardOptions): HomeStartCar
       ) as OfflinePackReadinessByCountry);
 
   const partyOfflineNoticeText = el("span");
+  let fallbackCountry: GameCountry | null = null;
 
-  const switchToIlBtn = el(
-    "button",
-    {
-      id: "btn-home-offline-switch-il",
-      className:
-        "self-start min-h-[44px] px-3.5 py-2 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 font-black text-xs sm:text-sm inline-flex items-center justify-center gap-1.5 shadow transition",
-      attrs: { type: "button", hidden: true },
-      on: {
-        click: () => {
-          transferFocusIfContained(switchToIlBtn, ...options.getFocusFallbacks());
-          options.onSwitchCountry?.("IL");
-        },
+  const switchCountryBtn = el("button", {
+    id: "btn-home-offline-switch-country",
+    className:
+      "self-start min-h-[44px] px-3.5 py-2 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 font-black text-xs sm:text-sm inline-flex items-center justify-center gap-1.5 shadow transition",
+    attrs: { type: "button", hidden: true },
+    on: {
+      click: () => {
+        if (!fallbackCountry) return;
+        const target = fallbackCountry;
+        transferFocusIfContained(switchCountryBtn, ...options.getFocusFallbacks());
+        options.onSwitchCountry?.(target);
       },
     },
-    el("span", { text: t("offPSwitchIl") }),
-  );
+  });
 
   const partyOfflineNotice = el(
     "div",
@@ -126,89 +126,79 @@ export function createHomeStartCard(options: HomeStartCardOptions): HomeStartCar
       "div",
       { className: "flex flex-col gap-2 min-w-0 flex-1" },
       partyOfflineNoticeText,
-      switchToIlBtn,
+      switchCountryBtn,
     ),
   );
 
   const syncOfflineNotice = (): void => {
     const activeReady = readinessByCountry[activeCountry];
-    const canRecoverWithIl =
-      activeCountry !== DEFAULT_COUNTRY_CODE &&
-      !activeReady &&
-      readinessByCountry[DEFAULT_COUNTRY_CODE];
+    fallbackCountry = activeReady
+      ? null
+      : activeCountry !== DEFAULT_COUNTRY_CODE && readinessByCountry[DEFAULT_COUNTRY_CODE]
+        ? DEFAULT_COUNTRY_CODE
+        : (GAME_COUNTRIES.find((c) => c !== activeCountry && readinessByCountry[c]) ?? null);
     partyOfflineNotice.dataset.offlinePackReady = String(activeReady);
-    partyOfflineNoticeText.textContent = activeReady
-      ? t("offP")
-      : canRecoverWithIl
-        ? t("offPUsInc")
-        : t("offPInc");
-    if (!canRecoverWithIl && !switchToIlBtn.hidden) {
-      transferFocusIfContained(switchToIlBtn, ...options.getFocusFallbacks());
+    if (fallbackCountry) {
+      const locale = getLocale();
+      const label = (c: GameCountry): string => getCountryBootMeta(c).bootCopy[locale].short;
+      const fallback = label(fallbackCountry);
+      partyOfflineNoticeText.textContent = t("offPC", { country: label(activeCountry), fallback });
+      switchCountryBtn.textContent = t("offPS", { fallback });
+      switchCountryBtn.dataset.fallbackCountry = fallbackCountry;
+    } else {
+      partyOfflineNoticeText.textContent = t(activeReady ? "offP" : "offPInc");
+      delete switchCountryBtn.dataset.fallbackCountry;
+      if (!switchCountryBtn.hidden) {
+        transferFocusIfContained(switchCountryBtn, ...options.getFocusFallbacks());
+      }
     }
-    switchToIlBtn.hidden = !canRecoverWithIl;
+    switchCountryBtn.hidden = !fallbackCountry;
   };
   syncOfflineNotice();
 
-  let soloStatsStrip: HTMLElement | null = null;
-  if (options.soloCareerStats && options.soloCareerStats.gamesPlayed >= 1) {
-    const careerStats = options.soloCareerStats;
-    const stripOpts = { id: "home-solo-stats-strip", country: options.activeCountry };
-    const cachedStripMod = soloCareerStripLoader.get();
-    const needsDeferredCatalog =
-      (getLocale() === "he" && !isDeferredHebrewCatalogLoaded()) ||
-      (getLocale() === "en" && !isDeferredEnglishCatalogLoaded());
-    if (cachedStripMod && !needsDeferredCatalog) {
-      soloStatsStrip = cachedStripMod.createSoloCareerStrip(careerStats, stripOpts);
-    } else {
-      const stripPlaceholder = el("div", {
-        id: "home-solo-stats-strip-slot",
-        attrs: { hidden: true },
+  const mountLazyStrip = <TMod>(
+    loader: { get: () => TMod | null; load: () => Promise<TMod> },
+    slotId: string,
+    render: (mod: TMod) => HTMLElement,
+  ): HTMLElement => {
+    const cached = loader.get();
+    const needsDeferred =
+      getLocale() === "he" ? !isDeferredHebrewCatalogLoaded() : !isDeferredEnglishCatalogLoaded();
+    if (cached && !needsDeferred) return render(cached);
+    const slot = el("div", { id: slotId, attrs: { hidden: true } });
+    void loader
+      .load()
+      .then((mod) => {
+        if (slot.isConnected) slot.replaceWith(render(mod));
+      })
+      .catch(() => {
+        // benign-catch: non-critical Home strip chunk; ignore transient load failures
       });
-      soloStatsStrip = stripPlaceholder;
-      void soloCareerStripLoader
-        .load()
-        .then((mod) => {
-          if (!stripPlaceholder.isConnected) return;
-          stripPlaceholder.replaceWith(mod.createSoloCareerStrip(careerStats, stripOpts));
-        })
-        .catch(() => {
-          // benign-catch: non-critical career strip chunk; ignore transient load failures
-        });
-    }
-  }
+    return slot;
+  };
+
+  const careerStats = options.soloCareerStats;
+  const soloStatsStrip =
+    careerStats && careerStats.gamesPlayed >= 1
+      ? mountLazyStrip(soloCareerStripLoader, "home-solo-stats-strip-slot", (mod) =>
+          mod.createSoloCareerStrip(careerStats, {
+            id: "home-solo-stats-strip",
+            country: options.activeCountry,
+          }),
+        )
+      : null;
 
   const soloCheckpointInfo = !options.deepLinked ? (options.soloCheckpoint ?? null) : null;
-  let soloResumeStrip: HTMLElement | null = null;
-  if (soloCheckpointInfo) {
-    const soloResumeOpts = {
-      soloCheckpointInfo,
-      getFocusFallbacks: options.getFocusFallbacks,
-      onResume: options.onResumeSoloCheckpoint,
-      onDiscard: options.onDiscardSoloCheckpoint,
-    };
-    const cachedResumeMod = dailyArchiveResumeStripLoader.get();
-    const needsDeferredCatalog =
-      (getLocale() === "he" && !isDeferredHebrewCatalogLoaded()) ||
-      (getLocale() === "en" && !isDeferredEnglishCatalogLoaded());
-    if (cachedResumeMod && !needsDeferredCatalog) {
-      soloResumeStrip = cachedResumeMod.createSoloResumeStrip(soloResumeOpts);
-    } else {
-      const resumePlaceholder = el("div", {
-        id: "home-solo-resume-strip-slot",
-        attrs: { hidden: true },
-      });
-      soloResumeStrip = resumePlaceholder;
-      void dailyArchiveResumeStripLoader
-        .load()
-        .then((mod) => {
-          if (!resumePlaceholder.isConnected) return;
-          resumePlaceholder.replaceWith(mod.createSoloResumeStrip(soloResumeOpts));
-        })
-        .catch(() => {
-          // benign-catch: non-critical solo resume strip chunk; keep Home interactive
-        });
-    }
-  }
+  const soloResumeStrip = soloCheckpointInfo
+    ? mountLazyStrip(dailyArchiveResumeStripLoader, "home-solo-resume-strip-slot", (mod) =>
+        mod.createSoloResumeStrip({
+          soloCheckpointInfo,
+          getFocusFallbacks: options.getFocusFallbacks,
+          onResume: options.onResumeSoloCheckpoint,
+          onDiscard: options.onDiscardSoloCheckpoint,
+        }),
+      )
+    : null;
 
   const element = el(
     "section",

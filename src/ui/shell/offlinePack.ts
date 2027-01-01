@@ -4,14 +4,14 @@
  */
 
 import {
+  COUNTRY_DATASET_LIST,
   COUNTRY_DATASET_MANIFEST,
   getCountryDatasetAssetMatchers,
   getCountryDatasetCacheName,
 } from "@/data/countryDatasetManifest";
-import { getCountryDescriptor } from "@/data/countryRegistry";
 import { getLoadedNamesDb, getLoadedNamesTable } from "@/data/namesStore";
 import { getLocale, type UiLocale } from "@/i18n";
-import { DEFAULT_COUNTRY_CODE, type GameCountry } from "@/types";
+import { DEFAULT_COUNTRY_CODE, GAME_COUNTRIES, type GameCountry } from "@/types";
 import { databaseLoader } from "../loaders/engineLoaders";
 import { isSaveDataEnabled } from "./saveData";
 
@@ -21,8 +21,12 @@ export const US_NAMES_DB_CACHE_NAME = getCountryDatasetCacheName("US");
 
 const DEFERRED_HE_CHUNK_PATTERN = /\/assets\/deferredHe-[^/]+\.js$/i;
 const DEFERRED_EN_CHUNK_PATTERN = /\/assets\/deferredEn-[^/]+\.js$/i;
-const IL_DATASET_MATCHERS = getCountryDatasetAssetMatchers(COUNTRY_DATASET_MANIFEST.IL);
-const IL_NAMES_DB_ASSET_PATTERN = IL_DATASET_MATCHERS.anyAssetPattern;
+const BUNDLED_DATASET_MATCHERS = COUNTRY_DATASET_LIST.filter(
+  (entry) => entry.offlinePackPolicy === "default",
+).map((entry) => ({
+  code: entry.code,
+  matchers: getCountryDatasetAssetMatchers(entry),
+}));
 
 const WARM_BATCH_CONCURRENCY = 4;
 const SW_CONTROLLER_WAIT_TIMEOUT_MS = 2_000;
@@ -56,14 +60,14 @@ interface OfflinePackRuntimeDeps {
   readonly manifestUrl?: string;
   readonly locale?: UiLocale;
   readonly country?: GameCountry;
-  readonly usCacheName?: string;
-  readonly isUsDatasetLoaded?: () => boolean;
+  readonly countryCacheNames?: Readonly<Partial<Record<GameCountry, string>>>;
+  readonly isCountryDatasetLoaded?: (country: GameCountry) => boolean;
 }
 
 interface OfflinePackReadinessDeps
   extends Pick<
     OfflinePackRuntimeDeps,
-    "cacheStorage" | "manifestUrl" | "locale" | "usCacheName" | "isUsDatasetLoaded"
+    "cacheStorage" | "manifestUrl" | "locale" | "countryCacheNames" | "isCountryDatasetLoaded"
   > {
   readonly country?: GameCountry;
 }
@@ -101,10 +105,32 @@ function toPathname(urlOrPath: string): string {
   }
 }
 
+function isBundledDatasetPathname(pathname: string): boolean {
+  return BUNDLED_DATASET_MATCHERS.some(({ matchers }) => matchers.anyAssetPattern.test(pathname));
+}
+
+function filterBaseOfflinePackUrls(urls: readonly string[], locale: UiLocale): string[] {
+  return urls.filter((url) => {
+    const pathname = toPathname(url);
+    if (locale === "en" && DEFERRED_HE_CHUNK_PATTERN.test(pathname)) {
+      return false;
+    }
+    if (locale === "he" && DEFERRED_EN_CHUNK_PATTERN.test(pathname)) {
+      return false;
+    }
+    return !isBundledDatasetPathname(pathname);
+  });
+}
+
 export function filterOfflinePackUrls(
   urls: readonly string[],
   context: OfflinePackContext,
 ): string[] {
+  const countryEntry = COUNTRY_DATASET_MANIFEST[context.country];
+  const ownBundledMatchers =
+    countryEntry.offlinePackPolicy === "default"
+      ? getCountryDatasetAssetMatchers(countryEntry)
+      : null;
   return urls.filter((url) => {
     const pathname = toPathname(url);
     if (context.locale === "en" && DEFERRED_HE_CHUNK_PATTERN.test(pathname)) {
@@ -113,11 +139,8 @@ export function filterOfflinePackUrls(
     if (context.locale === "he" && DEFERRED_EN_CHUNK_PATTERN.test(pathname)) {
       return false;
     }
-    if (
-      !getCountryDescriptor(context.country).database.hasBundledOfflineCoreDataset &&
-      IL_NAMES_DB_ASSET_PATTERN.test(pathname)
-    ) {
-      return false;
+    if (isBundledDatasetPathname(pathname)) {
+      return Boolean(ownBundledMatchers?.anyAssetPattern.test(pathname));
     }
     return true;
   });
@@ -249,12 +272,14 @@ async function areUrlsCachedInWorkbox(
   }
 }
 
-const EMPTY_OFFLINE_PACK_READINESS: OfflinePackReadinessByCountry = {
-  IL: false,
-  US: false,
-  GB: false,
-  FR: false,
-};
+function createOfflinePackReadiness(defaultValue = false): OfflinePackReadinessByCountry {
+  return Object.fromEntries(
+    GAME_COUNTRIES.map((code) => [code, defaultValue]),
+  ) as OfflinePackReadinessByCountry;
+}
+
+const EMPTY_OFFLINE_PACK_READINESS: OfflinePackReadinessByCountry =
+  createOfflinePackReadiness(false);
 
 async function isOnDemandDatasetCachedInStorage(
   cacheStorage: CacheStorage,
@@ -308,32 +333,34 @@ export async function checkOfflinePackReadinessByCountry(
     return EMPTY_OFFLINE_PACK_READINESS;
   }
 
-  const baseUrls = filterOfflinePackUrls(manifest.urls, { locale, country: "US" });
+  const baseUrls = filterBaseOfflinePackUrls(manifest.urls, locale);
   const baseReady = baseUrls.length > 0 && (await areUrlsCachedInWorkbox(cacheStorage, baseUrls));
   if (!baseReady) {
     return EMPTY_OFFLINE_PACK_READINESS;
   }
 
-  const ilDatasetUrls = manifest.urls.filter((url) =>
-    IL_NAMES_DB_ASSET_PATTERN.test(toPathname(url)),
+  const checkDatasetInMemory = deps.isCountryDatasetLoaded ?? isDatasetLoadedInMemory;
+  const entries = await Promise.all(
+    COUNTRY_DATASET_LIST.map(async (entry): Promise<readonly [GameCountry, boolean]> => {
+      const code = entry.code;
+      if (entry.offlinePackPolicy === "default") {
+        const matchers = getCountryDatasetAssetMatchers(entry);
+        const datasetUrls = manifest.urls.filter((url) =>
+          matchers.anyAssetPattern.test(toPathname(url)),
+        );
+        const ready = await areUrlsCachedInWorkbox(cacheStorage, datasetUrls);
+        return [code, ready];
+      }
+      if (checkDatasetInMemory(code)) {
+        return [code, true];
+      }
+      const cacheName = deps.countryCacheNames?.[code];
+      const ready = await isOnDemandDatasetCachedInStorage(cacheStorage, code, cacheName);
+      return [code, ready];
+    }),
   );
-  const ilReady = await areUrlsCachedInWorkbox(cacheStorage, ilDatasetUrls);
 
-  const checkUsInMemory = deps.isUsDatasetLoaded ?? (() => isDatasetLoadedInMemory("US"));
-  const usCacheName = deps.usCacheName ?? US_NAMES_DB_CACHE_NAME;
-  const [usReady, gbReady, frReady] = await Promise.all([
-    checkUsInMemory()
-      ? Promise.resolve(true)
-      : isOnDemandDatasetCachedInStorage(cacheStorage, "US", usCacheName),
-    isDatasetLoadedInMemory("GB")
-      ? Promise.resolve(true)
-      : isOnDemandDatasetCachedInStorage(cacheStorage, "GB"),
-    isDatasetLoadedInMemory("FR")
-      ? Promise.resolve(true)
-      : isOnDemandDatasetCachedInStorage(cacheStorage, "FR"),
-  ]);
-
-  return { IL: ilReady, US: usReady, GB: gbReady, FR: frReady };
+  return Object.fromEntries(entries) as OfflinePackReadinessByCountry;
 }
 
 export async function checkOfflinePackReadiness(
@@ -359,17 +386,11 @@ export async function checkOfflinePackReadiness(
   if (requiredUrls.length === 0) return false;
   const coreReady = await areUrlsCachedInWorkbox(cacheStorage, requiredUrls);
   if (!coreReady) return false;
-  if (getCountryDescriptor(country).database.hasBundledOfflineCoreDataset) return true;
+  if (COUNTRY_DATASET_MANIFEST[country].offlinePackPolicy === "default") return true;
 
-  if (country === "US") {
-    const checkUsInMemory = deps.isUsDatasetLoaded ?? (() => isDatasetLoadedInMemory("US"));
-    if (checkUsInMemory()) return true;
-    const usCacheName = deps.usCacheName ?? US_NAMES_DB_CACHE_NAME;
-    return isOnDemandDatasetCachedInStorage(cacheStorage, "US", usCacheName);
-  }
-
-  if (isDatasetLoadedInMemory(country)) return true;
-  return isOnDemandDatasetCachedInStorage(cacheStorage, country);
+  const checkDatasetInMemory = deps.isCountryDatasetLoaded ?? isDatasetLoadedInMemory;
+  if (checkDatasetInMemory(country)) return true;
+  return isOnDemandDatasetCachedInStorage(cacheStorage, country, deps.countryCacheNames?.[country]);
 }
 
 export async function warmOfflinePack(

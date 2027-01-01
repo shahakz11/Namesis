@@ -8,7 +8,7 @@ Instructions for coding agents and contributors working on **Namesis**.
 
 ## Local Verification (CI Parity)
 
-Before pushing changes or opening a pull request, run the exact same verification sequence from the repository root as executed by `.github/workflows/ci.yml`, `.github/workflows/lint.yml`, `.github/workflows/deploy.yml`, and `.github/workflows/dependency-audit.yml`:
+Before pushing changes or opening a pull request, run the exact same verification sequence from the repository root as executed by `.github/workflows/ci.yml`, `.github/workflows/lint.yml`, `.github/workflows/deploy.yml`, `.github/workflows/sync_monitoring.yml`, and `.github/workflows/dependency-audit.yml`:
 
 ```bash
 npm ci
@@ -19,6 +19,7 @@ npm run check:exports
 npm run check
 pre-commit run --all-files
 actionlint
+node scripts/sync-monitoring.mjs --validate-only
 npm test
 npm run build
 npm run smoke:server
@@ -36,6 +37,7 @@ Command details:
 - `npm run check` — runs unified strict Biome linting, formatting, and import-order checks with warnings treated as errors (`biome check --error-on-warnings .`). Use `npm run lint` or `npm run format:check` for ad-hoc checks and `npm run format` to auto-format.
 - `pre-commit run --all-files` — runs the repository file hygiene hooks defined in `.pre-commit-config.yaml` (`trailing-whitespace`, `end-of-file-fixer`, `check-yaml`, `check-json`, `check-toml`, `check-merge-conflict`, and `check-added-large-files`), matching the `pre-commit` job in `.github/workflows/lint.yml` (pass `SKIP=actionlint pre-commit run --all-files` when running `actionlint` separately).
 - `actionlint` — validates `.github/workflows/*.{yml,yaml}` files against GitHub Actions schemas and shellcheck rules (blocking check in `.github/workflows/lint.yml`).
+- `node scripts/sync-monitoring.mjs --validate-only` — validates declarative Cloud Monitoring definitions in `monitoring/` offline without GCP credentials (matching the read-only `validate-monitoring` job in `.github/workflows/sync_monitoring.yml`).
 - `npm test` — runs the Vitest unit test suite (`vitest run`).
 - `npm run build` — runs `tsc --noEmit && vite build && tsc -p tsconfig.server.json` (used for local bundling and Google Cloud Run deployments in `.github/workflows/deploy.yml`).
 - `npm run smoke:server` — runs `node scripts/smoke-check-server.mjs`, booting the compiled server (`dist-server/server/index.js`) on an ephemeral port and verifying HTTP 200 responses on `GET /api/health`, `GET /api/ready` (`ok: true`, `status: "ok"`, `store.ready: true`), and `HEAD /` (`text/html`), matching the runtime smoke check in `.github/workflows/deploy.yml`.
@@ -44,7 +46,7 @@ Command details:
 - `npm run build:deploy` — runs `npm test && npm run build` (the test-gated deployment command configured in `.github/workflows/deploy.yml` and `vercel.json`).
 - `npx lint-staged` — runs the configured pre-commit checks against currently staged files (`lint-staged.config.mjs`).
 
-Both `npm run typecheck` and `npm run build` typecheck `src`, `server`, `shared`, `tests`, `e2e`, `vite.config.ts`, and `playwright.config.ts` with root `tsconfig.json`, and check `server/**/*.ts` (excluding `server/**/*.test.ts`) against `tsconfig.server.json`. All blocking commands (`npm run audit:prod`, `npm run audit`, `npm run typecheck`, `npm run check:exports`, `npm run check`, `pre-commit run --all-files`, `actionlint`, `npm test`, `npm run build`, `npm run smoke:server`, `npm run test:e2e`, and `npm run build:deploy`) must exit with status `0`.
+Both `npm run typecheck` and `npm run build` typecheck `src`, `server`, `shared`, `tests`, `e2e`, `vite.config.ts`, and `playwright.config.ts` with root `tsconfig.json`, and check `server/**/*.ts` (excluding `server/**/*.test.ts`) against `tsconfig.server.json`. All blocking commands (`npm run audit:prod`, `npm run audit`, `npm run typecheck`, `npm run check:exports`, `npm run check`, `pre-commit run --all-files`, `actionlint`, `node scripts/sync-monitoring.mjs --validate-only`, `npm test`, `npm run build`, `npm run smoke:server`, `npm run test:e2e`, and `npm run build:deploy`) must exit with status `0`.
 
 ## Pre-Commit Hooks
 
@@ -84,23 +86,28 @@ Note: `PR_AUTO_UPDATE_TOKEN` intentionally omits `Workflows: Read and write` to 
 3. Confirm zero drift by running **Sync Branch Protection** with `dry_run: true` (works with `GITHUB_TOKEN` alone) or verifying the next scheduled `06:00 UTC` audit exits `0`.
 4. Confirm automatic PR updates by pushing to `main` (or running **Actions -> Auto-Update PRs -> Run workflow**) and verifying eligible open non-draft PRs update and re-run `CI Gate (All Tests & Builds)`, `Lint Gate (All Checks)`, `Deploy PR Verification Gate`, and `npm Audit`.
 
-### Google Cloud Run Production Deployment Secrets
+### Google Cloud Run Production Deployment & Monitoring Secrets
 
 Production deployments in `.github/workflows/deploy.yml` (`deploy-production`) are restricted to `refs/heads/main` (blocking manual `workflow_dispatch` runs from non-`main` branches), bound to the GitHub `production` environment, and authenticate via Workload Identity Federation (`permissions: contents: read`, `id-token: write`, `attestations: write` scoped strictly to `deploy-production`; top-level workflow permissions and `deploy-pr-verification` remain read-only `contents: read`). Before `actions/checkout`, `deploy-production` runs a fail-closed secret preflight step (`Verify GCP deployment secrets`) that checks both `GCP_WORKLOAD_IDENTITY_PROVIDER` and `GCP_SERVICE_ACCOUNT`, emitting an `::error::` annotation and `GITHUB_STEP_SUMMARY` note listing every missing secret and exiting `1` if either is unset.
 
+Cloud Monitoring synchronization in `.github/workflows/sync_monitoring.yml` follows the same isolation pattern: top-level workflow permissions remain `contents: read`, the read-only `validate-monitoring` job runs `node scripts/sync-monitoring.mjs --validate-only` on all configured triggers (`pull_request`, `push`, `schedule`, and `workflow_dispatch`) with `contents: read` only (no `id-token`, no `environment`, and no GCP secrets), and the `sync-monitoring` job is gated behind `needs: validate-monitoring`, `if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'`, `environment: production`, and `permissions: contents: read` + `id-token: write`. Before `actions/checkout`, `sync-monitoring` runs a fail-closed secret preflight step (`Verify GCP monitoring secrets`) checking `GCP_WORKLOAD_IDENTITY_PROVIDER` and `GCP_SERVICE_ACCOUNT` and writing an `::error::` annotation and `GITHUB_STEP_SUMMARY` note referencing the `production` environment if either is missing. On `schedule` or `workflow_dispatch` with `dry_run: true`, it audits drift in read-only mode (`DRY_RUN=true`); on `push` to `main` or `workflow_dispatch` with `dry_run: false`, it reconciles live Cloud Monitoring resources (`DRY_RUN=false`).
+
 After archiving hidden sourcemaps (`sourcemaps-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}`), verifying no `dist/assets/*.js` file contains `sourceMappingURL=`, and stripping `.map` files from `dist/`, `deploy-production` generates a deterministic SHA-256 checksum manifest (`LC_ALL=C sort` + `sha256sum`) for all compiled files in `dist/` and `dist-server/` at `${{ runner.temp }}/release-checksums.sha256` (failing closed if no compiled files are found or the manifest is empty), uploads it as the `release-checksums-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}` CI artifact (30-day retention, `overwrite: false`), and publishes a signed SLSA build provenance attestation via commit-SHA-pinned `actions/attest-build-provenance` so Cloud Run never deploys an unattested bundle. Next, it runs `npm prune --omit=dev` followed by a local `npm run smoke:server` check before authenticating to GCP. During deployment, `gcloud alpha run deploy` stages the new revision with `--no-traffic` and a run-scoped tag (`canary-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}`), resolves the new revision name and tagged URL from `gcloud run services describe` (failing closed if either is empty), runs `scripts/smoke-check-server.mjs` against the tagged URL, promotes `${NEW_REVISION}=100` via `gcloud run services update-traffic` only after smoke checks pass, and removes the temporary canary tag in an `if: always()` cleanup step.
 
-| Secret | Scope | Purpose |
+| Secret / Variable | Scope | Purpose |
 | --- | --- | --- |
-| `GCP_WORKLOAD_IDENTITY_PROVIDER` | Repository / `production` environment secret | Workload Identity Provider resource name used by `google-github-actions/auth`. |
-| `GCP_SERVICE_ACCOUNT` | Repository / `production` environment secret | Service account email authorized to deploy the `namesis` Cloud Run service (`famous-continuum-5c43l` / `europe-west3`). |
+| `GCP_WORKLOAD_IDENTITY_PROVIDER` | Repository / `production` environment secret | Workload Identity Provider resource name used by `google-github-actions/auth` in `.github/workflows/deploy.yml` and `.github/workflows/sync_monitoring.yml`. |
+| `GCP_SERVICE_ACCOUNT` | Repository / `production` environment secret | Service account email authorized to deploy the `namesis` Cloud Run service (`famous-continuum-5c43l` / `europe-west3`) and reconcile Cloud Monitoring resources in `.github/workflows/sync_monitoring.yml`. |
+| `MONITORING_SERVICE_HOST` | Optional repository / `production` environment variable | Optional hostname or HTTPS URL override for the `/api/ready` uptime check in `.github/workflows/sync_monitoring.yml`; when unset, the workflow falls back to `gcloud run services describe` (`status.url`). |
+| `MONITORING_NOTIFICATION_CHANNELS` | Optional repository / `production` environment secret or variable | Optional comma-separated Cloud Monitoring notification channel resource names (`projects/famous-continuum-5c43l/notificationChannels/...`) attached to alert policies in `.github/workflows/sync_monitoring.yml` (secret takes precedence over variable when both are set). |
 
 #### Provisioning & Manual Verification
 
 1. Under **Settings -> Environments**, open or create the `production` environment and configure **Deployment branches and tags** to **Selected branches and tags**, adding a branch rule for `main` only (defense-in-depth alongside the `github.ref == 'refs/heads/main'` job guard so `workflow_dispatch` runs from non-`main` branches cannot access production secrets).
-2. Configure `GCP_WORKLOAD_IDENTITY_PROVIDER` and `GCP_SERVICE_ACCOUNT` in `production` environment secrets (or repository Actions secrets). Never commit these values to the repository.
+2. Configure `GCP_WORKLOAD_IDENTITY_PROVIDER` and `GCP_SERVICE_ACCOUNT` in `production` environment secrets (or repository Actions secrets), and optionally configure `MONITORING_SERVICE_HOST` (variable) and `MONITORING_NOTIFICATION_CHANNELS` (secret or variable) in the `production` environment. Never commit these values to the repository.
 3. Open **Actions -> Deploy -> Run workflow** (`workflow_dispatch`) targeting `main` and confirm `Build & Deploy to Cloud Run` completes `Verify GCP deployment secrets`, `npm run check`, `npm run build:deploy`, `Archive hidden sourcemaps as private CI artifact`, `Verify hidden sourcemaps and strip from deployed dist bundle`, `Generate SHA-256 release checksum manifest`, `Upload SHA-256 release checksum manifest`, `Attest build provenance for release checksum manifest`, `npm prune --omit=dev`, `npm run smoke:server`, staged `--no-traffic` `gcloud alpha run deploy` (`--tag="canary-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"`), tagged URL/revision resolution, remote `scripts/smoke-check-server.mjs` against the tagged URL, `gcloud run services update-traffic` (`--to-revisions="${NEW_REVISION}=100"`), and temporary canary tag cleanup with a green run.
 4. Confirm the `sourcemaps-<sha>-<run_id>-<run_attempt>` and `release-checksums-<sha>-<run_id>-<run_attempt>` artifacts are attached to the workflow run, verify the SLSA build provenance attestation (under **Actions -> Attestations** or via `gh attestation verify release-checksums.sha256 --repo shahakz11/Namesis`), and confirm a deployment entry is recorded under the repository's **Deployments** view for the `production` environment.
+5. Open **Actions -> Sync Cloud Monitoring -> Run workflow** (`workflow_dispatch`) targeting `main` (with `dry_run: true` for a read-only drift audit or `dry_run: false` to reconcile live resources) and confirm `Validate Monitoring Definitions` runs read-only offline validation first, followed by `Sync & Audit Cloud Monitoring` bound to the `production` environment.
 
 ## Guardrails
 
