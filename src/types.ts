@@ -420,6 +420,7 @@ export interface LiveInputValidation {
 export interface RoundResult {
   playerId: string;
   nickname: string;
+  teamId?: string;
   submittedName: string;
   canonicalName: string;
   count: number;
@@ -430,7 +431,6 @@ export interface RoundResult {
   multiplier?: number;
   points: number;
   rarityTier: RarityTier | null;
-  /** 0–100 logarithmic rarity meter (higher = rarer) */
   rarityPct: number;
   source: LookupSource;
 }

@@ -286,6 +286,8 @@ export function createSessionController(shell: AppShellContext): SessionControll
     retryFinalizeRound: roundOrchestrator.retryFinalizeRound,
     skipFailedRound: roundOrchestrator.skipFailedRound,
     advanceFromResults: roundOrchestrator.advanceFromResults,
+    autoBalanceAndContinue: roundOrchestrator.autoBalanceAndContinue,
+    endMatchEarly: roundOrchestrator.endMatchEarly,
     restartSameRoom: roundOrchestrator.restartSameRoom,
     clearSeatClaimTimeout: lifecycle.clearSeatClaimTimeout,
     pushRoomHistoryGuard: lifecycle.pushRoomHistoryGuard,

@@ -177,7 +177,9 @@ export function renameTeam(room: RoomState, teamId: string, rawName: string): bo
 }
 
 /**
- * Evenly distributes all players across the active squads so squad sizes differ by at most 1.
+ * Evenly distributes active players (`connected || isBot`) across squads first,
+ * followed by disconnected players, so squad sizes differ by at most 1 and
+ * `canStartTeamGame(room).canStart` becomes true whenever >= 2 active players exist.
  */
 export function autoBalanceTeams(room: RoomState, locale: UiLocale = DEFAULT_UI_LOCALE): void {
   ensureRoomTeams(room, locale);
@@ -185,8 +187,11 @@ export function autoBalanceTeams(room: RoomState, locale: UiLocale = DEFAULT_UI_
   if (teams.length === 0) return;
 
   const players = Object.values(room.players);
-  for (let i = 0; i < players.length; i += 1) {
-    const player = players[i];
+  const activePlayers = players.filter((p) => p.connected || p.isBot);
+  const disconnectedPlayers = players.filter((p) => !p.connected && !p.isBot);
+  const orderedPlayers = [...activePlayers, ...disconnectedPlayers];
+  for (let i = 0; i < orderedPlayers.length; i += 1) {
+    const player = orderedPlayers[i];
     const targetTeam = teams[i % teams.length];
     if (player && targetTeam) {
       player.teamId = targetTeam.id;

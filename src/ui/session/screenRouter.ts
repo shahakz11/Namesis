@@ -173,6 +173,8 @@ interface ScreenRouterDeps {
   retryFinalizeRound: () => void;
   skipFailedRound: () => void;
   advanceFromResults: () => void;
+  autoBalanceAndContinue?: () => void;
+  endMatchEarly?: () => void;
   restartSameRoom: () => void;
   clearSeatClaimTimeout: () => void;
   pushRoomHistoryGuard: () => void;
@@ -953,28 +955,28 @@ export function createScreenRouter(deps: ScreenRouterDeps) {
         state.localPlayerId,
         state.previousRanks,
         {
-          onNextRound: () => advanceFromResults(),
+          onNextRound: advanceFromResults,
+          onAutoBalanceAndContinue: deps.autoBalanceAndContinue,
+          onEndMatchEarly: deps.endMatchEarly,
           onPlayCue: playCue,
-          onKickPlayer: (pid) => kickPlayerFromRoom(pid),
-          onTransferHost: (pid) => handleManualHostTransfer(pid),
-          onSendReaction: state.isSoloSession ? undefined : (emoji) => sendLocalReaction(emoji),
+          onKickPlayer: kickPlayerFromRoom,
+          onTransferHost: handleManualHostTransfer,
+          onSendReaction: state.isSoloSession ? undefined : sendLocalReaction,
           onRevealComplete: () => {
-            if (state.room) {
-              setResultsRevealCompletedToken(state.room.roundToken);
-            }
+            if (state.room) setResultsRevealCompletedToken(state.room.roundToken);
             startResultsAutoAdvanceIfEligible();
           },
-          onTogglePauseAutoAdvance: () => togglePauseResultsAutoAdvance(),
-          onExtendAutoAdvance: () => extendResultsAutoAdvance(),
-          onSmartPauseAutoAdvance: (reason) => pauseResultsAutoAdvance(reason),
-          onClearAutoAdvanceKickPause: () => clearResultsAutoAdvanceKickPauseReason(),
-          onClaimSeat: () => claimOpenSeat(),
+          onTogglePauseAutoAdvance: togglePauseResultsAutoAdvance,
+          onExtendAutoAdvance: extendResultsAutoAdvance,
+          onSmartPauseAutoAdvance: pauseResultsAutoAdvance,
+          onClearAutoAdvanceKickPause: clearResultsAutoAdvanceKickPauseReason,
+          onClaimSeat: claimOpenSeat,
           onNotify: showToast,
         },
         {
           soloMode: state.isSoloSession,
           dailyChallenge: Boolean(state.activeDailyChallenge),
-          getAutoAdvancePauseReason: () => getResultsAutoAdvancePauseReason(),
+          getAutoAdvancePauseReason: getResultsAutoAdvancePauseReason,
           locale: services.getActiveUiLocale(),
           skipReveal: shouldSkipReveal,
           shareUrl: sanitizeBaseUrl(services.publicBaseUrl) || CANONICAL_ORIGIN,
@@ -999,9 +1001,7 @@ export function createScreenRouter(deps: ScreenRouterDeps) {
           resultsView.updateAutoAdvanceTimer(remainingMs, totalMs);
         }
       }
-      if (state.room.round >= state.room.settings.roundsCount) {
-        podiumScreenLoader.prefetch();
-      }
+      if (state.room.round >= state.room.settings.roundsCount) podiumScreenLoader.prefetch();
     };
 
     runDeferredModule(resultsScreenLoader, mountResults, ctx.handleScreenLoadError);

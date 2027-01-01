@@ -3,6 +3,7 @@
  * pause/resume, timer extensions, and incoming guest timer synchronization.
  */
 
+import { canStartTeamGame } from "@/engine/teams";
 import { t } from "@/i18n";
 import {
   type AudioCue,
@@ -149,7 +150,8 @@ export function createPhaseTimer(deps: PhaseTimerDeps) {
     const autoAdvanceSec = getEffectiveResultsAutoAdvanceSec(targetRoom.settings);
     if (autoAdvanceSec <= 0) return false;
     const isFinalRound = targetRoom.round >= targetRoom.settings.roundsCount;
-    return isFinalRound || countActivePlayers(targetRoom) >= 2;
+    if (isFinalRound) return true;
+    return countActivePlayers(targetRoom) >= 2 && canStartTeamGame(targetRoom).canStart;
   };
 
   const syncResultsAutoAdvanceView = (remainingMs: number, totalMs: number): void => {

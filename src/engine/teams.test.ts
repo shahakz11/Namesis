@@ -118,6 +118,33 @@ describe("Team engine helpers", () => {
     expect(canStartTeamGame(room).canStart).toBe(true);
   });
 
+  it("distributes active (connected || isBot) players across squads before disconnected players", () => {
+    const room = makeTeamRoom(4, 3);
+    room.players["p1"]!.connected = false;
+    room.players["p1"]!.teamId = "team_1";
+    room.players["p2"]!.connected = false;
+    room.players["p2"]!.teamId = "team_2";
+    room.players["p3"]!.connected = true;
+    room.players["p3"]!.teamId = "team_1";
+    room.players["p4"]!.connected = false;
+    room.players["p4"]!.isBot = true;
+    room.players["p4"]!.teamId = "team_1";
+
+    expect(canStartTeamGame(room)).toEqual({
+      canStart: false,
+      activePlayers: 2,
+      nonEmptySquads: 1,
+    });
+
+    autoBalanceTeams(room, "en");
+    expect(room.players["p3"]!.teamId).not.toBe(room.players["p4"]!.teamId);
+    expect(canStartTeamGame(room)).toEqual({
+      canStart: true,
+      activePlayers: 2,
+      nonEmptySquads: 2,
+    });
+  });
+
   it("requires at least 2 active players across 2 non-empty squads in Team Mode, while allowing FFA", () => {
     const ffa = createRoomState("FFA1", { teamMode: false });
     ffa.players["p1"] = makePlayer({ id: "p1", nickname: "A" });
@@ -330,6 +357,69 @@ describe("Team scoring & standings", () => {
     expect(byId.get("p2")?.points).toBe(0);
     expect(byId.get("p3")?.status).toBe("valid");
     expect(byId.get("p3")?.rank).toBe(1);
+    expect(byId.get("p1")?.teamId).toBe("team_1");
+    expect(byId.get("p3")?.teamId).toBe("team_2");
+  });
+
+  it("preserves historical round team attribution when players are rebalanced mid-match", async () => {
+    const db = createNameDatabase({
+      אלישבע: 12,
+      איתמר: 420,
+      אביגיל: 1200,
+    });
+    const room = makeTeamRoom(3, 2);
+    room.players["p1"]!.teamId = "team_1";
+    room.players["p2"]!.teamId = "team_1";
+    room.players["p3"]!.teamId = "team_2";
+    room.players["p3"]!.connected = false;
+
+    const round1 = await scoreRound(
+      Object.values(room.players),
+      {
+        p1: { playerId: "p1", rawName: "אלישבע", normalizedName: "אלישבע", submittedAt: 1 },
+        p2: { playerId: "p2", rawName: "איתמר", normalizedName: "איתמר", submittedAt: 2 },
+        p3: { playerId: "p3", rawName: "אביגיל", normalizedName: "אביגיל", submittedAt: 3 },
+      },
+      "none",
+      db,
+    );
+    room.roundResults[1] = round1;
+
+    const beforeStandings = computeTeamRoundStandings(room.teams!, room.players, round1);
+    const beforeLeaderboard = rankTeamLeaderboard(room.teams!, room.players, {
+      roundResults: room.roundResults,
+      currentRound: 1,
+    });
+
+    // Mid-match rebalance moves p2 from team_1 to team_2
+    autoBalanceTeams(room, "en");
+    expect(room.players["p1"]!.teamId).toBe("team_1");
+    expect(room.players["p2"]!.teamId).toBe("team_2");
+
+    const afterStandings = computeTeamRoundStandings(room.teams!, room.players, round1);
+    const afterLeaderboard = rankTeamLeaderboard(room.teams!, room.players, {
+      roundResults: room.roundResults,
+      currentRound: 1,
+    });
+
+    expect(afterStandings.map((s) => [s.team.id, s.averagePoints, s.firstPlaceCount])).toEqual(
+      beforeStandings.map((s) => [s.team.id, s.averagePoints, s.firstPlaceCount]),
+    );
+    expect(
+      afterLeaderboard.map((e) => [
+        e.team.id,
+        e.averageScore,
+        e.bestRarityCount,
+        e.firstPlaceCount,
+      ]),
+    ).toEqual(
+      beforeLeaderboard.map((e) => [
+        e.team.id,
+        e.averageScore,
+        e.bestRarityCount,
+        e.firstPlaceCount,
+      ]),
+    );
   });
 });
 

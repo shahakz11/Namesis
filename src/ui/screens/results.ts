@@ -52,6 +52,8 @@ const SCROLL_PADDING_BOTTOM_FALLBACK = "calc(7.5rem + env(safe-area-inset-bottom
 
 interface ResultsCallbacks {
   onNextRound: () => void;
+  onAutoBalanceAndContinue?: () => void;
+  onEndMatchEarly?: () => void;
   onPlayCue: (cue: AudioCue, stepIndex?: number) => void;
   onKickPlayer?: (playerId: string) => void;
   onTransferHost?: (playerId: string) => void;
@@ -374,6 +376,8 @@ export function createResultsScreen(
     getAutoAdvancePauseReason: options.getAutoAdvancePauseReason,
     getDisabledFocusFallback: () => leaderboard.element,
     onNextRound: callbacks.onNextRound,
+    onAutoBalanceAndContinue: callbacks.onAutoBalanceAndContinue,
+    onEndMatchEarly: callbacks.onEndMatchEarly,
     onTogglePauseAutoAdvance: callbacks.onTogglePauseAutoAdvance,
     onExtendAutoAdvance: callbacks.onExtendAutoAdvance,
   });
@@ -412,6 +416,7 @@ export function createResultsScreen(
     el(
       "div",
       { className: "w-full max-w-3xl mx-auto space-y-1.5" },
+      autoAdvanceDock.recoveryBanner,
       autoAdvanceDock.nextRoundHelper,
       autoAdvanceDock.element,
     ),
@@ -447,6 +452,7 @@ export function createResultsScreen(
       winnerInsightsNode,
       leaderboard.element,
       reactionTray?.element ?? null,
+      autoAdvanceDock.recoveryBanner,
       autoAdvanceDock.nextRoundHelper,
       autoAdvanceDock.element,
       autoAdvanceDock.nextRoundBtn,

@@ -26,7 +26,7 @@
     "src/ui/screens/lobby/playerRoster.ts": 1488,
     "src/ui/screens/podium.ts": 1121,
     "src/ui/session/lifecycle.ts": 2320,
-    "src/ui/session/roundOrchestrator.ts": 961,
+    "src/ui/session/roundOrchestrator.ts": 873,
     "src/ui/session/screenRouter.ts": 1628,
     "src/ui/shell/headerBar.ts": 821
   },

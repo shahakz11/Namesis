@@ -244,6 +244,7 @@ export async function scoreRound(
   // Build final RoundResult[]
   const results: RoundResult[] = evaluated.map((item): RoundResult => {
     const hasCount = item.count >= 1;
+    const teamField = item.player.teamId ? { teamId: item.player.teamId } : {};
     if (item.status === "valid") {
       const rank = rankByPlayerId.get(item.player.id) ?? validItems.length;
       const basePoints = basePointsForRank(rank);
@@ -252,6 +253,7 @@ export async function scoreRound(
       return {
         playerId: item.player.id,
         nickname: item.player.nickname,
+        ...teamField,
         submittedName: item.rawName,
         canonicalName: item.canonicalName,
         count: item.count,
@@ -266,10 +268,10 @@ export async function scoreRound(
         source: item.source,
       };
     }
-
     return {
       playerId: item.player.id,
       nickname: item.player.nickname,
+      ...teamField,
       submittedName: item.rawName,
       canonicalName: item.canonicalName,
       count: hasCount ? item.count : 0,
@@ -429,7 +431,7 @@ export function computeTeamRoundStandings(
     resultsByTeamId.set(team.id, []);
   }
   for (const res of roundResults) {
-    const teamId = teamIdByPlayerId.get(res.playerId);
+    const teamId = res.teamId ?? teamIdByPlayerId.get(res.playerId);
     if (!teamId) continue;
     const bucket = resultsByTeamId.get(teamId);
     if (bucket) {
@@ -574,20 +576,18 @@ export function rankTeamLeaderboard(
     const totalScore = members.reduce((sum, p) => sum + p.score, 0);
 
     let bestRarityCount: number | null = roundBestRarityByTeam.get(team.id) ?? null;
-    let firstPlaceFromMembers = 0;
-    for (const member of members) {
-      firstPlaceFromMembers += member.firstPlaceCount;
-      if (
-        member.bestRarityCount !== null &&
-        (bestRarityCount === null || member.bestRarityCount < bestRarityCount)
-      ) {
-        bestRarityCount = member.bestRarityCount;
+    let firstPlaceCount = roundFirstPlaceByTeam.get(team.id) ?? 0;
+    if (!hasRoundResults) {
+      for (const member of members) {
+        firstPlaceCount += member.firstPlaceCount;
+        if (
+          member.bestRarityCount !== null &&
+          (bestRarityCount === null || member.bestRarityCount < bestRarityCount)
+        ) {
+          bestRarityCount = member.bestRarityCount;
+        }
       }
     }
-    const firstPlaceCount = Math.max(
-      firstPlaceFromMembers,
-      roundFirstPlaceByTeam.get(team.id) ?? 0,
-    );
 
     const averageScore = hasRoundResults
       ? (cumulativeAvgByTeam.get(team.id) ?? 0)
