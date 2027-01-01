@@ -938,6 +938,7 @@ export const VITEST_NODE_TEST_INCLUDES = [
   "server/**/*.test.ts",
   "src/data/caIeDatasets.test.ts",
   "src/data/ukFrDatasets.test.ts",
+  "src/engine/calibration.parity.test.ts",
   "src/ui/overscrollBehavior.test.ts",
   "tests/audio-slider-contrast.test.ts",
   "tests/bundle-split.test.ts",
