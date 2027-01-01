@@ -1110,4 +1110,153 @@ describe("database", () => {
       expect(directDb.lookup("MARY").count).toBe(recordRaw.Mary);
     });
   });
+
+  describe("GB and FR country modes (Title-Case exact lookup and direct folding)", () => {
+    it("resolves cold lowercase, uppercase, mixed-case, hyphenated, and apostrophe GB lookups on the bundled table without building fuzzyIndex", async () => {
+      const gbTable = await loadNamesTable("GB");
+      const gbDb = createNameDatabase(gbTable, { country: "GB" });
+      const mapSetSpy = vi.spyOn(Map.prototype, "set");
+
+      for (const [query, expectedCanonical] of [
+        ["oliver", "Oliver"],
+        ["OLIVER", "Oliver"],
+        ["oLiVeR", "Oliver"],
+        ["amelia-rose", "Amelia-Rose"],
+        ["AMELIA-ROSE", "Amelia-Rose"],
+        ["amelia rose", "Amelia-Rose"],
+        ["d'arcy", "D'Arcy"],
+        ["D'ARCY", "D'Arcy"],
+      ] as const) {
+        const res = gbDb.lookup(query);
+        expect(res.found, `GB lookup("${query}")`).toBe(true);
+        expect(res.canonical, `GB canonical("${query}")`).toBe(expectedCanonical);
+        expect(res.count).toBeGreaterThan(0);
+        expect(res.source).toBe("local_db");
+      }
+
+      // Cold Title-Case exact hits must not trigger ensureFuzzyIndex()
+      expect(mapSetSpy).not.toHaveBeenCalled();
+
+      // Diacritic-stripped query that misses exact Title-Case still resolves via fuzzyIndex
+      const fuzzyRes = gbDb.lookup("zoe");
+      expect(fuzzyRes.found).toBe(true);
+      expect(fuzzyRes.count).toBeGreaterThan(0);
+    });
+
+    it("resolves cold lowercase, uppercase, mixed-case, hyphenated, apostrophe, and diacritic FR lookups on the bundled table without building fuzzyIndex, while accent-stripped/ligature queries still resolve via fuzzyIndex", async () => {
+      const frTable = await loadNamesTable("FR");
+      const frDb = createNameDatabase(frTable, { country: "FR" });
+      const mapSetSpy = vi.spyOn(Map.prototype, "set");
+
+      for (const [query, expectedCanonical] of [
+        ["chloé", "Chloé"],
+        ["CHLOÉ", "Chloé"],
+        ["cHlOé", "Chloé"],
+        ["jean-luc", "Jean-Luc"],
+        ["JEAN-LUC", "Jean-Luc"],
+        ["jean luc", "Jean-Luc"],
+        ["carol'ann", "Carol'Ann"],
+        ["CAROL'ANN", "Carol'Ann"],
+        ["françois", "François"],
+        ["anaïs", "Anaïs"],
+        ["loïc", "Loïc"],
+        ["zoé", "Zoé"],
+      ] as const) {
+        const res = frDb.lookup(query);
+        expect(res.found, `FR lookup("${query}")`).toBe(true);
+        expect(res.canonical, `FR canonical("${query}")`).toBe(expectedCanonical);
+        expect(res.count).toBeGreaterThan(0);
+        expect(res.source).toBe("local_db");
+      }
+
+      // None of the exact Title-Case lookups above should have built fuzzyIndex
+      expect(mapSetSpy).not.toHaveBeenCalled();
+
+      // Accent-stripped query missing an exact ASCII twin on the bundled FR table still resolves via fuzzyIndex
+      const bundledFuzzyHit = frDb.lookup("abby-gaelle");
+      expect(bundledFuzzyHit.found).toBe(true);
+      expect(bundledFuzzyHit.canonical).toBe("Abby-Gaëlle");
+      expect(bundledFuzzyHit.count).toBeGreaterThan(0);
+      expect(mapSetSpy).toHaveBeenCalled();
+
+      // Accent-stripped / ligature-folded query missing exact key falls through to ensureFuzzyIndex
+      const customFrDb = createNameDatabase(
+        {
+          Chloé: 145000,
+          Lætitia: 62000,
+          "Jean-Luc": 88000,
+          "D'Angelo": 42,
+        },
+        { country: "FR", preNormalized: true },
+      );
+      const keysSpy = vi.spyOn(Object, "keys");
+
+      const chloeHit = customFrDb.lookup("chloé");
+      const dAngeloHit = customFrDb.lookup("d'angelo");
+      expect(keysSpy).not.toHaveBeenCalled();
+      expect(chloeHit).toMatchObject({
+        found: true,
+        canonical: "Chloé",
+        count: 145000,
+      });
+      expect(dAngeloHit).toMatchObject({
+        found: true,
+        canonical: "D'Angelo",
+        count: 42,
+      });
+
+      // Accent-stripped and ligature-folded queries build fuzzyIndex once and resolve accurately
+      keysSpy.mockClear();
+      const chloeFuzzyHit = customFrDb.lookup("chloe");
+      expect(keysSpy).toHaveBeenCalledTimes(1);
+      const laetitiaFuzzyHit = customFrDb.lookup("laetitia");
+      expect(keysSpy).toHaveBeenCalledTimes(1);
+      expect(chloeFuzzyHit).toMatchObject({
+        found: true,
+        canonical: "Chloé",
+        count: 145000,
+      });
+      expect(laetitiaFuzzyHit).toMatchObject({
+        found: true,
+        canonical: "Lætitia",
+        count: 62000,
+      });
+    });
+
+    it("keeps normalizer.toDedupeKey for non-pre-normalized custom Latin databases", () => {
+      const customDb = createNameDatabase(
+        {
+          "  Chloé  ": 120,
+          "Jean — Luc": 85,
+          "O’Brien": 40,
+        },
+        { country: "FR", preNormalized: false },
+      );
+
+      expect(customDb.lookup("chloé")).toEqual({
+        found: true,
+        canonical: "Chloé",
+        count: 120,
+        source: "local_db",
+      });
+      expect(customDb.lookup("chloe")).toEqual({
+        found: true,
+        canonical: "Chloé",
+        count: 120,
+        source: "local_db",
+      });
+      expect(customDb.lookup("jean-luc")).toEqual({
+        found: true,
+        canonical: "Jean-Luc",
+        count: 85,
+        source: "local_db",
+      });
+      expect(customDb.lookup("o'brien")).toEqual({
+        found: true,
+        canonical: "O'Brien",
+        count: 40,
+        source: "local_db",
+      });
+    });
+  });
 });
