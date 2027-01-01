@@ -357,6 +357,8 @@ interface ShareActionRowOptions {
   compact?: boolean;
   /** Responsive column mode: `"auto"` uses 2x2 on mobile / 4-col on sm+, `2` stays 2x2 (ideal for narrow modals). */
   columns?: "auto" | 2;
+  /** Visual prominence: `"brand"` uses solid social brand colors (default); `"subtle"` uses neutral ghost styles. */
+  variant?: "brand" | "subtle";
   /** Optional accessible label for the button group (defaults to `t("share.rowAria")`). */
   ariaLabel?: string;
   /** Optional deterministic element IDs for tests and keyboard focus fallbacks. */
@@ -380,6 +382,8 @@ export function createShareActionRow(options: ShareActionRowOptions): ShareActio
   const ids = options.ids ?? {};
   const includePrimary = options.includePrimaryAction !== false;
   const compact = Boolean(options.compact);
+  const variant = options.variant ?? "brand";
+  const isSubtle = variant === "subtle";
   let disposed = false;
   let copyResetTimer: number | null = null;
 
@@ -388,6 +392,8 @@ export function createShareActionRow(options: ShareActionRowOptions): ShareActio
     : "min-h-[48px] min-w-[44px] rounded-2xl px-3.5 py-2.5 gap-1.5 text-sm font-bold";
 
   const baseBtnClasses = `${sizeClasses} inline-flex items-center justify-center transition active:scale-[0.98] whitespace-nowrap`;
+  const subtleBtnClasses =
+    "bg-slate-900/75 hover:bg-slate-800 border border-slate-700/75 text-slate-200 hover:text-white";
 
   const launchChannel = async (channel: ShareChannel): Promise<void> => {
     const payload = options.getPayload();
@@ -418,7 +424,11 @@ export function createShareActionRow(options: ShareActionRowOptions): ShareActio
     "button",
     {
       id: ids.whatsapp,
-      className: `${baseBtnClasses} bg-emerald-700 hover:bg-emerald-800 border border-emerald-300/40 text-white`,
+      className: `${baseBtnClasses} ${
+        isSubtle
+          ? subtleBtnClasses
+          : "bg-emerald-700 hover:bg-emerald-800 border border-emerald-300/40 text-white"
+      }`,
       attrs: {
         type: "button",
         "aria-label": t("share.whatsappAria"),
@@ -438,7 +448,11 @@ export function createShareActionRow(options: ShareActionRowOptions): ShareActio
     "button",
     {
       id: ids.telegram,
-      className: `${baseBtnClasses} bg-indigo-600 hover:bg-indigo-700 border border-indigo-300/40 text-white`,
+      className: `${baseBtnClasses} ${
+        isSubtle
+          ? subtleBtnClasses
+          : "bg-indigo-600 hover:bg-indigo-700 border border-indigo-300/40 text-white"
+      }`,
       attrs: {
         type: "button",
         "aria-label": t("share.telegramAria"),
@@ -471,7 +485,11 @@ export function createShareActionRow(options: ShareActionRowOptions): ShareActio
     "button",
     {
       id: ids.x,
-      className: `${baseBtnClasses} bg-slate-800/90 hover:bg-slate-700 border border-slate-500/70 text-white`,
+      className: `${baseBtnClasses} ${
+        isSubtle
+          ? subtleBtnClasses
+          : "bg-slate-800/90 hover:bg-slate-700 border border-slate-500/70 text-white"
+      }`,
       attrs: {
         type: "button",
         "aria-label": t("share.xAria"),
@@ -581,7 +599,7 @@ export function createShareActionRow(options: ShareActionRowOptions): ShareActio
         role: "group",
         "aria-label": options.ariaLabel ?? t("share.rowAria"),
       },
-      dataset: { shareActionRow: "true" },
+      dataset: { shareActionRow: "true", shareVariant: variant },
     },
     whatsappButton,
     telegramButton,

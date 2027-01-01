@@ -1,4 +1,4 @@
-import { Share2, X } from "lucide";
+import { Check, ChevronDown, Copy, MoreHorizontal, Share2, X } from "lucide";
 import {
   getAllActiveConstraintIds,
   getClassicActiveConstraintIds,
@@ -88,6 +88,10 @@ export function createCustomRuleDrawer(options: CustomRuleDrawerOptions): Custom
 
   let currentRoom = initialRoom;
   let disposed = false;
+  let rulesExpanded = false;
+  let shareOverflowOpen = false;
+  let copyPresetResetTimer: number | null = null;
+  const COPY_PRESET_FEEDBACK_MS = 1800;
   let renderedCustomDrawerCountry: CountryCode | null = null;
   let customGuardrailTriggered = false;
   let lastCustomDrawerCountry: CountryCode = resolveGameCountry(initialRoom.settings.country);
@@ -528,7 +532,7 @@ export function createCustomRuleDrawer(options: CustomRuleDrawerOptions): Custom
   const customPresetNameInput = el("input", {
     id: "inp-custom-preset-name",
     className:
-      "flex-1 min-w-[160px] min-h-[44px] rounded-xl bg-slate-950/85 border border-slate-700/80 px-3.5 py-2 text-sm text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-amber-400 focus:border-amber-400/70 transition",
+      "flex-1 min-w-[96px] min-h-[44px] rounded-xl bg-slate-950/85 border border-slate-700/80 px-3 py-2 text-xs sm:text-sm text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-amber-400 focus:border-amber-400/70 transition",
     attrs: {
       type: "text",
       maxlength: String(MAX_RULE_PRESET_NAME_LENGTH),
@@ -559,6 +563,7 @@ export function createCustomRuleDrawer(options: CustomRuleDrawerOptions): Custom
     activePool: readonly ConstraintId[],
   ): void => {
     const presets: SavedRulePreset[] = loadRulePresets(country);
+    customPresetCountLabel.hidden = presets.length === 0;
     customPresetCountLabel.textContent =
       presets.length > 0
         ? t("lobby.custom.presetsCount", {
@@ -787,7 +792,7 @@ export function createCustomRuleDrawer(options: CustomRuleDrawerOptions): Custom
   const saveCustomPresetBtn = el("button", {
     id: "btn-save-custom-preset",
     className:
-      "min-h-[44px] px-4 py-2 rounded-full bg-amber-400 hover:bg-amber-300 text-slate-950 text-xs font-extrabold transition active:scale-95 shrink-0",
+      "min-h-[44px] px-3 py-2 rounded-full bg-amber-400 hover:bg-amber-300 text-slate-950 text-xs font-extrabold transition active:scale-95 whitespace-nowrap shrink-0",
     text: t("lobby.custom.savePreset"),
     attrs: { type: "button" },
     on: {
@@ -796,6 +801,84 @@ export function createCustomRuleDrawer(options: CustomRuleDrawerOptions): Custom
       },
     },
   });
+
+  const copyPresetInitialLabel = t("lobby.custom.copyPresetLink");
+  const copyPresetLinkLabelEl = el("span", { text: copyPresetInitialLabel });
+
+  const flashCopyPresetCopied = (): void => {
+    if (disposed) return;
+    if (copyPresetResetTimer !== null && typeof window !== "undefined") {
+      window.clearTimeout(copyPresetResetTimer);
+    }
+    const copiedLabel = t("share.copied");
+    copyPresetLinkLabelEl.textContent = copiedLabel;
+    copyPresetLinkBtn.replaceChildren(
+      icon(Check, "w-3.5 h-3.5 text-emerald-300 shrink-0"),
+      copyPresetLinkLabelEl,
+    );
+    copyPresetLinkBtn.dataset.copied = "true";
+    copyPresetLinkBtn.setAttribute("aria-label", copiedLabel);
+
+    if (typeof window !== "undefined") {
+      copyPresetResetTimer = window.setTimeout(() => {
+        copyPresetResetTimer = null;
+        if (disposed) return;
+        copyPresetLinkLabelEl.textContent = copyPresetInitialLabel;
+        copyPresetLinkBtn.replaceChildren(
+          icon(Copy, "w-3.5 h-3.5 text-slate-400 shrink-0"),
+          copyPresetLinkLabelEl,
+        );
+        delete copyPresetLinkBtn.dataset.copied;
+        copyPresetLinkBtn.setAttribute("aria-label", copyPresetInitialLabel);
+      }, COPY_PRESET_FEEDBACK_MS);
+    }
+  };
+
+  const copyPresetLinkBtn = el(
+    "button",
+    {
+      id: "btn-copy-custom-preset-link",
+      className:
+        "min-h-[44px] min-w-[44px] px-2.5 py-2 rounded-xl bg-slate-900/80 hover:bg-slate-800 border border-slate-700/80 text-slate-200 hover:text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 whitespace-nowrap transition active:scale-95 shrink-0",
+      attrs: {
+        type: "button",
+        "aria-label": copyPresetInitialLabel,
+      },
+      dataset: { shareAction: "copy" },
+      on: {
+        click: async () => {
+          const country = getRoomCountry();
+          const currentPool = normalizeCustomConstraintPool(
+            currentRoom.settings.customConstraintPool,
+            country,
+          );
+          const payload = buildRulePresetSharePayload(currentPool, customPresetNameInput.value);
+          if (!payload) {
+            handlePresetShareError();
+            return;
+          }
+          const shareData: ShareData = {
+            ...(payload.title ? { title: payload.title } : {}),
+            text: payload.text,
+            ...(payload.url ? { url: payload.url } : {}),
+          };
+          const outcome = await shareOrCopy(shareData, payload.fallbackText ?? payload.text);
+          if (disposed) return;
+          if (outcome === "shared" || outcome === "aborted") {
+            return;
+          }
+          if (outcome === "copied") {
+            flashCopyPresetCopied();
+            handlePresetCopiedFeedback({ skipToast: true });
+          } else {
+            handlePresetShareError();
+          }
+        },
+      },
+    },
+    icon(Copy, "w-3.5 h-3.5 text-slate-400 shrink-0"),
+    copyPresetLinkLabelEl,
+  );
 
   let customPresetShareRow: ShareActionRowHandle | null = createShareActionRow({
     getPayload: () => {
@@ -816,50 +899,172 @@ export function createCustomRuleDrawer(options: CustomRuleDrawerOptions): Custom
     onFailed: handlePresetShareError,
     onUnavailable: handlePresetShareError,
     compact: true,
-    includePrimaryAction: true,
+    includePrimaryAction: false,
+    variant: "subtle",
     ariaLabel: t("lobby.custom.shareRowAria"),
     ids: {
       container: "custom-preset-share-row",
       whatsapp: "btn-share-preset-whatsapp",
       telegram: "btn-share-preset-telegram",
       x: "btn-share-preset-x",
-      primary: "btn-copy-custom-preset-link",
     },
   });
+
+  const shareOverflowPanel = el(
+    "div",
+    {
+      id: "custom-preset-share-overflow",
+      className: "hidden rounded-xl bg-slate-950/90 border border-slate-700/75 p-2 shadow-lg",
+      attrs: { hidden: true },
+    },
+    customPresetShareRow.element,
+  );
+
+  const shareMoreBtn = el(
+    "button",
+    {
+      id: "btn-custom-preset-share-more",
+      className:
+        "min-h-[44px] min-w-[44px] px-2.5 py-2 rounded-xl bg-slate-900/80 hover:bg-slate-800 border border-slate-700/80 text-slate-300 hover:text-white inline-flex items-center justify-center transition active:scale-95 shrink-0",
+      attrs: {
+        type: "button",
+        "aria-label": t("lobby.custom.shareMoreAria"),
+        "aria-expanded": "false",
+        "aria-controls": "custom-preset-share-overflow",
+        "aria-haspopup": "true",
+      },
+      on: {
+        click: () => {
+          setShareOverflowOpen(!shareOverflowOpen);
+        },
+      },
+    },
+    icon(MoreHorizontal, "w-4 h-4 shrink-0"),
+  );
+
+  const setShareOverflowOpen = (nextOpen: boolean, opts?: { restoreFocus?: boolean }): void => {
+    shareOverflowOpen = nextOpen;
+    shareMoreBtn.setAttribute("aria-expanded", String(nextOpen));
+    shareOverflowPanel.hidden = !nextOpen;
+    shareOverflowPanel.classList.toggle("hidden", !nextOpen);
+    if (!nextOpen) {
+      if (opts?.restoreFocus) {
+        shareMoreBtn.focus();
+      } else {
+        transferFocusIfContained(shareOverflowPanel, shareMoreBtn);
+      }
+    }
+  };
+
+  const handleDocumentKeyDown = (ev: KeyboardEvent): void => {
+    if (shareOverflowOpen && ev.key === "Escape") {
+      ev.preventDefault();
+      setShareOverflowOpen(false, { restoreFocus: true });
+    }
+  };
+
+  const handleDocumentClick = (ev: MouseEvent): void => {
+    if (!shareOverflowOpen) return;
+    const target = ev.target;
+    if (
+      target instanceof Node &&
+      !shareOverflowPanel.contains(target) &&
+      !shareMoreBtn.contains(target)
+    ) {
+      setShareOverflowOpen(false);
+    }
+  };
+
+  document.addEventListener("keydown", handleDocumentKeyDown);
+  document.addEventListener("click", handleDocumentClick);
 
   const customPresetsPanel = el(
     "div",
     {
       id: "custom-presets-panel",
-      className: "rounded-2xl bg-slate-900/75 border border-slate-700/70 p-3 sm:p-3.5 space-y-2.5",
+      className: "space-y-2.5",
     },
     el(
       "div",
-      { className: "flex items-center justify-between gap-2" },
-      el("span", {
-        id: "custom-presets-heading",
-        className: "text-xs font-bold text-slate-300",
-        text: t("lobby.custom.presetsHeading"),
-      }),
-      customPresetCountLabel,
-    ),
-    el(
-      "div",
-      { className: "flex flex-wrap items-center gap-2" },
+      { className: "flex flex-wrap items-center gap-1.5" },
+      el(
+        "div",
+        { className: "flex items-center gap-1.5 shrink-0" },
+        el("span", {
+          id: "custom-presets-heading",
+          className: "text-xs font-bold text-slate-300",
+          text: t("lobby.custom.presetsHeading"),
+        }),
+        customPresetCountLabel,
+      ),
       customPresetNameInput,
-      saveCustomPresetBtn,
+      el(
+        "div",
+        { className: "flex items-center gap-1.5 shrink-0" },
+        saveCustomPresetBtn,
+        copyPresetLinkBtn,
+        shareMoreBtn,
+      ),
     ),
-    customPresetShareRow.element,
+    shareOverflowPanel,
     customPresetFeedbackEl,
     customPresetChipsList,
   );
 
   const customRuleListContainer = el("div", {
     id: "custom-rule-list-container",
-    className: "space-y-4",
-    attrs: { dir: getLocaleDir(uiLocale) },
+    className: "hidden space-y-4",
+    attrs: { dir: getLocaleDir(uiLocale), hidden: true },
     dataset: { customRuleList: "true" },
   });
+
+  const editRulesLabelEl = el("span", {
+    id: "custom-rules-toggle-label",
+    text: "",
+  });
+  const editRulesChevronEl = icon(
+    ChevronDown,
+    "w-4 h-4 text-slate-400 shrink-0 transition-transform",
+  );
+
+  const setRulesExpanded = (nextExpanded: boolean, opts?: { announce?: boolean }): void => {
+    rulesExpanded = nextExpanded;
+    toggleRulesBtn.setAttribute("aria-expanded", String(nextExpanded));
+    customRuleListContainer.hidden = !nextExpanded;
+    customRuleListContainer.classList.toggle("hidden", !nextExpanded);
+    editRulesChevronEl.classList.toggle("rotate-180", nextExpanded);
+    if (!nextExpanded) {
+      transferFocusIfContained(customRuleListContainer, toggleRulesBtn);
+    }
+    if (opts?.announce) {
+      announcePolite(
+        nextExpanded
+          ? t("lobby.custom.editRulesExpandedSr")
+          : t("lobby.custom.editRulesCollapsedSr"),
+      );
+    }
+  };
+
+  const toggleRulesBtn = el(
+    "button",
+    {
+      id: "btn-toggle-custom-rules",
+      className:
+        "min-h-[44px] w-full rounded-xl bg-slate-900/80 hover:bg-slate-800/90 border border-slate-700/70 px-3.5 py-2.5 flex items-center justify-between gap-2 text-xs font-semibold text-slate-200 transition",
+      attrs: {
+        type: "button",
+        "aria-expanded": "false",
+        "aria-controls": "custom-rule-list-container",
+      },
+      on: {
+        click: () => {
+          setRulesExpanded(!rulesExpanded, { announce: true });
+        },
+      },
+    },
+    editRulesLabelEl,
+    editRulesChevronEl,
+  );
 
   const rebuildCustomRuleDrawer = (country: CountryCode): void => {
     customRuleItems.clear();
@@ -936,6 +1141,7 @@ export function createCustomRuleDrawer(options: CustomRuleDrawerOptions): Custom
     customPresetsPanel,
     customPoolGuardrail,
     customPoolCountryNotice,
+    toggleRulesBtn,
     customRuleListContainer,
     customPoolGuestPreview ??
       el(
@@ -1000,6 +1206,8 @@ export function createCustomRuleDrawer(options: CustomRuleDrawerOptions): Custom
       customCountrySwitchNotice = null;
       customPoolCountryNotice.hidden = true;
       customPoolCountryNotice.classList.add("hidden");
+      setRulesExpanded(false);
+      setShareOverflowOpen(false);
       return;
     }
 
@@ -1008,6 +1216,9 @@ export function createCustomRuleDrawer(options: CustomRuleDrawerOptions): Custom
     customPoolCountBadge.textContent = t("lobby.custom.selectedCount", {
       selected: normalized.length,
       total: totalActiveConstraints,
+    });
+    editRulesLabelEl.textContent = t("lobby.custom.editRulesToggle", {
+      count: normalized.length,
     });
     if (customPoolGuestPreviewBadge) {
       customPoolGuestPreviewBadge.textContent = `"${formatCustomModeBadgeText(normalized.length)}"`;
@@ -1059,6 +1270,12 @@ export function createCustomRuleDrawer(options: CustomRuleDrawerOptions): Custom
     sync,
     dispose: () => {
       disposed = true;
+      document.removeEventListener("keydown", handleDocumentKeyDown);
+      document.removeEventListener("click", handleDocumentClick);
+      if (copyPresetResetTimer !== null && typeof window !== "undefined") {
+        window.clearTimeout(copyPresetResetTimer);
+        copyPresetResetTimer = null;
+      }
       customPresetShareRow?.dispose();
       customPresetShareRow = null;
     },
