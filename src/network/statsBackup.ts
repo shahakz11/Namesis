@@ -14,6 +14,27 @@
  */
 
 import { getPreviousDateKey } from "@/engine/dailyDate";
+import { getBrowserStorage, removeStorageItem, writeStorageItem } from "@/network/storage/core";
+import {
+  createEmptyDailyChallengeStorage,
+  type DailyChallengeResult,
+  type DailyChallengeStorage,
+  loadDailyChallengeState,
+  parseDailyChallengeStorage,
+  pruneDailyHistory,
+} from "@/network/storage/dailyHistory";
+import {
+  loadPlayerProfile,
+  type PlayerProfile,
+  parseAvatarObject,
+  sanitizeProfileNickname,
+  savePlayerProfileWithStatus,
+} from "@/network/storage/profile";
+import {
+  loadSoloCareerStats,
+  parseSoloCareerStats,
+  type SoloCareerStats,
+} from "@/network/storage/soloStats";
 import { GAME_COUNTRIES, type GameCountry, type PlayerAvatar } from "@/types";
 import { saveDailyChallengeState, saveSoloCareerStats } from "./matchRecorder";
 import {
@@ -22,25 +43,6 @@ import {
   parseStoredRulePresets,
   type SavedRulePreset,
 } from "./rulePresets";
-import {
-  createEmptyDailyChallengeStorage,
-  type DailyChallengeResult,
-  type DailyChallengeStorage,
-  getBrowserStorage,
-  loadDailyChallengeState,
-  loadPlayerProfile,
-  loadSoloCareerStats,
-  type PlayerProfile,
-  parseAvatarObject,
-  parseDailyChallengeStorage,
-  parseSoloCareerStats,
-  pruneDailyHistory,
-  removeStorageItem,
-  type SoloCareerStats,
-  sanitizeProfileNickname,
-  savePlayerProfileWithStatus,
-  writeStorageItem,
-} from "./storage";
 import {
   getCustomRulePresetsStorageKey,
   getDailyChallengeStorageKey,

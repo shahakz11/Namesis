@@ -3,18 +3,19 @@ import { getDailyDateKey, getDailyPuzzleNumber } from "@/engine/dailyDate";
 import { createRoomState } from "@/engine/room";
 import { setLocale } from "@/i18n";
 import {
-  clearDailyCheckpoint,
-  clearHostSession,
-  clearSoloCheckpoint,
-  loadDailyCheckpoint,
-  loadHostSession,
-  loadSoloCheckpoint,
   recordDailyChallengeResult,
   saveDailyCheckpoint,
   saveHostSession,
   saveSoloCheckpoint,
-  saveUiLanguage,
-} from "@/network/storage";
+} from "@/network/matchRecorder";
+import {
+  clearDailyCheckpoint,
+  clearSoloCheckpoint,
+  loadDailyCheckpoint,
+  loadSoloCheckpoint,
+} from "@/network/storage/checkpoints";
+import { saveUiLanguage } from "@/network/storage/preferences";
+import { clearHostSession, loadHostSession } from "@/network/storage/sessions";
 import {
   getDailyCheckpointStorageKey,
   HOST_SESSION_STORAGE_KEY,

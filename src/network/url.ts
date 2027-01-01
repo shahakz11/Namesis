@@ -6,14 +6,13 @@
  */
 
 import { isValidDailyDateKey } from "@/engine/dailyDate";
-import type { SoloChallengeConstraintMode } from "@/engine/soloSeedFormat";
 import {
+  type DailyChallengeDeepLink,
   DEFAULT_COUNTRY_CODE,
   type GameCountry,
   isValidGameCountry,
   isValidRoomCode,
   isValidUiLocale,
-  type RoundsCount,
   sanitizeRoomCode,
   type UiLocale,
 } from "@/types";
@@ -32,22 +31,6 @@ const UNSAFE_URL_LABEL_PATTERN = /[<>"'`\\\u0000-\u001F\u007F]/;
 
 export const MAX_DAILY_CHALLENGE_TARGET_SCORE = 100_000;
 export const MAX_CHALLENGER_NAME_LENGTH = 18;
-
-export interface DailyChallengeDeepLink {
-  dateKey: string;
-  country: GameCountry;
-  targetScore: number;
-  challengerName?: string;
-}
-
-export interface SoloChallengeDeepLink {
-  seed: string;
-  country: GameCountry;
-  roundsCount: RoundsCount;
-  constraintMode: SoloChallengeConstraintMode;
-  targetScore: number;
-  challengerName?: string;
-}
 
 /**
  * Validates and normalizes an http(s) base URL, stripping `#hash` fragments and `?query` params.

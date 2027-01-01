@@ -32,11 +32,9 @@ import {
   rankTeamLeaderboard,
 } from "@/engine/scoring";
 import { formatRankOrdinal, getLocale, t } from "@/i18n";
-import {
-  loadSingleKeyShortcutsEnabled,
-  type SoloCareerStats,
-  type SoloRarestNameRecord,
-} from "@/network/storage";
+import { loadSingleKeyShortcutsEnabled } from "@/network/storage/preferences";
+import type { SoloCareerStats } from "@/network/storage/soloStats";
+import type { SoloRarestNameRecord } from "@/types";
 import {
   type AppRole,
   type AudioCue,

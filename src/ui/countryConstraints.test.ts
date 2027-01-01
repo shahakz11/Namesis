@@ -6,7 +6,7 @@ import {
 } from "@/engine/constraints";
 import { createRoomState } from "@/engine/room";
 import { ensureDeferredEnglishCatalog, setLocale } from "@/i18n";
-import { saveHostSession } from "@/network/storage";
+import { saveHostSession } from "@/network/matchRecorder";
 import { mountNamesisApp } from "./app";
 import { createCountdownScreen } from "./screens/countdown";
 import { createInputScreen } from "./screens/input";

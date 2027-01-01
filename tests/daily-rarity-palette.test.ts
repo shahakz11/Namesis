@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { type DailyRoundOutcome, RARITY_TIER_EMOJI } from "@/engine/dailyRarity";
-import type { DailyChallengeStorage } from "@/network/storage";
+import type { DailyChallengeStorage } from "@/network/storage/dailyHistory";
 import { RARITY_TIER_META } from "@/ui/components/roundBadges";
 import { DAILY_RARITY_ROWS, openDailyHubModal } from "@/ui/modals";
 

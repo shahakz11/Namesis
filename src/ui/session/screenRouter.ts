@@ -16,15 +16,12 @@ import {
   MAX_NICKNAME_REROLLS,
   pickUniqueFriendlyNickname,
 } from "@/i18n/friendlyNicknames";
-import {
-  loadDailyChallengeState,
-  type loadPlayerSession,
-  loadSoloCareerStats,
-  saveHomeCountry,
-  saveHostSettings,
-  savePlayerAvatar,
-  savePlayerProfile,
-} from "@/network/storage";
+import { loadDailyChallengeState } from "@/network/storage/dailyHistory";
+import { saveHostSettings } from "@/network/storage/hostSettings";
+import { saveHomeCountry } from "@/network/storage/preferences";
+import { savePlayerAvatar, savePlayerProfile } from "@/network/storage/profile";
+import type { loadPlayerSession } from "@/network/storage/sessions";
+import { loadSoloCareerStats } from "@/network/storage/soloStats";
 import { sanitizeBaseUrl } from "@/network/url";
 import { classifyErrorKind, reportDiagnostic, setRumScreenPhase } from "@/telemetry/bootBridge";
 import {

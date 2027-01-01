@@ -5,7 +5,10 @@
 
 import { getLocale, t } from "@/i18n";
 import { pickUniqueFriendlyNickname } from "@/i18n/friendlyNicknames";
-import { loadHideRoomCodePreference, saveHideRoomCodePreference } from "@/network/storage";
+import {
+  loadHideRoomCodePreference,
+  saveHideRoomCodePreference,
+} from "@/network/storage/preferences";
 import { getOwnRecordValue, type PeerStatus, type Player, type RoomState } from "@/types";
 import { roomModalsLoader } from "../loaders/componentLoaders";
 import { roomEngineLoader } from "../loaders/engineLoaders";

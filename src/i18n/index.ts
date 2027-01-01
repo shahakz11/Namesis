@@ -8,7 +8,7 @@
  *   `selectedHomeCountry`) and syncs `document.documentElement.lang` & `dir`.
  */
 
-import { loadUiLanguage, saveUiLanguage } from "@/network/storage";
+import { loadUiLanguage, saveUiLanguage } from "@/network/storage/preferences";
 import { extractCountryHintFromUrl, extractLocaleFromUrl } from "@/network/url";
 import { recordChunkLoad } from "@/telemetry/bootBridge";
 import { DEFAULT_UI_LOCALE, isValidUiLocale, type UiLocale } from "@/types";

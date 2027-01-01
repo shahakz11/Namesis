@@ -7,7 +7,7 @@
 import { LoaderCircle, Pause, Play, Plus, RefreshCw, SkipForward, TriangleAlert } from "lucide";
 import { getCountryMeta } from "@/data/countryMeta";
 import { t } from "@/i18n";
-import { loadSingleKeyShortcutsEnabled } from "@/network/storage";
+import { loadSingleKeyShortcutsEnabled } from "@/network/storage/preferences";
 import type { Player, RoomState } from "@/types";
 import { announcePolite } from "../../announcer";
 import { createRecoveryActionButton, createRecoveryBanner } from "../../components/recoveryBanner";

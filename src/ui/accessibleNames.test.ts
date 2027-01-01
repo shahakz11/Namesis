@@ -2,7 +2,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createRoomState } from "@/engine/room";
 import { resetI18nForTests, setLocale, t } from "@/i18n";
-import { loadDailyChallengeState, recordDailyChallengeResult } from "@/network/storage";
+import { recordDailyChallengeResult } from "@/network/matchRecorder";
+import { loadDailyChallengeState } from "@/network/storage/dailyHistory";
 import type { RoomState } from "@/types";
 import { openDailyHubModal } from "./modals";
 import { createLobbyScreen } from "./screens/lobby";

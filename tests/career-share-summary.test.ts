@@ -1,6 +1,9 @@
 import { describe, expect, it } from "vitest";
 import { CANONICAL_ORIGIN } from "@/config/site";
-import { formatDailyCareerShareSummary, formatSoloCareerShareSummary } from "@/engine/shareSummary";
+import {
+  formatDailyCareerShareSummary,
+  formatSoloCareerShareSummary,
+} from "@/ui/share/shareSummary";
 import { buildXShareUrl, measureXWeightedLength } from "@/ui/shareIntents";
 
 describe("formatDailyCareerShareSummary", () => {

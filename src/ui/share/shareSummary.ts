@@ -2,6 +2,19 @@ import { CANONICAL_ORIGIN } from "@/config/site";
 import { getCountryMeta } from "@/data/countryMeta";
 import { COUNTRY_REGISTRY, getCountryDescriptor } from "@/data/countryRegistry";
 import type { NameInsights } from "@/data/nameInsights";
+import {
+  type CountryCalibrationInput,
+  getCountryCalibration,
+  getNumberLocale,
+} from "@/engine/calibration";
+import {
+  type DailySummaryOptionsBase,
+  extractDailySummaryData,
+  type RoomSummaryOptionsBase,
+  resolveSoloRarestName,
+  resolveSoloStanding,
+} from "@/engine/matchSummaryData";
+import { computePodium, type DailyRoundOutcome, formatDailyRarityGrid } from "@/engine/scoring";
 import { getLocale, tLocale } from "@/i18n";
 import { buildSoloChallengeUrl, extractSoloChallengeFromUrl } from "@/network/soloChallengeUrl";
 import {
@@ -19,19 +32,6 @@ import {
   type RoomState,
   type UiLocale,
 } from "@/types";
-import {
-  type CountryCalibrationInput,
-  getCountryCalibration,
-  getNumberLocale,
-} from "./calibration";
-import {
-  type DailySummaryOptionsBase,
-  extractDailySummaryData,
-  type RoomSummaryOptionsBase,
-  resolveSoloRarestName,
-  resolveSoloStanding,
-} from "./matchSummaryData";
-import { computePodium, type DailyRoundOutcome, formatDailyRarityGrid } from "./scoring";
 
 function medalForRank(rank: number): string {
   if (rank === 1) return "🥇";

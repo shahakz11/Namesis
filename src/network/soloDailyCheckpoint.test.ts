@@ -2,20 +2,24 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { DAILY_ROUNDS_COUNT, getDailyDateKey, getDailyPuzzleNumber } from "@/engine/dailyDate";
 import { createRoomState } from "@/engine/room";
 import {
-  clearDailyCheckpoint,
-  clearHostSession,
-  clearSoloCheckpoint,
-  loadDailyCheckpoint,
-  loadHostSession,
-  loadSoloCheckpoint,
-  parseSoloDailyCheckpoint,
   recordDailyChallengeResult,
-  type SavedHostSession,
-  type SavedSoloDailyCheckpoint,
   saveDailyCheckpoint,
   saveHostSession,
   saveSoloCheckpoint,
-} from "@/network/storage";
+} from "@/network/matchRecorder";
+import {
+  clearDailyCheckpoint,
+  clearSoloCheckpoint,
+  loadDailyCheckpoint,
+  loadSoloCheckpoint,
+  parseSoloDailyCheckpoint,
+  type SavedSoloDailyCheckpoint,
+} from "@/network/storage/checkpoints";
+import {
+  clearHostSession,
+  loadHostSession,
+  type SavedHostSession,
+} from "@/network/storage/sessions";
 import {
   DAILY_CHALLENGE_STORAGE_KEY,
   getDailyCheckpointStorageKey,

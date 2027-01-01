@@ -1,15 +1,14 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createRoomState } from "@/engine/room";
 import { ensureDeferredEnglishCatalog, setLocale } from "@/i18n";
+import { saveSoloCheckpoint } from "@/network/matchRecorder";
+import { clearSoloCheckpoint } from "@/network/storage/checkpoints";
 import {
   clearHostSettings,
-  clearSoloCheckpoint,
   loadHostSettings,
-  markHowToPlaySeen,
   saveHostSettings,
-  saveSoloCheckpoint,
-  saveUiLanguage,
-} from "@/network/storage";
+} from "@/network/storage/hostSettings";
+import { markHowToPlaySeen, saveUiLanguage } from "@/network/storage/preferences";
 import {
   DEFAULT_GAME_SETTINGS,
   isUntimedRound,

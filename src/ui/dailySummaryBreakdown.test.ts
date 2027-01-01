@@ -1,13 +1,14 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { buildDailyScorecardModel } from "@/engine/scorecardImage";
-import { formatDailyShareSummary } from "@/engine/shareSummary";
 import {
   ensureDeferredEnglishCatalog,
   ensureDeferredHebrewCatalog,
   resetI18nForTests,
   setLocale,
 } from "@/i18n";
-import type { DailyChallengeResult, DailyRoundDetail } from "@/network/storage";
+import type { DailyChallengeResult } from "@/network/storage/dailyHistory";
+import type { DailyRoundDetail } from "@/types";
+import { buildDailyScorecardModel } from "@/ui/share/scorecardModel";
+import { formatDailyShareSummary } from "@/ui/share/shareSummary";
 import { openDailySummaryModal } from "./modals";
 
 const US_DETAILS: DailyRoundDetail[] = [

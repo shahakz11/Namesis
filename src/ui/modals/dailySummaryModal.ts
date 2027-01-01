@@ -11,12 +11,13 @@ import {
   getDailyTimezoneLabel,
   getMsUntilNextDailyReset,
 } from "@/engine/dailyDate";
-import { buildDailyScorecardModel, shareOrDownloadScorecard } from "@/engine/scorecardImage";
-import { formatDailyShareSummary, normalizeShareUrl } from "@/engine/shareSummary";
 import { formatRankOrdinal, getLocale, getLocaleDir, t } from "@/i18n";
-import type { DailyChallengeResult, DailyRoundDetail } from "@/network/storage";
-import type { DailyChallengeDeepLink } from "@/network/url";
+import type { DailyChallengeResult } from "@/network/storage/dailyHistory";
+import type { DailyChallengeDeepLink, DailyRoundDetail } from "@/types";
 import { type CountryCode, DEFAULT_COUNTRY_CODE, type GameCountry, type UiLocale } from "@/types";
+import { shareOrDownloadScorecard } from "@/ui/share/scorecardExport";
+import { buildDailyScorecardModel } from "@/ui/share/scorecardModel";
+import { formatDailyShareSummary, normalizeShareUrl } from "@/ui/share/shareSummary";
 import { applyCountryNameAttributes, renderCanonicalizedName } from "../bidi";
 import { createDailyChallengeComparisonCard } from "../components/dailyChallengeComparison";
 import { createDailyRarityGrid } from "../components/dailyRarityGrid";

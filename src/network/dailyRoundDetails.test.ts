@@ -1,15 +1,14 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { applyStatsBackup, collectLocalStatsBackup } from "./statsBackup";
+import { recordDailyChallengeResult, saveDailyChallengeState } from "@/network/matchRecorder";
 import {
   type DailyChallengeResult,
-  type DailyRoundDetail,
   getDailyResultForDate,
   loadDailyChallengeState,
   pruneDailyHistory,
-  recordDailyChallengeResult,
   sanitizeDailyRoundDetails,
-  saveDailyChallengeState,
-} from "./storage";
+} from "@/network/storage/dailyHistory";
+import type { DailyRoundDetail } from "@/types";
+import { applyStatsBackup, collectLocalStatsBackup } from "./statsBackup";
 import { DAILY_CHALLENGE_STORAGE_KEY, getDailyChallengeStorageKey } from "./storageKeys";
 
 const SAMPLE_DETAILS: DailyRoundDetail[] = [

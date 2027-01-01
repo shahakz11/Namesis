@@ -5,17 +5,19 @@ import { getDailyDateKey, getDailyPuzzleNumber } from "@/engine/dailyDate";
 import { createRoomState } from "@/engine/room";
 import { resetI18nForTests, setLocale, t } from "@/i18n";
 import {
+  recordDailyChallengeResult,
+  saveDailyCheckpoint,
+  saveSoloCheckpoint,
+} from "@/network/matchRecorder";
+import {
   clearDailyCheckpoint,
   clearSoloCheckpoint,
-  loadDailyChallengeState,
   loadDailyCheckpoint,
   loadSoloCheckpoint,
-  recordDailyChallengeResult,
   type SavedSoloDailyCheckpoint,
-  saveDailyCheckpoint,
-  saveHomeCountry,
-  saveSoloCheckpoint,
-} from "@/network/storage";
+} from "@/network/storage/checkpoints";
+import { loadDailyChallengeState } from "@/network/storage/dailyHistory";
+import { saveHomeCountry } from "@/network/storage/preferences";
 import {
   getDailyCheckpointStorageKey,
   getSoloCheckpointStorageKey,

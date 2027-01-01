@@ -5,7 +5,7 @@
  * install dismissal persistence into the initial JS bundle.
  */
 
-import { getBrowserStorage, readStorageItem, writeStorageItem } from "./storage";
+import { getBrowserStorage, readStorageItem, writeStorageItem } from "./storage/core";
 import {
   PWA_INSTALL_DISMISS_COOLDOWN_MS,
   PWA_INSTALL_DISMISSED_AT_STORAGE_KEY,

@@ -15,37 +15,36 @@ import { applyDocumentLocale, getLocale, subscribeLocale, t } from "@/i18n";
 import type { RulePresetDeepLink } from "@/network/rulePresets";
 import {
   clearDailyCheckpoint,
-  clearHostSession,
-  clearPlayerSession,
   clearSoloCheckpoint,
-  getBrowserStorage,
+  loadDailyCheckpoint,
+  loadSoloCheckpoint,
+} from "@/network/storage/checkpoints";
+import { getBrowserStorage } from "@/network/storage/core";
+import {
   getDailyResultForDate,
   getEffectiveDailyStreak,
+  loadDailyChallengeState,
+} from "@/network/storage/dailyHistory";
+import { loadHostSettings, saveHostSettings } from "@/network/storage/hostSettings";
+import {
   hasPriorGameplayHistory,
   hasSeenHowToPlay,
-  loadDailyChallengeState,
-  loadDailyCheckpoint,
   loadHideRoomCodePreference,
   loadHomeCountry,
-  loadHostSession,
-  loadHostSettings,
-  loadPlayerProfile,
-  loadPlayerSession,
-  loadSoloCareerStats,
-  loadSoloCheckpoint,
   saveHomeCountry,
-  saveHostSettings,
-  savePlayerAvatar,
-  savePlayerProfile,
-} from "@/network/storage";
+} from "@/network/storage/preferences";
+import { loadPlayerProfile, savePlayerAvatar, savePlayerProfile } from "@/network/storage/profile";
 import {
-  type DailyChallengeDeepLink,
-  detectSafeBaseUrl,
-  extractLaunchModeFromUrl,
-  type SoloChallengeDeepLink,
-} from "@/network/url";
+  clearHostSession,
+  clearPlayerSession,
+  loadHostSession,
+  loadPlayerSession,
+} from "@/network/storage/sessions";
+import { loadSoloCareerStats } from "@/network/storage/soloStats";
+import { detectSafeBaseUrl, extractLaunchModeFromUrl } from "@/network/url";
 import { classifyErrorKind, reportDiagnostic, setRumScreenPhase } from "@/telemetry/bootBridge";
 import {
+  type DailyChallengeDeepLink,
   DEFAULT_COUNTRY_CODE,
   DEFAULT_PLAYER_AVATAR,
   type GameCountry,
@@ -54,6 +53,7 @@ import {
   isValidReconnectToken,
   type PlayerAvatar,
   resolveGameCountry,
+  type SoloChallengeDeepLink,
   sanitizeRoomCode,
   type UiLocale,
 } from "@/types";
@@ -69,6 +69,7 @@ import {
   constraintsLoader,
   dailyEngineLoader,
   databaseLoader,
+  matchRecorderLoader,
   roomEngineLoader,
   scoringLoader,
 } from "./loaders/engineLoaders";
@@ -629,7 +630,14 @@ export function mountNamesisApp(
     country: GameCountry,
     ...extra: readonly { prefetch: () => void }[]
   ): void => {
-    prefetchAll(roomEngineLoader, constraintsLoader, botsLoader, scoringLoader, ...extra);
+    prefetchAll(
+      roomEngineLoader,
+      constraintsLoader,
+      botsLoader,
+      scoringLoader,
+      matchRecorderLoader,
+      ...extra,
+    );
     prefetchNamesDb(country);
   };
 

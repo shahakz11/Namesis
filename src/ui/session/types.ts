@@ -11,13 +11,10 @@ import { t } from "@/i18n";
 import type { ClientTransport } from "@/network/clientTransport";
 import type { HostTransport } from "@/network/hostTransport";
 import type { RulePresetDeepLink } from "@/network/rulePresets";
-import type {
-  SavedHostSession,
-  SavedSoloDailyCheckpoint,
-  SoloMatchRecordResult,
-  SoloRarestNameRecord,
-} from "@/network/storage";
-import type { DailyChallengeDeepLink, SoloChallengeDeepLink } from "@/network/url";
+import type { SavedSoloDailyCheckpoint } from "@/network/storage/checkpoints";
+import type { SavedHostSession } from "@/network/storage/sessions";
+import type { SoloMatchRecordResult } from "@/network/storage/soloStats";
+import type { DailyChallengeDeepLink, SoloChallengeDeepLink, SoloRarestNameRecord } from "@/types";
 import {
   type AppRole,
   type AppScreen,

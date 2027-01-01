@@ -3,11 +3,10 @@
  * rarity tiers/meters, leaderboard & podium tie-breakers, and WhatsApp share summary.
  */
 
-import { recordDailyChallengeResult, recordSoloGameResult } from "@/network/matchRecorder";
-import type { DailyRoundDetail, SoloRarestNameRecord } from "@/network/storage";
 import {
   type ConstraintId,
   type CountryCode,
+  type DailyRoundDetail,
   DEFAULT_COUNTRY_CODE,
   getOwnRecordValue,
   type LookupSource,
@@ -19,6 +18,7 @@ import {
   type RarityTier,
   type RoomState,
   type RoundResult,
+  type SoloRarestNameRecord,
   type Submission,
   type SubmissionStatus,
   type Team,
@@ -947,5 +947,3 @@ export function findPlayerRarestValidName(
   }
   return best;
 }
-
-export { recordDailyChallengeResult, recordSoloGameResult };

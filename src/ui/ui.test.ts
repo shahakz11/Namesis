@@ -21,6 +21,7 @@ import { scoreRound } from "@/engine/scoring";
 import { formatRankOrdinal, getLocale, resetI18nForTests, setLocale, t } from "@/i18n";
 import { createClientTransport } from "@/network/clientTransport";
 import { createHostTransport } from "@/network/hostTransport";
+import { recordDailyChallengeResult, saveHostSession } from "@/network/matchRecorder";
 import {
   HOST_SESSION_STORAGE_KEY,
   HOST_SETTINGS_STORAGE_KEY,
@@ -35,23 +36,25 @@ import {
   loadRulePresets,
 } from "@/network/rulePresets";
 import {
-  clearHostSession,
   clearHostSettings,
-  clearPlayerSession,
-  loadHostSession,
   loadHostSettings,
+  saveHostSettings,
+} from "@/network/storage/hostSettings";
+import { markHowToPlaySeen } from "@/network/storage/preferences";
+import {
   loadPlayerAvatar,
   loadPlayerProfile,
-  loadPlayerSession,
-  loadSoloCareerStats,
-  markHowToPlaySeen,
-  recordDailyChallengeResult,
-  saveHostSession,
-  saveHostSettings,
   savePlayerAvatar,
   savePlayerProfile,
+} from "@/network/storage/profile";
+import {
+  clearHostSession,
+  clearPlayerSession,
+  loadHostSession,
+  loadPlayerSession,
   savePlayerSession,
-} from "@/network/storage";
+} from "@/network/storage/sessions";
+import { loadSoloCareerStats } from "@/network/storage/soloStats";
 import {
   buildInviteUrl,
   extractRoomCodeFromUrl,

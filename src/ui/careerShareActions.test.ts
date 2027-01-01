@@ -1,12 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { CANONICAL_ORIGIN } from "@/config/site";
 import { resetI18nForTests, setLocale, t } from "@/i18n";
+import { recordDailyChallengeResult } from "@/network/matchRecorder";
 import {
   createEmptyDailyChallengeStorage,
   loadDailyChallengeState,
-  recordDailyChallengeResult,
-  type SoloCareerStats,
-} from "@/network/storage";
+} from "@/network/storage/dailyHistory";
+import type { SoloCareerStats } from "@/network/storage/soloStats";
 import { getActiveAnnouncerElement } from "./announcer";
 import { createSoloCareerStrip } from "./components/soloCareerStrip";
 import * as domModule from "./dom";

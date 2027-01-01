@@ -7,7 +7,7 @@ import {
   loadNameDatabaseForCountry,
 } from "@/engine/database";
 import { resetI18nForTests, setLocale, t } from "@/i18n";
-import { saveHomeCountry } from "@/network/storage";
+import { saveHomeCountry } from "@/network/storage/preferences";
 import { mountNamesisApp } from "./app";
 
 const MOCK_US_DB: Readonly<Record<string, number>> = {

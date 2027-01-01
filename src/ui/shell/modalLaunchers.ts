@@ -14,14 +14,11 @@ import {
   getDailyResultForDate,
   getEffectiveDailyStreak,
   loadDailyChallengeState,
-  loadPlayerProfile,
-  markHowToPlaySeen,
-} from "@/network/storage";
-import {
-  buildDailyChallengeUrl,
-  type DailyChallengeDeepLink,
-  sanitizeBaseUrl,
-} from "@/network/url";
+} from "@/network/storage/dailyHistory";
+import { markHowToPlaySeen } from "@/network/storage/preferences";
+import { loadPlayerProfile } from "@/network/storage/profile";
+import { buildDailyChallengeUrl, sanitizeBaseUrl } from "@/network/url";
+import type { DailyChallengeDeepLink } from "@/types";
 import { DEFAULT_COUNTRY_CODE, type GameCountry, type PlayerAvatar, type UiLocale } from "@/types";
 import { isIosInstallMode } from "../deferredPwaInstall";
 import type { ModalHandle } from "../exitConfirmDialog";

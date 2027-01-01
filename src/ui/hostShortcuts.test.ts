@@ -5,7 +5,7 @@ import {
   loadSingleKeyShortcutsEnabled,
   markHowToPlaySeen,
   saveSingleKeyShortcutsEnabled,
-} from "@/network/storage";
+} from "@/network/storage/preferences";
 import { SINGLE_KEY_SHORTCUTS_STORAGE_KEY } from "@/network/storageKeys";
 import type { Player, RoomState, RoundResult } from "@/types";
 import { mountNamesisApp } from "./app";

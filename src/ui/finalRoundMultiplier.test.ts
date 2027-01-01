@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createRoomState } from "@/engine/room";
 import { resetI18nForTests, setLocale } from "@/i18n";
-import { loadHostSession } from "@/network/storage";
+import { loadHostSession } from "@/network/storage/sessions";
 import type { Player, RoomState, RoundResult } from "@/types";
 import { mountNamesisApp } from "./app";
 import { createCountdownScreen } from "./screens/countdown";

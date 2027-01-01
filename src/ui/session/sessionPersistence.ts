@@ -5,17 +5,10 @@
 
 import { getDailyDateKey } from "@/engine/dailyDate";
 import type { DailyRoundOutcome } from "@/engine/dailyRarity";
-import {
-  clearDailyCheckpoint,
-  clearHostSession,
-  clearSoloCheckpoint,
-  loadPlayerSession,
-  saveDailyCheckpoint,
-  savePlayerSession,
-  saveSoloCheckpoint,
-} from "@/network/storage";
+import { clearDailyCheckpoint, clearSoloCheckpoint } from "@/network/storage/checkpoints";
+import { clearHostSession, loadPlayerSession, savePlayerSession } from "@/network/storage/sessions";
 import { type RoomState, resolveGameCountry, sanitizeRoomCode } from "@/types";
-import { roomEngineLoader, scoringLoader } from "../loaders/engineLoaders";
+import { matchRecorderLoader, roomEngineLoader, scoringLoader } from "../loaders/engineLoaders";
 import { HOST_STORAGE_DEBOUNCE_MS, type SessionServices, type SessionState } from "./types";
 
 interface SessionPersistenceDeps {
@@ -59,7 +52,7 @@ export function createSessionPersistence(deps: SessionPersistenceDeps) {
     if (services.isDisposed() || !state.room || state.role !== "host" || state.isSoloSession) {
       return;
     }
-    roomEngineLoader.get()?.saveHostSession({
+    const payload = {
       roomCode: state.room.code,
       relayHostToken: state.hostTransport?.relayHostToken ?? "",
       relayPlayerSenders: state.hostTransport?.relayPlayerSenders,
@@ -69,7 +62,23 @@ export function createSessionPersistence(deps: SessionPersistenceDeps) {
       isSolo: false,
       room: state.room,
       savedAt: state.room.updatedAt,
-    });
+    };
+    const matchRecorder = matchRecorderLoader.get();
+    if (matchRecorder) {
+      matchRecorder.saveHostSession(payload);
+      return;
+    }
+    void matchRecorderLoader
+      .load()
+      .then((mod) => {
+        if (services.isDisposed() || !state.room || state.role !== "host" || state.isSoloSession) {
+          return;
+        }
+        mod.saveHostSession(payload);
+      })
+      .catch(() => {
+        // benign-catch: best-effort host session persistence when lazy chunk is unavailable
+      });
   };
 
   const scheduleHostStorageSave = (): void => {
@@ -152,54 +161,57 @@ export function createSessionPersistence(deps: SessionPersistenceDeps) {
     );
     state.restoredCheckpointOutcomes = completedRoundOutcomes;
 
-    const saved = state.activeDailyChallenge
-      ? saveDailyCheckpoint({
-          version: 1,
-          kind: "daily",
-          country,
-          hostNickname: state.hostNickname,
-          localPlayerId: state.localPlayerId,
-          room: state.room,
-          roundRemainingMs: remainingMs,
-          completedRoundOutcomes,
-          dailyChallenge: {
-            dateKey: state.activeDailyChallenge.dateKey,
-            puzzleNumber: state.activeDailyChallenge.puzzleNumber,
+    const matchRecorder = matchRecorderLoader.get();
+    const saved = matchRecorder
+      ? state.activeDailyChallenge
+        ? matchRecorder.saveDailyCheckpoint({
+            version: 1,
+            kind: "daily",
             country,
-            constraints: [...state.activeDailyChallenge.constraints],
-            isArchive:
-              state.activeDailyChallenge.dateKey !== getDailyDateKey(new Date(savedAt), country),
-            ...(state.activeDailyChallenge.challenger
-              ? { challenger: state.activeDailyChallenge.challenger }
+            hostNickname: state.hostNickname,
+            localPlayerId: state.localPlayerId,
+            room: state.room,
+            roundRemainingMs: remainingMs,
+            completedRoundOutcomes,
+            dailyChallenge: {
+              dateKey: state.activeDailyChallenge.dateKey,
+              puzzleNumber: state.activeDailyChallenge.puzzleNumber,
+              country,
+              constraints: [...state.activeDailyChallenge.constraints],
+              isArchive:
+                state.activeDailyChallenge.dateKey !== getDailyDateKey(new Date(savedAt), country),
+              ...(state.activeDailyChallenge.challenger
+                ? { challenger: state.activeDailyChallenge.challenger }
+                : {}),
+            },
+            savedAt,
+          })
+        : matchRecorder.saveSoloCheckpoint({
+            version: 1,
+            kind: "solo",
+            country,
+            hostNickname: state.hostNickname,
+            localPlayerId: state.localPlayerId,
+            room: state.room,
+            roundRemainingMs: remainingMs,
+            completedRoundOutcomes,
+            ...(state.activeSoloChallenge
+              ? {
+                  soloChallenge: {
+                    seed: state.activeSoloChallenge.seed,
+                    country: state.activeSoloChallenge.country,
+                    roundsCount: state.activeSoloChallenge.roundsCount,
+                    constraintMode: state.activeSoloChallenge.constraintMode,
+                    constraints: [...state.activeSoloChallenge.constraints],
+                    ...(state.activeSoloChallenge.challenger
+                      ? { challenger: state.activeSoloChallenge.challenger }
+                      : {}),
+                  },
+                }
               : {}),
-          },
-          savedAt,
-        })
-      : saveSoloCheckpoint({
-          version: 1,
-          kind: "solo",
-          country,
-          hostNickname: state.hostNickname,
-          localPlayerId: state.localPlayerId,
-          room: state.room,
-          roundRemainingMs: remainingMs,
-          completedRoundOutcomes,
-          ...(state.activeSoloChallenge
-            ? {
-                soloChallenge: {
-                  seed: state.activeSoloChallenge.seed,
-                  country: state.activeSoloChallenge.country,
-                  roundsCount: state.activeSoloChallenge.roundsCount,
-                  constraintMode: state.activeSoloChallenge.constraintMode,
-                  constraints: [...state.activeSoloChallenge.constraints],
-                  ...(state.activeSoloChallenge.challenger
-                    ? { challenger: state.activeSoloChallenge.challenger }
-                    : {}),
-                },
-              }
-            : {}),
-          savedAt,
-        });
+            savedAt,
+          })
+      : false;
     state.hasPersistedSoloDailyCheckpoint = saved;
     return saved;
   };

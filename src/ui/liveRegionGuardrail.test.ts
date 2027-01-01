@@ -1,9 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createRoomState } from "@/engine/room";
 import { resetI18nForTests, setLocale, t } from "@/i18n";
+import { recordDailyChallengeResult } from "@/network/matchRecorder";
 import { MAX_SAVED_RULE_PRESETS_PER_COUNTRY, saveRulePreset } from "@/network/rulePresets";
 import { collectLocalStatsBackup, encodeTransferCode } from "@/network/statsBackup";
-import { loadDailyChallengeState, recordDailyChallengeResult } from "@/network/storage";
+import { loadDailyChallengeState } from "@/network/storage/dailyHistory";
 import type { Player, RoomState } from "@/types";
 import * as announcer from "./announcer";
 import { getActiveAnnouncerElement, mountAnnouncerScope } from "./announcer";

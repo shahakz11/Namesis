@@ -14,12 +14,8 @@ import {
 } from "@/engine/soloSeedFormat";
 import { canStartTeamGame, ensureRoomTeams, pickSmallestTeamId } from "@/engine/teams";
 import { t } from "@/i18n";
-import {
-  clearDailyCheckpoint,
-  clearSoloCheckpoint,
-  getEffectiveDailyStreak,
-  loadDailyChallengeState,
-} from "@/network/storage";
+import { clearDailyCheckpoint, clearSoloCheckpoint } from "@/network/storage/checkpoints";
+import { getEffectiveDailyStreak, loadDailyChallengeState } from "@/network/storage/dailyHistory";
 import { classifyErrorKind, reportDiagnostic } from "@/telemetry/bootBridge";
 import {
   type AudioCue,
@@ -38,6 +34,7 @@ import {
   constraintsLoader,
   dailyEngineLoader,
   databaseLoader,
+  matchRecorderLoader,
   roomEngineLoader,
   scoringLoader,
 } from "../loaders/engineLoaders";
@@ -278,8 +275,12 @@ export function createRoundOrchestrator(deps: RoundOrchestratorDeps) {
     try {
       const dbPromise = ensureHostDb(resolveGameCountry(state.room.settings.country));
       const scoringPromise = scoringLoader.load();
+      const matchRecorderPromise = matchRecorderLoader.load();
       void scoringPromise.catch(() => {
         // benign-catch: handled when scoringPromise is awaited below
+      });
+      void matchRecorderPromise.catch(() => {
+        // benign-catch: best-effort preload for podium match persistence
       });
       const activeDb = await dbPromise;
       if (isStaleFinalizingRound()) {
@@ -764,7 +765,8 @@ export function createRoundOrchestrator(deps: RoundOrchestratorDeps) {
             "valid";
           const isArchive = state.activeDailyChallenge.dateKey !== todayDateKey;
           if (isPlayableDate) {
-            const recorded = activeScoring.recordDailyChallengeResult(
+            const matchRecorder = matchRecorderLoader.get();
+            const recorded = matchRecorder?.recordDailyChallengeResult(
               {
                 dateKey: state.activeDailyChallenge.dateKey,
                 puzzleNumber: state.activeDailyChallenge.puzzleNumber,
@@ -776,21 +778,23 @@ export function createRoundOrchestrator(deps: RoundOrchestratorDeps) {
               undefined,
               activeCountry,
             );
-            state.lastDailyPodiumInfo = {
-              dateKey: state.activeDailyChallenge.dateKey,
-              puzzleNumber: state.activeDailyChallenge.puzzleNumber,
-              score: recorded.result.score,
-              streak: isArchive ? 0 : getEffectiveDailyStreak(recorded.state, todayDateKey),
-              bestStreak: recorded.state.bestStreak,
-              rounds: recorded.result.rounds,
-              challenger: state.activeDailyChallenge.challenger ?? null,
-              isArchive,
-              nextUnplayedDateKey: isArchive
-                ? findNextUnplayedDailyDateKey(todayDateKey, recorded.state.history, {
-                    excludeDateKey: state.activeDailyChallenge.dateKey,
-                  })
-                : null,
-            };
+            if (recorded) {
+              state.lastDailyPodiumInfo = {
+                dateKey: state.activeDailyChallenge.dateKey,
+                puzzleNumber: state.activeDailyChallenge.puzzleNumber,
+                score: recorded.result.score,
+                streak: isArchive ? 0 : getEffectiveDailyStreak(recorded.state, todayDateKey),
+                bestStreak: recorded.state.bestStreak,
+                rounds: recorded.result.rounds,
+                challenger: state.activeDailyChallenge.challenger ?? null,
+                isArchive,
+                nextUnplayedDateKey: isArchive
+                  ? findNextUnplayedDailyDateKey(todayDateKey, recorded.state.history, {
+                      excludeDateKey: state.activeDailyChallenge.dateKey,
+                    })
+                  : null,
+              };
+            }
           } else {
             const existingState = loadDailyChallengeState(undefined, activeCountry);
             state.lastDailyPodiumInfo = {
@@ -819,15 +823,16 @@ export function createRoundOrchestrator(deps: RoundOrchestratorDeps) {
             state.localPlayerId,
           );
           state.lastSoloMatchRarest = matchRarest;
-          state.lastSoloPodiumRecord = activeScoring.recordSoloGameResult(
-            {
-              won: soloEntry?.rank === 1,
-              score: soloPlayer.score,
-              rarestName: matchRarest,
-            },
-            undefined,
-            activeCountry,
-          );
+          state.lastSoloPodiumRecord =
+            matchRecorderLoader.get()?.recordSoloGameResult(
+              {
+                won: soloEntry?.rank === 1,
+                score: soloPlayer.score,
+                rarestName: matchRarest,
+              },
+              undefined,
+              activeCountry,
+            ) ?? null;
         }
       }
       if (state.activeDailyChallenge) {

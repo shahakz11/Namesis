@@ -1,14 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createRoomState } from "@/engine/room";
 import {
-  buildDailyScorecardModel,
-  buildRoomScorecardModel,
-  drawScorecardToCanvas,
-  SCORECARD_HEIGHT,
-  SCORECARD_WIDTH,
-  shareOrDownloadScorecard,
-} from "@/engine/scorecardImage";
-import {
   isDeferredEnglishCatalogLoaded,
   isEnglishCatalogLoaded,
   resetI18nForTests,
@@ -17,6 +9,13 @@ import {
 import { createScorecardShareButton } from "@/ui/components/scorecardShareButton";
 import { openDailySummaryModal } from "@/ui/modals";
 import { createPodiumScreen } from "@/ui/screens/podium";
+import { drawScorecardToCanvas, shareOrDownloadScorecard } from "@/ui/share/scorecardExport";
+import {
+  buildDailyScorecardModel,
+  buildRoomScorecardModel,
+  SCORECARD_HEIGHT,
+  SCORECARD_WIDTH,
+} from "@/ui/share/scorecardModel";
 
 vi.mock("canvas-confetti", () => ({ default: vi.fn() }));
 

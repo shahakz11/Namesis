@@ -8,11 +8,11 @@
 
 import { isValidSoloChallengeConstraintMode, normalizeSoloSeed } from "@/engine/soloSeedFormat";
 import type { UiLocale } from "@/i18n";
+import type { SoloChallengeDeepLink } from "@/types";
 import { isValidGameCountry, type RoundsCount } from "@/types";
 import {
   extractQueryParams,
   resolveShareLocaleParam,
-  type SoloChallengeDeepLink,
   sanitizeBaseUrl,
   sanitizeChallengerName,
 } from "./url";

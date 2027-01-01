@@ -3,7 +3,7 @@ import {
   type DailyChallengeStorage,
   getEffectiveDailyStreak,
   sanitizeDailyRoundOutcome,
-} from "./storage";
+} from "@/network/storage/dailyHistory";
 
 interface DailyCareerStats {
   played: number;

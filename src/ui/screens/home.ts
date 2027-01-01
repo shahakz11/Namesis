@@ -13,8 +13,8 @@ import { getCountryBootMeta } from "@/data/countryBootMeta";
 import { NAMES_DB_COUNT } from "@/data/namesMeta";
 import { t } from "@/i18n";
 import type { RulePresetDeepLink } from "@/network/rulePresets";
-import type { SoloCareerStats } from "@/network/storage";
-import type { DailyChallengeDeepLink, SoloChallengeDeepLink } from "@/network/url";
+import type { SoloCareerStats } from "@/network/storage/soloStats";
+import type { DailyChallengeDeepLink, SoloChallengeDeepLink } from "@/types";
 import {
   DEFAULT_COUNTRY_CODE,
   GAME_COUNTRIES,

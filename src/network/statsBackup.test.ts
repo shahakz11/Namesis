@@ -2,6 +2,13 @@
  * @vitest-environment jsdom
  */
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  type DailyChallengeResult,
+  type DailyChallengeStorage,
+  loadDailyChallengeState,
+} from "@/network/storage/dailyHistory";
+import { loadPlayerProfile, savePlayerProfile } from "@/network/storage/profile";
+import { loadSoloCareerStats, type SoloCareerStats } from "@/network/storage/soloStats";
 import { saveDailyChallengeState, saveSoloCareerStats } from "./matchRecorder";
 import { loadRulePresets, saveRulePreset } from "./rulePresets";
 import {
@@ -22,15 +29,6 @@ import {
   serializeBackupJson,
   summarizeBackupEnvelope,
 } from "./statsBackup";
-import {
-  type DailyChallengeResult,
-  type DailyChallengeStorage,
-  loadDailyChallengeState,
-  loadPlayerProfile,
-  loadSoloCareerStats,
-  type SoloCareerStats,
-  savePlayerProfile,
-} from "./storage";
 import {
   HOST_SESSION_STORAGE_KEY,
   PLAYER_SESSION_STORAGE_KEY,

@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { getDailyDateKey, getDailyPuzzleNumber } from "@/engine/daily";
 import { createRoomState } from "@/engine/room";
 import { resetI18nForTests, setLocale } from "@/i18n";
-import { markHowToPlaySeen } from "@/network/storage";
+import { markHowToPlaySeen } from "@/network/storage/preferences";
 import type { Player, RoomState } from "@/types";
 import { mountNamesisApp } from "./app";
 import { openHostShortcutsModal } from "./modals";

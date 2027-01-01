@@ -11,7 +11,7 @@ import { deferredEnCatalog } from "@/i18n/deferredEn";
 import { deferredHeCatalog } from "@/i18n/deferredHe";
 import { enCatalog } from "@/i18n/en";
 import { heCatalog } from "@/i18n/he";
-import { loadDailyChallengeState } from "@/network/storage";
+import { loadDailyChallengeState } from "@/network/storage/dailyHistory";
 import type { RoundResult } from "@/types";
 import { mountNamesisApp } from "./app";
 import { createDailyChallengeComparisonCard } from "./components/dailyChallengeComparison";

@@ -4,7 +4,7 @@
  * auto-balancing, and start-game readiness validation.
  */
 
-import { DEFAULT_TEAM_NAMES } from "@/i18n/teamNames";
+import { DEFAULT_TEAM_NAMES } from "@/data/teamNames";
 import {
   DEFAULT_UI_LOCALE,
   getOwnRecordValue,

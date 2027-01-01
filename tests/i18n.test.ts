@@ -29,13 +29,9 @@ import { deferredHeCatalog } from "@/i18n/deferredHe";
 import { enCatalog } from "@/i18n/en";
 import { heCatalog } from "@/i18n/he";
 import { initAppBootstrap, renderStartupRecoveryCard, showRuntimeRecoveryBanner } from "@/main";
+import { recordDailyChallengeResult, recordSoloGameResult } from "@/network/matchRecorder";
 import { UI_LANG_STORAGE_KEY } from "@/network/protocol";
-import {
-  loadUiLanguage,
-  recordDailyChallengeResult,
-  recordSoloGameResult,
-  saveUiLanguage,
-} from "@/network/storage";
+import { loadUiLanguage, saveUiLanguage } from "@/network/storage/preferences";
 import { extractCountryHintFromUrl, extractLocaleFromUrl } from "@/network/url";
 import { formatDocumentTitle, mountNamesisApp } from "@/ui/app";
 import * as avatarPickerModule from "@/ui/components/avatarPicker";
@@ -827,7 +823,7 @@ describe("screens, modals, and country metadata i18n migration", () => {
       "src/engine/database.ts",
       "src/engine/normalize.ts",
       "src/engine/room.ts",
-      "src/engine/shareSummary.ts",
+      "src/ui/share/shareSummary.ts",
     ]);
 
     const violations: string[] = [];

@@ -6,8 +6,8 @@ import { resetI18nForTests, setLocale, t } from "@/i18n";
 import {
   loadHideRoomCodePreference,
   saveHideRoomCodePreference,
-  savePlayerSession,
-} from "@/network/storage";
+} from "@/network/storage/preferences";
+import { savePlayerSession } from "@/network/storage/sessions";
 import { HOST_SESSION_STORAGE_KEY, STREAMER_MODE_STORAGE_KEY } from "@/network/storageKeys";
 import { mountNamesisApp } from "./app";
 import { createHomeJoinCard } from "./screens/home/joinCard";

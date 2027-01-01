@@ -8,7 +8,7 @@
 import { Play, X, Zap } from "lucide";
 import type { SoloChallengeConstraintMode } from "@/engine/soloSeedFormat";
 import { type TranslationKey, t } from "@/i18n";
-import type { SoloChallengeDeepLink } from "@/network/url";
+import type { SoloChallengeDeepLink } from "@/types";
 
 export { extractSoloChallengeFromUrl } from "@/network/soloChallengeUrl";
 
