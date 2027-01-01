@@ -276,4 +276,23 @@ export const deferredModalsEn = {
     "You can remove all locally stored Namesis data at any time through your browser's site data or storage settings for this site, or by removing the installed PWA from your device.",
   "modals.privacy.standaloneLink": "Open standalone privacy page (/privacy)",
   "modals.privacy.closeBtn": "Got it",
+
+  // Local data erasure controls
+  "modals.erase.heading": "Erase Local Data",
+  "modals.erase.desc":
+    "Permanently remove your local profile, Daily streaks, Solo stats, presets, checkpoints, room sessions, and settings from this browser.",
+  "modals.erase.triggerBtn": "Erase Local Data...",
+  "modals.erase.confirmHeading": "Confirm Local Data Erasure",
+  "modals.erase.confirmWarning":
+    "This permanently deletes your local Namesis data on this device and reloads the app to a fresh default state. This cannot be undone.",
+  "modals.erase.preservePrefsLabel": "Keep UI language and telemetry preference",
+  "modals.erase.clearCachesLabel": "Also clear offline caches & downloaded datasets",
+  "modals.erase.exportBackupBtn": "Export Backup First",
+  "modals.erase.confirmBtn": "Erase Everything",
+  "modals.erase.erasingBtn": "Erasing...",
+  "modals.erase.cancelBtn": "Cancel",
+  "modals.erase.confirmOpenedSr":
+    "Local data erasure confirmation opened. Choose options or cancel.",
+  "modals.erase.cancelledSr": "Local data erasure cancelled. No data was deleted.",
+  "modals.erase.completedSr": "Local data erased. Reloading Namesis...",
 } satisfies Record<keyof typeof deferredModalsHe, string>;

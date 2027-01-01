@@ -268,4 +268,22 @@ export const deferredModalsHe = {
     "ניתן למחוק את כל נתוני Namesis השמורים במכשיר בכל עת דרך הגדרות הדפדפן (ניקוי נתוני אתר / אחסון מקומי עבור הדומיין) או על ידי הסרת אפליקציית ה-PWA מהמכשיר.",
   "modals.privacy.standaloneLink": "פתיחת עמוד הפרטיות המלא (/privacy)",
   "modals.privacy.closeBtn": "הבנתי",
+
+  // Local data erasure controls
+  "modals.erase.heading": "מחיקת נתונים מקומיים",
+  "modals.erase.desc":
+    "מחיקה לצמיתות של הפרופיל המקומי, רצפי האתגר היומי, סטטיסטיקת הסולו, ערכות החוקים, נקודות השמירה, חיבורי החדרים וההגדרות מדפדפן זה.",
+  "modals.erase.triggerBtn": "מחיקת נתונים מקומיים...",
+  "modals.erase.confirmHeading": "אישור מחיקת נתונים מקומיים",
+  "modals.erase.confirmWarning":
+    "פעולה זו מוחקת לצמיתות את נתוני Namesis השמורים במכשיר זה וטוענת מחדש את האפליקציה למצב ברירת מחדל נקי. לא ניתן לבטל פעולה זו.",
+  "modals.erase.preservePrefsLabel": "שמירת העדפת שפת ממשק וטלמטריה",
+  "modals.erase.clearCachesLabel": "ניקוי גם של מטמון האופליין ומאגרי השמות שירדו",
+  "modals.erase.exportBackupBtn": "ייצוא גיבוי לפני המחיקה",
+  "modals.erase.confirmBtn": "מחק נתונים",
+  "modals.erase.erasingBtn": "מוחק...",
+  "modals.erase.cancelBtn": "ביטול",
+  "modals.erase.confirmOpenedSr": "נפתח אישור מחיקת נתונים מקומיים. בחרו אפשרויות או בטלו.",
+  "modals.erase.cancelledSr": "מחיקת הנתונים בוטלה. שום מידע לא נמחק.",
+  "modals.erase.completedSr": "הנתונים המקומיים נמחקו. טוען מחדש את Namesis...",
 } as const;

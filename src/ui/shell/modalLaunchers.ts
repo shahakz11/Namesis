@@ -300,6 +300,7 @@ export function createModalLaunchers(deps: ModalLaunchersDeps): ModalLaunchersCo
       open: (mod) =>
         mod.openPrivacyNoticeModal(modalRoot, {
           roundTimer: prepareRoundTimerForInGameModal(),
+          onOpenBackup: openStatsBackupModal,
           onClose: closeInGameModal,
         }),
       reopenForLocale: openPrivacyNoticeModal,
