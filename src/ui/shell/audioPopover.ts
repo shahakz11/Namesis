@@ -6,7 +6,14 @@
 import { Music, Volume2, VolumeX, X } from "lucide";
 import type { SoundController } from "@/audio";
 import { t } from "@/i18n";
-import { el, icon, shortcutKeycap, syncActionButton, syncToggleButton } from "../dom";
+import {
+  el,
+  icon,
+  isReducedMotion,
+  shortcutKeycap,
+  syncActionButton,
+  syncToggleButton,
+} from "../dom";
 import { trapFocusOnTab } from "../focusTrap";
 
 interface AudioPopoverDeps {
@@ -31,19 +38,6 @@ const AUDIO_LABEL_BASE = "text-xs font-bold flex items-center gap-1.5";
 const AUDIO_PCT_BASE = "tabular-nums text-xs font-black";
 const AUDIO_MUTE_BTN_BASE =
   "min-h-[44px] w-full rounded-xl px-3.5 py-2 flex items-center justify-between gap-2 text-sm font-bold border transition";
-
-function prefersReducedMotion(): boolean {
-  try {
-    return (
-      typeof window !== "undefined" &&
-      typeof window.matchMedia === "function" &&
-      Boolean(window.matchMedia("(prefers-reduced-motion: reduce)").matches)
-    );
-  } catch {
-    // benign-catch: matchMedia may be unavailable in restricted environments
-    return false;
-  }
-}
 
 export function createAudioPopover(deps: AudioPopoverDeps): AudioPopoverController {
   const { sound, showToast, isDisposed } = deps;
@@ -88,65 +82,82 @@ export function createAudioPopover(deps: AudioPopoverDeps): AudioPopoverControll
     attrs: { type: "button", "aria-keyshortcuts": "Alt+M" },
   });
 
-  const audioMusicLabel = el("label", {
-    attrs: { for: "slider-audio-music" },
-  });
-  const audioMusicPct = el("span", {
-    id: "audio-music-pct",
-    attrs: { dir: "ltr" },
-  });
   const audioMusicHint = el("p", {
     id: "audio-music-hint",
     className: "text-[11px] namesis-muted-text leading-snug",
   });
-  const audioMusicSlider = el("input", {
-    id: "slider-audio-music",
-    className: "namesis-audio-slider",
-    attrs: {
-      type: "range",
-      min: 0,
-      max: 100,
-      step: 1,
-      "aria-describedby": "audio-music-hint",
-    },
-  });
 
-  const audioSfxLabel = el("label", {
-    attrs: { for: "slider-audio-sfx" },
-  });
-  const audioSfxPct = el("span", {
-    id: "audio-sfx-pct",
-    attrs: { dir: "ltr" },
-  });
-  const audioSfxSlider = el("input", {
-    id: "slider-audio-sfx",
-    className: "namesis-audio-slider",
-    attrs: {
-      type: "range",
-      min: 0,
-      max: 100,
-      step: 1,
-    },
-  });
-
-  const audioMusicRow = el(
-    "div",
-    {},
-    el(
+  const makeChannel = (
+    sliderId: string,
+    pctId: string,
+    iconNode: typeof Music,
+    accent: string,
+    labelKey: "nav.audioMusicLabel" | "nav.audioSfxLabel",
+    setVolume: (v: number) => void,
+    hint?: HTMLParagraphElement,
+  ) => {
+    const label = el("label", { attrs: { for: sliderId } });
+    const pct = el("span", { id: pctId, attrs: { dir: "ltr" } });
+    const slider = el("input", {
+      id: sliderId,
+      className: "namesis-audio-slider",
+      attrs: {
+        type: "range",
+        min: 0,
+        max: 100,
+        step: 1,
+        ...(hint ? { "aria-describedby": hint.id } : {}),
+      },
+    });
+    slider.addEventListener("input", () => {
+      sound.unlock();
+      const nextPct = Number(slider.value);
+      setVolume(nextPct / 100);
+      if (nextPct > 0 && sound.isMuted()) {
+        sound.setMuted(false);
+      }
+      sync();
+    });
+    const row = el(
       "div",
-      { className: "flex items-center justify-between gap-2" },
-      audioMusicLabel,
-      audioMusicPct,
-    ),
-    audioMusicHint,
-    audioMusicSlider,
-  );
+      {},
+      el("div", { className: "flex items-center justify-between gap-2" }, label, pct),
+      ...(hint ? [hint] : []),
+      slider,
+    );
+    return {
+      row,
+      sync: (pctValue: number, effectivelySilent: boolean, rowCls: string, labelCls: string) => {
+        row.className = rowCls;
+        label.className = labelCls;
+        label.replaceChildren(
+          icon(iconNode, `w-4 h-4 shrink-0 ${effectivelySilent ? "namesis-muted-text" : accent}`),
+          el("span", { text: t(labelKey) }),
+        );
+        pct.className = `${AUDIO_PCT_BASE} ${effectivelySilent ? "namesis-muted-control-value" : accent}`;
+        pct.textContent = `${pctValue}%`;
+        slider.value = String(pctValue);
+        slider.setAttribute("aria-valuetext", `${pctValue}%`);
+      },
+    };
+  };
 
-  const audioSfxRow = el(
-    "div",
-    {},
-    el("div", { className: "flex items-center justify-between gap-2" }, audioSfxLabel, audioSfxPct),
-    audioSfxSlider,
+  const musicChannel = makeChannel(
+    "slider-audio-music",
+    "audio-music-pct",
+    Music,
+    "text-amber-300",
+    "nav.audioMusicLabel",
+    (v) => sound.setMusicVolume(v),
+    audioMusicHint,
+  );
+  const sfxChannel = makeChannel(
+    "slider-audio-sfx",
+    "audio-sfx-pct",
+    Volume2,
+    "text-emerald-300",
+    "nav.audioSfxLabel",
+    (v) => sound.setSfxVolume(v),
   );
 
   const audioPopover = el(
@@ -167,8 +178,8 @@ export function createAudioPopover(deps: AudioPopoverDeps): AudioPopoverControll
       audioPopoverCloseBtn,
     ),
     audioMuteAllBtn,
-    audioMusicRow,
-    audioSfxRow,
+    musicChannel.row,
+    sfxChannel.row,
   );
 
   const audioAnchor = el("div", { className: "relative shrink-0" }, muteBtn, audioPopover);
@@ -196,7 +207,7 @@ export function createAudioPopover(deps: AudioPopoverDeps): AudioPopoverControll
     muteBtn.replaceChildren(
       icon(
         effectivelySilent ? VolumeX : Volume2,
-        effectivelySilent ? "w-5 h-5 text-rose-300" : "w-5 h-5 text-emerald-300",
+        `w-5 h-5 ${effectivelySilent ? "text-rose-300" : "text-emerald-300"}`,
       ),
     );
 
@@ -231,34 +242,9 @@ export function createAudioPopover(deps: AudioPopoverDeps): AudioPopoverControll
     const rowCls = `${AUDIO_ROW_BASE} ${effectivelySilent ? "namesis-muted-control-row" : "border-transparent"}`;
     const labelCls = `${AUDIO_LABEL_BASE} ${effectivelySilent ? "namesis-muted-control-label" : "text-slate-100"}`;
 
-    audioMusicRow.className = rowCls;
-    audioMusicLabel.className = labelCls;
-    audioMusicLabel.replaceChildren(
-      icon(
-        Music,
-        `w-4 h-4 shrink-0 ${effectivelySilent ? "namesis-muted-text" : "text-amber-300"}`,
-      ),
-      el("span", { text: t("nav.audioMusicLabel") }),
-    );
     audioMusicHint.textContent = t("nav.audioMusicHint");
-    audioMusicPct.className = `${AUDIO_PCT_BASE} ${effectivelySilent ? "namesis-muted-control-value" : "text-amber-300"}`;
-    audioMusicPct.textContent = `${musicPct}%`;
-    audioMusicSlider.value = String(musicPct);
-    audioMusicSlider.setAttribute("aria-valuetext", `${musicPct}%`);
-
-    audioSfxRow.className = rowCls;
-    audioSfxLabel.className = labelCls;
-    audioSfxLabel.replaceChildren(
-      icon(
-        Volume2,
-        `w-4 h-4 shrink-0 ${effectivelySilent ? "namesis-muted-text" : "text-emerald-300"}`,
-      ),
-      el("span", { text: t("nav.audioSfxLabel") }),
-    );
-    audioSfxPct.className = `${AUDIO_PCT_BASE} ${effectivelySilent ? "namesis-muted-control-value" : "text-emerald-300"}`;
-    audioSfxPct.textContent = `${sfxPct}%`;
-    audioSfxSlider.value = String(sfxPct);
-    audioSfxSlider.setAttribute("aria-valuetext", `${sfxPct}%`);
+    musicChannel.sync(musicPct, effectivelySilent, rowCls, labelCls);
+    sfxChannel.sync(sfxPct, effectivelySilent, rowCls, labelCls);
   };
 
   const syncPopoverPosition = (): void => {
@@ -307,7 +293,7 @@ export function createAudioPopover(deps: AudioPopoverDeps): AudioPopoverControll
           }
         } else {
           sound.setSfxVolume(DEFAULT_SFX_VOLUME);
-          if (!prefersReducedMotion()) {
+          if (!isReducedMotion()) {
             sound.setMusicVolume(DEFAULT_MUSIC_VOLUME);
           }
         }
@@ -338,26 +324,6 @@ export function createAudioPopover(deps: AudioPopoverDeps): AudioPopoverControll
   audioMuteAllBtn.addEventListener("click", () => {
     sound.unlock();
     toggleMuted();
-  });
-
-  audioMusicSlider.addEventListener("input", () => {
-    sound.unlock();
-    const nextPct = Number(audioMusicSlider.value);
-    sound.setMusicVolume(nextPct / 100);
-    if (nextPct > 0 && sound.isMuted()) {
-      sound.setMuted(false);
-    }
-    sync();
-  });
-
-  audioSfxSlider.addEventListener("input", () => {
-    sound.unlock();
-    const nextPct = Number(audioSfxSlider.value);
-    sound.setSfxVolume(nextPct / 100);
-    if (nextPct > 0 && sound.isMuted()) {
-      sound.setMuted(false);
-    }
-    sync();
   });
 
   const onAudioPopoverOutsidePointerDown = (ev: Event): void => {

@@ -20,6 +20,7 @@ import {
   AUDIO_SFX_VOLUME_STORAGE_KEY,
 } from "@/network/storageKeys";
 import type { AudioCue } from "@/types";
+import { isReducedMotion } from "../dom";
 import { audioLoader } from "../loaders/engineLoaders";
 
 interface LazySoundShellHandle {
@@ -68,18 +69,6 @@ function createDeferredSoundController(): DeferredSoundInternals {
   const stateListeners = new Set<SoundStateChangeListener>();
   const clampVol = (value: number, fallback: number): number =>
     Number.isFinite(value) ? Math.max(0, Math.min(1, value)) : fallback;
-  const isReducedMotion = (): boolean => {
-    try {
-      return (
-        typeof window !== "undefined" &&
-        typeof window.matchMedia === "function" &&
-        Boolean(window.matchMedia("(prefers-reduced-motion: reduce)").matches)
-      );
-    } catch {
-      // benign-catch: matchMedia may be unavailable in restricted environments
-      return false;
-    }
-  };
   const readVol = (key: string, fallback: number): number => {
     try {
       if (typeof localStorage === "undefined") return fallback;
