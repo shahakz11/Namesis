@@ -119,6 +119,7 @@ export function createDeferredModalLaunchers(deps: ModalLaunchersDeps): ModalLau
     openStatsBackupModal: (opts) => ensure((c) => c.openStatsBackupModal(opts)),
     openDailyHubModalForCountry: (country, tab) =>
       ensure((c) => c.openDailyHubModalForCountry(country, tab)),
+    syncOfflineStatus: (status) => real?.syncOfflineStatus(status),
     dispose: () => {
       disposed = true;
       if (real) {

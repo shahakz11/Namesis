@@ -272,4 +272,198 @@ describe("shared countryPicker component", () => {
       );
     }
   });
+
+  it("shows search automatically when countries.length > 6 or enableSearch is true, filters by label and ISO code, shows empty state, and resets on close", async () => {
+    await setLocale("en", { persist: false });
+
+    // <= 6 countries without enableSearch hides search input
+    const smallPicker = createCountryPicker({
+      id: "small-country-selector",
+      ariaLabel: "Choose country",
+      countries: THREE_COUNTRIES,
+      selected: "IL",
+      variant: "home",
+      datasetAttr: "homeCountry",
+      buttonIdPrefix: "btn-small-country",
+      onChange: vi.fn(),
+    });
+    expect(smallPicker.element.querySelector("[data-country-picker-search]")).toBeNull();
+    smallPicker.dispose();
+
+    // > 6 countries enables search automatically
+    const onChange = vi.fn();
+    const picker = createCountryPicker({
+      id: "home-country-selector",
+      ariaLabel: "Choose country",
+      countries: EIGHT_COUNTRIES,
+      selected: "IL",
+      variant: "home",
+      datasetAttr: "homeCountry",
+      buttonIdPrefix: "btn-home-country",
+      onChange,
+    });
+    document.body.appendChild(picker.element);
+
+    picker.open();
+    const searchInput = picker.element.querySelector<HTMLInputElement>(
+      "[data-country-picker-search]",
+    );
+    const emptyEl = picker.element.querySelector<HTMLElement>("[data-country-picker-empty]");
+    expect(searchInput).not.toBeNull();
+    expect(searchInput?.className).toContain("min-h-[44px]");
+    expect(emptyEl?.hidden).toBe(true);
+
+    // Filter by localized label
+    searchInput!.value = "germ";
+    searchInput!.dispatchEvent(new Event("input", { bubbles: true }));
+    const visibleAfterLabel = Array.from(
+      picker.element.querySelectorAll<HTMLButtonElement>('[role="option"]'),
+    ).filter((btn) => !btn.hidden);
+    expect(visibleAfterLabel.map((b) => b.dataset["homeCountry"])).toEqual(["DE"]);
+    expect(emptyEl?.hidden).toBe(true);
+
+    // Filter by ISO code
+    searchInput!.value = "jp";
+    searchInput!.dispatchEvent(new Event("input", { bubbles: true }));
+    const visibleAfterCode = Array.from(
+      picker.element.querySelectorAll<HTMLButtonElement>('[role="option"]'),
+    ).filter((btn) => !btn.hidden);
+    expect(visibleAfterCode.map((b) => b.dataset["homeCountry"])).toEqual(["JP"]);
+
+    // Non-matching query displays empty state
+    searchInput!.value = "zzzz";
+    searchInput!.dispatchEvent(new Event("input", { bubbles: true }));
+    expect(emptyEl?.hidden).toBe(false);
+    expect(emptyEl?.textContent).toBe("No matching countries");
+
+    // Pressing Enter from search input with a match selects the first match and resets filter
+    searchInput!.focus();
+    searchInput!.value = "ca";
+    searchInput!.dispatchEvent(new Event("input", { bubbles: true }));
+    searchInput!.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    expect(onChange).toHaveBeenCalledWith("CA");
+    expect(picker.isOpen()).toBe(false);
+    expect(searchInput?.value).toBe("");
+    expect(
+      Array.from(picker.element.querySelectorAll<HTMLButtonElement>('[role="option"]')).every(
+        (btn) => !btn.hidden,
+      ),
+    ).toBe(true);
+
+    picker.dispose();
+  });
+
+  it("supports printable-character keyboard typeahead in the listbox and cycles repeated keys", () => {
+    const picker = createCountryPicker({
+      id: "typeahead-country-selector",
+      ariaLabel: "Choose country",
+      countries: EIGHT_COUNTRIES,
+      selected: "IL",
+      variant: "lobby",
+      datasetAttr: "lobbyCountry",
+      buttonIdPrefix: "btn-lobby-country",
+      onChange: vi.fn(),
+    });
+    document.body.appendChild(picker.element);
+
+    picker.open();
+    const listbox = picker.element.querySelector<HTMLElement>('[role="listbox"]')!;
+    const jpBtn = picker.element.querySelector<HTMLButtonElement>("#btn-lobby-country-JP");
+    const usBtn = picker.element.querySelector<HTMLButtonElement>("#btn-lobby-country-US");
+    const gbBtn = picker.element.querySelector<HTMLButtonElement>("#btn-lobby-country-GB");
+
+    listbox.dispatchEvent(new KeyboardEvent("keydown", { key: "j", bubbles: true }));
+    expect(document.activeElement).toBe(jpBtn);
+
+    // Clear buffer via fresh single-letter cycling: "u" -> USA, "u" -> UK
+    vi.useFakeTimers();
+    try {
+      vi.advanceTimersByTime(700);
+      listbox.dispatchEvent(new KeyboardEvent("keydown", { key: "u", bubbles: true }));
+      expect(document.activeElement).toBe(usBtn);
+      listbox.dispatchEvent(new KeyboardEvent("keydown", { key: "u", bubbles: true }));
+      expect(document.activeElement).toBe(gbBtn);
+    } finally {
+      vi.useRealTimers();
+    }
+
+    picker.dispose();
+  });
+
+  it("toggles the bottom scroll-overflow cue based on listbox scroll metrics", () => {
+    const picker = createCountryPicker({
+      id: "scroll-country-selector",
+      ariaLabel: "Choose country",
+      countries: EIGHT_COUNTRIES,
+      selected: "IL",
+      variant: "home",
+      datasetAttr: "homeCountry",
+      buttonIdPrefix: "btn-home-country",
+      onChange: vi.fn(),
+    });
+    document.body.appendChild(picker.element);
+
+    const listbox = picker.element.querySelector<HTMLElement>('[role="listbox"]')!;
+    const scrollCue = picker.element.querySelector<HTMLElement>("[data-country-picker-scroll-cue]");
+    expect(scrollCue).not.toBeNull();
+
+    Object.defineProperty(listbox, "scrollHeight", { value: 400, configurable: true });
+    Object.defineProperty(listbox, "clientHeight", { value: 240, configurable: true });
+    Object.defineProperty(listbox, "scrollTop", { value: 0, writable: true, configurable: true });
+
+    picker.open();
+    expect(scrollCue?.hidden).toBe(false);
+
+    listbox.scrollTop = 160;
+    listbox.dispatchEvent(new Event("scroll"));
+    expect(scrollCue?.hidden).toBe(true);
+
+    picker.dispose();
+  });
+
+  it("renders offline status badges in option accessible names and updates live via setOfflineStatus", async () => {
+    await setLocale("en", { persist: false });
+    const picker = createCountryPicker({
+      id: "offline-country-selector",
+      ariaLabel: "Choose country",
+      countries: THREE_COUNTRIES,
+      selected: "IL",
+      variant: "home",
+      datasetAttr: "homeCountry",
+      buttonIdPrefix: "btn-home-country",
+      enableSearch: true,
+      isOffline: true,
+      offlineReadiness: { IL: true, US: false, GB: false },
+      onChange: vi.fn(),
+    });
+    document.body.appendChild(picker.element);
+    picker.open();
+
+    const ilBtn = picker.element.querySelector<HTMLButtonElement>("#btn-home-country-IL")!;
+    const usBtn = picker.element.querySelector<HTMLButtonElement>("#btn-home-country-US")!;
+    expect(ilBtn.querySelector('[data-country-offline-badge="ready"]')?.textContent).toBe(
+      "Offline ready",
+    );
+    expect(usBtn.querySelector('[data-country-offline-badge="needs-internet"]')?.textContent).toBe(
+      "Needs internet",
+    );
+    // Badge text is part of the option button text (accessible name)
+    expect(ilBtn.textContent).toContain("Israel");
+    expect(ilBtn.textContent).toContain("Offline ready");
+    expect(usBtn.textContent).toContain("USA");
+    expect(usBtn.textContent).toContain("Needs internet");
+
+    // Live readiness update after US finishes caching
+    picker.setOfflineStatus({ offline: true, readiness: { IL: true, US: true, GB: false } });
+    expect(usBtn.querySelector('[data-country-offline-badge="ready"]')?.textContent).toBe(
+      "Offline ready",
+    );
+
+    // Online with all cached hides redundant badges
+    picker.setOfflineStatus({ offline: false, readiness: { IL: true, US: true, GB: true } });
+    expect(ilBtn.querySelector<HTMLElement>("[data-country-offline-badge]")?.hidden).toBe(true);
+    expect(usBtn.querySelector<HTMLElement>("[data-country-offline-badge]")?.hidden).toBe(true);
+
+    picker.dispose();
+  });
 });

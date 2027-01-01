@@ -236,6 +236,8 @@ export const deferredModalsEn = {
   "modals.explorer.loadingDataset": "Loading names dataset...",
   "modals.explorer.datasetError":
     "Could not load the names dataset. Check your connection and try again.",
+  "modals.explorer.offlineDatasetError":
+    "You're offline — the {country} dataset isn't cached yet. {fallback} is cached and ready to explore.",
   "modals.explorer.retryBtn": "Try again",
   "modals.explorer.noMatches": "No matching names found in this dataset.",
   "modals.explorer.selectedAnnouncement": "Loading insights for {name}",

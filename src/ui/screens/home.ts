@@ -142,6 +142,9 @@ export function createHomeScreen(
   const initialDeepLinked = initial.isDeepLinked && Boolean(initial.initialRoomCode);
   let activeCountry: GameCountry = resolveGameCountry(initial.selectedCountry);
   let isOffline = Boolean(initial.isOffline);
+  let offlinePackReadiness: OfflinePackReadinessByCountry | undefined = initial.offlinePackReadiness
+    ? { ...initial.offlinePackReadiness }
+    : undefined;
 
   let soloBtnRef: HTMLButtonElement | null = null;
   let createHostBtnRef: HTMLButtonElement | null = null;
@@ -258,7 +261,13 @@ export function createHomeScreen(
           typeof document !== "undefined" &&
           document.activeElement instanceof Node &&
           countryPicker.element.contains(document.activeElement);
-        const next = createCountryPicker({ ...countryPickerOptions, selected: activeCountry });
+        const next = createCountryPicker({
+          ...countryPickerOptions,
+          selected: activeCountry,
+          enableSearch: true,
+          isOffline,
+          offlineReadiness: offlinePackReadiness,
+        });
         countryPicker.element.replaceWith(next.element);
         countryPicker.dispose?.();
         countryPicker = next;
@@ -442,6 +451,7 @@ export function createHomeScreen(
   const syncOfflineState = (): void => {
     joinCardView.setOffline(isOffline);
     startCardView.setOffline(isOffline);
+    countryPicker.setOfflineStatus?.({ offline: isOffline, readiness: offlinePackReadiness });
     resumeBannersView.setOnlineState(joinCardView.isJoining(), isOffline);
     main.dataset.offline = String(isOffline);
   };
@@ -477,8 +487,22 @@ export function createHomeScreen(
       isOffline = offline;
       syncOfflineState();
     },
-    setOfflinePackReady: startCardView.setOfflinePackReady,
-    setOfflinePackReadiness: startCardView.setOfflinePackReadiness,
+    setOfflinePackReady: (ready: boolean): void => {
+      offlinePackReadiness = {
+        ...(offlinePackReadiness ??
+          (Object.fromEntries(
+            GAME_COUNTRIES.map((code) => [code, false]),
+          ) as OfflinePackReadinessByCountry)),
+        [activeCountry]: ready,
+      };
+      startCardView.setOfflinePackReady(ready);
+      countryPicker.setOfflineStatus?.({ offline: isOffline, readiness: offlinePackReadiness });
+    },
+    setOfflinePackReadiness: (readiness: OfflinePackReadinessByCountry): void => {
+      offlinePackReadiness = { ...readiness };
+      startCardView.setOfflinePackReadiness(readiness);
+      countryPicker.setOfflineStatus?.({ offline: isOffline, readiness: offlinePackReadiness });
+    },
     setInstallMode,
     clearResumeSession: resumeBannersView.clearResumeSession,
     clearDeepLink: joinCardView.clearDeepLink,

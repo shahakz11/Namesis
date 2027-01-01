@@ -1500,8 +1500,9 @@ dialog::backdrop {
   top: calc(100% + 0.5rem);
   inset-inline-start: 0;
   z-index: 70;
-  min-width: max(100%, 13rem);
-  max-width: min(19rem, calc(100vw - 1rem));
+  min-width: max(100%, 16.5rem);
+  max-width: min(21.5rem, calc(100vw - 1rem));
+  overflow: hidden;
   border-radius: 1rem;
   border: 1px solid rgba(148, 163, 184, 0.24);
   background: rgba(15, 23, 42, 0.96);

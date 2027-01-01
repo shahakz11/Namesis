@@ -134,6 +134,11 @@ export const enCatalog: Record<TranslationKey, string> = {
   // Country dataset labels & Home metadata
   "country.selectorAria": "Choose name dataset country",
   "country.closePickerAria": "Close country picker",
+  "country.searchPlaceholder": "Search countries...",
+  "country.searchAria": "Search countries",
+  "country.noMatches": "No matching countries",
+  "country.offlineReady": "Offline ready",
+  "country.needsInternet": "Needs internet",
   "country.homeBadge": "{datasetName} • {count} {badgeQualifier} names",
   "country.homeTagline":
     "Pick a real {taglineAdjective} first name held by as few people{taglineLocation} as possible — but at least one!",

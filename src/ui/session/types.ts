@@ -40,6 +40,7 @@ import type { LobbyView } from "../screens/lobby";
 import type { PodiumDailyChallengeInfo, PodiumView } from "../screens/podium";
 import type { ResultsView } from "../screens/results";
 import type { ActiveRoundTimerState, HomeJoinErrorField } from "../sessionTypes";
+import type { OfflinePackReadinessByCountry } from "../shell/offlinePack";
 import type { ToastController } from "../shell/toastController";
 import type { SwUpdateCoordinator } from "../swUpdate";
 
@@ -103,6 +104,7 @@ export interface AppShellContext {
   publicBaseUrl: string;
   isDisposed: () => boolean;
   getActiveUiLocale: () => UiLocale;
+  getOfflinePackReadiness?: () => OfflinePackReadinessByCountry;
   isFullscreenSupported: () => boolean;
   isSingleKeyShortcutsEnabled: () => boolean;
   syncShortcutsChrome: () => void;
@@ -211,6 +213,7 @@ export interface SessionController {
   handlePageHide: () => void;
   handlePopState: () => void;
   handleConnectivityChange: (online: boolean) => void;
+  setOfflinePackReadiness: (readiness: OfflinePackReadinessByCountry) => void;
   handlePwaInstallChange: (installState: ReturnType<PwaInstallController["getState"]>) => void;
   handleLocaleChange: (helpers: {
     readDraft: (selector: string) => string;
@@ -249,6 +252,7 @@ export interface SessionServices {
   publicBaseUrl: string;
   isDisposed: () => boolean;
   getActiveUiLocale: () => UiLocale;
+  getOfflinePackReadiness?: () => OfflinePackReadinessByCountry;
   isSingleKeyShortcutsEnabled: () => boolean;
 }
 
@@ -353,6 +357,7 @@ export function sliceAppShellContext(shell: AppShellContext): SlicedAppShellCont
       publicBaseUrl: shell.publicBaseUrl,
       isDisposed: () => shell.isDisposed(),
       getActiveUiLocale: shell.getActiveUiLocale,
+      getOfflinePackReadiness: shell.getOfflinePackReadiness,
       isSingleKeyShortcutsEnabled: shell.isSingleKeyShortcutsEnabled,
     },
     profile: {

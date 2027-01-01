@@ -872,4 +872,55 @@ describe("Home offline banner readiness copy (English & Hebrew)", () => {
       }
     }
   });
+
+  it("updates Home country picker offline status badges live when offlinePackReadiness changes", async () => {
+    await setLocale("en", { persist: false });
+    const homeView = createHomeScreen(
+      {
+        initialRoomCode: "",
+        initialNickname: "",
+        isDeepLinked: false,
+        isJoining: false,
+        errorMessage: "",
+        selectedCountry: "IL",
+        isOffline: true,
+        offlinePackReadiness: { IL: true, US: false, GB: false, FR: false, CA: false, IE: false },
+      },
+      {
+        onSoloQuickPlay: vi.fn(),
+        onCreateHostRoom: vi.fn(),
+        onJoinRoom: vi.fn(),
+        onClearDeepLink: vi.fn(),
+      },
+    );
+    document.body.appendChild(homeView.element);
+
+    // Wait for lazy countryPicker chunk to hydrate
+    await new Promise((r) => setTimeout(r, 20));
+    const ilBadge = homeView.element.querySelector<HTMLElement>(
+      '#btn-home-country-IL [data-country-offline-badge="ready"]',
+    );
+    const usBadgeBefore = homeView.element.querySelector<HTMLElement>(
+      '#btn-home-country-US [data-country-offline-badge="needs-internet"]',
+    );
+    expect(ilBadge?.textContent).toBe("Offline ready");
+    expect(usBadgeBefore?.textContent).toBe("Needs internet");
+
+    // Simulate US finishing caching while still offline
+    homeView.setOfflinePackReadiness({
+      IL: true,
+      US: true,
+      GB: false,
+      FR: false,
+      CA: false,
+      IE: false,
+    });
+    const usBadgeAfter = homeView.element.querySelector<HTMLElement>(
+      '#btn-home-country-US [data-country-offline-badge="ready"]',
+    );
+    expect(usBadgeAfter?.textContent).toBe("Offline ready");
+
+    homeView.dispose?.();
+    homeView.element.remove();
+  });
 });

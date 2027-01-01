@@ -812,4 +812,77 @@ describe("Daily Summary clickable answers and Home/Header integration", () => {
       dispose();
     }
   });
+
+  it("offers a one-click cached fallback country button alongside Retry on offline load failure and updates live", async () => {
+    await setLocale("en", { persist: false, includeDeferred: true });
+    const root = document.createElement("div");
+    document.body.appendChild(root);
+
+    const loadDatabase = vi.fn(async (country: GameCountry) => {
+      if (country === "US") {
+        throw new Error("offline network failure");
+      }
+      return MOCK_DBS[country];
+    });
+    const onDatasetLoaded = vi.fn();
+
+    const modal = openNameExplorerModal(root, {
+      country: "US",
+      isOffline: true,
+      offlinePackReadiness: { IL: true, US: false, GB: true, FR: false, CA: false, IE: false },
+      loadDatabase,
+      insightsLoader: async () => null,
+      onDatasetLoaded,
+    });
+    await flushMicrotasks(6);
+
+    // Priority order matches Home syncOfflineNotice: DEFAULT_COUNTRY_CODE (IL) first
+    const errorEl = modal.element.querySelector<HTMLElement>("#name-explorer-error");
+    const retryBtn = modal.element.querySelector<HTMLButtonElement>("#btn-name-explorer-retry");
+    const switchBtn = modal.element.querySelector<HTMLButtonElement>(
+      "#btn-name-explorer-offline-switch",
+    );
+    expect(errorEl).not.toBeNull();
+    expect(retryBtn).not.toBeNull();
+    expect(switchBtn).not.toBeNull();
+    expect(switchBtn?.dataset["fallbackCountry"]).toBe("IL");
+    expect(switchBtn?.className).toContain("min-h-[44px]");
+    expect(switchBtn?.textContent).toContain("Israel");
+
+    // Live readiness update without IL falls back to next cached country (GB)
+    modal.setOfflineStatus({
+      offline: true,
+      readiness: { IL: false, US: false, GB: true, FR: false, CA: false, IE: false },
+    });
+    const updatedSwitchBtn = modal.element.querySelector<HTMLButtonElement>(
+      "#btn-name-explorer-offline-switch",
+    );
+    expect(updatedSwitchBtn?.dataset["fallbackCountry"]).toBe("GB");
+    expect(updatedSwitchBtn?.textContent).toContain("UK");
+
+    // Clicking the fallback button switches country and loads the cached GB dataset in one click
+    updatedSwitchBtn?.click();
+    await flushMicrotasks(6);
+
+    expect(loadDatabase).toHaveBeenCalledWith("GB");
+    expect(onDatasetLoaded).toHaveBeenCalledWith("GB");
+    expect(modal.element.querySelector("#name-explorer-error")).toBeNull();
+    expect(
+      modal.element.querySelector<HTMLButtonElement>("#btn-name-explorer-country-trigger")?.dataset[
+        "explorerCountry"
+      ],
+    ).toBe("GB");
+
+    // Picker badges reflect cached status
+    const gbBadge = modal.element.querySelector<HTMLElement>(
+      '#btn-name-explorer-country-GB [data-country-offline-badge="ready"]',
+    );
+    const usBadge = modal.element.querySelector<HTMLElement>(
+      '#btn-name-explorer-country-US [data-country-offline-badge="needs-internet"]',
+    );
+    expect(gbBadge).not.toBeNull();
+    expect(usBadge).not.toBeNull();
+
+    modal.close();
+  });
 });
