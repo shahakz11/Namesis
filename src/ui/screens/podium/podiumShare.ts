@@ -173,12 +173,20 @@ export function createPodiumShare(options: PodiumShareOptions): PodiumShareView 
     const summaryUrl = dailyChallenge || soloChallengeDeepLinkUrl ? targetUrl : cleanShareUrl;
     const summary = formatShareSummary(room, summaryUrl, summaryOptions, calibration, activeLocale);
 
+    const isTeamMode =
+      !dailyChallenge &&
+      !soloMode &&
+      room.settings.teamMode === true &&
+      Boolean(room.teams && Object.keys(room.teams).length > 0);
+
     return {
       title: dailyChallenge
         ? `Namesis #${dailyChallenge.puzzleNumber}`
         : soloMode
           ? t("podium.shareTitleSolo")
-          : t("podium.shareTitleGame"),
+          : isTeamMode
+            ? t("podium.shareTitleTeam")
+            : t("podium.shareTitleGame"),
       text: summary,
       url: targetUrl,
       fallbackText: summary,
