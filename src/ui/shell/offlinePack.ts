@@ -1,27 +1,35 @@
 /**
- * Background CacheStorage warmer & readiness checker for the Solo + Daily
- * offline asset pack (`offline-pack.json` -> `namesis-offline-pack-v1`).
+ * Background Workbox cache warmer & readiness checker for the Solo + Daily
+ * offline asset pack (`offline-pack.json` -> Workbox runtime caches).
  */
 
 import { getLoadedNamesDb, getLoadedNamesTable } from "@/data/namesStore";
+import { getLocale, type UiLocale } from "@/i18n";
 import { DEFAULT_COUNTRY_CODE, type GameCountry } from "@/types";
 import { databaseLoader } from "../loaders/engineLoaders";
 
-export const OFFLINE_PACK_CACHE_NAME = "namesis-offline-pack-v1";
 const OFFLINE_PACK_CACHE_PREFIX = "namesis-offline-pack-";
 export const OFFLINE_PACK_MANIFEST_URL = "/offline-pack.json";
 export const US_NAMES_DB_CACHE_NAME = "namesis-names-db-us-v1";
 
+const DEFERRED_HE_CHUNK_PATTERN = /\/assets\/deferredHe-[^/]+\.js$/i;
+const DEFERRED_EN_CHUNK_PATTERN = /\/assets\/deferredEn-[^/]+\.js$/i;
+const IL_NAMES_DB_ASSET_PATTERN = /\/assets\/names-db-(?!us-)[^/]+\.(?:js|bin)$/i;
 const US_NAMES_DB_CHUNK_PATTERN = /\/assets\/names-db-us-[^/]+\.js$/i;
 const US_NAMES_DB_BINARY_PATTERN = /\/assets\/names-db-us-[^/]+\.bin$/i;
 
 const WARM_BATCH_CONCURRENCY = 4;
+const SW_CONTROLLER_WAIT_TIMEOUT_MS = 2_000;
 
 export type OfflinePackReadinessByCountry = Readonly<Record<GameCountry, boolean>>;
 
+interface OfflinePackContext {
+  readonly locale: UiLocale;
+  readonly country: GameCountry;
+}
+
 interface OfflinePackManifest {
   readonly version: number;
-  readonly cacheName: string;
   readonly urls: readonly string[];
 }
 
@@ -40,7 +48,8 @@ interface OfflinePackRuntimeDeps {
   readonly cacheStorage?: CacheStorage | null;
   readonly serviceWorker?: ServiceWorkerContainer | null;
   readonly manifestUrl?: string;
-  readonly cacheName?: string;
+  readonly locale?: UiLocale;
+  readonly country?: GameCountry;
   readonly usCacheName?: string;
   readonly isUsDatasetLoaded?: () => boolean;
 }
@@ -48,7 +57,7 @@ interface OfflinePackRuntimeDeps {
 interface OfflinePackReadinessDeps
   extends Pick<
     OfflinePackRuntimeDeps,
-    "cacheStorage" | "manifestUrl" | "cacheName" | "usCacheName" | "isUsDatasetLoaded"
+    "cacheStorage" | "manifestUrl" | "locale" | "usCacheName" | "isUsDatasetLoaded"
   > {
   readonly country?: GameCountry;
 }
@@ -99,12 +108,28 @@ function toPathname(urlOrPath: string): string {
   }
 }
 
-function parseOfflinePackManifest(
-  raw: unknown,
-  fallbackCacheName: string,
-): OfflinePackManifest | null {
+export function filterOfflinePackUrls(
+  urls: readonly string[],
+  context: OfflinePackContext,
+): string[] {
+  return urls.filter((url) => {
+    const pathname = toPathname(url);
+    if (context.locale === "en" && DEFERRED_HE_CHUNK_PATTERN.test(pathname)) {
+      return false;
+    }
+    if (context.locale === "he" && DEFERRED_EN_CHUNK_PATTERN.test(pathname)) {
+      return false;
+    }
+    if (context.country !== "IL" && IL_NAMES_DB_ASSET_PATTERN.test(pathname)) {
+      return false;
+    }
+    return true;
+  });
+}
+
+function parseOfflinePackManifest(raw: unknown): OfflinePackManifest | null {
   if (!raw || typeof raw !== "object") return null;
-  const candidate = raw as { version?: unknown; cacheName?: unknown; urls?: unknown };
+  const candidate = raw as { version?: unknown; urls?: unknown };
   if (!Array.isArray(candidate.urls) || candidate.urls.length === 0) return null;
   const urls: string[] = [];
   for (const entry of candidate.urls) {
@@ -113,25 +138,25 @@ function parseOfflinePackManifest(
     }
     urls.push(entry);
   }
-  const cacheName =
-    typeof candidate.cacheName === "string" &&
-    candidate.cacheName.startsWith(OFFLINE_PACK_CACHE_PREFIX)
-      ? candidate.cacheName
-      : fallbackCacheName;
   const version = typeof candidate.version === "number" ? candidate.version : 1;
-  return { version, cacheName, urls };
+  return { version, urls };
 }
 
-async function waitForServiceWorkerActivation(
+function isUsableCachedResponse(response: Response | undefined): boolean {
+  return Boolean(response && (response.ok || response.type === "opaque"));
+}
+
+async function waitForServiceWorkerControl(
   swContainer: ServiceWorkerContainer | null,
   isDisposed: () => boolean,
 ): Promise<boolean> {
-  if (!swContainer) return true;
+  if (!swContainer) return false;
   try {
     const registration = await swContainer.ready;
     if (isDisposed()) return false;
     const active = registration?.active;
-    if (active && active.state !== "activated") {
+    if (!active) return false;
+    if (active.state !== "activated") {
       await new Promise<void>((resolveReady) => {
         const onStateChange = (): void => {
           if (active.state === "activated" || active.state === "redundant" || isDisposed()) {
@@ -143,7 +168,28 @@ async function waitForServiceWorkerActivation(
         onStateChange();
       });
     }
-    return !isDisposed();
+    if (isDisposed() || active.state !== "activated") return false;
+    if (swContainer.controller) return true;
+
+    // Give clients.claim() a brief window to attach the controller on first activation
+    if (typeof swContainer.addEventListener === "function") {
+      await new Promise<void>((resolveControl) => {
+        let settled = false;
+        const finish = (): void => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timerId);
+          swContainer.removeEventListener?.("controllerchange", finish);
+          resolveControl();
+        };
+        const timerId = setTimeout(finish, SW_CONTROLLER_WAIT_TIMEOUT_MS);
+        swContainer.addEventListener("controllerchange", finish);
+        if (swContainer.controller || isDisposed()) {
+          finish();
+        }
+      });
+    }
+    return !isDisposed() && Boolean(swContainer.controller);
   } catch {
     // benign-catch: SW may be unavailable or disabled
     return false;
@@ -151,7 +197,6 @@ async function waitForServiceWorkerActivation(
 }
 
 export async function purgeOutdatedOfflinePackCaches(
-  activeCacheName = OFFLINE_PACK_CACHE_NAME,
   cacheStorage: CacheStorage | null = getDefaultCacheStorage(),
 ): Promise<string[]> {
   if (!cacheStorage) return [];
@@ -159,7 +204,7 @@ export async function purgeOutdatedOfflinePackCaches(
   try {
     const keys = await cacheStorage.keys();
     for (const key of keys) {
-      if (key.startsWith(OFFLINE_PACK_CACHE_PREFIX) && key !== activeCacheName) {
+      if (key.startsWith(OFFLINE_PACK_CACHE_PREFIX)) {
         const removed = await cacheStorage.delete(key);
         if (removed) deleted.push(key);
       }
@@ -178,28 +223,30 @@ function isUsDatasetLoadedInMemory(): boolean {
   );
 }
 
-async function isBaseOfflinePackReady(
+async function readCachedOfflinePackManifest(
   cacheStorage: CacheStorage,
-  cacheName: string,
   manifestUrl: string,
-): Promise<boolean> {
+): Promise<OfflinePackManifest | null> {
   try {
-    const cacheNames = await cacheStorage.keys();
-    if (!cacheNames.includes(cacheName)) {
-      return false;
-    }
-    const cache = await cacheStorage.open(cacheName);
-    const manifestRes = await cache.match(manifestUrl);
+    const manifestRes = await cacheStorage.match(manifestUrl);
     if (!manifestRes?.ok) {
-      return false;
+      return null;
     }
-    const manifest = parseOfflinePackManifest(await manifestRes.json(), cacheName);
-    if (!manifest || manifest.urls.length === 0) {
-      return false;
-    }
-    const cachedRequests = await cache.keys();
-    const cachedPaths = new Set(cachedRequests.map((req) => toPathname(req.url)));
-    return manifest.urls.every((url) => cachedPaths.has(toPathname(url)));
+    return parseOfflinePackManifest(await manifestRes.json());
+  } catch {
+    // benign-catch: treat unreadable cached manifest as not yet ready
+    return null;
+  }
+}
+
+async function areUrlsCachedInWorkbox(
+  cacheStorage: CacheStorage,
+  urls: readonly string[],
+): Promise<boolean> {
+  if (urls.length === 0) return true;
+  try {
+    const matches = await Promise.all(urls.map((url) => cacheStorage.match(url)));
+    return matches.every((res) => isUsableCachedResponse(res));
   } catch {
     // benign-catch: treat unreadable CacheStorage as not yet ready
     return false;
@@ -246,19 +293,30 @@ export async function checkOfflinePackReadinessByCountry(
   if (!cacheStorage) {
     return { IL: false, US: false };
   }
-  const cacheName = deps.cacheName ?? OFFLINE_PACK_CACHE_NAME;
   const manifestUrl = deps.manifestUrl ?? OFFLINE_PACK_MANIFEST_URL;
-  const baseReady = await isBaseOfflinePackReady(cacheStorage, cacheName, manifestUrl);
+  const locale = deps.locale ?? getLocale();
+  const manifest = await readCachedOfflinePackManifest(cacheStorage, manifestUrl);
+  if (!manifest || manifest.urls.length === 0) {
+    return { IL: false, US: false };
+  }
+
+  const baseUrls = filterOfflinePackUrls(manifest.urls, { locale, country: "US" });
+  const baseReady = baseUrls.length > 0 && (await areUrlsCachedInWorkbox(cacheStorage, baseUrls));
   if (!baseReady) {
     return { IL: false, US: false };
   }
+
+  const ilDatasetUrls = manifest.urls.filter((url) =>
+    IL_NAMES_DB_ASSET_PATTERN.test(toPathname(url)),
+  );
+  const ilReady = await areUrlsCachedInWorkbox(cacheStorage, ilDatasetUrls);
 
   const checkUsInMemory = deps.isUsDatasetLoaded ?? isUsDatasetLoadedInMemory;
   const usCacheName = deps.usCacheName ?? US_NAMES_DB_CACHE_NAME;
   const usReady =
     checkUsInMemory() || (await isUsDatasetCachedInStorage(cacheStorage, usCacheName));
 
-  return { IL: true, US: usReady };
+  return { IL: ilReady, US: usReady };
 }
 
 export async function checkOfflinePackReadiness(
@@ -275,11 +333,15 @@ export async function checkOfflinePackReadiness(
   const cacheStorage =
     deps.cacheStorage === undefined ? getDefaultCacheStorage() : deps.cacheStorage;
   if (!cacheStorage) return false;
-  const cacheName = deps.cacheName ?? OFFLINE_PACK_CACHE_NAME;
   const manifestUrl = deps.manifestUrl ?? OFFLINE_PACK_MANIFEST_URL;
+  const locale = deps.locale ?? getLocale();
+  const manifest = await readCachedOfflinePackManifest(cacheStorage, manifestUrl);
+  if (!manifest || manifest.urls.length === 0) return false;
 
-  const baseReady = await isBaseOfflinePackReady(cacheStorage, cacheName, manifestUrl);
-  if (!baseReady) return false;
+  const requiredUrls = filterOfflinePackUrls(manifest.urls, { locale, country });
+  if (requiredUrls.length === 0) return false;
+  const coreReady = await areUrlsCachedInWorkbox(cacheStorage, requiredUrls);
+  if (!coreReady) return false;
   if (country === "IL") return true;
 
   const checkUsInMemory = deps.isUsDatasetLoaded ?? isUsDatasetLoadedInMemory;
@@ -302,14 +364,20 @@ export async function warmOfflinePack(
     deps.serviceWorker === undefined ? getDefaultServiceWorker() : deps.serviceWorker;
   const fetchFn = deps.fetchFn ?? (typeof fetch === "function" ? fetch.bind(globalThis) : null);
   const manifestUrl = deps.manifestUrl ?? OFFLINE_PACK_MANIFEST_URL;
-  const defaultCacheName = deps.cacheName ?? OFFLINE_PACK_CACHE_NAME;
+  const locale = deps.locale ?? getLocale();
+  const country = deps.country ?? DEFAULT_COUNTRY_CODE;
 
   if (isDisposed() || !isOnline() || checkSaveData() || !cacheStorage || !fetchFn) {
     return { ready: false, skipped: true, fetchedCount: 0, failedCount: 0 };
   }
 
-  const swReady = await waitForServiceWorkerActivation(swContainer, isDisposed);
-  if (!swReady || isDisposed() || !isOnline() || checkSaveData()) {
+  const swControlling = await waitForServiceWorkerControl(swContainer, isDisposed);
+  if (!swControlling || isDisposed() || !isOnline() || checkSaveData()) {
+    return { ready: false, skipped: true, fetchedCount: 0, failedCount: 0 };
+  }
+
+  await purgeOutdatedOfflinePackCaches(cacheStorage);
+  if (isDisposed() || !isOnline() || checkSaveData()) {
     return { ready: false, skipped: true, fetchedCount: 0, failedCount: 0 };
   }
 
@@ -319,7 +387,7 @@ export async function warmOfflinePack(
     if (!manifestRes.ok) {
       return { ready: false, skipped: false, fetchedCount: 0, failedCount: 1 };
     }
-    manifest = parseOfflinePackManifest(await manifestRes.json(), defaultCacheName);
+    manifest = parseOfflinePackManifest(await manifestRes.json());
   } catch {
     // benign-catch: retry manifest fetch on next online idle window
     return { ready: false, skipped: false, fetchedCount: 0, failedCount: 1 };
@@ -329,28 +397,20 @@ export async function warmOfflinePack(
     return { ready: false, skipped: false, fetchedCount: 0, failedCount: 1 };
   }
 
-  await purgeOutdatedOfflinePackCaches(manifest.cacheName, cacheStorage);
-  if (isDisposed() || !isOnline() || checkSaveData()) {
-    return { ready: false, skipped: true, fetchedCount: 0, failedCount: 0 };
+  const requiredUrls = filterOfflinePackUrls(manifest.urls, { locale, country });
+  const missingUrls: string[] = [];
+  for (const url of requiredUrls) {
+    try {
+      const cached = await cacheStorage.match(url);
+      if (!isUsableCachedResponse(cached)) {
+        missingUrls.push(url);
+      }
+    } catch {
+      // benign-catch: treat failed lookup as uncached so fetchFn populates Workbox
+      missingUrls.push(url);
+    }
   }
 
-  let cache: Cache;
-  try {
-    cache = await cacheStorage.open(manifest.cacheName);
-  } catch {
-    // benign-catch: CacheStorage may be quota-exceeded or unavailable
-    return { ready: false, skipped: false, fetchedCount: 0, failedCount: 1 };
-  }
-
-  let existingPaths = new Set<string>();
-  try {
-    const existingKeys = await cache.keys();
-    existingPaths = new Set(existingKeys.map((req) => toPathname(req.url)));
-  } catch {
-    // benign-catch: proceed assuming empty cache if keys() fails
-  }
-
-  const missingUrls = manifest.urls.filter((url) => !existingPaths.has(toPathname(url)));
   let fetchedCount = 0;
   let failedCount = 0;
 
@@ -371,7 +431,9 @@ export async function warmOfflinePack(
             failedCount += 1;
             return;
           }
-          await cache.put(url, response.clone());
+          if (typeof response.arrayBuffer === "function") {
+            await response.arrayBuffer();
+          }
           fetchedCount += 1;
         } catch {
           // benign-catch: single failed asset retries on next online idle window
@@ -383,28 +445,6 @@ export async function warmOfflinePack(
 
   if (failedCount > 0 || isDisposed()) {
     return { ready: false, skipped: false, fetchedCount, failedCount };
-  }
-
-  try {
-    const manifestMarker = new Response(JSON.stringify(manifest), {
-      status: 200,
-      headers: { "Content-Type": "application/json; charset=utf-8" },
-    });
-    await cache.put(manifestUrl, manifestMarker);
-
-    const allowedPaths = new Set<string>([
-      toPathname(manifestUrl),
-      ...manifest.urls.map((url) => toPathname(url)),
-    ]);
-    const currentKeys = await cache.keys();
-    for (const req of currentKeys) {
-      if (!allowedPaths.has(toPathname(req.url))) {
-        await cache.delete(req);
-      }
-    }
-  } catch {
-    // benign-catch: ignore marker/prune error and retry on next idle window
-    return { ready: false, skipped: false, fetchedCount, failedCount: 1 };
   }
 
   return { ready: true, skipped: false, fetchedCount, failedCount: 0 };

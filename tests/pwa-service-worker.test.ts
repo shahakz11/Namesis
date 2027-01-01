@@ -231,6 +231,15 @@ describe("PWA service worker build output and precache manifest", () => {
       return new RegExp(match![1]!.slice(1, lastSlash), match![1]!.slice(lastSlash + 1));
     };
 
+    // NetworkFirst runtime caching rule for offline-pack.json manifest
+    const manifestRoute = findRouteSegment("namesis-offline-manifest-v1");
+    const manifestRouteRegex = extractRouteRegex(manifestRoute);
+    expect(manifestRouteRegex.test("/offline-pack.json")).toBe(true);
+    expect(manifestRouteRegex.test("/assets/index-abc123.js")).toBe(false);
+    expect(manifestRoute).toMatch(/NetworkFirst/);
+    expect(manifestRoute).toMatch(/maxEntries:\s*1\b/);
+    expect(manifestRoute).toMatch(/statuses:\s*\[0,\s*200\]/);
+
     // Bounded runtime caching rule for demographic shards
     const shardRoute = findRouteSegment("namesis-name-insights-shards-v1");
     expect(shardRoute).toMatch(/CacheFirst/);
@@ -319,11 +328,12 @@ describe("PWA service worker build output and precache manifest", () => {
     expect(swSource).toContain("clientsClaim");
     expect(swSource).toContain('importScripts("/sw-offline-pack.js")');
 
-    // Outdated offline-pack cache cleanup script emitted alongside sw.js
+    // Legacy duplicate offline-pack cache cleanup script emitted alongside sw.js
     const swOfflinePackPath = join(buildDir, "sw-offline-pack.js");
     expect(existsSync(swOfflinePackPath)).toBe(true);
     const swOfflinePackSource = readFileSync(swOfflinePackPath, "utf8");
-    expect(swOfflinePackSource).toContain("namesis-offline-pack-v1");
+    expect(swOfflinePackSource).toContain("namesis-offline-pack-");
+    expect(swOfflinePackSource).not.toContain("namesis-offline-pack-v1");
     expect(swOfflinePackSource).toContain("caches.delete");
 
     // Build-time offline-pack.json manifest completeness and strict exclusions
@@ -331,11 +341,11 @@ describe("PWA service worker build output and precache manifest", () => {
     expect(existsSync(offlinePackPath)).toBe(true);
     const offlinePack = JSON.parse(readFileSync(offlinePackPath, "utf8")) as {
       version: number;
-      cacheName: string;
+      cacheName?: string;
       urls: string[];
     };
     expect(offlinePack.version).toBe(1);
-    expect(offlinePack.cacheName).toBe("namesis-offline-pack-v1");
+    expect(offlinePack.cacheName).toBeUndefined();
     expect(Array.isArray(offlinePack.urls)).toBe(true);
 
     // Every listed URL must exist in the production build output
@@ -389,12 +399,8 @@ describe("PWA service worker build output and precache manifest", () => {
         label: "/assets/names-db-il-*.bin (Israel)",
         pattern: /^\/assets\/names-db-il-[^/]+\.bin$/,
       },
-      { label: "/assets/en-*.js", pattern: /^\/assets\/en-[^/]+\.js$/ },
       { label: "/assets/deferredHe-*.js", pattern: /^\/assets\/deferredHe-[^/]+\.js$/ },
       { label: "/assets/deferredEn-*.js", pattern: /^\/assets\/deferredEn-[^/]+\.js$/ },
-      { label: "/icon-192.png", pattern: /^\/icon-192\.png$/ },
-      { label: "/icon-512.png", pattern: /^\/icon-512\.png$/ },
-      { label: "/apple-touch-icon.png", pattern: /^\/apple-touch-icon\.png$/ },
     ];
     for (const { label, pattern } of requiredOfflinePackPatterns) {
       expect(
@@ -403,8 +409,12 @@ describe("PWA service worker build output and precache manifest", () => {
       ).toBe(true);
     }
 
-    // Strictly exclude multiplayer, QR code, web-vitals, US dataset, and insight shards
+    // Strictly exclude precached en-*.js, PWA PNG icons, multiplayer, QR code, web-vitals, US dataset, and insight shards
     const excludedOfflinePackSubstrings = [
+      "/assets/en-",
+      "/icon-192.png",
+      "/icon-512.png",
+      "/apple-touch-icon.png",
       "/assets/peerjs-",
       "/assets/hostTransport-",
       "/assets/hostTransportBridge-",
