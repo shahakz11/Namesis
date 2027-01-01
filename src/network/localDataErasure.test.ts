@@ -2,8 +2,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { GAME_COUNTRIES } from "../../shared/countries";
 import {
   COUNTRY_DATASET_LIST,
-  getCountryDatasetCacheName,
-  getCountryInsightsShardCacheName,
+  SHARED_DATASET_CACHE_NAME,
+  SHARED_INSIGHTS_CACHE_NAME,
 } from "../data/countryDatasetManifest";
 import {
   COUNTRY_SCOPED_STORAGE_BASE_KEYS,
@@ -183,12 +183,14 @@ describe("localDataErasure and canonical storage key registry", () => {
     );
   });
 
-  it("deletes all namesis-* and workbox-* caches across all 6 countries when clearCaches is true", async () => {
-    const countryCaches = COUNTRY_DATASET_LIST.flatMap((entry) => [
-      getCountryDatasetCacheName(entry.slug),
-      getCountryInsightsShardCacheName(entry.slug),
+  it("deletes all namesis-* and workbox-* caches (shared versioned and legacy per-country) when clearCaches is true", async () => {
+    const legacyCountryCaches = COUNTRY_DATASET_LIST.flatMap((entry) => [
+      `namesis-names-db-${entry.slug}-v2`,
+      `namesis-name-insights-${entry.slug}-v1`,
     ]);
     const fixedCaches = [
+      SHARED_DATASET_CACHE_NAME,
+      SHARED_INSIGHTS_CACHE_NAME,
       "namesis-privacy-page-v1",
       "namesis-offline-manifest-v1",
       "namesis-lazy-assets-v1",
@@ -199,7 +201,11 @@ describe("localDataErasure and canonical storage key registry", () => {
       "workbox-precache-v2-https://namesis.app/",
     ];
     const unrelatedCaches = ["third-party-widget-cache-v1"];
-    const fake = createFakeCacheStorage([...countryCaches, ...fixedCaches, ...unrelatedCaches]);
+    const fake = createFakeCacheStorage([
+      ...legacyCountryCaches,
+      ...fixedCaches,
+      ...unrelatedCaches,
+    ]);
 
     const result = await eraseAllLocalData({
       clearCaches: true,
@@ -207,8 +213,8 @@ describe("localDataErasure and canonical storage key registry", () => {
     });
 
     expect(result.cachesUnavailable).toBe(false);
-    expect(result.deletedCaches).toHaveLength(countryCaches.length + fixedCaches.length);
-    for (const cacheName of [...countryCaches, ...fixedCaches]) {
+    expect(result.deletedCaches).toHaveLength(legacyCountryCaches.length + fixedCaches.length);
+    for (const cacheName of [...legacyCountryCaches, ...fixedCaches]) {
       expect(result.deletedCaches).toContain(cacheName);
     }
     expect(fake.remaining()).toEqual(unrelatedCaches);

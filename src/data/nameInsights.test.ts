@@ -10,7 +10,6 @@ import {
   preloadNameInsights,
   US_INSIGHTS_ATTRIBUTION,
 } from "@/data/nameInsights";
-import rawInsights from "@/data/nameInsightsData.json";
 import {
   formatShardId,
   getNameInsightsShardCount,
@@ -21,6 +20,12 @@ import {
 import { NAMES_DB } from "@/data/namesDb";
 import { loadUsaNamesDbData } from "@/data/usa/loadUsaNamesDb";
 import { normalizeHebrewName, unifyFinalLetters } from "@/engine/normalize";
+
+const rawInsights = JSON.parse(
+  brotliDecompressSync(
+    readFileSync(resolve(import.meta.dirname, "nameInsightsData.json.br")),
+  ).toString("utf8"),
+) as Record<string, readonly number[]>;
 
 describe("CBS Name Insights (lazy-loaded 1949-2024 dataset)", () => {
   it("loads accurate CBS demographic & trend insights for דוד, נועה, מוחמד, and unisex נועם", async () => {
@@ -167,19 +172,19 @@ describe("CBS Name Insights (lazy-loaded 1949-2024 dataset)", () => {
       __resetNameInsightsForTests(null);
     });
 
-    it("partitions all 19,734 entries into 64 balanced shards under 20 kB raw each", () => {
-      const shards = partitionNameInsightsData(rawInsights as Record<string, readonly number[]>);
+    it("partitions all 19,734 entries into 32 balanced shards under 35 kB raw each", () => {
+      const shards = partitionNameInsightsData(rawInsights);
       expect(shards).toHaveLength(NAME_INSIGHTS_SHARD_COUNT);
 
       let totalEntries = 0;
       for (const shard of shards) {
         const count = Object.keys(shard).length;
-        expect(count).toBeGreaterThan(200);
-        expect(count).toBeLessThan(400);
+        expect(count).toBeGreaterThan(500);
+        expect(count).toBeLessThan(750);
         totalEntries += count;
 
         const rawBytes = Buffer.byteLength(JSON.stringify(shard), "utf8");
-        expect(rawBytes).toBeLessThan(20 * 1024);
+        expect(rawBytes).toBeLessThan(35 * 1024);
       }
 
       expect(totalEntries).toBe(Object.keys(rawInsights).length);
@@ -434,9 +439,9 @@ describe("CBS Name Insights (lazy-loaded 1949-2024 dataset)", () => {
     });
 
     it("formats 3-digit zero-padded shard IDs when shardCount > 99 and folds ASCII case/diacritics to identical US shards", () => {
-      expect(getNameInsightsShardCount("IL")).toBe(64);
+      expect(getNameInsightsShardCount("IL")).toBe(32);
       expect(getNameInsightsShardCount("US")).toBe(256);
-      expect(formatShardId(5, 64)).toBe("05");
+      expect(formatShardId(5, 32)).toBe("05");
       expect(formatShardId(5, 256)).toBe("005");
       expect(formatShardId(255, 256)).toBe("255");
 

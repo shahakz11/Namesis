@@ -86,12 +86,15 @@ export interface CountryDatasetManifestEntry<
   readonly insights: CountryInsightsManifestSpec<TSlug>;
 }
 
-export const DATASET_CACHE_VERSION = "v2";
+export const DATASET_CACHE_VERSION = "v3";
 const DATASET_CACHE_PREFIX = "namesis-names-db-";
+export const SHARED_DATASET_CACHE_NAME = `${DATASET_CACHE_PREFIX}${DATASET_CACHE_VERSION}`;
 const DATASET_CACHE_MAX_AGE_SECONDS = 2_592_000;
-export const INSIGHTS_CACHE_VERSION = "v1";
+export const INSIGHTS_CACHE_VERSION = "v2";
 const INSIGHTS_CACHE_PREFIX = "namesis-name-insights-";
-const INSIGHTS_CACHE_MAX_ENTRIES_CAP = 128;
+export const SHARED_INSIGHTS_CACHE_NAME = `${INSIGHTS_CACHE_PREFIX}${INSIGHTS_CACHE_VERSION}`;
+const LAZY_ASSETS_CACHE_BASE_ENTRIES = 128;
+const LAZY_ASSETS_CACHE_ENTRIES_PER_COUNTRY = 8;
 
 const IL_DECADE_SPECS: readonly CountryInsightsDecadeSpec[] = /* @__PURE__ */ Object.freeze([
   { heToken: "50", enToken: "1950", startYear: 1949, endYear: 1959 },
@@ -172,10 +175,10 @@ export const COUNTRY_DATASET_MANIFEST: Readonly<Record<GameCountry, CountryDatas
       idlePrefetchEligible: SHARED_COUNTRIES.IL.idlePrefetchEligible,
       fuzzyStrategy: "hebrew_final_letters",
       insights: /* @__PURE__ */ Object.freeze({
-        shardCount: 64,
+        shardCount: 32,
         shardKeyNormalizer: "hebrew",
-        sourceFilePath: "src/data/nameInsightsData.json",
-        compression: "none",
+        sourceFilePath: "src/data/nameInsightsData.json.br",
+        compression: "br",
         ...deriveCountryInsightsAttributionKeys(SHARED_COUNTRIES.IL.slug),
         yearRange: "1949–2024",
         metricKind: "residents",
@@ -220,7 +223,7 @@ export const COUNTRY_DATASET_MANIFEST: Readonly<Record<GameCountry, CountryDatas
       idlePrefetchEligible: SHARED_COUNTRIES.GB.idlePrefetchEligible,
       fuzzyStrategy: "dedupe_key",
       insights: /* @__PURE__ */ Object.freeze({
-        shardCount: 128,
+        shardCount: 64,
         shardKeyNormalizer: "latin_nfc",
         sourceFilePath: "src/data/uk/nameInsightsData.json.br",
         compression: "br",
@@ -244,7 +247,7 @@ export const COUNTRY_DATASET_MANIFEST: Readonly<Record<GameCountry, CountryDatas
       idlePrefetchEligible: SHARED_COUNTRIES.FR.idlePrefetchEligible,
       fuzzyStrategy: "dedupe_key",
       insights: /* @__PURE__ */ Object.freeze({
-        shardCount: 128,
+        shardCount: 64,
         shardKeyNormalizer: "latin_nfc",
         sourceFilePath: "src/data/fr/nameInsightsData.json.br",
         compression: "br",
@@ -268,7 +271,7 @@ export const COUNTRY_DATASET_MANIFEST: Readonly<Record<GameCountry, CountryDatas
       idlePrefetchEligible: SHARED_COUNTRIES.CA.idlePrefetchEligible,
       fuzzyStrategy: "dedupe_key",
       insights: /* @__PURE__ */ Object.freeze({
-        shardCount: 64,
+        shardCount: 32,
         shardKeyNormalizer: "latin_nfc",
         sourceFilePath: "src/data/ca/nameInsightsData.json.br",
         compression: "br",
@@ -292,7 +295,7 @@ export const COUNTRY_DATASET_MANIFEST: Readonly<Record<GameCountry, CountryDatas
       idlePrefetchEligible: SHARED_COUNTRIES.IE.idlePrefetchEligible,
       fuzzyStrategy: "dedupe_key",
       insights: /* @__PURE__ */ Object.freeze({
-        shardCount: 64,
+        shardCount: 16,
         shardKeyNormalizer: "latin_nfc",
         sourceFilePath: "src/data/ie/nameInsightsData.json.br",
         compression: "br",
@@ -349,24 +352,22 @@ function buildBinaryFilenamePatternBody<TCode extends string>(
   return `names-db-${escapeRegex(entry.slug)}-[^/]+\\.bin`;
 }
 
-export function getCountryDatasetCacheName(countryOrSlug: GameCountry | string): string {
-  const normalized = countryOrSlug.trim();
-  const entry =
-    normalized in COUNTRY_DATASET_MANIFEST
-      ? COUNTRY_DATASET_MANIFEST[normalized as GameCountry]
-      : undefined;
-  const slug = entry ? entry.slug : normalized.toLowerCase();
-  return `${DATASET_CACHE_PREFIX}${slug}-${DATASET_CACHE_VERSION}`;
+export function computeDatasetCacheMaxEntries<TCode extends string>(
+  datasets: readonly CountryDatasetManifestEntry<TCode>[],
+): number {
+  return datasets.reduce((total, entry) => total + (entry.datasetFormat === "binary" ? 2 : 1), 0);
 }
 
-export function getCountryInsightsShardCacheName(countryOrSlug: GameCountry | string): string {
-  const normalized = countryOrSlug.trim();
-  const entry =
-    normalized in COUNTRY_DATASET_MANIFEST
-      ? COUNTRY_DATASET_MANIFEST[normalized as GameCountry]
-      : undefined;
-  const slug = entry ? entry.slug : normalized.toLowerCase();
-  return `${INSIGHTS_CACHE_PREFIX}${slug}-${INSIGHTS_CACHE_VERSION}`;
+export function computeInsightsCacheMaxEntries<TCode extends string>(
+  datasets: readonly CountryDatasetManifestEntry<TCode>[],
+): number {
+  return datasets.reduce((total, entry) => total + entry.insights.shardCount, 0);
+}
+
+export function computeLazyAssetsCacheMaxEntries<TCode extends string>(
+  datasets: readonly CountryDatasetManifestEntry<TCode>[],
+): number {
+  return LAZY_ASSETS_CACHE_BASE_ENTRIES + datasets.length * LAZY_ASSETS_CACHE_ENTRIES_PER_COUNTRY;
 }
 
 interface CountryDatasetAssetMatchers {
@@ -501,52 +502,75 @@ interface CountryWorkboxRuntimeCacheRule {
 export function buildCountryWorkboxRuntimeCaching<TCode extends string>(
   datasets: readonly CountryDatasetManifestEntry<TCode>[],
 ): CountryWorkboxRuntimeCacheRule[] {
-  // Register more specific (e.g. `names-db-us`) routes before shorter prefix routes (`names-db`).
-  const ordered = [...datasets].sort((a, b) => {
-    if (a.offlinePackPolicy !== b.offlinePackPolicy) {
-      return a.offlinePackPolicy === "on-demand" ? -1 : 1;
-    }
-    return b.chunkName.length - a.chunkName.length;
-  });
+  if (datasets.length === 0) {
+    return [];
+  }
 
-  return ordered.map((entry) => {
-    const { anyAssetPattern } = getCountryDatasetAssetMatchers(entry, datasets);
-    const maxEntries = entry.datasetFormat === "binary" ? 2 : 1;
-    return {
-      urlPattern: anyAssetPattern,
+  const chunkNames = [...new Set(datasets.map((entry) => entry.chunkName))]
+    .sort((a, b) => b.length - a.length || a.localeCompare(b))
+    .map(escapeRegex);
+  const binarySlugs = [
+    ...new Set(
+      datasets.filter((entry) => entry.datasetFormat === "binary").map((entry) => entry.slug),
+    ),
+  ]
+    .sort((a, b) => a.localeCompare(b))
+    .map(escapeRegex);
+
+  const assetPatternParts: string[] = [];
+  if (chunkNames.length > 0) {
+    assetPatternParts.push(`(?:${chunkNames.join("|")})-[^/]+\\.js`);
+  }
+  if (binarySlugs.length > 0) {
+    assetPatternParts.push(`names-db-(?:${binarySlugs.join("|")})-[^/]+\\.bin`);
+  }
+
+  return [
+    {
+      urlPattern: new RegExp(`\\/assets\\/(?:${assetPatternParts.join("|")})$`, "i"),
       handler: "CacheFirst" as const,
       options: {
-        cacheName: getCountryDatasetCacheName(entry.slug),
+        cacheName: SHARED_DATASET_CACHE_NAME,
         expiration: {
-          maxEntries,
+          maxEntries: computeDatasetCacheMaxEntries(datasets),
           maxAgeSeconds: DATASET_CACHE_MAX_AGE_SECONDS,
         },
         cacheableResponse: {
           statuses: [0, 200],
         },
       },
-    };
-  });
+    },
+  ];
 }
 
 export function buildCountryInsightsWorkboxRuntimeCaching<TCode extends string>(
   datasets: readonly CountryDatasetManifestEntry<TCode>[],
 ): CountryWorkboxRuntimeCacheRule[] {
-  return datasets.map((entry) => ({
-    urlPattern: new RegExp(
-      `\\/assets\\/name-insights-${escapeRegex(entry.slug)}-shard-\\d+(?:-[^./]+)?\\.json$`,
-      "i",
-    ),
-    handler: "CacheFirst" as const,
-    options: {
-      cacheName: getCountryInsightsShardCacheName(entry.slug),
-      expiration: {
-        maxEntries: Math.min(entry.insights.shardCount, INSIGHTS_CACHE_MAX_ENTRIES_CAP),
-        maxAgeSeconds: DATASET_CACHE_MAX_AGE_SECONDS,
-      },
-      cacheableResponse: {
-        statuses: [0, 200],
+  if (datasets.length === 0) {
+    return [];
+  }
+
+  const slugs = [...new Set(datasets.map((entry) => entry.slug))]
+    .sort((a, b) => a.localeCompare(b))
+    .map(escapeRegex);
+
+  return [
+    {
+      urlPattern: new RegExp(
+        `\\/assets\\/name-insights-(?:${slugs.join("|")})-shard-\\d+(?:-[^./]+)?\\.json$`,
+        "i",
+      ),
+      handler: "CacheFirst" as const,
+      options: {
+        cacheName: SHARED_INSIGHTS_CACHE_NAME,
+        expiration: {
+          maxEntries: computeInsightsCacheMaxEntries(datasets),
+          maxAgeSeconds: DATASET_CACHE_MAX_AGE_SECONDS,
+        },
+        cacheableResponse: {
+          statuses: [0, 200],
+        },
       },
     },
-  }));
+  ];
 }

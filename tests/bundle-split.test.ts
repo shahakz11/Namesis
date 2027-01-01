@@ -443,10 +443,10 @@ describe("production bundle split regression guard", () => {
       /name-insights-us-shard-\d{3}(?:-[^./]+)?\.json$/.test(asset.fileName),
     );
     const gbInsightShards = emittedAssets.filter((asset) =>
-      /name-insights-gb-shard-\d{3}(?:-[^./]+)?\.json$/.test(asset.fileName),
+      /name-insights-gb-shard-\d{2}(?:-[^./]+)?\.json$/.test(asset.fileName),
     );
     const frInsightShards = emittedAssets.filter((asset) =>
-      /name-insights-fr-shard-\d{3}(?:-[^./]+)?\.json$/.test(asset.fileName),
+      /name-insights-fr-shard-\d{2}(?:-[^./]+)?\.json$/.test(asset.fileName),
     );
     const caInsightShards = emittedAssets.filter((asset) =>
       /name-insights-ca-shard-\d{2}(?:-[^./]+)?\.json$/.test(asset.fileName),
@@ -454,12 +454,21 @@ describe("production bundle split regression guard", () => {
     const ieInsightShards = emittedAssets.filter((asset) =>
       /name-insights-ie-shard-\d{2}(?:-[^./]+)?\.json$/.test(asset.fileName),
     );
-    expect(ilInsightShards).toHaveLength(64);
+    expect(ilInsightShards).toHaveLength(32);
     expect(usInsightShards).toHaveLength(256);
-    expect(gbInsightShards).toHaveLength(128);
-    expect(frInsightShards).toHaveLength(128);
-    expect(caInsightShards).toHaveLength(64);
-    expect(ieInsightShards).toHaveLength(64);
+    expect(gbInsightShards).toHaveLength(64);
+    expect(frInsightShards).toHaveLength(64);
+    expect(caInsightShards).toHaveLength(32);
+    expect(ieInsightShards).toHaveLength(16);
+    const totalEmittedInsightShards =
+      ilInsightShards.length +
+      usInsightShards.length +
+      gbInsightShards.length +
+      frInsightShards.length +
+      caInsightShards.length +
+      ieInsightShards.length;
+    expect(totalEmittedInsightShards).toBe(464);
+    expect(totalEmittedInsightShards).toBeLessThan(550);
 
     // Each country's shard URL manifest must be emitted in its own lazy async chunk,
     // never statically imported by initial chunks or inlined into the shared nameInsights chunk

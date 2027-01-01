@@ -12,11 +12,14 @@ import {
 import {
   COUNTRY_DATASET_LIST,
   COUNTRY_DATASET_MANIFEST,
+  computeDatasetCacheMaxEntries,
+  computeInsightsCacheMaxEntries,
+  computeLazyAssetsCacheMaxEntries,
   DATASET_CACHE_VERSION,
   deriveCountryInsightsAttributionKeys,
-  getCountryDatasetCacheName,
-  getCountryInsightsShardCacheName,
   INSIGHTS_CACHE_VERSION,
+  SHARED_DATASET_CACHE_NAME,
+  SHARED_INSIGHTS_CACHE_NAME,
 } from "@/data/countryDatasetManifest";
 import { unpackInsightTuple } from "@/data/nameInsights";
 import {
@@ -46,14 +49,27 @@ describe("shared country dataset manifest, binary codec, and declarative insight
 
       expect(existsSync(resolve(REPO_ROOT, entry.sourceFilePath))).toBe(true);
       expect(existsSync(resolve(REPO_ROOT, entry.insights.sourceFilePath))).toBe(true);
+      expect(entry.insights.compression).toBe("br");
+      expect(entry.insights.sourceFilePath.endsWith(".json.br")).toBe(true);
       expect(NAME_INSIGHTS_SHARD_COUNTS[entry.code]).toBe(entry.insights.shardCount);
-      expect(getCountryDatasetCacheName(entry.code)).toBe(
-        `namesis-names-db-${entry.slug}-${DATASET_CACHE_VERSION}`,
-      );
-      expect(getCountryInsightsShardCacheName(entry.code)).toBe(
-        `namesis-name-insights-${entry.slug}-${INSIGHTS_CACHE_VERSION}`,
-      );
     }
+
+    expect(SHARED_DATASET_CACHE_NAME).toBe(`namesis-names-db-${DATASET_CACHE_VERSION}`);
+    expect(SHARED_DATASET_CACHE_NAME).toBe("namesis-names-db-v3");
+    expect(SHARED_INSIGHTS_CACHE_NAME).toBe(`namesis-name-insights-${INSIGHTS_CACHE_VERSION}`);
+    expect(SHARED_INSIGHTS_CACHE_NAME).toBe("namesis-name-insights-v2");
+    expect(computeDatasetCacheMaxEntries(COUNTRY_DATASET_LIST)).toBe(
+      COUNTRY_DATASET_LIST.length * 2,
+    );
+    const totalShards = COUNTRY_DATASET_LIST.reduce(
+      (sum, entry) => sum + entry.insights.shardCount,
+      0,
+    );
+    expect(totalShards).toBeLessThan(550);
+    expect(computeInsightsCacheMaxEntries(COUNTRY_DATASET_LIST)).toBe(totalShards);
+    expect(computeLazyAssetsCacheMaxEntries(COUNTRY_DATASET_LIST)).toBe(
+      128 + COUNTRY_DATASET_LIST.length * 8,
+    );
   });
 
   it("derives deterministic insights attribution i18n keys from country slugs", () => {
