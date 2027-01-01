@@ -1,5 +1,5 @@
 import { expect, test } from "@playwright/test";
-import { SOLO_CHECKPOINT_STORAGE_KEY } from "../src/network/storageKeys";
+import { getSoloCheckpointStorageKey } from "../src/network/storageKeys";
 import {
   advanceClockUntil,
   advanceInputToResults,
@@ -45,10 +45,11 @@ test.describe("Solo vs Bots E2E against production bundle", () => {
     const tickedTimerSec = Number(await page.locator("#timer-seconds").textContent());
     expect(tickedTimerSec).toBeLessThan(initialTimerSec);
 
-    // Verify SOLO_CHECKPOINT_STORAGE_KEY is persisted in localStorage before reload
+    // Verify country-scoped Solo checkpoint is persisted in localStorage before reload
+    const ilSoloCheckpointKey = getSoloCheckpointStorageKey("IL");
     const checkpointBeforeReload = await page.evaluate(
       (key) => window.localStorage.getItem(key),
-      SOLO_CHECKPOINT_STORAGE_KEY,
+      ilSoloCheckpointKey,
     );
     expect(checkpointBeforeReload).not.toBeNull();
 
@@ -108,7 +109,7 @@ test.describe("Solo vs Bots E2E against production bundle", () => {
     // Verify checkpoint was cleared upon match completion
     const checkpointAfterFinish = await page.evaluate(
       (key) => window.localStorage.getItem(key),
-      SOLO_CHECKPOINT_STORAGE_KEY,
+      ilSoloCheckpointKey,
     );
     expect(checkpointAfterFinish).toBeNull();
 
