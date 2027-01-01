@@ -14,6 +14,7 @@ interface IdlePrefetchDeps {
   getSelectedHomeCountry: () => GameCountry;
   isOnline: () => boolean;
   onOfflinePackReady?: (ready: boolean) => void;
+  onUsDatasetReady?: () => void;
 }
 
 interface IdlePrefetchController {
@@ -106,9 +107,14 @@ export function createIdlePrefetchController(deps: IdlePrefetchDeps): IdlePrefet
     const loadPromise = cachedDbMod
       ? cachedDbMod.loadNameDatabaseForCountry("US")
       : databaseLoader.load().then((dbMod) => dbMod.loadNameDatabaseForCountry("US"));
-    void loadPromise.catch(() => {
-      // benign-catch: best-effort idle US dataset prefetch; failed promises clear only "US" for later retries
-    });
+    void loadPromise
+      .then(() => {
+        if (deps.isDisposed()) return;
+        deps.onUsDatasetReady?.();
+      })
+      .catch(() => {
+        // benign-catch: best-effort idle US dataset prefetch; failed promises clear only "US" for later retries
+      });
   };
 
   const scheduleUsDatasetIdlePrefetch = (): void => {

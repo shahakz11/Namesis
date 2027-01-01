@@ -21,6 +21,7 @@ import {
   transferFocusIfContained,
 } from "../../dom";
 import { soloCareerStripLoader } from "../../loaders/componentLoaders";
+import type { OfflinePackReadinessByCountry } from "../../shell/offlinePack";
 
 export interface HomeSoloCheckpointInfo {
   round: number;
@@ -33,12 +34,14 @@ interface HomeStartCardOptions {
   activeCountry: GameCountry;
   deepLinked: boolean;
   initialOfflinePackReady?: boolean;
+  initialOfflinePackReadiness?: OfflinePackReadinessByCountry;
   soloCareerStats?: SoloCareerStats | null;
   soloCheckpoint?: HomeSoloCheckpointInfo | null;
   getTrimmedNickname: () => string;
   getFocusFallbacks: () => ReadonlyArray<HTMLElement | null>;
   onSoloQuickPlay: (nickname?: string) => void;
   onCreateHostRoom: () => void;
+  onSwitchCountry?: (country: GameCountry) => void;
   onResumeSoloCheckpoint?: () => void;
   onDiscardSoloCheckpoint?: () => void;
 }
@@ -49,6 +52,8 @@ interface HomeStartCardView {
   createHostBtn: HTMLButtonElement;
   setOffline: (offline: boolean) => void;
   setOfflinePackReady: (ready: boolean) => void;
+  setOfflinePackReadiness: (readiness: OfflinePackReadinessByCountry) => void;
+  setActiveCountry: (country: GameCountry) => void;
 }
 
 export function createHomeStartCard(options: HomeStartCardOptions): HomeStartCardView {
@@ -83,10 +88,32 @@ export function createHomeStartCard(options: HomeStartCardOptions): HomeStartCar
     el("span", { text: t("home.createRoomBtn") }),
   );
 
-  let offlinePackReady = Boolean(options.initialOfflinePackReady);
-  const partyOfflineNoticeText = el("span", {
-    text: t(offlinePackReady ? "offP" : "offPInc"),
-  });
+  let activeCountry: GameCountry = options.activeCountry;
+  let readinessByCountry: OfflinePackReadinessByCountry = options.initialOfflinePackReadiness
+    ? { ...options.initialOfflinePackReadiness }
+    : {
+        IL: activeCountry === "IL" && Boolean(options.initialOfflinePackReady),
+        US: activeCountry === "US" && Boolean(options.initialOfflinePackReady),
+      };
+
+  const partyOfflineNoticeText = el("span");
+
+  const switchToIlBtn = el(
+    "button",
+    {
+      id: "btn-home-offline-switch-il",
+      className:
+        "self-start min-h-[44px] px-3.5 py-2 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 font-black text-xs sm:text-sm inline-flex items-center justify-center gap-1.5 shadow transition",
+      attrs: { type: "button", hidden: true },
+      on: {
+        click: () => {
+          transferFocusIfContained(switchToIlBtn, ...options.getFocusFallbacks());
+          options.onSwitchCountry?.("IL");
+        },
+      },
+    },
+    el("span", { text: t("offPSwitchIl") }),
+  );
 
   const partyOfflineNotice = el(
     "div",
@@ -97,12 +124,33 @@ export function createHomeStartCard(options: HomeStartCardOptions): HomeStartCar
       attrs: { hidden: true },
       dataset: {
         homeOfflineNotice: "party",
-        offlinePackReady: String(offlinePackReady),
+        offlinePackReady: String(readinessByCountry[activeCountry]),
       },
     },
     icon(WifiOff, "w-4 h-4 text-amber-300 shrink-0 mt-0.5"),
-    partyOfflineNoticeText,
+    el(
+      "div",
+      { className: "flex flex-col gap-2 min-w-0 flex-1" },
+      partyOfflineNoticeText,
+      switchToIlBtn,
+    ),
   );
+
+  const syncOfflineNotice = (): void => {
+    const activeReady = readinessByCountry[activeCountry];
+    const canRecoverWithIl = activeCountry === "US" && !activeReady && readinessByCountry.IL;
+    partyOfflineNotice.dataset.offlinePackReady = String(activeReady);
+    partyOfflineNoticeText.textContent = activeReady
+      ? t("offP")
+      : canRecoverWithIl
+        ? t("offPUsInc")
+        : t("offPInc");
+    if (!canRecoverWithIl && !switchToIlBtn.hidden) {
+      transferFocusIfContained(switchToIlBtn, ...options.getFocusFallbacks());
+    }
+    switchToIlBtn.hidden = !canRecoverWithIl;
+  };
+  syncOfflineNotice();
 
   let soloStatsStrip: HTMLElement | null = null;
   if (options.soloCareerStats && options.soloCareerStats.gamesPlayed >= 1) {
@@ -259,12 +307,22 @@ export function createHomeStartCard(options: HomeStartCardOptions): HomeStartCar
       } else {
         createHostBtn.removeAttribute("aria-disabled");
       }
+      if (!offline && !partyOfflineNotice.hidden) {
+        transferFocusIfContained(partyOfflineNotice, ...options.getFocusFallbacks());
+      }
       partyOfflineNotice.hidden = !offline;
     },
     setOfflinePackReady: (ready: boolean) => {
-      offlinePackReady = ready;
-      partyOfflineNotice.dataset.offlinePackReady = String(ready);
-      partyOfflineNoticeText.textContent = t(ready ? "offP" : "offPInc");
+      readinessByCountry = { ...readinessByCountry, [activeCountry]: ready };
+      syncOfflineNotice();
+    },
+    setOfflinePackReadiness: (readiness: OfflinePackReadinessByCountry) => {
+      readinessByCountry = { ...readiness };
+      syncOfflineNotice();
+    },
+    setActiveCountry: (country: GameCountry) => {
+      activeCountry = country;
+      syncOfflineNotice();
     },
   };
 }
