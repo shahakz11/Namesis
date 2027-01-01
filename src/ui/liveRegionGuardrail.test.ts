@@ -437,7 +437,7 @@ describe("live-region contract guardrail & status announcer migrations", () => {
     const assertiveSpy = vi.spyOn(announcer, "announceAssertive");
     const politeSpy = vi.spyOn(announcer, "announcePolite");
 
-    // 1. Save with empty/invalid preset name -> announces once assertively, focus stays on button
+    // 1. Save with empty/invalid preset name -> announces once assertively, returns focus to input
     nameInput.value = "   ";
     saveBtn.focus();
     saveBtn.click();
@@ -449,7 +449,7 @@ describe("live-region contract guardrail & status announcer migrations", () => {
     expect(assertiveSpy).toHaveBeenCalledWith(invalidMsg);
     expect(politeSpy).not.toHaveBeenCalled();
     expect(getAssertiveText()).toBe(invalidMsg);
-    expect(document.activeElement).toBe(saveBtn);
+    expect(document.activeElement).toBe(nameInput);
 
     // 2. Typing in input clears feedback without announcing
     nameInput.value = "סט חדש";

@@ -20,7 +20,7 @@ import {
   serializeBackupJson,
 } from "@/network/statsBackup";
 import { announceAssertive, announcePolite } from "../announcer";
-import { el, formatNumber, icon } from "../dom";
+import { el, formatNumber, icon, setFieldError } from "../dom";
 import type { ModalHandle } from "../exitConfirmDialog";
 import { createAccessibleDialog } from "./dialog";
 
@@ -156,8 +156,9 @@ export function openStatsBackupModal(
     successTextEl,
   );
 
-  const showError = (message: string): void => {
+  const showError = (message: string, isRestoreInputError = false): void => {
     successBanner.hidden = true;
+    setFieldError(restoreInput, "backup-error-banner", isRestoreInputError);
     if (message.includes(BACKUP_TRANSFER_CODE_PREFIX)) {
       const parts = message.split(BACKUP_TRANSFER_CODE_PREFIX);
       const nodes: (string | HTMLElement)[] = [];
@@ -185,6 +186,8 @@ export function openStatsBackupModal(
 
   const showSuccess = (message: string): void => {
     errorBanner.hidden = true;
+    errorTextEl.replaceChildren();
+    setFieldError(restoreInput, "backup-error-banner", false);
     successTextEl.textContent = message;
     successBanner.hidden = false;
     announcePolite(message);
@@ -192,7 +195,9 @@ export function openStatsBackupModal(
 
   const clearBanners = (): void => {
     errorBanner.hidden = true;
+    errorTextEl.replaceChildren();
     successBanner.hidden = true;
+    setFieldError(restoreInput, "backup-error-banner", false);
   };
 
   copyCodeBtn.addEventListener("click", async () => {
@@ -258,7 +263,14 @@ export function openStatsBackupModal(
     restoreInput.dir = restoreInput.value.length > 0 ? "ltr" : getLocaleDir();
   };
 
-  restoreInput.addEventListener("input", syncRestoreInputDir);
+  const handleRestoreInput = (): void => {
+    syncRestoreInputDir();
+    errorBanner.hidden = true;
+    errorTextEl.replaceChildren();
+    setFieldError(restoreInput, "backup-error-banner", false);
+  };
+
+  restoreInput.addEventListener("input", handleRestoreInput);
 
   const ACTIVE_MODE_CLASS =
     "min-h-[44px] bg-amber-400 text-slate-950 font-bold text-xs py-2 px-2.5 rounded-lg transition-all text-center";
@@ -509,7 +521,8 @@ export function openStatsBackupModal(
     const parsed = await decodeTransferCode(raw);
     if (disposed || requestId !== previewRequestId) return;
     if (!parsed.ok) {
-      showError(getBackupErrorMessage(parsed.errorCode));
+      showError(getBackupErrorMessage(parsed.errorCode), true);
+      restoreInput.focus();
       return;
     }
     showPreview(parsed.envelope, parsed.summary);
@@ -733,6 +746,7 @@ export function openStatsBackupModal(
     onClose: () => {
       disposed = true;
       clearCopyTimer();
+      restoreInput.removeEventListener("input", handleRestoreInput);
       options.onClose?.();
     },
   });
@@ -742,6 +756,7 @@ export function openStatsBackupModal(
     close: () => {
       disposed = true;
       clearCopyTimer();
+      restoreInput.removeEventListener("input", handleRestoreInput);
       dialogHandle?.close();
     },
   };
