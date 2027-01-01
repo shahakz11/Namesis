@@ -3,7 +3,7 @@
  * with keyed DOM reconciliation and inline host kick confirmation.
  */
 
-import { Check } from "lucide";
+import { Check, Moon } from "lucide";
 import { t } from "@/i18n";
 import type { Player, RoomState } from "@/types";
 import { createPlayerAvatarBadge } from "../../components/avatarBadge";
@@ -23,7 +23,7 @@ function getPlayerChipItemSignature(
   const canKick = isHostView && !player.isHost;
   const isConfirmingKick =
     canKick && requiresKickConfirmation(player) && confirmingKickPlayerId === player.id;
-  return `${player.id}|${player.nickname}|${player.isHost ? 1 : 0}|${player.isBot ? 1 : 0}|${player.avatarEmoji ?? ""}|${player.avatarColor ?? ""}|${player.botEmoji ?? ""}|${player.connected ? 1 : 0}|${done ? 1 : 0}|${canKick ? 1 : 0}|${isConfirmingKick ? 1 : 0}`;
+  return `${player.id}|${player.nickname}|${player.isHost ? 1 : 0}|${player.isBot ? 1 : 0}|${player.avatarEmoji ?? ""}|${player.avatarColor ?? ""}|${player.botEmoji ?? ""}|${player.connected ? 1 : 0}|${player.isAfkBenched ? 1 : 0}|${done ? 1 : 0}|${canKick ? 1 : 0}|${isConfirmingKick ? 1 : 0}`;
 }
 
 function getPlayerChipSignature(
@@ -77,6 +77,7 @@ export function createPlayerChipsController(
 
   const buildPlayerChip = (player: Player, done: boolean): HTMLElement => {
     const disconnected = !player.connected && !player.isBot;
+    const away = Boolean(player.isAfkBenched) && !done && !disconnected;
     const isConfirmingKick =
       canHostKick && requiresKickConfirmation(player) && kickConfirmController.isArmed(player.id);
 
@@ -86,7 +87,9 @@ export function createPlayerChipsController(
         ? "border-emerald-400/45 bg-emerald-500/15 text-emerald-100"
         : disconnected
           ? "border-rose-400/40 bg-rose-500/10 text-rose-200"
-          : "border-slate-700/80 bg-slate-900/70 text-slate-200";
+          : away
+            ? "border-slate-600/50 bg-slate-800/45 text-slate-400"
+            : "border-slate-700/80 bg-slate-900/70 text-slate-200";
 
     const kickMidRoundBtn =
       canHostKick && !player.isHost
@@ -107,23 +110,32 @@ export function createPlayerChipsController(
       "div",
       {
         className: `inline-flex items-center gap-2 px-3 py-1.5 rounded-2xl border text-sm font-bold ${chipTone}`,
-        dataset: { playerChipId: player.id },
+        dataset: {
+          playerChipId: player.id,
+          ...(away ? { playerAway: "true" } : {}),
+        },
       },
       createPlayerAvatarBadge(player, { size: "xs" }),
       done
         ? icon(Check, "w-4 h-4 text-emerald-300 shrink-0")
-        : el("span", {
-            className: `w-2 h-2 rounded-full shrink-0 ${disconnected ? "bg-rose-400" : "bg-amber-400 animate-pulse"}`,
-            attrs: { "aria-hidden": "true" },
-          }),
+        : away
+          ? icon(Moon, "w-3.5 h-3.5 text-amber-300/75 shrink-0")
+          : el("span", {
+              className: `w-2 h-2 rounded-full shrink-0 ${disconnected ? "bg-rose-400" : "bg-amber-400 animate-pulse"}`,
+              attrs: { "aria-hidden": "true" },
+            }),
       el("span", {
         className: "truncate max-w-[140px]",
         text: player.nickname,
       }),
-      done || disconnected
+      done || disconnected || away
         ? el("span", {
             className: "text-xs opacity-80",
-            text: done ? t("input.statusSubmitted") : t("input.statusDisconnected"),
+            text: done
+              ? t("input.statusSubmitted")
+              : disconnected
+                ? t("input.statusDisconnected")
+                : t("input.statusAway"),
           })
         : el(
             "span",

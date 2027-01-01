@@ -94,6 +94,7 @@ export interface AppHostTransportContext {
   deleteGuestLocale?: (playerId: string) => void;
   playCue: (cue: AudioCue) => void;
   recordHostSubmission: (playerId: string, targetRound: number, guess: string) => void;
+  returnPlayerFromAfk?: (playerId: string) => void;
   dispatchHostReactionBurst: (playerId: string, emoji: ReactionEmoji) => void;
   syncHostAfterPlayerDeparture: () => void;
   onHostSuperseded?: (hostEpoch?: number) => void;
@@ -529,6 +530,15 @@ export function createAppHostTransportWithBridge(
       const sender = getOwnRecordValue(room.players, playerId);
       if (!sender || sender.isHost || sender.isBot) return;
       ctx.recordHostSubmission(playerId, targetRound, guess);
+    },
+    onClientReturnFromAfk: (playerId) => {
+      const room = ctx.getRoom();
+      if (!room || ctx.getRole() !== "host") return;
+      if (isReservedLocalPlayerId(playerId)) return;
+      if (getOwnRecordValue(room.spectators, playerId)) return;
+      const sender = getOwnRecordValue(room.players, playerId);
+      if (!sender || sender.isHost || sender.isBot) return;
+      ctx.returnPlayerFromAfk?.(playerId);
     },
     onClientReaction: (playerId, emoji) => {
       const room = ctx.getRoom();
