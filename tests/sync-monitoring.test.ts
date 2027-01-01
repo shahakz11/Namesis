@@ -22,6 +22,8 @@ import {
 
 const MONITORING_DIR = resolve(import.meta.dirname, "../monitoring");
 const GCLOUDIGNORE_PATH = resolve(import.meta.dirname, "../.gcloudignore");
+const WORKFLOW_PATH = resolve(import.meta.dirname, "../.github/workflows/sync_monitoring.yml");
+const AGENTS_MD_PATH = resolve(import.meta.dirname, "../AGENTS.md");
 
 interface RecordedRequest {
   url: string;
@@ -688,5 +690,353 @@ describe("syncMonitoring end-to-end reconciliation and dry-run audit", () => {
     expect(reconcileRequests.filter((r) => r.method === "PUT")).toHaveLength(1);
     expect(reconcileRequests.filter((r) => r.method === "PATCH")).toHaveLength(1);
     expect(reconcileRequests.some((r) => r.method === "DELETE")).toBe(false);
+  });
+});
+
+interface ParsedWorkflowStep {
+  name?: string;
+  uses?: string;
+  run?: string;
+  raw: string;
+}
+
+interface ParsedWorkflowJob {
+  id: string;
+  name?: string;
+  needs?: string;
+  ifCondition?: string;
+  permissions: Record<string, string>;
+  environment?: string;
+  steps: ParsedWorkflowStep[];
+  raw: string;
+}
+
+interface ParsedWorkflow {
+  topLevelPermissions: Record<string, string>;
+  triggers: string[];
+  jobs: Record<string, ParsedWorkflowJob>;
+}
+
+function stripYamlScalarQuotes(value: string): string {
+  const trimmed = value.trim();
+  if (
+    (trimmed.startsWith('"') && trimmed.endsWith('"')) ||
+    (trimmed.startsWith("'") && trimmed.endsWith("'"))
+  ) {
+    return trimmed.slice(1, -1);
+  }
+  return trimmed;
+}
+
+function parseKeyValueMap(lines: string[], baseIndent: number): Record<string, string> {
+  const result: Record<string, string> = {};
+  for (const line of lines) {
+    const trimmed = line.trim();
+    if (!trimmed || trimmed.startsWith("#")) {
+      continue;
+    }
+    const indent = line.length - line.trimStart().length;
+    if (indent < baseIndent) {
+      break;
+    }
+    if (indent === baseIndent) {
+      const match = /^([A-Za-z0-9_-]+)\s*:\s*(.+)$/.exec(trimmed);
+      if (match?.[1] && match[2]) {
+        result[match[1]] = stripYamlScalarQuotes(match[2]);
+      }
+    }
+  }
+  return result;
+}
+
+function parseWorkflowSteps(stepLines: string[]): ParsedWorkflowStep[] {
+  const steps: ParsedWorkflowStep[] = [];
+  const stepBlocks: string[][] = [];
+  let currentBlock: string[] | null = null;
+
+  for (const line of stepLines) {
+    if (/^\s{6}-\s+/.test(line)) {
+      if (currentBlock) {
+        stepBlocks.push(currentBlock);
+      }
+      currentBlock = [line];
+    } else if (currentBlock) {
+      currentBlock.push(line);
+    }
+  }
+  if (currentBlock) {
+    stepBlocks.push(currentBlock);
+  }
+
+  for (const block of stepBlocks) {
+    const step: ParsedWorkflowStep = { raw: block.join("\n") };
+    let inRunBlock = false;
+    let runIndent = 0;
+    const runLines: string[] = [];
+
+    for (const line of block) {
+      const normalized = line.replace(/^\s{6}-\s+/, "        ");
+      const trimmed = normalized.trim();
+      const indent = normalized.length - normalized.trimStart().length;
+
+      if (inRunBlock) {
+        if (!trimmed) {
+          runLines.push("");
+          continue;
+        }
+        if (indent >= runIndent) {
+          runLines.push(normalized.slice(runIndent));
+          continue;
+        }
+        inRunBlock = false;
+        step.run = runLines.join("\n").trimEnd();
+      }
+
+      if (indent === 8) {
+        const nameMatch = /^name\s*:\s*(.+)$/.exec(trimmed);
+        if (nameMatch?.[1]) {
+          step.name = stripYamlScalarQuotes(nameMatch[1]);
+          continue;
+        }
+        const usesMatch = /^uses\s*:\s*(.+)$/.exec(trimmed);
+        if (usesMatch?.[1]) {
+          step.uses = stripYamlScalarQuotes(usesMatch[1].replace(/\s+#.*$/, ""));
+          continue;
+        }
+        const runMatch = /^run\s*:\s*(.*)$/.exec(trimmed);
+        if (runMatch) {
+          const rest = (runMatch[1] ?? "").trim();
+          if (rest === "|" || rest === "|-" || rest === ">" || rest === ">-") {
+            inRunBlock = true;
+            runIndent = 10;
+            runLines.length = 0;
+          } else {
+            step.run = stripYamlScalarQuotes(rest);
+          }
+        }
+      }
+    }
+
+    if (inRunBlock) {
+      step.run = runLines.join("\n").trimEnd();
+    }
+
+    steps.push(step);
+  }
+
+  return steps;
+}
+
+function parseMonitoringWorkflow(content: string): ParsedWorkflow {
+  const lines = content.split(/\r?\n/);
+  const topLevelPermissions: Record<string, string> = {};
+  const triggers: string[] = [];
+  const jobs: Record<string, ParsedWorkflowJob> = {};
+
+  let section: "none" | "on" | "permissions" | "jobs" = "none";
+  let currentJobId: string | null = null;
+  let currentJobLines: string[] = [];
+
+  const finalizeJob = (): void => {
+    if (!currentJobId) {
+      return;
+    }
+    const job: ParsedWorkflowJob = {
+      id: currentJobId,
+      permissions: {},
+      steps: [],
+      raw: currentJobLines.join("\n"),
+    };
+
+    for (let i = 0; i < currentJobLines.length; i += 1) {
+      const line = currentJobLines[i] ?? "";
+      const trimmed = line.trim();
+      if (!trimmed || trimmed.startsWith("#")) {
+        continue;
+      }
+      const indent = line.length - line.trimStart().length;
+      if (indent !== 4) {
+        continue;
+      }
+
+      const nameMatch = /^name\s*:\s*(.+)$/.exec(trimmed);
+      if (nameMatch?.[1]) {
+        job.name = stripYamlScalarQuotes(nameMatch[1]);
+        continue;
+      }
+      const needsMatch = /^needs\s*:\s*(.+)$/.exec(trimmed);
+      if (needsMatch?.[1]) {
+        job.needs = stripYamlScalarQuotes(needsMatch[1]);
+        continue;
+      }
+      const ifMatch = /^if\s*:\s*(.+)$/.exec(trimmed);
+      if (ifMatch?.[1]) {
+        job.ifCondition = stripYamlScalarQuotes(ifMatch[1]);
+        continue;
+      }
+      if (/^permissions\s*:/.test(trimmed)) {
+        job.permissions = parseKeyValueMap(currentJobLines.slice(i + 1), 6);
+        continue;
+      }
+      const envMatch = /^environment\s*:\s*(.*)$/.exec(trimmed);
+      if (envMatch) {
+        const inlineEnv = (envMatch[1] ?? "").trim();
+        if (inlineEnv) {
+          job.environment = stripYamlScalarQuotes(inlineEnv);
+        } else {
+          const envMap = parseKeyValueMap(currentJobLines.slice(i + 1), 6);
+          job.environment = envMap.name;
+        }
+        continue;
+      }
+      if (/^steps\s*:/.test(trimmed)) {
+        job.steps = parseWorkflowSteps(currentJobLines.slice(i + 1));
+      }
+    }
+
+    jobs[currentJobId] = job;
+  };
+
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i] ?? "";
+    const trimmed = line.trim();
+    if (!trimmed || trimmed.startsWith("#")) {
+      if (section === "jobs" && currentJobId) {
+        currentJobLines.push(line);
+      }
+      continue;
+    }
+
+    const indent = line.length - line.trimStart().length;
+    if (indent === 0) {
+      if (section === "jobs") {
+        finalizeJob();
+        currentJobId = null;
+        currentJobLines = [];
+      }
+
+      if (/^on\s*:/.test(trimmed)) {
+        section = "on";
+      } else if (/^permissions\s*:/.test(trimmed)) {
+        section = "permissions";
+      } else if (/^jobs\s*:/.test(trimmed)) {
+        section = "jobs";
+      } else {
+        section = "none";
+      }
+      continue;
+    }
+
+    if (section === "on" && indent === 2) {
+      const triggerMatch = /^([A-Za-z0-9_-]+)\s*:/.exec(trimmed);
+      if (triggerMatch?.[1]) {
+        triggers.push(triggerMatch[1]);
+      }
+    } else if (section === "permissions" && indent === 2) {
+      const permMatch = /^([A-Za-z0-9_-]+)\s*:\s*(.+)$/.exec(trimmed);
+      if (permMatch?.[1] && permMatch[2]) {
+        topLevelPermissions[permMatch[1]] = stripYamlScalarQuotes(permMatch[2]);
+      }
+    } else if (section === "jobs") {
+      if (indent === 2) {
+        const jobMatch = /^([A-Za-z0-9_-]+)\s*:/.exec(trimmed);
+        if (jobMatch?.[1]) {
+          finalizeJob();
+          currentJobId = jobMatch[1];
+          currentJobLines = [];
+          continue;
+        }
+      }
+      if (currentJobId) {
+        currentJobLines.push(line);
+      }
+    }
+  }
+
+  if (section === "jobs") {
+    finalizeJob();
+  }
+
+  return { topLevelPermissions, triggers, jobs };
+}
+
+describe("sync_monitoring.yml workflow security contract and AGENTS.md parity", () => {
+  const workflowRaw = readFileSync(WORKFLOW_PATH, "utf8");
+  const workflow = parseMonitoringWorkflow(workflowRaw);
+  const agentsMd = readFileSync(AGENTS_MD_PATH, "utf8");
+
+  it("keeps least-privilege top-level permissions and splits validation from production sync", () => {
+    expect(workflow.topLevelPermissions).toEqual({ contents: "read" });
+    expect(workflow.triggers).toEqual(["schedule", "pull_request", "push", "workflow_dispatch"]);
+    expect(Object.keys(workflow.jobs)).toEqual(["validate-monitoring", "sync-monitoring"]);
+  });
+
+  it("runs validate-monitoring read-only on all triggers without OIDC, environment, or secrets", () => {
+    const validateJob = workflow.jobs["validate-monitoring"];
+    expect(validateJob).toBeDefined();
+    expect(validateJob?.ifCondition).toBeUndefined();
+    expect(validateJob?.environment).toBeUndefined();
+    expect(validateJob?.permissions).toEqual({ contents: "read" });
+    expect(validateJob?.permissions["id-token"]).toBeUndefined();
+    expect(validateJob?.raw).not.toContain("secrets.");
+    expect(
+      validateJob?.steps.some((step) =>
+        step.run?.includes("node scripts/sync-monitoring.mjs --validate-only"),
+      ),
+    ).toBe(true);
+  });
+
+  it("restricts sync-monitoring to main non-PR runs in the production environment with OIDC permissions", () => {
+    const syncJob = workflow.jobs["sync-monitoring"];
+    expect(syncJob).toBeDefined();
+    expect(syncJob?.needs).toBe("validate-monitoring");
+    expect(syncJob?.ifCondition).toBe(
+      "github.ref == 'refs/heads/main' && github.event_name != 'pull_request'",
+    );
+    expect(syncJob?.environment).toBe("production");
+    expect(syncJob?.permissions).toEqual({
+      contents: "read",
+      "id-token": "write",
+    });
+  });
+
+  it("runs a fail-closed secret preflight step before actions/checkout and preserves sync modes", () => {
+    const syncJob = workflow.jobs["sync-monitoring"];
+    expect(syncJob).toBeDefined();
+    const steps = syncJob?.steps ?? [];
+
+    const preflightIndex = steps.findIndex(
+      (step) =>
+        step.raw.includes("GCP_WORKLOAD_IDENTITY_PROVIDER") &&
+        step.raw.includes("GCP_SERVICE_ACCOUNT") &&
+        step.run?.includes("::error::"),
+    );
+    const checkoutIndex = steps.findIndex((step) => step.uses?.startsWith("actions/checkout@"));
+
+    expect(preflightIndex).toBeGreaterThanOrEqual(0);
+    expect(checkoutIndex).toBeGreaterThan(preflightIndex);
+
+    const preflightStep = steps[preflightIndex]!;
+    expect(preflightStep.run).toContain("GITHUB_STEP_SUMMARY");
+    expect(preflightStep.run).toContain("production");
+    expect(preflightStep.run).toContain("exit 1");
+
+    const syncStep = steps.find((step) => step.run?.includes("node scripts/sync-monitoring.mjs"));
+    expect(syncStep).toBeDefined();
+    expect(syncStep?.run).toMatch(
+      /if \[ "\$\{GITHUB_EVENT_NAME\}" = "schedule" \] \|\| \[ "\$\{INPUT_DRY_RUN\}" = "true" \]; then/,
+    );
+    expect(syncStep?.run).toContain("gcloud run services describe");
+    expect(syncStep?.raw).toContain("vars.MONITORING_SERVICE_HOST");
+    expect(syncStep?.raw).toContain("secrets.MONITORING_NOTIFICATION_CHANNELS");
+    expect(syncStep?.raw).toContain("vars.MONITORING_NOTIFICATION_CHANNELS");
+  });
+
+  it("documents sync_monitoring.yml, --validate-only, production binding, and monitoring variables in AGENTS.md", () => {
+    expect(agentsMd).toContain(".github/workflows/sync_monitoring.yml");
+    expect(agentsMd).toContain("node scripts/sync-monitoring.mjs --validate-only");
+    expect(agentsMd).toContain("`production`");
+    expect(agentsMd).toContain("MONITORING_SERVICE_HOST");
+    expect(agentsMd).toContain("MONITORING_NOTIFICATION_CHANNELS");
   });
 });
