@@ -390,13 +390,19 @@ export function createPhaseTimer(deps: PhaseTimerDeps) {
   };
 
   const pauseResultsAutoAdvance = (reason?: ResultsAutoAdvancePauseReason): void => {
-    if (
-      !state.room ||
-      state.role !== "host" ||
-      state.room.phase !== "results" ||
-      state.room.isPaused
-    )
+    if (!state.room || state.role !== "host" || state.room.phase !== "results") return;
+    if (state.room.isPaused) {
+      if (
+        (reason === "kick" || reason === "transfer") &&
+        (resultsAutoAdvancePauseReason === "kick" ||
+          resultsAutoAdvancePauseReason === "transfer") &&
+        resultsAutoAdvancePauseReason !== reason
+      ) {
+        resultsAutoAdvancePauseReason = reason;
+        syncResultsAutoAdvanceView(state.room.roundRemainingMs, state.room.roundTotalDurationMs);
+      }
       return;
+    }
     if (!canAutoAdvanceFromResults(state.room)) return;
     if (state.room.roundTotalDurationMs <= 0 && phaseTimerInterval === null) return;
 
@@ -415,12 +421,16 @@ export function createPhaseTimer(deps: PhaseTimerDeps) {
         ? t("results.srPausedInsights")
         : reason === "kick"
           ? t("results.srPausedKick")
-          : t("results.srPausedManual", { sec: remainingSec }),
+          : reason === "transfer"
+            ? t("results.srPausedTransfer")
+            : t("results.srPausedManual", { sec: remainingSec }),
     );
   };
 
   const clearResultsAutoAdvanceKickPauseReason = (): void => {
-    if (resultsAutoAdvancePauseReason !== "kick") return;
+    if (resultsAutoAdvancePauseReason !== "kick" && resultsAutoAdvancePauseReason !== "transfer") {
+      return;
+    }
     resultsAutoAdvancePauseReason = null;
     if (state.room && state.role === "host" && state.room.phase === "results") {
       state.mountedView?.results?.patch(state.room);

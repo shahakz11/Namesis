@@ -59,6 +59,13 @@ import { createReactionTray } from "../components/reactions";
 import { createSoloCareerStrip } from "../components/soloCareerStrip";
 import { createSpectatorSeatBanner } from "../components/spectatorSeatBanner";
 import { createTeamBadge, getTeamColorTokens } from "../components/teamBadge";
+import {
+  createStandingsTransferControls,
+  createTransferConfirmPrompt,
+  createTransferHostConfirmationController,
+  isTransferEligiblePlayer,
+  TRANSFER_ARMED_ROW_CLASS,
+} from "../components/transferHostButton";
 import { triggerConfetti } from "../confetti";
 import { decorativeIcon, el, formatNumber, icon, shortcutKeycap, syncToggleButton } from "../dom";
 import { mutateContainerPreservingFocus } from "../domFocus";
@@ -82,6 +89,7 @@ interface PodiumCallbacks {
   onPlayTodayDaily?: () => void;
   onPlayNextUnplayed?: (dateKey: string) => void;
   onKickPlayer?: (playerId: string) => void;
+  onTransferHost?: (playerId: string) => void;
   onToggleReady?: (ready: boolean) => void;
   onSendReaction?: (emoji: ReactionEmoji) => void;
   onInstallClick?: () => void;
@@ -102,6 +110,7 @@ interface PodiumOptions {
   suppressCelebration?: boolean;
   installMode?: PwaInstallMode;
   showInstallPrompt?: boolean;
+  relayFailoverActive?: boolean;
 }
 
 export interface PodiumView {
@@ -532,12 +541,41 @@ export function createPodiumScreen(
     extraStandingsList,
   );
 
+  const canHostTransfer =
+    isHost &&
+    !soloMode &&
+    !dailyChallenge &&
+    Boolean(options.relayFailoverActive) &&
+    Boolean(callbacks.onTransferHost);
+
+  const transferConfirmController = createTransferHostConfirmationController({
+    enabled: canHostTransfer,
+    container: extraStandingsList,
+    getArmedRow: (playerId) =>
+      extraStandingsList.querySelector(`[data-podium-standing-player-id="${playerId}"]`),
+    onStateChange: (change) => {
+      if (change.reason === "arm") {
+        kickConfirmController.reset();
+      }
+      renderStandings(
+        latestRoom,
+        undefined,
+        undefined,
+        change.focusConfirmForId,
+        change.focusTriggerForId,
+      );
+    },
+  });
+
   const kickConfirmController = createKickConfirmationController({
     enabled: isHost && !soloMode && Boolean(callbacks.onKickPlayer),
     container: extraStandingsList,
     getArmedRow: (playerId) =>
       extraStandingsList.querySelector(`[data-podium-standing-player-id="${playerId}"]`),
     onStateChange: (change) => {
+      if (change.reason === "arm") {
+        transferConfirmController.reset();
+      }
       renderStandings(latestRoom, change.focusConfirmForId, change.focusKickForId);
     },
   });
@@ -548,9 +586,12 @@ export function createPodiumScreen(
     targetRoom: RoomState,
     focusConfirmForId?: string,
     focusKickForId?: string,
+    focusTransferConfirmForId?: string,
+    focusTransferTriggerForId?: string,
   ): void => {
     latestRoom = targetRoom;
     const currentPlayers = Object.values(targetRoom.players);
+    transferConfirmController.reconcile(currentPlayers);
     const { signature } = reconcileStandingsKickRender({
       players: currentPlayers,
       controller: kickConfirmController,
@@ -558,8 +599,12 @@ export function createPodiumScreen(
       focusConfirmForId,
       focusKickForId,
     });
-    const fullStandingsSig = `${activePodiumTab}|${signature}`;
-    const needsFocus = Boolean(focusConfirmForId) || Boolean(focusKickForId);
+    const fullStandingsSig = `${activePodiumTab}|${canHostTransfer ? 1 : 0}|${transferConfirmController.getArmedPlayerId() ?? ""}|${signature}`;
+    const needsFocus =
+      Boolean(focusConfirmForId) ||
+      Boolean(focusKickForId) ||
+      Boolean(focusTransferConfirmForId) ||
+      Boolean(focusTransferTriggerForId);
     if (!needsFocus && fullStandingsSig === lastStandingsSignature) return;
     lastStandingsSignature = fullStandingsSig;
 
@@ -614,6 +659,8 @@ export function createPodiumScreen(
     );
     const canHostKick = isHost && !soloMode && Boolean(callbacks.onKickPlayer);
     const hasKickable = canHostKick && standings.some((entry) => !entry.player.isHost);
+    const hasTransferable =
+      canHostTransfer && standings.some((entry) => isTransferEligiblePlayer(entry.player));
     const hasReadyGuest =
       !soloMode &&
       !dailyChallenge &&
@@ -625,7 +672,11 @@ export function createPodiumScreen(
           !entry.player.isBot,
       );
     const rows =
-      hasKickable || hasReadyGuest ? standings : standings.length > 3 ? standings.slice(3) : [];
+      hasKickable || hasTransferable || hasReadyGuest
+        ? standings
+        : standings.length > 3
+          ? standings.slice(3)
+          : [];
 
     const fragment = document.createDocumentFragment();
     for (const entry of rows) {
@@ -638,12 +689,21 @@ export function createPodiumScreen(
         entry.player.connected &&
         !entry.player.isHost &&
         !entry.player.isBot;
-      const { isArmed, controls: kickControls } = createStandingsKickControls({
+      const { isArmed: isTransferArmed, controls: rawTransferControls } =
+        createStandingsTransferControls({
+          player: entry.player,
+          canHostTransfer,
+          controller: transferConfirmController,
+          onTransferHost: (id) => callbacks.onTransferHost?.(id),
+        });
+      const { isArmed, controls: rawKickControls } = createStandingsKickControls({
         player: entry.player,
         canHostKick,
         controller: kickConfirmController,
         onKick: (id) => callbacks.onKickPlayer?.(id),
       });
+      const transferControls = isArmed ? null : rawTransferControls;
+      const kickControls = isTransferArmed ? null : rawKickControls;
 
       const entryTeam =
         isTeamMode && entry.player.teamId
@@ -655,36 +715,46 @@ export function createPodiumScreen(
           "li",
           {
             className: `flex flex-wrap items-center justify-between gap-2 rounded-xl border px-3.5 py-2 text-sm transition ${
-              isArmed ? KICK_ARMED_ROW_CLASS : "bg-slate-900/60 border-slate-700/60"
+              isArmed
+                ? KICK_ARMED_ROW_CLASS
+                : isTransferArmed
+                  ? TRANSFER_ARMED_ROW_CLASS
+                  : "bg-slate-900/60 border-slate-700/60"
             }`,
             dataset: {
               podiumStandingPlayerId: entry.player.id,
               ...(isArmed ? { kickArmed: "true" } : {}),
+              ...(isTransferArmed ? { transferArmed: "true" } : {}),
             },
           },
           el(
-            "span",
-            {
-              className: "inline-flex items-center gap-2 font-bold text-white min-w-0 flex-wrap",
-            },
-            el("bdi", { attrs: { dir: "ltr" }, text: `#${entry.rank}` }),
-            createPlayerAvatarBadge(entry.player, { size: "xs" }),
-            el("bdi", { className: "truncate", text: entry.player.nickname }),
-            entryTeam ? createTeamBadge(entryTeam, { compact: true }) : null,
-            showReadyBadge
-              ? el(
-                  "span",
-                  {
-                    className:
-                      "inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-emerald-500/20 border border-emerald-500/35 text-emerald-300 text-[11px] font-bold shrink-0",
-                    dataset: { readyBadge: "true" },
-                  },
-                  decorativeIcon("✓"),
-                  " ",
-                  el("span", { text: t("podium.badge.ready") }),
-                )
-              : null,
-            showExtraNewBest ? buildNewPersonalBestBadge() : null,
+            "div",
+            { className: "min-w-0 flex-1" },
+            el(
+              "span",
+              {
+                className: "inline-flex items-center gap-2 font-bold text-white min-w-0 flex-wrap",
+              },
+              el("bdi", { attrs: { dir: "ltr" }, text: `#${entry.rank}` }),
+              createPlayerAvatarBadge(entry.player, { size: "xs" }),
+              el("bdi", { className: "truncate", text: entry.player.nickname }),
+              entryTeam ? createTeamBadge(entryTeam, { compact: true }) : null,
+              showReadyBadge
+                ? el(
+                    "span",
+                    {
+                      className:
+                        "inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-emerald-500/20 border border-emerald-500/35 text-emerald-300 text-[11px] font-bold shrink-0",
+                      dataset: { readyBadge: "true" },
+                    },
+                    decorativeIcon("✓"),
+                    " ",
+                    el("span", { text: t("podium.badge.ready") }),
+                  )
+                : null,
+              showExtraNewBest ? buildNewPersonalBestBadge() : null,
+            ),
+            isTransferArmed ? createTransferConfirmPrompt(entry.player.nickname) : null,
           ),
           el(
             "div",
@@ -693,6 +763,7 @@ export function createPodiumScreen(
               className: "font-black text-amber-300 tabular-nums",
               text: t("count.points", { score: formatNumber(entry.player.score) }),
             }),
+            transferControls,
             kickControls,
           ),
         ),
@@ -705,7 +776,7 @@ export function createPodiumScreen(
         extraStandingsList.replaceChildren(fragment);
       },
       {
-        itemSelector: 'button[data-kick-btn="true"]',
+        itemSelector: 'button[data-kick-btn="true"], button[data-transfer-host-btn="true"]',
         fallbacks: [
           playAgainOrWaiting,
           ...(podiumShare.shareRow
@@ -718,6 +789,11 @@ export function createPodiumScreen(
       },
     );
     kickConfirmController.applyFocus(extraStandingsList, focusConfirmForId, focusKickForId);
+    transferConfirmController.applyFocus(
+      extraStandingsList,
+      focusTransferConfirmForId,
+      focusTransferTriggerForId,
+    );
   };
 
   const roundRecapAccordion = buildRoundRecapAccordion(room, localPlayerId, activeUiLocale);
@@ -998,6 +1074,7 @@ export function createPodiumScreen(
     setInstallPromptState: installPrompt.setInstallPromptState,
     dispose: () => {
       kickConfirmController.dispose();
+      transferConfirmController.dispose();
       dailySummary.dispose();
       podiumInsights.dispose();
       reactionTray?.dispose();

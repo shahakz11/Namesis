@@ -256,6 +256,15 @@ export const enCatalog: Record<TranslationKey, string> = {
   "role.host": "Host",
   "role.spectator": "Spectator",
 
+  // Shared host-transfer controls (Lobby, Input, Results, Podium)
+  "lobby.makeHost": "Make Host",
+  "lobby.makeHostAria": "Make Host — transfer host to {nickname}",
+  "lobby.transferConfirmPrompt": "Transfer host to {nickname}?",
+  "lobby.transferConfirmBtn": "Confirm",
+  "lobby.transferConfirmAria": "Confirm transferring host to {nickname}",
+  "lobby.transferCancelBtn": "Cancel",
+  "lobby.transferCancelAria": "Cancel transferring host to {nickname}",
+
   // PWA install & update (Home & app-level)
   "pwa.homeBtnPrefix": "Install ",
   "pwa.homeBtnAria": "Install Namesis app to home screen",

@@ -13,6 +13,11 @@ import {
   requiresKickConfirmation,
 } from "../../components/kickPlayerButton";
 import { getTeamColorTokens } from "../../components/teamBadge";
+import {
+  createTransferHostConfirmationController,
+  createTransferHostControls,
+  isTransferEligiblePlayer,
+} from "../../components/transferHostButton";
 import { el, icon, mutateContainerPreservingFocus } from "../../dom";
 
 function getPlayerChipItemSignature(
@@ -20,11 +25,15 @@ function getPlayerChipItemSignature(
   done: boolean,
   isHostView: boolean,
   confirmingKickPlayerId: string | null,
+  canHostTransfer: boolean,
+  confirmingTransferPlayerId: string | null,
 ): string {
   const canKick = isHostView && !player.isHost;
   const isConfirmingKick =
     canKick && requiresKickConfirmation(player) && confirmingKickPlayerId === player.id;
-  return `${player.id}|${player.nickname}|${player.teamId ?? ""}|${player.isHost ? 1 : 0}|${player.isBot ? 1 : 0}|${player.avatarEmoji ?? ""}|${player.avatarColor ?? ""}|${player.botEmoji ?? ""}|${player.connected ? 1 : 0}|${player.isAfkBenched ? 1 : 0}|${done ? 1 : 0}|${canKick ? 1 : 0}|${isConfirmingKick ? 1 : 0}`;
+  const canTransfer = canHostTransfer && isTransferEligiblePlayer(player);
+  const isConfirmingTransfer = canTransfer && confirmingTransferPlayerId === player.id;
+  return `${player.id}|${player.nickname}|${player.teamId ?? ""}|${player.isHost ? 1 : 0}|${player.isBot ? 1 : 0}|${player.avatarEmoji ?? ""}|${player.avatarColor ?? ""}|${player.botEmoji ?? ""}|${player.connected ? 1 : 0}|${player.isAfkBenched ? 1 : 0}|${done ? 1 : 0}|${canKick ? 1 : 0}|${isConfirmingKick ? 1 : 0}|${canTransfer ? 1 : 0}|${isConfirmingTransfer ? 1 : 0}`;
 }
 
 function getPlayerChipSignature(
@@ -32,10 +41,19 @@ function getPlayerChipSignature(
   submittedSet: ReadonlySet<string>,
   isHostView: boolean,
   confirmingKickPlayerId: string | null,
+  canHostTransfer: boolean,
+  confirmingTransferPlayerId: string | null,
 ): string {
   return activePlayers
     .map((p) =>
-      getPlayerChipItemSignature(p, submittedSet.has(p.id), isHostView, confirmingKickPlayerId),
+      getPlayerChipItemSignature(
+        p,
+        submittedSet.has(p.id),
+        isHostView,
+        confirmingKickPlayerId,
+        canHostTransfer,
+        confirmingTransferPlayerId,
+      ),
     )
     .join("\n");
 }
@@ -43,21 +61,37 @@ function getPlayerChipSignature(
 interface PlayerChipsControllerOptions {
   isSoloMode: boolean;
   canHostKick: boolean;
+  canHostTransfer?: boolean;
   onKickPlayer: (playerId: string) => void;
+  onTransferHost?: (playerId: string) => void;
   getLatestRoom: () => RoomState;
   getFocusFallbacks: () => ReadonlyArray<HTMLElement | null | undefined>;
 }
 
 interface PlayerChipsController {
   chipsGrid: HTMLElement;
-  render: (room: RoomState, focusConfirmForId?: string, focusKickForId?: string) => void;
+  render: (
+    room: RoomState,
+    focusConfirmForId?: string,
+    focusKickForId?: string,
+    focusTransferConfirmForId?: string,
+    focusTransferTriggerForId?: string,
+  ) => void;
   dispose: () => void;
 }
 
 export function createPlayerChipsController(
   options: PlayerChipsControllerOptions,
 ): PlayerChipsController {
-  const { isSoloMode, canHostKick, onKickPlayer, getLatestRoom, getFocusFallbacks } = options;
+  const {
+    isSoloMode,
+    canHostKick,
+    onKickPlayer,
+    onTransferHost,
+    getLatestRoom,
+    getFocusFallbacks,
+  } = options;
+  const canHostTransfer = Boolean(options.canHostTransfer && onTransferHost);
 
   const chipsGrid = el("div", {
     id: "submission-status-chips",
@@ -67,11 +101,32 @@ export function createPlayerChipsController(
   let lastChipsSignature = "";
   const chipEntries = new Map<string, { node: HTMLElement; signature: string }>();
 
+  const transferConfirmController = createTransferHostConfirmationController({
+    enabled: canHostTransfer,
+    container: chipsGrid,
+    getArmedRow: (playerId) => chipEntries.get(playerId)?.node ?? null,
+    onStateChange: (change) => {
+      if (change.reason === "arm") {
+        kickConfirmController.reset();
+      }
+      render(
+        getLatestRoom(),
+        undefined,
+        undefined,
+        change.focusConfirmForId,
+        change.focusTriggerForId,
+      );
+    },
+  });
+
   const kickConfirmController = createKickConfirmationController({
     enabled: canHostKick,
     container: chipsGrid,
     getArmedRow: (playerId) => chipEntries.get(playerId)?.node ?? null,
     onStateChange: (change) => {
+      if (change.reason === "arm") {
+        transferConfirmController.reset();
+      }
       render(getLatestRoom(), change.focusConfirmForId, change.focusKickForId);
     },
   });
@@ -81,19 +136,35 @@ export function createPlayerChipsController(
     const away = Boolean(player.isAfkBenched) && !done && !disconnected;
     const isConfirmingKick =
       canHostKick && requiresKickConfirmation(player) && kickConfirmController.isArmed(player.id);
+    const canTransfer = canHostTransfer && isTransferEligiblePlayer(player);
+    const isConfirmingTransfer = canTransfer && transferConfirmController.isArmed(player.id);
 
     const chipTone = isConfirmingKick
       ? "border-rose-400/70 bg-rose-500/15 text-rose-100"
-      : done
-        ? "border-emerald-400/45 bg-emerald-500/15 text-emerald-100"
-        : disconnected
-          ? "border-rose-400/40 bg-rose-500/10 text-rose-200"
-          : away
-            ? "border-slate-600/50 bg-slate-800/45 text-slate-400"
-            : "border-slate-700/80 bg-slate-900/70 text-slate-200";
+      : isConfirmingTransfer
+        ? "border-amber-400/70 bg-amber-500/15 text-amber-100"
+        : done
+          ? "border-emerald-400/45 bg-emerald-500/15 text-emerald-100"
+          : disconnected
+            ? "border-rose-400/40 bg-rose-500/10 text-rose-200"
+            : away
+              ? "border-slate-600/50 bg-slate-800/45 text-slate-400"
+              : "border-slate-700/80 bg-slate-900/70 text-slate-200";
+
+    const transferMidRoundBtn =
+      canTransfer && !isConfirmingKick && onTransferHost
+        ? createTransferHostControls({
+            player,
+            controller: transferConfirmController,
+            onTransferHost,
+            variant: "compact",
+            buttonExtraClassName: "-my-2 -me-1",
+            armedGroupExtraClassName: "-my-2 -me-1",
+          })
+        : null;
 
     const kickMidRoundBtn =
-      canHostKick && !player.isHost
+      canHostKick && !player.isHost && !isConfirmingTransfer
         ? createKickPlayerControls({
             player,
             controller: kickConfirmController,
@@ -126,6 +197,7 @@ export function createPlayerChipsController(
         dataset: {
           playerChipId: player.id,
           ...(away ? { playerAway: "true" } : {}),
+          ...(isConfirmingTransfer ? { transferArmed: "true" } : {}),
         },
       },
       teamDot,
@@ -163,23 +235,34 @@ export function createPlayerChipsController(
               text: t("input.statusWaitingSr"),
             }),
           ),
+      transferMidRoundBtn,
       kickMidRoundBtn,
     );
   };
 
-  const render = (room: RoomState, focusConfirmForId?: string, focusKickForId?: string): void => {
+  const render = (
+    room: RoomState,
+    focusConfirmForId?: string,
+    focusKickForId?: string,
+    focusTransferConfirmForId?: string,
+    focusTransferTriggerForId?: string,
+  ): void => {
     const activePlayers: Player[] = Object.values(room.players).filter((p) => !p.joinedMidRound);
     const displayPlayers = isSoloMode ? activePlayers.filter((p) => p.isBot) : activePlayers;
     const submittedSet = new Set(room.submittedPlayerIds);
 
     kickConfirmController.reconcile(displayPlayers);
+    transferConfirmController.reconcile(displayPlayers);
     const armedKickPlayerId = kickConfirmController.getArmedPlayerId();
+    const armedTransferPlayerId = transferConfirmController.getArmedPlayerId();
 
     const nextChipsSignature = getPlayerChipSignature(
       displayPlayers,
       submittedSet,
       canHostKick,
       armedKickPlayerId,
+      canHostTransfer,
+      armedTransferPlayerId,
     );
     if (nextChipsSignature !== lastChipsSignature) {
       lastChipsSignature = nextChipsSignature;
@@ -196,6 +279,8 @@ export function createPlayerChipsController(
                 done,
                 canHostKick,
                 armedKickPlayerId,
+                canHostTransfer,
+                armedTransferPlayerId,
               );
               const node = buildPlayerChip(player, done);
               chipEntries.set(player.id, { node, signature: itemSig });
@@ -220,6 +305,8 @@ export function createPlayerChipsController(
                 done,
                 canHostKick,
                 armedKickPlayerId,
+                canHostTransfer,
+                armedTransferPlayerId,
               );
               const existing = chipEntries.get(player.id);
 
@@ -242,13 +329,18 @@ export function createPlayerChipsController(
           }
         },
         {
-          itemSelector: 'button[data-kick-btn="true"]',
+          itemSelector: 'button[data-kick-btn="true"], button[data-transfer-host-btn="true"]',
           fallbacks: getFocusFallbacks(),
         },
       );
     }
 
     kickConfirmController.applyFocus(chipsGrid, focusConfirmForId, focusKickForId);
+    transferConfirmController.applyFocus(
+      chipsGrid,
+      focusTransferConfirmForId,
+      focusTransferTriggerForId,
+    );
   };
 
   return {
@@ -256,6 +348,7 @@ export function createPlayerChipsController(
     render,
     dispose: () => {
       kickConfirmController.dispose();
+      transferConfirmController.dispose();
     },
   };
 }

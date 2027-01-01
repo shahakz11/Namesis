@@ -887,6 +887,7 @@ export function createScreenRouter(deps: ScreenRouterDeps) {
             return false;
           },
           onKickPlayer: (pid) => kickPlayerFromRoom(pid),
+          onTransferHost: (pid) => handleManualHostTransfer(pid),
         },
         {
           soloMode: state.isSoloSession,
@@ -901,6 +902,7 @@ export function createScreenRouter(deps: ScreenRouterDeps) {
             : false,
           locale: services.getActiveUiLocale(),
           isOffline: () => services.connectivity.isOffline(),
+          relayFailoverActive: isRelayFailoverActive(),
         },
       );
       ctx.finishRoomMount(
@@ -943,6 +945,7 @@ export function createScreenRouter(deps: ScreenRouterDeps) {
           onNextRound: () => advanceFromResults(),
           onPlayCue: playCue,
           onKickPlayer: (pid) => kickPlayerFromRoom(pid),
+          onTransferHost: (pid) => handleManualHostTransfer(pid),
           onSendReaction: state.isSoloSession ? undefined : (emoji) => sendLocalReaction(emoji),
           onRevealComplete: () => {
             if (state.room) {
@@ -964,6 +967,7 @@ export function createScreenRouter(deps: ScreenRouterDeps) {
           locale: services.getActiveUiLocale(),
           skipReveal: shouldSkipReveal,
           shareUrl: sanitizeBaseUrl(services.publicBaseUrl) || CANONICAL_ORIGIN,
+          relayFailoverActive: isRelayFailoverActive(),
         },
       );
       ctx.finishRoomMount(
@@ -1047,6 +1051,7 @@ export function createScreenRouter(deps: ScreenRouterDeps) {
           onNotify: showToast,
           onPlayCue: (cue) => playCue(cue),
           onKickPlayer: (pid) => kickPlayerFromRoom(pid),
+          onTransferHost: (pid) => handleManualHostTransfer(pid),
           onToggleReady: (ready) =>
             ctx.toggleLocalPlayerReady("podium", ready, (nextRoom) => podiumView.patch(nextRoom)),
           onSendReaction: state.isSoloSession ? undefined : (emoji) => sendLocalReaction(emoji),
@@ -1083,6 +1088,7 @@ export function createScreenRouter(deps: ScreenRouterDeps) {
           suppressCelebration: shouldSuppressCelebration,
           installMode: services.pwaInstall.getState().mode,
           showInstallPrompt: services.pwaInstall.getState().canShowPodiumPrompt,
+          relayFailoverActive: isRelayFailoverActive(),
         },
       );
       ctx.finishRoomMount(

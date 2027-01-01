@@ -16,6 +16,12 @@ import {
   reconcileStandingsKickRender,
 } from "../../components/kickPlayerButton";
 import { createTeamBadge, getTeamColorTokens } from "../../components/teamBadge";
+import {
+  createStandingsTransferControls,
+  createTransferConfirmPrompt,
+  createTransferHostConfirmationController,
+  TRANSFER_ARMED_ROW_CLASS,
+} from "../../components/transferHostButton";
 import { el, formatNumber, icon } from "../../dom";
 import { replaceChildrenPreservingFocus } from "../../domFocus";
 
@@ -24,10 +30,14 @@ interface LeaderboardCardOptions {
   localPlayerId: string | null;
   previousRanks: ReadonlyMap<string, number>;
   canHostKick: boolean;
+  canHostTransfer?: boolean;
   getFallbackFocusTarget: () => HTMLElement | null;
   onKickPlayer?: (playerId: string) => void;
+  onTransferHost?: (playerId: string) => void;
   onArmKick: () => void;
   onClearKickPause?: () => void;
+  onArmTransfer?: () => void;
+  onClearTransferPause?: () => void;
 }
 
 interface LeaderboardCardView {
@@ -38,6 +48,7 @@ interface LeaderboardCardView {
 
 export function createLeaderboardCard(options: LeaderboardCardOptions): LeaderboardCardView {
   const { localPlayerId, previousRanks, canHostKick } = options;
+  const canHostTransfer = Boolean(options.canHostTransfer && options.onTransferHost);
 
   const leaderboardList = el("ol", { className: "space-y-2" });
   let latestRoom = options.initialRoom;
@@ -137,6 +148,28 @@ export function createLeaderboardCard(options: LeaderboardCardOptions): Leaderbo
     leaderboardList,
   );
 
+  const transferConfirmController = createTransferHostConfirmationController({
+    enabled: canHostTransfer,
+    container: leaderboardList,
+    getArmedRow: (playerId) =>
+      leaderboardList.querySelector(`[data-leaderboard-player-id="${playerId}"]`),
+    onStateChange: (change) => {
+      if (change.reason === "arm") {
+        kickConfirmController.reset();
+        options.onArmTransfer?.();
+      } else {
+        options.onClearTransferPause?.();
+      }
+      renderLeaderboard(
+        latestRoom,
+        undefined,
+        undefined,
+        change.focusConfirmForId,
+        change.focusTriggerForId,
+      );
+    },
+  });
+
   const kickConfirmController = createKickConfirmationController({
     enabled: canHostKick,
     container: leaderboardList,
@@ -144,6 +177,7 @@ export function createLeaderboardCard(options: LeaderboardCardOptions): Leaderbo
       leaderboardList.querySelector(`[data-leaderboard-player-id="${playerId}"]`),
     onStateChange: (change) => {
       if (change.reason === "arm") {
+        transferConfirmController.reset();
         options.onArmKick();
       } else {
         options.onClearKickPause?.();
@@ -156,6 +190,8 @@ export function createLeaderboardCard(options: LeaderboardCardOptions): Leaderbo
     targetRoom: RoomState,
     focusConfirmForId?: string,
     focusKickForId?: string,
+    focusTransferConfirmForId?: string,
+    focusTransferTriggerForId?: string,
   ): void => {
     latestRoom = targetRoom;
     const isTeamMode = hasTeams(targetRoom);
@@ -176,6 +212,9 @@ export function createLeaderboardCard(options: LeaderboardCardOptions): Leaderbo
     if (kickConfirmController.reconcile(players)) {
       options.onClearKickPause?.();
     }
+    if (transferConfirmController.reconcile(players)) {
+      options.onClearTransferPause?.();
+    }
     const { signature } = reconcileStandingsKickRender({
       players,
       controller: kickConfirmController,
@@ -183,8 +222,12 @@ export function createLeaderboardCard(options: LeaderboardCardOptions): Leaderbo
       focusConfirmForId,
       focusKickForId,
     });
-    const fullSignature = `${activeTab}|${isTeamMode ? 1 : 0}|${signature}`;
-    const needsFocus = Boolean(focusConfirmForId) || Boolean(focusKickForId);
+    const fullSignature = `${activeTab}|${isTeamMode ? 1 : 0}|${canHostTransfer ? 1 : 0}|${transferConfirmController.getArmedPlayerId() ?? ""}|${signature}`;
+    const needsFocus =
+      Boolean(focusConfirmForId) ||
+      Boolean(focusKickForId) ||
+      Boolean(focusTransferConfirmForId) ||
+      Boolean(focusTransferTriggerForId);
     if (!needsFocus && fullSignature === lastLeaderboardSignature) return;
     lastLeaderboardSignature = fullSignature;
 
@@ -296,7 +339,17 @@ export function createLeaderboardCard(options: LeaderboardCardOptions): Leaderbo
 
     for (const entry of standings) {
       const isMe = entry.player.id === localPlayerId;
-      const { isArmed, controls: kickControls } = createStandingsKickControls({
+      const { isArmed: isTransferArmed, controls: rawTransferControls } =
+        createStandingsTransferControls({
+          player: entry.player,
+          canHostTransfer,
+          controller: transferConfirmController,
+          onTransferHost: (id) => {
+            options.onTransferHost?.(id);
+            options.onClearTransferPause?.();
+          },
+        });
+      const { isArmed, controls: rawKickControls } = createStandingsKickControls({
         player: entry.player,
         canHostKick,
         controller: kickConfirmController,
@@ -305,6 +358,8 @@ export function createLeaderboardCard(options: LeaderboardCardOptions): Leaderbo
           options.onClearKickPause?.();
         },
       });
+      const transferControls = isArmed ? null : rawTransferControls;
+      const kickControls = isTransferArmed ? null : rawKickControls;
       const absRankDelta = Math.abs(entry.rankDelta);
       const deltaNode =
         entry.rankDelta > 0
@@ -359,16 +414,19 @@ export function createLeaderboardCard(options: LeaderboardCardOptions): Leaderbo
         el(
           "li",
           {
-            className: `flex ${isArmed ? "flex-wrap" : "flex-nowrap"} items-center justify-between gap-2 rounded-2xl px-3.5 py-2.5 border transition ${
+            className: `flex ${isArmed || isTransferArmed ? "flex-wrap" : "flex-nowrap"} items-center justify-between gap-2 rounded-2xl px-3.5 py-2.5 border transition ${
               isArmed
                 ? KICK_ARMED_ROW_CLASS
-                : isMe
-                  ? "border-indigo-400/50 bg-indigo-500/15"
-                  : "border-slate-700/60 bg-slate-900/60"
+                : isTransferArmed
+                  ? TRANSFER_ARMED_ROW_CLASS
+                  : isMe
+                    ? "border-indigo-400/50 bg-indigo-500/15"
+                    : "border-slate-700/60 bg-slate-900/60"
             }`,
             dataset: {
               leaderboardPlayerId: entry.player.id,
               ...(isArmed ? { kickArmed: "true" } : {}),
+              ...(isTransferArmed ? { transferArmed: "true" } : {}),
             },
           },
           el(
@@ -407,17 +465,30 @@ export function createLeaderboardCard(options: LeaderboardCardOptions): Leaderbo
               className: "font-black text-base text-amber-200 shrink-0 tabular-nums",
               text: t("count.points", { score: formatNumber(entry.player.score) }),
             }),
+            transferControls,
             kickControls,
           ),
+          isTransferArmed
+            ? el(
+                "div",
+                { className: "basis-full ps-[42px] -mt-1" },
+                createTransferConfirmPrompt(entry.player.nickname),
+              )
+            : null,
         ),
       );
     }
 
     replaceChildrenPreservingFocus(leaderboardList, fragment, {
-      itemSelector: 'button[data-kick-btn="true"]',
+      itemSelector: 'button[data-kick-btn="true"], button[data-transfer-host-btn="true"]',
       fallbacks: [options.getFallbackFocusTarget(), leaderboardCard],
     });
     kickConfirmController.applyFocus(leaderboardList, focusConfirmForId, focusKickForId);
+    transferConfirmController.applyFocus(
+      leaderboardList,
+      focusTransferConfirmForId,
+      focusTransferTriggerForId,
+    );
   };
 
   renderLeaderboard(options.initialRoom);
@@ -429,6 +500,7 @@ export function createLeaderboardCard(options: LeaderboardCardOptions): Leaderbo
     },
     dispose: () => {
       kickConfirmController.dispose();
+      transferConfirmController.dispose();
     },
   };
 }
