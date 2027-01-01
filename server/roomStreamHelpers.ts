@@ -1,5 +1,224 @@
-import type { ServerResponse } from "node:http";
-import type { RoomApiResult } from "./room.js";
+import type { IncomingMessage, ServerResponse } from "node:http";
+import type { loadClientStreamCatchUp, loadHostStreamCatchUp, RoomApiResult } from "./room.js";
+
+export const DEFAULT_SSE_MAX_BUFFERED_BYTES = 64 * 1024;
+
+export function normalizeMaxBufferedBytes(value?: number): number {
+  if (typeof value !== "number" || !Number.isFinite(value)) {
+    return DEFAULT_SSE_MAX_BUFFERED_BYTES;
+  }
+  return Math.max(1, Math.trunc(value));
+}
+
+export function configureSseSocket(req: IncomingMessage, res: ServerResponse): void {
+  req.setTimeout?.(0);
+  res.setTimeout?.(0);
+  req.socket?.setTimeout?.(0);
+  req.socket?.setNoDelay?.(true);
+}
+
+export function endSseResponse(res: ServerResponse): void {
+  if (res.writableEnded || res.destroyed) return;
+  try {
+    res.end();
+  } catch {
+    // benign-catch: socket may already be closed during teardown
+  }
+}
+
+export function destroySseResponse(res: ServerResponse): void {
+  if (res.destroyed) return;
+  try {
+    res.destroy();
+  } catch {
+    // benign-catch: socket may already be destroyed during teardown
+  }
+}
+
+export function createSseBackpressureGuard(res: ServerResponse, maxBufferedBytes: number) {
+  let backpressured = false;
+  const hasExceededBufferLimit = (): boolean => (res.writableLength ?? 0) > maxBufferedBytes;
+  return {
+    maxBufferedBytes,
+    isBackpressured: (): boolean => backpressured,
+    hasExceededBufferLimit,
+    onDrain: (): void => {
+      backpressured = false;
+    },
+    writeChunk: (
+      chunk: string,
+      callbacks: {
+        readonly isClosed: () => boolean;
+        readonly onClosedSocket: () => void;
+        readonly onBackpressureOverflow: () => void;
+        readonly onWriteError: () => void;
+      },
+    ): boolean => {
+      if (callbacks.isClosed()) return false;
+      if (res.writableEnded || res.destroyed) {
+        callbacks.onClosedSocket();
+        return false;
+      }
+      if (hasExceededBufferLimit()) {
+        callbacks.onBackpressureOverflow();
+        return false;
+      }
+      try {
+        backpressured = res.write(chunk) === false;
+        if (hasExceededBufferLimit()) {
+          callbacks.onBackpressureOverflow();
+          return false;
+        }
+        return true;
+      } catch {
+        // benign-catch: broken client socket triggers stream cleanup
+        callbacks.onWriteError();
+        return false;
+      }
+    },
+  };
+}
+
+export function sanitizeSseFieldLine(value: string): string {
+  return value.replace(/[\r\n]+/g, " ").trim();
+}
+
+export function formatSseEventFrame(
+  event: string,
+  data: string | Record<string, unknown>,
+  options?: { readonly id?: string; readonly retryMs?: number },
+): string {
+  const lines: string[] = [];
+  const safeEvent = sanitizeSseFieldLine(event);
+  if (safeEvent.length > 0) {
+    lines.push(`event: ${safeEvent}`);
+  }
+  if (options?.id !== undefined) {
+    const safeId = sanitizeSseFieldLine(options.id);
+    if (safeId.length > 0) {
+      lines.push(`id: ${safeId}`);
+    }
+  }
+  if (options?.retryMs !== undefined && Number.isFinite(options.retryMs) && options.retryMs >= 0) {
+    lines.push(`retry: ${Math.trunc(options.retryMs)}`);
+  }
+  const serialized = typeof data === "string" ? data : JSON.stringify(data);
+  for (const line of serialized.split(/\r?\n/)) {
+    lines.push(`data: ${line}`);
+  }
+  return `${lines.join("\n")}\n\n`;
+}
+
+export function recordPresenceTimestamps(
+  lastSeenBySender: Map<string, number>,
+  presence: Record<string, number> | undefined,
+): void {
+  if (!presence) return;
+  for (const [senderId, lastSeen] of Object.entries(presence)) {
+    const existing = lastSeenBySender.get(senderId);
+    if (existing === undefined || lastSeen > existing) {
+      lastSeenBySender.set(senderId, lastSeen);
+    }
+  }
+}
+
+export function sendStreamUnavailableError(
+  res: ServerResponse,
+  requestId: string,
+  applySecurityHeaders: (res: ServerResponse) => void,
+): void {
+  sendJsonError(
+    res,
+    requestId,
+    {
+      status: 503,
+      headers: { "Retry-After": "2" },
+      body: { ok: false, error: "STREAM_UNAVAILABLE" },
+    },
+    applySecurityHeaders,
+  );
+}
+
+export function sendRoomNotFoundError(
+  res: ServerResponse,
+  requestId: string,
+  applySecurityHeaders: (res: ServerResponse) => void,
+): void {
+  sendJsonError(
+    res,
+    requestId,
+    { status: 404, headers: {}, body: { ok: false, error: "ROOM_NOT_FOUND" } },
+    applySecurityHeaders,
+  );
+}
+
+export function writeHostCatchUpFrames(
+  catchUp: Awaited<ReturnType<typeof loadHostStreamCatchUp>>,
+  writeRaw: (chunk: string) => boolean,
+  cursors: { lastInboxSeq: number },
+): boolean {
+  if (catchUp.messages.length > 0) {
+    for (const msg of catchUp.messages) {
+      if (msg.seq > cursors.lastInboxSeq) {
+        cursors.lastInboxSeq = msg.seq;
+      }
+    }
+    return writeRaw(
+      formatSseFrame("inbox", { messages: catchUp.messages, presence: catchUp.presence }),
+    );
+  }
+  if (Object.keys(catchUp.presence).length > 0) {
+    return writeRaw(formatSseFrame("presence", { presence: catchUp.presence }));
+  }
+  return true;
+}
+
+export function writeClientCatchUpFrames(
+  catchUp: NonNullable<Awaited<ReturnType<typeof loadClientStreamCatchUp>>>,
+  writeRaw: (chunk: string) => boolean,
+  closeStream: () => void,
+  cursors: { lastOutboxSeq: number; lastSentVersion: number | null; lastReactionSeq: number },
+): boolean {
+  if (catchUp.hostPromotion) {
+    writeRaw(formatSseFrame("host_promotion", { hostPromotion: catchUp.hostPromotion }));
+    closeStream();
+    return false;
+  }
+  if (
+    catchUp.hostMigrating &&
+    !writeRaw(formatSseFrame("host_migrating", { hostMigrating: true }))
+  ) {
+    return false;
+  }
+  if (catchUp.messages.length > 0) {
+    for (const msg of catchUp.messages) {
+      if (msg.seq > cursors.lastOutboxSeq) {
+        cursors.lastOutboxSeq = msg.seq;
+      }
+    }
+    if (!writeRaw(formatSseFrame("outbox", { messages: catchUp.messages }))) return false;
+  }
+  if (catchUp.roomSync) {
+    if (catchUp.roomVersion !== null) {
+      cursors.lastSentVersion = catchUp.roomVersion;
+    }
+    if (!writeRaw(formatSseFrame("room_sync", { roomSync: catchUp.roomSync }))) return false;
+  }
+  if (catchUp.reactions.length > 0 || catchUp.reactionSeq > cursors.lastReactionSeq) {
+    cursors.lastReactionSeq = Math.max(cursors.lastReactionSeq, catchUp.reactionSeq);
+    if (
+      !writeRaw(
+        formatSseFrame("reactions", {
+          reactions: catchUp.reactions,
+          reactionSeq: cursors.lastReactionSeq,
+        }),
+      )
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
 
 export function formatSseFrame(eventName: string, payload: unknown): string {
   return `event: ${eventName}\ndata: ${JSON.stringify(payload)}\n\n`;
