@@ -1104,7 +1104,7 @@ export default defineConfig({
             sideEffects: false,
           },
           {
-            test: /(?:src[\\/]types|shared[\\/]clientMessage)\.ts$/,
+            test: /(?:src[\\/]types|shared[\\/]client(?:Message|Primitives))\.ts$/,
             sideEffects: false,
           },
           {

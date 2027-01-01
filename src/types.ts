@@ -11,12 +11,12 @@
  * - src/ui/       : XSS-safe DOM rendering, responsive RTL screens, modals, QR, confetti, live input hints
  */
 
+import type { ClientToHostMessage } from "../shared/clientMessage.js";
 import {
   AVATAR_COLORS,
   AVATAR_EMOJIS,
   type AvatarColor,
   type AvatarEmoji,
-  type ClientToHostMessage,
   isReservedLocalPlayerId,
   isSafeIdentifier,
   isUnsafePropertyKey,
@@ -33,7 +33,7 @@ import {
   type TeamColor,
   type TeamCount,
   type UiLocale,
-} from "../shared/clientMessage.js";
+} from "../shared/clientPrimitives.js";
 import type { CountryCode } from "./engine/normalize";
 
 export {
