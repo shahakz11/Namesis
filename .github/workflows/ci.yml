@@ -33,8 +33,36 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
-      - name: Run unit tests
-        run: npm test
+      - name: Run unit tests with coverage
+        run: npm run test:coverage
+
+      - name: Publish coverage summary
+        if: ${{ !cancelled() }}
+        run: |
+          if [ ! -f coverage/coverage-summary.json ]; then
+            echo "Coverage summary not found; skipping step summary."
+            exit 0
+          fi
+          node --input-type=module <<'EOF' >> "$GITHUB_STEP_SUMMARY"
+          import { readFileSync } from "node:fs";
+
+          const summary = JSON.parse(readFileSync("coverage/coverage-summary.json", "utf8"));
+          const total = summary.total;
+          const rows = [
+            ["Lines", total.lines],
+            ["Statements", total.statements],
+            ["Functions", total.functions],
+            ["Branches", total.branches],
+          ];
+
+          console.log("## Unit Test Coverage (Vitest V8)");
+          console.log("");
+          console.log("| Metric | Covered | Total | Coverage |");
+          console.log("| --- | ---: | ---: | ---: |");
+          for (const [label, metric] of rows) {
+            console.log(`| ${label} | ${metric.covered} | ${metric.total} | ${metric.pct}% |`);
+          }
+          EOF
 
   e2e:
     name: Build & E2E Tests (Playwright Chromium)

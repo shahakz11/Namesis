@@ -6,8 +6,16 @@
  * Runtime-neutral ES2022 only: no DOM globals, no Node built-ins.
  */
 
+import type { TelemetryDiagnosticMetadata } from "./diagnosticMetadata.js";
 import { type RumScreenPhase, SAFE_SESSION_ID_REGEX } from "./rum.js";
 
+export {
+  ALLOWED_DIAGNOSTIC_METADATA_KEY_SET,
+  ALLOWED_DIAGNOSTIC_METADATA_KEYS,
+  type TelemetryDiagnosticMetadata,
+  type TelemetryDiagnosticMetadataKey,
+  type TelemetryDiagnosticMetadataValue,
+} from "./diagnosticMetadata.js";
 export { SAFE_SESSION_ID_REGEX };
 
 export type TelemetryClientErrorKind =
@@ -16,39 +24,6 @@ export type TelemetryClientErrorKind =
 export type TelemetryErrorKind = TelemetryClientErrorKind | "diagnostic";
 
 export type TelemetryDiagnosticLevel = "error" | "warn";
-
-export const ALLOWED_DIAGNOSTIC_METADATA_KEYS = [
-  "failureStage",
-  "country",
-  "httpStatus",
-  "transportMode",
-  "errorKind",
-  "errorCode",
-  "rttMs",
-  "attempt",
-  "phase",
-  "storageKind",
-  "action",
-  "reason",
-  "source",
-  "component",
-  "recoverable",
-  "roomIdHash",
-  "requestId",
-  "iceConnectionState",
-  "iceGatheringState",
-  "connectionState",
-  "signalingState",
-  "localCandidateType",
-  "remoteCandidateType",
-  "candidateProtocol",
-] as const;
-
-export type TelemetryDiagnosticMetadataKey = (typeof ALLOWED_DIAGNOSTIC_METADATA_KEYS)[number];
-export type TelemetryDiagnosticMetadataValue = string | number | boolean;
-export type TelemetryDiagnosticMetadata = Readonly<
-  Partial<Record<TelemetryDiagnosticMetadataKey, TelemetryDiagnosticMetadataValue>>
->;
 
 export type TelemetryAppPhase = "boot" | RumScreenPhase | "unknown";
 
@@ -83,10 +58,6 @@ export const VALID_TELEMETRY_ERROR_KINDS: ReadonlySet<string> = new Set<Telemetr
 export const VALID_TELEMETRY_DIAGNOSTIC_LEVELS: ReadonlySet<string> =
   new Set<TelemetryDiagnosticLevel>(["error", "warn"]);
 
-export const ALLOWED_DIAGNOSTIC_METADATA_KEY_SET: ReadonlySet<string> = new Set(
-  ALLOWED_DIAGNOSTIC_METADATA_KEYS,
-);
-
 export const VALID_TELEMETRY_APP_PHASES: ReadonlySet<string> = new Set<TelemetryAppPhase>([
   "boot",
   "home",
@@ -119,10 +90,16 @@ export const RELATIVE_SENSITIVE_QUERY_REGEX =
   /([?&](?:room|roomCode|token|hostToken|clientToken|reconnectToken)=)[^\s&#"'`<>]*/gi;
 export const STANDALONE_QUERY_REGEX = /(\/[A-Za-z0-9._~/-]*)\?[^\s"'`<>#]+(?:#[^\s"'`<>]*)?/g;
 export const JSON_RECONNECT_TOKENS_MAP_REGEX = /("playerReconnectTokens"\s*:\s*)\{[^}]*\}/gi;
-export const JSON_SECRET_FIELD_REGEX =
-  /("(?:hostToken|clientToken|reconnectToken|relayHostToken|nickname|hostNickname|assignedNickname|playerName|roomCode)"\s*:\s*)"(?:[^"\\]|\\.)*"/gi;
-export const KV_SECRET_FIELD_REGEX =
-  /\b(hostToken|clientToken|reconnectToken|relayHostToken|nickname|hostNickname|assignedNickname|playerName|roomCode)\s*([=:])\s*(?:"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|[^\s,;&)\]}>"']+)/gi;
+const SECRET_FIELD_PATTERN =
+  "hostToken|clientToken|reconnectToken|relayHostToken|nickname|hostNickname|assignedNickname|playerName|challengerName|roomCode";
+export const JSON_SECRET_FIELD_REGEX = new RegExp(
+  `("(?:${SECRET_FIELD_PATTERN})"\\s*:\\s*)"(?:[^"\\\\]|\\\\.)*"`,
+  "gi",
+);
+export const KV_SECRET_FIELD_REGEX = new RegExp(
+  `\\b(${SECRET_FIELD_PATTERN})\\s*([=:])\\s*(?:"(?:[^"\\\\]|\\\\.)*"|'(?:[^'\\\\]|\\\\.)*'|[^\\s,;&)\\]}>"']+)`,
+  "gi",
+);
 
 export interface ScrubTelemetryStringOptions {
   readonly preserveNewlines?: boolean;
