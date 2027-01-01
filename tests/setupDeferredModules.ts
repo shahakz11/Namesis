@@ -182,6 +182,8 @@ beforeAll(async () => {
     pwaInstall,
     swUpdate,
     sessionController,
+    modalLaunchers,
+    idlePrefetch,
     diagnostics,
     errorReporter,
   ] = await Promise.all([
@@ -221,6 +223,8 @@ beforeAll(async () => {
     import("@/ui/pwaInstall"),
     import("@/ui/swUpdate"),
     import("@/ui/sessionController"),
+    import("@/ui/shell/modalLaunchers"),
+    import("@/ui/shell/idlePrefetch"),
     import("@/telemetry/diagnostics"),
     import("@/telemetry/errorReporter"),
   ]);
@@ -268,5 +272,7 @@ beforeAll(async () => {
     pwaInstall,
     swUpdate,
     sessionController,
+    modalLaunchers,
+    idlePrefetch,
   });
 });

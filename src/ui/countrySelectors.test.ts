@@ -305,6 +305,117 @@ describe("Country setting, validation, selectors, LTR input, and dynamic dataset
       home.dispose?.();
     });
 
+    it("mounts the compact trigger shell synchronously on Home and preserves focus/open state across hydration", async () => {
+      const home = createHomeScreen(
+        {
+          initialRoomCode: "",
+          initialNickname: "",
+          isDeepLinked: false,
+          isJoining: false,
+          errorMessage: "",
+          selectedCountry: "IL",
+        },
+        {
+          onSoloQuickPlay: vi.fn(),
+          onCreateHostRoom: vi.fn(),
+          onJoinRoom: vi.fn(),
+          onClearDeepLink: vi.fn(),
+        },
+      );
+      root.replaceChildren(home.element);
+
+      // Synchronously on mount (before lazy countryPicker resolves): compact single-button shell
+      const shellWrapper = root.querySelector<HTMLElement>("#home-country-selector");
+      const shellTrigger = root.querySelector<HTMLButtonElement>("#btn-home-country-trigger");
+      const fallbackList = root.querySelector<HTMLElement>("#home-country-selector-fallback");
+      expect(shellWrapper?.dataset["countryPickerMode"]).toBe("compact");
+      expect(shellWrapper?.dataset["countryPickerShell"]).toBe("true");
+      expect(shellWrapper?.className).toBe("relative inline-block max-w-full");
+      expect(shellTrigger?.className).toContain("min-h-[44px]");
+      expect(fallbackList?.hidden).toBe(true);
+
+      // Open shell before hydration resolves
+      shellTrigger!.focus();
+      shellTrigger!.click();
+      expect(fallbackList?.hidden).toBe(false);
+
+      // After lazy hydration swaps in the full countryPicker, open state is preserved
+      await vi.waitFor(() => {
+        const hydrated = root.querySelector<HTMLElement>("#home-country-selector");
+        expect(hydrated?.dataset["countryPickerShell"]).toBeUndefined();
+        expect(hydrated?.dataset["countryPickerMode"]).toBe("compact");
+        expect(hydrated?.querySelector('[role="listbox"]')).not.toBeNull();
+        expect(
+          hydrated
+            ?.querySelector<HTMLButtonElement>("#btn-home-country-trigger")
+            ?.getAttribute("aria-expanded"),
+        ).toBe("true");
+      });
+
+      home.dispose?.();
+    });
+
+    it("keeps the compact shell interactive without unhandled rejections when the lazy countryPicker chunk fails offline", async () => {
+      const unhandled: unknown[] = [];
+      const onUnhandled = (reason: unknown): void => {
+        unhandled.push(reason);
+      };
+      process.on("unhandledRejection", onUnhandled);
+
+      vi.resetModules();
+      vi.doMock("./components/countryPicker", () => {
+        throw new Error("Simulated offline chunk failure");
+      });
+
+      try {
+        const { createHomeScreen: createIsolatedHomeScreen } = await import("./screens/home");
+        const onCountryChange = vi.fn();
+        const home = createIsolatedHomeScreen(
+          {
+            initialRoomCode: "",
+            initialNickname: "",
+            isDeepLinked: false,
+            isJoining: false,
+            errorMessage: "",
+            selectedCountry: "IL",
+          },
+          {
+            onSoloQuickPlay: vi.fn(),
+            onCreateHostRoom: vi.fn(),
+            onJoinRoom: vi.fn(),
+            onClearDeepLink: vi.fn(),
+            onCountryChange,
+          },
+        );
+        root.replaceChildren(home.element);
+
+        // Wait for the rejected dynamic import's .catch() to settle
+        await new Promise((r) => setTimeout(r, 20));
+        expect(unhandled).toEqual([]);
+
+        // Shell stays mounted and interactive
+        const trigger = root.querySelector<HTMLButtonElement>("#btn-home-country-trigger");
+        const fallback = root.querySelector<HTMLElement>("#home-country-selector-fallback");
+        expect(trigger).not.toBeNull();
+        expect(fallback?.hidden).toBe(true);
+
+        trigger!.click();
+        expect(fallback?.hidden).toBe(false);
+
+        const usBtn = root.querySelector<HTMLButtonElement>("#btn-home-country-US");
+        usBtn!.click();
+        expect(onCountryChange).toHaveBeenCalledWith("US");
+        expect(fallback?.hidden).toBe(true);
+        expect(trigger?.dataset["homeCountry"]).toBe("US");
+
+        home.dispose?.();
+      } finally {
+        process.off("unhandledRejection", onUnhandled);
+        vi.doUnmock("./components/countryPicker");
+        vi.resetModules();
+      }
+    });
+
     it("applies selected USA country from Home to Solo, Daily, and Create Room flows", async () => {
       const dispose = mountNamesisApp(root);
       try {
