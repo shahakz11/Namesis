@@ -7,7 +7,6 @@ import {
   findSortedNameIndex,
   getLoadedNamesDb,
   getLoadedNamesTable,
-  loadNamesDb,
   loadNamesTable,
   type SortedNamesTable,
 } from "@/data/namesMeta";
@@ -797,7 +796,7 @@ export function loadDefaultNameDatabase(
   if (country === "US" && customDefaultDbLoader === null) {
     return loadNameDatabaseForCountry("US");
   }
-  const loader = customDefaultDbLoader ?? loadNamesDb;
+  const loader: DefaultNamesDbLoader = customDefaultDbLoader ?? loadNamesTable;
   return loadCachedNameDatabase(country, () => loader(country), customDefaultDbLoader === null);
 }
 

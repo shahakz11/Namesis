@@ -197,6 +197,8 @@ describe("PWA service worker build output and precache manifest", () => {
 
     // Strictly exclude all demographic insight shards, US binary dataset, social share OG images, and font binaries
     const builtAssetFiles = readdirSync(join(buildDir, "assets"));
+    const ilBinFiles = builtAssetFiles.filter((file) => /^names-db-il-[^/]+\.bin$/i.test(file));
+    expect(ilBinFiles).toHaveLength(1);
     const usBinFiles = builtAssetFiles.filter((file) => /^names-db-us-[^/]+\.bin$/i.test(file));
     expect(usBinFiles).toHaveLength(1);
     expect(precacheUrls.some((url) => /\.bin$/i.test(url))).toBe(false);
@@ -248,11 +250,13 @@ describe("PWA service worker build output and precache manifest", () => {
     expect(usDatasetRoute).toMatch(/maxAgeSeconds:\s*2592e3|maxAgeSeconds:\s*2592000\b/);
     expect(usDatasetRoute).toMatch(/statuses:\s*\[0,\s*200\]/);
 
-    // Bounded runtime caching rule for Israeli CBS dataset
+    // Bounded runtime caching rule for Israeli CBS dataset (.js loader + .bin data asset)
     const ilDatasetRoute = findRouteSegment("namesis-names-db-il-v1");
     const ilRouteRegex = extractRouteRegex(ilDatasetRoute);
     expect(ilRouteRegex.test("/assets/names-db-abc123.js")).toBe(true);
+    expect(ilRouteRegex.test(`/assets/${ilBinFiles[0]}`)).toBe(true);
     expect(ilRouteRegex.test("/assets/names-db-us-abc123.js")).toBe(false);
+    expect(ilRouteRegex.test(`/assets/${usBinFiles[0]}`)).toBe(false);
     expect(ilDatasetRoute).toMatch(/CacheFirst/);
     expect(ilDatasetRoute).toMatch(/maxEntries:\s*2\b/);
     expect(ilDatasetRoute).toMatch(/maxAgeSeconds:\s*2592e3|maxAgeSeconds:\s*2592000\b/);
@@ -381,6 +385,10 @@ describe("PWA service worker build output and precache manifest", () => {
       { label: "/assets/daily-*.js", pattern: /^\/assets\/daily-[^/]+\.js$/ },
       { label: "/assets/normalize-*.js", pattern: /^\/assets\/normalize-[^/]+\.js$/ },
       { label: "/assets/names-db-*.js (Israel)", pattern: /^\/assets\/names-db-(?!us-)[^/]+\.js$/ },
+      {
+        label: "/assets/names-db-il-*.bin (Israel)",
+        pattern: /^\/assets\/names-db-il-[^/]+\.bin$/,
+      },
       { label: "/assets/en-*.js", pattern: /^\/assets\/en-[^/]+\.js$/ },
       { label: "/assets/deferredHe-*.js", pattern: /^\/assets\/deferredHe-[^/]+\.js$/ },
       { label: "/assets/deferredEn-*.js", pattern: /^\/assets\/deferredEn-[^/]+\.js$/ },
@@ -413,7 +421,8 @@ describe("PWA service worker build output and precache manifest", () => {
         `Expected offline-pack.json to exclude "${substring}"`,
       ).toBe(false);
     }
-    expect(offlinePack.urls.some((url) => /\.bin$/i.test(url))).toBe(false);
+    const offlinePackBinUrls = offlinePack.urls.filter((url) => /\.bin$/i.test(url));
+    expect(offlinePackBinUrls).toEqual([`/assets/${ilBinFiles[0]}`]);
     expect(offlinePack.urls.some((url) => /\.map$/i.test(url))).toBe(false);
     expect(precacheUrls).not.toContain("offline-pack.json");
     expect(precacheUrls).not.toContain("sw-offline-pack.js");
