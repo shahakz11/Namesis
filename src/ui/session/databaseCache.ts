@@ -54,15 +54,15 @@ export function createDatabaseCache(deps: DatabaseCacheDeps) {
     if (existingPromise) {
       return existingPromise;
     }
+    const loadForCountry = (dbMod: Awaited<ReturnType<typeof databaseLoader.load>>) =>
+      country === DEFAULT_COUNTRY_CODE
+        ? dbMod.loadDefaultNameDatabase()
+        : dbMod.loadNameDatabaseForCountry(country);
     const cachedDbMod = databaseLoader.get();
     const loaderPromise = cachedDbMod
-      ? country === "IL"
-        ? cachedDbMod.loadDefaultNameDatabase()
-        : cachedDbMod.loadNameDatabaseForCountry(country)
+      ? loadForCountry(cachedDbMod)
       : Promise.all([databaseLoader.load(), loadCountryNamesDataset(country)]).then(([dbMod]) =>
-          country === "IL"
-            ? dbMod.loadDefaultNameDatabase()
-            : dbMod.loadNameDatabaseForCountry(country),
+          loadForCountry(dbMod),
         );
     const pending = loaderPromise
       .then((loaded) => {

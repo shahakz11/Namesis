@@ -1,4 +1,5 @@
 import { Check, ChevronDown, Copy, MoreHorizontal, Share2, X } from "lucide";
+import { getCountryDescriptor } from "@/data/countryRegistry";
 import {
   getAllActiveConstraintIds,
   getClassicActiveConstraintIds,
@@ -1177,7 +1178,7 @@ export function createCustomRuleDrawer(options: CustomRuleDrawerOptions): Custom
             selected: normalized.length,
             total: totalActiveConstraints,
           };
-          const countryShort = country === "US" ? t("country.us.short") : t("country.il.short");
+          const countryShort = t(getCountryDescriptor(country).ui.shortLabelKey);
           announcePolite(
             t("lobby.custom.countrySwitchNotice", {
               country: countryShort,
@@ -1227,8 +1228,9 @@ export function createCustomRuleDrawer(options: CustomRuleDrawerOptions): Custom
     customPoolGuardrail.hidden = !showGuardrail;
 
     if (customCountrySwitchNotice) {
-      const countryShort =
-        customCountrySwitchNotice.country === "US" ? t("country.us.short") : t("country.il.short");
+      const countryShort = t(
+        getCountryDescriptor(customCountrySwitchNotice.country).ui.shortLabelKey,
+      );
       customPoolCountryNoticeText.textContent = t("lobby.custom.countrySwitchNotice", {
         country: countryShort,
         selected: customCountrySwitchNotice.selected,

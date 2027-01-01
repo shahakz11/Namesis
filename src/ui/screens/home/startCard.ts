@@ -11,7 +11,7 @@ import {
   t,
 } from "@/i18n";
 import type { SoloCareerStats } from "@/network/storage";
-import type { GameCountry } from "@/types";
+import { DEFAULT_COUNTRY_CODE, GAME_COUNTRIES, type GameCountry } from "@/types";
 import type { HomeSoloCheckpointInfo } from "../../components/dailyArchiveResumeStrip";
 import { el, icon, setDisabledPreservingFocus, transferFocusIfContained } from "../../dom";
 import {
@@ -83,10 +83,12 @@ export function createHomeStartCard(options: HomeStartCardOptions): HomeStartCar
   let activeCountry: GameCountry = options.activeCountry;
   let readinessByCountry: OfflinePackReadinessByCountry = options.initialOfflinePackReadiness
     ? { ...options.initialOfflinePackReadiness }
-    : {
-        IL: activeCountry === "IL" && Boolean(options.initialOfflinePackReady),
-        US: activeCountry === "US" && Boolean(options.initialOfflinePackReady),
-      };
+    : (Object.fromEntries(
+        GAME_COUNTRIES.map((code) => [
+          code,
+          activeCountry === code && Boolean(options.initialOfflinePackReady),
+        ]),
+      ) as OfflinePackReadinessByCountry);
 
   const partyOfflineNoticeText = el("span");
 
@@ -130,7 +132,10 @@ export function createHomeStartCard(options: HomeStartCardOptions): HomeStartCar
 
   const syncOfflineNotice = (): void => {
     const activeReady = readinessByCountry[activeCountry];
-    const canRecoverWithIl = activeCountry === "US" && !activeReady && readinessByCountry.IL;
+    const canRecoverWithIl =
+      activeCountry !== DEFAULT_COUNTRY_CODE &&
+      !activeReady &&
+      readinessByCountry[DEFAULT_COUNTRY_CODE];
     partyOfflineNotice.dataset.offlinePackReady = String(activeReady);
     partyOfflineNoticeText.textContent = activeReady
       ? t("offP")

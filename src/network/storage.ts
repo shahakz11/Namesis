@@ -2,7 +2,7 @@
  * Safe sessionStorage & localStorage persistence with TTL pruning and private-mode guards.
  */
 
-import { IL_ACTIVE_CONSTRAINT_IDS, US_ACTIVE_CONSTRAINT_IDS } from "@/engine/activeConstraintIds";
+import { getCountryBootMeta } from "@/data/countryBootMeta";
 import {
   DAILY_ROUNDS_COUNT,
   getDailyDateKey,
@@ -1292,11 +1292,6 @@ export {
 
 const HOST_SETTINGS_STORAGE_VERSION = 1 as const;
 
-const ACTIVE_CONSTRAINTS_BY_COUNTRY: Readonly<Record<GameCountry, ReadonlySet<string>>> = {
-  IL: new Set(IL_ACTIVE_CONSTRAINT_IDS),
-  US: new Set(US_ACTIVE_CONSTRAINT_IDS),
-};
-
 interface StoredHostSettingsV1 {
   version: typeof HOST_SETTINGS_STORAGE_VERSION;
   settings: GameSettings;
@@ -1312,7 +1307,7 @@ function sanitizeHostSettings(
     : isValidGameCountry(raw["country"])
       ? raw["country"]
       : base.country;
-  const active = ACTIVE_CONSTRAINTS_BY_COUNTRY[country];
+  const active = getCountryBootMeta(country).constraintSet;
   const own = (k: string): boolean => Object.hasOwn(raw, k);
   const bool = (k: string, d: boolean): boolean => (typeof raw[k] === "boolean" ? raw[k] : d);
   const rc = raw["roundsCount"];

@@ -6,6 +6,7 @@
 
 import { ChartColumn, RotateCcw, TriangleAlert, WifiOff } from "lucide";
 import type { getCountryMeta } from "@/data/countryMeta";
+import { getCountryDescriptor } from "@/data/countryRegistry";
 import { getLocale, getLocaleDir, t } from "@/i18n";
 import { DEFAULT_COUNTRY_CODE, type GameCountry, type RoomState } from "@/types";
 import { announceAssertive, announcePolite } from "../../announcer";
@@ -115,8 +116,8 @@ export function createPodiumInsightsController(
   let offlineFailedHighlightName: string | null = null;
   let insightsLoadToken = 0;
   const highlightInspectButtons: Array<{ name: string; button: HTMLButtonElement }> = [];
-  const isUs = country === "US";
-  const getInsightsErrorSource = (): string => (isUs ? t("iUsN") : t("iIlN"));
+  const insightsDescriptor = getCountryDescriptor(country).insights;
+  const getInsightsErrorSource = (): string => t(insightsDescriptor.shortNameKey);
 
   const podiumInsightsSlot = el("div", {
     id: "podium-insights-slot",
@@ -227,9 +228,8 @@ export function createPodiumInsightsController(
             el("div", { className: "h-3 w-24 rounded bg-slate-700/45" }),
           ),
         ),
-        isUs
-          ? null
-          : el(
+        insightsDescriptor.hasSectors
+          ? el(
               "div",
               {
                 className: "space-y-2",
@@ -243,7 +243,8 @@ export function createPodiumInsightsController(
                 el("div", { className: "h-6 w-28 rounded-full bg-slate-700/45" }),
                 el("div", { className: "h-6 w-24 rounded-full bg-slate-700/40" }),
               ),
-            ),
+            )
+          : null,
         el(
           "div",
           { className: "space-y-2" },

@@ -3,6 +3,7 @@
  * offline asset pack (`offline-pack.json` -> Workbox runtime caches).
  */
 
+import { getCountryDescriptor } from "@/data/countryRegistry";
 import { getLoadedNamesDb, getLoadedNamesTable } from "@/data/namesStore";
 import { getLocale, type UiLocale } from "@/i18n";
 import { DEFAULT_COUNTRY_CODE, type GameCountry } from "@/types";
@@ -108,7 +109,10 @@ export function filterOfflinePackUrls(
     if (context.locale === "he" && DEFERRED_EN_CHUNK_PATTERN.test(pathname)) {
       return false;
     }
-    if (context.country !== "IL" && IL_NAMES_DB_ASSET_PATTERN.test(pathname)) {
+    if (
+      !getCountryDescriptor(context.country).database.hasBundledOfflineCoreDataset &&
+      IL_NAMES_DB_ASSET_PATTERN.test(pathname)
+    ) {
       return false;
     }
     return true;
@@ -330,7 +334,7 @@ export async function checkOfflinePackReadiness(
   if (requiredUrls.length === 0) return false;
   const coreReady = await areUrlsCachedInWorkbox(cacheStorage, requiredUrls);
   if (!coreReady) return false;
-  if (country === "IL") return true;
+  if (getCountryDescriptor(country).database.hasBundledOfflineCoreDataset) return true;
 
   const checkUsInMemory = deps.isUsDatasetLoaded ?? isUsDatasetLoadedInMemory;
   if (checkUsInMemory()) return true;

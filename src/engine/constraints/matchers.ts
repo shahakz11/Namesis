@@ -5,6 +5,7 @@
 
 import { UNISEX_NAMES, USA_UNISEX_NAMES } from "@/data/unisexNames";
 import type { ConstraintDefinition, ConstraintId, CountryCode, UiLocale } from "@/types";
+import { getDefaultLocaleForGameCountry } from "../../../shared/countries";
 import {
   foldLatinForMatching,
   getFuzzyHebrewNameVariants,
@@ -315,7 +316,7 @@ export interface RawConstraintDefinition {
 }
 
 export function defaultLocaleForCountry(country: CountryCode): UiLocale {
-  return country === "US" ? "en" : "he";
+  return getDefaultLocaleForGameCountry(country);
 }
 
 export function materializeConstraint(

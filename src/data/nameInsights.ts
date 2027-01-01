@@ -23,6 +23,8 @@ import {
 } from "@/engine/normalize";
 import { getLocale, t } from "@/i18n";
 import { recordShardFetch } from "@/telemetry/rumState";
+import { GAME_COUNTRIES } from "@/types";
+import { type CountryInsightsDecadeSpec, getCountryDescriptor } from "./countryRegistry";
 import { getNameInsightsShardIndex } from "./nameInsightsShard";
 
 export interface NameInsightsDecade {
@@ -52,16 +54,9 @@ export interface NameInsights {
   attribution?: NameInsightsAttribution;
 }
 
-const IL_YEAR_RANGE = "1949–2024";
-const US_YEAR_RANGE = "1880–2025";
-
-function createDynamicAttribution(
-  country: CountryCode,
-  yearRange: string,
-  metricKind: "residents" | "births",
-): NameInsightsAttribution {
-  const sourceNameKey = country === "US" ? "iUsS" : "iIlS";
-  const shortNameKey = country === "US" ? "iUsN" : "iIlN";
+function createDynamicAttribution(country: CountryCode): NameInsightsAttribution {
+  const { sourceNameKey, shortNameKey, yearRange, metricKind } =
+    getCountryDescriptor(country).insights;
   return Object.freeze({
     get sourceName(): string {
       return t(sourceNameKey);
@@ -74,68 +69,29 @@ function createDynamicAttribution(
   });
 }
 
-export const IL_INSIGHTS_ATTRIBUTION: NameInsightsAttribution = createDynamicAttribution(
-  "IL",
-  IL_YEAR_RANGE,
-  "residents",
-);
+const INSIGHTS_ATTRIBUTION_BY_COUNTRY: Readonly<Record<CountryCode, NameInsightsAttribution>> =
+  Object.freeze(
+    Object.fromEntries(
+      GAME_COUNTRIES.map((country) => [country, createDynamicAttribution(country)]),
+    ) as Record<CountryCode, NameInsightsAttribution>,
+  );
 
-export const US_INSIGHTS_ATTRIBUTION: NameInsightsAttribution = createDynamicAttribution(
-  "US",
-  US_YEAR_RANGE,
-  "births",
-);
+export const IL_INSIGHTS_ATTRIBUTION: NameInsightsAttribution = INSIGHTS_ATTRIBUTION_BY_COUNTRY.IL;
+
+export const US_INSIGHTS_ATTRIBUTION: NameInsightsAttribution = INSIGHTS_ATTRIBUTION_BY_COUNTRY.US;
 
 export function getNameInsightsAttribution(country: CountryCode): NameInsightsAttribution {
-  return country === "US" ? US_INSIGHTS_ATTRIBUTION : IL_INSIGHTS_ATTRIBUTION;
+  return INSIGHTS_ATTRIBUTION_BY_COUNTRY[country];
 }
 
 /**
  * Packed tuple layouts:
- * - IL (16 ints): [male, female, jewish, muslim, christian, druze, peakYearOr0, peakYearCount, ...8 decades 1949-2024]
- * - US (19 ints): [male, female, peakYearOr0, peakYearCount, ...15 decades 1880s-2020s]
+ * - il_sectors (16 ints): [male, female, jewish, muslim, christian, druze, peakYearOr0, peakYearCount, ...8 decades 1949-2024]
+ * - us_births (19 ints): [male, female, peakYearOr0, peakYearCount, ...15 decades 1880s-2020s]
  */
 type PackedInsightRow = readonly number[];
 
-interface DecadeSpec {
-  readonly heToken?: string;
-  readonly enToken?: string;
-  readonly fixedLabel?: string;
-  readonly fixedShortLabel?: string;
-  readonly startYear: number;
-  readonly endYear: number;
-}
-
-const IL_DECADE_SPECS: readonly DecadeSpec[] = Object.freeze([
-  { heToken: "50", enToken: "1950", startYear: 1949, endYear: 1959 },
-  { heToken: "60", enToken: "1960", startYear: 1960, endYear: 1969 },
-  { heToken: "70", enToken: "1970", startYear: 1970, endYear: 1979 },
-  { heToken: "80", enToken: "1980", startYear: 1980, endYear: 1989 },
-  { heToken: "90", enToken: "1990", startYear: 1990, endYear: 1999 },
-  { heToken: "2000", enToken: "2000", startYear: 2000, endYear: 2009 },
-  { heToken: "2010", enToken: "2010", startYear: 2010, endYear: 2019 },
-  { fixedLabel: "2020–2024", fixedShortLabel: "2020+", startYear: 2020, endYear: 2024 },
-]);
-
-const US_DECADE_SPECS: readonly DecadeSpec[] = Object.freeze([
-  { fixedLabel: "1880s", fixedShortLabel: "1880s", startYear: 1880, endYear: 1889 },
-  { fixedLabel: "1890s", fixedShortLabel: "1890s", startYear: 1890, endYear: 1899 },
-  { fixedLabel: "1900s", fixedShortLabel: "1900s", startYear: 1900, endYear: 1909 },
-  { fixedLabel: "1910s", fixedShortLabel: "1910s", startYear: 1910, endYear: 1919 },
-  { fixedLabel: "1920s", fixedShortLabel: "1920s", startYear: 1920, endYear: 1929 },
-  { fixedLabel: "1930s", fixedShortLabel: "1930s", startYear: 1930, endYear: 1939 },
-  { fixedLabel: "1940s", fixedShortLabel: "1940s", startYear: 1940, endYear: 1949 },
-  { fixedLabel: "1950s", fixedShortLabel: "1950s", startYear: 1950, endYear: 1959 },
-  { fixedLabel: "1960s", fixedShortLabel: "1960s", startYear: 1960, endYear: 1969 },
-  { fixedLabel: "1970s", fixedShortLabel: "1970s", startYear: 1970, endYear: 1979 },
-  { fixedLabel: "1980s", fixedShortLabel: "1980s", startYear: 1980, endYear: 1989 },
-  { fixedLabel: "1990s", fixedShortLabel: "1990s", startYear: 1990, endYear: 1999 },
-  { fixedLabel: "2000s", fixedShortLabel: "2000s", startYear: 2000, endYear: 2009 },
-  { fixedLabel: "2010s", fixedShortLabel: "2010s", startYear: 2010, endYear: 2019 },
-  { fixedLabel: "2020–2025", fixedShortLabel: "2020s", startYear: 2020, endYear: 2025 },
-]);
-
-function resolveDecadeMeta(spec: DecadeSpec): { label: string; shortLabel: string } {
+function resolveDecadeMeta(spec: CountryInsightsDecadeSpec): { label: string; shortLabel: string } {
   if (spec.fixedLabel) {
     return {
       label: spec.fixedLabel,
@@ -262,9 +218,11 @@ function getShardFuzzyIndex(
 ): ReadonlyMap<string, FuzzyHit> {
   if (!shard.fuzzy) {
     const fuzzy = new Map<string, FuzzyHit>();
+    const useHebrewFuzzy =
+      getCountryDescriptor(country).database.fuzzyStrategy === "hebrew_final_letters";
     for (const [canonical, row] of Object.entries(shard.raw)) {
       const total = (row[0] ?? 0) + (row[1] ?? 0);
-      const fuzzyKey = country === "US" ? canonical.toLowerCase() : unifyFinalLetters(canonical);
+      const fuzzyKey = useHebrewFuzzy ? unifyFinalLetters(canonical) : canonical.toLowerCase();
       const existing = fuzzy.get(fuzzyKey);
       const existingTotal = existing ? (existing.row[0] ?? 0) + (existing.row[1] ?? 0) : -1;
       if (!existing || total > existingTotal) {
@@ -283,11 +241,13 @@ function unpackInsight(
 ): NameInsights {
   const male = row[0] ?? 0;
   const female = row[1] ?? 0;
+  const { packedLayout, decadeSpecs } = getCountryDescriptor(country).insights;
+  const attribution = getNameInsightsAttribution(country);
 
-  if (country === "US") {
+  if (packedLayout === "us_births") {
     const peakYearOr0 = row[2] ?? 0;
     const peakYearCount = peakYearOr0 > 0 ? (row[3] ?? 0) : 0;
-    const decades: NameInsightsDecade[] = US_DECADE_SPECS.map((spec, idx) => {
+    const decades: NameInsightsDecade[] = decadeSpecs.map((spec, idx) => {
       const { label, shortLabel } = resolveDecadeMeta(spec);
       return {
         label,
@@ -300,13 +260,13 @@ function unpackInsight(
 
     return {
       name: canonical,
-      country: "US",
+      country,
       total: male + female,
       gender: { male, female },
       decades,
       peakYear: peakYearOr0 > 0 ? peakYearOr0 : null,
       peakYearCount,
-      attribution: US_INSIGHTS_ATTRIBUTION,
+      attribution,
     };
   }
 
@@ -317,7 +277,7 @@ function unpackInsight(
   const peakYearOr0 = row[6] ?? 0;
   const peakYearCount = peakYearOr0 > 0 ? (row[7] ?? 0) : 0;
 
-  const decades: NameInsightsDecade[] = IL_DECADE_SPECS.map((spec, idx) => {
+  const decades: NameInsightsDecade[] = decadeSpecs.map((spec, idx) => {
     const { label, shortLabel } = resolveDecadeMeta(spec);
     return {
       label,
@@ -330,14 +290,14 @@ function unpackInsight(
 
   return {
     name: canonical,
-    country: "IL",
+    country,
     total: male + female,
     gender: { male, female },
     sectors: { jewish, muslim, christian, druze },
     decades,
     peakYear: peakYearOr0 > 0 ? peakYearOr0 : null,
     peakYearCount,
-    attribution: IL_INSIGHTS_ATTRIBUTION,
+    attribution,
   };
 }
 

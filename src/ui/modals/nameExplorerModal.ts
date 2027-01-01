@@ -8,6 +8,7 @@
  */
 
 import { RotateCcw, Search, Sparkles } from "lucide";
+import { getCountryDescriptor } from "@/data/countryRegistry";
 import type { NameInsights } from "@/data/nameInsights";
 import {
   getLoadedNameDatabase,
@@ -133,9 +134,10 @@ export function searchNameDatabaseSuggestions(
   const normalizer = getCountryNormalizer(db.country);
   const normalized = normalizer.normalize(trimmed);
   const queryBase = normalized || trimmed;
-  const isUs = db.country === "US";
-  const lowerPrefix = isUs ? queryBase.toLowerCase() : "";
-  const hebrewFuzzyPrefix = !isUs ? unifyFinalLetters(queryBase) : "";
+  const useHebrewFuzzy =
+    getCountryDescriptor(db.country).database.fuzzyStrategy === "hebrew_final_letters";
+  const lowerPrefix = useHebrewFuzzy ? "" : queryBase.toLowerCase();
+  const hebrewFuzzyPrefix = useHebrewFuzzy ? unifyFinalLetters(queryBase) : "";
 
   const keys = db.getAllKeys();
   const counts = db.getAllCounts?.();
@@ -146,7 +148,7 @@ export function searchNameDatabaseSuggestions(
     if (!key || seen.has(key)) continue;
 
     let matches = false;
-    if (isUs) {
+    if (!useHebrewFuzzy) {
       matches = lowerPrefix.length > 0 && key.toLowerCase().startsWith(lowerPrefix);
     } else {
       matches =
@@ -174,13 +176,11 @@ export function searchNameDatabaseSuggestions(
 }
 
 function getCountryShortLabel(country: GameCountry): string {
-  return country === "US" ? t("country.us.short") : t("country.il.short");
+  return t(getCountryDescriptor(country).ui.shortLabelKey);
 }
 
 function getSearchPlaceholder(country: GameCountry): string {
-  return country === "US"
-    ? t("modals.explorer.searchPlaceholderUs")
-    : t("modals.explorer.searchPlaceholderIl");
+  return t(getCountryDescriptor(country).ui.explorerSearchPlaceholderKey);
 }
 
 /**
@@ -236,7 +236,7 @@ export function openNameExplorerModal(
     },
     ...GAME_COUNTRIES.map((code) => {
       const selected = code === activeCountry;
-      const flag = code === "US" ? "🇺🇸" : "🇮🇱";
+      const flag = getCountryDescriptor(code).ui.flag;
       const btn = el(
         "button",
         {

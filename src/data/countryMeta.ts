@@ -20,7 +20,8 @@ import {
   type UiLocale,
 } from "@/i18n";
 import { type GameCountry, resolveGameCountry, resolveUiLocale } from "@/types";
-import { NAMES_DB_COUNT, US_NAMES_DB_COUNT } from "./namesMeta";
+import { getCountryDescriptor } from "./countryRegistry";
+import { US_NAMES_DB_COUNT } from "./namesMeta";
 
 interface CountryHowToPlayExample {
   name: string;
@@ -46,7 +47,7 @@ export interface CountryMetadata {
   formatCountInCountry: (formattedCount: string) => string;
   formatUltraRareBonus: (bonusPoints: number, threshold: number, namesList: string) => string;
   inputDir: "rtl" | "ltr";
-  inputLang: "he" | "en";
+  inputLang: string;
   inputLabel: string;
   inputPlaceholder: string;
   openConstraintDescription: string;
@@ -69,181 +70,77 @@ export { US_NAMES_DB_COUNT };
 function buildCountryMeta(code: GameCountry, lang: UiLocale): CountryMetadata {
   const numLocale = getNumberLocale(lang);
   const tr = (key: TranslationKey, params?: TranslationParams) => tLocale(lang, key, params);
-
-  if (code === "US") {
-    return Object.freeze({
-      code: "US",
-      flag: "🇺🇸",
-      shortLabel: tr("country.us.short"),
-      datasetSourceShort: tr("country.us.sourceShort"),
-      datasetName: tr("country.us.datasetName"),
-      defaultNameCount: US_NAMES_DB_COUNT,
-      formatHomeBadge: (count?: number) => {
-        const n = (count ?? US_NAMES_DB_COUNT).toLocaleString(numLocale);
-        return tr("country.us.homeBadge", { count: n });
-      },
-      homeTagline: tr("country.us.homeTagline"),
-      inCountryPhrase: tr("country.us.inCountry"),
-      formatPeopleInCountry: (formattedCount: string) =>
-        tr("country.us.peopleInCountry", { count: formattedCount }),
-      formatOnlyInCountry: (formattedCount: string, locale?: UiLocale) => {
-        const effectiveLocale = locale ? resolveUiLocale(locale) : lang;
-        if (effectiveLocale === "en" && !isDeferredEnglishCatalogLoaded()) {
-          return `only ${formattedCount} in the US`;
-        }
-        return tLocale(effectiveLocale, "country.us.onlyInCountry", {
-          count: formattedCount,
-        });
-      },
-      formatCountInCountry: (formattedCount: string) =>
-        tr("country.us.countInCountry", { count: formattedCount }),
-      formatUltraRareBonus: (bonusPoints: number, threshold: number, namesList: string) =>
-        tr("country.us.ultraRareBonus", { bonusPoints, threshold, namesList }),
-      inputDir: "ltr",
-      inputLang: "en",
-      get inputLabel() {
-        return tr("country.us.inputLabel");
-      },
-      get inputPlaceholder() {
-        return tr("country.us.inputPlaceholder");
-      },
-      get openConstraintDescription() {
-        return tr("country.us.openConstraint");
-      },
-      get finalizingBannerText() {
-        return tr("country.us.finalizingBanner");
-      },
-      hasInsightsData: true,
-      get insightsButtonLabel() {
-        return tr("country.us.insightsBtn");
-      },
-      formatInsightsButtonAriaLabel: (name: string) => tr("country.us.insightsBtnAria", { name }),
-      get roundInsightsSwitcherAriaLabel() {
-        return tr("country.us.roundInsightsAria");
-      },
-      get podiumInsightsSwitcherAriaLabel() {
-        return tr("country.us.podiumInsightsAria");
-      },
-      get howToPlay() {
-        return Object.freeze({
-          step2Desc: tr("country.us.howToPlayStep2"),
-          step4Desc: tr("country.us.howToPlayStep4"),
-          exampleHeading: tr("country.us.howToPlayHeading"),
-          examples: Object.freeze<CountryHowToPlayExample[]>([
-            {
-              name: "James",
-              fallbackCount: 5274520,
-              badge: tr("country.example.tooCommon"),
-              badgeGlyph: "😅",
-              tone: "border-rose-400/30 bg-rose-500/10 text-rose-200",
-              dir: "ltr",
-            },
-            {
-              name: "Calliope",
-              fallbackCount: 6098,
-              badge: tr("country.example.greatPick"),
-              badgeGlyph: "✨",
-              tone: "border-amber-400/35 bg-amber-500/10 text-amber-200",
-              dir: "ltr",
-            },
-            {
-              name: "Methuselah",
-              fallbackCount: 5,
-              badge: tr("country.example.ultraRare"),
-              badgeGlyph: "💎",
-              tone: "border-violet-400/45 bg-violet-500/15 text-violet-200",
-              dir: "ltr",
-            },
-          ]),
-        });
-      },
-    });
-  }
+  const descriptor = getCountryDescriptor(code);
+  const { ui, insights, defaultNameCount } = descriptor;
 
   return Object.freeze({
-    code: "IL",
-    flag: "🇮🇱",
-    shortLabel: tr("country.il.short"),
-    datasetSourceShort: tr("country.il.sourceShort"),
-    datasetName: tr("country.il.datasetName"),
-    defaultNameCount: NAMES_DB_COUNT,
+    code: descriptor.code,
+    flag: ui.flag,
+    shortLabel: tr(ui.shortLabelKey),
+    datasetSourceShort: tr(ui.datasetSourceShortKey),
+    datasetName: tr(ui.datasetNameKey),
+    defaultNameCount,
     formatHomeBadge: (count?: number) => {
-      const n = (count ?? NAMES_DB_COUNT).toLocaleString(numLocale);
-      return tr("country.il.homeBadge", { count: n });
+      const n = (count ?? defaultNameCount).toLocaleString(numLocale);
+      return tr(ui.homeBadgeKey, { count: n });
     },
-    homeTagline: tr("country.il.homeTagline"),
-    inCountryPhrase: tr("country.il.inCountry"),
+    homeTagline: tr(ui.homeTaglineKey),
+    inCountryPhrase: tr(ui.inCountryKey),
     formatPeopleInCountry: (formattedCount: string) =>
-      tr("country.il.peopleInCountry", { count: formattedCount }),
+      tr(ui.peopleInCountryKey, { count: formattedCount }),
     formatOnlyInCountry: (formattedCount: string, locale?: UiLocale) => {
       const effectiveLocale = locale ? resolveUiLocale(locale) : lang;
       if (effectiveLocale === "en" && !isDeferredEnglishCatalogLoaded()) {
-        return `only ${formattedCount} in Israel`;
+        return ui.onlyInCountryEnFallback(formattedCount);
       }
-      return tLocale(effectiveLocale, "country.il.onlyInCountry", {
+      return tLocale(effectiveLocale, ui.onlyInCountryKey, {
         count: formattedCount,
       });
     },
     formatCountInCountry: (formattedCount: string) =>
-      tr("country.il.countInCountry", { count: formattedCount }),
+      tr(ui.countInCountryKey, { count: formattedCount }),
     formatUltraRareBonus: (bonusPoints: number, threshold: number, namesList: string) =>
-      tr("country.il.ultraRareBonus", { bonusPoints, threshold, namesList }),
-    inputDir: "rtl",
-    inputLang: "he",
+      tr(ui.ultraRareBonusKey, { bonusPoints, threshold, namesList }),
+    inputDir: ui.inputDir,
+    inputLang: ui.inputLang,
     get inputLabel() {
-      return tr("country.il.inputLabel");
+      return tr(ui.inputLabelKey);
     },
     get inputPlaceholder() {
-      return tr("country.il.inputPlaceholder");
+      return tr(ui.inputPlaceholderKey);
     },
     get openConstraintDescription() {
-      return tr("country.il.openConstraint");
+      return tr(ui.openConstraintKey);
     },
     get finalizingBannerText() {
-      return tr("country.il.finalizingBanner");
+      return tr(ui.finalizingBannerKey);
     },
-    hasInsightsData: true,
+    hasInsightsData: insights.available,
     get insightsButtonLabel() {
-      return tr("country.il.insightsBtn");
+      return tr(ui.insightsButtonKey);
     },
-    formatInsightsButtonAriaLabel: (name: string) => tr("country.il.insightsBtnAria", { name }),
+    formatInsightsButtonAriaLabel: (name: string) => tr(ui.insightsButtonAriaKey, { name }),
     get roundInsightsSwitcherAriaLabel() {
-      return tr("country.il.roundInsightsAria");
+      return tr(ui.roundInsightsAriaKey);
     },
     get podiumInsightsSwitcherAriaLabel() {
-      return tr("country.il.podiumInsightsAria");
+      return tr(ui.podiumInsightsAriaKey);
     },
     get howToPlay() {
       return Object.freeze({
-        step2Desc: tr("country.il.howToPlayStep2"),
-        step4Desc: tr("country.il.howToPlayStep4"),
-        exampleHeading: tr("country.il.howToPlayHeading"),
-        examples: Object.freeze<CountryHowToPlayExample[]>([
-          {
-            name: "דוד",
-            fallbackCount: 97354,
-            badge: tr("country.example.tooCommon"),
-            badgeGlyph: "😅",
-            tone: "border-rose-400/30 bg-rose-500/10 text-rose-200",
-            dir: "rtl",
-          },
-          {
-            name: "עתליה",
-            fallbackCount: 615,
-            badge: tr("country.example.greatPick"),
-            badgeGlyph: "✨",
-            tone: "border-amber-400/35 bg-amber-500/10 text-amber-200",
-            dir: "rtl",
-          },
-          {
-            name: "מתושלח",
-            fallbackCount: 5,
-            badge: tr("country.example.ultraRare"),
-            badgeGlyph: "💎",
-            tone: "border-violet-400/45 bg-violet-500/15 text-violet-200",
-            dir: "rtl",
-          },
-        ]),
+        step2Desc: tr(ui.howToPlay.step2DescKey),
+        step4Desc: tr(ui.howToPlay.step4DescKey),
+        exampleHeading: tr(ui.howToPlay.exampleHeadingKey),
+        examples: Object.freeze<CountryHowToPlayExample[]>(
+          ui.howToPlay.examples.map((example) => ({
+            name: example.name,
+            fallbackCount: example.fallbackCount,
+            badge: tr(example.badgeKey),
+            badgeGlyph: example.badgeGlyph,
+            tone: example.tone,
+            dir: example.dir,
+          })),
+        ),
       });
     },
   });

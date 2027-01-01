@@ -11,7 +11,8 @@
 import { loadUiLanguage, saveUiLanguage } from "@/network/storage";
 import { extractCountryHintFromUrl, extractLocaleFromUrl } from "@/network/url";
 import { recordChunkLoad } from "@/telemetry/bootBridge";
-import { isValidUiLocale, type UiLocale } from "@/types";
+import { DEFAULT_UI_LOCALE, isValidUiLocale, type UiLocale } from "@/types";
+import { getDefaultLocaleForGameCountry } from "../../shared/countries";
 import type { DeferredTranslationKey } from "./deferredHe";
 import { type CoreTranslationKey, heCatalog } from "./he";
 
@@ -162,8 +163,11 @@ export function resolveInitialLocale(options: ResolveInitialLocaleOptions = {}):
   }
 
   const urlCountry = urlSearch ? extractCountryHintFromUrl(urlSearch) : null;
-  if (urlCountry === "US") {
-    return "en";
+  if (urlCountry) {
+    const countryDefaultLocale = getDefaultLocaleForGameCountry(urlCountry);
+    if (countryDefaultLocale !== DEFAULT_UI_LOCALE) {
+      return countryDefaultLocale;
+    }
   }
 
   if (options.browserLanguages !== undefined) {

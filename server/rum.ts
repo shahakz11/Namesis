@@ -1,3 +1,4 @@
+import { isValidGameCountry } from "../shared/countries.js";
 import {
   MAX_RUM_CLS_VALUE,
   MAX_RUM_DURATION_MS,
@@ -334,7 +335,7 @@ function validateEvent(
     const durationMs = raw["durationMs"];
     const outcome = raw["outcome"];
     const httpStatus = raw["httpStatus"];
-    if (country !== "IL" && country !== "US") {
+    if (!isValidGameCountry(country)) {
       return { ok: false, error: "INVALID_COUNTRY" };
     }
     if (

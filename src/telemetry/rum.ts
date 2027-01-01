@@ -15,6 +15,7 @@
 
 import type { CountryCode } from "@/engine/normalize";
 import { isBrowserOffline, nowRelativeMs, sendTelemetryPayload } from "@/telemetry/transport";
+import { isValidGameCountry } from "../../shared/countries";
 import {
   MAX_RUM_CLS_VALUE,
   MAX_RUM_DURATION_MS,
@@ -338,7 +339,7 @@ export function sanitizeRumEvent(raw: unknown): RumEvent | null {
     const outcome = record["outcome"];
     const httpStatus = record["httpStatus"];
     if (
-      (country !== "IL" && country !== "US") ||
+      !isValidGameCountry(country) ||
       typeof durationMs !== "number" ||
       !Number.isFinite(durationMs) ||
       durationMs < 0 ||

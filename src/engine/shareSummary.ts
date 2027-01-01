@@ -1,5 +1,6 @@
 import { CANONICAL_ORIGIN } from "@/config/site";
 import { getCountryMeta } from "@/data/countryMeta";
+import { COUNTRY_REGISTRY, getCountryDescriptor } from "@/data/countryRegistry";
 import type { NameInsights } from "@/data/nameInsights";
 import { getLocale, tLocale } from "@/i18n";
 import { buildSoloChallengeUrl, extractSoloChallengeFromUrl } from "@/network/soloChallengeUrl";
@@ -347,11 +348,14 @@ export function formatNameInsightsTrivia(
   insights: NameInsights,
   options?: FormatNameInsightsTriviaOptions,
 ): NameInsightsTriviaShare {
+  const birthsCountry =
+    Object.values(COUNTRY_REGISTRY).find((d) => d.insights.metricKind === "births")?.code ??
+    DEFAULT_COUNTRY_CODE;
   const country: GameCountry =
     options?.country ??
     insights.country ??
-    (insights.attribution?.metricKind === "births" ? "US" : DEFAULT_COUNTRY_CODE);
-  const isUs = country === "US" || insights.attribution?.metricKind === "births";
+    (insights.attribution?.metricKind === "births" ? birthsCountry : DEFAULT_COUNTRY_CODE);
+  const insightsDescriptor = getCountryDescriptor(country).insights;
   const resolvedLocale: UiLocale = options?.locale ?? getLocale();
   const numberLocale = getNumberLocale(resolvedLocale);
   const rawShareUrl =
@@ -367,12 +371,10 @@ export function formatNameInsightsTrivia(
     insights.attribution?.yearRange ??
     (insights.decades.length > 0
       ? `${insights.decades[0]?.startYear}–${insights.decades[insights.decades.length - 1]?.endYear}`
-      : isUs
-        ? "1880–2025"
-        : "1949–2024");
+      : insightsDescriptor.yearRange);
 
   const lines: string[] = [
-    `📊 ${tLocale(resolvedLocale, isUs ? "iShUs" : "iShIl", {
+    `📊 ${tLocale(resolvedLocale, insightsDescriptor.shareTriviaKey, {
       name,
       count: formattedCount,
       range: yearRange,

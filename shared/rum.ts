@@ -6,7 +6,9 @@
  * Runtime-neutral ES2022 only: no DOM globals, no Node built-ins.
  */
 
-export type RumCountryCode = "IL" | "US";
+import type { GameCountry } from "./countries.js";
+
+export type RumCountryCode = GameCountry;
 
 export type RumScreenPhase =
   | "home"

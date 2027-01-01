@@ -5,7 +5,9 @@
  */
 
 import { Info, RotateCcw, Sparkles, TrendingUp, TriangleAlert, Users, WifiOff } from "lucide";
+import { COUNTRY_REGISTRY, getCountryDescriptor } from "@/data/countryRegistry";
 import { getLocale, getLocaleDir, type TranslationKey, t } from "@/i18n";
+import { DEFAULT_COUNTRY_CODE } from "@/types";
 import type { NameInsights } from "../../../data/nameInsights";
 import { el, formatNumber, icon } from "../../dom";
 import { buildTrendChart } from "./trendChart";
@@ -75,17 +77,23 @@ function renderTextWithLtrToken(text: string, token: string): (string | HTMLElem
  * Exported for direct unit testing as well as internal use by `createNameInsightsCard`.
  */
 export function buildNameInsightsBody(insights: NameInsights): HTMLElement {
-  const isUs = insights.country === "US" || insights.attribution?.metricKind === "births";
+  const birthsCountry =
+    Object.values(COUNTRY_REGISTRY).find((d) => d.insights.metricKind === "births")?.code ??
+    DEFAULT_COUNTRY_CODE;
+  const resolvedCountry =
+    insights.country ??
+    (insights.attribution?.metricKind === "births" ? birthsCountry : DEFAULT_COUNTRY_CODE);
+  const insightsDescriptor = getCountryDescriptor(resolvedCountry).insights;
+  const isUs =
+    insights.attribution?.metricKind === "births" || insightsDescriptor.metricKind === "births";
   const locale = getLocale();
   const dir = getLocaleDir(locale);
   const yearRange =
     insights.attribution?.yearRange ??
     (insights.decades.length > 0
       ? `${insights.decades[0]?.startYear}–${insights.decades[insights.decades.length - 1]?.endYear}`
-      : isUs
-        ? "1880–2025"
-        : "1949–2024");
-  const shortSource = `${t(isUs ? "iUsN" : "iIlN")} (${yearRange})`;
+      : insightsDescriptor.yearRange);
+  const shortSource = `${t(insightsDescriptor.shortNameKey)} (${yearRange})`;
 
   const genderTotal = insights.gender.male + insights.gender.female;
   const maleShare = formatSharePct(insights.gender.male, genderTotal);
