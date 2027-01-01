@@ -1002,8 +1002,6 @@ export function mountNamesisApp(
             clearHostSession();
           }
         },
-        onExploreNames: () =>
-          modalLaunchers.openNameExplorerModal({ country: selectedHomeCountry }),
         onInstallClick: modalLaunchers.handleInstallAction,
         onOpenPrivacyNotice: modalLaunchers.openPrivacyNoticeModal,
       },

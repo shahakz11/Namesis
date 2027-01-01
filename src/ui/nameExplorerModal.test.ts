@@ -752,11 +752,10 @@ describe("Daily Summary clickable answers and Home/Header integration", () => {
       const homeExploreBtn = root.querySelector<HTMLButtonElement>("#btn-home-explore-names");
       expect(headerExploreBtn).not.toBeNull();
       expect(headerExploreBtn?.hidden).toBe(false);
-      expect(homeExploreBtn).not.toBeNull();
-      expect(homeExploreBtn?.hidden).toBe(false);
+      expect(homeExploreBtn).toBeNull();
 
-      // Opening from Home button launches Name Explorer modal
-      homeExploreBtn?.click();
+      // Opening from header button launches Name Explorer modal
+      headerExploreBtn?.click();
       await flushMicrotasks();
       const explorerDialog = root.querySelector<HTMLDialogElement>("#name-explorer-modal");
       expect(explorerDialog).not.toBeNull();

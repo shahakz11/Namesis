@@ -18,7 +18,7 @@ test.describe("Name Explorer, seeded Solo challenges, and Untimed Solo E2E", () 
   }) => {
     await page.goto("/?lang=en", { waitUntil: "domcontentloaded" });
 
-    const exploreBtn = page.locator("#btn-home-explore-names");
+    const exploreBtn = page.locator("#btn-explore-names");
     await expect(exploreBtn).toBeVisible();
     await exploreBtn.click();
 

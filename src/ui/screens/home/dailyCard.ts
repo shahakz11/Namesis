@@ -300,8 +300,8 @@ export function createHomeDailyCard(options: HomeDailyCardOptions): HomeDailyCar
       {
         id: "btn-daily-challenge",
         className: isCompleted
-          ? "w-full min-h-[48px] rounded-2xl bg-emerald-700 hover:bg-emerald-800 border border-emerald-300/40 text-white font-black text-sm sm:text-base px-5 inline-flex items-center justify-center gap-2 transition"
-          : "w-full min-h-[48px] rounded-2xl btn-daily-glow text-slate-950 font-black text-sm sm:text-base px-5 inline-flex items-center justify-center gap-2",
+          ? "w-full sm:flex-1 min-h-[48px] rounded-2xl bg-emerald-700 hover:bg-emerald-800 border border-emerald-300/40 text-white font-black text-sm sm:text-base px-5 inline-flex items-center justify-center gap-2 transition"
+          : "w-full sm:flex-1 min-h-[48px] rounded-2xl btn-daily-glow text-slate-950 font-black text-sm sm:text-base px-5 inline-flex items-center justify-center gap-2",
         attrs: { type: "button" },
         dataset: {
           dailyState: isCompleted ? "completed" : isInProgress ? "in_progress" : "unplayed",
@@ -333,7 +333,7 @@ export function createHomeDailyCard(options: HomeDailyCardOptions): HomeDailyCar
       {
         id: "btn-daily-hub",
         className:
-          "w-full min-h-[44px] rounded-2xl bg-slate-900/70 hover:bg-slate-800/85 border border-amber-400/25 hover:border-amber-400/45 text-slate-100 font-bold text-xs sm:text-sm px-4 inline-flex items-center justify-center gap-2 transition",
+          "w-full sm:w-auto sm:shrink-0 sm:whitespace-nowrap min-h-[44px] sm:min-h-[48px] rounded-2xl bg-slate-900/70 hover:bg-slate-800/85 border border-amber-400/25 hover:border-amber-400/45 text-slate-100 font-bold text-xs sm:text-sm px-4 sm:px-5 inline-flex items-center justify-center gap-2 transition",
         attrs: { type: "button" },
         on: {
           click: () => {
@@ -415,7 +415,7 @@ export function createHomeDailyCard(options: HomeDailyCardOptions): HomeDailyCar
       "section",
       {
         id: "home-daily-card",
-        className: "glass-card-daily rounded-3xl p-4 sm:p-5 flex flex-col gap-3",
+        className: "glass-card-daily rounded-3xl p-3.5 sm:p-4 flex flex-col gap-2.5",
         attrs: { "aria-label": t("home.dailyAria", { number: dailyState.puzzleNumber }) },
         dataset: {
           dailyDateKey: dailyState.dateKey,
@@ -451,7 +451,17 @@ export function createHomeDailyCard(options: HomeDailyCardOptions): HomeDailyCar
       ),
       dailyMiddleContent,
       archiveResumeStrip,
-      el("div", { className: "flex flex-col gap-2" }, dailyCtaBtn, dailyHubBtn, discardDailyBtn),
+      el(
+        "div",
+        { className: "flex flex-col gap-1.5" },
+        el(
+          "div",
+          { className: "flex flex-col sm:flex-row items-stretch gap-2 sm:gap-2.5" },
+          dailyCtaBtn,
+          dailyHubBtn,
+        ),
+        discardDailyBtn,
+      ),
     );
   }
 
