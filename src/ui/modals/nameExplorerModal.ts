@@ -32,6 +32,7 @@ import {
   type NameInsightsCardHandle,
 } from "../components/nameInsights/nameInsightsCard";
 import {
+  buttonLabelWithSrContext,
   decorativeSeparator,
   el,
   formatNumber,
@@ -286,7 +287,6 @@ export function openNameExplorerModal(
         "min-h-[44px] min-w-[44px] px-3.5 rounded-xl bg-slate-900/85 hover:bg-slate-800 border border-amber-400/35 hover:border-amber-400/60 text-slate-100 font-bold text-xs sm:text-sm inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 transition disabled:opacity-50 disabled:cursor-not-allowed",
       attrs: {
         type: "button",
-        "aria-label": t("modals.explorer.surpriseAria"),
       },
       on: {
         click: () => {
@@ -295,7 +295,10 @@ export function openNameExplorerModal(
       },
     },
     icon(Sparkles, "w-4 h-4 text-amber-300 shrink-0"),
-    el("span", { text: t("modals.explorer.surpriseBtn") }),
+    buttonLabelWithSrContext(
+      t("modals.explorer.surpriseBtn"),
+      t("modals.explorer.surpriseSrSuffix"),
+    ),
   );
 
   const searchRow = el(

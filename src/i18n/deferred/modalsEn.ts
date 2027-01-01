@@ -231,7 +231,7 @@ export const deferredModalsEn = {
   "modals.explorer.searchPlaceholderCa": "Search a Canadian name (e.g. William, Chloé)...",
   "modals.explorer.searchPlaceholderIe": "Search an Irish name (e.g. Seán, Siobhán)...",
   "modals.explorer.surpriseBtn": "Surprise me",
-  "modals.explorer.surpriseAria": "Pick a random name from the dataset",
+  "modals.explorer.surpriseSrSuffix": ", pick a random name from the dataset",
   "modals.explorer.suggestionsAria": "Name suggestions",
   "modals.explorer.loadingDataset": "Loading names dataset...",
   "modals.explorer.datasetError":

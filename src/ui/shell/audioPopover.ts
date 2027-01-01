@@ -218,7 +218,6 @@ export function createAudioPopover(deps: AudioPopoverDeps): AudioPopoverControll
     const muteAllLabel = t("nav.audioMuteAll");
     syncToggleButton(audioMuteAllBtn, {
       pressed: effectivelySilent,
-      ariaLabel: muteAllLabel,
       title: effectivelySilent ? t("nav.unmuteTitle") : t("nav.muteTitle"),
     });
     audioMuteAllBtn.className = `${AUDIO_MUTE_BTN_BASE} ${

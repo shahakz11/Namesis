@@ -41,6 +41,7 @@ import {
   TRANSFER_ARMED_ROW_CLASS,
 } from "../../components/transferHostButton";
 import {
+  buttonLabelWithSrContext,
   decorativeIcon,
   el,
   icon,
@@ -884,18 +885,15 @@ export function createPlayerRoster(options: PlayerRosterOptions): PlayerRosterHa
                 {
                   className:
                     "min-h-[44px] px-3.5 rounded-xl bg-amber-500/15 hover:bg-amber-500/25 border border-amber-400/40 text-amber-200 hover:text-amber-100 text-xs font-bold inline-flex items-center justify-center gap-1.5 transition-colors active:scale-95 whitespace-nowrap",
-                  attrs: {
-                    type: "button",
-                    "aria-label": t("lobby.hostSafeNameAria", { nickname: player.nickname }),
-                  },
-                  dataset: {
-                    hostSafeNameBtn: "true",
-                    hostSafeNamePlayerId: player.id,
-                  },
+                  attrs: { type: "button" },
+                  dataset: { hostSafeNameBtn: "true", hostSafeNamePlayerId: player.id },
                   on: { click: applyHostSafeName },
                 },
                 icon(Sparkles, "w-3.5 h-3.5 shrink-0"),
-                el("span", { text: t("lobby.hostSafeNameBtn") }),
+                buttonLabelWithSrContext(
+                  t("lobby.hostSafeNameBtn"),
+                  t("lobby.hostSafeNameSrSuffix", { nickname: player.nickname }),
+                ),
               )
             : null;
 
@@ -996,13 +994,8 @@ export function createPlayerRoster(options: PlayerRosterOptions): PlayerRosterHa
                 {
                   className:
                     "min-h-[36px] px-2.5 rounded-xl bg-slate-800/90 hover:bg-slate-700/90 border border-slate-600/70 text-slate-100 text-xs font-bold inline-flex items-center gap-1 transition shrink-0",
-                  attrs: {
-                    type: "button",
-                    "aria-label": t("lobby.teamSwitchAria", { nickname: player.nickname }),
-                  },
-                  dataset: {
-                    teamSwitchPlayerId: player.id,
-                  },
+                  attrs: { type: "button" },
+                  dataset: { teamSwitchPlayerId: player.id },
                   on: {
                     click: () => {
                       const nextTeamId = getNextTeamId(room, player.teamId);
@@ -1013,7 +1006,10 @@ export function createPlayerRoster(options: PlayerRosterOptions): PlayerRosterHa
                   },
                 },
                 icon(ArrowLeftRight, "w-3.5 h-3.5 shrink-0"),
-                el("span", { text: t("lobby.teamSwitch") }),
+                buttonLabelWithSrContext(
+                  t("lobby.teamSwitch"),
+                  t("lobby.teamSwitchSrSuffix", { nickname: player.nickname }),
+                ),
               )
             : null;
 
@@ -1387,17 +1383,11 @@ export function createPlayerRoster(options: PlayerRosterOptions): PlayerRosterHa
           id: "btn-auto-balance-teams",
           className:
             "min-h-[36px] px-3 rounded-xl bg-indigo-500/20 hover:bg-indigo-500/30 border border-indigo-400/40 text-indigo-100 text-xs font-bold inline-flex items-center gap-1.5 transition shrink-0",
-          attrs: {
-            type: "button",
-            "aria-label": t("lobby.teamAutoBalanceAria"),
-            hidden: initialRoom.settings.teamMode !== true,
-          },
-          on: {
-            click: () => onAutoBalanceTeams(),
-          },
+          attrs: { type: "button", hidden: initialRoom.settings.teamMode !== true },
+          on: { click: () => onAutoBalanceTeams() },
         },
         icon(Shuffle, "w-3.5 h-3.5 shrink-0"),
-        el("span", { text: t("lobby.teamAutoBalance") }),
+        buttonLabelWithSrContext(t("lobby.teamAutoBalance"), t("lobby.teamAutoBalanceSrSuffix")),
       );
     }
 

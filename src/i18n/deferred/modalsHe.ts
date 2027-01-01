@@ -224,7 +224,7 @@ export const deferredModalsHe = {
   "modals.explorer.searchPlaceholderCa": "חפשו שם קנדי (למשל: William, Chloé)...",
   "modals.explorer.searchPlaceholderIe": "חפשו שם אירי (למשל: Seán, Siobhán)...",
   "modals.explorer.surpriseBtn": "הפתיעו אותי",
-  "modals.explorer.surpriseAria": "בחירת שם אקראי מהמאגר",
+  "modals.explorer.surpriseSrSuffix": ", בחירת שם אקראי מהמאגר",
   "modals.explorer.suggestionsAria": "הצעות שמות",
   "modals.explorer.loadingDataset": "טוען מאגר שמות...",
   "modals.explorer.datasetError": "לא הצלחנו לטעון את מאגר השמות. בדקו את החיבור ונסו שוב.",
