@@ -906,13 +906,13 @@ function offlinePackManifestPlugin(): Plugin {
       });
 
       const swOfflinePackScript = [
-        "// Purge legacy duplicate offline-pack and v1 dataset cache buckets when a new service worker activates.",
+        "// Purge legacy duplicate offline-pack, v1 dataset, and Google Fonts cache buckets when a new service worker activates.",
         'self.addEventListener("activate", (event) => {',
         "  event.waitUntil(",
         "    caches.keys().then((cacheNames) =>",
         "      Promise.all(",
         "        cacheNames",
-        `          .filter((name) => name.startsWith(${JSON.stringify(OFFLINE_PACK_CACHE_PREFIX)}) || /^namesis-names-db-[a-z0-9-]+-v1$/.test(name) || name === "namesis-name-insights-shards-v1")`,
+        `          .filter((name) => name.startsWith(${JSON.stringify(OFFLINE_PACK_CACHE_PREFIX)}) || /^namesis-names-db-[a-z0-9-]+-v1$/.test(name) || name === "namesis-name-insights-shards-v1" || name === "namesis-google-fonts-stylesheets-v1" || name === "namesis-google-fonts-webfonts-v1")`,
         "          .map((name) => caches.delete(name)),",
         "      ),",
         "    ),",
@@ -1060,7 +1060,7 @@ export default defineConfig({
             ...buildCountryInsightsWorkboxRuntimeCaching(COUNTRY_DATASET_LIST),
             ...buildCountryWorkboxRuntimeCaching(COUNTRY_DATASET_LIST),
             {
-              urlPattern: /\/assets\/[^/]+\.(?:js|css)$/i,
+              urlPattern: /\/assets\/[^/]+\.(?:js|css|woff2)$/i,
               handler: "CacheFirst",
               options: {
                 cacheName: "namesis-lazy-assets-v1",
@@ -1081,34 +1081,6 @@ export default defineConfig({
                 expiration: {
                   maxEntries: 8,
                   maxAgeSeconds: 2_592_000,
-                },
-                cacheableResponse: {
-                  statuses: [0, 200],
-                },
-              },
-            },
-            {
-              urlPattern: /^https:\/\/fonts\.googleapis\.com\/.*/i,
-              handler: "StaleWhileRevalidate",
-              options: {
-                cacheName: "namesis-google-fonts-stylesheets-v1",
-                expiration: {
-                  maxEntries: 8,
-                  maxAgeSeconds: 2_592_000,
-                },
-                cacheableResponse: {
-                  statuses: [0, 200],
-                },
-              },
-            },
-            {
-              urlPattern: /^https:\/\/fonts\.gstatic\.com\/.*/i,
-              handler: "CacheFirst",
-              options: {
-                cacheName: "namesis-google-fonts-webfonts-v1",
-                expiration: {
-                  maxEntries: 16,
-                  maxAgeSeconds: 31_536_000,
                 },
                 cacheableResponse: {
                   statuses: [0, 200],

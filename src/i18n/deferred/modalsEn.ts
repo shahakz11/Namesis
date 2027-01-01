@@ -268,9 +268,9 @@ export const deferredModalsEn = {
   "modals.privacy.telemetryBrowserSignalBadge": "Browser privacy signal active",
   "modals.privacy.telemetryStatusOn": "On",
   "modals.privacy.telemetryStatusOff": "Off",
-  "modals.privacy.fontsTitle": "Fonts & External Requests",
+  "modals.privacy.fontsTitle": "Self-Hosted Fonts",
   "modals.privacy.fontsBody":
-    "The page loads typography (Rubik and Heebo) from Google Fonts (fonts.googleapis.com and fonts.gstatic.com). When loading fonts, your browser sends standard HTTP request metadata such as IP address and user-agent to Google.",
+    "The page serves the Rubik typeface directly from the Namesis origin as self-hosted assets with no third-party font CDN requests, so your browser does not send IP address or user-agent metadata to external font providers.",
   "modals.privacy.clearTitle": "How to Clear Your Data",
   "modals.privacy.clearBody":
     "You can remove all locally stored Namesis data at any time through your browser's site data or storage settings for this site, or by removing the installed PWA from your device.",

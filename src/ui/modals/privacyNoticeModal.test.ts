@@ -140,7 +140,9 @@ describe("Privacy & Data Notice modal and in-app triggers", () => {
     expect(handleHe.element.textContent).toContain("/api/room");
     expect(handleHe.element.textContent).toContain("/api/telemetry");
     expect(handleHe.element.textContent).toContain("/api/rum");
-    expect(handleHe.element.textContent).toContain("Google Fonts");
+    expect(handleHe.element.textContent).toContain("Rubik");
+    expect(handleHe.element.textContent).not.toContain("fonts.googleapis.com");
+    expect(handleHe.element.textContent).not.toContain("fonts.gstatic.com");
     expect(handleHe.element.textContent).toContain("קנדה");
     expect(handleHe.element.textContent).toContain("אירלנד");
     expect(

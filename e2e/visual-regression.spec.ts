@@ -289,15 +289,6 @@ async function prepareDeterministicPage(page: Page, options: PreparePageOptions)
       return;
     }
 
-    if (url.startsWith("https://fonts.googleapis.com/")) {
-      await route.fulfill({
-        status: 200,
-        contentType: "text/css; charset=utf-8",
-        body: "",
-      });
-      return;
-    }
-
     await route.abort("blockedbyclient");
   });
 
@@ -330,15 +321,6 @@ async function prepareDeterministicPage(page: Page, options: PreparePageOptions)
 
 async function waitForVisualStability(page: Page): Promise<void> {
   await page.evaluate(async () => {
-    // Ensure async font stylesheets have finished toggling media or settled with fallback fonts.
-    const fontLinks = Array.from(
-      document.querySelectorAll<HTMLLinkElement>('link[href*="fonts.googleapis.com"]'),
-    );
-    for (const link of fontLinks) {
-      if (link.media === "print") {
-        link.media = "all";
-      }
-    }
     if (document.fonts) {
       await document.fonts.ready;
     }

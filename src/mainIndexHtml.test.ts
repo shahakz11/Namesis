@@ -18,13 +18,10 @@ describe("index.html async fonts, pre-paint localization, noscript, and PWA meta
     readFileSync(resolve(process.cwd(), "public/manifest.webmanifest"), "utf8"),
   ) as Record<string, unknown>;
 
-  it("loads Google Fonts Rubik asynchronously with media=print swap and noscript fallback", () => {
-    expect(indexHtml).toMatch(
-      /<link[^>]*href="https:\/\/fonts\.googleapis\.com\/css2\?family=Rubik[^"]*"[^>]*rel="stylesheet"[^>]*media="print"[^>]*onload="this\.media='all'"/,
-    );
-    expect(indexHtml).toMatch(
-      /<noscript>[\s\S]*?<link[^>]*href="https:\/\/fonts\.googleapis\.com\/css2\?family=Rubik[^"]*"[^>]*rel="stylesheet"/,
-    );
+  it("removes all Google Fonts references while keeping Rubik in the boot font stack", () => {
+    expect(indexHtml).not.toContain("fonts.googleapis.com");
+    expect(indexHtml).not.toContain("fonts.gstatic.com");
+    expect(indexHtml).toContain('font-family: "Rubik"');
   });
 
   it("includes an ES5-safe pre-paint locale script before #namesis-boot-styles exposing window.__NAMESIS_LOCALE__", () => {

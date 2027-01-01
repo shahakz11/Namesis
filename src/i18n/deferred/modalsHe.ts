@@ -260,9 +260,9 @@ export const deferredModalsHe = {
   "modals.privacy.telemetryBrowserSignalBadge": "אות פרטיות דפדפן פעיל",
   "modals.privacy.telemetryStatusOn": "פעיל",
   "modals.privacy.telemetryStatusOff": "כבוי",
-  "modals.privacy.fontsTitle": "גופנים ובקשות חיצוניות",
+  "modals.privacy.fontsTitle": "גופנים באירוח עצמי",
   "modals.privacy.fontsBody":
-    "האפליקציה טוענת גופנים (Rubik ו-Heebo) מ-Google Fonts (fonts.googleapis.com ו-fonts.gstatic.com). בעת טעינת הגופנים, הדפדפן שולח ל-Google פרטי בקשת HTTP שגרתיים כגון כתובת IP וזיהוי דפדפן.",
+    "האפליקציה טוענת את הגופן Rubik באירוח עצמי ישירות מדומיין Namesis ללא פניות לשירותי גופנים חיצוניים של צד שלישי, כך שהדפדפן אינו שולח כתובת IP או פרטי מכשיר לספקי גופנים חיצוניים.",
   "modals.privacy.clearTitle": "מחיקת נתונים מקומיים",
   "modals.privacy.clearBody":
     "ניתן למחוק את כל נתוני Namesis השמורים במכשיר בכל עת דרך הגדרות הדפדפן (ניקוי נתוני אתר / אחסון מקומי עבור הדומיין) או על ידי הסרת אפליקציית ה-PWA מהמכשיר.",

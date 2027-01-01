@@ -355,9 +355,6 @@ test.describe("Offline PWA reload E2E", () => {
         if (isOffline && /\/assets\/nameInsights(?:Card)?-[^/]+\.js$/i.test(locationUrl)) {
           return;
         }
-        if (isOffline && /^https:\/\/fonts\.(?:googleapis|gstatic)\.com\//i.test(locationUrl)) {
-          return;
-        }
         if (isOffline && /\/assets\/canvas-confetti-[^/]+\.js$/i.test(locationUrl)) {
           return;
         }
@@ -445,6 +442,9 @@ test.describe("Offline PWA reload E2E", () => {
       const lazyAssetsUrls = cacheSnapshot["namesis-lazy-assets-v1"] ?? [];
       expect(lazyAssetsUrls.length).toBeGreaterThan(0);
       expect(lazyAssetsUrls.some((pathname) => /\/assets\/[^/]+\.js$/i.test(pathname))).toBe(true);
+      expect(
+        lazyAssetsUrls.some((pathname) => /\/assets\/rubik-[^/]+\.woff2$/i.test(pathname)),
+      ).toBe(true);
 
       // 5. Switch browser context offline and execute a full page reload
       isOffline = true;
@@ -634,9 +634,6 @@ test.describe("Offline PWA reload E2E", () => {
       const text = message.text();
       const locationUrl = message.location().url;
       if (text.startsWith("Failed to load resource:")) {
-        if (isOffline && /^https:\/\/fonts\.(?:googleapis|gstatic)\.com\//i.test(locationUrl)) {
-          return;
-        }
         if (isOffline && /\/api\/telemetry(?:[?#]|$)/.test(locationUrl)) {
           return;
         }
