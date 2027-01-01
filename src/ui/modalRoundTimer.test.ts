@@ -2,7 +2,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { resetI18nForTests, setLocale } from "@/i18n";
 import { getActiveAnnouncerElement } from "./announcer";
 import { mountNamesisApp } from "./app";
+import { privacyNoticeModalLoader } from "./loaders/componentLoaders";
+import { sessionControllerLoader } from "./loaders/sessionLoaders";
 import { openHostShortcutsModal, openHowToPlayModal } from "./modals";
+import type { SessionController } from "./sessionController";
 import type { ActiveRoundTimerState } from "./sessionTypes";
 
 vi.mock("qrcode", () => ({
@@ -177,6 +180,28 @@ describe("Auto-pause Solo rounds and live modal timer strip (integration)", () =
 
     expect(root.querySelector("#inp-guess")).not.toBeNull();
     expect(root.querySelector("#timer-seconds")).not.toBeNull();
+  }
+
+  async function enterUntimedSoloInputPhase(): Promise<void> {
+    unmount = mountNamesisApp(root);
+    await flushMicrotasks();
+
+    root.querySelector<HTMLButtonElement>("#btn-solo-quick-play")?.click();
+    await flushMicrotasks();
+
+    const untimedRadio = root.querySelector<HTMLInputElement>(
+      'input[name="lobby-timer"][value="0"]',
+    );
+    expect(untimedRadio).not.toBeNull();
+    untimedRadio?.click();
+    await flushMicrotasks();
+
+    root.querySelector<HTMLButtonElement>("#btn-start-game")?.click();
+    await flushMicrotasks();
+    await advanceFakeTime(3_500);
+
+    expect(root.querySelector("#inp-guess")).not.toBeNull();
+    expect(root.querySelector('#timer-pill[data-untimed="true"]')).not.toBeNull();
   }
 
   async function enterDailyInputPhase(): Promise<void> {
@@ -431,5 +456,156 @@ describe("Auto-pause Solo rounds and live modal timer strip (integration)", () =
       unmount = null;
     }).not.toThrow();
     await advanceFakeTime(2_000);
+  });
+
+  it("omits the timer subbar and starts zero polling intervals across How to Play, Privacy Notice, and Keyboard Shortcuts during Untimed Solo rounds", async () => {
+    await privacyNoticeModalLoader.load();
+    await enterUntimedSoloInputPhase();
+
+    const setIntervalSpy = vi.spyOn(window, "setInterval");
+    try {
+      // 1. How to Play modal
+      root.querySelector<HTMLButtonElement>("#btn-how-to-play")?.click();
+      await flushMicrotasks();
+
+      const htpDialog = root.querySelector<HTMLDialogElement>("#modal-how-to-play");
+      expect(htpDialog).not.toBeNull();
+      expect(htpDialog?.querySelector("#modal-round-timer-strip")).toBeNull();
+      expect(setIntervalSpy).not.toHaveBeenCalled();
+      expect(root.querySelector<HTMLElement>("#paused-banner")?.hidden ?? true).toBe(true);
+      expect(getActiveAnnouncerElement()?.textContent ?? "").not.toContain("Round paused");
+      expect(root.querySelector('#timer-pill[data-untimed="true"]')).not.toBeNull();
+
+      // 2. Switch from How to Play -> Privacy Notice modal
+      htpDialog?.querySelector<HTMLButtonElement>("#btn-htp-privacy")?.click();
+      await flushMicrotasks();
+
+      const privacyDialog = root.querySelector<HTMLDialogElement>("#modal-privacy-notice");
+      expect(privacyDialog).not.toBeNull();
+      expect(privacyDialog?.querySelector("#modal-round-timer-strip")).toBeNull();
+      expect(setIntervalSpy).not.toHaveBeenCalled();
+      expect(root.querySelector<HTMLElement>("#paused-banner")?.hidden ?? true).toBe(true);
+
+      // 3. Switch locale while modal is open -> preserves clean untimed state
+      await setLocale("he");
+      await flushMicrotasks();
+
+      const reopenedPrivacyDialog = root.querySelector<HTMLDialogElement>("#modal-privacy-notice");
+      expect(reopenedPrivacyDialog).not.toBeNull();
+      expect(reopenedPrivacyDialog?.querySelector("#modal-round-timer-strip")).toBeNull();
+      expect(setIntervalSpy).not.toHaveBeenCalled();
+      expect(root.querySelector<HTMLElement>("#paused-banner")?.hidden ?? true).toBe(true);
+
+      reopenedPrivacyDialog?.querySelector<HTMLButtonElement>(".namesis-dialog-close-btn")?.click();
+      await flushMicrotasks();
+      expect(root.querySelector("#modal-privacy-notice")).toBeNull();
+      expect(root.querySelector('#timer-pill[data-untimed="true"]')).not.toBeNull();
+
+      // 4. Keyboard Shortcuts modal
+      await setLocale("en");
+      await flushMicrotasks();
+      root.querySelector<HTMLButtonElement>("#btn-host-shortcuts")?.click();
+      await flushMicrotasks();
+
+      const shortcutsDialog = root.querySelector<HTMLDialogElement>("#host-shortcuts-dialog");
+      expect(shortcutsDialog).not.toBeNull();
+      expect(shortcutsDialog?.querySelector("#modal-round-timer-strip")).toBeNull();
+      expect(setIntervalSpy).not.toHaveBeenCalled();
+      expect(root.querySelector<HTMLElement>("#paused-banner")?.hidden ?? true).toBe(true);
+
+      shortcutsDialog?.querySelector<HTMLButtonElement>(".namesis-dialog-close-btn")?.click();
+      await flushMicrotasks();
+      expect(root.querySelector("#host-shortcuts-dialog")).toBeNull();
+      expect(root.querySelector('#timer-pill[data-untimed="true"]')).not.toBeNull();
+    } finally {
+      setIntervalSpy.mockRestore();
+    }
+  });
+
+  it("returns null from getActiveRoundTimerState for Untimed Solo and returns timer state for timed Solo, Daily Challenge, and Multiplayer rounds", async () => {
+    const loadedModule = sessionControllerLoader.get();
+    expect(loadedModule).not.toBeNull();
+    if (!loadedModule) return;
+
+    const captured: { controller: SessionController | null } = { controller: null };
+    const originalCreate = loadedModule.createSessionController;
+    const loaderSpy = vi.spyOn(sessionControllerLoader, "get").mockImplementation(() => ({
+      ...loadedModule,
+      createSessionController: (shell) => {
+        const controller = originalCreate(shell);
+        captured.controller = controller;
+        return controller;
+      },
+    }));
+
+    const resetMountedApp = (): void => {
+      unmount?.();
+      unmount = null;
+      captured.controller = null;
+      window.localStorage.clear();
+      window.history.replaceState({}, "", "/");
+    };
+
+    try {
+      // Untimed Solo -> null timer state and no-op pause
+      await enterUntimedSoloInputPhase();
+      expect(captured.controller).not.toBeNull();
+      expect(captured.controller?.getActiveRoundTimerState()).toBeNull();
+      expect(captured.controller?.pauseSoloRoundForModal()).toBe(false);
+      resetMountedApp();
+
+      // Timed Solo -> active Solo timer state
+      await enterSoloInputPhase();
+      const timedSoloState = captured.controller?.getActiveRoundTimerState();
+      expect(timedSoloState).toMatchObject({
+        phase: "input",
+        isPaused: false,
+        isFinalizing: false,
+        isSoloSession: true,
+        isDailyChallenge: false,
+        role: "host",
+      });
+      expect(timedSoloState?.totalDurationMs).toBeGreaterThan(0);
+      resetMountedApp();
+
+      // Daily Challenge -> active Daily timer state
+      await enterDailyInputPhase();
+      const dailyState = captured.controller?.getActiveRoundTimerState();
+      expect(dailyState).toMatchObject({
+        phase: "input",
+        isPaused: false,
+        isFinalizing: false,
+        isDailyChallenge: true,
+        role: "host",
+      });
+      expect(dailyState?.totalDurationMs).toBeGreaterThan(0);
+      resetMountedApp();
+
+      // Multiplayer -> active Multiplayer timer state
+      unmount = mountNamesisApp(root);
+      await flushMicrotasks();
+      root.querySelector<HTMLButtonElement>("#btn-create-room")?.click();
+      await flushMicrotasks();
+      root.querySelector<HTMLButtonElement>("#btn-add-bot")?.click();
+      await flushMicrotasks();
+      root.querySelector<HTMLButtonElement>("#btn-add-bot")?.click();
+      await flushMicrotasks();
+      root.querySelector<HTMLButtonElement>("#btn-start-game")?.click();
+      await flushMicrotasks();
+      await advanceFakeTime(3_500);
+
+      const mpState = captured.controller?.getActiveRoundTimerState();
+      expect(mpState).toMatchObject({
+        phase: "input",
+        isPaused: false,
+        isFinalizing: false,
+        isSoloSession: false,
+        isDailyChallenge: false,
+        role: "host",
+      });
+      expect(mpState?.totalDurationMs).toBeGreaterThan(0);
+    } finally {
+      loaderSpy.mockRestore();
+    }
   });
 });
