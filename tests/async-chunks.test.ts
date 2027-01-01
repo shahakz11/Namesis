@@ -739,6 +739,7 @@ describe("async chunk loaders and race-free guards", () => {
       lastBroadcastRoom = structuredClone(nextRoom);
     });
 
+    vi.spyOn(clientTransportLoader, "prefetch").mockImplementation(() => {});
     vi.spyOn(clientTransportLoader, "load").mockResolvedValue({
       ...clientTransport,
       createClientTransport: ((callbacks) => {

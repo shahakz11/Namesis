@@ -43,6 +43,7 @@ import {
   hostTransportLoader,
   inputScreenLoader,
   lobbyScreenLoader,
+  peerJsLoader,
   podiumScreenLoader,
   resultsScreenLoader,
 } from "./loaders/screenLoaders";
@@ -152,6 +153,7 @@ export function resetLoadedDeferredModules(): void {
   hostTransportLoader.reset();
   hostTransportBridgeLoader.reset();
   clientTransportLoader.reset();
+  peerJsLoader.reset();
   avatarPickerLoader.reset();
   nameInsightsCardLoader.reset();
   nameInsightsDataLoader.reset();

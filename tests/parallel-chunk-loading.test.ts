@@ -30,6 +30,7 @@ import * as hostTransportBridge from "@/ui/hostTransportBridge";
 import { registerLoadedDeferredModules, resetLoadedDeferredModules } from "@/ui/lazyModules";
 import { nameInsightsCardLoader } from "@/ui/loaders/componentLoaders";
 import {
+  botsLoader,
   constraintsLoader,
   dailyEngineLoader,
   databaseLoader,
@@ -38,10 +39,13 @@ import {
   scoringLoader,
 } from "@/ui/loaders/engineLoaders";
 import {
+  clientTransportLoader,
+  countdownScreenLoader,
   hostTransportBridgeLoader,
   hostTransportLoader,
   inputScreenLoader,
   lobbyScreenLoader,
+  peerJsLoader,
   resultsScreenLoader,
 } from "@/ui/loaders/screenLoaders";
 import { sessionControllerLoader } from "@/ui/loaders/sessionLoaders";
@@ -564,6 +568,286 @@ describe("parallel dynamic import loading", () => {
     });
 
     view.dispose?.();
+  });
+
+  it("dispatches Solo Quick Play mode chunks and active country DB in parallel while sessionControllerLoader is pending", async () => {
+    window.history.replaceState({}, "", "/?country=US");
+    const deferredController = createDeferred<typeof sessionController>();
+    const loadCountryDbSpy = vi.fn(() => createDeferred<database.NameDatabase>().promise);
+    vi.spyOn(sessionControllerLoader, "load").mockReturnValue(deferredController.promise);
+    const roomPrefetchSpy = vi.spyOn(roomEngineLoader, "prefetch").mockImplementation(() => {});
+    const constraintsPrefetchSpy = vi
+      .spyOn(constraintsLoader, "prefetch")
+      .mockImplementation(() => {});
+    const botsPrefetchSpy = vi.spyOn(botsLoader, "prefetch").mockImplementation(() => {});
+    const scoringPrefetchSpy = vi.spyOn(scoringLoader, "prefetch").mockImplementation(() => {});
+    const lobbyPrefetchSpy = vi.spyOn(lobbyScreenLoader, "prefetch").mockImplementation(() => {});
+    const hostTransportPrefetchSpy = vi
+      .spyOn(hostTransportLoader, "prefetch")
+      .mockImplementation(() => {});
+    const peerPrefetchSpy = vi.spyOn(peerJsLoader, "prefetch").mockImplementation(() => {});
+    const dbLoadSpy = vi.spyOn(databaseLoader, "load").mockResolvedValue({
+      ...database,
+      loadNameDatabaseForCountry: loadCountryDbSpy,
+    });
+
+    const dispose = mountNamesisApp(root);
+    root.querySelector<HTMLButtonElement>("#btn-solo-quick-play")?.click();
+
+    expect(roomPrefetchSpy).toHaveBeenCalledTimes(1);
+    expect(constraintsPrefetchSpy).toHaveBeenCalledTimes(1);
+    expect(botsPrefetchSpy).toHaveBeenCalledTimes(1);
+    expect(scoringPrefetchSpy).toHaveBeenCalledTimes(1);
+    expect(lobbyPrefetchSpy).toHaveBeenCalledTimes(1);
+    expect(dbLoadSpy).toHaveBeenCalledTimes(1);
+    expect(hostTransportPrefetchSpy).not.toHaveBeenCalled();
+    expect(peerPrefetchSpy).not.toHaveBeenCalled();
+
+    await flushMicrotasks();
+    expect(loadCountryDbSpy).toHaveBeenCalledWith("US");
+
+    dispose();
+  });
+
+  it("dispatches Daily Challenge mode chunks, countdown/input screens, and target country DB while sessionControllerLoader is pending", async () => {
+    dailyChallengeBannerLoaderRegister();
+    const deferredController = createDeferred<typeof sessionController>();
+    const loadCountryDbSpy = vi.fn(() => createDeferred<database.NameDatabase>().promise);
+    vi.spyOn(sessionControllerLoader, "load").mockReturnValue(deferredController.promise);
+    const roomPrefetchSpy = vi.spyOn(roomEngineLoader, "prefetch").mockImplementation(() => {});
+    const constraintsPrefetchSpy = vi
+      .spyOn(constraintsLoader, "prefetch")
+      .mockImplementation(() => {});
+    const dailyPrefetchSpy = vi.spyOn(dailyEngineLoader, "prefetch").mockImplementation(() => {});
+    const botsPrefetchSpy = vi.spyOn(botsLoader, "prefetch").mockImplementation(() => {});
+    const scoringPrefetchSpy = vi.spyOn(scoringLoader, "prefetch").mockImplementation(() => {});
+    const countdownPrefetchSpy = vi
+      .spyOn(countdownScreenLoader, "prefetch")
+      .mockImplementation(() => {});
+    const inputPrefetchSpy = vi.spyOn(inputScreenLoader, "prefetch").mockImplementation(() => {});
+    const lobbyPrefetchSpy = vi.spyOn(lobbyScreenLoader, "prefetch").mockImplementation(() => {});
+    const dbLoadSpy = vi.spyOn(databaseLoader, "load").mockResolvedValue({
+      ...database,
+      loadNameDatabaseForCountry: loadCountryDbSpy,
+    });
+
+    const dispose = mountNamesisApp(root);
+    root.querySelector<HTMLButtonElement>("#btn-daily-challenge")?.click();
+
+    expect(roomPrefetchSpy).toHaveBeenCalledTimes(1);
+    expect(constraintsPrefetchSpy).toHaveBeenCalledTimes(1);
+    expect(dailyPrefetchSpy).toHaveBeenCalledTimes(1);
+    expect(botsPrefetchSpy).toHaveBeenCalledTimes(1);
+    expect(scoringPrefetchSpy).toHaveBeenCalledTimes(1);
+    expect(countdownPrefetchSpy).toHaveBeenCalledTimes(1);
+    expect(inputPrefetchSpy).toHaveBeenCalledTimes(1);
+    expect(dbLoadSpy).toHaveBeenCalledTimes(1);
+    expect(lobbyPrefetchSpy).not.toHaveBeenCalled();
+
+    await flushMicrotasks();
+    expect(loadCountryDbSpy).toHaveBeenCalledWith("IL");
+
+    dispose();
+  });
+
+  it("dispatches Host Party engine, screen, transport, DB, and peerjs chunks while sessionControllerLoader is pending", async () => {
+    const deferredController = createDeferred<typeof sessionController>();
+    const loadCountryDbSpy = vi.fn(() => createDeferred<database.NameDatabase>().promise);
+    vi.spyOn(sessionControllerLoader, "load").mockReturnValue(deferredController.promise);
+    const roomPrefetchSpy = vi.spyOn(roomEngineLoader, "prefetch").mockImplementation(() => {});
+    const constraintsPrefetchSpy = vi
+      .spyOn(constraintsLoader, "prefetch")
+      .mockImplementation(() => {});
+    const botsPrefetchSpy = vi.spyOn(botsLoader, "prefetch").mockImplementation(() => {});
+    const scoringPrefetchSpy = vi.spyOn(scoringLoader, "prefetch").mockImplementation(() => {});
+    const lobbyPrefetchSpy = vi.spyOn(lobbyScreenLoader, "prefetch").mockImplementation(() => {});
+    const hostTransportPrefetchSpy = vi
+      .spyOn(hostTransportLoader, "prefetch")
+      .mockImplementation(() => {});
+    const hostBridgePrefetchSpy = vi
+      .spyOn(hostTransportBridgeLoader, "prefetch")
+      .mockImplementation(() => {});
+    const peerPrefetchSpy = vi.spyOn(peerJsLoader, "prefetch").mockImplementation(() => {});
+    const dbLoadSpy = vi.spyOn(databaseLoader, "load").mockResolvedValue({
+      ...database,
+      loadNameDatabaseForCountry: loadCountryDbSpy,
+    });
+
+    const dispose = mountNamesisApp(root);
+    root.querySelector<HTMLButtonElement>("#btn-create-room")?.click();
+
+    expect(roomPrefetchSpy).toHaveBeenCalledTimes(1);
+    expect(constraintsPrefetchSpy).toHaveBeenCalledTimes(1);
+    expect(botsPrefetchSpy).toHaveBeenCalledTimes(1);
+    expect(scoringPrefetchSpy).toHaveBeenCalledTimes(1);
+    expect(lobbyPrefetchSpy).toHaveBeenCalledTimes(1);
+    expect(hostTransportPrefetchSpy).toHaveBeenCalledTimes(1);
+    expect(hostBridgePrefetchSpy).toHaveBeenCalledTimes(1);
+    expect(peerPrefetchSpy).toHaveBeenCalledTimes(1);
+    expect(dbLoadSpy).toHaveBeenCalledTimes(1);
+
+    await flushMicrotasks();
+    expect(loadCountryDbSpy).toHaveBeenCalledWith("IL");
+
+    dispose();
+  });
+
+  it("dispatches Join Party transport, screen, engine, and peerjs chunks while sessionControllerLoader is pending", () => {
+    const deferredController = createDeferred<typeof sessionController>();
+    vi.spyOn(sessionControllerLoader, "load").mockReturnValue(deferredController.promise);
+    const clientTransportPrefetchSpy = vi
+      .spyOn(clientTransportLoader, "prefetch")
+      .mockImplementation(() => {});
+    const hostBridgePrefetchSpy = vi
+      .spyOn(hostTransportBridgeLoader, "prefetch")
+      .mockImplementation(() => {});
+    const lobbyPrefetchSpy = vi.spyOn(lobbyScreenLoader, "prefetch").mockImplementation(() => {});
+    const roomPrefetchSpy = vi.spyOn(roomEngineLoader, "prefetch").mockImplementation(() => {});
+    const peerPrefetchSpy = vi.spyOn(peerJsLoader, "prefetch").mockImplementation(() => {});
+
+    const dispose = mountNamesisApp(root);
+    const roomInput = root.querySelector<HTMLInputElement>("#inp-room");
+    const nickInput = root.querySelector<HTMLInputElement>("#inp-nick");
+    expect(roomInput).not.toBeNull();
+    expect(nickInput).not.toBeNull();
+    if (roomInput) {
+      roomInput.value = "ABCD";
+      roomInput.dispatchEvent(new Event("input", { bubbles: true }));
+    }
+    if (nickInput) {
+      nickInput.value = "דנה";
+      nickInput.dispatchEvent(new Event("input", { bubbles: true }));
+    }
+    root.querySelector<HTMLButtonElement>("#btn-join-room")?.click();
+
+    expect(clientTransportPrefetchSpy).toHaveBeenCalledTimes(1);
+    expect(hostBridgePrefetchSpy).toHaveBeenCalledTimes(1);
+    expect(lobbyPrefetchSpy).toHaveBeenCalledTimes(1);
+    expect(roomPrefetchSpy).toHaveBeenCalledTimes(1);
+    expect(peerPrefetchSpy).toHaveBeenCalledTimes(1);
+
+    dispose();
+  });
+
+  it("warms sessionController, clientTransport, hostTransportBridge, and peerjs on ?room= deep-link mount only when online and Save-Data is off", () => {
+    const sessionPrefetchSpy = vi
+      .spyOn(sessionControllerLoader, "prefetch")
+      .mockImplementation(() => {});
+    const clientTransportPrefetchSpy = vi
+      .spyOn(clientTransportLoader, "prefetch")
+      .mockImplementation(() => {});
+    const hostBridgePrefetchSpy = vi
+      .spyOn(hostTransportBridgeLoader, "prefetch")
+      .mockImplementation(() => {});
+    const peerPrefetchSpy = vi.spyOn(peerJsLoader, "prefetch").mockImplementation(() => {});
+
+    // Online + Save-Data off + ?room=ABCD => warms all 4
+    window.history.replaceState({}, "", "/?room=ABCD");
+    const disposeOnline = mountNamesisApp(root);
+    expect(sessionPrefetchSpy).toHaveBeenCalledTimes(1);
+    expect(clientTransportPrefetchSpy).toHaveBeenCalledTimes(1);
+    expect(hostBridgePrefetchSpy).toHaveBeenCalledTimes(1);
+    expect(peerPrefetchSpy).toHaveBeenCalledTimes(1);
+    disposeOnline();
+
+    sessionPrefetchSpy.mockClear();
+    clientTransportPrefetchSpy.mockClear();
+    hostBridgePrefetchSpy.mockClear();
+    peerPrefetchSpy.mockClear();
+
+    // Offline => skips warming
+    const ownOnlineDescriptor = Object.getOwnPropertyDescriptor(navigator, "onLine");
+    Object.defineProperty(navigator, "onLine", { configurable: true, value: false });
+    try {
+      const disposeOffline = mountNamesisApp(root);
+      expect(sessionPrefetchSpy).not.toHaveBeenCalled();
+      expect(clientTransportPrefetchSpy).not.toHaveBeenCalled();
+      expect(hostBridgePrefetchSpy).not.toHaveBeenCalled();
+      expect(peerPrefetchSpy).not.toHaveBeenCalled();
+      disposeOffline();
+    } finally {
+      if (ownOnlineDescriptor) {
+        Object.defineProperty(navigator, "onLine", ownOnlineDescriptor);
+      } else {
+        delete (navigator as unknown as { onLine?: boolean }).onLine;
+      }
+    }
+
+    // Save-Data enabled => skips warming
+    const connectionDescriptor = Object.getOwnPropertyDescriptor(navigator, "connection");
+    Object.defineProperty(navigator, "connection", {
+      configurable: true,
+      value: { saveData: true },
+    });
+    try {
+      const disposeSaveData = mountNamesisApp(root);
+      expect(sessionPrefetchSpy).not.toHaveBeenCalled();
+      expect(clientTransportPrefetchSpy).not.toHaveBeenCalled();
+      expect(hostBridgePrefetchSpy).not.toHaveBeenCalled();
+      expect(peerPrefetchSpy).not.toHaveBeenCalled();
+      disposeSaveData();
+    } finally {
+      if (connectionDescriptor) {
+        Object.defineProperty(navigator, "connection", connectionDescriptor);
+      } else {
+        delete (navigator as Navigator & { connection?: unknown }).connection;
+      }
+    }
+  });
+
+  it("calls prefetchPeerConstructor alongside lobbyScreenLoader and roomEngineLoader in joinExistingRoom", () => {
+    sessionControllerLoader.register(sessionController);
+    const deferredClientTransport = createDeferred<typeof clientTransport>();
+    const deferredBridge = createDeferred<typeof hostTransportBridge>();
+    vi.spyOn(clientTransportLoader, "load").mockReturnValue(deferredClientTransport.promise);
+    vi.spyOn(hostTransportBridgeLoader, "load").mockReturnValue(deferredBridge.promise);
+    const lobbyPrefetchSpy = vi.spyOn(lobbyScreenLoader, "prefetch").mockImplementation(() => {});
+    const roomPrefetchSpy = vi.spyOn(roomEngineLoader, "prefetch").mockImplementation(() => {});
+    const peerPrefetchSpy = vi
+      .spyOn(protocol, "prefetchPeerConstructor")
+      .mockImplementation(() => {});
+
+    const dispose = mountNamesisApp(root);
+    const roomInput = root.querySelector<HTMLInputElement>("#inp-room");
+    const nickInput = root.querySelector<HTMLInputElement>("#inp-nick");
+    if (roomInput) {
+      roomInput.value = "JOIN1";
+      roomInput.dispatchEvent(new Event("input", { bubbles: true }));
+    }
+    if (nickInput) {
+      nickInput.value = "נועם";
+      nickInput.dispatchEvent(new Event("input", { bubbles: true }));
+    }
+    root.querySelector<HTMLButtonElement>("#btn-join-room")?.click();
+
+    expect(lobbyPrefetchSpy).toHaveBeenCalledTimes(1);
+    expect(roomPrefetchSpy).toHaveBeenCalledTimes(1);
+    expect(peerPrefetchSpy).toHaveBeenCalledTimes(1);
+
+    dispose();
+  });
+
+  it("prefetches countdownScreenLoader and inputScreenLoader in proceedCreateHostSession for Daily Challenge", () => {
+    sessionControllerLoader.register(sessionController);
+    dailyChallengeBannerLoaderRegister();
+    const deferredRoomEngine = createDeferred<typeof roomEngine>();
+    const deferredConstraints = createDeferred<typeof constraints>();
+    const deferredDaily = createDeferred<typeof dailyEngine>();
+    vi.spyOn(roomEngineLoader, "load").mockReturnValue(deferredRoomEngine.promise);
+    vi.spyOn(constraintsLoader, "load").mockReturnValue(deferredConstraints.promise);
+    vi.spyOn(dailyEngineLoader, "load").mockReturnValue(deferredDaily.promise);
+    const countdownPrefetchSpy = vi
+      .spyOn(countdownScreenLoader, "prefetch")
+      .mockImplementation(() => {});
+    const inputPrefetchSpy = vi.spyOn(inputScreenLoader, "prefetch").mockImplementation(() => {});
+
+    const dispose = mountNamesisApp(root);
+    root.querySelector<HTMLButtonElement>("#btn-daily-challenge")?.click();
+
+    expect(countdownPrefetchSpy).toHaveBeenCalledTimes(1);
+    expect(inputPrefetchSpy).toHaveBeenCalledTimes(1);
+
+    dispose();
   });
 });
 
