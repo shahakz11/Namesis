@@ -11,6 +11,10 @@ import {
   transformCanonicalOriginRobotsTxt,
   transformCanonicalOriginSitemapXml,
 } from "../vite.config.ts";
+import {
+  getCustomOriginProductionBuildFixture,
+  getDefaultProductionBuildFixture,
+} from "./viteBuildFixtures.ts";
 
 const INDEX_HTML_PATH = resolve(import.meta.dirname, "..", "index.html");
 const ROBOTS_TXT_PATH = resolve(import.meta.dirname, "..", "public", "robots.txt");
@@ -203,42 +207,27 @@ describe("canonical origin HTML and crawl asset transforms", () => {
   });
 
   it("emits consistent canonical metadata and crawl assets in Vite production builds for default and custom VITE_CANONICAL_ORIGIN", async () => {
-    const runBuild = async (origin?: string) => {
-      if (origin === undefined) {
-        delete process.env["VITE_CANONICAL_ORIGIN"];
-      } else {
-        process.env["VITE_CANONICAL_ORIGIN"] = origin;
-      }
-
-      const result = await build({
-        logLevel: "silent",
-        build: { write: false },
-      });
-
-      const outputs = Array.isArray(result)
-        ? result.flatMap((item) => ("output" in item ? item.output : []))
-        : "output" in result
-          ? result.output
-          : [];
+    const readBuildSummary = async (origin?: string) => {
+      const fixture =
+        origin === undefined
+          ? await getDefaultProductionBuildFixture()
+          : await getCustomOriginProductionBuildFixture(origin);
 
       const getAssetText = (fileName: string): string => {
-        const asset = outputs.find((item) => item.type === "asset" && item.fileName === fileName);
+        const asset = fixture.assets.find((item) => item.fileName === fileName);
         expect(asset).toBeDefined();
-        return asset && asset.type === "asset" ? String(asset.source) : "";
+        return asset ? fixture.readText(asset.fileName) : "";
       };
 
       const html = getAssetText("index.html");
       const robotsTxt = getAssetText("robots.txt");
       const sitemapXml = getAssetText("sitemap.xml");
-      const jsCode = outputs
-        .filter((item) => item.type === "chunk")
-        .map((chunk) => chunk.code)
-        .join("\n");
+      const jsCode = fixture.chunks.map((chunk) => chunk.code).join("\n");
 
       return { html, robotsTxt, sitemapXml, jsCode };
     };
 
-    const defaultBuild = await runBuild(undefined);
+    const defaultBuild = await readBuildSummary(undefined);
     expect(defaultBuild.html).toContain(
       `<link rel="canonical" href="${DEFAULT_CANONICAL_ORIGIN}/" />`,
     );
@@ -264,7 +253,7 @@ describe("canonical origin HTML and crawl asset transforms", () => {
     expect(defaultBuild.sitemapXml).toContain(`<loc>${DEFAULT_CANONICAL_ORIGIN}/</loc>`);
     expect(defaultBuild.sitemapXml).not.toContain("\r");
 
-    const customBuild = await runBuild("https://namesis.app");
+    const customBuild = await readBuildSummary("https://namesis.app");
     expect(customBuild.html).toContain('<link rel="canonical" href="https://namesis.app/" />');
     expect(customBuild.html).toContain('<meta property="og:url" content="https://namesis.app/" />');
     expect(customBuild.html).toContain(
@@ -289,14 +278,8 @@ describe("canonical origin HTML and crawl asset transforms", () => {
   }, 60_000);
 
   it("overwrites copied public/ crawl assets on disk builds with custom VITE_CANONICAL_ORIGIN", async () => {
-    const tempOutDir = mkdtempSync(join(tmpdir(), "namesis-canonical-dist-"));
-    tempDirs.push(tempOutDir);
-    process.env["VITE_CANONICAL_ORIGIN"] = "https://namesis.app";
-
-    await build({
-      logLevel: "silent",
-      build: { outDir: tempOutDir, emptyOutDir: true },
-    });
+    const fixture = await getCustomOriginProductionBuildFixture("https://namesis.app");
+    const tempOutDir = fixture.outDir;
 
     const robotsBytes = readFileSync(join(tempOutDir, "robots.txt"));
     expect(robotsBytes[0] === 0xef && robotsBytes[1] === 0xbb && robotsBytes[2] === 0xbf).toBe(
