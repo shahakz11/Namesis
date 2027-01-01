@@ -46,6 +46,13 @@ const NON_NFD_LATIN_FOLD_MAP: Readonly<Record<string, string>> = Object.freeze({
   Þ: "TH",
   đ: "d",
   Đ: "D",
+  ı: "i",
+  Ħ: "H",
+  ħ: "h",
+  Ĳ: "IJ",
+  ĳ: "ij",
+  Ŀ: "L",
+  ŀ: "l",
 });
 
 const MAX_NAME_LENGTH = 30;
@@ -258,7 +265,8 @@ export function isValidHebrewName(input: string): boolean {
 
 /**
  * Folds non-NFD Latin ligatures and stroked/special letters (`æ`, `œ`, `ø`, `ł`,
- * `ß`, `ð`, `þ`, `đ`, plus uppercase forms) to their deterministic ASCII equivalents.
+ * `ß`, `ð`, `þ`, `đ`, `ı`, `ħ`, `ĳ`, `ŀ`, plus uppercase forms) to their
+ * deterministic ASCII equivalents.
  *
  * Returns the input string unchanged without allocation when no non-NFD letter is present.
  */
@@ -349,13 +357,13 @@ function foldLatinDiacriticsAndPunctuation(input: string, foldNonNfd: boolean): 
 }
 
 function foldEnglishDiacriticsAndPunctuation(input: string): string {
-  return foldLatinDiacriticsAndPunctuation(input, false);
+  return foldLatinDiacriticsAndPunctuation(input, true);
 }
 
 /**
  * Normalizes a US English first name to match official SSA merged keys (`^[A-Z][a-z]+$`):
  * 1. Trim leading/trailing whitespace and collapse internal spaces.
- * 2. Apply Unicode NFD decomposition and strip combining diacritical marks (`U+0300..U+036F`).
+ * 2. Fold non-NFD Latin ligatures/letters, apply Unicode NFD decomposition, and strip combining diacritical marks (`U+0300..U+036F`).
  * 3. Normalize typographic apostrophes and dashes, then strip spaces, hyphens, and apostrophes.
  * 4. Canonicalize to Title Case (first letter uppercase, remaining letters lowercase).
  */
@@ -366,7 +374,7 @@ export function normalizeEnglishName(input: string): string {
 }
 
 /**
- * Returns true if the input contains characters outside NFD-foldable ASCII letters
+ * Returns true if the input contains characters outside foldable Latin/ASCII letters
  * and allowed US name separators (space, hyphen, apostrophe).
  */
 export function hasInvalidEnglishChars(input: string): boolean {
@@ -640,7 +648,7 @@ const US_NORMALIZER: CountryNormalizer = createLatinNormalizer({
   minLetters: MIN_NAME_LETTERS,
   maxLetters: US_MAX_NAME_LETTERS,
   maxRawLength: MAX_NAME_LENGTH,
-  foldNonNfdLetters: false,
+  foldNonNfdLetters: true,
   scriptLabels: { en: "English", he: "באנגלית" },
 });
 
