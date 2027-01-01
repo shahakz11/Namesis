@@ -5,6 +5,7 @@ import tailwindcss from "@tailwindcss/vite";
 import { defineConfig, type Plugin } from "vite";
 import { VitePWA } from "vite-plugin-pwa";
 import { configDefaults, type ViteUserConfig } from "vitest/config";
+import { SHARED_COUNTRIES } from "./shared/countries.ts";
 import { resolveCanonicalOrigin } from "./src/config/site.ts";
 import {
   buildCountryCodeSplittingGroups,
@@ -664,6 +665,37 @@ export function resolveBuildReleaseSha(
 }
 
 export const EN_BOOT_CHUNK_PLACEHOLDER = "__NAMESIS_EN_BOOT_CHUNK__";
+export const COUNTRY_DEFAULT_LOCALES_PLACEHOLDER = "__NAMESIS_COUNTRY_DEFAULT_LOCALES__";
+
+const SAFE_COUNTRY_CODE_REGEX = /^[A-Z]{2,3}$/;
+
+export function transformCountryDefaultLocalesHtml(
+  html: string,
+  countries: Readonly<Record<string, { readonly defaultLocale: string }>> = SHARED_COUNTRIES,
+): string {
+  const entries: string[] = [];
+  for (const [rawCode, config] of Object.entries(countries)) {
+    const code = rawCode.trim().toUpperCase();
+    const locale =
+      config?.defaultLocale === "en" ? "en" : config?.defaultLocale === "he" ? "he" : "";
+    if (SAFE_COUNTRY_CODE_REGEX.test(code) && locale) {
+      entries.push(`${code}:${locale}`);
+    }
+  }
+  return html.replaceAll(COUNTRY_DEFAULT_LOCALES_PLACEHOLDER, entries.join(","));
+}
+
+function countryDefaultLocalesHtmlPlugin(): Plugin {
+  return {
+    name: "namesis-country-default-locales-html",
+    transformIndexHtml: {
+      order: "pre",
+      handler(html) {
+        return transformCountryDefaultLocalesHtml(html, SHARED_COUNTRIES);
+      },
+    },
+  };
+}
 
 export function transformEnglishBootPreloadHtml(html: string, enChunkHref?: string | null): string {
   const safeHref =
@@ -933,6 +965,7 @@ export default defineConfig({
   plugins: [
     tailwindcss(),
     canonicalOriginHtmlPlugin(),
+    countryDefaultLocalesHtmlPlugin(),
     englishBootPreloadHtmlPlugin(),
     releaseShaHtmlPlugin(BUILD_RELEASE_SHA),
     nameInsightsShardsPlugin(),

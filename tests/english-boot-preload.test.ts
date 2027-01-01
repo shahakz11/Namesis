@@ -3,7 +3,12 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import vm from "node:vm";
 import { describe, expect, it } from "vitest";
-import { EN_BOOT_CHUNK_PLACEHOLDER, transformEnglishBootPreloadHtml } from "../vite.config.ts";
+import {
+  COUNTRY_DEFAULT_LOCALES_PLACEHOLDER,
+  EN_BOOT_CHUNK_PLACEHOLDER,
+  transformCountryDefaultLocalesHtml,
+  transformEnglishBootPreloadHtml,
+} from "../vite.config.ts";
 import { getDefaultProductionBuildFixture } from "./viteBuildFixtures.ts";
 
 const INDEX_HTML_PATH = resolve(import.meta.dirname, "..", "index.html");
@@ -102,6 +107,57 @@ describe("conditional English boot modulepreload", () => {
     expect(withUnsafe).toContain('var enBootHref = "";');
   });
 
+  it("injects country-to-default-locale map from SHARED_COUNTRIES and keeps a safe four-country fallback when unreplaced", () => {
+    const sourceHtml = readFileSync(INDEX_HTML_PATH, "utf8");
+    expect(sourceHtml).toContain(COUNTRY_DEFAULT_LOCALES_PLACEHOLDER);
+
+    // Raw HTML with unreplaced placeholder still resolves GB and FR via the 4-country fallback
+    const rawPrePaintScript = extractFirstInlineHeadScript(sourceHtml);
+    for (const search of ["?country=GB", "?country=FR", "?c=GB", "?c=FR"]) {
+      const result = runPrePaintScript(rawPrePaintScript, search);
+      expect(result.locale).toBe("en");
+      expect(result.dir).toBe("ltr");
+      const manifestLink = result.appendedLinks.find(
+        (link) => link.getAttribute("rel") === "manifest",
+      );
+      expect(manifestLink?.getAttribute("href")).toBe("/manifest.en.webmanifest");
+    }
+
+    // Adding a new country dynamically to the map updates pre-paint resolution automatically
+    const transformed = transformCountryDefaultLocalesHtml(sourceHtml, {
+      IL: { defaultLocale: "he" },
+      US: { defaultLocale: "en" },
+      GB: { defaultLocale: "en" },
+      FR: { defaultLocale: "en" },
+      CA: { defaultLocale: "en" },
+      'BAD"': { defaultLocale: "en" },
+      DE: { defaultLocale: "de" },
+    });
+    expect(transformed).not.toContain(COUNTRY_DEFAULT_LOCALES_PLACEHOLDER);
+    expect(transformed).toContain('var countryLocalesRaw = "IL:he,US:en,GB:en,FR:en,CA:en";');
+
+    const dynamicScript = extractFirstInlineHeadScript(
+      transformEnglishBootPreloadHtml(transformed, "/assets/en-Test1234.js"),
+    );
+    const caResult = runPrePaintScript(dynamicScript, "?country=CA");
+    expect(caResult.locale).toBe("en");
+    expect(caResult.dir).toBe("ltr");
+    expect(
+      caResult.appendedLinks
+        .find((link) => link.getAttribute("rel") === "manifest")
+        ?.getAttribute("href"),
+    ).toBe("/manifest.en.webmanifest");
+    expect(
+      caResult.appendedLinks
+        .find((link) => link.getAttribute("rel") === "modulepreload")
+        ?.getAttribute("href"),
+    ).toBe("/assets/en-Test1234.js");
+
+    const caShortResult = runPrePaintScript(dynamicScript, "?c=CA");
+    expect(caShortResult.locale).toBe("en");
+    expect(caShortResult.dir).toBe("ltr");
+  });
+
   it("emits en-*.js path into pre-paint script without static modulepreload and injects runtime modulepreload only for English visitors", async () => {
     const fixture = await getDefaultProductionBuildFixture();
 
@@ -123,7 +179,9 @@ describe("conditional English boot modulepreload", () => {
       false,
     );
     expect(builtHtml).not.toContain(EN_BOOT_CHUNK_PLACEHOLDER);
+    expect(builtHtml).not.toContain(COUNTRY_DEFAULT_LOCALES_PLACEHOLDER);
     expect(builtHtml).toContain(`var enBootHref = "${expectedHref}";`);
+    expect(builtHtml).toContain('var countryLocalesRaw = "IL:he,US:en,GB:en,FR:en";');
 
     const prePaintScript = extractFirstInlineHeadScript(builtHtml);
 
@@ -137,22 +195,48 @@ describe("conditional English boot modulepreload", () => {
     expect(enPreload?.getAttribute("href")).toBe(expectedHref);
     expect(enPreload?.getAttribute("crossorigin")).toBe("");
 
-    // ?country=US resolves to English and injects runtime modulepreload
-    const usResult = runPrePaintScript(prePaintScript, "?country=US");
-    expect(usResult.locale).toBe("en");
-    const usPreload = usResult.appendedLinks.find(
-      (link) => link.getAttribute("rel") === "modulepreload",
-    );
-    expect(usPreload?.getAttribute("href")).toBe(expectedHref);
-    expect(usPreload?.getAttribute("crossorigin")).toBe("");
+    // ?country=US|GB|FR and ?c=US|GB|FR resolve to English LTR, select /manifest.en.webmanifest, and inject runtime modulepreload
+    for (const search of [
+      "?country=US",
+      "?country=GB",
+      "?country=FR",
+      "?c=US",
+      "?c=GB",
+      "?c=FR",
+      "?solo=K7M4P2&c=GB&r=5&m=classic&target=4200",
+      "?solo=K7M4P2&c=FR&r=5&m=spicy&target=4200",
+    ]) {
+      const result = runPrePaintScript(prePaintScript, search);
+      expect(result.locale, `Expected en locale for ${search}`).toBe("en");
+      expect(result.dir, `Expected ltr dir for ${search}`).toBe("ltr");
+      const manifestLink = result.appendedLinks.find(
+        (link) => link.getAttribute("rel") === "manifest",
+      );
+      expect(manifestLink?.getAttribute("href"), `Expected EN manifest for ${search}`).toBe(
+        "/manifest.en.webmanifest",
+      );
+      const preload = result.appendedLinks.find(
+        (link) => link.getAttribute("rel") === "modulepreload",
+      );
+      expect(preload?.getAttribute("href"), `Expected EN modulepreload for ${search}`).toBe(
+        expectedHref,
+      );
+      expect(preload?.getAttribute("crossorigin")).toBe("");
+    }
 
-    // Default Hebrew visitor MUST NEVER preload en-*.js
-    const heResult = runPrePaintScript(prePaintScript, "");
-    expect(heResult.locale).toBe("he");
-    expect(heResult.dir).toBe("rtl");
-    const hePreload = heResult.appendedLinks.find(
-      (link) => link.getAttribute("rel") === "modulepreload",
-    );
-    expect(hePreload).toBeUndefined();
+    // ?country=IL takes precedence over ?c=GB and stays Hebrew RTL without preloading English
+    for (const search of ["", "?country=IL", "?country=IL&c=GB"]) {
+      const heResult = runPrePaintScript(prePaintScript, search);
+      expect(heResult.locale, `Expected he locale for ${search || "/"}`).toBe("he");
+      expect(heResult.dir, `Expected rtl dir for ${search || "/"}`).toBe("rtl");
+      const manifestLink = heResult.appendedLinks.find(
+        (link) => link.getAttribute("rel") === "manifest",
+      );
+      expect(manifestLink?.getAttribute("href")).toBe("/manifest.webmanifest");
+      const hePreload = heResult.appendedLinks.find(
+        (link) => link.getAttribute("rel") === "modulepreload",
+      );
+      expect(hePreload).toBeUndefined();
+    }
   }, 60_000);
 });
