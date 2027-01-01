@@ -5052,7 +5052,8 @@ describe("Lobby Mode Selector (Classic, Spicy & Open)", () => {
     expect(room.settings.customConstraintPool).toEqual([...ilAllIds]);
     expect(countBadge.textContent).toBe("17 מתוך 17 נבחרו");
 
-    // Individual toggle preserves focus and updates pool
+    // Individual toggle preserves focus and updates pool (expand collapsed rule list first)
+    root.querySelector<HTMLButtonElement>("#btn-toggle-custom-rules")?.click();
     const startsAlefCheckbox = root.querySelector<HTMLInputElement>("#custom-rule-starts_alef")!;
     startsAlefCheckbox.focus();
     startsAlefCheckbox.checked = false;
