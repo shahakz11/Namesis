@@ -1020,9 +1020,9 @@ export function createHostRelayChannel(deps: HostRelayChannelDeps) {
       if (deps.isDisposed() || !relayActive) return;
       if (err.status === 403 && err.error === "HOST_SUPERSEDED") {
         handleHostSuperseded(err.hostEpoch, { httpStatus: 403 });
-        return;
+      } else if (err.status === 403 || err.status === 404 || err.status === 410) {
+        handleRelayPollFailure(err.status, { httpStatus: err.status, errorCode: err.error });
       }
-      handleRelayPollFailure(err.status, { httpStatus: err.status, errorCode: err.error });
     },
   });
 

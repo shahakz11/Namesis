@@ -60,6 +60,20 @@ interface ClientRelayChannelDeps extends ClientRelayChannelOptions {
   onFallbackToPeer: (useRejoin: boolean) => void;
 }
 
+function isValidHostPromotion(
+  value: HostPromotionPayload | null | undefined,
+): value is HostPromotionPayload {
+  return Boolean(
+    value &&
+      typeof value === "object" &&
+      typeof value.hostToken === "string" &&
+      value.hostToken.length > 0 &&
+      value.baseRoom &&
+      typeof value.baseRoom.room === "object" &&
+      value.baseRoom.room !== null,
+  );
+}
+
 export function createClientRelayChannel(deps: ClientRelayChannelDeps) {
   const relayHandshakePollIntervalMs =
     deps.relayHandshakePollIntervalMs ??
@@ -83,6 +97,32 @@ export function createClientRelayChannel(deps: ClientRelayChannelDeps) {
     if (relayHandshakeStepDownTimer !== null) {
       clearTimeout(relayHandshakeStepDownTimer);
       relayHandshakeStepDownTimer = null;
+    }
+  }
+
+  function processReactions(reactionSeq: unknown, rawReactions: unknown): void {
+    if (
+      typeof reactionSeq === "number" &&
+      Number.isFinite(reactionSeq) &&
+      reactionSeq > relayLastReactionSeq
+    ) {
+      relayLastReactionSeq = reactionSeq;
+    }
+    if (!Array.isArray(rawReactions)) return;
+    for (const item of rawReactions as Array<{ id?: string; seq: number; payload: unknown }>) {
+      if (typeof item.id === "string" && item.id.length > 0) {
+        if (!rememberBoundedId(relaySeenMessageIds, item.id)) {
+          continue;
+        }
+      }
+      if (
+        typeof item.seq === "number" &&
+        Number.isFinite(item.seq) &&
+        item.seq > relayLastReactionSeq
+      ) {
+        relayLastReactionSeq = item.seq;
+      }
+      deps.onHostMessage(item.payload);
     }
   }
 
@@ -198,45 +238,12 @@ export function createClientRelayChannel(deps: ClientRelayChannelDeps) {
         }
         case "reactions": {
           if (!deps.hasJoinedOnce()) return;
-          const reactionSeq = data["reactionSeq"];
-          if (
-            typeof reactionSeq === "number" &&
-            Number.isFinite(reactionSeq) &&
-            reactionSeq > relayLastReactionSeq
-          ) {
-            relayLastReactionSeq = reactionSeq;
-          }
-          const reactions = Array.isArray(data["reactions"])
-            ? (data["reactions"] as Array<{ id?: string; seq: number; payload: unknown }>)
-            : [];
-          for (const item of reactions) {
-            if (typeof item.id === "string" && item.id.length > 0) {
-              if (!rememberBoundedId(relaySeenMessageIds, item.id)) {
-                continue;
-              }
-            }
-            if (
-              typeof item.seq === "number" &&
-              Number.isFinite(item.seq) &&
-              item.seq > relayLastReactionSeq
-            ) {
-              relayLastReactionSeq = item.seq;
-            }
-            deps.onHostMessage(item.payload);
-          }
+          processReactions(data["reactionSeq"], data["reactions"]);
           return;
         }
         case "host_promotion": {
           const hostPromotion = data["hostPromotion"] as HostPromotionPayload | null | undefined;
-          if (
-            hostPromotion &&
-            typeof hostPromotion === "object" &&
-            typeof hostPromotion.hostToken === "string" &&
-            hostPromotion.hostToken.length > 0 &&
-            hostPromotion.baseRoom &&
-            typeof hostPromotion.baseRoom.room === "object" &&
-            hostPromotion.baseRoom.room !== null
-          ) {
+          if (isValidHostPromotion(hostPromotion)) {
             deps.emitDiagnostic({
               kind: "host_failover",
               mode: "relay",
@@ -288,6 +295,14 @@ export function createClientRelayChannel(deps: ClientRelayChannelDeps) {
       }
       if (err.status === 404 && err.error === "ROOM_NOT_FOUND") {
         deps.onRoomNotFound({ httpStatus: 404 });
+        return;
+      }
+      if (err.status === 403) {
+        deps.onUnexpectedDisconnect({
+          mode: "relay",
+          httpStatus: 403,
+          errorCode: err.error ?? "UNAUTHORIZED",
+        });
       }
     },
   });
@@ -433,15 +448,7 @@ export function createClientRelayChannel(deps: ClientRelayChannelDeps) {
         relayPendingAckIds = pruneAcknowledgedRelayIds(relayPendingAckIds, ackBatch);
         relayConsecutiveErrors = 0;
 
-        if (
-          data.hostPromotion &&
-          typeof data.hostPromotion === "object" &&
-          typeof data.hostPromotion.hostToken === "string" &&
-          data.hostPromotion.hostToken.length > 0 &&
-          data.hostPromotion.baseRoom &&
-          typeof data.hostPromotion.baseRoom.room === "object" &&
-          data.hostPromotion.baseRoom.room !== null
-        ) {
+        if (isValidHostPromotion(data.hostPromotion)) {
           deps.emitDiagnostic({
             kind: "host_failover",
             mode: "relay",
@@ -512,30 +519,7 @@ export function createClientRelayChannel(deps: ClientRelayChannelDeps) {
         }
 
         if (!deps.isInactive() && relayMode && deps.hasJoinedOnce()) {
-          if (
-            typeof data.reactionSeq === "number" &&
-            Number.isFinite(data.reactionSeq) &&
-            data.reactionSeq > relayLastReactionSeq
-          ) {
-            relayLastReactionSeq = data.reactionSeq;
-          }
-          if (Array.isArray(data.reactions)) {
-            for (const item of data.reactions) {
-              if (typeof item.id === "string" && item.id.length > 0) {
-                if (!rememberBoundedId(relaySeenMessageIds, item.id)) {
-                  continue;
-                }
-              }
-              if (
-                typeof item.seq === "number" &&
-                Number.isFinite(item.seq) &&
-                item.seq > relayLastReactionSeq
-              ) {
-                relayLastReactionSeq = item.seq;
-              }
-              deps.onHostMessage(item.payload);
-            }
-          }
+          processReactions(data.reactionSeq, data.reactions);
         }
 
         if (
