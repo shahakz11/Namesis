@@ -10,13 +10,22 @@ import {
   type BroadcastEnvelope,
   createDefaultBroadcastChannel,
   createDefaultFetch,
+  type DataConnectionLike,
   DEFAULT_RELAY_HIDDEN_POLL_INTERVAL_MS,
   DEFAULT_RELAY_POLL_INTERVAL_MS,
   DEFAULT_RELAY_STREAM_HEARTBEAT_POLL_INTERVAL_MS,
   type FetchLike,
+  type IceCandidateProtocolValue,
+  type IceCandidateTypeValue,
+  type IceConnectionStateValue,
+  type IceGatheringStateValue,
+  type IceStateSnapshot,
+  type PeerConnectionLike,
+  type PeerConnectionStateValue,
   type PeerFactory,
   RELAY_API_ENDPOINT,
   RELAY_STREAM_API_ENDPOINT,
+  type SignalingStateValue,
   sanitizeRelayRequestId,
   type TransportDiagnosticEvent,
   type TransportDiagnosticSink,
@@ -27,6 +36,294 @@ import {
 const DEFAULT_DIAGNOSTIC_BUFFER_SIZE = 100;
 
 const SAFE_DIAGNOSTIC_CODE_RE = /^[A-Za-z0-9_-]{1,48}$/;
+
+const VALID_ICE_CONNECTION_STATES: ReadonlySet<string> = new Set<IceConnectionStateValue>([
+  "new",
+  "checking",
+  "connected",
+  "completed",
+  "failed",
+  "disconnected",
+  "closed",
+]);
+
+const VALID_ICE_GATHERING_STATES: ReadonlySet<string> = new Set<IceGatheringStateValue>([
+  "new",
+  "gathering",
+  "complete",
+]);
+
+const VALID_PEER_CONNECTION_STATES: ReadonlySet<string> = new Set<PeerConnectionStateValue>([
+  "new",
+  "connecting",
+  "connected",
+  "disconnected",
+  "failed",
+  "closed",
+]);
+
+const VALID_SIGNALING_STATES: ReadonlySet<string> = new Set<SignalingStateValue>([
+  "stable",
+  "have-local-offer",
+  "have-remote-offer",
+  "have-local-pranswer",
+  "have-remote-pranswer",
+  "closed",
+]);
+
+const VALID_ICE_CANDIDATE_TYPES: ReadonlySet<string> = new Set<IceCandidateTypeValue>([
+  "host",
+  "srflx",
+  "prflx",
+  "relay",
+]);
+
+const VALID_ICE_CANDIDATE_PROTOCOLS: ReadonlySet<string> = new Set<IceCandidateProtocolValue>([
+  "udp",
+  "tcp",
+]);
+
+function normalizeEnumValue<T extends string>(
+  raw: unknown,
+  allowed: ReadonlySet<string>,
+): T | undefined {
+  if (typeof raw !== "string") return undefined;
+  const normalized = raw.trim().toLowerCase();
+  return allowed.has(normalized) ? (normalized as T) : undefined;
+}
+
+export function sanitizeIceCandidateType(raw: unknown): IceCandidateTypeValue | undefined {
+  return normalizeEnumValue<IceCandidateTypeValue>(raw, VALID_ICE_CANDIDATE_TYPES);
+}
+
+export function sanitizeIceCandidateProtocol(raw: unknown): IceCandidateProtocolValue | undefined {
+  return normalizeEnumValue<IceCandidateProtocolValue>(raw, VALID_ICE_CANDIDATE_PROTOCOLS);
+}
+
+export function sanitizeIceStateSnapshot(
+  raw: Partial<Record<keyof IceStateSnapshot, unknown>> | null | undefined,
+): IceStateSnapshot {
+  if (!raw || typeof raw !== "object") {
+    return {};
+  }
+  const iceConnectionState = normalizeEnumValue<IceConnectionStateValue>(
+    raw.iceConnectionState,
+    VALID_ICE_CONNECTION_STATES,
+  );
+  const iceGatheringState = normalizeEnumValue<IceGatheringStateValue>(
+    raw.iceGatheringState,
+    VALID_ICE_GATHERING_STATES,
+  );
+  const connectionState = normalizeEnumValue<PeerConnectionStateValue>(
+    raw.connectionState,
+    VALID_PEER_CONNECTION_STATES,
+  );
+  const signalingState = normalizeEnumValue<SignalingStateValue>(
+    raw.signalingState,
+    VALID_SIGNALING_STATES,
+  );
+  return {
+    ...(iceConnectionState ? { iceConnectionState } : {}),
+    ...(iceGatheringState ? { iceGatheringState } : {}),
+    ...(connectionState ? { connectionState } : {}),
+    ...(signalingState ? { signalingState } : {}),
+  };
+}
+
+export function hasIceStateSnapshot(snapshot: IceStateSnapshot): boolean {
+  return (
+    snapshot.iceConnectionState !== undefined ||
+    snapshot.iceGatheringState !== undefined ||
+    snapshot.connectionState !== undefined ||
+    snapshot.signalingState !== undefined
+  );
+}
+
+function getPeerConnection(conn: DataConnectionLike | null | undefined): PeerConnectionLike | null {
+  if (!conn) return null;
+  try {
+    const pc = conn.peerConnection;
+    return pc && typeof pc === "object" ? pc : null;
+  } catch {
+    // benign-catch: defensive access for exotic or closed DataConnection wrappers
+    return null;
+  }
+}
+
+function safeReadPeerConnectionField(
+  pc: PeerConnectionLike,
+  field: keyof IceStateSnapshot,
+): unknown {
+  try {
+    return pc[field];
+  } catch {
+    // benign-catch: defensive property read for browsers or mocks missing RTCPeerConnection getters
+    return undefined;
+  }
+}
+
+export function readPeerConnectionIceSnapshot(
+  conn: DataConnectionLike | null | undefined,
+): IceStateSnapshot {
+  const pc = getPeerConnection(conn);
+  if (!pc) {
+    return {};
+  }
+  return sanitizeIceStateSnapshot({
+    iceConnectionState: safeReadPeerConnectionField(pc, "iceConnectionState"),
+    iceGatheringState: safeReadPeerConnectionField(pc, "iceGatheringState"),
+    connectionState: safeReadPeerConnectionField(pc, "connectionState"),
+    signalingState: safeReadPeerConnectionField(pc, "signalingState"),
+  });
+}
+
+export function hasPeerConnectionGetStats(conn: DataConnectionLike | null | undefined): boolean {
+  const pc = getPeerConnection(conn);
+  if (!pc) return false;
+  try {
+    return typeof pc.getStats === "function";
+  } catch {
+    // benign-catch: defensive check for hostile or closed peerConnection wrappers
+    return false;
+  }
+}
+
+interface IceCandidatePairSummary {
+  readonly localCandidateType?: IceCandidateTypeValue;
+  readonly remoteCandidateType?: IceCandidateTypeValue;
+  readonly candidateProtocol?: IceCandidateProtocolValue;
+}
+
+function collectStatsEntries(report: unknown): Record<string, unknown>[] {
+  if (!report || typeof report !== "object") {
+    return [];
+  }
+  const entries: Record<string, unknown>[] = [];
+  const pushEntry = (val: unknown): void => {
+    if (val && typeof val === "object" && !Array.isArray(val)) {
+      entries.push(val as Record<string, unknown>);
+    }
+  };
+  try {
+    if (typeof (report as { forEach?: unknown }).forEach === "function") {
+      (report as { forEach: (cb: (val: unknown) => void) => void }).forEach((val) => {
+        pushEntry(val);
+      });
+      return entries;
+    }
+    if (Symbol.iterator in (report as object)) {
+      for (const item of report as Iterable<unknown>) {
+        if (Array.isArray(item) && item.length >= 2) {
+          pushEntry(item[1]);
+        } else {
+          pushEntry(item);
+        }
+      }
+      return entries;
+    }
+  } catch {
+    // benign-catch: non-standard RTCStatsReport iterator should fail silently
+    return [];
+  }
+  return entries;
+}
+
+export async function readSelectedCandidatePairSummary(
+  conn: DataConnectionLike | null | undefined,
+): Promise<IceCandidatePairSummary | null> {
+  const pc = getPeerConnection(conn);
+  if (!pc) return null;
+
+  let statsReport: unknown;
+  try {
+    if (typeof pc.getStats !== "function") {
+      return null;
+    }
+    statsReport = await pc.getStats();
+  } catch {
+    // benign-catch: one-shot getStats() failure must never disrupt connection setup
+    return null;
+  }
+
+  const entries = collectStatsEntries(statsReport);
+  if (entries.length === 0) {
+    return null;
+  }
+
+  const pairsById = new Map<string, Record<string, unknown>>();
+  const localCandidatesById = new Map<string, Record<string, unknown>>();
+  const remoteCandidatesById = new Map<string, Record<string, unknown>>();
+  let transportSelectedPairId: string | undefined;
+  let fallbackSelectedPair: Record<string, unknown> | undefined;
+  let fallbackNominatedSucceededPair: Record<string, unknown> | undefined;
+  let fallbackSucceededPair: Record<string, unknown> | undefined;
+
+  for (const entry of entries) {
+    const type = typeof entry["type"] === "string" ? entry["type"] : "";
+    const id = typeof entry["id"] === "string" ? entry["id"] : "";
+    if (type === "transport") {
+      if (
+        !transportSelectedPairId &&
+        typeof entry["selectedCandidatePairId"] === "string" &&
+        entry["selectedCandidatePairId"].length > 0
+      ) {
+        transportSelectedPairId = entry["selectedCandidatePairId"];
+      }
+    } else if (type === "candidate-pair") {
+      if (id) {
+        pairsById.set(id, entry);
+      }
+      if (entry["selected"] === true && !fallbackSelectedPair) {
+        fallbackSelectedPair = entry;
+      } else if (
+        entry["state"] === "succeeded" &&
+        entry["nominated"] === true &&
+        !fallbackNominatedSucceededPair
+      ) {
+        fallbackNominatedSucceededPair = entry;
+      } else if (entry["state"] === "succeeded" && !fallbackSucceededPair) {
+        fallbackSucceededPair = entry;
+      }
+    } else if (type === "local-candidate" && id) {
+      localCandidatesById.set(id, entry);
+    } else if (type === "remote-candidate" && id) {
+      remoteCandidatesById.set(id, entry);
+    }
+  }
+
+  const selectedPair =
+    (transportSelectedPairId ? pairsById.get(transportSelectedPairId) : undefined) ??
+    fallbackSelectedPair ??
+    fallbackNominatedSucceededPair ??
+    fallbackSucceededPair;
+
+  if (!selectedPair) {
+    return null;
+  }
+
+  const localId =
+    typeof selectedPair["localCandidateId"] === "string" ? selectedPair["localCandidateId"] : "";
+  const remoteId =
+    typeof selectedPair["remoteCandidateId"] === "string" ? selectedPair["remoteCandidateId"] : "";
+  const localCandidate = localId ? localCandidatesById.get(localId) : undefined;
+  const remoteCandidate = remoteId ? remoteCandidatesById.get(remoteId) : undefined;
+
+  const localCandidateType = sanitizeIceCandidateType(localCandidate?.["candidateType"]);
+  const remoteCandidateType = sanitizeIceCandidateType(remoteCandidate?.["candidateType"]);
+  const candidateProtocol =
+    sanitizeIceCandidateProtocol(localCandidate?.["protocol"]) ??
+    sanitizeIceCandidateProtocol(remoteCandidate?.["protocol"]);
+
+  if (!localCandidateType && !remoteCandidateType && !candidateProtocol) {
+    return null;
+  }
+
+  return {
+    ...(localCandidateType ? { localCandidateType } : {}),
+    ...(remoteCandidateType ? { remoteCandidateType } : {}),
+    ...(candidateProtocol ? { candidateProtocol } : {}),
+  };
+}
 
 export function sanitizeDiagnosticCode(value: unknown, fallback = "unknown"): string {
   if (typeof value !== "string") return fallback;

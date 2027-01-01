@@ -17,6 +17,11 @@ import type {
   TransportMode,
   TransportRole,
 } from "@/network/protocol";
+import {
+  sanitizeIceCandidateProtocol,
+  sanitizeIceCandidateType,
+  sanitizeIceStateSnapshot,
+} from "@/network/transportHelpers";
 import { type DiagnosticContext, reportDiagnostic } from "@/telemetry/diagnostics";
 import { flushRumQueue, type RumTransportRttSummary, recordTransportRtt } from "@/telemetry/rum";
 import { MAX_RUM_DURATION_MS, type RumTransportRttMetric } from "../../shared/rum.js";
@@ -284,6 +289,7 @@ function mapFailureEventToDiagnostic(event: TransportDiagnosticEvent): MappedDia
     case "peer_error": {
       const isTerminal = event.terminal === true;
       const attempt = sanitizeAttempt(event.reconnectCount);
+      const iceMeta = sanitizeIceStateSnapshot(event);
       return {
         scope,
         error: {
@@ -298,6 +304,7 @@ function mapFailureEventToDiagnostic(event: TransportDiagnosticEvent): MappedDia
           errorCode: event.peerErrorType,
           source: event.source,
           ...(attempt !== undefined ? { attempt } : {}),
+          ...iceMeta,
           ...correlationMeta,
           recoverable: !isTerminal,
         },
@@ -351,6 +358,7 @@ function mapFailureEventToDiagnostic(event: TransportDiagnosticEvent): MappedDia
 
     case "connect_timeout": {
       const attempt = sanitizeAttempt(event.reconnectCount);
+      const iceMeta = sanitizeIceStateSnapshot(event);
       return {
         scope,
         error: {
@@ -363,6 +371,7 @@ function mapFailureEventToDiagnostic(event: TransportDiagnosticEvent): MappedDia
           transportMode: event.mode,
           reason: "connect_timeout",
           ...(attempt !== undefined ? { attempt } : {}),
+          ...iceMeta,
           ...correlationMeta,
           recoverable: true,
         },
@@ -375,6 +384,7 @@ function mapFailureEventToDiagnostic(event: TransportDiagnosticEvent): MappedDia
       const rttMs = sanitizeRttMs(event.rttMs);
       const attempt = sanitizeAttempt(event.reconnectCount);
       const errorCode = event.errorCode ?? event.peerErrorType;
+      const iceMeta = sanitizeIceStateSnapshot(event);
       return {
         scope,
         error: {
@@ -390,10 +400,71 @@ function mapFailureEventToDiagnostic(event: TransportDiagnosticEvent): MappedDia
           ...(errorCode ? { errorCode } : {}),
           ...(rttMs !== undefined ? { rttMs } : {}),
           ...(attempt !== undefined ? { attempt } : {}),
+          ...iceMeta,
           ...correlationMeta,
           recoverable: false,
         },
         burstKey: `${event.role}|${event.mode}|offline|${event.reason}|${errorCode ?? ""}|${httpStatus ?? ""}|${roomIdHash ?? ""}`,
+      };
+    }
+
+    case "signaling_disconnected": {
+      const attempt = sanitizeAttempt(event.reconnectCount);
+      const iceMeta = sanitizeIceStateSnapshot(event);
+      const reason = event.peerDestroyed
+        ? "peer_destroyed"
+        : event.dataChannelOpen
+          ? "data_channel_open"
+          : event.relayActive
+            ? "relay_active"
+            : "signaling_disconnected";
+      const recoverable =
+        !event.peerDestroyed || event.dataChannelOpen === true || event.relayActive === true;
+      return {
+        scope,
+        error: {
+          name: "SignalingDisconnected",
+          message: `Peer signaling disconnected (${reason})`,
+        },
+        context: {
+          level: "warn",
+          failureStage: "signaling_disconnected",
+          transportMode: event.mode,
+          reason,
+          source: "peer",
+          ...(attempt !== undefined ? { attempt } : {}),
+          ...iceMeta,
+          ...correlationMeta,
+          recoverable,
+        },
+        burstKey: `${event.role}|${event.mode}|signaling_disconnected|${reason}|${roomIdHash ?? ""}`,
+      };
+    }
+
+    case "ice_candidate_pair": {
+      const localCandidateType = sanitizeIceCandidateType(event.localCandidateType);
+      const remoteCandidateType = sanitizeIceCandidateType(event.remoteCandidateType);
+      const candidateProtocol = sanitizeIceCandidateProtocol(event.candidateProtocol);
+      const iceMeta = sanitizeIceStateSnapshot(event);
+      return {
+        scope,
+        error: {
+          name: "IceCandidatePair",
+          message: `ICE candidate pair selected (${localCandidateType ?? "unknown"}/${remoteCandidateType ?? "unknown"}/${candidateProtocol ?? "unknown"})`,
+        },
+        context: {
+          level: "warn",
+          failureStage: "ice_candidate_pair",
+          transportMode: event.mode,
+          source: "connection",
+          ...(localCandidateType ? { localCandidateType } : {}),
+          ...(remoteCandidateType ? { remoteCandidateType } : {}),
+          ...(candidateProtocol ? { candidateProtocol } : {}),
+          ...iceMeta,
+          ...correlationMeta,
+          recoverable: true,
+        },
+        burstKey: `${event.role}|${event.mode}|ice_candidate_pair|${localCandidateType ?? ""}|${remoteCandidateType ?? ""}|${candidateProtocol ?? ""}|${roomIdHash ?? ""}`,
       };
     }
 

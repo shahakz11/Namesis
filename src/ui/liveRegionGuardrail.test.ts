@@ -2,9 +2,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createRoomState } from "@/engine/room";
 import { resetI18nForTests, setLocale, t } from "@/i18n";
 import { MAX_SAVED_RULE_PRESETS_PER_COUNTRY, saveRulePreset } from "@/network/rulePresets";
+import { collectLocalStatsBackup, encodeTransferCode } from "@/network/statsBackup";
+import { loadDailyChallengeState, recordDailyChallengeResult } from "@/network/storage";
 import type { Player, RoomState } from "@/types";
 import * as announcer from "./announcer";
 import { getActiveAnnouncerElement, mountAnnouncerScope } from "./announcer";
+import { openDailyHubModal, openStatsBackupModal } from "./modals";
 import { createInputScreen } from "./screens/input";
 import { createLobbyScreen } from "./screens/lobby";
 import { createPodiumScreen } from "./screens/podium";
@@ -713,5 +716,193 @@ describe("live-region contract guardrail & status announcer migrations", () => {
     expect(assertiveSpy).toHaveBeenCalledTimes(2);
 
     inputView.dispose();
+  });
+
+  it("audits openDailyHubModal across default, all-caught-up, and empty-month filter states with zero live-region violations", async () => {
+    const recordDay = (dateKey: string, puzzleNumber: number): void => {
+      recordDailyChallengeResult(
+        {
+          dateKey,
+          puzzleNumber,
+          score: 340,
+          rank: 1,
+          rounds: ["legendary", "rare", "very_rare", "rare", "familiar"],
+        },
+        Date.parse(`${dateKey}T12:00:00Z`),
+        "IL",
+      );
+    };
+
+    for (const locale of ["en", "he"] as const) {
+      localStorage.clear();
+      await setLocale(locale, { persist: false });
+
+      // 1. Completed Feb 2026 (Feb 1..3), Jan 2026 unplayed -> empty-month banner state
+      recordDay("2026-02-01", 32);
+      recordDay("2026-02-02", 33);
+      recordDay("2026-02-03", 34);
+
+      const politeSpy = vi.spyOn(announcer, "announcePolite");
+      const emptyMonthHandle = openDailyHubModal(root, {
+        country: "IL",
+        todayDateKey: "2026-02-03",
+        storage: loadDailyChallengeState(Date.parse("2026-02-03T15:00:00Z"), "IL"),
+        initialTab: "archive",
+        onPlayDate: vi.fn(),
+        onViewResult: vi.fn(),
+      });
+
+      try {
+        expect(findLiveRegionViolations(emptyMonthHandle.element)).toEqual([]);
+
+        const caughtUpEl = emptyMonthHandle.element.querySelector<HTMLElement>(
+          "#daily-archive-all-caught-up",
+        )!;
+        const emptyBannerEl = emptyMonthHandle.element.querySelector<HTMLElement>(
+          "#daily-archive-month-empty-banner",
+        )!;
+        expect(caughtUpEl.getAttribute("role")).toBeNull();
+        expect(caughtUpEl.getAttribute("aria-live")).toBeNull();
+        expect(emptyBannerEl.getAttribute("role")).toBeNull();
+        expect(emptyBannerEl.getAttribute("aria-live")).toBeNull();
+        expect(emptyBannerEl.hidden).toBe(true);
+
+        // Enable Unplayed-only filter -> banner becomes visible and announces once in dialog scope
+        politeSpy.mockClear();
+        emptyMonthHandle.element
+          .querySelector<HTMLButtonElement>("#daily-archive-unplayed-toggle")!
+          .click();
+
+        expect(emptyBannerEl.hidden).toBe(false);
+        expect(findLiveRegionViolations(emptyMonthHandle.element)).toEqual([]);
+        expect(politeSpy).toHaveBeenCalledTimes(1);
+        const activeScope = getActiveAnnouncerElement();
+        expect(activeScope).not.toBeNull();
+        expect(emptyMonthHandle.element.contains(activeScope)).toBe(true);
+        expect(getPoliteText()).toContain(t("modals.daily.noUnplayedInMonth"));
+      } finally {
+        emptyMonthHandle.close();
+        politeSpy.mockRestore();
+      }
+
+      // 2. All-caught-up state (Jan 1..3 completed when today is Jan 3)
+      localStorage.clear();
+      recordDay("2026-01-01", 1);
+      recordDay("2026-01-02", 2);
+      recordDay("2026-01-03", 3);
+
+      const caughtUpHandle = openDailyHubModal(root, {
+        country: "IL",
+        todayDateKey: "2026-01-03",
+        storage: loadDailyChallengeState(Date.parse("2026-01-03T15:00:00Z"), "IL"),
+        initialTab: "archive",
+        onPlayDate: vi.fn(),
+        onViewResult: vi.fn(),
+      });
+
+      try {
+        const caughtUpEl = caughtUpHandle.element.querySelector<HTMLElement>(
+          "#daily-archive-all-caught-up",
+        )!;
+        expect(caughtUpEl.hidden).toBe(false);
+        expect(caughtUpEl.getAttribute("role")).toBeNull();
+        expect(caughtUpEl.getAttribute("aria-live")).toBeNull();
+        expect(findLiveRegionViolations(caughtUpHandle.element)).toEqual([]);
+      } finally {
+        caughtUpHandle.close();
+      }
+    }
+  });
+
+  it("audits openStatsBackupModal across default, error, preview, and post-restore states with zero live-region violations", async () => {
+    const flushMicrotasks = (): Promise<void> =>
+      new Promise((resolve) => {
+        setTimeout(resolve, 25);
+      });
+
+    for (const locale of ["en", "he"] as const) {
+      localStorage.clear();
+      await setLocale(locale, { persist: false });
+
+      recordDailyChallengeResult(
+        {
+          dateKey: "2026-04-12",
+          puzzleNumber: 102,
+          score: 370,
+          rank: 1,
+          rounds: ["legendary", "rare", "very_rare", "rare", "familiar"],
+        },
+        Date.parse("2026-04-12T12:00:00Z"),
+        "IL",
+      );
+      const validCode = await encodeTransferCode(collectLocalStatsBackup());
+      localStorage.clear();
+
+      const assertiveSpy = vi.spyOn(announcer, "announceAssertive");
+      const politeSpy = vi.spyOn(announcer, "announcePolite");
+
+      const handle = openStatsBackupModal(root, {});
+      try {
+        await flushMicrotasks();
+
+        // 1. Default state
+        expect(findLiveRegionViolations(handle.element)).toEqual([]);
+        const errorBanner = handle.element.querySelector<HTMLElement>("#backup-error-banner")!;
+        const successBanner = handle.element.querySelector<HTMLElement>("#backup-success-banner")!;
+        const input = handle.element.querySelector<HTMLInputElement>("#backup-restore-code-input")!;
+        const previewBtn = handle.element.querySelector<HTMLButtonElement>(
+          "#btn-backup-preview-restore",
+        )!;
+        const previewCard = handle.element.querySelector<HTMLElement>("#backup-preview-card")!;
+        const confirmBtn = handle.element.querySelector<HTMLButtonElement>(
+          "#btn-backup-confirm-restore",
+        )!;
+
+        expect(errorBanner.getAttribute("role")).toBeNull();
+        expect(errorBanner.getAttribute("aria-live")).toBeNull();
+        expect(successBanner.getAttribute("role")).toBeNull();
+        expect(successBanner.getAttribute("aria-live")).toBeNull();
+
+        // 2. Error state -> announces once assertively via dialog scope
+        assertiveSpy.mockClear();
+        input.value = "NOT-A-VALID-CODE";
+        previewBtn.click();
+        await flushMicrotasks();
+
+        expect(errorBanner.hidden).toBe(false);
+        expect(findLiveRegionViolations(handle.element)).toEqual([]);
+        expect(assertiveSpy).toHaveBeenCalledTimes(1);
+        const activeScope = getActiveAnnouncerElement();
+        expect(activeScope).not.toBeNull();
+        expect(handle.element.contains(activeScope)).toBe(true);
+        expect(getAssertiveText()).toBe(t("modals.backup.errInvalidPrefix"));
+
+        // 3. Preview state
+        input.value = validCode;
+        previewBtn.click();
+        await flushMicrotasks();
+
+        expect(previewCard.hidden).toBe(false);
+        expect(document.activeElement).toBe(confirmBtn);
+        expect(findLiveRegionViolations(handle.element)).toEqual([]);
+
+        // 4. Post-restore state -> announces once politely and moves focus to restoreInput
+        politeSpy.mockClear();
+        confirmBtn.click();
+        await flushMicrotasks();
+
+        expect(previewCard.hidden).toBe(true);
+        expect(successBanner.hidden).toBe(false);
+        expect(findLiveRegionViolations(handle.element)).toEqual([]);
+        expect(politeSpy).toHaveBeenCalledTimes(1);
+        expect(politeSpy).toHaveBeenCalledWith(t("modals.backup.restoreSuccess"));
+        expect(getPoliteText()).toBe(t("modals.backup.restoreSuccess"));
+        expect(document.activeElement).toBe(input);
+      } finally {
+        handle.close();
+        assertiveSpy.mockRestore();
+        politeSpy.mockRestore();
+      }
+    }
   });
 });

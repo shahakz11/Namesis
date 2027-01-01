@@ -152,6 +152,11 @@ export const deferredComponentsEn = {
   sGp: "Games",
   sWr: "Win Rate",
   sRn: "Rarest Name",
+  sShA: "Share Solo stats",
+  sShT: "Namesis — Solo Career Stats",
+  sShCpd: "Copied!",
+  sShOk: "Solo career stats copied to clipboard",
+  sShErr: "Could not copy Solo career stats automatically",
 
   // PWA Podium install card & iOS Safari guide modal (deferred)
   "pwa.podiumCardAria": "Install Namesis app",

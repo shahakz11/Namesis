@@ -25,13 +25,16 @@ import { isIosInstallMode } from "../deferredPwaInstall";
 import type { ModalHandle } from "../exitConfirmDialog";
 import { runDeferredModule } from "../lazyLoader";
 import { modalsLoader } from "../loaders/componentLoaders";
+import type { ModalRoundTimerSource } from "../modals/roundTimerSubbar";
 import type { PwaInstallController } from "../pwaInstall";
+import type { ActiveRoundTimerState } from "../sessionTypes";
 import type { ShortcutsContext } from "./headerBar";
 
 interface OpenDeferredModalOptions {
   guard?: () => boolean;
   open: (mod: typeof import("../modals")) => ModalHandle | null;
   reopenForLocale?: () => void;
+  preserveSoloPauseOnReplace?: boolean;
   getErrorMessage: () => string;
 }
 
@@ -54,6 +57,9 @@ interface ModalLaunchersDeps {
   isSingleKeyShortcutsEnabled: () => boolean;
   setSingleKeyShortcutsEnabled: (enabled: boolean) => void;
   syncHostShortcutsButton: () => void;
+  getActiveRoundTimerState?: () => ActiveRoundTimerState | null;
+  pauseSoloRoundForModal?: () => boolean;
+  resumeSoloRoundFromModal?: () => boolean;
 }
 
 interface ModalLaunchersController {
@@ -87,8 +93,36 @@ export function createModalLaunchers(deps: ModalLaunchersDeps): ModalLaunchersCo
   let activeHostShortcutsModal: ModalHandle | null = null;
   let reopenActiveModalForLocale: (() => void) | null = null;
   let modalGeneration = 0;
+  let modalOwnedSoloPause = false;
+  let preservingSoloPauseForReopen = false;
 
   const isClosedOut = (): boolean => localDisposed || deps.isDisposed();
+
+  const releaseModalOwnedSoloPauseIfNeeded = (): void => {
+    if (preservingSoloPauseForReopen) return;
+    if (modalOwnedSoloPause) {
+      modalOwnedSoloPause = false;
+      if (!isClosedOut()) {
+        deps.resumeSoloRoundFromModal?.();
+      }
+    }
+  };
+
+  const prepareRoundTimerForInGameModal = (): ModalRoundTimerSource | undefined => {
+    let didAutoPause = false;
+    if (!modalOwnedSoloPause && deps.pauseSoloRoundForModal?.()) {
+      modalOwnedSoloPause = true;
+      didAutoPause = true;
+    }
+    const timerState = deps.getActiveRoundTimerState?.() ?? null;
+    if (timerState?.phase !== "input" || timerState.isFinalizing) {
+      return undefined;
+    }
+    return {
+      getState: () => deps.getActiveRoundTimerState?.() ?? null,
+      announceAutoPause: didAutoPause,
+    };
+  };
 
   const openDeferredModal = (modalOptions: OpenDeferredModalOptions): void => {
     const gen = ++modalGeneration;
@@ -100,14 +134,28 @@ export function createModalLaunchers(deps: ModalLaunchersDeps): ModalLaunchersCo
           gen !== modalGeneration ||
           (modalOptions.guard && !modalOptions.guard())
         ) {
+          if (!isClosedOut() && activeModal === null) {
+            releaseModalOwnedSoloPauseIfNeeded();
+          }
           return;
         }
         if (activeModal) {
-          activeModal.close();
+          const prevPreserving = preservingSoloPauseForReopen;
+          if (modalOptions.preserveSoloPauseOnReplace && modalOwnedSoloPause) {
+            preservingSoloPauseForReopen = true;
+          }
+          try {
+            activeModal.close();
+          } finally {
+            preservingSoloPauseForReopen = prevPreserving;
+          }
           activeModal = null;
         }
         const modal = modalOptions.open(mod);
         if (!modal) {
+          if (activeModal === null) {
+            releaseModalOwnedSoloPauseIfNeeded();
+          }
           return;
         }
         activeModal = modal;
@@ -117,6 +165,9 @@ export function createModalLaunchers(deps: ModalLaunchersDeps): ModalLaunchersCo
       },
       () => {
         if (!isClosedOut() && gen === modalGeneration) {
+          if (activeModal === null) {
+            releaseModalOwnedSoloPauseIfNeeded();
+          }
           showToast(modalOptions.getErrorMessage());
         }
       },
@@ -130,6 +181,7 @@ export function createModalLaunchers(deps: ModalLaunchersDeps): ModalLaunchersCo
   };
 
   const closeActiveModal = (): void => {
+    modalOwnedSoloPause = false;
     if (activeModal) {
       activeModal.close();
       activeModal = null;
@@ -165,7 +217,13 @@ export function createModalLaunchers(deps: ModalLaunchersDeps): ModalLaunchersCo
     }
     const reopen = reopenActiveModalForLocale;
     reopenActiveModalForLocale = null;
-    activeModal.close();
+    const prevPreserving = preservingSoloPauseForReopen;
+    preservingSoloPauseForReopen = modalOwnedSoloPause;
+    try {
+      activeModal.close();
+    } finally {
+      preservingSoloPauseForReopen = prevPreserving;
+    }
     activeModal = null;
     reopen();
     return true;
@@ -173,8 +231,19 @@ export function createModalLaunchers(deps: ModalLaunchersDeps): ModalLaunchersCo
 
   const openHowToPlayModalForCurrentContext = (): void => {
     openDeferredModal({
-      open: (mod) =>
-        mod.openHowToPlayModal(modalRoot, clearActiveModalState, deps.getActiveCountry()),
+      preserveSoloPauseOnReplace: true,
+      open: (mod) => {
+        const roundTimer = prepareRoundTimerForInGameModal();
+        return mod.openHowToPlayModal(
+          modalRoot,
+          () => {
+            clearActiveModalState();
+            releaseModalOwnedSoloPauseIfNeeded();
+          },
+          deps.getActiveCountry(),
+          roundTimer ? { roundTimer } : undefined,
+        );
+      },
       reopenForLocale: openHowToPlayModalForCurrentContext,
       getErrorMessage: () => t("nav.helpErr"),
     });
@@ -210,9 +279,11 @@ export function createModalLaunchers(deps: ModalLaunchersDeps): ModalLaunchersCo
   const openShortcutsModalForCurrentContext = (): void => {
     if (!deps.getShortcutsContext().showShortcutsBtn) return;
     openDeferredModal({
+      preserveSoloPauseOnReplace: true,
       guard: () => deps.getShortcutsContext().showShortcutsBtn,
       open: (mod) => {
         const currentCtx = deps.getShortcutsContext();
+        const roundTimer = prepareRoundTimerForInGameModal();
         const shortcutsModal = mod.openHostShortcutsModal(modalRoot, {
           showFullscreenShortcut: deps.isFullscreenSupported(),
           isHost: currentCtx.isHostInRoom,
@@ -222,12 +293,14 @@ export function createModalLaunchers(deps: ModalLaunchersDeps): ModalLaunchersCo
           onToggleSingleKeyShortcuts: (nextEnabled) => {
             deps.setSingleKeyShortcutsEnabled(nextEnabled);
           },
+          roundTimer,
           onClose: () => {
             if (activeHostShortcutsModal === shortcutsModal) {
               activeHostShortcutsModal = null;
             }
             clearActiveModalState();
             deps.syncHostShortcutsButton();
+            releaseModalOwnedSoloPauseIfNeeded();
           },
         });
         activeHostShortcutsModal = shortcutsModal;
@@ -357,6 +430,7 @@ export function createModalLaunchers(deps: ModalLaunchersDeps): ModalLaunchersCo
           onPlayDate: (dateKey) => deps.startDailyChallengeSession(country, dateKey),
           onViewResult: (dateKey) => openTodayDailySummaryModal(country, dateKey),
           onOpenBackup: () => openStatsBackupModal({ returnToDailyHubCountry: country }),
+          onNotify: showToast,
           onClose: () => {
             activeModal = null;
             reopenActiveModalForLocale = null;
@@ -370,6 +444,8 @@ export function createModalLaunchers(deps: ModalLaunchersDeps): ModalLaunchersCo
   const dispose = (): void => {
     if (localDisposed) return;
     localDisposed = true;
+    modalOwnedSoloPause = false;
+    preservingSoloPauseForReopen = false;
     modalGeneration += 1;
     activeModal?.close();
     activeModal = null;

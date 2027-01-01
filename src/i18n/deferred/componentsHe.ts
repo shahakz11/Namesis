@@ -150,6 +150,11 @@ export const deferredComponentsHe = {
   sGp: "משחקים",
   sWr: "אחוז ניצחון",
   sRn: "השם הכי נדיר",
+  sShA: "שיתוף סטטיסטיקת סולו",
+  sShT: "Namesis — סטטיסטיקת סולו",
+  sShCpd: "הועתק!",
+  sShOk: "סטטיסטיקת הסולו הועתקה ללוח",
+  sShErr: "לא ניתן להעתיק את סטטיסטיקת הסולו אוטומטית",
 
   // PWA Podium install card & iOS Safari guide modal (deferred)
   "pwa.podiumCardAria": "התקנת אפליקציית Namesis",

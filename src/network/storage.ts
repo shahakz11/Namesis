@@ -52,6 +52,7 @@ import {
   SOLO_CHECKPOINT_STORAGE_KEY,
   SOLO_DAILY_CHECKPOINT_TTL_MS,
   SOLO_NICKNAME_STORAGE_KEY,
+  STREAMER_MODE_STORAGE_KEY,
   UI_LANG_STORAGE_KEY,
 } from "./storageKeys";
 import type { DailyChallengeDeepLink } from "./url";
@@ -1161,6 +1162,25 @@ export function loadSingleKeyShortcutsEnabled(): boolean {
 export function saveSingleKeyShortcutsEnabled(enabled: boolean): boolean {
   const storage = getBrowserStorage("localStorage");
   return writeStorageItem(storage, SINGLE_KEY_SHORTCUTS_STORAGE_KEY, enabled ? "true" : "false");
+}
+
+/**
+ * Safely reads whether Hide Room Code (Streamer Mode) is enabled from `localStorage`.
+ * Defaults to `false` when unset, invalid, or storage is blocked.
+ */
+export function loadHideRoomCodePreference(): boolean {
+  const storage = getBrowserStorage("localStorage");
+  const raw = readStorageItem(storage, STREAMER_MODE_STORAGE_KEY);
+  return raw === "true" || raw === "1";
+}
+
+/**
+ * Safely persists the user's Hide Room Code (Streamer Mode) preference to `localStorage`,
+ * guarding against private-browsing and quota errors.
+ */
+export function saveHideRoomCodePreference(enabled: boolean): boolean {
+  const storage = getBrowserStorage("localStorage");
+  return writeStorageItem(storage, STREAMER_MODE_STORAGE_KEY, enabled ? "true" : "false");
 }
 
 export {

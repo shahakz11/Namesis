@@ -14,6 +14,7 @@ import {
   Filter,
   Play,
 } from "lucide";
+import { CANONICAL_ORIGIN } from "@/config/site";
 import { getCountryMeta } from "@/data/countryMeta";
 import {
   buildDailyArchiveMonthGrid,
@@ -26,6 +27,7 @@ import {
 } from "@/engine/dailyArchive";
 import { DAILY_LAUNCH_DATE_KEY, getDailyPuzzleNumber } from "@/engine/dailyDate";
 import type { DailyRoundOutcome } from "@/engine/dailyRarity";
+import { formatDailyCareerShareSummary, normalizeShareUrl } from "@/engine/shareSummary";
 import { getLocale, getLocaleDir, type TranslationKey, t } from "@/i18n";
 import { computeDailyCareerStats } from "@/network/dailyStats";
 import {
@@ -47,6 +49,7 @@ import {
   setDisabledPreservingFocus,
 } from "../dom";
 import type { ModalHandle } from "../exitConfirmDialog";
+import { createShareActionRow, type ShareActionRowHandle } from "../shareIntents";
 import type { DailyHubTab } from "./dailySummaryModal";
 import { createAccessibleDialog } from "./dialog";
 import { openStatsBackupModal } from "./statsBackupModal";
@@ -60,6 +63,7 @@ interface DailyHubModalOptions {
   onPlayDate: (dateKey: string) => void;
   onViewResult: (dateKey: string) => void;
   onOpenBackup?: () => void;
+  onNotify?: (message: string) => void;
   onClose?: () => void;
 }
 
@@ -228,10 +232,15 @@ function createStatCard(
 
 function renderDailyHubStatsPanel(params: {
   stats: DailyCareerStats;
+  country: CountryCode;
   onOpenArchive: () => void;
   onOpenBackup: () => void;
-}): HTMLElement {
-  const { stats, onOpenArchive, onOpenBackup } = params;
+  onNotify: (message: string) => void;
+}): {
+  statsPanel: HTMLElement;
+  shareRow: ShareActionRowHandle | null;
+} {
+  const { stats, country, onOpenArchive, onOpenBackup, onNotify } = params;
 
   const backupTriggerBtn = el(
     "button",
@@ -249,6 +258,7 @@ function renderDailyHubStatsPanel(params: {
   );
 
   let statsPanelContent: HTMLElement;
+  let shareRow: ShareActionRowHandle | null = null;
 
   if (stats.played === 0) {
     const emptyArchiveCtaBtn = el(
@@ -333,6 +343,36 @@ function renderDailyHubStatsPanel(params: {
       );
     });
 
+    shareRow = createShareActionRow({
+      getPayload: () => {
+        const currentLocale = getLocale();
+        const normalizedUrl = normalizeShareUrl(CANONICAL_ORIGIN, {
+          country,
+          locale: currentLocale,
+        });
+        const summary = formatDailyCareerShareSummary(stats, country, currentLocale);
+        return {
+          title: t("modals.daily.shareCareerTitle"),
+          text: summary,
+          url: normalizedUrl,
+          fallbackText: summary,
+        };
+      },
+      onCopied: () => onNotify(t("modals.daily.shareCareerCopied")),
+      onPopupBlockedCopied: (message) => onNotify(message),
+      onFailed: () => onNotify(t("modals.daily.shareCareerFailed")),
+      compact: true,
+      columns: 2,
+      ariaLabel: t("modals.daily.shareCareerAria"),
+      ids: {
+        container: "daily-hub-share-row",
+        whatsapp: "btn-daily-hub-share-whatsapp",
+        telegram: "btn-daily-hub-share-telegram",
+        x: "btn-daily-hub-share-x",
+        primary: "btn-daily-hub-share",
+      },
+    });
+
     statsPanelContent = el(
       "div",
       { id: "daily-hub-stats-content", className: "flex flex-col gap-3.5" },
@@ -403,11 +443,20 @@ function renderDailyHubStatsPanel(params: {
         }),
         el("div", { className: "flex flex-col gap-2" }, ...rarityRows),
       ),
+      el(
+        "div",
+        { className: "flex flex-col gap-2", dataset: { purpose: "career-share" } },
+        el("h3", {
+          className: "text-xs font-bold text-slate-300 tracking-wide",
+          text: t("modals.daily.shareCareerTitle"),
+        }),
+        shareRow.element,
+      ),
       backupTriggerBtn,
     );
   }
 
-  return el(
+  const statsPanel = el(
     "div",
     {
       id: "daily-hub-panel-stats",
@@ -418,6 +467,8 @@ function renderDailyHubStatsPanel(params: {
     },
     statsPanelContent,
   );
+
+  return { statsPanel, shareRow };
 }
 
 // --- Archive Calendar Rendering ---
@@ -516,7 +567,6 @@ function renderDailyHubArchivePanel(params: {
         className:
           "inline-flex items-center gap-1.5 rounded-xl bg-emerald-500/15 border border-emerald-400/35 px-3 py-2 text-xs font-bold text-emerald-200",
         attrs: {
-          role: "status",
           hidden: !isAllCaughtUp,
         },
       },
@@ -546,7 +596,6 @@ function renderDailyHubArchivePanel(params: {
         className:
           "rounded-xl bg-slate-900/80 border border-amber-400/30 px-3 py-2 flex items-center justify-between gap-2 flex-wrap",
         attrs: {
-          role: "status",
           hidden: true,
         },
       },
@@ -854,7 +903,11 @@ function renderDailyHubArchivePanel(params: {
     };
 
     const renderMonth = (
-      renderOptions: { announceMonth?: boolean; focusSelected?: boolean } = {},
+      renderOptions: {
+        announceMonth?: boolean;
+        focusSelected?: boolean;
+        statusPrefix?: string;
+      } = {},
     ): void => {
       const grid = buildDailyArchiveMonthGrid(displayedMonthKey, todayDateKey);
       if (!grid) return;
@@ -885,6 +938,7 @@ function renderDailyHubArchivePanel(params: {
         selectedDateKey = unplayedInMonth[unplayedInMonth.length - 1] ?? selectedDateKey;
       }
 
+      const wasMonthEmptyHidden = monthEmptyBannerEl.hidden;
       if (unplayedOnly && unplayedInMonth.length === 0 && !isAllCaughtUp) {
         nearestUnplayedMonth = findNearestMonthWithUnplayedDaily(
           grid.monthKey,
@@ -909,6 +963,7 @@ function renderDailyHubArchivePanel(params: {
         nearestUnplayedMonth = null;
         monthEmptyBannerEl.hidden = true;
       }
+      const monthEmptyBecameVisible = wasMonthEmptyHidden && !monthEmptyBannerEl.hidden;
 
       calendarGridEl.dataset["unplayedFilter"] = unplayedOnly ? "true" : "false";
 
@@ -1077,14 +1132,24 @@ function renderDailyHubArchivePanel(params: {
         selectedButtonEl,
       );
 
+      const announcements: string[] = [];
+      if (renderOptions.statusPrefix) {
+        announcements.push(renderOptions.statusPrefix);
+      }
       if (renderOptions.announceMonth) {
-        announcePolite(
+        announcements.push(
           t("modals.daily.monthChangedSr", {
             monthLabel,
             completed: formatNumber(monthCompleted),
             total: formatNumber(monthTotal),
           }),
         );
+      }
+      if (monthEmptyBecameVisible) {
+        announcements.push(t("modals.daily.noUnplayedInMonth"));
+      }
+      if (announcements.length > 0) {
+        announcePolite(announcements.join(" "));
       }
 
       if (renderOptions.focusSelected && selectedButtonEl) {
@@ -1126,10 +1191,11 @@ function renderDailyHubArchivePanel(params: {
       unplayedOnly = !unplayedOnly;
       unplayedToggleBtn.setAttribute("aria-pressed", unplayedOnly ? "true" : "false");
       unplayedToggleBtn.className = getUnplayedToggleClass(unplayedOnly);
-      renderMonth();
-      announcePolite(
-        t(unplayedOnly ? "modals.daily.filterEnabledSr" : "modals.daily.filterDisabledSr"),
-      );
+      renderMonth({
+        statusPrefix: t(
+          unplayedOnly ? "modals.daily.filterEnabledSr" : "modals.daily.filterDisabledSr",
+        ),
+      });
     });
 
     const findAdjacentUnplayedDateKey = (startKey: string, step: 1 | -1): string | null => {
@@ -1386,10 +1452,17 @@ export function openDailyHubModal(
     });
   };
 
-  const statsPanel = renderDailyHubStatsPanel({
+  const notify = (message: string): void => {
+    announcePolite(message);
+    options.onNotify?.(message);
+  };
+
+  const { statsPanel, shareRow } = renderDailyHubStatsPanel({
     stats,
+    country,
     onOpenArchive: () => setActiveTab("archive", true),
     onOpenBackup: openBackupFromHub,
+    onNotify: notify,
   });
 
   const { archivePanel, archiveNavBar, archiveFilterBar, selectedDayBar } =
@@ -1606,7 +1679,10 @@ export function openDailyHubModal(
     closeLabel: t("modals.daily.closeHubAria"),
     maxWidthClass: "max-w-lg",
     initialFocus: initialTab === "archive" ? archiveTabBtn : statsTabBtn,
-    onClose,
+    onClose: () => {
+      shareRow?.dispose();
+      onClose?.();
+    },
   });
 
   dialogHandle.element.dataset["activeTab"] = activeTab;
@@ -1617,5 +1693,12 @@ export function openDailyHubModal(
     initialFooterWrapper.hidden = activeTab === "archive" && !selectedDayBar;
   }
 
-  return dialogHandle;
+  const handle = dialogHandle;
+  return {
+    element: handle.element,
+    close: () => {
+      shareRow?.dispose();
+      handle.close();
+    },
+  };
 }
