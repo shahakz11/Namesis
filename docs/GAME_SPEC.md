@@ -1,528 +1,532 @@
 # Namesis — Game Design & Product Specification
 
-> **Status:** Publish-Ready Specification (v1.0)  
-> **Product:** **Namesis** — משחק מסיבות בזמן אמת (Real-Time Israeli Names Party Game)  
-> **Language & Direction:** Hebrew (`he`), RTL (`dir="rtl"`)  
-> **Target Feel:** Jackbox / Kahoot-tier Israeli party game — instant join via QR/link, effortless mobile typing, dramatic rarity reveals, and shareable post-game moments.
+> **Status:** Canonical Production Specification (v2.0)  
+> **Product:** **Namesis** — Real-Time Multi-Country Rare Names Party Game (`משחק השמות הנדירים`)  
+> **Shipped Country Datasets (6):** Israel (`IL`), United States (`US`), United Kingdom (`GB`), France (`FR`), Canada (`CA`), Ireland (`IE`)  
+> **Languages & Direction:** Bilingual — Hebrew (`he`, RTL `dir="rtl"`) and English (`en`, LTR `dir="ltr"`)  
+> **Architecture:** Offline-First PWA (VitePWA + Workbox + binary `.bin` packs) with 3-Tier Multiplayer Transport (`BroadcastChannel` v2, HTTPS/SSE/Redis relay with automatic host failover, and `PeerJS` WebRTC fallback)  
+> **Target Feel:** Jackbox / Kahoot-tier party game — instant join via QR/link, effortless mobile typing, dramatic rarity reveals, daily puzzle streaks, squad battles, and shareable post-game moments.
+
+---
+
+## Table of Contents
+
+- [1. Product Vision & Design Pillars](#1-product-vision--design-pillars)
+- [2. Core Game Loop, State Machine & Screen Overview](#2-core-game-loop-state-machine--screen-overview)
+- [3. Multi-Country Datasets, Bilingual Localization & Offline Pack Policies](#3-multi-country-datasets-bilingual-localization--offline-pack-policies)
+- [4. Configurable Room Settings, Smart Bots & Verified Constraints](#4-configurable-room-settings-smart-bots--verified-constraints)
+- [5. Exact Scoring, Per-Country Calibration & Lookup Specification](#5-exact-scoring-per-country-calibration--lookup-specification)
+- [6. v2.0 Game Modes & Social Features](#6-v20-game-modes--social-features)
+  - [6.1 Daily Challenge](#61-daily-challenge)
+  - [6.2 Team Mode](#62-team-mode)
+  - [6.3 Custom Rule Presets](#63-custom-rule-presets)
+  - [6.4 Spectators & Shadow Guesses](#64-spectators--shadow-guesses)
+  - [6.5 Stats Backup & Cross-Device Transfer](#65-stats-backup--cross-device-transfer)
+- [7. Multiplayer Transport, Offline-First PWA, Security & UX/Audio](#7-multiplayer-transport-offline-first-pwa-security--uxaudio)
+  - [7.1 3-Tier Multiplayer Transport & SSE/Redis Host Failover](#71-3-tier-multiplayer-transport--sseredis-host-failover)
+  - [7.2 Offline-First PWA Service Worker](#72-offline-first-pwa-service-worker)
+  - [7.3 Security, XSS & Storage Hygiene](#73-security-xss--storage-hygiene)
+  - [7.4 Bilingual UX, Accessibility, Share Templates & Audio Cues](#74-bilingual-ux-accessibility-share-templates--audio-cues)
+- [8. Publish Readiness Checklist (Release Gate)](#8-publish-readiness-checklist-release-gate)
 
 ---
 
 ## 1. Product Vision & Design Pillars
 
-**Core Premise:** Players race against the clock to submit a **real Israeli first name** that satisfies the round's constraint and belongs to **as few Israelis as possible** (at least 1) — without colliding with another player's choice.
+**Core Premise:** Players race against the clock to submit a **real first name** from the active country's official national dataset (`IL`, `US`, `GB`, `FR`, `CA`, or `IE`) that satisfies the round's constraint and belongs to **as few people as possible** — without colliding with another player's choice. Duplicate picks score `0`.
 
-1. **Zero-Friction Party Onboarding:** From landing on the site to playing in under 15 seconds — whether hosting on a living-room screen with phones, playing solo against smart bots, or playing multi-tab locally.
-2. **Zero Spoilers While Typing:** During active input, players see only the static round constraint card at the top — no live "valid / exists" feedback pill appears while typing. Only simple submit-time syntax checks (empty / non-Hebrew) run before submission; existence, constraint, and rarity are evaluated strictly at reveal time.
-3. **Drama in the Reveal:** Numbers tell a story. Showing an Israeli population count (`42 אנשים בישראל` vs `94,200 אנשים בישראל`), rarity tiers, and duplicate collisions turns every round into a loud living-room laugh.
-4. **Resilient by Default:** Works offline using the bundled full official CBS (`למ"ס`) dataset, gracefully augments with `data.gov.il` under a strict 2.5s timeout, and handles mobile reconnects, mid-round joiners, and host-plays-too seamlessly.
+1. **Zero-Friction Multi-Mode Onboarding:** Go from landing page to playing in under 15 seconds — whether hosting a living-room party room (Classic or Team Mode) with phones and spectators, playing today's deterministic Daily Challenge, running a 1-click Solo match against smart bots, or launching a shared Custom Rule Preset URL.
+2. **Zero Spoilers While Typing:** During active input, live client feedback validates only script/syntax and deterministic constraints — never database existence or rarity. Dictionary-backed constraints (`unisex`) are always deferred to round reveal so live input cannot leak dataset membership.
+3. **Drama in the Reveal:** Real national population/birth counts, country-calibrated rarity tiers, logarithmic rarity meters, sharded demographic insights, duplicate collision callouts, and Final Round **2×** double points turn every round into a high-stakes reveal.
+4. **Offline-First & Resilient by Default:** Country datasets ship as compact binary `.bin` packs cached via Workbox `CacheFirst` runtime rules (`IL` included in the default offline pack; `US`, `GB`, `FR`, `CA`, `IE` loaded on demand with idle prefetch). For `IL`, local lookups gracefully augment with `data.gov.il` under a strict `2.5s` timeout. Cross-device multiplayer uses a 3-tier transport hierarchy with automatic SSE/Redis host failover.
 
 ---
 
-## 2. Core Game Loop & Pacing
+## 2. Core Game Loop, State Machine & Screen Overview
 
 ### 2.1 State Machine Overview
 
+```text
+HOME ──┬──► DAILY CHALLENGE (5 deterministic rounds, country-local timezone, 1× multiplier) ──► PODIUM / SHARE
+       ├──► SOLO VS BOTS (hostPlays=true, optional untimed 0s, 3 bots) ──► LOBBY ──┐
+       ├──► CUSTOM PRESET (?preset=<hex>&c=<country>) ───────────────────► LOBBY ──┤
+       └──► PARTY ROOM (Host / Join Player / Join Spectator) ────────────► LOBBY ──┘
+                                                                             │
+                                                                             ▼
+     LOBBY ──► COUNTDOWN (3s) ──► INPUT (0/20/30/45s) ──► FINALIZING (<=2.5s) ──► RESULTS ──► [Next Round -> COUNTDOWN]
+                                                                                     │
+                                                                              (Final Round)
+                                                                                     ▼
+                                                                                  PODIUM ──► LOBBY (Play Again)
 ```
-HOME ──► LOBBY ──► COUNTDOWN (3s) ──► INPUT (20/30/45s) ──► FINALIZING (<=2.5s) ──► RESULTS ──► [Next Round -> COUNTDOWN]
-                                                                                                    │
-                                                                                             (Final Round)
-                                                                                                    ▼
-                                                                                                 PODIUM ──► LOBBY (Play Again)
-```
+
+- **Room Phases (`RoundPhase` in `src/types.ts`):** `"lobby" | "countdown" | "input" | "finalizing" | "results" | "podium"`.
+- **App Roles (`AppRole` in `src/types.ts`):** `"host" | "player" | "spectator"`.
 
 ### 2.2 Screen-by-Screen Specification
 
 #### Screen 1: Home (`home`)
-- **Header utility bar (subtle top row):**
-  - **"איך משחקים?"** button (opens How to Play modal).
-  - **Sound Mute toggle** (persisted in `localStorage` under `namesis_muted`).
-- **Hero:**
-  - Pill badge: `משחק מסיבות בזמן אמת • מאגר השמות של ישראל`
-  - Wordmark (`dir="ltr"`): `Namesis` (amber → pink → violet gradient).
-  - Crisp Hebrew tagline: `בחרו שם פרטי ישראלי שקיים אצל כמה שפחות אנשים במדינה — אבל אצל לפחות אדם אחד!`
-- **Primary Cards (Mobile-first vertical stack, max-w-xl):**
-  1. **Join Existing Room Card (`הצטרפות למשחק`):**
-     - Pre-populated automatically when URL contains `?room=XXXXX` (showing contextual heading `הצטרפות לחדר XXXXX` + `החלף חדר` clear action, auto-focusing the nickname input!).
-     - Inputs: Room Code (`4–6` alphanumeric chars, `dir="ltr"`, uppercase, `inputmode="text"`, `autocomplete="off"`) + Nickname (`2–18` chars, Hebrew/Latin/numbers/spaces).
-     - CTA: `הצטרפות למשחק` (shows spinner `מתחבר למארח...` while connecting; never hangs past 10s).
-  2. **Host / Solo Action Card:**
-     - Primary CTA: **`יצירת משחק חדש (מארח)`** — creates a room and enters Lobby as Host.
-     - Secondary CTA: **`משחק סולו נגד בוטים`** — 1-click solo practice! Creates a room, enables `hostPlays: true`, registers the user (using entered nickname or prompt/default `"שחקן/ית"` editable in lobby), adds 3 distinct smart bots at `medium` difficulty, and opens Lobby ready to click `התחל משחק` (or tweak settings).
+- **Utility Header:** Country switcher (`IL`, `US`, `GB`, `FR`, `CA`, `IE`), UI language toggle (`he` RTL / `en` LTR), "How to Play" modal trigger, Stats Backup modal trigger, and Sound Mute toggle (persisted in `localStorage` under `namesis_muted`).
+- **Hero:** Dynamic country badge, `Namesis` wordmark (`dir="ltr"`), and localized tagline adapted to the selected country dataset.
+- **Primary Entry Points:**
+  1. **Daily Challenge Banner:** Shows today's puzzle number (`#N`), country-local timezone reset countdown (`HH:MM:SS`), current/best streak, spoiler-free rarity grid if completed, and archive access back to `2026-01-01`.
+  2. **Join Existing Room Card:** Auto-populates when URL contains `?room=XXXXX` (room code `4–6` uppercase alphanumeric chars, `dir="ltr"`), nickname (`2–18` chars), curated avatar picker (16 emojis × 8 ring colors), and option to join as a Spectator when `allowSpectators` is enabled or the room is full.
+  3. **Host / Solo Action Card:**
+     - **Create New Room (Host):** Opens Lobby in Host mode (`hostPlays: false` by default).
+     - **Solo vs. Smart Bots:** 1-click solo session (`hostPlays: true`, 3 bots at `medium` difficulty, supports untimed `0s` rounds and 24-hour local checkpoint resume).
+  4. **Imported Rule Preset Banner:** Automatically displayed when entering via a valid `?preset=` deep link, allowing immediate launch or local save.
 
 #### Screen 2: Lobby (`lobby`)
-- **Left / Top Panel — Join & Invite:**
-  - Live connection status pill:
-    - Connecting: `מאתחל חיבור חי לטלפונים...` (amber pulse)
-    - Ready: `חיבור חי לטלפונים פעיל` (emerald dot)
-    - Offline / PeerJS unavailable: `מצב מקומי (אותו מכשיר / בוטים)` (slate/amber dot — never blocks local or solo play!)
-  - Large Room Code (`dir="ltr"`, `tracking-[0.2em]`, `text-5xl`) + **Copy Code** button.
-  - **QR Code** (rendered locally via bundled QR library, high-contrast black on white, 168×168px) encoding `${origin}${pathname}?room=${code}` automatically from the current site origin.
-  - **Copy Invite Link (`העתק קישור להזמנה`)** button + **Share Link (`שתף קישור`)** button (uses `navigator.share` when supported, falls back to clipboard + toast `הקישור הועתק! שלחו לחברים בוואטסאפ`).
-- **Right / Bottom Panel — Players & Configurable Room Settings:**
-  - **Players Roster (`שחקנים בחדר (N)`):**
-    - Shows each player chip with avatar emoji/initial, nickname, role badge (`מארח` / `בוט`), connection dot (`connected`), and Host-only `×` kick button (`>=44px` hit target).
-    - **Host-Also-Plays Toggle (`המארח גם משחק`):**
-      - Toggle switch + editable nickname field when enabled.
-      - Default: `false` when created via `יצירת משחק חדש (מארח)` (classic TV/host mode), `true` when created via `משחק סולו נגד בוטים`.
-      - Toggling ON adds the host as a first-class player (`isHost: true`, `id: hostPlayerId`) in `room.players`; toggling OFF removes the host's player entry.
-    - **Bot Controls (Host only):**
-      - Quick buttons: `+ הוסף בוט` (adds 1) and `+ 3 בוטים` (fills up to 6 bots max).
-      - Bot Difficulty segmented control (visible when bots exist or always in settings): `קל` / `בינוני` / `קשוח`.
-  - **Room Settings Panel (Host only; visible read-only summary badges for joining players!):**
-    - See **Section 3** for full settings specification.
-  - **Start CTA (Host only):**
-    - `התחל משחק` — disabled until `players.length >= 2`, with helper text `נדרשים לפחות 2 שחקנים כדי להתחיל`.
-  - **Player Waiting Banner (Non-host):**
-    - Shows current room settings summary (e.g., `5 סיבובים • 30 שניות • מצב קלאסי`) and animated waiting text `מחובר לחדר! ממתין למארח שיתחיל...`.
+- **Invite & Connection Panel:** Live transport status indicator (connecting / HTTPS relay / PeerJS / local-only), large room code (`5` unambiguous characters from `ABCDEFGHJKLMNPQRSTUVWXYZ23456789` omitting `0/O/1/I`, hideable in Streamer Mode), locally rendered QR code, Copy Link, and native Share actions.
+- **Players & Spectators Roster:** Up to **24 players** (`MAX_PLAYERS_PER_ROOM = 24`) and **16 spectators** (`MAX_SPECTATORS_PER_ROOM = 16`). Displays avatar badge, role/bot badges, ready indicators, Team Mode squad badges/selectors, host kick/rename/transfer-host controls, and spectator "Claim Seat" action when slots are open in Lobby.
+- **Room Settings Panel:** Full host configuration (Section 4.1) with read-only summary badges for non-host clients.
+- **Start Readiness:**
+  - Classic mode: requires `>= 2` active players (`connected || isBot`).
+  - Team Mode: requires `>= 2` active players distributed across `>= 2` non-empty squads (`canStartTeamGame` in `src/engine/teams.ts`).
 
-#### Screen 3: Pre-Round Countdown (`countdown`) — **3 Seconds**
-- **Purpose:** Gives everyone 3 seconds to look up, read the new round's constraint, and get their thumbs ready before the input timer starts!
-- **Visuals:**
-  - Round badge: `סיבוב X מתוך Y`
-  - Large animated countdown number: `3` → `2` → `1` (1 second per step, with `countdown_tick` SFX).
-  - Prominent **Constraint Card** revealing the upcoming rule (`אילוץ הסיבוב: מתחיל באות ש׳ — השם חייב להתחיל באות ש`).
-  - Players who joined mid-round in the previous round are cleared (`joinedMidRound = false`) right as `countdown` begins so they participate in the new round.
-- **Transition:** Automatically transitions to `input` phase at `t = 0` with `round_start` SFX.
+#### Screen 3: Pre-Round Countdown (`countdown`) — `3` Seconds
+- Reveals `Round X / Y`, Final Round **2×** badge when `resolveRoundMultiplier` returns `2`, animated `3 → 2 → 1` ticks (`countdown_tick` SFX), and the active round's constraint card.
+- Clears `joinedMidRound = false` on waiting players so they participate in the incoming round, then transitions to `input` with `round_start` SFX.
 
 #### Screen 4: Active Input (`input`)
-- **Top Strip:**
-  - Round indicator (`סיבוב X / Y`)
-  - **Countdown Timer Pill & Progress Bar:**
-    - Smooth visual bar + numeric seconds (`30 שניות`), updated via targeted DOM update (NEVER re-rendering the `<input>` element on timer ticks so mobile keyboards stay open and cursor/composition never glitches!).
-    - Turns rose/pulsing with urgent tick SFX at `<= 5` seconds.
-  - **Live Constraint Banner:** Always visible above the input (`אילוץ הסיבוב: <label> — <description>`).
-- **Player Input Experience (Mobile-First):**
-  - If `joinedMidRound === true`: friendly waiting card (`הצטרפת באמצע הסיבוב! תשתתף/י אוטומטית בסיבוב הבא`) with live submission progress.
-  - If not yet submitted:
-    - Large centered Hebrew text input (`text-2xl font-bold text-center`), auto-focused on mount, `dir="rtl"`, `lang="he"`, `autocomplete="off"`, `autocorrect="off"`, `autocapitalize="off"`, `spellcheck="false"`, `enterkeyhint="send"`.
-    - **Live Constraint & Syntax Hint (No Rarity Spoiling!):**
-      - Updates on every keystroke below the input.
-      - Checks ONLY:
-        1. Valid Hebrew letters (no English/digits/symbols) & length >= 2.
-        2. Whether the typed text satisfies the active round's constraint.
-      - Visual states:
-        - Empty: neutral helper hint with example format (never a rare spoiler — e.g. `הקלידו שם פרטי בעברית`).
-        - Invalid characters: rose message `אותיות בעברית בלבד (ללא מספרים או אנגלית)`.
-        - Fails constraint: amber warning pill, e.g. `⚠ השם צריך להתחיל באות מ׳` (does NOT hard-block if they insist? **Decision:** Soft-block client-side submit if non-Hebrew characters or `< 2` letters, and warn loudly if constraint fails with option to fix — actually **blocking submission when the live constraint check fails** prevents accidental typos/misclicks on mobile while still keeping server-side `invalid_constraint` handling for safety! Exception: for `unisex` constraint, do NOT block submission on client-side since `unisex` is a curated dictionary check and blocking would leak whether a name is in the set — for `unisex`, only check valid Hebrew characters and show `שם יוניסקס — נבדק בסיום הסיבוב`!).
-        - Passes syntax + deterministic constraint: emerald check pill `✓ עומד באילוץ הסיבוב` (strictly NO database lookup, NO rarity hint!).
-    - Primary Submit button (`שלח שם!`, full width, `min-h-[52px]`), also triggered by keyboard `Enter`.
-  - Once submitted:
-    - Locked confirmation card (`הניחוש נשלח! 🔒` + submitted name + live count `3 מתוך 5 שחקנים הגישו` + waiting indicator).
-- **Host View:**
-  - **When `hostPlays === false` (Big-Screen Mode):**
-    - Large timer + constraint + animated grid of player status pills (`יעל ✓` in emerald vs `תומר מקליד...` in slate). NEVER displays submitted names before reveal!
-    - Host action button (enabled after 5 seconds elapsed): `סיים סיבוב עכשיו` (gracefully ends early if a player's phone disconnected).
-  - **When `hostPlays === true` (Host-Also-Plays Mode):**
-    - Renders the full Player Input form for the host directly on screen, PLUS a compact submission progress strip below (`הגישו: 2 / 4`) and a secondary host button `סיים סיבוב עכשיו` (enabled after 5s or once host submitted). No awkward "switch role" button required!
-- **Finalizing Transition (`finalizing`):**
-  - Triggered once all active players submit OR timer hits `0` OR host clicks `סיים סיבוב עכשיו`.
-  - If any submitted name requires `data.gov.il` fallback lookup, displays a crisp overlay/pill `בודק שמות במאגר הלמ״ס...` (guaranteed `<= 2.5s` via `AbortController`).
+- **Timer & Controls:** Smooth countdown bar (`20s` / `30s` / `45s`, or untimed `0s` in Solo non-Daily mode) updated via targeted DOM patching so mobile keyboards never dismiss or lose focus. Host can pause (`isPaused`), extend (`+15s`, growing `roundTotalDurationMs`), or end the round early. Urgent tick SFX plays at `<= 5s`.
+- **Active Player Input:** Script-aware input direction (`rtl` / `lang="he"` for `IL`; `ltr` / `lang="en"` or `lang="fr"` for Latin packs). Live validation checks syntax and deterministic constraints only; `unisex` is explicitly deferred (`liveClientCheck: false`).
+- **Spectator & Mid-Round Joiner Experience:** Renders a strictly client-local **Shadow Guess** card (Section 6.4) so spectators and mid-round joiners can play along privately without affecting room state.
+- **Host Big-Screen Mode (`hostPlays === false`):** Displays live submission status pills (`submittedPlayerIds`) without revealing secret guesses before reveal.
+- **Finalizing (`finalizing`):** Triggered when all non-AFK active players submit, timer hits `0`, or host ends early. If `IL` names require `data.gov.il` fallback, bounded strictly at `<= 2.5s`. On transient DB/scoring error, holds in `finalizing` with `scoringError` so the host can retry or skip the round.
 
 #### Screen 5: Dramatic Results Reveal (`results`)
-- **Pacing & Dramatic Reveal Sequence:**
-  - Results are sorted for **dramatic reveal order** (while rendered into their final ranked positions or revealed card-by-card):
-    1. **Beat 1 (0–600ms):** Disqualified / No Submission / Duplicate callouts appear with distinct visual flair. If duplicates occurred, display a highlighted **Duplicate Callout Banner** (`💥 טלפתיה! יעל ותומר בחרו שניהם ב״אורי״ ונפסלו!`) with `duplicate_buzzer` SFX.
-    2. **Beat 2 (staggered 350ms per card):** Valid submissions reveal from **most common → rarest** (highest population count to lowest), building suspense toward #1.
-    3. **Beat 3 (Winner):** Rank #1 card highlights with golden glow, `rare_hit` fanfare SFX (and mini confetti burst if `< 15` "בונוס ייחודיות 💎").
-    4. **Skip / Instant Reveal:** Clicking anywhere on the reveal area or pressing a subtle `הצג הכל מיד` button (or having `prefers-reduced-motion: reduce`) reveals all cards immediately.
-- **Per-Player Result Card:**
-  - Player nickname + rank medal/number (`🥇 מקום 1`, `🥈 מקום 2`, `🥉 מקום 3`, or status pill).
-  - Submitted name (and canonical name in parentheses if normalized, e.g., `בת שבע → בת-שבע`).
-  - **Population & Rarity Bar** (for found names):
-    - Exact Hebrew formatted count: `42 אנשים בישראל` (`count.toLocaleString("he-IL")`).
-    - Rarity Tier badge (see Section 5.6).
-    - Visual logarithmic rarity meter (rarer = fuller golden/violet bar; mainstream = short slate/rose bar).
-  - **Points Breakdown (`dir="ltr"`):** `+100` (or `+120` with `+20 💎` tooltip/pill for `< 15` uniqueness bonus), `0` (never `+0`) in rose/slate if disqualified.
-  - **Streak Badge:** `🔥 רצף x2` when a player wins Rank 1 in 2+ consecutive rounds.
-- **Cumulative Leaderboard:**
-  - Clean sorted standings below results showing rank movement (`▲` / `▼` / `—`), total score, and host badge.
-- **Advance CTA:**
-  - Host: `לסיבוב הבא (סיבוב X+1)` or on final round `לפודיום המנצחים! 🏆`.
-  - Players: `ממתין למארח שיעבור לסיבוב הבא...`.
+- **Reveal Sequence:** Disqualified / duplicate collision callouts first (`duplicate_buzzer` SFX), followed by staggered reveal from most common to rarest, culminating in Rank #1 (`rare_hit` SFX + confetti on ultra-rare bonus), with instant skip and `prefers-reduced-motion` support.
+- **Per-Player Card:** Canonical name, country-formatted population/birth count, rarity tier badge, logarithmic rarity meter, optional demographic insights drawer (sharded JSON), points breakdown (`basePoints`, `+20` ultra-rare bonus, and `×2` Final Round multiplier when active), and cosmetic Rank-1 win streak badge.
+- **Shadow Guess Evaluation Card:** Shown privately to spectators / mid-round joiners who locked a shadow guess, displaying their hypothetical rank, points, and collision status.
+- **Team Standings & Ephemeral Reactions:** When Team Mode is enabled, shows per-round squad averages alongside individual results. Includes a 6-emoji live reaction tray (`🔥`, `😂`, `🤯`, `👏`, `💎`, `💀`).
+- **Auto-Advance:** Configurable results auto-advance timer (`0`, `10`, `15`, or `20` seconds; defaults to `15s` in big-screen party mode and `0s` in host-plays / Solo / Daily modes).
 
 #### Screen 6: Podium & Highlights (`podium`)
-- **Celebration Header:** Crown icon, `פודיום המנצחים!`, confetti burst (respecting `prefers-reduced-motion`), and `podium_fanfare` SFX.
-- **3-Column Podium (`🥈 2nd` | `🥇 1st` | `🥉 3rd` on desktop; `🥇 1st → 🥈 2nd → 🥉 3rd` on mobile):**
-  - Uses responsive CSS order classes (`order-1 sm:order-2` for 1st, `order-2 sm:order-1` for 2nd, `order-3` for 3rd) so narrow mobile screens ALWAYS show the winner on top!
-  - Displays top 3 players (handling ties gracefully — e.g. shared rank medal if tied on score & tiebreakers), plus full standings list below for 4+ players.
-- **Game Highlights Grid (up to 3 dynamic award cards):**
-  1. **💎 היהלום של המשחק (Rarest Valid Name):** Lowest `count` among all valid unique submissions in the game (`<name>`, chosen by `<nickname>`, only `<count>` Israelis).
-  2. **😅 הפדיחה הכי נפוצה (Most Common Blunder):** Highest `count` submitted across all rounds (`<name>`, `<count>` Israelis — chosen by `<nickname>`). Fallback if no submission >= 5,000: **💥 מלכי הטלפתיה** (most duplicate collisions in the game).
-  3. **🔥 מלך/ת הדיוק (Most Consistent):** Player with the most valid rounds (tiebreak: highest average rarity / most #1 finishes).
-- **Shareable Summary Card & Actions:**
-  - **`שתף תוצאות` (Share / Copy Summary):** Copies/shares a crisp WhatsApp-ready Hebrew summary (see Section 7.5).
-  - **Host Actions:**
-    - **`משחק חדש באותו חדר`** (Instant Play-Again: resets scores, round = 1, clears submissions/results, keeps all players & room settings, returns to Lobby ready to start immediately).
-    - **`חזור למסך הבית`** (exits room).
+- Responsive 3-column podium (`🥈 | 🥇 | 🥉` on desktop; `🥇 → 🥈 → 🥉` on mobile) with shared ranks on ties (individual or Team Mode squad podium).
+- **Dynamic Highlights:** Rarest Valid Name, Most Common Blunder (using per-country `bigBlunderThreshold`, falling back to total duplicate collisions), and Most Consistent Player (`validRounds` desc → `firstPlaceCount` desc → `bestRarityCount` asc).
+- **Actions:** Shareable summary / Daily spoiler-free rarity grid, Instant Play-Again (`lobby` reset preserving roster and settings), or Return Home.
 
 ---
 
-## 3. Configurable Room Settings & Bot System
+## 3. Multi-Country Datasets, Bilingual Localization & Offline Pack Policies
 
-### 3.1 Room Settings Data Contract
+### 3.1 Shipped Country Datasets (All 6 Countries)
+
+Canonical country metadata lives in `shared/countries.ts`, `src/data/countryBootMeta.ts`, `src/data/countryDatasetManifest.ts`, and `src/data/countryRegistry.ts`. Every country ships as a compact binary `.bin` pack emitted via Vite virtual modules (`virtual:names-db-<slug>`) plus sharded demographic insight JSON assets.
+
+| Country | Flag | Official Data Source | Names (`nameCount`) | Count Range | Binary Asset (`virtualModuleId`) | Insights Shards & Coverage | Metric & Layout | Fuzzy Strategy | Default Locale | Daily Timezone (IANA) | Offline Pack Policy | Idle Prefetch |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| **`IL`** | 🇮🇱 | Israel CBS (`למ״ס`) | **19,734** | `5 – 130,529` | `names-db-il.bin` (`virtual:names-db-il`) | **64** shards (`nameInsightsData.json`, raw), `1949–2024` | `residents` / `sectors` | `hebrew_final_letters` | `he` | `Asia/Jerusalem` | **`default`** | `false` |
+| **`US`** | 🇺🇸 | U.S. SSA | **105,940** | `5 – 5,274,520` | `names-db-us.bin` (`virtual:names-db-us`) | **256** shards (`nameInsightsData.json.br`, Brotli), `1880–2025` | `births` / `decades-only` | `none` | `en` | `America/New_York` | **`on-demand`** | `true` |
+| **`GB`** | 🇬🇧 | UK ONS · NRS · NISRA | **39,751** | `3 – 216,053` | `names-db-gb.bin` (`virtual:names-db-gb`) | **128** shards (`nameInsightsData.json.br`, Brotli), `1996–2025` (NI from 1997) | `births` / `decades-only` | `dedupe_key` | `en` | `Europe/London` | **`on-demand`** | `true` |
+| **`FR`** | 🇫🇷 | France INSEE | **43,459** | `5 – 2,256,975` | `names-db-fr.bin` (`virtual:names-db-fr`) | **128** shards (`nameInsightsData.json.br`, Brotli), `1900–2025` | `births` / `decades-only` | `dedupe_key` | `en` | `Europe/Paris` | **`on-demand`** | `true` |
+| **`CA`** | 🇨🇦 | Statistics Canada | **18,995** | `5 – 68,025` | `names-db-ca.bin` (`virtual:names-db-ca`) | **64** shards (`nameInsightsData.json.br`, Brotli), `1991–2025` | `births` / `decades-only` | `dedupe_key` | `en` | `America/Toronto` | **`on-demand`** | `true` |
+| **`IE`** | 🇮🇪 | CSO Ireland (PxStat) | **6,051** | `3 – 73,225` | `names-db-ie.bin` (`virtual:names-db-ie`) | **64** shards (`nameInsightsData.json.br`, Brotli), `1964–2025` | `births` / `decades-only` | `dedupe_key` | `en` | `Europe/Dublin` | **`on-demand`** | `true` |
+
+- **Remote Fallback Scope:** Only `IL` supports live remote fallback (`data.gov.il` with `2.5s` timeout); `US`, `GB`, `FR`, `CA`, and `IE` run 100% against their bundled local `.bin` packs (`supportsRemoteFallback: false`, `defaultSkipNetwork: true`).
+- **Offline Pack Inclusion:** `IL` (`offlinePackPolicy: "default"`) is included in `offline-pack.json` so first-time offline play works immediately. `US`, `GB`, `FR`, `CA`, and `IE` (`offlinePackPolicy: "on-demand"`, `idlePrefetchEligible: true`) are excluded from the default offline pack to keep initial downloads lean and are fetched on demand (or opportunistically during browser idle) and cached via Workbox `CacheFirst` (`namesis-names-db-<slug>-v2`, 30-day expiration).
+
+### 3.2 Bilingual Localization (`he` RTL & `en` LTR)
+
+Implemented in `src/i18n/index.ts` with zero runtime i18n library dependencies:
+
+- **Supported UI Locales (`UiLocale`):** `"he"` (`dir="rtl"`, number locale `"he-IL"`, manifest `/manifest.webmanifest`) and `"en"` (`dir="ltr"`, number locale `"en-US"`, manifest `/manifest.en.webmanifest`).
+- **Initial Locale Resolution Precedence (`resolveInitialLocale`):**
+  1. **URL Query Parameter:** Explicit `?lang=he` or `?lang=en` (highest precedence for direct entry/deep links).
+  2. **Persisted User Preference:** `localStorage` key `namesis_ui_lang_v1` (stored independently from `namesis_home_country_v1` so switching country packs does not override an explicit language choice).
+  3. **Country Hint Default Locale:** URL `?country=` or `?c=` hint (e.g., `US`, `GB`, `FR`, `CA`, `IE` default to `"en"`; `IL` defaults to `"he"` via `getDefaultLocaleForGameCountry`).
+  4. **Browser Language Detection:** Inspects `navigator.languages` / `navigator.language` (`he*` / `iw*` → `"he"`; `en*` → `"en"`). Skipped automatically in hermetic Vitest runs unless explicitly passed.
+  5. **Default Fallback:** `"he"`.
+- **Lazy Catalog Loading:**
+  - Core Hebrew (`./he`) is bundled inline for zero-latency RTL boot.
+  - Core English (`./en`) is dynamically imported on demand (`import("./en")`) when switching to `"en"`, with build-time preload injection for English entry URLs (`englishBootPreloadHtmlPlugin`).
+  - Deferred catalogs (`./deferredHe` and `./deferredEn`) load lazily via single-flight promises (`ensureDeferredHebrewCatalog`, `ensureDeferredEnglishCatalog`) when entering gameplay/modal routes so landing-page bundles stay minimal.
+
+---
+
+## 4. Configurable Room Settings, Smart Bots & Verified Constraints
+
+### 4.1 Room Settings Data Contract (`GameSettings` in `src/types.ts`)
 
 ```ts
-export interface RoomSettings {
-  totalRounds: 3 | 5 | 7;                       // Default: 5
-  roundDurationSec: 20 | 30 | 45;               // Default: 30
-  constraintMode: 'classic' | 'spicy' | 'none' | 'custom'; // Default: 'classic'
-  customConstraintId: string;                   // Used when constraintMode === 'custom' (Round 1 pick, or cycling selected pool)
-  customConstraintPool?: string[];              // Optional subset of constraint IDs when constraintMode === 'custom'
-  botDifficulty: 'easy' | 'medium' | 'hard';    // Default: 'medium'
-  hostPlays: boolean;                           // Default: false (true in Solo quick-start)
+export interface GameSettings {
+  country: "IL" | "US" | "GB" | "FR" | "CA" | "IE";   // Default: "IL"
+  roundsCount: 3 | 5 | 7;                              // Default: 5
+  roundDurationSec: 0 | 20 | 30 | 45;                  // Default: 30 (0 = untimed, Solo non-Daily only)
+  constraintMode: "classic" | "spicy" | "none" | "custom"; // Default: "classic"
+  customConstraintId: ConstraintId;                    // Default: "none"
+  customConstraintPool?: ConstraintId[];               // Optional subset when constraintMode === "custom"
+  botDifficulty: "easy" | "medium" | "hard";           // Default: "medium"
+  hostPlays: boolean;                                  // Default: false (true in Solo quick-start)
+  teamMode?: boolean;                                  // Default: false
+  teamCount?: 2 | 3 | 4;                               // Default: 2 when teamMode is enabled
+  resultsAutoAdvanceSec?: 0 | 10 | 15 | 20;            // Default: 15 (big-screen) / 0 (hostPlays, Solo, Daily)
+  allowSpectators?: boolean;                           // Default: true
+  friendlyNicknames?: boolean;                         // Default: false (curated safe nicknames + rerolls)
+  finalRoundMultiplier?: boolean;                      // Default: true (2x final round when roundsCount >= 2)
+  countdownSec: number;                                // Default: 3
 }
 ```
 
-### 3.2 Settings UI Controls (Lobby)
+### 4.2 Constraint Selection Algorithm per Mode
 
-| Setting | Hebrew Label | Options (Pills / Segmented Control) | Default |
-|---|---|---|---|
-| Rounds | `מספר סיבובים` | `3 (מהיר)` • `5 (קלאסי)` • `7 (מרתון)` | `5` |
-| Timer | `זמן לסיבוב` | `20 שנ׳` • `30 שנ׳` • `45 שנ׳` | `30` |
-| Bot Level | `רמת בוטים` | `קל` • `בינוני` • `קשוח` | `medium` |
-| Host Mode | `המארח גם משחק` | Toggle Switch (`כבוי` / `פעיל`) + Host Nickname input | `false` (`true` in Solo) |
-
-### 3.3 Constraint Selection Algorithm per Mode
-
-To guarantee variety and great pacing, the room maintains `usedConstraints: string[]`:
+Rooms track `usedConstraints: ConstraintId[]` and `roundConstraints: Record<number, ConstraintId>`:
 - **`classic`:**
-  - Round 1 is **always `none`** (warm-up round so newcomers immediately experience the core mechanic!).
-  - Rounds `2..N` sample uniformly without replacement from the **Classic active pool** (9 constraints, IDs listed in Section 4.1).
+  - Round 1 is **always `none`** (open warm-up round).
+  - Rounds `2..N` sample uniformly without replacement from the country's **Classic active pool** (**10 constraints** for `IL`, `US`, `GB`, `FR`, `CA`; **9 constraints** for `IE`, which omits `unisex`).
 - **`spicy`:**
-  - Every round (`1..N`, including Round 1) draws without replacement: **70% probability from Spicy pool**, **30% from Classic pool** (falling back to the other pool if exhausted).
+  - Every round (`1..N`, including Round 1) draws without replacement: **70% probability from the Spicy pool** (7 constraints) and **30% from the Classic pool**, falling back to the other pool if exhausted.
 - **`none`:**
   - Every round uses `none`.
 - **`custom`:**
-  - Host selects Round 1's constraint from a dropdown (and optionally toggles which constraints are enabled in the pool for subsequent rounds; if only Round 1 is picked, subsequent rounds draw without replacement from all active constraints).
+  - Uses `customConstraintPool` (or Round 1 `customConstraintId` plus remaining active constraints) without replacement.
 
-### 3.4 Smart Bots & Personalities
+### 4.3 Smart Bots & Localized Personalities
 
-#### Bot Roster (Up to 6 Bots per Room)
-Each added bot gets a distinct Hebrew persona (cycling without duplicate names in the same room):
+- **Roster (up to 6 bots per room):** Bot personas are keyed by active UI locale (`getBotPersonasForLocale` in `src/engine/calibration.ts`), decoupled from dataset country:
+  - **Hebrew (`he`):** `יעל (בוט)` 🦊, `תומר (בוט)` 🦉, `דנה (בוט)` ✨, `איתי (בוט)` 🦁, `רוני (בוט)` 🐙, `עומר (בוט)` 🐢.
+  - **English (`en`):** `Maya (Bot)` 🦊, `Noah (Bot)` 🦉, `Chloe (Bot)` ✨, `Liam (Bot)` 🦁, `Zoe (Bot)` 🐙, `Ethan (Bot)` 🐢.
+- **Difficulty Tier Weights (using per-country `botBucketThresholds` from Section 5.5):**
+  - `easy`: 55% Common (`>= commonMinInclusive`), 35% Medium (`mediumMinInclusive .. commonMinInclusive - 1`), 10% Uncommon (`uncommonMinInclusive .. mediumMinInclusive - 1`), 0% Rare (`< uncommonMinInclusive`).
+  - `medium`: 15% Common, 30% Medium, 40% Uncommon, 15% Rare.
+  - `hard`: 0% Common, 10% Medium, 35% Uncommon, 55% Rare.
+- **Zero Cheating & Timing:** Bots choose strictly from the active dataset + `constraintId` + `alreadyPickedByBots` (avoiding wasteful bot-on-bot collisions when candidates exist) and never read human guesses. Staggered delays sample in `[max(3000, duration * 0.18), max(min + 2000, duration * 0.78)]` and cancel cleanly via `roundToken` on phase transitions or room exit.
 
-| # | Name | Emoji | Flavor Tag (Optional UI Sub-label) |
-|---|---|---|---|
-| 1 | `יעל (בוט)` | `🦊` | חובבת שמות מהטבע |
-| 2 | `תומר (בוט)` | `🦉` | חוקר תנ״ך |
-| 3 | `דנה (בוט)` | `✨` | מחפשת פנינים |
-| 4 | `איתי (בוט)` | `🦁` | שחקן אמיץ |
-| 5 | `רוני (בוט)` | `🐙` | מפתיע/ה תמיד |
-| 6 | `עומר (בוט)` | `🐢` | לוקח/ת את הזמן |
+### 4.4 Verified Hebrew Constraints (`IL` — `src/engine/constraints/catalogIl.ts`)
 
-#### Bot Guess Selection by Difficulty
-Given `candidates = ALL_DB_KEYS.filter(k => matchesConstraint(k, constraintId))` (excluding any name already selected by another bot in the current round via `alreadyPickedByBots` Set so bots never wastefully collide with each other unless `candidates.length <= botCount`):
+Total for `IL`: `none` + **10 Classic** + **7 Spicy** = **18 constraints** (every constraint verified against the 19,734-name CBS dataset, including 333 CBS-verified `UNISEX_NAMES`).
 
-| Difficulty | Tier Weights (by `NAMES_DB[name]`) | Behavior Notes |
-|---|---|---|
-| `easy` (`קל`) | 55% Common (`>= 12,000`), 35% Medium (`3,000–11,999`), 10% Uncommon (`500–2,999`), 0% Rare (`< 500`) | Very beatable for newcomers & kids; picks familiar Israeli names. |
-| `medium` (`בינוני`) | 15% Common (`>= 12,000`), 30% Medium (`3,000–11,999`), 40% Uncommon (`500–2,999`), 15% Rare (`< 500`) | Competitive party challenge; occasionally lands a surprise gem. |
-| `hard` (`קשוח`) | 0% Common, 10% Medium (`3,000–11,999`), 35% Uncommon (`500–2,999`), 55% Rare (`< 500`) | Strong opponent for veteran players; actively hunts sub-500 names. |
+> Helpers: `lettersOnly(norm) = norm.replace(/[\s\-"']/g, "")`; `unifyFinalLetters(s)` maps `ך→כ, ם→מ, ן→נ, ף→פ, ץ→צ`.
 
-*(Fallback rule: If the sampled tier has 0 candidates for the current constraint — e.g. `unisex` has only 1 name `< 500` — automatically fall back to the nearest non-empty tier, then full `candidates`.)*
+| # | ID | Tier | Hebrew Label | English Label | Exact Predicate (on canonical `norm`) | Live Client Check? |
+|---|---|---|---|---|---|---|
+| 0 | `none` | `classic` | `ללא הגבלה` | No Restriction | `true` | Always ✓ |
+| 1 | `starts_alef` | `classic` | `מתחיל באות א׳` | Starts with Alef | `norm.startsWith("א")` | Yes |
+| 2 | `starts_yod` | `classic` | `מתחיל באות י׳` | Starts with Yod | `norm.startsWith("י")` | Yes |
+| 3 | `starts_shin` | `classic` | `מתחיל באות ש׳` | Starts with Shin | `norm.startsWith("ש")` | Yes |
+| 4 | `starts_mem` | `classic` | `מתחיל באות מ׳` | Starts with Mem | `norm.startsWith("מ")` | Yes |
+| 5 | `starts_ayin` | `classic` | `מתחיל באות ע׳` | Starts with Ayin | `norm.startsWith("ע")` | Yes |
+| 6 | `short_3` | `classic` | `שם קצר (עד 3 אותיות)` | Short Name (2–3 letters) | `2 <= lettersOnly(norm).length <= 3` | Yes |
+| 7 | `long_5` | `classic` | `שם ארוך (5 אותיות ומעלה)` | Long Name (5+ letters) | `lettersOnly(norm).length >= 5` | Yes |
+| 8 | `ends_he` | `classic` | `נגמר באות ה׳` | Ends with He | `norm.endsWith("ה")` | Yes |
+| 9 | `ends_vowel` | `classic` | `נגמר באם קריאה` | Ends with a Vowel Letter | `/[אהוי]$/.test(norm)` | Yes |
+| 10 | `unisex` | `classic` | `שם יוניסקס` | Unisex Name | `matchesIlUnisex(norm)` (333 CBS-verified names) | Deferred (`false`) |
+| 11 | `ends_final_letter` | `spicy` | `אות סופית בסוף` | Ends with a Final Letter | `/[ךםןףץ]$/.test(norm)` | Yes |
+| 12 | `no_repeated_letters` | `spicy` | `בלי אותיות חוזרות` | All Unique Letters | `s = unifyFinalLetters(lettersOnly(norm)); s.length >= 4 && unique(s)` | Yes |
+| 13 | `has_repeated_letter` | `spicy` | `אות שחוזרת פעמיים` | Repeated Letter | `s = unifyFinalLetters(lettersOnly(norm)); !unique(s)` | Yes |
+| 14 | `no_yod_vav` | `spicy` | `בלי י׳ ובלי ו׳` | No Yod or Vav | `norm.length > 0 && !/[יו]/.test(norm)` | Yes |
+| 15 | `contains_het_or_tet` | `spicy` | `מכיל ח׳ או ט׳` | Contains Chet or Tet | `/[חט]/.test(norm)` | Yes |
+| 16 | `contains_el_or_yah` | `spicy` | `מכיל "אל" או "יה"` | Contains "El" or "Yah" | `norm.includes("אל") || norm.includes("יה")` | Yes |
+| 17 | `starts_rare_letter` | `spicy` | `אות פתיחה נדירה` | Rare Starting Letter | `/^[הוזטכק]/.test(norm)` | Yes |
 
-#### Bot Privacy & Natural Timing
-- **Zero Cheating:** Bots select their guess strictly from `NAMES_DB` + `constraintId` + `alreadyPickedByBots`. They NEVER read human submissions.
-- **Natural Staggered Delays:** Each bot receives an independent delay calculated as:
-  - `minDelayMs = Math.max(3000, roundDurationSec * 1000 * 0.18)`
-  - `maxDelayMs = Math.max(minDelayMs + 2000, roundDurationSec * 1000 * 0.78)`
-  - Delay is uniformly sampled in `[minDelayMs, maxDelayMs]` with a small per-bot offset so bots submit organically throughout the round rather than simultaneously.
-- **Leak-Proof Cancellation:** Every bot timeout handle is stored in `botTimeouts` and cleared immediately on `finalizeRound`, `restartSameRoom`, `backToLobby`, `goBackToHome`, or tab unload. Timeout callbacks MUST also verify `room.phase === "input" && room.round === scheduledRoundNum && room.code === scheduledRoomCode` before mutating state.
+### 4.5 Verified Latin Constraints (`US`, `GB`, `FR`, `CA`, `IE` — `src/engine/constraints/catalogUs.ts`)
 
----
+Total for `US`, `GB`, `FR`, `CA`: `none` + **10 Classic** + **7 Spicy** = **18 constraints**.  
+Total for **`IE`** (`IE_ACTIVE_CONSTRAINT_IDS` in `src/engine/activeConstraintIds.ts`): `none` + **9 Classic** + **7 Spicy** = **17 constraints** (`unisex` is excluded because Ireland's 6,051-name CSO pool has fewer than 100 unisex names, keeping every active `IE` constraint above 250 matching names).
 
-## 4. Expanded & Verified Round Constraints
+> Helper: `latinLettersOnly(norm)` folds diacritics and non-NFD Latin ligatures (`æ→ae`, `œ→oe`, `ø→o`, `ł→l`, `ß→ss`, `ð→d`, `þ→th`, `đ→d`) and strips separators/non-ASCII-letters to lowercase `a-z`.
 
-All **18 constraints** below (`none` + **10 Classic** + **7 Spicy**) are **programmatically verified against the full official CBS (`למ"ס` 2025/391) `NAMES_DB` (19,734 unique Hebrew names, count range `5` to `130,529`)**.
-
-> **Helper Definition:** `lettersOnly(norm) = norm.replace(/[\s\-"']/g, "")`  
-> **Final-Letter Unification:** `unifyFinalLetters(s)` maps `ך→כ, ם→מ, ן→נ, ף→פ, ץ→צ`.
-
-### 4.1 Complete Constraint Table (Verified Against `NAMES_DB`)
-
-| # | ID | Tier | Hebrew Label | Hebrew Description | Exact Predicate (on canonical normalized name `norm`) | Matches in `NAMES_DB` | Rare (`<1,000`) | Live Client Check? |
-|---|---|---|---|---|---|---|---|---|
-| 0 | `none` | `classic` | `ללא הגבלה` | `כל שם פרטי ישראלי תקף` | `true` | **19,734** | 15,000+ | Always ✓ |
-| 1 | `starts_alef` | `classic` | `מתחיל באות א׳` | `השם חייב להתחיל באות א` | `norm.startsWith("א")` | **146** | 50 | Yes |
-| 2 | `starts_yod` | `classic` | `מתחיל באות י׳` | `השם חייב להתחיל באות י` | `norm.startsWith("י")` | **130** | 62 | Yes |
-| 3 | `starts_shin` | `classic` | `מתחיל באות ש׳` | `השם חייב להתחיל באות ש` | `norm.startsWith("ש")` | **108** | 56 | Yes |
-| 4 | `starts_mem` | `classic` | `מתחיל באות מ׳` | `השם חייב להתחיל באות מ` | `norm.startsWith("מ")` | **101** | 54 | Yes |
-| 5 | `starts_ayin` | `classic` | `מתחיל באות ע׳` | `השם חייב להתחיל באות ע` | `norm.startsWith("ע")` | **97** | 49 | Yes |
-| 6 | `short_3` | `classic` | `שם קצר (עד 3 אותיות)` | `שם פרטי באורך של 2 עד 3 אותיות` | `lettersOnly(norm).length >= 2 && lettersOnly(norm).length <= 3` | **238** | 81 | Yes |
-| 7 | `long_5` | `classic` | `שם ארוך (5 אותיות ומעלה)` | `שם פרטי עם 5 אותיות עבריות לפחות` | `lettersOnly(norm).length >= 5` | **545** | 332 | Yes |
-| 8 | `ends_he` | `classic` | `נגמר באות ה׳` | `השם חייב להסתיים באות ה` | `norm.endsWith("ה")` | **225** | 87 | Yes |
-| 9 | `ends_vowel` | `classic` | `נגמר באם קריאה` | `השם מסתיים באחת האותיות א / ה / ו / י` | `/[אהוי]$/.test(norm)` | **447** | 194 | Yes |
-| 10 | `unisex` | `classic` | `שם יוניסקס` | `שם הנפוץ אצל בנים ובנות כאחד` | `UNISEX_FUZZY_SET.has(unifyFinalLetters(norm))` | **333** | CBS-verified | Deferred (no leak) |
-| 11 | `ends_final_letter` | `spicy` | `אות סופית בסוף` | `השם מסתיים באות סופית (ך / ם / ן / ף / ץ)` | `/[ךםןףץ]$/.test(norm)` | **259** | 137 | Yes |
-| 12 | `no_repeated_letters` | `spicy` | `בלי אותיות חוזרות` | `4 אותיות לפחות, וכל אות מופיעה פעם אחת בלבד` | `const s = unifyFinalLetters(lettersOnly(norm)); s.length >= 4 && new Set(s).size === s.length` | **661** | 319 | Yes |
-| 13 | `has_repeated_letter` | `spicy` | `אות שחוזרת פעמיים` | `לפחות אות אחת בשם מופיעה פעמיים או יותר (למשל: דוד, מרים)` | `const s = unifyFinalLetters(lettersOnly(norm)); new Set(s).size < s.length` | **346** | 189 | Yes |
-| 14 | `no_yod_vav` | `spicy` | `בלי י׳ ובלי ו׳` | `שם שלא מכיל את האותיות י או ו בכלל` | `!/[יו]/.test(norm)` | **293** | 126 | Yes |
-| 15 | `contains_het_or_tet` | `spicy` | `מכיל ח׳ או ט׳` | `השם כולל לפחות פעם אחת את האות ח או ט` | `/[חט]/.test(norm)` | **235** | 158 | Yes |
-| 16 | `contains_el_or_yah` | `spicy` | `מכיל "אל" או "יה"` | `שם הכולל את הצירוף "אל" או "יה" (למשל: דניאל, הודיה)` | `norm.includes("אל") || norm.includes("יה")` | **176** | 70 | Yes |
-| 17 | `starts_rare_letter` | `spicy` | `אות פתיחה נדירה` | `השם מתחיל באחת האותיות: ה / ו / ז / ט / כ / ק` | `/^[הוזטכק]/.test(norm)` | **104** | 51 | Yes |
-
-*(Total: `none` + **10 Classic active constraints** + **7 Spicy active constraints** = **18 entries**, every single one having `>= 97` verified entries in `NAMES_DB`!)*
-
-### 4.2 Expanded `UNISEX_NAMES` Set (333 CBS-Verified Names in `NAMES_DB`)
-
-To eliminate player frustration on modern Israeli unisex names and spelling variants, `UNISEX_NAMES` contains **333 CBS-verified `NAMES_DB` entries** (indexed via `unifyFinalLetters` with bidirectional space ↔ hyphen lookup):
-
-```js
-const UNISEX_NAMES = new Set([
-  // Original 58
-  "נועם","דניאל","אורי","אריאל","רוני","יובל","שחר","עדי","טל","גל",
-  "ליאור","שי","עמית","עדן","זוהר","אופיר","חן","אור","מור","רז",
-  "תום","ירדן","לירון","גיל","בר","סתיו","שיר","רותם","דרור","אופק",
-  "אלמוג","דקל","יהב","שקד","פלג","מעיין","ניצן","שלו","שני","עופרי",
-  "רומי","אליה","נהוראי","הדר","טוהר","ים","ירין","לידור","נווה","סהר",
-  "סול","עברי","פז","קשת","ראם","שחף","תאיר","תבור",
-  // Verified additions (spelling variants + modern Israeli unisex names present in NAMES_DB)
-  "נעם","זהר","מעין","שליו","עומר","עמר","אגם","גפן","נטע","לוטם",
-  "לי","סער","קורן","לשם","כרמל","יער","נהר","שביט","ליאב","ליעד",
-  "ליפז","לירז","אופל","ארבל","בארי","גבע","גוני","דולב","הוד","הלל",
-  "יהלי","להב","מאור","מרום","ניב","נגה","נוגה","נור","פאר","צוף",
-  "צור","קדם","רביד","שגב","שוהם","תהל","תכלת","אורין","אשל","גלי",
-  "דין","זיו","כליל","עדיה","שילה","אור-אל","לי-אור","לי-ים"
-]);
-```
+| # | ID | Tier | English Label | Hebrew Label | Exact Predicate (on folded Latin letters) | Live Client Check? |
+|---|---|---|---|---|---|---|
+| 0 | `none` | `classic` | No Restriction | `ללא הגבלה` | `true` | Always ✓ |
+| 1 | `starts_a` | `classic` | Starts with A | `מתחיל באות A` | First letter is `a` | Yes |
+| 2 | `starts_j` | `classic` | Starts with J | `מתחיל באות J` | First letter is `j` | Yes |
+| 3 | `starts_m` | `classic` | Starts with M | `מתחיל באות M` | First letter is `m` | Yes |
+| 4 | `starts_s` | `classic` | Starts with S | `מתחיל באות S` | First letter is `s` | Yes |
+| 5 | `starts_c` | `classic` | Starts with C | `מתחיל באות C` | First letter is `c` | Yes |
+| 6 | `short_4` | `classic` | Short Name (2–4 letters) | `שם קצר (2–4 אותיות)` | `2 <= countLatinLetters(norm) <= 4` | Yes |
+| 7 | `long_7` | `classic` | Long Name (7+ letters) | `שם ארוך (7 אותיות ומעלה)` | `countLatinLetters(norm) >= 7` | Yes |
+| 8 | `ends_a` | `classic` | Ends with A | `נגמר באות A` | Last letter is `a` | Yes |
+| 9 | `ends_vowel` | `classic` | Ends with a Vowel | `נגמר באות ניקוד` | Last letter is `a / e / i / o / u` | Yes |
+| 10 | `unisex` *(omitted in `IE`)* | `classic` | Unisex Name | `שם יוניסקס` | Country-specific unisex matcher (`US`/`GB`/`FR`/`CA`) | Deferred (`false`) |
+| 11 | `ends_consonant` | `spicy` | Ends with a Consonant | `נגמר בעיצור` | Last letter is not `a / e / i / o / u` | Yes |
+| 12 | `no_repeated_letters` | `spicy` | All Unique Letters | `בלי אותיות חוזרות` | `>= 5` letters, all unique | Yes |
+| 13 | `has_double_letter` | `spicy` | Double Letter | `אות כפולה ברצף` | Contains two identical adjacent letters (e.g. `Emma`, `Aaron`) | Yes |
+| 14 | `no_e_or_a` | `spicy` | No A or E | `בלי A ובלי E` | Contains neither `a` nor `e` | Yes |
+| 15 | `contains_rare_letter` | `spicy` | Contains Q, X, Z, or V | `מכיל Q, X, Z או V` | Includes at least one `q`, `x`, `z`, or `v` | Yes |
+| 16 | `ends_y` | `spicy` | Ends with Y | `נגמר באות Y` | Last letter is `y` | Yes |
+| 17 | `starts_rare_letter` | `spicy` | Rare Starting Letter | `אות פתיחה נדירה` | First letter is `q / u / v / x / y / z` | Yes |
 
 ---
 
-## 5. Exact Scoring, Lookup & Edge Case Specification
+## 5. Exact Scoring, Per-Country Calibration & Lookup Specification
 
-### 5.1 Hebrew Text Normalization Pipeline
+### 5.1 Multi-Country Text Normalization (`src/engine/normalize.ts`)
 
-Every name input (from players, CSV/JSON uploads, or `data.gov.il` responses) MUST pass through this exact deterministic pipeline:
+All inputs first strip invisible BiDi/zero-width control characters (`stripInvisibleBidiMarks`). Each country uses a deterministic `CountryNormalizer`:
 
-```ts
-const NIKUD_REGEX = /[\u0591-\u05C7]/g;
-const FINAL_MAP: Record<string, string> = { 'ך': 'כ', 'ם': 'מ', 'ן': 'נ', 'ף': 'פ', 'ץ': 'צ' };
+| Country | Mode | Separators Preserved? | Length Bounds | Canonicalization & Dedupe Key |
+|---|---|---|---|---|
+| **`IL`** | Hebrew | Yes (` `, `-`, `'`, `"`) | `2..30` letters (`maxRawLength: 30`) | Strips nikud/cantillation, normalizes dashes/maqaf/geresh/gershayim, collapses whitespace, tightens `-`. Dedupe key: `unifyFinalLetters(normalizeHebrewName(input))`. |
+| **`US`** | Latin `ascii-compact` | No (strips ` `, `-`, `'`) | `2..15` ASCII letters (`maxRawLength: 30`) | NFD diacritic strip, strips separators, Title Case (`^[A-Z][a-z]+$`). Dedupe key: lowercase normalized token. |
+| **`GB`, `FR`, `CA`, `IE`** | Latin `nfc` | Yes (` `, `-`, `'`) | `2..30` letters (`maxRawLength: 30`) | Unicode NFC, normalizes dashes/apostrophes, folds non-NFD ligatures (`æ`, `œ`, `ø`, `ł`, `ß`, `ð`, `þ`, `đ`) and diacritics for matching/deduping (`Chloé` ≡ `Chloe`, `Seán` ≡ `Sean`). |
 
-export function normalizeHebrewName(input: string): string {
-  return String(input || '')
-    .trim()
-    .replace(NIKUD_REGEX, '')
-    .replace(/[״“”]/g, '"')
-    .replace(/[׳‘’]/g, "'")
-    .replace(/[־–—]/g, '-')       // Hebrew maqaf & dashes -> ASCII hyphen
-    .replace(/\s+/g, ' ')
-    .replace(/\s*-\s*/g, '-');
-}
+### 5.2 Database Lookup Resolution Order & `IL` Remote Fallback
 
-export function unifyFinalLetters(str: string): string {
-  return str.replace(/[ךםןףץ]/g, ch => FINAL_MAP[ch] || ch);
-}
+1. **Hebrew (`IL`):**
+   - Exact normalized match → bidirectional space ↔ hyphen exact (`בת שבע` ↔ `בת-שבע`) → final-letter-unified fuzzy match (`אברהמ` → `אברהם`) → bidirectional space ↔ hyphen fuzzy match.
+   - **Live `data.gov.il` Fallback (`IL` only):** Invoked only when local steps miss AND syntax is valid AND deterministic constraints pass. Uses `AbortController` with a strict **`2,500 ms`** timeout, caches hits and misses per session by unified key, ignores metadata columns (`_id`, `rank`), and degrades silently offline or on CORS/timeout without ever stalling `finalizeRound` past `2.5s`.
+2. **Latin `ascii-compact` (`US`):** Exact Title-Case match → lowercase fuzzy fallback.
+3. **Latin `nfc` (`GB`, `FR`, `CA`, `IE`):** Exact NFC match → bidirectional space ↔ hyphen exact → segment Title-Case exact → diacritic-and-ligature-folded fuzzy match across space/hyphen variants.
 
-export function isValidHebrewName(input: string): boolean {
-  const norm = normalizeHebrewName(input);
-  const letters = norm.replace(/[\s\-"']/g, '');
-  if (!norm || letters.length < 2 || norm.length > 30) return false;
-  return /^[\u05D0-\u05EA]+(?:[\s\-"'][\u05D0-\u05EA]+)*$/.test(norm);
-}
-```
+### 5.3 Per-Submission Evaluation Order (`scoreRound` in `src/engine/scoring.ts`)
 
-### 5.2 Database Lookup Resolution Order
+Evaluated concurrently via `Promise.all` for all active (`!player.joinedMidRound`) players:
+1. **No Submission:** Empty trimmed input → `status: "no_submission"`, `points: 0`.
+2. **Invalid Syntax:** `!normalizer.isValid(rawInput)` → `status: "not_found"`, `points: 0`.
+3. **Synchronous Local Lookup:** `db.lookup(norm)`.
+4. **Constraint Check (Before Network):** Evaluate `matchesConstraint(candidateForConstraint, constraintId, activeCountry)`. If `false` → `status: "invalid_constraint"`, `points: 0` (never triggers `data.gov.il` lookup).
+5. **Optional Remote Fallback (`IL` only):** If local lookup missed, call `db.lookupWithFallback(norm)` and re-verify `matchesConstraint` on the returned canonical name.
+6. **Existence Check:** If `!finalLookup.found || finalLookup.count < 1` → `status: "not_found"`, `points: 0`.
+7. **Duplicate Detection:** Group tentatively valid submissions by `normalizer.toDedupeKey(canonicalName)`. Any group with `length > 1` marks **every** colliding submission as `status: "duplicate"`, `points: 0`.
 
-Given `norm = normalizeHebrewName(rawInput)`:
-1. **Exact Match:** `NORMALIZED_INDEX.get(norm)`
-2. **Final-Letter Fuzzy Match:** `FUZZY_INDEX.get(unifyFinalLetters(norm))` (e.g. `אברהמ` → `אברהם`)
-3. **Space-to-Hyphen Match:** If `norm.includes(" ")`, check `NORMALIZED_INDEX.get(norm.replace(/ /g, "-"))` and `FUZZY_INDEX.get(unifyFinalLetters(norm.replace(/ /g, "-")))` (e.g. `בת שבע` → `בת-שבע`, `שי לי` → `שי-לי`). Note: hyphenated vs. joined DB pairs like `טל-יה` vs. `טליה` and `לי-אור` vs. `ליאור` remain distinct registered names (no cross-merging).
-4. **Live `data.gov.il` Lookup (with 2.5s Strict Timeout):** Only if local steps 1–3 miss AND `isValidHebrewName(norm)` is true AND the name satisfies deterministic constraints (never trigger a network lookup for a name that already fails the round's deterministic constraint!).
+### 5.4 Competition Ranking, Uniqueness Bonus & Final Round 2× Multiplier
 
-### 5.3 Live `data.gov.il` Lookup & Offline Fallback
-
-- **Endpoint:** `https://data.gov.il/api/3/action/datastore_search?resource_id=c4fb2685-381f-4e99-a88e-b9b7ed703117&q=${encodeURIComponent(norm)}&limit=10`
-- **Strict Timeout:** Wrap `fetch` in an `AbortController` that aborts after **2,500 ms** (`2.5s`).
-- **Session Cache:** Maintain a `Map<string, LookupResult | null>` keyed by `unifyFinalLetters(norm)` so repeated lookups (hits OR misses) never re-query the network during the same session.
-- **Record Parsing Fix (Critical):**
-  - Never inspect `_id` or `rank` metadata columns as population counts!
-  - Match the name field (`שם` / `name` / string value whose `unifyFinalLetters(normalizeHebrewName(val)) === unifyFinalLetters(norm)`).
-  - Extract the population count specifically from known numeric count columns (excluding `_id`) and require `Number.isFinite(n) && n >= 1`.
-  - If found, cache into `NAMES_DB` + rebuild index for the session.
-- **Graceful Offline / CORS / Error Fallback:**
-  - If `navigator.onLine === false`, or `fetch` throws (CORS/network/timeout), or `!resp.ok`: silently return `null` (treated as `not_found`), NEVER throw an unhandled rejection, NEVER stall `finalizeRound` beyond 2.5s.
-  - All player lookups run concurrently via `Promise.all`, so total round finalization latency is strictly bounded by `<= 2.5s` regardless of player count.
-
-### 5.4 Per-Submission Evaluation Order
-
-For each active player (`!player.joinedMidRound`) in the round:
-1. **No Submission:** `raw === ""` → `status: "no_submission"`, `points: 0`.
-2. **Invalid Syntax:** `!isValidHebrewName(raw)` → `status: "not_found"`, `points: 0`.
-3. **Resolve Canonical & Count:** Run Lookup Pipeline (Section 5.2–5.3).
-4. **Constraint Check:** Evaluate `matchesConstraint(lookup.canonical, constraintId)` (note: if `!lookup.found`, check `matchesConstraint(norm, constraintId)`). If `false` → `status: "invalid_constraint"`, `points: 0`.
-5. **Existence Check:** If `!lookup.found || lookup.count < 1` → `status: "not_found"`, `points: 0`.
-6. **Tentatively Valid:** `status: "valid"`.
-7. **Duplicate Detection (Across All Tentatively Valid Submissions):**
-   - Compute `dedupeKey = unifyFinalLetters(normalizeHebrewName(item.canonicalName))`.
-   - Count frequency of each `dedupeKey` among `status === "valid"` items.
-   - If `freq.get(dedupeKey) > 1`: mark **every** colliding item as `status: "duplicate"`, `points: 0`, and attach `duplicateWith: string[]` (list of the other colliding players' nicknames) so the UI can display explicit callouts!
-
-### 5.5 Exact Ranking, Tie-Breaking & Points Formula
-
-Among remaining `status === "valid"` items, sort ascending by `count` (`a.count - b.count`):
-
-- **Standard Competition Ranking (`1, 1, 3, 4`) — Fixes Prototype Tie Bug:**
-  - Iterate through sorted valid items with index `i`:
-    - If `i > 0 && item.count === validSorted[i - 1].count`: assign the **exact same `rank`** as `validSorted[i - 1]`.
-    - Otherwise: `rank = i + 1`.
-- **Base Rank Points:**
-  - `rank === 1`: **100 pts**
-  - `rank === 2`: **70 pts**
-  - `rank === 3`: **50 pts**
-  - `rank >= 4`: **25 pts**
-- **Uniqueness Bonus (`בונוס ייחודיות 💎`):**
-  - If `status === "valid"` and `count > 0 && count < 15`: **`rarityBonus = +20 pts`** (otherwise `0`).
-  - `points = basePoints + rarityBonus`.
-  - *(Example: Two players tie for #1 with two different rare names both having `count = 12` → both get `rank: 1`, `basePoints: 100`, `rarityBonus: 20`, `points: 120`. The next rarest valid player gets `rank: 3`, `basePoints: 50`.)*
-- **Streak Tracking (Cosmetic Badge Only — No Snowballing Points):**
-  - If `rank === 1`, increment `player.winStreak += 1`; else reset `player.winStreak = 0`.
-  - Track `player.validRounds += 1` if `status === "valid"`.
-  - Track `player.bestRarityCount = Math.min(player.bestRarityCount ?? Infinity, count)` if `status === "valid"`.
-- **Leaderboard & Podium Tie-Breaking:**
+Remaining `status === "valid"` submissions are sorted ascending by `count` (tie-breaking internally by `submittedAt`, then `player.id` for deterministic ordering) and assigned **Standard Competition Ranking (`1, 1, 3, 4`)**:
+- **Base Rank Points (`RANK_BASE_POINTS`):**
+  - `rank === 1`: **`100`** pts
+  - `rank === 2`: **`70`** pts
+  - `rank === 3`: **`50`** pts
+  - `rank >= 4`: **`25`** pts
+- **Country-Calibrated Uniqueness Bonus (`rarityBonus`):**
+  - If `status === "valid"` and `count > 0 && count < cal.ultraRareThreshold`: **`+20` pts** (`cal.ultraRareBonusPoints = 20` across all 6 countries); otherwise `0`.
+  - Exact per-country `ultraRareThreshold` values are defined in Section 5.5 (`IL: 15`, `US: 50`, `GB: 15`, `FR: 30`, `CA: 15`, `IE: 10`).
+- **Final Round 2× Score Multiplier (`resolveRoundMultiplier` in `src/types.ts`, `ScoreRoundOptions.multiplier` in `src/engine/scoring.ts`):**
+  - Formula for valid submissions:
+    ```ts
+    points = (basePoints + rarityBonus) * multiplier
+    ```
+  - `multiplier` resolves to **`2`** if and only if:
+    1. Not in Daily Challenge (`options?.dailyChallenge` is falsy — Daily Challenge always uses `multiplier = 1`),
+    2. `room.settings.finalRoundMultiplier !== false` (enabled by default in `DEFAULT_GAME_SETTINGS`),
+    3. `room.settings.roundsCount >= 2`, AND
+    4. `room.round === room.settings.roundsCount` (the final round).
+  - Otherwise `multiplier = 1`. Disqualified/missed submissions always score `0`.
+  - *(Example: On the Final Round with `finalRoundMultiplier: true`, a Rank #1 `IL` pick with `count = 9` (`< 15`) earns `(100 + 20) × 2 = 240` pts; a Rank #2 non-ultra-rare pick earns `(70 + 0) × 2 = 140` pts.)*
+- **Leaderboard & Podium Tie-Breakers (`rankLeaderboard` / `computePodium`):**
   1. `score` descending
-  2. `bestRarityCount` ascending (rarest valid gem found in the game)
+  2. `bestRarityCount` ascending (rarest valid name found in the game)
   3. `firstPlaceCount` descending (number of Rank-1 rounds)
-  4. If all three are equal: players share the same podium rank!
+  4. Players tied across all three criteria share the same competition rank (`1, 1, 3`).
 
-### 5.6 Rarity Tiers & Visual Scale
+### 5.5 Per-Country Calibration Tables (`src/engine/calibration.ts`)
 
-| Population Count (`count`) | Tier ID | Hebrew Label | Accent Color |
-|---|---|---|---|
-| `1 – 99` | `legendary` | `אגדי 💎` | Violet / Amber glow (`+15` bonus) |
-| `100 – 999` | `very_rare` | `נדיר מאוד ✨` | Amber |
-| `1,000 – 4,999` | `rare` | `נדיר 🌟` | Emerald |
-| `5,000 – 19,999` | `familiar` | `מוכר 👍` | Sky / Indigo |
-| `20,000+` | `mainstream` | `מיינסטרים 😅` | Slate / Rose |
+All 6 shipped countries use dedicated calibration profiles. Rarity tier thresholds are **exclusive upper bounds** (`count < threshold`):
+- **`legendary`:** `count < legendaryMaxExclusive`
+- **`very_rare`:** `legendaryMaxExclusive <= count < veryRareMaxExclusive`
+- **`rare`:** `veryRareMaxExclusive <= count < rareMaxExclusive`
+- **`familiar`:** `rareMaxExclusive <= count < familiarMaxExclusive`
+- **`mainstream`:** `count >= familiarMaxExclusive`
 
-- **Visual Rarity Bar Percentage (0%–100%, fuller = rarer):**
+| Country | `legendary` (`<`) | `very_rare` (`<`) | `rare` (`<`) | `familiar` (`<`) | `mainstream` (`>=`) | `ultraRareThreshold` (`<` for `+20` pts) | `rarityPctMaxCount` | Bot Buckets (`common` / `medium` / `uncommon` min inclusive) | `bigBlunderThreshold` | `fallbackGuess` | `locale` / `collationLocale` |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| **`IL`** | `100` (`1–99`) | `500` (`100–499`) | `2,500` (`500–2,499`) | `15,000` (`2,500–14,999`) | `15,000+` | **`15`** (`+20`) | `100,000` | `12,000` / `3,000` / `500` | `5,000` | `דוד` | `he-IL` / `he` |
+| **`US`** | `500` (`1–499`) | `2,500` (`500–2,499`) | `15,000` (`2,500–14,999`) | `100,000` (`15,000–99,999`) | `100,000+` | **`50`** (`+20`) | `5,000,000` | `100,000` / `15,000` / `2,000` | `50,000` | `James` | `en-US` / `en` |
+| **`GB`** | `120` (`1–119`) | `600` (`120–599`) | `3,000` (`600–2,999`) | `17,500` (`3,000–17,499`) | `17,500+` | **`15`** (`+20`) | `215,000` | `17,500` / `3,500` / `600` | `12,000` | `Jack` | `en-GB` / `en` |
+| **`FR`** | `300` (`1–299`) | `1,500` (`300–1,499`) | `10,000` (`1,500–9,999`) | `60,000` (`10,000–59,999`) | `60,000+` | **`30`** (`+20`) | `2,000,000` | `50,000` / `10,000` / `1,500` | `30,000` | `Marie` | `fr-FR` / `fr` |
+| **`CA`** | `80` (`1–79`) | `400` (`80–399`) | `2,000` (`400–1,999`) | `12,000` (`2,000–11,999`) | `12,000+` | **`15`** (`+20`) | `70,000` | `10,000` / `2,500` / `400` | `5,000` | `William` | `en-CA` / `en` |
+| **`IE`** | `60` (`1–59`) | `300` (`60–299`) | `1,500` (`300–1,499`) | `10,000` (`1,500–9,999`) | `10,000+` | **`10`** (`+20`) | `75,000` | `8,000` / `2,000` / `300` | `4,000` | `John` | `en-IE` / `en` |
+
+- **Logarithmic Rarity Meter (`computeRarityPct` in `src/engine/scoring.ts`):**
   ```ts
-  const maxLog = Math.log10(100000); // 5.0
-  const rarityPct = Math.round(Math.max(8, Math.min(100, (1 - Math.log10(Math.max(1, count)) / maxLog) * 100)));
+  const maxLog = Math.log10(cal.rarityPctMaxCount);
+  const rarityPct = Math.round(
+    Math.max(8, Math.min(100, (1 - Math.log10(Math.max(1, count)) / maxLog) * 100)),
+  );
   ```
-  *(e.g., `count = 9` → `81%`, `count = 42` → `68%`, `count = 500` → `46%`, `count = 94,200` → `8%`)*
 
-### 5.7 Edge Cases & Concurrency Matrix
+### 5.6 Edge Cases & Concurrency Matrix
 
 | Edge Case | Required Behavior |
 |---|---|
-| **Double `finalizeRound` race** (last player submits at `t = 0`) | Guard with `isFinalizingRound` boolean mutex + `phase === "input"` check + capture `targetRound`. Immediately transition phase to `"finalizing"` before awaiting async lookups so a second call is a guaranteed no-op. |
-| **Mid-round joiner** | Allowed at any phase. If joining during `countdown`, `input`, or `finalizing`, set `joinedMidRound: true`. Player sees spectator waiting card and automatically joins on the next `countdown`. |
-| **Player kicked mid-round** | Delete from `room.players` and current round `submissions`; send `{ type: "KICKED" }` to their PeerJS connection; immediately call `checkAutoAdvance()` so the round doesn't stall. |
-| **Duplicate nickname on join** | Host normalizes existing nicknames (`trim().toLowerCase()`); if taken, automatically appends ` (2)`, ` (3)`, etc., so joining is never blocked in a noisy party room. |
-| **Mobile browser refresh / brief disconnect** | Persist `activePlayerId`, `roomCode`, and `nickname` in `sessionStorage`. If peer reconnects with the same `playerId` to an active room, host restores their existing `score` and `submissions` without creating a ghost duplicate player! |
-| **Host disconnect (player POV)** | Show non-blocking reconnecting overlay (`החיבור למארח נותק — מנסה להתחבר מחדש...`) with automatic backoff retry (up to 3 attempts) and `חזרה למסך הבית` button. |
-| **All players disqualified / empty round** | Results screen displays friendly callout (`אף אחד לא קלע בסיבוב הזה! 😅`), awards 0 points, does not crash Highlights/Podium, and allows host to advance normally. |
-| **CSV/JSON custom DB upload** | Enforce max file size (`5 MB`) and max row cap (`100,000` rows); parse RFC-4180 quoted CSV numbers (`"1,234"`); replace existing counts instead of adding (idempotent re-upload); validate Hebrew names & positive integer counts; reject prototype-pollution keys (`__proto__`, `constructor`, `prototype`); sanitize filenames in toast; never interpolate raw file content into `innerHTML`. |
-| **Remote timer sync & wire privacy** | Every client runs its own local countdown interval during `countdown` and `input` derived from host-synced `remainingMs` (immune to client/host clock skew). During `input`, `SYNC_ROOM` sent to peers MUST strip other players' raw guesses and send only `submittedPlayerIds` + the recipient peer's own guess. |
-| **PeerJS ID collision on room create** | If `Peer("namesis-" + code)` emits `unavailable-id`, automatically regenerate a fresh 5-char code (up to 3 retries) and re-initialize. |
-| **Invalid/spoofed PeerJS messages** | Host binds each authenticated `conn` → `playerId` on `JOIN` and validates every incoming message shape (`type`, `playerId === boundPlayerId`, `round === room.round`, `nickname` length `2..18`, `guess` string length `<= 60`, player exists in `room.players` & `!joinedMidRound`). Host is the sole source of truth for scores, timers, and phase transitions. |
+| **Double `finalizeRound` race** | Guarded by `isFinalizingRound` mutex + `phase === "input"` check + monotonic `roundToken`. Transitions immediately to `"finalizing"` before awaiting async lookups. |
+| **Mid-round joiner** | Allowed during any phase (`joinedMidRound: true`). Sees Shadow Guess play-along card during `input` and automatically joins active play at the next `countdown`. |
+| **AFK auto-benching** | Players missing consecutive rounds (`consecutiveMissedRounds`) can be marked `isAfkBenched: true` so disconnected/idle phones do not stall round auto-advance until they return. |
+| **Player kicked mid-round** | Removed from `room.players` and active submissions; receives `{ type: "KICKED", reasonCode: "HOST_KICKED" }`; triggers immediate auto-advance check. |
+| **Duplicate nickname on join** | Host normalizes nicknames (`trim().toLowerCase()`) and appends ` (2)`, ` (3)`, etc. When `friendlyNicknames` is enabled, enforces curated safe nicknames with host-authoritative reroll limits. |
+| **Browser refresh / reconnect** | Persists session state in storage with 2-hour TTL (`DEFAULT_SESSION_TTL_MS`) and cryptographic `reconnectToken` (`^[A-Za-z0-9_-]{32,128}$`) so rejoining restores score and submissions without creating ghosts or allowing session hijacking. |
+| **Host disconnect** | On HTTPS/SSE relay, triggers automatic host failover after `15s` grace (`HOST_FAILOVER_GRACE_MS = 15_000`) or immediate handoff on graceful host leave (Section 7.1). |
+| **All players disqualified** | Displays friendly empty-round callout, awards `0` points, preserves Podium/Highlights stability, and lets host advance normally. |
+| **Remote timer sync & wire privacy** | Clients derive countdowns from host-synced `roundRemainingMs` (immune to clock skew). During `input` and `finalizing`, `SanitizedRoomState` strips all other players' guesses, transmitting only `submittedPlayerIds` + the recipient's own submission. |
 
 ---
 
-## 6. Security & XSS Requirements (Non-Negotiable)
+## 6. v2.0 Game Modes & Social Features
 
-- **Zero Raw `innerHTML` Interpolation of Untrusted Data:** Every user-controlled string (`nickname`, `submittedName`, `canonicalName`, `roomCode`, `toast`, `homeError`, `publicBaseUrl`, uploaded filenames, `data.gov.il` values) MUST be escaped via a strict `escapeHtml()` helper (escaping `& < > " '`) or inserted via `textContent` / safe DOM APIs.
-- **No Inline `javascript:` URLs:** Validate `publicBaseUrl` strictly against `^https?:\/\/` using `new URL()` before generating QR codes or share links.
-- **No Unbounded Storage Bloat:** Clean up stale `localStorage` room entries older than 6 hours on startup.
+### 6.1 Daily Challenge
+
+Implemented in `src/engine/daily.ts`, `src/engine/dailyDate.ts`, and `src/engine/dailyRarity.ts`:
+
+- **Zero-Backend Deterministic Puzzles:** Every player on the same country-local calendar date (`YYYY-MM-DD`) receives the exact same **5-round** (`DAILY_ROUNDS_COUNT = 5`) constraint sequence.
+- **Country-Local IANA Timezones:**
+  - `IL`: `Asia/Jerusalem`
+  - `US`: `America/New_York`
+  - `GB`: `Europe/London`
+  - `FR`: `Europe/Paris`
+  - `CA`: `America/Toronto`
+  - `IE`: `Europe/Dublin`
+  - Next-midnight countdown (`getMsUntilNextDailyReset`) uses binary search over a 26-hour window so DST spring-forward and fall-back transitions remain exact to the second.
+- **Launch Archive Epoch:** `DAILY_LAUNCH_DATE_KEY = "2026-01-01"`. Puzzle numbers (`#N`) are 1-indexed from `2026-01-01`. `validateDailyDateKey` enforces `dateKey` strictly within `["2026-01-01", todayDateKey]` (rejecting `"malformed"`, `"pre_launch"`, and `"future"` dates).
+- **Deterministic Seeding:**
+  - **Hash (FNV-1a 32-bit unsigned):** `namesis-daily:${dateKey}` for `IL` (preserving legacy Israel puzzle continuity) and `namesis-daily:${country}:${dateKey}` for `US`, `GB`, `FR`, `CA`, and `IE`.
+  - **PRNG:** `createMulberry32(hashDailySeed(dateKey, country))`.
+  - **Sequence:** Round 1 is always `none` (classic warm-up), followed by 4 non-repeating Classic constraints via `selectNextConstraint`.
+- **Scoring & Streaks:** Final Round multiplier is always **`1`** (`resolveRoundMultiplier` returns `1` when `dailyChallenge: true`). Persisted per country under `namesis_daily_challenge_v1:<country>`, tracking `currentStreak`, `bestStreak`, `lastCompletedDateKey`, and pruned 365-day `history` (plus 24-hour in-progress archive checkpoints under `namesis_daily_checkpoint_v1:<country>`).
+- **Spoiler-Free Emoji Rarity Grid (`src/engine/dailyRarity.ts`):**
+  - `legendary` → `🟪` | `very_rare` → `🟨` | `rare` → `🟩` | `familiar` → `🟦` | `mainstream` → `⬜` | invalid/duplicate/missed (`miss`) → `⬛`.
+  - Paired with emoji-free localized screen-reader summaries (`formatDailyRarityGridLabel`) in Hebrew and English.
+
+### 6.2 Team Mode
+
+Implemented in `src/engine/teams.ts`, `src/data/teamNames.ts`, and `src/engine/scoring.ts`:
+
+- **Squad Configuration:** `teamMode: true` with `teamCount: 2 | 3 | 4` (default `2`). Squads use IDs `team_1 .. team_N` and curated colors `crimson`, `cobalt`, `emerald`, `amber`.
+- **Localized Default Squad Names (`DEFAULT_TEAM_NAMES`):**
+  - **English (`en`):** `Team Crimson`, `Team Cobalt`, `Team Emerald`, `Team Amber`.
+  - **Hebrew (`he`):** `קבוצת ארגמן`, `קבוצת כחול`, `קבוצת אזמרגד`, `קבוצת ענבר`.
+  - Switching UI locale automatically re-localizes untouched default squad names (`relocalizeDefaultTeams`) while preserving host-customized names.
+- **Squad Management:**
+  - Inline host rename trims whitespace and caps length at **24 characters** (`MAX_TEAM_NAME_LENGTH = 24`).
+  - Joining players auto-assign to the smallest squad (`pickSmallestTeamId`); hosts can cycle assignments or click **Auto-Balance** (`autoBalanceTeams`, ensuring squad sizes differ by at most 1).
+- **Start Readiness (`canStartTeamGame`):** Requires at least **2 active players** (`connected || isBot`) distributed across at least **2 non-empty squads**.
+- **Fair Per-Round Average Scoring (`computeTeamRoundStandings`, `rankTeamLeaderboard`, `computeTeamPodium`):**
+  - Each round, a squad's round score is the **mean points of its active teammates in that round**, rounded to 1 decimal place (`Math.round(value * 10) / 10`), preventing larger squads from winning by raw headcount.
+  - Cumulative team `averageScore` sums each completed round's rounded `averagePoints` (or falls back to averaging active members' cumulative scores when `roundResults` is absent).
+- **Team Standings & Podium Tie-Breakers:**
+  1. `averagePoints` / `averageScore` descending
+  2. Lowest squad `bestRarityCount` ascending (rarest valid name across squad members)
+  3. `firstPlaceCount` descending (total Rank-1 finishes by squad members)
+  4. Squads tied across all three criteria share the same competition rank.
+
+### 6.3 Custom Rule Presets
+
+Implemented in `src/network/rulePresets.ts`:
+
+- **Local Storage:** Persisted per country under `namesis_custom_rule_presets_v1:<country>`, capped at **12 saved presets per country** (`MAX_SAVED_RULE_PRESETS_PER_COUNTRY = 12`).
+- **Preset Naming & Collision Policies:** Preset names are sanitized against HTML/script/control characters and capped at **24 characters** (`MAX_RULE_PRESET_NAME_LENGTH = 24`). Saving supports `"error"` (default), `"auto_suffix"` (appending ` (2)`, ` (3)`, etc. within 24 UTF-16 code units), or `"overwrite"`.
+- **Stateless Shareable `?preset=` URLs:**
+  - Format: `https://<origin>/?preset=<hexBitmask>&c=<country>[&n=<name>][&lang=he|en]`
+  - Encodes the selected rule subset as a compact hexadecimal bitmask (`^[0-9a-f]{1,5}$`, up to 17 bits against the country's canonical `activeConstraintIds`).
+  - Strictly capped at **240 characters** (`MAX_RULE_PRESET_URL_LENGTH = 240`); if adding `&n=<name>` exceeds 240 chars, `&n` is dropped first so the shareable link remains valid.
+  - Appends `&lang=` only when the active UI locale differs from the country's default locale.
+
+### 6.4 Spectators & Shadow Guesses
+
+Implemented in `src/types.ts`, `src/engine/shadowGuess.ts`, `src/ui/shadowGuessStore.ts`, `src/ui/screens/input/shadowGuessCard.ts`, and `src/ui/screens/results/shadowEvaluationCard.ts`:
+
+- **Room Capacity & Controls:** Rooms support up to **24 active players** (`MAX_PLAYERS_PER_ROOM = 24`) and **16 read-only spectators** (`MAX_SPECTATORS_PER_ROOM = 16`), controlled by `settings.allowSpectators` (default `true`).
+- **Seat Claiming:** Spectators in `lobby` phase can claim an open player seat (`CLAIM_SEAT` flow) if the room is below 24 players. Spectators are never scored or counted toward round auto-advance gates.
+- **Shadow Guesses (Client-Local Play-Along):**
+  - During `input`, spectators and mid-round joiners can lock a private **Shadow Guess** stored strictly client-side (`shadowGuessStore`, zero network traffic sent to host or peers).
+  - On `results`, `evaluateShadowGuess` evaluates the saved guess locally against official `room.roundResults[round]` using the exact same normalization, constraint, duplicate-key, rarity tier, Final Round `multiplier` (`1 | 2`), and competition ranking rules as `scoreRound` (with a `1,200 ms` remote fallback timeout cap for `IL` when online, skipped offline).
+  - Never mutates `room.roundResults`, player scores, streaks, or leaderboard standings.
+
+### 6.5 Stats Backup & Cross-Device Transfer
+
+Implemented in `src/network/statsBackup.ts`:
+
+- **Backup Scope (`StatsBackupEnvelopeV1`):**
+  - Envelope header: `format: "namesis-backup"`, `version: 1`, `exportedAt: number`.
+  - Includes persistent player data across **all 6 shipped countries** (`GAME_COUNTRIES`): `profile` (nickname + curated avatar), per-country `daily` history/streaks, per-country `solo` career stats, and per-country custom rule `presets`.
+  - Explicitly excludes ephemeral room sessions (`namesis_player_session_v1`, `namesis_host_session_v1`) and UI dismissal cooldowns.
+- **Export / Import Formats:**
+  1. **Compact Versioned Transfer Code (`NMS1-...`):** Encodes UTF-8 JSON with a 1-byte codec framing header (`0x01` `deflate-raw` via `CompressionStream` when smaller, else `0x00` raw UTF-8) + URL-safe Base64 (`base64url`).
+  2. **Formatted `.json` File Export / Import.**
+- **Safety Cap:** Hard **`512 KB`** (`MAX_BACKUP_PAYLOAD_BYTES = 512 * 1024` bytes) cap enforced on both raw JSON and bounded streaming decompression (`decompressDeflateRawBounded`) to prevent memory exhaustion or quota DoS.
+- **Deterministic Restore Modes (`BackupRestoreMode`):**
+  - **`merge`:** Unions Daily history by `dateKey` (keeping higher score / richer details / better rank), recalculates streaks while preserving highest historical `bestStreak`, takes monotonic maxima on Solo career stats while preserving invariants (`wins <= gamesPlayed`, `currentStreak <= bestStreak <= wins`), and deduplicates presets by `id` and case-insensitive `name` (keeping newer `updatedAt`, capped at 12 per country).
+  - **`replace`:** Replaces local persistent profile, stats, and presets with the validated backup envelope.
 
 ---
 
-## 7. Hebrew UX, Microcopy, Accessibility & Audio Spec
+## 7. Multiplayer Transport, Offline-First PWA, Security & UX/Audio
 
-### 7.1 Tone & Voice Guidelines
-- **Natural Israeli Hebrew:** Conversational, playful, energetic — like a great Israeli trivia host, never literal English translations.
-- **Inclusive / Natural Phrasing:** Prefer plural/neutral action verbs (`הקלידו`, `בחרו`, `הצטרפות למשחק`, `שליחה`) over clunky slashes everywhere.
-- **RTL Fidelity:**
-  - `<html lang="he" dir="rtl">`
-  - Explicit `dir="ltr"` on: `Namesis` wordmark, room codes (`K7P2M`), URLs, signed point deltas (`+100`, `+115`).
-  - Back navigation arrow uses `arrow-right` (pointing right = backwards in RTL!).
-  - Use CSS logical properties (`ms-`, `me-`, `ps-`, `pe-`, `text-start`) where directional spacing matters.
+### 7.1 3-Tier Multiplayer Transport & SSE/Redis Host Failover
 
-### 7.2 "איך משחקים?" (How to Play) Modal
-Accessible via a persistent button on **Home** and **Lobby** (and room header):
-- **Title:** `איך משחקים ב-Namesis?`
-- **4 Visual Steps:**
-  1. **פותחים חדר ומצטרפים:** המארח פותח חדר ומציג קוד QR (או שמשחקים לבד נגד בוטים חכמים).
-  2. **חושבים על שם נדיר:** בכל סיבוב מקבלים אילוץ ובוחרים שם פרטי ישראלי אמיתי שיש לכמה שפחות אנשים בארץ.
-  3. **נזהרים מכפילויות:** בחרתם אותו שם כמו שחקן אחר? שניכם נפסלים בסיבוב הזה! 💥
-  4. **אוספים נקודות ויהלומים:** השם הכי נדיר מקבל **100 נק׳**, מקום שני **70**, שלישי **50**, וכל שם תקף **25**. שם עם פחות מ-15 אנשים בישראל מזכה בבונוס ייחודיות **+20 💎**!
-- **Concrete Example Strip:**
-  - `דוד` — 94,200 אנשים (נפוץ מדי 😅)
-  - `עתליה` — 885 אנשים (בחירה מעולה ✨)
-  - `אחיתופל` — 9 אנשים (בונוס ייחודיות 💎 +20)
-- **Modal Accessibility:** `role="dialog"`, `aria-modal="true"`, `aria-labelledby`, closes on `Escape`, backdrop click, or `×` button (`>=44px`), restores focus to trigger on close.
+Implemented across `src/network/hostTransport.ts`, `server/roomStream.ts`, `server/store.ts`, and `server/room/`:
 
-### 7.3 Keyboard Shortcuts & Input Ergonomics
-- **`Enter`:** Submits Join form (Home) or Guess form (Input).
-- **`Escape`:** Closes active modal (`איך משחקים?`, `אישור יציאה`).
-- **`Alt+M`:** Toggles audio mute whenever focus is NOT inside an `<input>`, `<textarea>`, or `<select>`.
-- **Focus Stability:** Timer ticks (`1s`) and incoming peer `SYNC_ROOM` updates during `input` phase MUST NOT destroy/re-render the active `<input id="inp-guess">` element — patch only the timer & submission counter DOM nodes so mobile virtual keyboards never dismiss mid-word!
+| Tier | Transport | Scope & Role | Key Mechanics |
+|---|---|---|---|
+| **Tier 1** | **`BroadcastChannel` v2** (`hostLocalChannel`) | Same-origin multi-tab local play | Always opened on start; zero network latency for multi-tab testing or local screens. |
+| **Tier 2 (Primary)** | **HTTPS / SSE / Redis Relay** (`hostRelayChannel`, `/api/room/stream`) | Primary cross-device multiplayer | Real-time Server-Sent Events (`text/event-stream`, `20s` keepalive `DEFAULT_SSE_KEEPALIVE_INTERVAL_MS`, `MAX_SENDERS_PER_ROOM = 40`, per-IP & global stream capacity limits) backed by Redis (`ioredis` with atomic CAS/Lua scripts `CAS_SET_LUA`/`DELETE_LUA`/`INCR_BY_LUA`/`LIST_SET_LUA`, `2h` active room TTL, `15m` idle room TTL, `namesis:` key prefix) or in-memory fallback store. |
+| **Tier 3 (Fallback)** | **`PeerJS` WebRTC P2P** (`hostPeerChannel`) | Cross-device fallback | Automatically activated if HTTPS relay is unavailable (or via `eagerPeerFallback`). Automatically rotates room code on `unavailable-id` or `relay_conflict` up to `MAX_UNAVAILABLE_ID_RETRIES`. |
 
-### 7.4 Accessibility & Responsive Targets
-- **Touch Targets:** Every interactive control (buttons, kick `×`, mute toggle, settings pills, copy buttons, modal close) MUST be at least **`44×44px`** (`min-h-[44px] min-w-[44px]`).
-- **Color Contrast:** Maintain WCAG AA (`>= 4.5:1` for text, `>= 3:1` for interactive borders/icons) against dark slate/indigo surfaces (`#0f172a`, `#1e293b`). Avoid ultra-low-contrast `text-slate-500` on `bg-slate-900` for essential labels (use `text-slate-300` / `text-slate-400` minimum).
-- **Screen Readers:**
-  - Icon-only buttons require `aria-label` in Hebrew (e.g., `aria-label="השתקת צלילים"`, `aria-label="הסרת שחקן יעל"`).
-  - Toast banner uses `role="status" aria-live="polite"`.
-  - Validation errors & urgent timer (`5s`) use `aria-live="assertive"`.
-- **Reduced Motion:** Respect `@media (prefers-reduced-motion: reduce)` — skip confetti bursts and staggered bounce animations, showing results cleanly and immediately.
-- **Viewports:** Zero horizontal overflow from **360px** (iPhone SE / compact Android) up to **1920px** (living-room TV / desktop).
+- **Automatic Host Failover & Handoff (Tier 2 Relay):**
+  - Triggered immediately on graceful host leave (`leaveRoom({ handoff: true })`), explicit host transfer (`transferHost(targetPlayerId)`), or automatically after **`15,000 ms`** (`HOST_FAILOVER_GRACE_MS = 15_000`) of host inactivity.
+  - Coordinated via monotonic `hostEpoch` and SSE frames: the promoted client receives `host_promotion` to assume host authority, other clients receive `host_migrating`, and any stale previous host receives `host_superseded` and closes cleanly.
+- **Anti-Hijacking & Wire Validation:** Host binds each player to a single active channel/sender (unbinding stale channels on authenticated reconnect with `reconnectToken`) and validates every incoming `ClientToHostMessage` against strict schemas and rate limits.
 
-### 7.5 Shareable Post-Game Summary Template (WhatsApp-Ready)
+### 7.2 Offline-First PWA Service Worker
 
-```text
-🏆 Namesis — סיכום משחק!
-🥇 מקום 1: {{winnerName}} ({{winnerScore}} נק׳)
-🥈 מקום 2: {{secondName}} ({{secondScore}} נק׳)
-🥉 מקום 3: {{thirdName}} ({{thirdScore}} נק׳)
-💎 השם הכי נדיר: "{{rarestName}}" (רק {{rarestCount}} בישראל — {{rarestPlayer}})
+Configured in `vite.config.ts` and `src/data/countryDatasetManifest.ts`:
 
-חושבים שאתם מכירים שמות יותר נדירים? שחקו עכשיו:
-{{shareUrl}}
-```
-*(Omit 3rd place line if 2-player game; omit rarest line only if zero valid names across entire game.)*
+- **Service Worker Strategy:** `VitePWA` with `strategies: "generateSW"`, `registerType: "prompt"`, `skipWaiting: false`, `clientsClaim: true`, `cleanupOutdatedCaches: true`, and `navigateFallback: "/index.html"` (denylisting `/api`, `/sitemap.xml`, `/robots.txt`, `/offline-pack.json`).
+- **Precache vs. Runtime Caching:**
+  - **Precache (`globPatterns`):** Home app shell (`index.html`, `manifest.webmanifest`, `manifest.en.webmanifest`, `favicon.svg`, entry JS/CSS, core `types`, `storage`, `i18n`, `en`, `dom`, `dailyRarity`, `engineLoaders`). Heavy datasets, insight shards, `peerjs`, `qrcode`, and `web-vitals` are excluded via `globIgnores`.
+  - **Offline Pack Manifest (`offline-pack.json` + `sw-offline-pack.js`):** Emitted at build time with gameplay chunks and the `default` (`IL`) binary dataset (`names-db-il.bin`). `offline-pack.json` uses `NetworkFirst` (`namesis-offline-manifest-v1`, 30d). On activation, `sw-offline-pack.js` purges legacy v1 dataset caches and duplicate offline-pack buckets.
+  - **Per-Country Dataset Runtime Cache:** `CacheFirst` (`namesis-names-db-<slug>-v2`, `maxEntries: 2` for `.js` + `.bin`, `maxAgeSeconds: 2,592,000` [30 days]).
+  - **Per-Country Sharded Insights Cache:** `CacheFirst` (`namesis-name-insights-<slug>-v1`, `maxEntries: min(shardCount, 128)`, 30 days).
+  - **Lazy Assets & Icons:** `CacheFirst` for `/assets/*.{js,css}` (`namesis-lazy-assets-v1`, 160 entries, 30d); `StaleWhileRevalidate` for PWA icons and Google Fonts stylesheets; `CacheFirst` (1 year) for Google Fonts webfonts.
 
-### 7.6 Sound Effect Cues (Web Audio API — Zero External Audio Files)
+### 7.3 Security, XSS & Storage Hygiene
 
-All sounds are synthesized cleanly with `AudioContext` (lazy-created and `resume()`d on first user interaction to comply with iOS Safari / Chrome autoplay policies). Mute state persists in `localStorage` (`namesis_muted`).
+- **Zero Raw `innerHTML` Interpolation:** All user-controlled and external strings (`nickname`, `submittedName`, `canonicalName`, `roomCode`, `toast`, `publicBaseUrl`, uploaded filenames, `data.gov.il` values, preset names) are strictly escaped or inserted via `textContent` / safe DOM builders.
+- **URL & Prototype-Pollution Guards:** Base URLs and share links validate against `^https?://` via `new URL()`. All dynamic object lookups use `Object.hasOwn` (`getOwnRecordValue`) and reject `__proto__`, `constructor`, and `prototype` (`isUnsafePropertyKey`).
+- **Bounded Local Persistence (`src/network/storageKeys.ts`):**
+  - Player/host session recovery: 2-hour TTL (`DEFAULT_SESSION_TTL_MS = 2 * 60 * 60 * 1000`).
+  - Solo and Daily archive checkpoints: 24-hour TTL (`SOLO_DAILY_CHECKPOINT_TTL_MS = 24 * 60 * 60 * 1000`).
+  - PWA install prompt dismissal cooldown: 14 days (`PWA_INSTALL_DISMISS_COOLDOWN_MS`).
+  - Stale local room entries pruned automatically; all storage writes guard against `QuotaExceededError` and private-browsing `SecurityError`.
+
+### 7.4 Bilingual UX, Accessibility, Share Templates & Audio Cues
+
+- **RTL/LTR Fidelity:** `<html lang="he" dir="rtl">` for Hebrew and `<html lang="en" dir="ltr">` for English; explicit `dir="ltr"` on the `Namesis` wordmark, room codes, URLs, and signed point deltas; CSS logical properties (`ms-`, `me-`, `ps-`, `pe-`, `text-start`) throughout.
+- **Keyboard Shortcuts & Focus Stability:**
+  - `Enter` submits active Join/Guess forms; `Escape` closes active modals; `Alt+M` toggles audio mute outside text inputs; optional single-key host shortcuts (`F`, `?`, `P`, `+`/`=`, `Space`) toggled via `namesis_single_key_shortcuts_v1`.
+  - Timer ticks and `SYNC_ROOM` broadcasts patch only status/timer DOM nodes so `<input id="inp-guess">` and `<input id="inp-shadow-guess">` never lose focus or dismiss mobile keyboards.
+- **Accessibility & Responsive Targets:** Interactive controls `>= 44×44px`, WCAG AA contrast on dark slate/indigo surfaces, localized `aria-label`s, `aria-live="polite"` toasts, `aria-live="assertive"` errors/urgent timers, `prefers-reduced-motion` compliance, zero horizontal overflow across `360px–1920px`.
+- **Shareable Post-Game & Daily Summaries:** Localized WhatsApp/social-ready templates for Party Podiums (including Team Mode squad winners and rarest gem) and spoiler-free Daily Challenge emoji grids (`🟪🟨🟩🟦⬜⬛`).
+- **9 Synthesized Web Audio API Cues (`AudioCue` in `src/types.ts` — zero external audio files):**
+  - `AudioContext` lazy-created and resumed on first user gesture; mute persisted under `namesis_muted`.
 
 | Cue ID | Trigger | Synthesis Recipe |
 |---|---|---|
 | `join` | Player joins Lobby / Bot added | 2-note sine chime: `523Hz (C5, 80ms)` → `659Hz (E5, 110ms)` |
 | `countdown_tick` | Pre-round `3`, `2`, `1` | Short triangle pip: `440Hz (A4, 90ms)` |
 | `round_start` | Active Input starts | Rising triad: `523Hz → 659Hz → 784Hz` (triangle, 70ms each) |
-| `timer_urgent` | `5..1` seconds left in Input | Subtle crisp tick: `660Hz` square at low gain (`0.04`, 50ms) |
-| `submit` | Player submits guess | Satisfying pop: `740Hz → 988Hz` sine (60ms + 90ms) |
-| `reveal_step` | Each result card reveals | Soft sine plink rising slightly per step (`440Hz + idx * 45Hz`, 80ms) |
-| `rare_hit` | Rank #1 reveal or `<100` gem | Sparkling arpeggio: `523 → 659 → 784 → 1046Hz` triangle (85ms each) |
-| `duplicate_buzzer` | Duplicate collision callout | Playful descending sawtooth/triangle: `311Hz → 233Hz` (120ms + 180ms) |
+| `timer_urgent` | `5..1` seconds left in Input | Crisp square tick: `660Hz` at low gain (`0.04`, 50ms) |
+| `submit` | Player submits guess | Pop: `740Hz → 988Hz` sine (60ms + 90ms) |
+| `reveal_step` | Each result card reveals | Soft rising sine plink (`440Hz + idx * 45Hz`, 80ms) |
+| `rare_hit` | Rank #1 reveal or ultra-rare (`< ultraRareThreshold`) hit | Sparkling arpeggio: `523 → 659 → 784 → 1046Hz` triangle (85ms each) |
+| `duplicate_buzzer` | Duplicate collision callout | Descending sawtooth/triangle: `311Hz → 233Hz` (120ms + 180ms) |
 | `podium_fanfare` | Podium screen loads | Triumphant major chord arpeggio: `523 → 659 → 784 → 1046Hz` + sustained chord (350ms) |
 
 ---
 
 ## 8. Publish Readiness Checklist (Release Gate)
 
-Namesis is ready to publish ONLY when **every item** below is verified passing:
+Every item below reflects verified v2.0 production requirements enforced by automated unit, architecture, server smoke, and E2E gates:
 
-### 8.1 Core Gameplay & Modes
-- [ ] **Solo vs. Smart Bots:** 1-click start from Home, configurable difficulty (`easy`/`medium`/`hard`), bots obey constraints, never collide needlessly with each other, submit with natural staggered timing, and clean up timers on exit/restart.
-- [ ] **Host-Also-Plays Mode:** Host can toggle `המארח גם משחק`, enter their nickname, submit guesses, and advance rounds seamlessly on a single device.
-- [ ] **Local Multi-Tab (`BroadcastChannel`):** Opening 2+ browser tabs on the same origin joins the same room code, syncs lobby/countdown/input/results/podium in real time.
-- [ ] **Cross-Device P2P (`PeerJS`):** Host creates room, QR & Copy Link encode `?room=CODE`, mobile/remote client connects, submits guesses, handles disconnects/reconnections cleanly.
-- [x] **All 18 Constraint Definitions:** Every constraint (`none` + 10 Classic + 7 Spicy) verified by automated unit tests against the full 19,734-name CBS `NAMES_DB`, including 333 CBS-verified `UNISEX_NAMES`.
-- [ ] **Scoring & Ties:** Exact competition ranking (`1, 1, 3, 4`), `+15` ultra-rare bonus (`<100`), duplicate detection post-normalization, space-to-hyphen matching, and podium tie-breakers all covered by passing unit tests.
+### 8.1 Multi-Country Gameplay, Modes & Calibration
+- [x] **6 Shipped Country Datasets:** `IL` (19,734), `US` (105,940), `GB` (39,751), `FR` (43,459), `CA` (18,995), and `IE` (6,051) shipped as binary `.bin` packs with sharded demographic insights, verified by dataset and calibration unit tests.
+- [x] **Verified Constraints & Normalization:** `IL` (18: `none` + 10 Classic + 7 Spicy, 333 CBS-verified unisex names), `US`/`GB`/`FR`/`CA` (18: `none` + 10 Classic + 7 Spicy), and `IE` (17: `none` + 9 Classic + 7 Spicy, `unisex` excluded) plus multi-country Hebrew/ASCII/NFC diacritic & ligature normalization covered by unit tests.
+- [x] **Scoring, Calibration & Final Round 2×:** Standard competition ranking (`1, 1, 3, 4`), per-country `rarityTierThresholds`, country-calibrated `+20` ultra-rare bonus (`< ultraRareThreshold`), Final Round **2×** multiplier (`resolveRoundMultiplier`, `1×` in Daily), and podium tie-breakers verified by unit tests.
+- [x] **Daily Challenge:** Deterministic FNV-1a + Mulberry32 5-round puzzles across all 6 country IANA timezones, `2026-01-01` archive validation, streaks, and spoiler-free emoji rarity grids (`🟪🟨🟩🟦⬜⬛`).
+- [x] **Team Mode:** 2–4 squads with localized default names, auto-balancing, start readiness (`>= 2` active players across `>= 2` non-empty squads), per-round active-teammate average scoring, and team podium tie-breakers.
+- [x] **Solo vs. Smart Bots, Host-Also-Plays & Custom Rule Presets:** 1-click Solo (including untimed `0s` option), bilingual bot personas, per-country bot buckets, up to 12 saved presets per country, and stateless hex-bitmask `?preset=` deep links (`<= 240` chars).
+- [x] **Spectators, Shadow Guesses & Stats Backup:** Room caps (24 players / 16 spectators), Lobby seat claiming, client-local Shadow Guess evaluation, and `NMS1-` / JSON backup/restore (`512 KB` cap, Merge/Replace modes across all 6 countries).
 
-### 8.2 Resilience, Security & Privacy
-- [ ] **Zero XSS:** All untrusted inputs escaped/safely rendered; verified with malicious payloads (`<img src=x onerror=alert(1)>`, `" onmouseover="...`) in nicknames, guesses, and room codes.
-- [ ] **Offline & Timeout Resilience:** App runs 100% locally with zero runtime CDN requirements for UI/logic (Tailwind, Lucide, QR, Confetti bundled via Vite); `data.gov.il` lookup aborts strictly at `2.5s` and degrades gracefully offline.
-- [ ] **No Timer / Race Leaks:** Simultaneous timer-zero + final submission never double-scores; leaving or restarting a room clears all intervals/timeouts and closes PeerJS handles.
+### 8.2 Multiplayer Transport, Resilience & Security
+- [x] **3-Tier Transport & Host Failover:** Local `BroadcastChannel` v2, primary HTTPS/SSE/Redis relay (`/api/room/stream`, atomic Lua CAS store, `15s` automatic host failover & graceful handoff), and `PeerJS` WebRTC fallback verified by server and transport tests.
+- [x] **Offline-First PWA & Timeout Resilience:** `VitePWA` Service Worker with Workbox precache, `offline-pack.json` (`default` for `IL`, `on-demand` + idle prefetch for `US`/`GB`/`FR`/`CA`/`IE`), `CacheFirst` dataset/insight caches, and strict `2.5s` `data.gov.il` abort timeout.
+- [x] **Zero XSS, Wire Validation & Concurrency Safety:** Strict HTML escaping, `https?://` URL validation, prototype-pollution guards, `SanitizedRoomState` guess stripping during `input`/`finalizing`, `isFinalizingRound` mutex, and leak-free timer/socket cleanup.
 
-### 8.3 UX, Mobile, RTL & Accessibility
-- [ ] **Zero Focus Loss:** Typing on mobile or desktop during `input` phase never loses focus or cursor position on timer ticks or peer updates.
-- [ ] **Responsive RTL (360px–1920px):** Clean layout with zero horizontal scrollbar across Home, Lobby, Countdown, Input, Results, Podium, and How to Play modal.
-- [ ] **Accessibility:** Touch targets `>= 44px`, WCAG AA contrast, Hebrew `aria-label`s, `aria-live` regions, `Escape` modal dismissal, and `prefers-reduced-motion` compliance.
-- [ ] **Audio Policy Compliance:** Web Audio cues work cleanly after first tap with persistent Mute toggle on every screen.
+### 8.3 Bilingual UX, Accessibility & Audio
+- [x] **Bilingual RTL/LTR Localization:** Hebrew (`he` RTL) and English (`en` LTR) with `?lang=` precedence, `namesis_ui_lang_v1` persistence, country-default fallback, browser detection, lazy English/deferred catalogs, and dynamic manifest switching.
+- [x] **Mobile Ergonomics & Accessibility:** Zero input focus loss on timer/sync ticks, responsive `360px–1920px` layouts, `>= 44×44px` touch targets, WCAG AA contrast, localized `aria-label`/`aria-live` regions, `Escape` modal dismissal, `prefers-reduced-motion`, and Web Audio autoplay compliance.
 
-### 8.4 Publishing, SEO & Build Quality
-- [ ] **SEO / OpenGraph / PWA:** Valid `<title>`, Hebrew meta description, OG tags + 1200×630 `og-image.png` for WhatsApp/Telegram previews, `manifest.webmanifest`, `favicon.svg`, `icon-192.png`, `icon-512.png`, `robots.txt`.
-- [ ] **Production Build & Console Hygiene:** `npm test` and `npm run build` pass cleanly with exit code 0; zero uncaught console errors or broken asset 404s in live preview.
-- [ ] **Deployment Ready:** Valid `vercel.json` / `netlify.toml` with security headers and SPA fallback.
+### 8.4 CI, Build Quality & Deployment Verification
+- [x] **Static & Architectural Gates:** `npm run typecheck`, `npm run check:exports`, `npm run check:arch`, and `npm run check` (Biome) pass with exit code `0`.
+- [x] **Automated Test & Runtime Gates:** Full Vitest suite (`npm test`), production build (`npm run build`), server health/readiness smoke check (`npm run smoke:server`), and Playwright E2E suite (`npm run test:e2e`) pass cleanly with zero console errors or broken assets.
+- [x] **SEO, Social Previews & Deployment Hygiene:** Canonical origin transforms, `hreflang` alternates (`he-IL`, `en`, `x-default`), country-specific social preview metadata, `robots.txt`, `sitemap.xml`, `manifest.webmanifest` + `manifest.en.webmanifest`, and Cloud Run / Netlify / Vercel deployment configs verified.

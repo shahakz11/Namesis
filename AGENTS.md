@@ -22,6 +22,7 @@ pre-commit run --all-files
 actionlint
 node scripts/sync-monitoring.mjs --validate-only
 npm test
+npm run test:coverage
 npm run build
 npm run smoke:server
 npm run test:e2e
@@ -41,6 +42,7 @@ Command details:
 - `actionlint` — validates `.github/workflows/*.{yml,yaml}` files against GitHub Actions schemas and shellcheck rules (blocking check in `.github/workflows/lint.yml`).
 - `node scripts/sync-monitoring.mjs --validate-only` — validates declarative Cloud Monitoring definitions in `monitoring/` offline without GCP credentials (matching the read-only `validate-monitoring` job in `.github/workflows/sync_monitoring.yml`).
 - `npm test` — runs the Vitest unit test suite (`vitest run`).
+- `npm run test:coverage` — runs the Vitest unit test suite with V8 coverage reporting (`vitest run --coverage`), generating `coverage/coverage-summary.json` and `coverage/lcov.info` and enforcing the configured baseline thresholds (blocking check in `.github/workflows/ci.yml`).
 - `npm run build` — runs `tsc --noEmit && vite build && tsc -p tsconfig.server.json` (used for local bundling and Google Cloud Run deployments in `.github/workflows/deploy.yml`).
 - `npm run smoke:server` — runs `node scripts/smoke-check-server.mjs`, booting the compiled server (`dist-server/server/index.js`) on an ephemeral port and verifying HTTP 200 responses on `GET /api/health`, `GET /api/ready` (`ok: true`, `status: "ok"`, `store.ready: true`), and `HEAD /` (`text/html`), matching the runtime smoke check in `.github/workflows/deploy.yml`.
 - `npm run test:e2e:install` — installs the Playwright Chromium browser binary once locally (`playwright install chromium`) if it is not already cached under `~/.cache/ms-playwright`.
@@ -48,7 +50,7 @@ Command details:
 - `npm run build:deploy` — runs `npm test && npm run build` (the test-gated deployment command configured in `.github/workflows/deploy.yml` and `vercel.json`; `vercel.json` also strips hidden `.map` files from `dist/` after `npm run build:deploy`).
 - `npx lint-staged` — runs the configured pre-commit checks against currently staged files (`lint-staged.config.mjs`).
 
-Both `npm run typecheck` and `npm run build` typecheck `src`, `server`, `shared`, `netlify`, `tests`, `e2e`, `vite.config.ts`, and `playwright.config.ts` with root `tsconfig.json`, and check `server/**/*.ts` and `shared/**/*.ts` (excluding `server/**/*.test.ts` and `shared/**/*.test.ts`) against `tsconfig.server.json`. All blocking commands (`npm run audit:prod`, `npm run audit`, `npm run typecheck`, `npm run check:exports`, `npm run check:arch`, `npm run check`, `pre-commit run --all-files`, `actionlint`, `node scripts/sync-monitoring.mjs --validate-only`, `npm test`, `npm run build`, `npm run smoke:server`, `npm run test:e2e`, and `npm run build:deploy`) must exit with status `0`.
+Both `npm run typecheck` and `npm run build` typecheck `src`, `server`, `shared`, `netlify`, `tests`, `e2e`, `vite.config.ts`, and `playwright.config.ts` with root `tsconfig.json`, and check `server/**/*.ts` and `shared/**/*.ts` (excluding `server/**/*.test.ts` and `shared/**/*.test.ts`) against `tsconfig.server.json`. All blocking commands (`npm run audit:prod`, `npm run audit`, `npm run typecheck`, `npm run check:exports`, `npm run check:arch`, `npm run check`, `pre-commit run --all-files`, `actionlint`, `node scripts/sync-monitoring.mjs --validate-only`, `npm test`, `npm run test:coverage`, `npm run build`, `npm run smoke:server`, `npm run test:e2e`, and `npm run build:deploy`) must exit with status `0`.
 
 ## Pre-Commit Hooks
 
