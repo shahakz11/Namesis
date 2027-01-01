@@ -4,7 +4,7 @@
  * language switcher, help trigger, keyboard shortcuts trigger, and fullscreen toggle.
  */
 
-import { ArrowRight, CircleHelp, Keyboard, Maximize2, Minimize2, WifiOff } from "lucide";
+import { ArrowRight, CircleHelp, Keyboard, Maximize2, Minimize2, Search, WifiOff } from "lucide";
 import type { SoundController } from "@/audio";
 import { getLocale, hasExtraHeCatalog, setLocale, t } from "@/i18n";
 import { loadSingleKeyShortcutsEnabled, saveSingleKeyShortcutsEnabled } from "@/network/storage";
@@ -65,6 +65,7 @@ interface HeaderBarDeps {
   onInviteClick: () => void;
   onBlockedPlayersClick: () => void;
   onToggleRoomLock: () => void;
+  onExploreNamesClick: () => void;
   onHelpClick: () => void;
   onToggleShortcutsModal: () => void;
   onUnhandledKeyDown: (
@@ -267,6 +268,33 @@ export function createHeaderBar(deps: HeaderBarDeps): HeaderBarController {
       },
     },
   });
+
+  const exploreNamesBtnLabel = el("span", {
+    className: "whitespace-nowrap",
+    text: t("nav.exploreNames"),
+  });
+
+  const exploreNamesBtn = el(
+    "button",
+    {
+      id: "btn-explore-names",
+      className:
+        "min-h-[44px] min-w-[44px] px-3 sm:px-3.5 rounded-xl glass-pill hover:bg-slate-800/90 text-slate-100 text-xs sm:text-sm font-bold inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 transition",
+      attrs: {
+        type: "button",
+        "aria-label": t("nav.exploreNames"),
+        title: t("nav.exploreNames"),
+      },
+      on: {
+        click: () => {
+          sound.unlock();
+          deps.onExploreNamesClick();
+        },
+      },
+    },
+    icon(Search, "w-4 h-4 text-amber-300 shrink-0"),
+    exploreNamesBtnLabel,
+  );
 
   const helpBtnLabel = el("span", {
     className: "whitespace-nowrap",
@@ -694,6 +722,7 @@ export function createHeaderBar(deps: HeaderBarDeps): HeaderBarController {
     { className: "flex items-center gap-1.5 sm:gap-2 shrink-0 ms-auto" },
     headerLockBtn,
     langSwitcherBtn,
+    exploreNamesBtn,
     helpBtn,
     hostShortcutsBtn,
     deps.audioAnchor,
@@ -722,6 +751,18 @@ export function createHeaderBar(deps: HeaderBarDeps): HeaderBarController {
     backBtn.setAttribute("aria-label", exitAria);
     backBtn.setAttribute("title", exitAria);
     headerBrand.hidden = !inRoom;
+    exploreNamesBtn.hidden = inRoom;
+    exploreNamesBtnLabel.textContent = t("nav.exploreNames");
+    exploreNamesBtn.setAttribute("aria-label", t("nav.exploreNames"));
+    exploreNamesBtn.setAttribute("title", t("nav.exploreNames"));
+    const activeExploreEl = document.activeElement;
+    if (
+      exploreNamesBtn.hidden &&
+      activeExploreEl instanceof HTMLElement &&
+      exploreNamesBtn.contains(activeExploreEl)
+    ) {
+      deps.focusMountedScreen(true);
+    }
     // Keep "How to play?" label visible on Home (plenty of space) and icon-only on <lg inside a room so compact landscape viewports never overlap header controls
     helpBtnLabel.textContent = t("nav.help");
     helpBtn.setAttribute("aria-label", t("nav.help"));
@@ -737,6 +778,9 @@ export function createHeaderBar(deps: HeaderBarDeps): HeaderBarController {
     skipLink.textContent = t("nav.skipToMain");
     topNav.setAttribute("aria-label", t("nav.topBarAria"));
     langHeSegment.textContent = t("nav.langHeCode");
+    exploreNamesBtnLabel.textContent = t("nav.exploreNames");
+    exploreNamesBtn.setAttribute("aria-label", t("nav.exploreNames"));
+    exploreNamesBtn.setAttribute("title", t("nav.exploreNames"));
     clearLocaleSwitchBusyState();
     syncLangSwitcherButton();
     syncFullscreenButton();

@@ -33,6 +33,8 @@ export const enCatalog: Record<TranslationKey, string> = {
   "nav.blockedBtnAria": "Blocked ({count}) — view and unblock players",
   "nav.help": "How to play?",
   "nav.helpErr": "Failed to load game guide — please try again",
+  "nav.exploreNames": "Explore names",
+  "nav.exploreNamesErr": "Failed to load Name Explorer — please try again",
   "nav.hostShortcuts": "Host shortcuts",
   "nav.hostShortcutsTitle": "Host keyboard shortcuts (?)",
   "nav.keyboardShortcuts": "Keyboard shortcuts",

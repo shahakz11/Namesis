@@ -8,7 +8,7 @@
  * - `resumeBanners.ts`: saved host/player session resume banners & imported rule-preset banner
  */
 
-import { Download, Sparkles } from "lucide";
+import { Download, Search, Sparkles } from "lucide";
 import { NAMES_DB_COUNT, US_NAMES_DB_COUNT } from "@/data/namesMeta";
 import { t } from "@/i18n";
 import type { RulePresetDeepLink } from "@/network/rulePresets";
@@ -66,6 +66,7 @@ interface HomeScreenCallbacks {
   onDismissResumeSession?: () => void;
   onResumeHostSession?: () => void;
   onDismissResumeHostSession?: () => void;
+  onExploreNames?: () => void;
   onInstallClick?: () => void;
 }
 
@@ -259,6 +260,25 @@ export function createHomeScreen(
     }),
   );
 
+  const homeExploreNamesBtn = el(
+    "button",
+    {
+      id: "btn-home-explore-names",
+      className:
+        "min-h-[44px] min-w-[44px] px-4 rounded-2xl glass-pill bg-slate-900/75 hover:bg-slate-800/90 border border-amber-400/35 hover:border-amber-300/60 text-slate-100 text-xs sm:text-sm font-bold inline-flex items-center justify-center gap-2 transition",
+      attrs: {
+        type: "button",
+      },
+      on: {
+        click: () => {
+          callbacks.onExploreNames?.();
+        },
+      },
+    },
+    icon(Search, "w-4 h-4 text-amber-300 shrink-0"),
+    el("span", { text: t("nav.exploreNames") }),
+  );
+
   const hero = el(
     "header",
     { className: "text-center space-y-3.5 pt-2 pb-1" },
@@ -278,7 +298,12 @@ export function createHomeScreen(
       attrs: { dir: "ltr" },
     }),
     heroTagline,
-    el("div", { className: "flex justify-center pt-0.5" }, countrySelector),
+    el(
+      "div",
+      { className: "flex flex-wrap items-center justify-center gap-2.5 pt-0.5" },
+      countrySelector,
+      homeExploreNamesBtn,
+    ),
   );
 
   const resumeBannersView = createHomeResumeBanners({

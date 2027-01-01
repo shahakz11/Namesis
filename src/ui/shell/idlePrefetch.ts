@@ -7,7 +7,7 @@ import { getLoadedNamesDb, getLoadedNamesTable } from "@/data/namesMeta";
 import { ensureDeferredEnglishCatalog, getLocale, isDeferredEnglishCatalogLoaded } from "@/i18n";
 import type { GameCountry } from "@/types";
 import { audioLoader, databaseLoader } from "../loaders/engineLoaders";
-import { isSaveDataEnabled, warmOfflinePack } from "./offlinePack";
+import { isSaveDataEnabled } from "./saveData";
 
 interface IdlePrefetchDeps {
   isDisposed: () => boolean;
@@ -231,12 +231,15 @@ export function createIdlePrefetchController(deps: IdlePrefetchDeps): IdlePrefet
         return;
       }
       offlinePackWarmInFlight = true;
-      void warmOfflinePack({
-        isOnline: deps.isOnline,
-        isDisposed: deps.isDisposed,
-        locale: activeLocale,
-        country: activeCountry,
-      })
+      void import("./offlinePack")
+        .then(({ warmOfflinePack }) =>
+          warmOfflinePack({
+            isOnline: deps.isOnline,
+            isDisposed: deps.isDisposed,
+            locale: activeLocale,
+            country: activeCountry,
+          }),
+        )
         .then((result) => {
           if (deps.isDisposed()) return;
           if (result.ready) {

@@ -19,6 +19,7 @@ import {
   howToPlayModalLoader,
   importedPresetBannerLoader,
   iosInstallGuideModalLoader,
+  nameExplorerModalLoader,
   nameInsightsCardLoader,
   pwaInstallLoader,
   reactionsLoader,
@@ -62,6 +63,7 @@ interface DeferredModulesRegistry {
   dailySummaryModal?: typeof import("./modals/dailySummaryModal");
   statsBackupModal?: typeof import("./modals/statsBackupModal");
   dailyHubModal?: typeof import("./modals/dailyHubModal");
+  nameExplorerModal?: typeof import("./modals/nameExplorerModal");
   roomModals?: typeof import("./modals/roomModals");
   hostTransport?: typeof import("@/network/hostTransport");
   hostTransportBridge?: typeof import("./hostTransportBridge");
@@ -101,6 +103,7 @@ export function registerLoadedDeferredModules(registry: DeferredModulesRegistry)
   if (registry.dailySummaryModal) dailySummaryModalLoader.register(registry.dailySummaryModal);
   if (registry.statsBackupModal) statsBackupModalLoader.register(registry.statsBackupModal);
   if (registry.dailyHubModal) dailyHubModalLoader.register(registry.dailyHubModal);
+  if (registry.nameExplorerModal) nameExplorerModalLoader.register(registry.nameExplorerModal);
   if (registry.roomModals) roomModalsLoader.register(registry.roomModals);
   if (registry.hostTransport) hostTransportLoader.register(registry.hostTransport);
   if (registry.hostTransportBridge) {
@@ -154,6 +157,7 @@ export function resetLoadedDeferredModules(): void {
   dailySummaryModalLoader.reset();
   statsBackupModalLoader.reset();
   dailyHubModalLoader.reset();
+  nameExplorerModalLoader.reset();
   roomModalsLoader.reset();
   hostTransportLoader.reset();
   hostTransportBridgeLoader.reset();

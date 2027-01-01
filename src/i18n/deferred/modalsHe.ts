@@ -211,4 +211,21 @@ export const deferredModalsHe = {
   "modals.backup.errInvalidFormat": "הגיבוי אינו תואם למבנה הגיבוי של Namesis.",
   "modals.backup.errFileRead": "לא ניתן היה לקרוא את הקובץ שנבחר.",
   "modals.backup.loadErr": "לא הצלחנו לטעון את חלון הגיבוי וההעברה. נסו שוב.",
+
+  // Name Explorer modal & Daily Summary answer inspection
+  "modals.explorer.title": "חקר שמות",
+  "modals.explorer.closeAria": "סגירת חקר השמות",
+  "modals.explorer.countryGroupAria": "בחירת מאגר מדינה",
+  "modals.explorer.searchLabel": "חיפוש שם פרטי",
+  "modals.explorer.searchPlaceholderIl": "חפשו שם ישראלי (למשל: נועם, נועה)...",
+  "modals.explorer.searchPlaceholderUs": "חפשו שם אמריקאי (למשל: Olivia, Noah)...",
+  "modals.explorer.surpriseBtn": "הפתיעו אותי",
+  "modals.explorer.surpriseAria": "בחירת שם אקראי מהמאגר",
+  "modals.explorer.suggestionsAria": "הצעות שמות",
+  "modals.explorer.loadingDataset": "טוען מאגר שמות...",
+  "modals.explorer.datasetError": "לא הצלחנו לטעון את מאגר השמות. בדקו את החיבור ונסו שוב.",
+  "modals.explorer.retryBtn": "נסו שוב",
+  "modals.explorer.noMatches": "לא נמצאו שמות תואמים במאגר.",
+  "modals.explorer.selectedAnnouncement": "נטענים נתונים עבור {name}",
+  "modals.daily.inspectNameHint": "צפייה בנתוני השם בחקר השמות",
 } as const;

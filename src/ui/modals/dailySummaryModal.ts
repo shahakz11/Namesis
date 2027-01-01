@@ -3,7 +3,7 @@
  * private round breakdown, countdown/rollover timer, and share actions.
  */
 
-import { Calendar, ChartColumn, ChevronDown, Clock, Flame, Sparkles, Trophy } from "lucide";
+import { Calendar, ChartColumn, ChevronDown, Clock, Flame, Search, Sparkles, Trophy } from "lucide";
 import { getCountryMeta } from "@/data/countryMeta";
 import { getConstraintById } from "@/engine/constraints";
 import {
@@ -44,7 +44,10 @@ interface DailySummaryModalOptions {
   challenger?: DailyChallengeDeepLink | null;
   locale?: UiLocale;
   isArchive?: boolean;
+  expandReview?: boolean;
+  focusReviewRound?: number;
   onNotify: (message: string) => void;
+  onInspectName?: (name: string, country: GameCountry, roundNum: number) => void;
   onOpenDailyHub?: (initialTab?: DailyHubTab) => void;
   onPlayTodayDaily?: () => void;
   onClose?: () => void;
@@ -82,12 +85,19 @@ function createDailyRoundBreakdownSection(
   result: DailyChallengeResult,
   country: GameCountry,
   activeLocale: UiLocale,
-): HTMLElement {
+  options?: {
+    expandReview?: boolean;
+    focusReviewRound?: number;
+    onInspectName?: (name: string, country: GameCountry, roundNum: number) => void;
+  },
+): { element: HTMLElement; focusedAnswerButton: HTMLButtonElement | null } {
   const details = result.roundDetails;
   const hasDetails = Array.isArray(details) && details.length > 0;
+  const initiallyExpanded = Boolean(options?.expandReview);
+  let focusedAnswerButton: HTMLButtonElement | null = null;
   const chevron = icon(
     ChevronDown,
-    "w-4 h-4 text-slate-400 transition-transform duration-200 shrink-0",
+    `w-4 h-4 text-slate-400 transition-transform duration-200 shrink-0${initiallyExpanded ? " rotate-180" : ""}`,
   );
 
   const panelContent: HTMLElement = hasDetails
@@ -113,25 +123,54 @@ function createDailyRoundBreakdownSection(
                 ? "text-slate-100"
                 : "text-slate-300";
 
-          const nameNode =
-            detail.status === "no_submission"
-              ? el("span", {
-                  className: "italic namesis-muted-text truncate",
-                  text: t("modals.daily.noSubmission"),
-                })
-              : applyCountryNameAttributes(
-                  el(
-                    "span",
-                    { className: `font-bold truncate ${nameColorClass}` },
-                    renderCanonicalizedName(
-                      detail.submittedName,
-                      detail.canonicalName,
-                      detail.status,
-                      country,
-                    ),
-                  ),
+          const inspectTargetName = (detail.canonicalName || detail.submittedName || "").trim();
+          let nameNode: HTMLElement;
+          if (detail.status === "no_submission" || !inspectTargetName) {
+            nameNode = el("span", {
+              className: "italic namesis-muted-text truncate",
+              text: t("modals.daily.noSubmission"),
+            });
+          } else {
+            const inspectBtn = el(
+              "button",
+              {
+                className: `min-h-[44px] px-2 -my-1.5 rounded-lg inline-flex items-center gap-1.5 max-w-full font-bold hover:bg-amber-400/15 hover:text-amber-200 focus-visible:outline-2 focus-visible:outline-amber-400 transition cursor-pointer ${nameColorClass}`,
+                attrs: {
+                  type: "button",
+                  title: t("modals.daily.inspectNameHint"),
+                },
+                dataset: {
+                  dailyReviewInspectName: inspectTargetName,
+                  dailyReviewInspectCountry: country,
+                },
+                on: {
+                  click: () => {
+                    options?.onInspectName?.(inspectTargetName, country, roundNum);
+                  },
+                },
+              },
+              el(
+                "span",
+                { className: "truncate underline decoration-dotted underline-offset-4" },
+                renderCanonicalizedName(
+                  detail.submittedName,
+                  detail.canonicalName,
+                  detail.status,
                   country,
-                );
+                ),
+              ),
+              icon(Search, "w-3.5 h-3.5 text-amber-300/80 shrink-0"),
+              el("span", {
+                className: "sr-only",
+                text: ` — ${t("modals.daily.inspectNameHint")}`,
+              }),
+            );
+            applyCountryNameAttributes(inspectBtn, country);
+            if (options?.focusReviewRound === roundNum) {
+              focusedAnswerButton = inspectBtn;
+            }
+            nameNode = inspectBtn;
+          }
 
           return el(
             "li",
@@ -207,7 +246,7 @@ function createDailyRoundBreakdownSection(
     "div",
     {
       id: "daily-modal-review-panel",
-      className: "hidden border-t border-slate-800/90",
+      className: `${initiallyExpanded ? "" : "hidden "}border-t border-slate-800/90`,
     },
     panelContent,
   );
@@ -220,7 +259,7 @@ function createDailyRoundBreakdownSection(
         "w-full px-4 py-2.5 flex items-center justify-between gap-3 text-start hover:bg-white/[0.03] transition-colors",
       attrs: {
         type: "button",
-        "aria-expanded": "false",
+        "aria-expanded": String(initiallyExpanded),
         "aria-controls": "daily-modal-review-panel",
       },
       on: {
@@ -248,15 +287,19 @@ function createDailyRoundBreakdownSection(
     chevron,
   );
 
-  return el(
-    "section",
-    {
-      id: "daily-modal-review-card",
-      className: "rounded-xl bg-slate-950/75 border border-slate-700/60 overflow-hidden text-start",
-    },
-    toggleBtn,
-    panel,
-  );
+  return {
+    element: el(
+      "section",
+      {
+        id: "daily-modal-review-card",
+        className:
+          "rounded-xl bg-slate-950/75 border border-slate-700/60 overflow-hidden text-start",
+      },
+      toggleBtn,
+      panel,
+    ),
+    focusedAnswerButton,
+  };
 }
 
 /**
@@ -277,7 +320,10 @@ export function openDailySummaryModal(
     challenger = null,
     locale,
     isArchive = false,
+    expandReview = false,
+    focusReviewRound,
     onNotify,
+    onInspectName,
     onOpenDailyHub,
   } = options;
   const activeLocale = locale ?? getLocale();
@@ -442,6 +488,12 @@ export function openDailySummaryModal(
       )
     : null;
 
+  const reviewBreakdown = createDailyRoundBreakdownSection(result, country, activeLocale, {
+    expandReview,
+    focusReviewRound,
+    onInspectName,
+  });
+
   const body = el(
     "div",
     { className: "space-y-3 text-center" },
@@ -521,7 +573,7 @@ export function openDailySummaryModal(
           challengerName: challenger.challengerName,
         })
       : null,
-    createDailyRoundBreakdownSection(result, country, activeLocale),
+    reviewBreakdown.element,
     countdownBox,
   );
 
@@ -552,7 +604,7 @@ export function openDailySummaryModal(
     footer,
     closeLabel: t("modals.daily.closeSummaryAria"),
     maxWidthClass: "max-w-[560px]",
-    initialFocus: shareRow.whatsappButton,
+    initialFocus: reviewBreakdown.focusedAnswerButton ?? shareRow.whatsappButton,
     onClose: () => {
       stopTimer();
       shareRow.dispose();

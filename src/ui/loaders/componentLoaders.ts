@@ -20,6 +20,7 @@ type HostShortcutsModalModule = typeof import("../modals/hostShortcutsModal");
 type DailySummaryModalModule = typeof import("../modals/dailySummaryModal");
 type StatsBackupModalModule = typeof import("../modals/statsBackupModal");
 type DailyHubModalModule = typeof import("../modals/dailyHubModal");
+type NameExplorerModalModule = typeof import("../modals/nameExplorerModal");
 type RoomModalsModule = typeof import("../modals/roomModals");
 
 export const avatarPickerLoader: LazyModuleLoader<AvatarPickerModule> =
@@ -123,6 +124,13 @@ export const dailyHubModalLoader: LazyModuleLoader<DailyHubModalModule> =
   createLazyModuleLoader<DailyHubModalModule>(
     "dailyHubModal",
     () => import("../modals/dailyHubModal"),
+    DEFERRED_I18N,
+  );
+
+export const nameExplorerModalLoader: LazyModuleLoader<NameExplorerModalModule> =
+  createLazyModuleLoader<NameExplorerModalModule>(
+    "nameExplorerModal",
+    () => import("../modals/nameExplorerModal"),
     DEFERRED_I18N,
   );
 
