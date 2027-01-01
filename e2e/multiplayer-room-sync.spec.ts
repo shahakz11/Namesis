@@ -1,5 +1,5 @@
-import { type BrowserContext, expect, type Page, test } from "@playwright/test";
-import { markHowToPlaySeen } from "./helpers";
+import type { Page } from "@playwright/test";
+import { createMonitoredContext, expect, test } from "./helpers";
 
 interface RelayCallRecord {
   readonly action: string;
@@ -47,12 +47,6 @@ function attachRelayObserver(page: Page): RelayCallRecord[] {
   return calls;
 }
 
-function attachPageErrorCollector(page: Page, label: string, errors: string[]): void {
-  page.on("pageerror", (error) => {
-    errors.push(`[${label}] ${error.message}`);
-  });
-}
-
 async function readResultCardEntries(page: Page): Promise<string[]> {
   return await page
     .locator("[data-result-player-id]")
@@ -68,20 +62,22 @@ test.describe("HTTP relay multiplayer room synchronization", () => {
   }) => {
     expect(baseURL).toBeTruthy();
 
-    const hostContext: BrowserContext = await browser.newContext({
-      permissions: ["clipboard-read", "clipboard-write"],
-    });
-    const playerContext: BrowserContext = await browser.newContext();
-    await Promise.all([markHowToPlaySeen(hostContext), markHowToPlaySeen(playerContext)]);
-
-    const pageErrors: string[] = [];
+    const { context: hostContext, telemetry: hostTelemetry } = await createMonitoredContext(
+      browser,
+      {
+        permissions: ["clipboard-read", "clipboard-write"],
+      },
+      "host",
+    );
+    const { context: playerContext, telemetry: playerTelemetry } = await createMonitoredContext(
+      browser,
+      undefined,
+      "player",
+    );
 
     try {
       const hostPage = await hostContext.newPage();
       const playerPage = await playerContext.newPage();
-
-      attachPageErrorCollector(hostPage, "host", pageErrors);
-      attachPageErrorCollector(playerPage, "player", pageErrors);
 
       const hostRelayCalls = attachRelayObserver(hostPage);
       const playerRelayCalls = attachRelayObserver(playerPage);
@@ -271,7 +267,6 @@ test.describe("HTTP relay multiplayer room synchronization", () => {
       await playerPage.close();
 
       const rejoinedPlayerPage = await playerContext.newPage();
-      attachPageErrorCollector(rejoinedPlayerPage, "player-rejoin", pageErrors);
       const rejoinRelayCalls = attachRelayObserver(rejoinedPlayerPage);
 
       await rejoinedPlayerPage.goto(copiedInviteUrl);
@@ -303,7 +298,8 @@ test.describe("HTTP relay multiplayer room synchronization", () => {
       expect(allRelayCalls.some((call) => call.action === "host_poll" && call.status === 200)).toBe(
         true,
       );
-      expect(pageErrors).toEqual([]);
+      hostTelemetry.expectNoPageErrors();
+      playerTelemetry.expectNoPageErrors();
     } finally {
       await playerContext.close();
       await hostContext.close();

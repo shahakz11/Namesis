@@ -3,9 +3,9 @@ import { existsSync } from "node:fs";
 import { createServer } from "node:net";
 import { resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
-import { expect, type Page, test } from "@playwright/test";
+import type { Page } from "@playwright/test";
 import { SHARED_DATASET_CACHE_NAME } from "../src/data/countryDatasetManifest";
-import { markHowToPlaySeen } from "./helpers";
+import { createMonitoredContext, expect, test } from "./helpers";
 
 const REPO_ROOT = resolve(import.meta.dirname, "..");
 const DIST_INDEX = resolve(REPO_ROOT, "dist", "index.html");
@@ -330,20 +330,19 @@ test.describe("Offline PWA reload E2E", () => {
   test("activates service worker, warms caches, reloads offline for Solo & Daily, and never intercepts /api/health", async ({
     browser,
   }) => {
-    const context = await browser.newContext({
-      serviceWorkers: "allow",
-    });
-    await markHowToPlaySeen(context);
+    const { context, telemetry } = await createMonitoredContext(
+      browser,
+      {
+        serviceWorkers: "allow",
+      },
+      "offline-pwa-reload",
+    );
     const page = await context.newPage();
 
-    const pageErrors: string[] = [];
     const consoleErrors: string[] = [];
     let isOffline = false;
     let allowExpectedOfflineHealthConsoleError = false;
 
-    page.on("pageerror", (error) => {
-      pageErrors.push(error.message);
-    });
     page.on("console", (message) => {
       if (message.type() !== "error") return;
       const text = message.text();
@@ -448,7 +447,7 @@ test.describe("Offline PWA reload E2E", () => {
 
       // 5. Switch browser context offline and execute a full page reload
       isOffline = true;
-      await context.setOffline(true);
+      await telemetry.setOffline(true);
       await page.reload({ waitUntil: "load" });
 
       // 6. Verify clean offline boot, controlling SW, and ready offline status UI
@@ -488,7 +487,7 @@ test.describe("Offline PWA reload E2E", () => {
       await expect(page.locator("#input-daily-badge")).toBeVisible();
       await exitGameToHome(page);
 
-      expect(pageErrors).toEqual([]);
+      telemetry.expectNoPageErrors();
       expect(consoleErrors).toEqual([]);
 
       // 9. Verify /api/health fails as a network error offline (never intercepted by navigateFallback)
@@ -533,7 +532,7 @@ test.describe("Offline PWA reload E2E", () => {
 
       // 10. Return online and verify offline UI clears and /api/health recovers
       isOffline = false;
-      await context.setOffline(false);
+      await telemetry.setOffline(false);
       await expect(page.locator("#header-offline-pill")).toBeHidden();
       await expect(page.locator("#header-offline-pill")).toHaveAttribute("data-offline", "false");
       await expect(page.locator("#home-join-offline-notice")).toBeHidden();
@@ -546,7 +545,7 @@ test.describe("Offline PWA reload E2E", () => {
       expect(recoveredHealth.body["ok"]).toBe(true);
       expect(recoveredHealth.body["status"]).toBe("ok");
 
-      expect(pageErrors).toEqual([]);
+      telemetry.expectNoPageErrors();
       expect(consoleErrors).toEqual([]);
     } finally {
       await context.close();
@@ -568,11 +567,14 @@ test.describe("Offline PWA reload E2E", () => {
         expectedFragment: "need a brief online visit to finish downloading",
       },
     ]) {
-      const context = await browser.newContext({
-        serviceWorkers: "allow",
-        locale,
-      });
-      await markHowToPlaySeen(context);
+      const { context, telemetry } = await createMonitoredContext(
+        browser,
+        {
+          serviceWorkers: "allow",
+          locale,
+        },
+        `save-data-${lang}`,
+      );
       await context.addInitScript(() => {
         Object.defineProperty(navigator, "connection", {
           configurable: true,
@@ -601,11 +603,12 @@ test.describe("Offline PWA reload E2E", () => {
         });
         expect(hasOfflinePackCache).toBe(false);
 
-        await context.setOffline(true);
+        await telemetry.setOffline(true);
         const notice = page.locator("#home-party-offline-notice");
         await expect(notice).toBeVisible();
         await expect(notice).toHaveAttribute("data-offline-pack-ready", "false");
         await expect(notice).toContainText(expectedFragment);
+        telemetry.expectNoPageErrors();
       } finally {
         await context.close();
       }
@@ -615,20 +618,19 @@ test.describe("Offline PWA reload E2E", () => {
   test("launches English PWA (/?lang=en) offline in LTR English after a single online visit", async ({
     browser,
   }) => {
-    const context = await browser.newContext({
-      serviceWorkers: "allow",
-      locale: "en-US",
-    });
-    await markHowToPlaySeen(context);
+    const { context, telemetry } = await createMonitoredContext(
+      browser,
+      {
+        serviceWorkers: "allow",
+        locale: "en-US",
+      },
+      "offline-pwa-en",
+    );
     const page = await context.newPage();
 
-    const pageErrors: string[] = [];
     const consoleErrors: string[] = [];
     let isOffline = false;
 
-    page.on("pageerror", (error) => {
-      pageErrors.push(error.message);
-    });
     page.on("console", (message) => {
       if (message.type() !== "error") return;
       const text = message.text();
@@ -660,7 +662,7 @@ test.describe("Offline PWA reload E2E", () => {
 
       // 3. Go offline and navigate to /?lang=en (English PWA start_url)
       isOffline = true;
-      await context.setOffline(true);
+      await telemetry.setOffline(true);
       await page.goto(`${server.baseUrl}/?lang=en`, { waitUntil: "load" });
       await expect(page.locator("#btn-solo-quick-play")).toBeVisible();
       await expect(page.locator("#btn-daily-challenge")).toBeVisible();
@@ -676,7 +678,7 @@ test.describe("Offline PWA reload E2E", () => {
       await expect(page.locator("#header-offline-pill")).toBeVisible();
       await expect(page.locator("#header-offline-pill")).toHaveAttribute("data-offline", "true");
 
-      expect(pageErrors).toEqual([]);
+      telemetry.expectNoPageErrors();
       expect(consoleErrors).toEqual([]);
     } finally {
       await context.close();

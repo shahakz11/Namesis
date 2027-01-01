@@ -1,12 +1,12 @@
-import { expect, test } from "@playwright/test";
 import { getSoloCheckpointStorageKey } from "../src/network/storageKeys";
 import {
   advanceClockUntil,
   advanceInputToResults,
   advanceThroughCountdownToInput,
-  attachE2eTelemetry,
+  expect,
   IL_INSIGHTS_SHARD_PATTERN,
   IL_NAMES_DB_ASSET_PATTERN,
+  test,
   US_INSIGHTS_SHARD_PATTERN,
   US_NAMES_DB_BIN_ASSET_PATTERN,
 } from "./helpers";
@@ -16,8 +16,8 @@ const FIXED_SOLO_TIME = new Date("2026-06-15T10:00:00.000Z");
 test.describe("Solo vs Bots E2E against production bundle", () => {
   test("completes full IL Solo match with real mid-round reload checkpoint resume and HTTP asset fetches", async ({
     page,
+    telemetry,
   }) => {
-    const telemetry = await attachE2eTelemetry(page);
     await page.clock.install({ time: FIXED_SOLO_TIME });
 
     await page.goto("/?lang=en");
@@ -116,13 +116,12 @@ test.describe("Solo vs Bots E2E against production bundle", () => {
     // Network & error assertions
     telemetry.expectHttp200(IL_NAMES_DB_ASSET_PATTERN, "IL names-db chunk");
     telemetry.expectHttp200(IL_INSIGHTS_SHARD_PATTERN, "IL name-insights shard");
-    telemetry.expectNoPageErrors();
   });
 
   test("switches to the US dataset in production, fetches names-db-us.bin and US insight shards, and scores SSA names", async ({
     page,
+    telemetry,
   }) => {
-    const telemetry = await attachE2eTelemetry(page);
     await page.clock.install({ time: FIXED_SOLO_TIME });
 
     await page.goto("/?lang=en");
@@ -170,6 +169,5 @@ test.describe("Solo vs Bots E2E against production bundle", () => {
 
     telemetry.expectHttp200(US_NAMES_DB_BIN_ASSET_PATTERN, "US names-db-us.bin binary");
     telemetry.expectHttp200(US_INSIGHTS_SHARD_PATTERN, "US name-insights shard");
-    telemetry.expectNoPageErrors();
   });
 });

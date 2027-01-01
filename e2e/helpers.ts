@@ -1,5 +1,15 @@
-import { type BrowserContext, expect, type Page, type Response } from "@playwright/test";
+import {
+  type Browser,
+  type BrowserContext,
+  type BrowserContextOptions,
+  test as base,
+  expect,
+  type Page,
+  type Response,
+} from "@playwright/test";
 import { HOW_TO_PLAY_SEEN_STORAGE_KEY } from "../src/network/storageKeys";
+
+export { expect };
 
 export const IL_NAMES_DB_ASSET_PATTERN = /\/assets\/names-db-(?!us-)[^/]+\.js$/i;
 export const US_NAMES_DB_BIN_ASSET_PATTERN = /\/assets\/names-db-us-[^/]+\.bin$/i;
@@ -20,6 +30,43 @@ export interface PageTelemetry {
   hasHttp200(pattern: RegExp): boolean;
   expectHttp200(pattern: RegExp, description: string): void;
   expectNoPageErrors(): void;
+}
+
+export interface ContextTelemetry {
+  readonly pageErrors: string[];
+  expectNoPageErrors(): void;
+  setOffline(offline: boolean): Promise<void>;
+}
+
+export interface MonitoredContextHandle {
+  readonly context: BrowserContext;
+  readonly telemetry: ContextTelemetry;
+}
+
+const attachedTelemetryByPage = new WeakMap<Page, PageTelemetry>();
+const attachedTelemetryByContext = new WeakMap<BrowserContext, ContextTelemetry>();
+
+export function isAllowedLocalE2eUrl(rawUrl: string): boolean {
+  if (
+    rawUrl.startsWith("http://127.0.0.1:") ||
+    rawUrl.startsWith("http://localhost:") ||
+    rawUrl.startsWith("data:") ||
+    rawUrl.startsWith("blob:")
+  ) {
+    return true;
+  }
+  try {
+    const parsed = new URL(rawUrl);
+    return (
+      parsed.hostname === "127.0.0.1" ||
+      parsed.hostname === "localhost" ||
+      parsed.protocol === "data:" ||
+      parsed.protocol === "blob:"
+    );
+  } catch {
+    // benign-catch: malformed URLs are treated as non-local and blocked
+    return false;
+  }
 }
 
 /**
@@ -43,6 +90,11 @@ export async function markHowToPlaySeen(target: Page | BrowserContext): Promise<
  * - Captures every uncaught `pageerror` event.
  */
 export async function attachE2eTelemetry(page: Page): Promise<PageTelemetry> {
+  const existing = attachedTelemetryByPage.get(page);
+  if (existing) {
+    return existing;
+  }
+
   await markHowToPlaySeen(page);
   const pageErrors: Error[] = [];
   const responses: RecordedAssetResponse[] = [];
@@ -68,19 +120,14 @@ export async function attachE2eTelemetry(page: Page): Promise<PageTelemetry> {
 
   await page.route("**/*", async (route) => {
     const requestUrl = route.request().url();
-    if (
-      requestUrl.startsWith("http://127.0.0.1:") ||
-      requestUrl.startsWith("http://localhost:") ||
-      requestUrl.startsWith("data:") ||
-      requestUrl.startsWith("blob:")
-    ) {
+    if (isAllowedLocalE2eUrl(requestUrl)) {
       await route.continue();
       return;
     }
     await route.abort("blockedbyclient");
   });
 
-  return {
+  const telemetry: PageTelemetry = {
     pageErrors,
     responses,
     hasHttp200(pattern: RegExp): boolean {
@@ -105,7 +152,125 @@ export async function attachE2eTelemetry(page: Page): Promise<PageTelemetry> {
       ).toEqual([]);
     },
   };
+
+  attachedTelemetryByPage.set(page, telemetry);
+  return telemetry;
 }
+
+/**
+ * Attaches shared E2E telemetry to a multi-page `BrowserContext`:
+ * - Pre-seeds the How to Play seen flag across every page in the context.
+ * - Blocks all non-local (third-party) origins without intercepting local requests or service workers.
+ * - Collects uncaught `pageerror` events across all existing and future pages in the context.
+ */
+export async function attachContextE2eTelemetry(
+  context: BrowserContext,
+  label?: string,
+): Promise<ContextTelemetry> {
+  const existing = attachedTelemetryByContext.get(context);
+  if (existing) {
+    return existing;
+  }
+
+  await markHowToPlaySeen(context);
+
+  const pageErrors: string[] = [];
+  const monitoredPages = new WeakSet<Page>();
+  const prefix = label ? `[${label}] ` : "";
+
+  const trackPage = (page: Page): void => {
+    if (monitoredPages.has(page)) {
+      return;
+    }
+    monitoredPages.add(page);
+    page.on("pageerror", (error) => {
+      pageErrors.push(`${prefix}${error.stack ?? error.message}`);
+    });
+  };
+
+  for (const existingPage of context.pages()) {
+    trackPage(existingPage);
+  }
+  context.on("page", trackPage);
+
+  const blockExternalPredicate = (url: URL): boolean => !isAllowedLocalE2eUrl(url.href);
+  const blockExternalHandler = async (route: { abort(errorCode?: string): Promise<void> }) => {
+    await route.abort("blockedbyclient");
+  };
+
+  let externalRouteAttached = false;
+  const attachExternalRoute = async (): Promise<void> => {
+    if (externalRouteAttached) return;
+    await context.route(blockExternalPredicate, blockExternalHandler);
+    externalRouteAttached = true;
+  };
+  const detachExternalRoute = async (): Promise<void> => {
+    if (!externalRouteAttached) return;
+    await context.unroute(blockExternalPredicate, blockExternalHandler);
+    externalRouteAttached = false;
+  };
+
+  await attachExternalRoute();
+
+  const telemetry: ContextTelemetry = {
+    pageErrors,
+    expectNoPageErrors(): void {
+      expect(
+        pageErrors,
+        label
+          ? `Expected zero uncaught pageerror events in context "${label}"`
+          : "Expected zero uncaught pageerror events",
+      ).toEqual([]);
+    },
+    async setOffline(offline: boolean): Promise<void> {
+      if (offline) {
+        // Detach context route before enabling offline mode so Chromium's CDP Fetch
+        // interception does not disrupt Service Worker CacheStorage responses while
+        // offline mode itself blocks all external network traffic.
+        await detachExternalRoute();
+        await context.setOffline(true);
+      } else {
+        await context.setOffline(false);
+        await attachExternalRoute();
+      }
+    },
+  };
+
+  attachedTelemetryByContext.set(context, telemetry);
+  return telemetry;
+}
+
+/**
+ * Creates a `BrowserContext` pre-configured with shared E2E telemetry
+ * (How to Play seen flag, third-party origin blocking, and `pageerror` collection).
+ */
+export async function createMonitoredContext(
+  browser: Browser,
+  options?: BrowserContextOptions,
+  label?: string,
+): Promise<MonitoredContextHandle> {
+  const context = await browser.newContext(options);
+  const telemetry = await attachContextE2eTelemetry(context, label);
+  return { context, telemetry };
+}
+
+/**
+ * Shared Playwright test fixture that automatically attaches `attachE2eTelemetry(page)`
+ * whenever a test uses `page` (or `telemetry`) and asserts zero uncaught `pageerror`
+ * events on teardown. Pure API (`{ request }`) and multi-context (`{ browser }`) tests
+ * remain lightweight without launching an unused page.
+ */
+export const test = base.extend<{ telemetry: PageTelemetry }>({
+  page: async ({ page }, use) => {
+    const telemetry = await attachE2eTelemetry(page);
+    await use(page);
+    telemetry.expectNoPageErrors();
+  },
+  telemetry: async ({ page }, use) => {
+    const telemetry = await attachE2eTelemetry(page);
+    await use(telemetry);
+  },
+});
 
 /**
  * Advances the Playwright fake clock in bounded steps until `predicate` passes or throws on timeout.

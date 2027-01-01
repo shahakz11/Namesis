@@ -1,4 +1,4 @@
-import { expect, test } from "@playwright/test";
+import { expect, test } from "./helpers";
 
 test.describe("Namesis smoke checks", () => {
   test("GET /api/ready reports ready status", async ({ request }) => {
@@ -16,11 +16,6 @@ test.describe("Namesis smoke checks", () => {
   });
 
   test("home page renders core UI with zero uncaught page errors", async ({ page }) => {
-    const pageErrors: Error[] = [];
-    page.on("pageerror", (error) => {
-      pageErrors.push(error);
-    });
-
     const response = await page.goto("/", { waitUntil: "domcontentloaded" });
     expect(response?.status()).toBe(200);
 
@@ -30,8 +25,6 @@ test.describe("Namesis smoke checks", () => {
     await expect(page.getByRole("heading", { level: 1 })).toContainText("Namesis");
     await expect(page.locator("#inp-room")).toBeVisible();
     await expect(page.locator("#inp-nick")).toBeVisible();
-
-    expect(pageErrors).toEqual([]);
   });
 
   test("POST /api/room opens and closes a room cleanly", async ({ request }) => {
