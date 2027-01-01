@@ -13,7 +13,7 @@
     "src/engine/database.ts": 863,
     "src/engine/scoring.ts": 949,
     "src/main.ts": 918,
-    "src/network/clientRelayChannel.ts": 895,
+    "src/network/clientRelayChannel.ts": 879,
     "src/network/hostPeerChannel.ts": 848,
     "src/network/hostRelayChannel.ts": 1903,
     "src/network/statsBackup.ts": 891,
