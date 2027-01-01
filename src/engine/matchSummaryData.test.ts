@@ -1,40 +1,11 @@
 import { describe, expect, it } from "vitest";
-import type { Player, RoomState, RoundResult } from "@/types";
+import type { RoundResult } from "@/types";
+import { makePlayer, makeRoom } from "../../tests/helpers/roomFixtures";
 import {
   extractDailySummaryData,
   resolveSoloRarestName,
   resolveSoloStanding,
 } from "./matchSummaryData";
-import { createRoomState } from "./room";
-
-function makePlayer(overrides: Partial<Player> & { id: string; nickname: string }): Player {
-  return {
-    score: 0,
-    isBot: false,
-    isHost: false,
-    connected: true,
-    joinedMidRound: false,
-    streak: 0,
-    validRounds: 0,
-    firstPlaceCount: 0,
-    bestRarityCount: null,
-    ...overrides,
-  };
-}
-
-function makeRoom(
-  players: readonly Player[],
-  settings?: Partial<RoomState["settings"]>,
-): RoomState {
-  const room = createRoomState("ROOM1", {
-    roundsCount: 3,
-    ...settings,
-  });
-  for (const player of players) {
-    room.players[player.id] = player;
-  }
-  return room;
-}
 
 function makeRoundResult(overrides: Partial<RoundResult> & { playerId: string }): RoundResult {
   return {
