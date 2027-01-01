@@ -1001,7 +1001,7 @@
     </div>
   </noscript>
   <script>
-    // biome-ignore lint/complexity/useArrowFunction: pre-module ES5 IIFE localizes boot shell and watchdog safely
+    // biome-ignore lint/complexity/useArrowFunction: ES5
     (function () {
       function isEnglishLocale() {
         return (
@@ -1034,16 +1034,31 @@
       var RELEASE_SHA = "__NAMESIS_RELEASE__";
       function noop() {}
       function sendBootTimeoutBeacon() {
+        var n = typeof navigator !== "undefined" && navigator;
         var cleanPath = "/";
-        var payload;
+        var opt;
         var body;
         var sent = false;
+        try {
+          if (
+            (n &&
+              (n.doNotTrack === "1" ||
+                n.msDoNotTrack === "1" ||
+                n.globalPrivacyControl === true)) ||
+            window.doNotTrack === "1"
+          )
+            return;
+        } catch (_e) {}
+        try {
+          opt = localStorage.getItem("namesis_telemetry_opt_out_v1");
+          if (opt === "true" || opt === "1") return;
+        } catch (_e) {}
         try {
           if (window.location && typeof window.location.pathname === "string") {
             cleanPath =
               window.location.pathname.split("?")[0].split("#")[0].slice(0, 200) || "/";
           }
-          payload = {
+          body = JSON.stringify({
             v: 1,
             kind: "boot_timeout",
             name: "BootTimeoutError",
@@ -1052,10 +1067,9 @@
             release:
               RELEASE_SHA && RELEASE_SHA.indexOf("__NAMESIS_") !== 0 ? RELEASE_SHA : "dev",
             path: cleanPath,
-          };
-          body = JSON.stringify(payload);
-          if (typeof navigator !== "undefined" && typeof navigator.sendBeacon === "function") {
-            sent = navigator.sendBeacon(
+          });
+          if (n && typeof n.sendBeacon === "function") {
+            sent = n.sendBeacon(
               "/api/telemetry",
               new Blob([body], { type: "application/json" }),
             );
@@ -1069,15 +1083,13 @@
               credentials: "omit",
             }).catch(noop);
           }
-        } catch (_err) {
-          // Telemetry must never throw or disrupt boot recovery UI
-        }
+        } catch (_err) {}
       }
       var state = {
         mounted: false,
         reported: false,
         timerId: null,
-        // biome-ignore lint/complexity/useArrowFunction: ES5-safe boot controller method
+        // biome-ignore lint/complexity/useArrowFunction: ES5
         markMounted: function () {
           state.mounted = true;
           if (state.timerId !== null) {
@@ -1085,7 +1097,7 @@
             state.timerId = null;
           }
         },
-        // biome-ignore lint/complexity/useArrowFunction: ES5-safe boot controller method
+        // biome-ignore lint/complexity/useArrowFunction: ES5
         showFailure: function () {
           if (state.mounted) return;
           if (state.timerId !== null) {

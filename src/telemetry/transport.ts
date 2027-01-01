@@ -9,6 +9,7 @@
  */
 
 import { MAX_TELEMETRY_TS_MS } from "../../shared/telemetry.js";
+import { isTelemetryAllowed } from "./privacy";
 
 export function nowRelativeMs(): number {
   try {
@@ -35,7 +36,7 @@ export function isBrowserOffline(): boolean {
 }
 
 export function sendTelemetryPayload(endpoint: string, payload: unknown): boolean {
-  if (isBrowserOffline()) {
+  if (!isTelemetryAllowed() || isBrowserOffline()) {
     return false;
   }
 
@@ -46,33 +47,27 @@ export function sendTelemetryPayload(endpoint: string, payload: unknown): boolea
     // benign-catch: unserializable telemetry payload is dropped safely
     return false;
   }
-
   if (typeof body !== "string") {
     return false;
   }
 
-  let sentViaBeacon = false;
   try {
-    if (typeof navigator !== "undefined" && typeof navigator.sendBeacon === "function") {
-      const blob = new Blob([body], { type: "application/json" });
-      sentViaBeacon = navigator.sendBeacon(endpoint, blob);
+    if (
+      typeof navigator !== "undefined" &&
+      typeof navigator.sendBeacon === "function" &&
+      navigator.sendBeacon(endpoint, new Blob([body], { type: "application/json" }))
+    ) {
+      return true;
     }
   } catch {
     // benign-catch: sendBeacon failure falls back to keepalive fetch
-    sentViaBeacon = false;
-  }
-
-  if (sentViaBeacon) {
-    return true;
   }
 
   try {
     if (typeof fetch === "function") {
       void fetch(endpoint, {
         method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-        },
+        headers: { "Content-Type": "application/json" },
         body,
         keepalive: true,
         credentials: "omit",

@@ -35,6 +35,7 @@ import {
   type TelemetryDiagnosticMetadataValue,
   VALID_TELEMETRY_APP_PHASES,
 } from "../../shared/telemetry.js";
+import { isTelemetryAllowed, registerTelemetryBufferClearHook } from "./privacy";
 
 type DiagnosticLevel = TelemetryDiagnosticLevel | "debug";
 type DiagnosticTelemetryLevel = TelemetryDiagnosticLevel;
@@ -101,7 +102,10 @@ const SAFE_SCOPE_REGEX = /^[A-Za-z0-9._:-]+$/;
 const registeredSinks = new Set<DiagnosticSink>();
 const activeDiagnosticFlushers = new Set<() => void>();
 const sinkFlusherMap = new WeakMap<DiagnosticSink, () => void>();
+const activeDiagnosticBufferClearers = new Set<() => void>();
+const sinkBufferClearerMap = new WeakMap<DiagnosticSink, () => void>();
 let unregisterFatalFlushHook: (() => void) | null = null;
+let unregisterBufferClearHook: (() => void) | null = null;
 
 function safeReadStringProp(obj: Record<string, unknown>, key: string): string {
   try {
@@ -213,7 +217,21 @@ export function registerDiagnosticSink(sink: DiagnosticSink): () => void {
     if (flusher) {
       activeDiagnosticFlushers.delete(flusher);
     }
+    const bufferClearer = sinkBufferClearerMap.get(sink);
+    if (bufferClearer) {
+      activeDiagnosticBufferClearers.delete(bufferClearer);
+    }
   };
+}
+
+function clearBufferedDiagnosticWarnings(): void {
+  for (const clear of Array.from(activeDiagnosticBufferClearers)) {
+    try {
+      clear();
+    } catch {
+      // benign-catch: clearing buffered diagnostic warnings must never throw
+    }
+  }
 }
 
 /**
@@ -236,9 +254,14 @@ export function flushBufferedDiagnosticWarnings(): void {
 export function __resetDiagnosticsForTests(): void {
   registeredSinks.clear();
   activeDiagnosticFlushers.clear();
+  activeDiagnosticBufferClearers.clear();
   if (unregisterFatalFlushHook) {
     unregisterFatalFlushHook();
     unregisterFatalFlushHook = null;
+  }
+  if (unregisterBufferClearHook) {
+    unregisterBufferClearHook();
+    unregisterBufferClearHook = null;
   }
 }
 
@@ -405,6 +428,10 @@ export function createDiagnosticTelemetrySink(
       if (bufferedWarnings.length === 0) {
         return;
       }
+      if (!isTelemetryAllowed()) {
+        bufferedWarnings.length = 0;
+        return;
+      }
       if (isBrowserOffline()) {
         return;
       }
@@ -437,6 +464,10 @@ export function createDiagnosticTelemetrySink(
 
   const sink: DiagnosticSink = (record: DiagnosticRecord): void => {
     try {
+      if (!isTelemetryAllowed()) {
+        bufferedWarnings.length = 0;
+        return;
+      }
       if (record.level !== "error" && record.level !== "warn") {
         return;
       }
@@ -497,9 +528,15 @@ export function createDiagnosticTelemetrySink(
   const fatalFlusher = (): void => {
     flushBuffered(0);
   };
+  const bufferClearer = (): void => {
+    bufferedWarnings.length = 0;
+  };
   activeDiagnosticFlushers.add(fatalFlusher);
   sinkFlusherMap.set(sink, fatalFlusher);
+  activeDiagnosticBufferClearers.add(bufferClearer);
+  sinkBufferClearerMap.set(sink, bufferClearer);
   unregisterFatalFlushHook = registerFatalErrorFlushHook(flushBufferedDiagnosticWarnings);
+  unregisterBufferClearHook = registerTelemetryBufferClearHook(clearBufferedDiagnosticWarnings);
 
   return sink;
 }
@@ -510,6 +547,9 @@ export function createDiagnosticTelemetrySink(
  */
 export function initDiagnosticTelemetry(options: DiagnosticTelemetryOptions = {}): () => void {
   if (!options.allowInTest && isVitestRuntime()) {
+    return () => {};
+  }
+  if (!isTelemetryAllowed()) {
     return () => {};
   }
   const sink = createDiagnosticTelemetrySink(options);

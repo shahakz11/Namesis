@@ -21,31 +21,28 @@ export const UI_LANG_STORAGE_KEY = "namesis_ui_lang_v1";
 export const HOME_COUNTRY_STORAGE_KEY = "namesis_home_country_v1";
 export const SINGLE_KEY_SHORTCUTS_STORAGE_KEY = "namesis_single_key_shortcuts_v1";
 export const STREAMER_MODE_STORAGE_KEY = "namesis_streamer_mode_v1";
+export const TELEMETRY_OPT_OUT_STORAGE_KEY = "namesis_telemetry_opt_out_v1";
 export const PWA_INSTALL_DISMISSED_AT_STORAGE_KEY = "namesis_pwa_install_dismissed_at_v1";
 export const PWA_INSTALL_DISMISS_COOLDOWN_MS = 14 * 24 * 60 * 60 * 1000;
 export const HOW_TO_PLAY_SEEN_STORAGE_KEY = "namesis_how_to_play_seen_v1";
 
-export function getSoloCareerStatsStorageKey(country: CountryCode = DEFAULT_COUNTRY_CODE): string {
-  return `${SOLO_CAREER_STATS_STORAGE_KEY}:${country}`;
-}
+const countryKey = (base: string, country: CountryCode = DEFAULT_COUNTRY_CODE): string =>
+  `${base}:${country}`;
 
-export function getDailyChallengeStorageKey(country: CountryCode = DEFAULT_COUNTRY_CODE): string {
-  return `${DAILY_CHALLENGE_STORAGE_KEY}:${country}`;
-}
+export const getSoloCareerStatsStorageKey = (country?: CountryCode): string =>
+  countryKey(SOLO_CAREER_STATS_STORAGE_KEY, country);
 
-export function getSoloCheckpointStorageKey(country: CountryCode = DEFAULT_COUNTRY_CODE): string {
-  return `${SOLO_CHECKPOINT_STORAGE_KEY}:${country}`;
-}
+export const getDailyChallengeStorageKey = (country?: CountryCode): string =>
+  countryKey(DAILY_CHALLENGE_STORAGE_KEY, country);
 
-export function getDailyCheckpointStorageKey(country: CountryCode = DEFAULT_COUNTRY_CODE): string {
-  return `${DAILY_CHECKPOINT_STORAGE_KEY}:${country}`;
-}
+export const getSoloCheckpointStorageKey = (country?: CountryCode): string =>
+  countryKey(SOLO_CHECKPOINT_STORAGE_KEY, country);
 
-export function getCustomRulePresetsStorageKey(
-  country: CountryCode = DEFAULT_COUNTRY_CODE,
-): string {
-  return `${CUSTOM_RULE_PRESETS_STORAGE_KEY}:${country}`;
-}
+export const getDailyCheckpointStorageKey = (country?: CountryCode): string =>
+  countryKey(DAILY_CHECKPOINT_STORAGE_KEY, country);
+
+export const getCustomRulePresetsStorageKey = (country?: CountryCode): string =>
+  countryKey(CUSTOM_RULE_PRESETS_STORAGE_KEY, country);
 
 /** Default TTL for localStorage player session recovery records (2 hours). */
 export const DEFAULT_SESSION_TTL_MS = 2 * 60 * 60 * 1000;

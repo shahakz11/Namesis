@@ -1,6 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createSoundController } from "@/audio";
 import { ensureDeferredEnglishCatalog, ensureDeferredHebrewCatalog, setLocale } from "@/i18n";
+import { TELEMETRY_OPT_OUT_STORAGE_KEY } from "@/network/storageKeys";
+import {
+  __getRumQueueSnapshotForTests,
+  __resetRumForTests,
+  initRumTelemetry,
+} from "@/telemetry/rum";
+import { recordChunkLoad } from "@/telemetry/rumState";
 import { privacyNoticeModalLoader } from "../loaders/componentLoaders";
 import { createPwaInstallController } from "../pwaInstall";
 import { createHomeScreen } from "../screens/home";
@@ -298,5 +305,123 @@ describe("Privacy & Data Notice modal and in-app triggers", () => {
     expect(showToast).toHaveBeenCalledWith("שגיאה בטעינת הודעת הפרטיות — נסו שוב");
     launchers.dispose();
     pwaInstall.dispose();
+  });
+
+  it("renders accessible telemetry switch, persists opt-out, clears queued RUM buffers, and supports RTL and LTR", async () => {
+    localStorage.clear();
+    __resetRumForTests();
+
+    const disposeRum = initRumTelemetry({
+      allowInTest: true,
+      endpoint: "/api/rum",
+      sampleRate: 1,
+      scheduleIdle: () => () => {},
+    });
+    recordChunkLoad("privacy-modal", 18, "ok");
+    expect(__getRumQueueSnapshotForTests()).toHaveLength(1);
+
+    try {
+      // Hebrew RTL default (enabled)
+      const handleHe = openPrivacyNoticeModal(root);
+      const toggleHe = handleHe.element.querySelector<HTMLButtonElement>("#btn-toggle-telemetry");
+      const badgeHe = handleHe.element.querySelector<HTMLElement>(
+        "#privacy-telemetry-status-badge",
+      );
+      expect(toggleHe).not.toBeNull();
+      expect(toggleHe?.getAttribute("role")).toBe("switch");
+      expect(toggleHe?.getAttribute("aria-checked")).toBe("true");
+      expect(toggleHe?.getAttribute("aria-labelledby")).toBe("privacy-telemetry-toggle-label");
+      expect(toggleHe?.getAttribute("aria-describedby")).toBe("privacy-telemetry-toggle-desc");
+      expect(toggleHe?.className).toContain("min-h-[44px]");
+      expect(toggleHe?.className).toContain("min-w-[44px]");
+      expect(toggleHe?.querySelector(".namesis-switch-track")?.getAttribute("data-checked")).toBe(
+        "true",
+      );
+      expect(badgeHe?.textContent).toBe("פעיל");
+
+      // Toggle off -> persists opt-out and clears queued RUM buffers immediately
+      toggleHe?.click();
+      expect(toggleHe?.getAttribute("aria-checked")).toBe("false");
+      expect(toggleHe?.querySelector(".namesis-switch-track")?.getAttribute("data-checked")).toBe(
+        "false",
+      );
+      expect(localStorage.getItem(TELEMETRY_OPT_OUT_STORAGE_KEY)).toBe("true");
+      expect(badgeHe?.textContent).toBe("כבוי");
+      expect(__getRumQueueSnapshotForTests()).toHaveLength(0);
+      handleHe.close();
+
+      // Reopen in English LTR -> reflects persisted opted-out state
+      await setLocale("en", { persist: false });
+      await ensureDeferredEnglishCatalog();
+      const handleEn = openPrivacyNoticeModal(root);
+      const toggleEn = handleEn.element.querySelector<HTMLButtonElement>("#btn-toggle-telemetry");
+      const badgeEn = handleEn.element.querySelector<HTMLElement>(
+        "#privacy-telemetry-status-badge",
+      );
+      expect(toggleEn?.getAttribute("aria-checked")).toBe("false");
+      expect(badgeEn?.textContent).toBe("Off");
+
+      // Toggle back on
+      toggleEn?.click();
+      expect(toggleEn?.getAttribute("aria-checked")).toBe("true");
+      expect(localStorage.getItem(TELEMETRY_OPT_OUT_STORAGE_KEY)).toBe("false");
+      expect(badgeEn?.textContent).toBe("On");
+      handleEn.close();
+    } finally {
+      disposeRum();
+      __resetRumForTests();
+      localStorage.clear();
+    }
+  });
+
+  it("renders read-only browser privacy signal explanation when DNT or GPC is active", async () => {
+    const originalGpc = Object.getOwnPropertyDescriptor(navigator, "globalPrivacyControl");
+    Object.defineProperty(navigator, "globalPrivacyControl", {
+      configurable: true,
+      value: true,
+    });
+
+    try {
+      await setLocale("en", { persist: false });
+      await ensureDeferredEnglishCatalog();
+      const handleEn = openPrivacyNoticeModal(root);
+      const toggleEn = handleEn.element.querySelector<HTMLButtonElement>("#btn-toggle-telemetry");
+      const descEn = handleEn.element.querySelector<HTMLElement>("#privacy-telemetry-toggle-desc");
+      const badgeEn = handleEn.element.querySelector<HTMLElement>(
+        "#privacy-telemetry-status-badge",
+      );
+
+      expect(toggleEn?.getAttribute("role")).toBe("switch");
+      expect(toggleEn?.getAttribute("aria-checked")).toBe("false");
+      expect(toggleEn?.getAttribute("aria-disabled")).toBe("true");
+      expect(toggleEn?.disabled).toBe(true);
+      expect(badgeEn?.textContent).toContain("Browser privacy signal active");
+      expect(descEn?.textContent).toContain("Do Not Track (DNT)");
+      expect(descEn?.textContent).toContain("Global Privacy Control (GPC)");
+
+      // Clicking disabled switch must not toggle state or mutate localStorage
+      toggleEn?.click();
+      expect(toggleEn?.getAttribute("aria-checked")).toBe("false");
+      expect(localStorage.getItem(TELEMETRY_OPT_OUT_STORAGE_KEY)).toBeNull();
+      handleEn.close();
+
+      await setLocale("he", { persist: false });
+      await ensureDeferredHebrewCatalog();
+      const handleHe = openPrivacyNoticeModal(root);
+      const badgeHe = handleHe.element.querySelector<HTMLElement>(
+        "#privacy-telemetry-status-badge",
+      );
+      const descHe = handleHe.element.querySelector<HTMLElement>("#privacy-telemetry-toggle-desc");
+      expect(badgeHe?.textContent).toContain("אות פרטיות דפדפן פעיל");
+      expect(descHe?.textContent).toContain("Do Not Track (DNT)");
+      handleHe.close();
+    } finally {
+      if (originalGpc) {
+        Object.defineProperty(navigator, "globalPrivacyControl", originalGpc);
+      } else {
+        delete (navigator as { globalPrivacyControl?: unknown }).globalPrivacyControl;
+      }
+      localStorage.clear();
+    }
   });
 });

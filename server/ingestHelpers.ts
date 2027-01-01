@@ -221,12 +221,29 @@ interface JsonIngestPipelineOptions<TPayload, TLogRecord extends BaseStructuredL
   readonly buildExtraLogRecords?: (logContext: IngestLogContext<TPayload>) => readonly TLogRecord[];
 }
 
+function hasPrivacyOptOutHeader(req: Request): boolean {
+  if (req.headers.get("dnt")?.trim() === "1") {
+    return true;
+  }
+  return req.headers.get("sec-gpc")?.trim() === "1";
+}
+
 export async function runJsonIngestPipeline<TPayload, TLogRecord extends BaseStructuredLogRecord>(
   req: Request,
   context: IngestRequestContext | undefined,
   options: JsonIngestPipelineOptions<TPayload, TLogRecord>,
 ): Promise<Response> {
   const requestId = resolveRequestId(context?.requestId, req.headers.get("x-request-id"));
+
+  // Honor Do Not Track (DNT: 1) and Global Privacy Control (Sec-GPC: 1)
+  // before IP extraction, IP hashing, rate-limit mutation, body parsing, or logging.
+  if (hasPrivacyOptOutHeader(req)) {
+    return new Response(null, {
+      status: 204,
+      headers: buildIngestHeaders(requestId, false),
+    });
+  }
+
   const now = context?.now ? context.now() : Date.now();
   const clientIp = extractClientIp(req, context, options.extractClientIpOptions);
   const ipHash = clientIp !== "unknown" ? hashRelayIdentifier("ip", clientIp) : null;

@@ -267,6 +267,96 @@ describe("index.html async fonts, pre-paint localization, noscript, and PWA meta
     }
   });
 
+  it.each([
+    {
+      label: "localStorage opt-out (true)",
+      setup: () => localStorage.setItem("namesis_telemetry_opt_out_v1", "true"),
+      teardown: () => localStorage.removeItem("namesis_telemetry_opt_out_v1"),
+    },
+    {
+      label: "localStorage opt-out (1)",
+      setup: () => localStorage.setItem("namesis_telemetry_opt_out_v1", "1"),
+      teardown: () => localStorage.removeItem("namesis_telemetry_opt_out_v1"),
+    },
+    {
+      label: "navigator.doNotTrack === 1",
+      setup: () =>
+        Object.defineProperty(navigator, "doNotTrack", { configurable: true, value: "1" }),
+      teardown: () =>
+        Object.defineProperty(navigator, "doNotTrack", { configurable: true, value: null }),
+    },
+    {
+      label: "window.doNotTrack === 1",
+      setup: () => Object.defineProperty(window, "doNotTrack", { configurable: true, value: "1" }),
+      teardown: () => {
+        delete (window as { doNotTrack?: unknown }).doNotTrack;
+      },
+    },
+    {
+      label: "navigator.msDoNotTrack === 1",
+      setup: () =>
+        Object.defineProperty(navigator, "msDoNotTrack", { configurable: true, value: "1" }),
+      teardown: () => {
+        delete (navigator as { msDoNotTrack?: unknown }).msDoNotTrack;
+      },
+    },
+    {
+      label: "navigator.globalPrivacyControl === true",
+      setup: () =>
+        Object.defineProperty(navigator, "globalPrivacyControl", {
+          configurable: true,
+          value: true,
+        }),
+      teardown: () => {
+        delete (navigator as { globalPrivacyControl?: unknown }).globalPrivacyControl;
+      },
+    },
+  ])(
+    "skips boot_timeout beacon (sendBeacon and fetch) when $label is active",
+    ({ setup, teardown }) => {
+      vi.useFakeTimers();
+      const originalSendBeacon = Object.getOwnPropertyDescriptor(navigator, "sendBeacon");
+      const originalFetch = globalThis.fetch;
+      const sendBeaconMock = vi.fn(() => true);
+      const fetchMock = vi.fn(() => Promise.resolve(new Response(null, { status: 204 })));
+
+      Object.defineProperty(navigator, "sendBeacon", {
+        configurable: true,
+        value: sendBeaconMock,
+      });
+      globalThis.fetch = fetchMock as unknown as typeof fetch;
+
+      const parsed = new DOMParser().parseFromString(indexHtml, "text/html");
+      const inlineScripts = Array.from(
+        parsed.querySelectorAll("body > script:not([type]):not([nomodule])"),
+      );
+      const watchdogScript = inlineScripts[inlineScripts.length - 1]?.textContent ?? "";
+
+      setup();
+      try {
+        document.body.innerHTML = '<div id="app"><div id="namesis-boot-shell"></div></div>';
+        // biome-ignore lint/security/noGlobalEval: test executes repository's own inline boot watchdog script
+        window.eval(watchdogScript);
+        vi.advanceTimersByTime(5000);
+
+        expect(document.getElementById("namesis-boot-error")).not.toBeNull();
+        expect(sendBeaconMock).not.toHaveBeenCalled();
+        expect(fetchMock).not.toHaveBeenCalled();
+      } finally {
+        teardown();
+        vi.useRealTimers();
+        document.body.innerHTML = "";
+        delete window.__NAMESIS_BOOT__;
+        if (originalSendBeacon) {
+          Object.defineProperty(navigator, "sendBeacon", originalSendBeacon);
+        } else {
+          delete (navigator as { sendBeacon?: unknown }).sendBeacon;
+        }
+        globalThis.fetch = originalFetch;
+      }
+    },
+  );
+
   it("skips automatic diagnostic sink registration in Vitest by default and unregisters it on bootstrap cleanup when enabled", () => {
     __resetDiagnosticsForTests();
     const originalSendBeacon = Object.getOwnPropertyDescriptor(navigator, "sendBeacon");

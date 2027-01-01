@@ -28,6 +28,7 @@ import {
   type TelemetryClientErrorKind,
   type TelemetryPayloadBase,
 } from "../../shared/telemetry.js";
+import { isTelemetryAllowed } from "./privacy";
 import { getRumScreenPhase, getTelemetrySessionId } from "./rumState";
 import { collectKnownSensitiveStrings } from "./sensitiveValues";
 
@@ -212,6 +213,9 @@ export function buildClientErrorPayload(
  */
 export function reportClientError(input: ReportClientErrorInput): boolean {
   try {
+    if (!isTelemetryAllowed()) {
+      return false;
+    }
     if (sessionEventCount >= MAX_TELEMETRY_EVENTS_PER_SESSION) {
       return false;
     }

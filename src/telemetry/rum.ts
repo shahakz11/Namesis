@@ -49,6 +49,7 @@ import {
 } from "../../shared/rum.js";
 import { SAFE_RELEASE_REGEX } from "../../shared/telemetry.js";
 import { __resetRumBootQueueForTests, flushRumBootQueue } from "./bootBridge";
+import { isTelemetryAllowed, registerTelemetryBufferClearHook } from "./privacy";
 import {
   __resetRumScreenPhaseForTests,
   getRumScreenPhase,
@@ -468,6 +469,10 @@ function enqueueEvent(event: RumEvent | null): void {
   if (!activeState || activeState.disposed || !event) {
     return;
   }
+  if (!isTelemetryAllowed()) {
+    activeState.queue = [];
+    return;
+  }
   if (activeState.queue.length >= MAX_RUM_QUEUE_SIZE) {
     activeState.queue.shift();
   }
@@ -478,7 +483,14 @@ function enqueueEvent(event: RumEvent | null): void {
 }
 
 export function flushRumQueue(): void {
-  if (!activeState || activeState.queue.length === 0 || isBrowserOffline()) {
+  if (!activeState) {
+    return;
+  }
+  if (!isTelemetryAllowed()) {
+    activeState.queue = [];
+    return;
+  }
+  if (activeState.queue.length === 0 || isBrowserOffline()) {
     return;
   }
   const batch = activeState.queue;
@@ -593,6 +605,11 @@ export function initRumTelemetry(options: RumInitOptions = {}): () => void {
     return () => {};
   }
 
+  if (!isTelemetryAllowed()) {
+    flushRumBootQueue();
+    return () => {};
+  }
+
   const rawEndpoint =
     options.endpoint !== undefined
       ? options.endpoint
@@ -631,6 +648,9 @@ export function initRumTelemetry(options: RumInitOptions = {}): () => void {
     disposed: false,
   };
   activeState = state;
+  const unregisterBufferClear = registerTelemetryBufferClearHook(() => {
+    state.queue = [];
+  });
   setRumRecorders({
     recordChunkLoad: recordChunkLoadImpl,
     recordShardFetch: recordShardFetchImpl,
@@ -734,6 +754,8 @@ export function initRumTelemetry(options: RumInitOptions = {}): () => void {
   const dispose = (): void => {
     if (state.disposed) return;
     state.disposed = true;
+    state.queue = [];
+    unregisterBufferClear();
     cancelIdle?.();
     cancelIdle = null;
     if (typeof document !== "undefined") {
