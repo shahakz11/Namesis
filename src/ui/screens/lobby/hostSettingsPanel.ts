@@ -37,6 +37,7 @@ import {
 } from "../../components/playerIdentityBar";
 import { createRadioPillGroup, type RadioPillGroupView } from "../../components/radioPillGroup";
 import { decorativeIcon, el, icon, setDisabledPreservingFocus } from "../../dom";
+import type { OfflinePackReadinessByCountry } from "../../shell/offlinePack";
 import type { ToastOptions } from "../../shell/toastController";
 import { createCustomRuleDrawer } from "./customRuleDrawer";
 import {
@@ -62,6 +63,8 @@ interface HostSettingsPanelOptions {
   initialBaseUrl: string;
   uiLocale?: UiLocale;
   initialPresetName?: string;
+  isOffline?: boolean;
+  offlinePackReadiness?: OfflinePackReadinessByCountry;
   onUpdateSettings: (patch: Partial<GameSettings>) => void;
   onToggleHostPlays: (enabled: boolean, nickname: string) => void;
   onHostNicknameChange: (nickname: string) => void;
@@ -80,26 +83,19 @@ interface HostSettingsPanelHandle {
   addOneBotBtn: HTMLButtonElement | null;
   flushHostNickChange: () => void;
   sync: (room: RoomState, botCount: number) => void;
+  setOfflineStatus: (status: {
+    offline?: boolean;
+    readiness?: OfflinePackReadinessByCountry;
+  }) => void;
   dispose: () => void;
 }
 
 export function createHostSettingsPanel(
   options: HostSettingsPanelOptions,
 ): HostSettingsPanelHandle {
-  const {
-    initialRoom,
-    soloMode,
-    initialHostNickname,
-    initialBaseUrl,
-    uiLocale,
-    initialPresetName,
-    onUpdateSettings,
-    onToggleHostPlays,
-    onHostNicknameChange,
-    onUpdateAvatar,
-    onAddBot,
-    onNotify,
-  } = options;
+  const { initialRoom, soloMode, initialHostNickname, initialBaseUrl, uiLocale } = options;
+  const { initialPresetName, onUpdateSettings, onToggleHostPlays, onHostNicknameChange } = options;
+  const { onUpdateAvatar, onAddBot, onNotify } = options;
 
   let currentRoom = initialRoom;
 
@@ -414,21 +410,21 @@ export function createHostSettingsPanel(
   const countryPicker = createCountryPicker({
     id: "lobby-country-selector",
     ariaLabel: t("lobby.countryLabel"),
-    countries: GAME_COUNTRIES.map((code) => {
-      const meta = getCountryMeta(code);
-      return {
-        code,
-        flag: meta.flag,
-        shortLabel: meta.shortLabel,
-      };
-    }),
+    countries: GAME_COUNTRIES.map((code) => ({
+      code,
+      flag: getCountryMeta(code).flag,
+      shortLabel: getCountryMeta(code).shortLabel,
+    })),
     selected: initialCountry,
     variant: soloMode ? "lobby-solo" : "lobby",
     datasetAttr: "lobbyCountry",
     buttonIdPrefix: "btn-lobby-country",
+    enableSearch: true,
+    isOffline: options.isOffline,
+    offlineReadiness: options.offlinePackReadiness,
     onChange: (code) => {
-      if (resolveGameCountry(currentRoom.settings.country) === code) return;
-      onUpdateSettings({ country: code });
+      if (resolveGameCountry(currentRoom.settings.country) !== code)
+        onUpdateSettings({ country: code });
     },
   });
   const countryGroup = countryPicker.element;
@@ -903,6 +899,7 @@ export function createHostSettingsPanel(
     addOneBotBtn,
     flushHostNickChange,
     sync,
+    setOfflineStatus: countryPicker.setOfflineStatus,
     dispose: () => {
       flushHostNickChange();
       countryPicker.dispose();

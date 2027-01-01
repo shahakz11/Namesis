@@ -42,6 +42,7 @@ import {
   transferFocusIfContained,
 } from "../dom";
 import type { ModalHandle } from "../exitConfirmDialog";
+import type { OfflinePackReadinessByCountry } from "../shell/offlinePack";
 import { createAccessibleDialog } from "./dialog";
 
 const MAX_NAME_EXPLORER_SUGGESTIONS = 8;
@@ -56,6 +57,9 @@ interface NameExplorerModalOptions {
   country?: GameCountry;
   initialName?: string;
   shareUrl?: string;
+  isOffline?: boolean;
+  offlinePackReadiness?: OfflinePackReadinessByCountry;
+  onDatasetLoaded?: (country: GameCountry) => void;
   onNotify?: (message: string) => void;
   onStateChange?: (state: { country: GameCountry; selectedName: string | null }) => void;
   onClose?: (info: { programmatic: boolean }) => void;
@@ -65,6 +69,13 @@ interface NameExplorerModalOptions {
   insightsLoader?: (rawName: string, country: GameCountry) => Promise<NameInsights | null>;
   /** Optional PRNG override for deterministic "Surprise me" tests. */
   random?: () => number;
+}
+
+export interface NameExplorerModalHandle extends ModalHandle {
+  setOfflineStatus: (status: {
+    offline?: boolean;
+    readiness?: OfflinePackReadinessByCountry;
+  }) => void;
 }
 
 const featuredSuggestionsCache = new WeakMap<NameDatabase, readonly NameExplorerSuggestion[]>();
@@ -216,7 +227,7 @@ function getSearchPlaceholder(country: GameCountry): string {
 export function openNameExplorerModal(
   container: HTMLElement,
   options: NameExplorerModalOptions = {},
-): ModalHandle {
+): NameExplorerModalHandle {
   const loadDatabase = options.loadDatabase ?? loadNameDatabaseForCountry;
   const randomFn = options.random ?? Math.random;
 
@@ -225,6 +236,13 @@ export function openNameExplorerModal(
     ? null
     : getLoadedNameDatabase(activeCountry);
   let selectedName: string | null = options.initialName?.trim() || null;
+  let isOffline = Boolean(options.isOffline);
+  let offlineReadiness: OfflinePackReadinessByCountry = options.offlinePackReadiness
+    ? { ...options.offlinePackReadiness }
+    : (Object.fromEntries(
+        GAME_COUNTRIES.map((code) => [code, false]),
+      ) as OfflinePackReadinessByCountry);
+  let isDatasetErrorVisible = false;
   let loadGeneration = 0;
   let disposed = false;
   let programmaticClose = false;
@@ -255,6 +273,27 @@ export function openNameExplorerModal(
     options.onStateChange?.({ country: activeCountry, selectedName });
   };
 
+  const getEffectiveReadiness = (): OfflinePackReadinessByCountry => {
+    if (options.loadDatabase) return offlineReadiness;
+    const merged = { ...offlineReadiness };
+    for (const code of GAME_COUNTRIES) {
+      if (!merged[code] && getLoadedNameDatabase(code)) {
+        merged[code] = true;
+      }
+    }
+    return merged;
+  };
+
+  const switchToCountry = (code: GameCountry): void => {
+    if (activeCountry === code) return;
+    activeCountry = code;
+    selectedName = null;
+    searchInput.value = "";
+    resetZeroMatchState();
+    syncCountryUi();
+    void loadActiveCountryDataset();
+  };
+
   const countryPicker = createCountryPicker({
     id: "name-explorer-country-toggle",
     ariaLabel: t("modals.explorer.countryGroupAria"),
@@ -267,15 +306,10 @@ export function openNameExplorerModal(
     variant: "home",
     datasetAttr: "explorerCountry",
     buttonIdPrefix: "btn-name-explorer-country",
-    onChange: (code) => {
-      if (activeCountry === code) return;
-      activeCountry = code;
-      selectedName = null;
-      searchInput.value = "";
-      resetZeroMatchState();
-      syncCountryUi();
-      void loadActiveCountryDataset();
-    },
+    enableSearch: true,
+    isOffline,
+    offlineReadiness: getEffectiveReadiness(),
+    onChange: switchToCountry,
   });
 
   const searchInput = el("input", {
@@ -497,6 +531,7 @@ export function openNameExplorerModal(
   };
 
   const renderDatasetLoading = (): void => {
+    isDatasetErrorVisible = false;
     setDisabledPreservingFocus(surpriseBtn, true, searchInput);
     transferFocusIfContained(statusSlot, searchInput);
     statusSlot.replaceChildren(
@@ -514,8 +549,47 @@ export function openNameExplorerModal(
   };
 
   const renderDatasetError = (): void => {
+    isDatasetErrorVisible = true;
     setDisabledPreservingFocus(surpriseBtn, true, searchInput);
     transferFocusIfContained(statusSlot, searchInput);
+    const readiness = getEffectiveReadiness();
+    const fallbackCountry: GameCountry | null = readiness[activeCountry]
+      ? null
+      : activeCountry !== DEFAULT_COUNTRY_CODE && readiness[DEFAULT_COUNTRY_CODE]
+        ? DEFAULT_COUNTRY_CODE
+        : (GAME_COUNTRIES.find((c) => c !== activeCountry && readiness[c]) ?? null);
+    const fallbackLabel = fallbackCountry ? getCountryShortLabel(fallbackCountry) : null;
+    const errorMessage =
+      fallbackCountry && fallbackLabel
+        ? t("modals.explorer.offlineDatasetError", {
+            country: getCountryShortLabel(activeCountry),
+            fallback: fallbackLabel,
+          })
+        : t("modals.explorer.datasetError");
+    const switchFallbackBtn =
+      fallbackCountry && fallbackLabel
+        ? el("button", {
+            id: "btn-name-explorer-offline-switch",
+            className:
+              "min-h-[44px] px-3.5 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 text-xs sm:text-sm font-black inline-flex items-center justify-center gap-1.5 shadow transition shrink-0",
+            text: t("offPS", { fallback: fallbackLabel }),
+            attrs: { type: "button" },
+            dataset: { fallbackCountry },
+            on: { click: () => switchToCountry(fallbackCountry) },
+          })
+        : null;
+    const retryBtn = el(
+      "button",
+      {
+        id: "btn-name-explorer-retry",
+        className:
+          "min-h-[44px] px-3.5 rounded-xl bg-slate-900/85 hover:bg-slate-800 border border-rose-300/40 text-slate-100 text-xs sm:text-sm font-bold inline-flex items-center gap-1.5 transition shrink-0",
+        attrs: { type: "button" },
+        on: { click: () => void loadActiveCountryDataset() },
+      },
+      icon(RotateCcw, "w-4 h-4 shrink-0"),
+      el("span", { text: t("modals.explorer.retryBtn") }),
+    );
     statusSlot.replaceChildren(
       el(
         "div",
@@ -526,30 +600,21 @@ export function openNameExplorerModal(
           attrs: { role: "alert" },
         },
         el("p", {
-          className: "text-xs sm:text-sm font-medium text-rose-200 flex-1 min-w-0",
-          text: t("modals.explorer.datasetError"),
+          className: "text-xs sm:text-sm font-medium text-rose-200 flex-1 min-w-[200px]",
+          text: errorMessage,
         }),
         el(
-          "button",
-          {
-            id: "btn-name-explorer-retry",
-            className:
-              "min-h-[44px] px-3.5 rounded-xl bg-slate-900/85 hover:bg-slate-800 border border-rose-300/40 text-slate-100 text-xs sm:text-sm font-bold inline-flex items-center gap-1.5 transition shrink-0",
-            attrs: { type: "button" },
-            on: {
-              click: () => {
-                void loadActiveCountryDataset();
-              },
-            },
-          },
-          icon(RotateCcw, "w-4 h-4 shrink-0"),
-          el("span", { text: t("modals.explorer.retryBtn") }),
+          "div",
+          { className: "flex flex-wrap items-center gap-2 shrink-0" },
+          switchFallbackBtn,
+          retryBtn,
         ),
       ),
     );
   };
 
   const applyLoadedDatabase = (db: NameDatabase, initialQueryName: string | null): void => {
+    isDatasetErrorVisible = false;
     activeDb = db;
     setDisabledPreservingFocus(surpriseBtn, db.getAllKeys().length === 0, searchInput);
     transferFocusIfContained(statusSlot, searchInput);
@@ -608,6 +673,9 @@ export function openNameExplorerModal(
     try {
       const db = await loadDatabase(targetCountry);
       if (disposed || gen !== loadGeneration || targetCountry !== activeCountry) return;
+      offlineReadiness = { ...offlineReadiness, [targetCountry]: true };
+      countryPicker.setOfflineStatus({ offline: isOffline, readiness: getEffectiveReadiness() });
+      options.onDatasetLoaded?.(targetCountry);
       applyLoadedDatabase(db, initialQueryName);
     } catch (err) {
       reportDiagnostic("ui.name_explorer", err, {
@@ -713,6 +781,13 @@ export function openNameExplorerModal(
 
   return {
     element: handle.element,
+    setOfflineStatus: (status) => {
+      if (disposed) return;
+      if (status.offline !== undefined) isOffline = status.offline;
+      if (status.readiness !== undefined) offlineReadiness = { ...status.readiness };
+      countryPicker.setOfflineStatus({ offline: isOffline, readiness: getEffectiveReadiness() });
+      if (isDatasetErrorVisible) renderDatasetError();
+    },
     close: () => {
       programmaticClose = true;
       cleanupExplorer();

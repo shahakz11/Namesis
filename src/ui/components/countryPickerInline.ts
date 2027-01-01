@@ -11,6 +11,12 @@ export interface CountryPickerOption<TCode extends string = GameCountry> {
   readonly code: TCode;
   readonly flag: string;
   readonly shortLabel: string;
+  readonly offlineReady?: boolean;
+}
+
+export interface CountryPickerOfflineStatus<TCode extends string = GameCountry> {
+  readonly offline?: boolean;
+  readonly readiness?: Readonly<Partial<Record<TCode, boolean>>>;
 }
 
 export type CountryPickerVariant = "home" | "lobby" | "lobby-solo";
@@ -31,6 +37,7 @@ export interface InlineCountryPickerOptions<TCode extends string = GameCountry> 
 export interface InlineCountryPickerView<TCode extends string = GameCountry> {
   element: HTMLElement;
   setSelected: (code: TCode) => void;
+  setOfflineStatus?: (status: CountryPickerOfflineStatus<TCode>) => void;
   getFocusTarget: () => HTMLButtonElement | null;
   isOpen?: () => boolean;
   dispose?: () => void;
@@ -42,6 +49,7 @@ export interface CountryPickerView<TCode extends string = GameCountry>
   isOpen: () => boolean;
   open: () => void;
   close: (opts?: { restoreFocus?: boolean }) => void;
+  setOfflineStatus: (status: CountryPickerOfflineStatus<TCode>) => void;
   dispose: () => void;
 }
 

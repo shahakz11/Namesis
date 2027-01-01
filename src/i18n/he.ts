@@ -129,6 +129,11 @@ export const heCatalog = {
   // Country dataset labels & Home metadata
   "country.selectorAria": "בחירת מדינת מאגר השמות",
   "country.closePickerAria": "סגירת בחירת המדינה",
+  "country.searchPlaceholder": "חיפוש מדינה...",
+  "country.searchAria": "חיפוש מדינות",
+  "country.noMatches": "לא נמצאו מדינות תואמות",
+  "country.offlineReady": "זמין באופליין",
+  "country.needsInternet": "נדרש אינטרנט",
   "country.homeBadge": "{datasetName} • {count} שמות {badgeQualifier}",
   "country.homeTagline":
     "בחרו שם פרטי {taglineAdjective} שקיים אצל כמה שפחות אנשים {taglineLocation} — אבל אצל לפחות אדם אחד!",
