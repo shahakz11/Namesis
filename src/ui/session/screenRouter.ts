@@ -179,6 +179,7 @@ interface ScreenRouterDeps {
 
 interface PhaseMountContext {
   viewKey: string;
+  isSeatClaimRemount: boolean;
   isMountCurrent: () => boolean;
   finishRoomMount: (nextView: MountedRoomView, element: HTMLElement) => void;
   handleScreenLoadError: () => void;
@@ -872,7 +873,7 @@ export function createScreenRouter(deps: ScreenRouterDeps) {
   };
 
   const mountResultsScreen = (ctx: PhaseMountContext): void => {
-    const shouldSkipReveal = home.isLocaleRerender();
+    const shouldSkipReveal = home.isLocaleRerender() || ctx.isSeatClaimRemount;
     const mountResults = (mod: typeof import("../screens/results")): void => {
       if (!ctx.isMountCurrent() || !state.room) return;
       const resultsView = mod.createResultsScreen(
@@ -935,6 +936,7 @@ export function createScreenRouter(deps: ScreenRouterDeps) {
 
   const mountPodiumScreen = (ctx: PhaseMountContext): void => {
     clearShadowGuess();
+    const shouldSuppressCelebration = home.isLocaleRerender() || ctx.isSeatClaimRemount;
     const mountPodium = (mod: typeof import("../screens/podium")): void => {
       if (!ctx.isMountCurrent() || !state.room) return;
       const shareUrl = sanitizeBaseUrl(services.publicBaseUrl) || CANONICAL_ORIGIN;
@@ -1020,7 +1022,7 @@ export function createScreenRouter(deps: ScreenRouterDeps) {
               ? state.lastSoloMatchRarest
               : undefined,
           dailyChallenge: resolvedDailyPodiumInfo,
-          suppressCelebration: home.isLocaleRerender(),
+          suppressCelebration: shouldSuppressCelebration,
           installMode: services.pwaInstall.getState().mode,
           showInstallPrompt: services.pwaInstall.getState().canShowPodiumPrompt,
         },
@@ -1068,13 +1070,19 @@ export function createScreenRouter(deps: ScreenRouterDeps) {
     // Keep InputView mounted across `input` -> `finalizing` so DOM never flashes
     const effectivePhase: RoundPhase =
       state.room.phase === "finalizing" ? "input" : state.room.phase;
-    const viewKey = `room:${state.room.code}:${effectivePhase}:${state.room.round}:${state.role}:${state.isSoloSession ? "solo" : "party"}`;
+    const sessionMode = state.isSoloSession ? "solo" : "party";
+    const viewKey = `room:${state.room.code}:${effectivePhase}:${state.room.round}:${state.role}:${sessionMode}`;
 
     if (state.mountedView?.key === viewKey) {
       screenMountGeneration += 1;
       patchActiveRoomView();
       return;
     }
+
+    const isSeatClaimRemount =
+      state.role === "player" &&
+      state.mountedView?.key ===
+        `room:${state.room.code}:${effectivePhase}:${state.room.round}:spectator:${sessionMode}`;
 
     const mountGen = ++screenMountGeneration;
 
@@ -1159,6 +1167,7 @@ export function createScreenRouter(deps: ScreenRouterDeps) {
 
     const ctx: PhaseMountContext = {
       viewKey,
+      isSeatClaimRemount,
       isMountCurrent,
       finishRoomMount,
       handleScreenLoadError,
