@@ -567,7 +567,6 @@ function renderDailyHubArchivePanel(params: {
         className:
           "inline-flex items-center gap-1.5 rounded-xl bg-emerald-500/15 border border-emerald-400/35 px-3 py-2 text-xs font-bold text-emerald-200",
         attrs: {
-          role: "status",
           hidden: !isAllCaughtUp,
         },
       },
@@ -597,7 +596,6 @@ function renderDailyHubArchivePanel(params: {
         className:
           "rounded-xl bg-slate-900/80 border border-amber-400/30 px-3 py-2 flex items-center justify-between gap-2 flex-wrap",
         attrs: {
-          role: "status",
           hidden: true,
         },
       },
@@ -905,7 +903,11 @@ function renderDailyHubArchivePanel(params: {
     };
 
     const renderMonth = (
-      renderOptions: { announceMonth?: boolean; focusSelected?: boolean } = {},
+      renderOptions: {
+        announceMonth?: boolean;
+        focusSelected?: boolean;
+        statusPrefix?: string;
+      } = {},
     ): void => {
       const grid = buildDailyArchiveMonthGrid(displayedMonthKey, todayDateKey);
       if (!grid) return;
@@ -936,6 +938,7 @@ function renderDailyHubArchivePanel(params: {
         selectedDateKey = unplayedInMonth[unplayedInMonth.length - 1] ?? selectedDateKey;
       }
 
+      const wasMonthEmptyHidden = monthEmptyBannerEl.hidden;
       if (unplayedOnly && unplayedInMonth.length === 0 && !isAllCaughtUp) {
         nearestUnplayedMonth = findNearestMonthWithUnplayedDaily(
           grid.monthKey,
@@ -960,6 +963,7 @@ function renderDailyHubArchivePanel(params: {
         nearestUnplayedMonth = null;
         monthEmptyBannerEl.hidden = true;
       }
+      const monthEmptyBecameVisible = wasMonthEmptyHidden && !monthEmptyBannerEl.hidden;
 
       calendarGridEl.dataset["unplayedFilter"] = unplayedOnly ? "true" : "false";
 
@@ -1128,14 +1132,24 @@ function renderDailyHubArchivePanel(params: {
         selectedButtonEl,
       );
 
+      const announcements: string[] = [];
+      if (renderOptions.statusPrefix) {
+        announcements.push(renderOptions.statusPrefix);
+      }
       if (renderOptions.announceMonth) {
-        announcePolite(
+        announcements.push(
           t("modals.daily.monthChangedSr", {
             monthLabel,
             completed: formatNumber(monthCompleted),
             total: formatNumber(monthTotal),
           }),
         );
+      }
+      if (monthEmptyBecameVisible) {
+        announcements.push(t("modals.daily.noUnplayedInMonth"));
+      }
+      if (announcements.length > 0) {
+        announcePolite(announcements.join(" "));
       }
 
       if (renderOptions.focusSelected && selectedButtonEl) {
@@ -1177,10 +1191,11 @@ function renderDailyHubArchivePanel(params: {
       unplayedOnly = !unplayedOnly;
       unplayedToggleBtn.setAttribute("aria-pressed", unplayedOnly ? "true" : "false");
       unplayedToggleBtn.className = getUnplayedToggleClass(unplayedOnly);
-      renderMonth();
-      announcePolite(
-        t(unplayedOnly ? "modals.daily.filterEnabledSr" : "modals.daily.filterDisabledSr"),
-      );
+      renderMonth({
+        statusPrefix: t(
+          unplayedOnly ? "modals.daily.filterEnabledSr" : "modals.daily.filterDisabledSr",
+        ),
+      });
     });
 
     const findAdjacentUnplayedDateKey = (startKey: string, step: 1 | -1): string | null => {

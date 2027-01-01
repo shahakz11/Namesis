@@ -4,6 +4,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createRoomState } from "@/engine/room";
 import { resetI18nForTests, setLocale, t } from "@/i18n";
 import { loadDailyChallengeState, recordDailyChallengeResult } from "@/network/storage";
+import * as announcer from "./announcer";
+import { getActiveAnnouncerElement } from "./announcer";
 import { openDailyHubModal } from "./modals";
 import { createPodiumScreen } from "./screens/podium";
 
@@ -201,11 +203,26 @@ describe("Daily Hub Archive unplayed filter, quick-launch, and Archive Podium ch
     const banner = dialog.querySelector<HTMLElement>("#daily-archive-month-empty-banner")!;
     const jumpBtn = dialog.querySelector<HTMLButtonElement>("#daily-archive-jump-unplayed-month")!;
     expect(banner.hidden).toBe(true);
+    expect(banner.getAttribute("role")).toBeNull();
+    expect(banner.getAttribute("aria-live")).toBeNull();
 
     // Enable Unplayed-only filter while on completed Feb 2026
+    const politeSpy = vi.spyOn(announcer, "announcePolite");
     dialog.querySelector<HTMLButtonElement>("#daily-archive-unplayed-toggle")!.click();
     expect(banner.hidden).toBe(false);
     expect(jumpBtn.dataset["targetMonthKey"]).toBe("2026-01");
+    expect(politeSpy).toHaveBeenCalledTimes(1);
+    expect(politeSpy.mock.calls[0]?.[0]).toContain(t("modals.daily.noUnplayedInMonth"));
+    const activeScope = getActiveAnnouncerElement();
+    expect(activeScope).not.toBeNull();
+    expect(dialog.contains(activeScope)).toBe(true);
+    const livePoliteText = Array.from(
+      activeScope!.querySelectorAll<HTMLElement>('[data-namesis-live-region="polite"]'),
+    )
+      .map((slot) => slot.textContent?.trim() ?? "")
+      .filter(Boolean)
+      .join(" ");
+    expect(livePoliteText).toContain(t("modals.daily.noUnplayedInMonth"));
 
     // Clicking jump button switches to Jan 2026 and selects Jan 31 (most recent unplayed)
     jumpBtn.click();
@@ -245,6 +262,8 @@ describe("Daily Hub Archive unplayed filter, quick-launch, and Archive Podium ch
 
     expect(playNextBtn.hidden).toBe(true);
     expect(allCaughtUp.hidden).toBe(false);
+    expect(allCaughtUp.getAttribute("role")).toBeNull();
+    expect(allCaughtUp.getAttribute("aria-live")).toBeNull();
     expect(allCaughtUp.textContent).toContain(t("modals.daily.allCaughtUp"));
 
     // Enabling filter when all caught up keeps empty-month jump hidden (nowhere to jump)
