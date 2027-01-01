@@ -16,6 +16,7 @@ npm run audit:prod
 npm run audit
 npm run typecheck
 npm run check:exports
+npm run check:arch
 npm run check
 pre-commit run --all-files
 actionlint
@@ -34,6 +35,7 @@ Command details:
 - `npm run audit` — runs `npm audit --audit-level=high` across all dependencies, blocking on high or critical advisories in production or `devDependencies` (blocking check in `.github/workflows/dependency-audit.yml`).
 - `npm run typecheck` — runs `tsc --noEmit && tsc --noEmit -p tsconfig.server.json` against both the root `tsconfig.json` and `tsconfig.server.json`.
 - `npm run check:exports` — runs `node scripts/check-internal-exports.mjs` to verify no `src/` or `server/` module exports symbols with zero external callers (blocking check in `.github/workflows/lint.yml`).
+- `npm run check:arch` — runs `node scripts/check-architecture.mjs` to enforce layer import boundaries, acyclic module dependencies, and the ratcheted 800-line file-size ceiling across `src/`, `server/`, and `shared/` (blocking check in `.github/workflows/lint.yml`).
 - `npm run check` — runs unified strict Biome linting, formatting, and import-order checks with warnings treated as errors (`biome check --error-on-warnings .`). Use `npm run lint` or `npm run format:check` for ad-hoc checks and `npm run format` to auto-format.
 - `pre-commit run --all-files` — runs the repository file hygiene hooks defined in `.pre-commit-config.yaml` (`trailing-whitespace`, `end-of-file-fixer`, `check-yaml`, `check-json`, `check-toml`, `check-merge-conflict`, and `check-added-large-files`), matching the `pre-commit` job in `.github/workflows/lint.yml` (pass `SKIP=actionlint pre-commit run --all-files` when running `actionlint` separately).
 - `actionlint` — validates `.github/workflows/*.{yml,yaml}` files against GitHub Actions schemas and shellcheck rules (blocking check in `.github/workflows/lint.yml`).
@@ -46,7 +48,7 @@ Command details:
 - `npm run build:deploy` — runs `npm test && npm run build` (the test-gated deployment command configured in `.github/workflows/deploy.yml` and `vercel.json`; `vercel.json` also strips hidden `.map` files from `dist/` after `npm run build:deploy`).
 - `npx lint-staged` — runs the configured pre-commit checks against currently staged files (`lint-staged.config.mjs`).
 
-Both `npm run typecheck` and `npm run build` typecheck `src`, `server`, `shared`, `tests`, `e2e`, `vite.config.ts`, and `playwright.config.ts` with root `tsconfig.json`, and check `server/**/*.ts` (excluding `server/**/*.test.ts`) against `tsconfig.server.json`. All blocking commands (`npm run audit:prod`, `npm run audit`, `npm run typecheck`, `npm run check:exports`, `npm run check`, `pre-commit run --all-files`, `actionlint`, `node scripts/sync-monitoring.mjs --validate-only`, `npm test`, `npm run build`, `npm run smoke:server`, `npm run test:e2e`, and `npm run build:deploy`) must exit with status `0`.
+Both `npm run typecheck` and `npm run build` typecheck `src`, `server`, `shared`, `netlify`, `tests`, `e2e`, `vite.config.ts`, and `playwright.config.ts` with root `tsconfig.json`, and check `server/**/*.ts` and `shared/**/*.ts` (excluding `server/**/*.test.ts` and `shared/**/*.test.ts`) against `tsconfig.server.json`. All blocking commands (`npm run audit:prod`, `npm run audit`, `npm run typecheck`, `npm run check:exports`, `npm run check:arch`, `npm run check`, `pre-commit run --all-files`, `actionlint`, `node scripts/sync-monitoring.mjs --validate-only`, `npm test`, `npm run build`, `npm run smoke:server`, `npm run test:e2e`, and `npm run build:deploy`) must exit with status `0`.
 
 ## Pre-Commit Hooks
 
@@ -55,8 +57,10 @@ Running `npm install` (or `npm ci`) automatically runs `"prepare": "husky"` and 
 - On `git commit`, `.husky/pre-commit` executes `npx lint-staged` first using `lint-staged.config.mjs`:
   - When Biome-supported files (`*.{js,jsx,mjs,cjs,ts,tsx,mts,cts,json,jsonc,css,html}`) are staged, `lint-staged` runs `biome check --error-on-warnings --no-errors-on-unmatched` (non-mutating strict lint, formatting, and import-order verification matching CI; files excluded by `biome.json` pass cleanly). If formatting checks fail, run `npm run format` to auto-format before committing.
   - When `.ts` or `.tsx` files are staged, `lint-staged` runs `npm run typecheck` (full strict `tsc --noEmit` using both `tsconfig.json` and `tsconfig.server.json`) and `vitest related --run --passWithNoTests` on the staged files.
-  - When `scripts/*.mjs` files are staged, `lint-staged` runs `vitest related --run --passWithNoTests`; when `scripts/*.d.mts` files are staged, it runs `npm run typecheck`.
+  - When `scripts/**/*.mjs` files are staged, `lint-staged` runs `vitest related --run --passWithNoTests`; when `scripts/**/*.d.mts` files are staged, it runs `npm run typecheck`.
   - When `src/**/*.{ts,tsx}`, `server/**/*.{ts,tsx}`, or `scripts/check-internal-exports.mjs` are staged, `lint-staged` runs `npm run check:exports`.
+  - When `src/**/*.{ts,tsx}`, `server/**/*.{ts,tsx}`, `shared/**/*.{ts,tsx}`, `scripts/check-architecture.mjs`, or `scripts/architecture-baseline.json` are staged, `lint-staged` runs `npm run check:arch`.
+  - When `biome-plugins/*.grit` files are staged, `lint-staged` runs `npm run check`.
 - After `lint-staged`, `.husky/pre-commit` runs staged-file hygiene and workflow checks without requiring Python `pre-commit` or Go `actionlint` binaries as hard prerequisites:
   - If `pre-commit` is installed on `PATH`, it runs `SKIP=actionlint pre-commit run --files` on staged files (matching `.github/workflows/lint.yml`).
   - If `pre-commit` is not installed, it runs the read-only Node fallback helper (`node scripts/check-staged-hygiene.mjs --staged --hint`) enforcing trailing whitespace (with `--markdown-linebreak-ext=md`), end-of-file newline (excluding `src/data/*Data.json`), merge conflict markers, JSON syntax (excluding `tsconfig*.json`), and the 1500 KB max file size limit, and prints an install hint for optional `pre-commit` tooling.
