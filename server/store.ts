@@ -70,12 +70,28 @@ export interface RedisPipelineLike {
   exec(): Promise<Array<[Error | null, unknown]> | null>;
 }
 
+export interface RedisPubSubClientLike {
+  readonly status?: string;
+  publish(channel: string, message: string): Promise<number>;
+  subscribe(...channels: string[]): Promise<unknown>;
+  unsubscribe(...channels: string[]): Promise<unknown>;
+  duplicate?(options?: Record<string, unknown>): RedisPubSubClientLike;
+  quit(): Promise<string>;
+  disconnect(reconnect?: boolean): void;
+  on?(event: string, listener: (...args: unknown[]) => void): unknown;
+  off?(event: string, listener: (...args: unknown[]) => void): unknown;
+}
+
 export interface RedisClientLike {
   readonly status?: string;
   hget(key: string, field: string): Promise<string | null>;
   hmget(key: string, ...fields: string[]): Promise<Array<string | null>>;
   eval(script: string, numkeys: number, ...args: Array<string | number>): Promise<unknown>;
   pipeline?(): RedisPipelineLike;
+  publish?(channel: string, message: string): Promise<number>;
+  subscribe?(...channels: string[]): Promise<unknown>;
+  unsubscribe?(...channels: string[]): Promise<unknown>;
+  duplicate?(options?: Record<string, unknown>): RedisPubSubClientLike;
   ping(): Promise<string>;
   quit(): Promise<string>;
   disconnect(reconnect?: boolean): void;
@@ -710,15 +726,16 @@ export function createRedisRelayStore(
     },
 
     async checkReadiness(): Promise<RelayStoreReadiness> {
+      const readinessResult = (ready: boolean): RelayStoreReadiness => ({
+        ready,
+        activeRooms: 0,
+        maxRooms: 0,
+        atCapacity: false,
+        utilizationPercent: 0,
+      });
       if (closed) {
         lastKnownReady = false;
-        return {
-          ready: false,
-          activeRooms: 0,
-          maxRooms: 0,
-          atCapacity: false,
-          utilizationPercent: 0,
-        };
+        return readinessResult(false);
       }
       if (
         client.status === "end" ||
@@ -726,13 +743,7 @@ export function createRedisRelayStore(
         client.status === "reconnecting"
       ) {
         lastKnownReady = false;
-        return {
-          ready: false,
-          activeRooms: 0,
-          maxRooms: 0,
-          atCapacity: false,
-          utilizationPercent: 0,
-        };
+        return readinessResult(false);
       }
       let timer: ReturnType<typeof setTimeout> | null = null;
       try {
@@ -747,13 +758,7 @@ export function createRedisRelayStore(
         ]);
         const ready = typeof pong === "string" && pong.toUpperCase() === "PONG";
         lastKnownReady = ready;
-        return {
-          ready,
-          activeRooms: 0,
-          maxRooms: 0,
-          atCapacity: false,
-          utilizationPercent: 0,
-        };
+        return readinessResult(ready);
       } catch (err) {
         lastKnownReady = false;
         logRelayDiagnostic("server.store.redis_ping", err, {
@@ -761,13 +766,7 @@ export function createRedisRelayStore(
           subsystem: "redis_store",
           failureStage: "readiness_ping",
         });
-        return {
-          ready: false,
-          activeRooms: 0,
-          maxRooms: 0,
-          atCapacity: false,
-          utilizationPercent: 0,
-        };
+        return readinessResult(false);
       } finally {
         if (timer !== null) {
           clearTimeout(timer);
