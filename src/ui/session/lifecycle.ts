@@ -41,6 +41,7 @@ import {
   type GameCountry,
   type GameSettings,
   getOwnRecordValue,
+  isUntimedRound,
   isValidAvatarColor,
   isValidAvatarEmoji,
   isValidReconnectToken,
@@ -52,6 +53,7 @@ import {
   type ReactionEmoji,
   type RoomState,
   resolveGameCountry,
+  resolveRoundDurationSec,
   sanitizeRoomCode,
 } from "@/types";
 import { announcePolite } from "../announcer";
@@ -1378,6 +1380,10 @@ export function createSessionLifecycle(deps: SessionLifecycleDeps) {
           ? {
               ...preserved.settings,
               country: sessionCountry,
+              roundDurationSec: resolveRoundDurationSec(preserved.settings.roundDurationSec, {
+                soloMode: options.soloMode,
+                dailyChallenge: false,
+              }),
               customConstraintPool: preserved.settings.customConstraintPool
                 ? [...preserved.settings.customConstraintPool]
                 : undefined,
@@ -1387,6 +1393,10 @@ export function createSessionLifecycle(deps: SessionLifecycleDeps) {
           : {
               ...savedHostSettings,
               country: sessionCountry,
+              roundDurationSec: resolveRoundDurationSec(savedHostSettings?.roundDurationSec, {
+                soloMode: options.soloMode,
+                dailyChallenge: false,
+              }),
               hostPlays: options.soloMode ? true : (savedHostSettings?.hostPlays ?? false),
               botDifficulty: savedHostSettings?.botDifficulty ?? "medium",
               ...(options.soloMode ? { teamMode: false } : {}),
@@ -1887,6 +1897,23 @@ export function createSessionLifecycle(deps: SessionLifecycleDeps) {
       }
 
       if (restoredRoom.phase === "input") {
+        if (
+          isUntimedRound(restoredRoom.settings, {
+            soloMode: state.isSoloSession,
+            dailyChallenge: Boolean(state.activeDailyChallenge),
+          })
+        ) {
+          restoredRoom.isPaused = false;
+          restoredRoom.roundRemainingMs = 0;
+          restoredRoom.roundTotalDurationMs = 0;
+          restoredRoom.roundEndsAt = null;
+          setRoundExtensionsUsed(0);
+          persistSoloDailyCheckpointNow();
+          syncScreenView();
+          state.mountedView?.input?.focusInput();
+          scheduleBotSubmissions(restoredRoom.roundToken, 20);
+          return;
+        }
         const baseDurationMs = restoredRoom.settings.roundDurationSec * 1000;
         const totalMs = Math.max(baseDurationMs, restoredRoom.roundTotalDurationMs);
         restoredRoom.roundTotalDurationMs = totalMs;

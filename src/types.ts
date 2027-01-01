@@ -72,7 +72,27 @@ export type PeerStatus = "idle" | "connecting" | "ready" | "reconnecting" | "off
 
 export type RoundsCount = 3 | 5 | 7;
 
-export type RoundDurationSec = 20 | 30 | 45;
+export type RoundDurationSec = 0 | 20 | 30 | 45;
+
+export function resolveRoundDurationSec(
+  value: unknown,
+  options?: { soloMode?: boolean; dailyChallenge?: boolean },
+): RoundDurationSec {
+  if (value === 0) {
+    return options?.soloMode && !options?.dailyChallenge ? 0 : 30;
+  }
+  if (value === 20 || value === 30 || value === 45) {
+    return value;
+  }
+  return 30;
+}
+
+export function isUntimedRound(
+  settings: Pick<GameSettings, "roundDurationSec">,
+  options?: { soloMode?: boolean; dailyChallenge?: boolean },
+): boolean {
+  return resolveRoundDurationSec(settings.roundDurationSec, options) === 0;
+}
 
 const RESULTS_AUTO_ADVANCE_OPTIONS = [0, 10, 15, 20] as const;
 

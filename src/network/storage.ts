@@ -1346,7 +1346,7 @@ function sanitizeHostSettings(
   const out: GameSettings = {
     country,
     roundsCount: rc === 3 || rc === 5 || rc === 7 ? rc : base.roundsCount,
-    roundDurationSec: rd === 20 || rd === 30 || rd === 45 ? rd : base.roundDurationSec,
+    roundDurationSec: rd === 0 || rd === 20 || rd === 30 || rd === 45 ? rd : base.roundDurationSec,
     constraintMode:
       cm === "classic" || cm === "spicy" || cm === "none" || cm === "custom"
         ? cm

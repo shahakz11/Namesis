@@ -207,6 +207,8 @@ export const deferredGameplayEn = {
   "input.waitingBots": "Waiting for bots...",
   "input.waitingPlayers": "Waiting for other players...",
   "input.secShort": "s",
+  "input.untimedBadge": "Untimed",
+  "input.untimedAria": "Untimed round — take your time",
   "input.timerProgressAria": "Time remaining in round",
   "input.timerValueText": "{secs} seconds",
   "input.timerValueTextOne": "1 second",

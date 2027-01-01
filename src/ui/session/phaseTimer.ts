@@ -7,6 +7,7 @@ import { t } from "@/i18n";
 import {
   type AudioCue,
   type GameSettings,
+  isUntimedRound,
   type RoomState,
   resolveResultsAutoAdvanceSec,
 } from "@/types";
@@ -259,8 +260,17 @@ export function createPhaseTimer(deps: PhaseTimerDeps) {
     phaseTimerInterval = window.setInterval(tick, 100);
   };
 
+  const isActiveUntimedRound = (): boolean =>
+    Boolean(
+      state.room &&
+        isUntimedRound(state.room.settings, {
+          soloMode: state.isSoloSession,
+          dailyChallenge: Boolean(state.activeDailyChallenge),
+        }),
+    );
+
   const pauseRound = (): void => {
-    if (!state.room || state.role !== "host") return;
+    if (!state.room || state.role !== "host" || isActiveUntimedRound()) return;
     if (state.room.phase !== "input" || state.room.isFinalizingRound || state.room.isPaused) return;
 
     const remainingMs = computeCurrentRemainingMs();
@@ -282,7 +292,7 @@ export function createPhaseTimer(deps: PhaseTimerDeps) {
   };
 
   const resumeRound = (): void => {
-    if (!state.room || state.role !== "host") return;
+    if (!state.room || state.role !== "host" || isActiveUntimedRound()) return;
     if (state.room.phase !== "input" || state.room.isFinalizingRound || !state.room.isPaused)
       return;
 
@@ -315,7 +325,7 @@ export function createPhaseTimer(deps: PhaseTimerDeps) {
   };
 
   const togglePauseRound = (): void => {
-    if (!state.room || state.role !== "host") return;
+    if (!state.room || state.role !== "host" || isActiveUntimedRound()) return;
     if (state.room.isPaused) {
       resumeRound();
     } else if (!state.activeDailyChallenge) {
@@ -349,7 +359,14 @@ export function createPhaseTimer(deps: PhaseTimerDeps) {
   };
 
   const extendRoundTimer = (): void => {
-    if (!state.room || state.role !== "host" || state.activeDailyChallenge) return;
+    if (
+      !state.room ||
+      state.role !== "host" ||
+      state.activeDailyChallenge ||
+      isActiveUntimedRound()
+    ) {
+      return;
+    }
     if (state.room.phase !== "input" || state.room.isFinalizingRound) return;
     if (roundExtensionsUsed >= MAX_ROUND_EXTENSIONS) return;
 

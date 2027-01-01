@@ -269,7 +269,8 @@ export function createBotScheduler(deps: BotSchedulerDeps) {
       (p) => p.isBot && !p.joinedMidRound && !getOwnRecordValue(existingRoundSubs, p.id),
     );
     if (bots.length === 0) return;
-    const effectiveDurationSec = overrideDurationSec ?? state.room.settings.roundDurationSec;
+    const rawDurationSec = overrideDurationSec ?? state.room.settings.roundDurationSec;
+    const effectiveDurationSec = rawDurationSec > 0 ? rawDurationSec : 20;
 
     const scheduleWithDb = (
       activeDb: NameDatabase,

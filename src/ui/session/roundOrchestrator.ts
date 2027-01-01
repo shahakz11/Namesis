@@ -21,6 +21,7 @@ import {
   DEFAULT_COUNTRY_CODE,
   type GameCountry,
   getOwnRecordValue,
+  isUntimedRound,
   type RoomState,
   type RoundResult,
   resolveGameCountry,
@@ -396,14 +397,20 @@ export function createRoundOrchestrator(deps: RoundOrchestratorDeps) {
     return true;
   };
 
+  const UNTIMED_BOT_PACING_SEC = 20;
+
   const recordHostSubmission = (playerId: string, targetRound: number, rawGuess: string): void => {
     if (!state.room || state.role !== "host") return;
+    const untimed = isUntimedRound(state.room.settings, {
+      soloMode: state.isSoloSession,
+      dailyChallenge: Boolean(state.activeDailyChallenge),
+    });
     if (
       state.room.phase !== "input" ||
       state.room.isFinalizingRound ||
       state.room.isPaused ||
       state.room.round !== targetRound ||
-      computeCurrentRemainingMs() <= 0
+      (!untimed && computeCurrentRemainingMs() <= 0)
     ) {
       return;
     }
@@ -455,22 +462,28 @@ export function createRoundOrchestrator(deps: RoundOrchestratorDeps) {
     if (!state.room || state.role !== "host") return;
     if (state.room.phase !== "countdown" || state.room.roundToken !== expectedToken) return;
 
-    const durationMs = state.room.settings.roundDurationSec * 1000;
+    const untimed = isUntimedRound(state.room.settings, {
+      soloMode: state.isSoloSession,
+      dailyChallenge: Boolean(state.activeDailyChallenge),
+    });
+    const durationMs = untimed ? 0 : state.room.settings.roundDurationSec * 1000;
     state.room.phase = "input";
     state.room.isPaused = false;
     setRoundExtensionsUsed(0);
     state.room.phaseStartedAt = Date.now();
     state.room.roundRemainingMs = durationMs;
     state.room.roundTotalDurationMs = durationMs;
-    state.room.roundEndsAt = state.room.phaseStartedAt + durationMs;
+    state.room.roundEndsAt = untimed ? null : state.room.phaseStartedAt + durationMs;
 
     playCue("round_start");
     broadcastHostRoom({ immediateStorage: true });
     syncScreenView();
     state.mountedView?.input?.focusInput();
 
-    startSyncedPhaseTimer("input", durationMs, durationMs, expectedToken);
-    scheduleBotSubmissions(expectedToken);
+    if (!untimed) {
+      startSyncedPhaseTimer("input", durationMs, durationMs, expectedToken);
+    }
+    scheduleBotSubmissions(expectedToken, untimed ? UNTIMED_BOT_PACING_SEC : undefined);
   };
 
   const startRound = (targetRound?: number): void => {

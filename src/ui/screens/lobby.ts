@@ -38,6 +38,7 @@ import {
   type RoomState,
   resolveGameCountry,
   resolveResultsAutoAdvanceSec,
+  resolveRoundDurationSec,
 } from "@/types";
 import { announcePolite } from "../announcer";
 import { isolateUiLocaleText } from "../bidi";
@@ -874,6 +875,9 @@ export function createLobbyScreen(
           ? normalizeCustomConstraintPool(room.settings.customConstraintPool, activeCountry)
           : [];
       const autoAdvanceSec = resolveResultsAutoAdvanceSec(room.settings, { soloMode });
+      const effectiveRoundDurationSec = resolveRoundDurationSec(room.settings.roundDurationSec, {
+        soloMode: Boolean(options?.soloMode),
+      });
       const finalRoundDouble = room.settings.finalRoundMultiplier !== false;
       const friendlyNicknamesOn = room.settings.friendlyNicknames === true;
       const teamModeOn = room.settings.teamMode === true;
@@ -885,7 +889,7 @@ export function createLobbyScreen(
         teamModeOn && selfPlayerForSquad?.teamId
           ? getOwnRecordValue(room.teams, selfPlayerForSquad.teamId)
           : undefined;
-      const nextSettingsSummarySignature = `${activeCountry}|${activeMode}|${room.settings.roundsCount}|${room.settings.roundDurationSec}|${autoAdvanceSec}|${finalRoundDouble ? 1 : 0}|${friendlyNicknamesOn ? 1 : 0}|${teamModeOn ? 1 : 0}:${teamCount}:${selfTeam?.id ?? ""}:${selfTeam?.name ?? ""}|${customPool.join(",")}`;
+      const nextSettingsSummarySignature = `${activeCountry}|${activeMode}|${room.settings.roundsCount}|${effectiveRoundDurationSec}|${autoAdvanceSec}|${finalRoundDouble ? 1 : 0}|${friendlyNicknamesOn ? 1 : 0}|${teamModeOn ? 1 : 0}:${teamCount}:${selfTeam?.id ?? ""}:${selfTeam?.name ?? ""}|${customPool.join(",")}`;
       if (nextSettingsSummarySignature !== lastSettingsSummarySignature) {
         lastSettingsSummarySignature = nextSettingsSummarySignature;
         const countryMeta = getCountryMeta(activeCountry);
@@ -899,7 +903,9 @@ export function createLobbyScreen(
             : modePreset.guestBadge;
         const pills = [
           t("lobby.summary.rounds", { count: room.settings.roundsCount }),
-          t("lobby.summary.secPerRound", { sec: room.settings.roundDurationSec }),
+          effectiveRoundDurationSec === 0
+            ? t("lobby.summary.untimed")
+            : t("lobby.summary.secPerRound", { sec: effectiveRoundDurationSec }),
           ...(autoAdvanceSec > 0 ? [t("lobby.summary.autoAdvance", { sec: autoAdvanceSec })] : []),
         ];
         const shownRuleLabels =

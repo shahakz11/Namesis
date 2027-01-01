@@ -199,6 +199,8 @@ export const deferredGameplayHe = {
   "input.waitingBots": "ממתינים לבוטים...",
   "input.waitingPlayers": "ממתינים לשאר השחקנים...",
   "input.secShort": "שנ׳",
+  "input.untimedBadge": "ללא זמן",
+  "input.untimedAria": "סיבוב ללא הגבלת זמן — קחו את הזמן",
   "input.timerProgressAria": "זמן שנותר לסיבוב",
   "input.timerValueText": "{secs} שניות",
   "input.timerValueTextOne": "שנייה אחת",
