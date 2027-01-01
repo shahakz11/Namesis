@@ -112,6 +112,7 @@ export interface CreateRedisRelayStoreOptions {
 export interface CreateRelayStoreOptions extends CreateRedisRelayStoreOptions {
   readonly url?: string;
   readonly env?: NodeJS.ProcessEnv;
+  readonly requireExternalStore?: boolean;
   readonly fallbackStore: RelayStoreAdapter;
 }
 
@@ -469,9 +470,7 @@ function assertPipelineResults(
 }
 
 function parseJsonSafe<T>(raw: string | null): T | null {
-  if (raw === null) {
-    return null;
-  }
+  if (raw === null) return null;
   try {
     return JSON.parse(raw) as T;
   } catch {
@@ -494,15 +493,15 @@ function createDefaultRedisClient(url: string): RedisClientLike {
 export function resolveConfiguredRelayStoreUrl(
   env: NodeJS.ProcessEnv = process.env,
 ): string | null {
-  const primary = env["RELAY_STORE_URL"];
-  if (typeof primary === "string" && primary.trim().length > 0) {
-    return primary.trim();
-  }
-  const fallback = env["REDIS_URL"];
-  if (typeof fallback === "string" && fallback.trim().length > 0) {
-    return fallback.trim();
-  }
-  return null;
+  const primary = env["RELAY_STORE_URL"]?.trim();
+  if (primary) return primary;
+  const fallback = env["REDIS_URL"]?.trim();
+  return fallback || null;
+}
+
+export function isExternalRelayStoreRequired(env: NodeJS.ProcessEnv = process.env): boolean {
+  const raw = env["RELAY_REQUIRE_EXTERNAL_STORE"]?.trim().toLowerCase();
+  return raw === "1" || raw === "true";
 }
 
 export function isRelayStoreAdapter(store: BlobStoreLike): store is RelayStoreAdapter {
@@ -578,9 +577,7 @@ export function createRedisRelayStore(
   };
 
   const mgetKeys = async (keys: readonly string[]): Promise<Array<string | null>> => {
-    if (keys.length === 0) {
-      return [];
-    }
+    if (keys.length === 0) return [];
     if (typeof client.pipeline === "function") {
       const pipeline = client.pipeline();
       for (const key of keys) {
@@ -662,9 +659,7 @@ export function createRedisRelayStore(
     delete: deleteSingle,
 
     async mdel(keys: readonly string[]): Promise<void> {
-      if (keys.length === 0) {
-        return;
-      }
+      if (keys.length === 0) return;
       if (typeof client.pipeline === "function") {
         const pipeline = client.pipeline();
         for (const key of keys) {
@@ -779,9 +774,7 @@ export function createRedisRelayStore(
     },
 
     async close(): Promise<void> {
-      if (closed) {
-        return;
-      }
+      if (closed) return;
       closed = true;
       lastKnownReady = false;
       try {
@@ -803,12 +796,14 @@ export function createRedisRelayStore(
 }
 
 export function createRelayStore(options: CreateRelayStoreOptions): RelayStoreAdapter {
-  const configuredUrl =
-    typeof options.url === "string" && options.url.trim().length > 0
-      ? options.url.trim()
-      : resolveConfiguredRelayStoreUrl(options.env);
-  if (configuredUrl !== null) {
+  const configuredUrl = options.url?.trim() || resolveConfiguredRelayStoreUrl(options.env);
+  if (configuredUrl) {
     return createRedisRelayStore(configuredUrl, options);
+  }
+  if (options.requireExternalStore ?? isExternalRelayStoreRequired(options.env)) {
+    throw new Error(
+      "RELAY_REQUIRE_EXTERNAL_STORE is enabled, but neither RELAY_STORE_URL nor REDIS_URL is configured",
+    );
   }
   return options.fallbackStore;
 }

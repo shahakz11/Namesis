@@ -265,6 +265,8 @@ jobs:
         env:
           GCP_WORKLOAD_IDENTITY_PROVIDER: ${{ secrets.GCP_WORKLOAD_IDENTITY_PROVIDER }}
           GCP_SERVICE_ACCOUNT: ${{ secrets.GCP_SERVICE_ACCOUNT }}
+          RELAY_STORE_SECRET: ${{ vars.RELAY_STORE_SECRET }}
+          RELAY_STORE_URL: ${{ secrets.RELAY_STORE_URL }}
         run: |
           missing_secrets=()
           if [ -z "$GCP_WORKLOAD_IDENTITY_PROVIDER" ]; then
@@ -272,6 +274,9 @@ jobs:
           fi
           if [ -z "$GCP_SERVICE_ACCOUNT" ]; then
             missing_secrets+=("GCP_SERVICE_ACCOUNT")
+          fi
+          if [ -z "$RELAY_STORE_SECRET" ] && [ -z "$RELAY_STORE_URL" ]; then
+            missing_secrets+=("vars.RELAY_STORE_SECRET or secrets.RELAY_STORE_URL")
           fi
 
           if [ "${#missing_secrets[@]}" -gt 0 ]; then
@@ -284,16 +289,20 @@ jobs:
               fi
             done
 
-            echo "::error::Missing required GCP deployment secret(s): ${missing_list}. Configure them in the 'production' GitHub environment (or repository Actions secrets) before deploying to Cloud Run."
+            echo "::error::Missing required Cloud Run deployment configuration: ${missing_list}. Configure GCP identity secrets and either vars.RELAY_STORE_SECRET or secrets.RELAY_STORE_URL in the 'production' GitHub environment (or repository Actions settings) before deploying to Cloud Run."
             if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
               printf '%s\n' \
-                '### Cloud Run Production Deploy Failed (Missing Secrets)' \
+                '### Cloud Run Production Deploy Failed (Missing Configuration)' \
                 '' \
-                "The following required deployment secret(s) are not configured: \`${missing_list}\`." \
+                "The following required deployment configuration is missing: \`${missing_list}\`." \
                 '' \
-                "**Required secrets:** \`GCP_WORKLOAD_IDENTITY_PROVIDER\` and \`GCP_SERVICE_ACCOUNT\` for Cloud Run service \`${CLOUD_RUN_SERVICE}\` (\`${GCP_PROJECT_ID}\` / \`${GCP_REGION}\`)." \
+                "**Required GCP identity secrets:** \`GCP_WORKLOAD_IDENTITY_PROVIDER\` and \`GCP_SERVICE_ACCOUNT\` for Cloud Run service \`${CLOUD_RUN_SERVICE}\` (\`${GCP_PROJECT_ID}\` / \`${GCP_REGION}\`)." \
                 '' \
-                "Configure both secrets under **Settings -> Environments -> \`production\`** (restricted to \`main\` only) or **Settings -> Secrets and variables -> Actions**, then re-run **Deploy** on \`main\`." \
+                "**Required shared Redis store configuration (one of):**" \
+                "- Variable \`vars.RELAY_STORE_SECRET\` pointing to a Secret Manager secret version (for example, \`RELAY_STORE_URL:latest\`), **or**" \
+                "- Secret \`secrets.RELAY_STORE_URL\` containing the Redis connection URL (\`redis://...\` or \`rediss://...\`)." \
+                '' \
+                "Configure the missing items under **Settings -> Environments -> \`production\`** (restricted to \`main\` only) or **Settings -> Secrets and variables -> Actions**, then re-run **Deploy** on \`main\`." \
                 >> "$GITHUB_STEP_SUMMARY"
             fi
             exit 1
@@ -448,7 +457,7 @@ jobs:
             --no-cpu-boost
             --no-traffic
             --tag="canary-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
-            --update-env-vars="GOOGLE_CLOUD_PROJECT=${GCP_PROJECT_ID}"
+            --update-env-vars="GOOGLE_CLOUD_PROJECT=${GCP_PROJECT_ID},RELAY_REQUIRE_EXTERNAL_STORE=1"
             "--startup-probe=httpGet.path=/api/ready,initialDelaySeconds=0,timeoutSeconds=3,periodSeconds=10,failureThreshold=3"
             "--liveness-probe=httpGet.path=/api/health,initialDelaySeconds=10,timeoutSeconds=3,periodSeconds=30,failureThreshold=3"
             --labels=managed-by=antigravity
@@ -459,6 +468,9 @@ jobs:
             update_secrets="${update_secrets},RELAY_STORE_URL=${RELAY_STORE_SECRET}"
           elif [ -n "${RELAY_STORE_URL:-}" ]; then
             deploy_args+=(--update-env-vars="RELAY_STORE_URL=${RELAY_STORE_URL}")
+          else
+            echo "::error::Missing required Redis store configuration: set vars.RELAY_STORE_SECRET or secrets.RELAY_STORE_URL before deploying to Cloud Run."
+            exit 1
           fi
           deploy_args+=(--update-secrets="${update_secrets}")
           if [ -n "${GCP_VPC_NETWORK:-}" ] && [ -n "${GCP_VPC_SUBNET:-}" ]; then
@@ -499,6 +511,7 @@ jobs:
           set -euo pipefail
           node scripts/smoke-check-server.mjs \
             --url "${TAGGED_URL}" \
+            --expected-store-type redis \
             --retries 10 \
             --retry-delay-ms 3000 \
             --timeout-ms 10000

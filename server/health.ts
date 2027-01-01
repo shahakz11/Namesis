@@ -14,6 +14,7 @@ import {
   type RoomStoreHealthMetadata,
 } from "./room/memoryStore.js";
 import { getRumRateLimitEvictionCount } from "./rum.js";
+import { isExternalRelayStoreRequired } from "./store.js";
 import { getTelemetryRateLimitEvictionCount } from "./telemetry.js";
 
 interface HealthRuntimeMetadata {
@@ -301,6 +302,13 @@ export async function handleReadyRequest(
     const fallback = getRoomStoreHealthMetadata(nowMs);
     store = {
       ...fallback,
+      ready: false,
+    };
+  }
+  const externalStoreRequired = isExternalRelayStoreRequired();
+  if (externalStoreRequired && store.type !== "redis") {
+    store = {
+      ...store,
       ready: false,
     };
   }

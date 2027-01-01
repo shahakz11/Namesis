@@ -10,6 +10,7 @@ import {
   type CreateRelayStoreOptions,
   createRedisRelayStore,
   createRelayStore,
+  isExternalRelayStoreRequired,
   isRelayStoreAdapter,
   type RedisClientLike,
   type RedisPipelineLike,
@@ -476,6 +477,39 @@ describe("server/store RelayStoreAdapter & Redis adapter", () => {
     expect(resolvedRedis.mode).toBe("redis");
     expect(resolvedRedis.isExternal).toBe(true);
     await resolvedRedis.close();
+
+    expect(isExternalRelayStoreRequired({})).toBe(false);
+    expect(isExternalRelayStoreRequired({ RELAY_REQUIRE_EXTERNAL_STORE: "0" })).toBe(false);
+    expect(isExternalRelayStoreRequired({ RELAY_REQUIRE_EXTERNAL_STORE: "false" })).toBe(false);
+    expect(isExternalRelayStoreRequired({ RELAY_REQUIRE_EXTERNAL_STORE: "1" })).toBe(true);
+    expect(isExternalRelayStoreRequired({ RELAY_REQUIRE_EXTERNAL_STORE: " true " })).toBe(true);
+
+    expect(() =>
+      createRelayStore({
+        env: { RELAY_REQUIRE_EXTERNAL_STORE: "1" },
+        fallbackStore: fallback,
+      }),
+    ).toThrow(/RELAY_REQUIRE_EXTERNAL_STORE is enabled/);
+
+    expect(() =>
+      createRelayStore({
+        env: {},
+        requireExternalStore: true,
+        fallbackStore: fallback,
+      }),
+    ).toThrow(/RELAY_REQUIRE_EXTERNAL_STORE is enabled/);
+
+    const resolvedRequiredRedis = createRelayStore({
+      env: {
+        RELAY_REQUIRE_EXTERNAL_STORE: "1",
+        RELAY_STORE_URL: "redis://127.0.0.1:6379",
+      },
+      fallbackStore: fallback,
+      client: fakeRedis,
+    });
+    expect(resolvedRequiredRedis.mode).toBe("redis");
+    expect(resolvedRequiredRedis.isExternal).toBe(true);
+    await resolvedRequiredRedis.close();
   });
 
   it("executes atomic CAS writes for onlyIfNew, matching onlyIfMatch, and mismatched onlyIfMatch", async () => {

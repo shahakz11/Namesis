@@ -1,11 +1,17 @@
 import type { Server } from "node:http";
 import type { SseStreamRegistry } from "./apiAdapters.js";
 import { type ActiveLogLevel, mapLogLevelToSeverity } from "./logger.js";
-import { checkRelayHashSaltConfiguration, sanitizeErrorMessage } from "./relayLogger.js";
+import {
+  checkRelayHashSaltConfiguration,
+  logRelayDiagnostic,
+  sanitizeErrorMessage,
+} from "./relayLogger.js";
+import { getActiveStoreModeForContext } from "./room/memoryStore.js";
 import { closeRelayStore } from "./room.js";
 import { closeRoomEventBus } from "./roomEventBus.js";
 import type { RoomStreamManager } from "./roomStream.js";
 import { serverLogger } from "./serverLogger.js";
+import { isExternalRelayStoreRequired } from "./store.js";
 
 const DEFAULT_SHUTDOWN_TIMEOUT_MS = 10_000;
 
@@ -56,6 +62,21 @@ export function logServerStartup(port: number, host = "0.0.0.0"): void {
     host,
     port,
   });
+  const storeMode = getActiveStoreModeForContext();
+  if (storeMode === "memory") {
+    const externalRequired = isExternalRelayStoreRequired();
+    logRelayDiagnostic(
+      "server.startup.store",
+      externalRequired
+        ? "RELAY_REQUIRE_EXTERNAL_STORE is enabled, but neither RELAY_STORE_URL nor REDIS_URL is configured; /api/ready will fail closed with HTTP 503"
+        : "Relay server booted with in-memory room store (single-instance mode; rooms are not shared across instances)",
+      {
+        level: externalRequired ? "error" : "warn",
+        subsystem: "relay_store",
+        reason: externalRequired ? "external_store_required_missing" : "in_memory_store_active",
+      },
+    );
+  }
   checkRelayHashSaltConfiguration();
 }
 

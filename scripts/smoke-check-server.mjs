@@ -8,7 +8,7 @@
  *
  *   Remote URL mode:
  *     node scripts/smoke-check-server.mjs --url https://namesis.example.run.app \
- *       [--retries 10] [--retry-delay-ms 2000] [--timeout-ms 5000]
+ *       [--expected-store-type redis] [--retries 10] [--retry-delay-ms 2000] [--timeout-ms 5000]
  *
  *   Live-origin SEO-only mode (static/edge host without /api/*):
  *     node scripts/smoke-check-server.mjs --url https://namesis.netlify.app --seo-only
@@ -74,6 +74,7 @@ export function parseCliArgs(argv) {
   let timeoutMs = null;
   let serverEntry = DEFAULT_SERVER_ENTRY;
   let seoOnly = false;
+  let expectedStoreType = null;
 
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
@@ -158,6 +159,25 @@ export function parseCliArgs(argv) {
       continue;
     }
 
+    if (arg === "--expected-store-type") {
+      const next = argv[i + 1];
+      if (!next || next.startsWith("--") || next.trim().length === 0) {
+        throw new Error("Missing value for --expected-store-type");
+      }
+      expectedStoreType = next.trim();
+      i += 1;
+      continue;
+    }
+
+    if (arg.startsWith("--expected-store-type=")) {
+      const value = arg.slice("--expected-store-type=".length).trim();
+      if (value.length === 0) {
+        throw new Error("Missing value for --expected-store-type");
+      }
+      expectedStoreType = value;
+      continue;
+    }
+
     throw new Error(`Unknown argument: ${arg}`);
   }
 
@@ -166,6 +186,7 @@ export function parseCliArgs(argv) {
     url,
     serverEntry,
     seoOnly,
+    expectedStoreType,
     retries: retries ?? (isRemote ? DEFAULT_REMOTE_RETRIES : DEFAULT_LOCAL_RETRIES),
     retryDelayMs:
       retryDelayMs ?? (isRemote ? DEFAULT_REMOTE_RETRY_DELAY_MS : DEFAULT_LOCAL_RETRY_DELAY_MS),
@@ -214,7 +235,13 @@ async function fetchWithTimeout(fetchImpl, targetUrl, init, timeoutMs) {
   });
 }
 
-async function checkJsonHealthEndpoint(fetchImpl, baseUrl, path, timeoutMs) {
+async function checkJsonHealthEndpoint(
+  fetchImpl,
+  baseUrl,
+  path,
+  timeoutMs,
+  expectedStoreType = null,
+) {
   const targetUrl = `${baseUrl}${path}`;
   const response = await fetchWithTimeout(fetchImpl, targetUrl, { method: "GET" }, timeoutMs);
   if (response.status !== 200) {
@@ -246,6 +273,16 @@ async function checkJsonHealthEndpoint(fetchImpl, baseUrl, path, timeoutMs) {
     body.store !== null && typeof body.store === "object" ? body.store.ready : undefined;
   if (storeReady !== true) {
     throw new Error(`GET ${path} expected store.ready === true, got ${JSON.stringify(storeReady)}`);
+  }
+
+  if (expectedStoreType !== null) {
+    const storeType =
+      body.store !== null && typeof body.store === "object" ? body.store.type : undefined;
+    if (storeType !== expectedStoreType) {
+      throw new Error(
+        `GET ${path} expected store.type === ${JSON.stringify(expectedStoreType)}, got ${JSON.stringify(storeType)}`,
+      );
+    }
   }
 
   return body;
@@ -315,13 +352,87 @@ async function postRoomAction(fetchImpl, baseUrl, payload, timeoutMs) {
   return body;
 }
 
+async function checkRoomStreamHandshake(fetchImpl, baseUrl, code, hostToken, timeoutMs) {
+  const targetUrl = `${baseUrl}/api/room/stream`;
+  const controller = new AbortController();
+  const timer = setTimeout(() => {
+    controller.abort(new Error(`POST /api/room/stream timed out after ${timeoutMs}ms`));
+  }, timeoutMs);
+  timer.unref?.();
+
+  let reader = null;
+  try {
+    const response = await fetchImpl(targetUrl, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        accept: "text/event-stream",
+      },
+      body: JSON.stringify({ role: "host", code, hostToken, afterSeq: 0 }),
+      signal: controller.signal,
+    });
+
+    if (response.status !== 200) {
+      throw new Error(`POST /api/room/stream returned HTTP ${response.status} (expected 200)`);
+    }
+
+    const contentType = response.headers.get("content-type") ?? "";
+    if (!contentType.toLowerCase().includes("text/event-stream")) {
+      throw new Error(
+        `POST /api/room/stream expected text/event-stream content-type, got ${JSON.stringify(contentType)}`,
+      );
+    }
+
+    if (response.body && typeof response.body.getReader === "function") {
+      reader = response.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = "";
+      let sawConnected = false;
+      while (!sawConnected) {
+        const { done, value } = await reader.read();
+        if (value) {
+          buffer += decoder.decode(value, { stream: !done });
+        }
+        if (buffer.includes("event: connected")) {
+          sawConnected = true;
+          break;
+        }
+        if (done) {
+          break;
+        }
+      }
+      if (!sawConnected) {
+        throw new Error("POST /api/room/stream closed before emitting connected SSE frame");
+      }
+    }
+
+    return { status: response.status, contentType };
+  } finally {
+    clearTimeout(timer);
+    if (reader) {
+      try {
+        await reader.cancel();
+      } catch {
+        // benign-catch: stream reader may already be closed or aborted
+      }
+      try {
+        reader.releaseLock();
+      } catch {
+        // benign-catch: reader lock may already be released
+      }
+    }
+    controller.abort();
+  }
+}
+
 async function checkRoomRoundTrip(fetchImpl, baseUrl, timeoutMs) {
   const code = generateSmokeRoomCode();
   const hostToken = `smoke-${randomUUID()}`;
 
   await postRoomAction(fetchImpl, baseUrl, { action: "host_open", code, hostToken }, timeoutMs);
 
-  let pollSucceeded = false;
+  let checksSucceeded = false;
+  let roomStream = null;
   let closeError = null;
   try {
     const pollBody = await postRoomAction(
@@ -335,7 +446,8 @@ async function checkRoomRoundTrip(fetchImpl, baseUrl, timeoutMs) {
         `POST /api/room (host_poll) expected messages array, got ${JSON.stringify(pollBody.messages)}`,
       );
     }
-    pollSucceeded = true;
+    roomStream = await checkRoomStreamHandshake(fetchImpl, baseUrl, code, hostToken, timeoutMs);
+    checksSucceeded = true;
   } finally {
     try {
       const closeBody = await postRoomAction(
@@ -354,11 +466,11 @@ async function checkRoomRoundTrip(fetchImpl, baseUrl, timeoutMs) {
     }
   }
 
-  if (pollSucceeded && closeError) {
+  if (checksSucceeded && closeError) {
     throw closeError;
   }
 
-  return { ok: true, closed: true };
+  return { room: { ok: true, closed: true }, roomStream };
 }
 
 async function checkRobotsEndpoint(fetchImpl, baseUrl, timeoutMs) {
@@ -530,16 +642,21 @@ async function checkDailySocialPreviewEndpoint(fetchImpl, baseUrl, timeoutMs) {
 
 export async function verifyServerEndpoints(
   baseUrl,
-  { fetchImpl = globalThis.fetch, timeoutMs = DEFAULT_REMOTE_TIMEOUT_MS, seoOnly = false } = {},
+  {
+    fetchImpl = globalThis.fetch,
+    timeoutMs = DEFAULT_REMOTE_TIMEOUT_MS,
+    seoOnly = false,
+    expectedStoreType = null,
+  } = {},
 ) {
   const health = seoOnly
     ? null
     : await checkJsonHealthEndpoint(fetchImpl, baseUrl, "/api/health", timeoutMs);
   const ready = seoOnly
     ? null
-    : await checkJsonHealthEndpoint(fetchImpl, baseUrl, "/api/ready", timeoutMs);
+    : await checkJsonHealthEndpoint(fetchImpl, baseUrl, "/api/ready", timeoutMs, expectedStoreType);
   const root = await checkRootHeadEndpoint(fetchImpl, baseUrl, timeoutMs);
-  const room = seoOnly ? null : await checkRoomRoundTrip(fetchImpl, baseUrl, timeoutMs);
+  const roomCheck = seoOnly ? null : await checkRoomRoundTrip(fetchImpl, baseUrl, timeoutMs);
   const robots = await checkRobotsEndpoint(fetchImpl, baseUrl, timeoutMs);
   const sitemap = await checkSitemapEndpoint(fetchImpl, baseUrl, timeoutMs);
   const englishHtml = await checkEnglishHtmlEndpoint(fetchImpl, baseUrl, timeoutMs);
@@ -548,7 +665,8 @@ export async function verifyServerEndpoints(
     health,
     ready,
     root,
-    room,
+    room: roomCheck ? roomCheck.room : null,
+    roomStream: roomCheck ? roomCheck.roomStream : null,
     seo: {
       robots,
       sitemap,
@@ -565,6 +683,7 @@ export async function verifyWithRetries(
     retryDelayMs = DEFAULT_REMOTE_RETRY_DELAY_MS,
     timeoutMs = DEFAULT_REMOTE_TIMEOUT_MS,
     seoOnly = false,
+    expectedStoreType = null,
     fetchImpl = globalThis.fetch,
     sleep = delay,
     logger = console,
@@ -579,7 +698,12 @@ export async function verifyWithRetries(
     }
 
     try {
-      const result = await verifyServerEndpoints(baseUrl, { fetchImpl, timeoutMs, seoOnly });
+      const result = await verifyServerEndpoints(baseUrl, {
+        fetchImpl,
+        timeoutMs,
+        seoOnly,
+        expectedStoreType,
+      });
       return { attempts: attempt, ...result };
     } catch (err) {
       lastError = err instanceof Error ? err : new Error(String(err));
@@ -646,6 +770,7 @@ export async function runLocalSmokeCheck({
   retryDelayMs = DEFAULT_LOCAL_RETRY_DELAY_MS,
   timeoutMs = DEFAULT_LOCAL_TIMEOUT_MS,
   seoOnly = false,
+  expectedStoreType = null,
   fetchImpl = globalThis.fetch,
   sleep = delay,
   logger = console,
@@ -729,6 +854,7 @@ export async function runLocalSmokeCheck({
       retryDelayMs,
       timeoutMs,
       seoOnly,
+      expectedStoreType,
       fetchImpl,
       sleep,
       logger,
@@ -736,7 +862,7 @@ export async function runLocalSmokeCheck({
     });
     const checkedSummary = seoOnly
       ? `HEAD / -> ${result.root.contentType}, GET /robots.txt, GET /sitemap.xml, GET /?lang=en, GET ${SAMPLE_DAILY_QUERY_PATH}`
-      : `GET /api/health, GET /api/ready, HEAD / -> ${result.root.contentType}, POST /api/room, GET /robots.txt, GET /sitemap.xml, GET /?lang=en, GET ${SAMPLE_DAILY_QUERY_PATH}`;
+      : `GET /api/health, GET /api/ready, HEAD / -> ${result.root.contentType}, POST /api/room, POST /api/room/stream, GET /robots.txt, GET /sitemap.xml, GET /?lang=en, GET ${SAMPLE_DAILY_QUERY_PATH}`;
     logger.log(
       `[smoke-check] Passed local smoke check on ${baseUrl} in ${result.attempts} attempt(s) (${checkedSummary})`,
     );
@@ -759,6 +885,7 @@ export async function runSmokeCheck(options = {}) {
     retryDelayMs,
     timeoutMs,
     seoOnly = false,
+    expectedStoreType = null,
     fetchImpl = globalThis.fetch,
     sleep = delay,
     logger = console,
@@ -771,13 +898,14 @@ export async function runSmokeCheck(options = {}) {
       retryDelayMs: retryDelayMs ?? DEFAULT_REMOTE_RETRY_DELAY_MS,
       timeoutMs: timeoutMs ?? DEFAULT_REMOTE_TIMEOUT_MS,
       seoOnly,
+      expectedStoreType,
       fetchImpl,
       sleep,
       logger,
     });
     const checkedSummary = seoOnly
       ? `HEAD / -> ${result.root.contentType}, GET /robots.txt, GET /sitemap.xml, GET /?lang=en, GET ${SAMPLE_DAILY_QUERY_PATH}`
-      : `GET /api/health, GET /api/ready, HEAD / -> ${result.root.contentType}, POST /api/room, GET /robots.txt, GET /sitemap.xml, GET /?lang=en, GET ${SAMPLE_DAILY_QUERY_PATH}`;
+      : `GET /api/health, GET /api/ready, HEAD / -> ${result.root.contentType}, POST /api/room, POST /api/room/stream, GET /robots.txt, GET /sitemap.xml, GET /?lang=en, GET ${SAMPLE_DAILY_QUERY_PATH}`;
     logger.log(
       `[smoke-check] Passed remote smoke check on ${baseUrl} in ${result.attempts} attempt(s) (${checkedSummary})`,
     );
@@ -790,6 +918,7 @@ export async function runSmokeCheck(options = {}) {
     retryDelayMs: retryDelayMs ?? DEFAULT_LOCAL_RETRY_DELAY_MS,
     timeoutMs: timeoutMs ?? DEFAULT_LOCAL_TIMEOUT_MS,
     seoOnly,
+    expectedStoreType,
     fetchImpl,
     sleep,
     logger,
