@@ -19,8 +19,9 @@ import {
   type StatsBackupSummary,
   serializeBackupJson,
 } from "@/network/statsBackup";
-import { announceAssertive, announcePolite } from "../announcer";
-import { el, formatNumber, icon, setFieldError } from "../dom";
+import { announcePolite } from "../announcer";
+import { createRecoveryBanner } from "../components/recoveryBanner";
+import { el, formatNumber, icon, setFieldError, transferFocusIfContained } from "../dom";
 import type { ModalHandle } from "../exitConfirmDialog";
 import { createAccessibleDialog } from "./dialog";
 
@@ -131,33 +132,29 @@ export function openStatsBackupModal(
 
   // Inline feedback banners
   const errorTextEl = el("span", { id: "backup-error-text" });
-  const errorBanner = el(
-    "div",
-    {
-      id: "backup-error-banner",
-      className:
-        "rounded-xl bg-rose-500/15 border border-rose-400/40 px-3 py-2.5 text-xs text-rose-200 flex items-start gap-2",
-      attrs: { role: "alert", hidden: true },
-    },
-    icon(TriangleAlert, "w-4 h-4 text-rose-300 shrink-0 mt-0.5"),
-    errorTextEl,
-  );
+  const errorBanner = createRecoveryBanner({
+    id: "backup-error-banner",
+    tag: "div",
+    className:
+      "rounded-xl bg-rose-500/15 border border-rose-400/40 px-3 py-2.5 text-xs text-rose-200 flex items-start gap-2",
+    hidden: true,
+    politeness: "assertive",
+    children: [icon(TriangleAlert, "w-4 h-4 text-rose-300 shrink-0 mt-0.5"), errorTextEl],
+  });
 
   const successTextEl = el("span", { id: "backup-success-text" });
-  const successBanner = el(
-    "div",
-    {
-      id: "backup-success-banner",
-      className:
-        "rounded-xl bg-emerald-500/15 border border-emerald-400/40 px-3 py-2.5 text-xs text-emerald-200 flex items-start gap-2",
-      attrs: { role: "status", hidden: true },
-    },
-    icon(Check, "w-4 h-4 text-emerald-300 shrink-0 mt-0.5"),
-    successTextEl,
-  );
+  const successBanner = createRecoveryBanner({
+    id: "backup-success-banner",
+    tag: "div",
+    className:
+      "rounded-xl bg-emerald-500/15 border border-emerald-400/40 px-3 py-2.5 text-xs text-emerald-200 flex items-start gap-2",
+    hidden: true,
+    politeness: "polite",
+    children: [icon(Check, "w-4 h-4 text-emerald-300 shrink-0 mt-0.5"), successTextEl],
+  });
 
   const showError = (message: string, isRestoreInputError = false): void => {
-    successBanner.hidden = true;
+    successBanner.setVisible(false);
     setFieldError(restoreInput, "backup-error-banner", isRestoreInputError);
     if (message.includes(BACKUP_TRANSFER_CODE_PREFIX)) {
       const parts = message.split(BACKUP_TRANSFER_CODE_PREFIX);
@@ -180,23 +177,25 @@ export function openStatsBackupModal(
     } else {
       errorTextEl.replaceChildren(message);
     }
-    errorBanner.hidden = false;
-    announceAssertive(message);
+    errorBanner.setVisible(true);
+    errorBanner.resetAnnouncement();
+    errorBanner.announce(message);
   };
 
   const showSuccess = (message: string): void => {
-    errorBanner.hidden = true;
+    errorBanner.setVisible(false);
     errorTextEl.replaceChildren();
     setFieldError(restoreInput, "backup-error-banner", false);
     successTextEl.textContent = message;
-    successBanner.hidden = false;
-    announcePolite(message);
+    successBanner.setVisible(true);
+    successBanner.resetAnnouncement();
+    successBanner.announce(message);
   };
 
   const clearBanners = (): void => {
-    errorBanner.hidden = true;
+    errorBanner.setVisible(false);
     errorTextEl.replaceChildren();
-    successBanner.hidden = true;
+    successBanner.setVisible(false);
     setFieldError(restoreInput, "backup-error-banner", false);
   };
 
@@ -265,7 +264,7 @@ export function openStatsBackupModal(
 
   const handleRestoreInput = (): void => {
     syncRestoreInputDir();
-    errorBanner.hidden = true;
+    errorBanner.setVisible(false);
     errorTextEl.replaceChildren();
     setFieldError(restoreInput, "backup-error-banner", false);
   };
@@ -449,6 +448,7 @@ export function openStatsBackupModal(
 
   const hidePreview = (): void => {
     pendingEnvelope = null;
+    transferFocusIfContained(previewCard, restoreInput, copyCodeBtn);
     previewCard.hidden = true;
   };
 
@@ -695,8 +695,8 @@ export function openStatsBackupModal(
     "div",
     { className: "flex flex-col gap-4" },
     subtitleEl,
-    errorBanner,
-    successBanner,
+    errorBanner.element,
+    successBanner.element,
     previewCard,
     transferCodeCard,
     jsonBackupCard,

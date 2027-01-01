@@ -4,7 +4,7 @@
  */
 
 import { t } from "@/i18n";
-import { STREAMER_MODE_STORAGE_KEY } from "@/network/storageKeys";
+import { loadHideRoomCodePreference, saveHideRoomCodePreference } from "@/network/storage";
 import { getOwnRecordValue, type PeerStatus, type Player, type RoomState } from "@/types";
 import type { BlockedPlayersModalHandle, RoomInviteModalHandle } from "../modals";
 import type { BlockedPlayerInfo } from "../screens/lobby";
@@ -31,24 +31,6 @@ function normalizeBlockedNickname(nickname: string): string {
 
 function getKickUnblockToastTag(playerId: string): string {
   return `${KICK_UNBLOCK_TOAST_PREFIX}${playerId}`;
-}
-
-function loadHideRoomCodePreference(): boolean {
-  try {
-    const raw = window.localStorage.getItem(STREAMER_MODE_STORAGE_KEY);
-    return raw === "true" || raw === "1";
-  } catch {
-    // benign-catch: private browsing or blocked storage defaults to showing room code
-    return false;
-  }
-}
-
-function saveHideRoomCodePreference(enabled: boolean): void {
-  try {
-    window.localStorage.setItem(STREAMER_MODE_STORAGE_KEY, enabled ? "true" : "false");
-  } catch {
-    // benign-catch: ignore private browsing or quota errors when persisting hide-room-code preference
-  }
 }
 
 interface ModerationControllerDeps {

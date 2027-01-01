@@ -155,6 +155,10 @@ export const heCatalog = {
   "home.changeRoom": "החלף חדר",
   "home.roomCodeLabel": "קוד חדר",
   "home.roomCodePlaceholder": "למשל: K7P2M",
+  "home.roomCodeHiddenBadge": "מוסתר",
+  "home.roomCodeHiddenSr": "קוד החדר מוסתר",
+  "home.revealRoomCode": "הצג קוד חדר",
+  "home.hideRoomCode": "הסתר קוד חדר",
   "home.pasteNoRoomCode":
     "לא נמצא קוד חדר בטקסט שהודבק — הדביקו קישור הזמנה לחדר או הזינו קוד בן 4 עד 6 תווים",
   "home.nicknameLabel": "כינוי במשחק ",
