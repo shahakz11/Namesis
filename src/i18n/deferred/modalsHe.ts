@@ -228,6 +228,8 @@ export const deferredModalsHe = {
   "modals.explorer.suggestionsAria": "הצעות שמות",
   "modals.explorer.loadingDataset": "טוען מאגר שמות...",
   "modals.explorer.datasetError": "לא הצלחנו לטעון את מאגר השמות. בדקו את החיבור ונסו שוב.",
+  "modals.explorer.offlineDatasetError":
+    "אין אינטרנט — מאגר השמות של {country} עדיין לא שמור באופליין. מאגר {fallback} שמור ומוכן לחקר שמות.",
   "modals.explorer.retryBtn": "נסו שוב",
   "modals.explorer.noMatches": "לא נמצאו שמות תואמים במאגר.",
   "modals.explorer.selectedAnnouncement": "נטענים נתונים עבור {name}",

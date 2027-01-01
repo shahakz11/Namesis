@@ -58,6 +58,7 @@ import {
   syncToggleButton,
 } from "../dom";
 import { constraintsLoader } from "../loaders/engineLoaders";
+import type { OfflinePackReadinessByCountry } from "../shell/offlinePack";
 import type { ToastOptions } from "../shell/toastController";
 import { createStickyOffsetObserver } from "../stickyOffsetObserver";
 import { createHostSettingsPanel } from "./lobby/hostSettingsPanel";
@@ -109,6 +110,8 @@ interface LobbyOptions {
   initialPresetName?: string;
   relayFailoverActive?: boolean;
   hideRoomCode?: boolean;
+  isOffline?: boolean;
+  offlinePackReadiness?: OfflinePackReadinessByCountry;
 }
 
 export interface LobbyView {
@@ -120,6 +123,10 @@ export interface LobbyView {
     relayFailoverActive?: boolean,
   ) => void;
   setHideRoomCode?: (hidden: boolean) => void;
+  setOfflineStatus?: (status: {
+    offline?: boolean;
+    readiness?: OfflinePackReadinessByCountry;
+  }) => void;
   resetClaimPending?: () => void;
   showRulesResetNotice?: () => void;
   dispose: () => void;
@@ -201,9 +208,7 @@ function renderPeerBadgeContent(
         size: "md",
         iconNode: RefreshCw,
         className: "w-full max-w-[240px] sm:w-auto px-5",
-        onClick: () => {
-          onReconnect();
-        },
+        onClick: () => onReconnect(),
       }),
     );
   }
@@ -306,12 +311,9 @@ export function createLobbyScreen(
         initialBaseUrl,
         uiLocale,
         initialPresetName: options?.initialPresetName,
-        onUpdateSettings: callbacks.onUpdateSettings,
-        onToggleHostPlays: callbacks.onToggleHostPlays,
-        onHostNicknameChange: callbacks.onHostNicknameChange,
-        onUpdateAvatar: callbacks.onUpdateAvatar,
-        onAddBot: callbacks.onAddBot,
-        onNotify: callbacks.onNotify,
+        isOffline: options?.isOffline,
+        offlinePackReadiness: options?.offlinePackReadiness,
+        ...callbacks,
       })
     : null;
 
@@ -1043,12 +1045,10 @@ export function createLobbyScreen(
         );
       }
     },
-    resetClaimPending: () => {
-      spectatorSeatClaimCard?.resetClaimPending();
-    },
+    setOfflineStatus: (status) => hostSettingsPanel?.setOfflineStatus(status),
+    resetClaimPending: () => spectatorSeatClaimCard?.resetClaimPending(),
     showRulesResetNotice: () => {
-      if (!isHost || soloMode) return;
-      rulesResetNoticeVisible = true;
+      if (isHost && !soloMode) rulesResetNoticeVisible = true;
     },
     dispose: () => {
       stickyBarObserver?.dispose();

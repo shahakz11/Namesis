@@ -308,6 +308,8 @@ export function mountNamesisApp(
     if (disposed) return;
     offlinePackReadiness = readiness;
     mountedHomeView?.setOfflinePackReadiness(readiness);
+    modalLaunchers.syncOfflineStatus({ offline: connectivity.isOffline(), readiness });
+    sessionController?.setOfflinePackReadiness(readiness);
   };
 
   const refreshOfflinePackReadiness = (): void => {
@@ -327,19 +329,11 @@ export function mountNamesisApp(
     isDisposed: () => disposed,
     getSelectedHomeCountry: () => selectedHomeCountry,
     isOnline: () => connectivity.isOnline(),
-    onOfflinePackReady: () => {
-      refreshOfflinePackReadiness();
-    },
-    onCountryDatasetReady: () => {
-      refreshOfflinePackReadiness();
-    },
+    onOfflinePackReady: refreshOfflinePackReadiness,
+    onCountryDatasetReady: refreshOfflinePackReadiness,
   });
 
-  const audioPopover = createAudioPopover({
-    sound,
-    showToast,
-    isDisposed: () => disposed,
-  });
+  const audioPopover = createAudioPopover({ sound, showToast, isDisposed: () => disposed });
 
   const screenMount = el("main", {
     id: "main-content",
@@ -448,6 +442,9 @@ export function mountNamesisApp(
     setSingleKeyShortcutsEnabled: headerBar.setSingleKeyShortcutsEnabled,
     syncHostShortcutsButton: headerBar.syncHostShortcutsButton,
     getActiveRoundTimerState: () => sessionController?.getActiveRoundTimerState() ?? null,
+    isOffline: () => connectivity.isOffline(),
+    getOfflinePackReadiness: () => offlinePackReadiness,
+    onCountryDatasetLoaded: refreshOfflinePackReadiness,
     pauseSoloRoundForModal: () => sessionController?.pauseSoloRoundForModal() ?? false,
     resumeSoloRoundFromModal: () => sessionController?.resumeSoloRoundFromModal() ?? false,
   });
@@ -539,6 +536,7 @@ export function mountNamesisApp(
     publicBaseUrl,
     isDisposed: () => disposed,
     getActiveUiLocale,
+    getOfflinePackReadiness: () => offlinePackReadiness,
     isFullscreenSupported: headerBar.isFullscreenSupported,
     isSingleKeyShortcutsEnabled: headerBar.isSingleKeyShortcutsEnabled,
     syncShortcutsChrome: headerBar.syncHostShortcutsButton,
@@ -1246,6 +1244,7 @@ export function mountNamesisApp(
     headerBar.syncOfflineIndicator();
     announcePolite(t(online ? "onA" : "offA"));
     mountedHomeView?.setOffline(!online);
+    modalLaunchers.syncOfflineStatus({ offline: !online, readiness: offlinePackReadiness });
     if (online && homeError?.kind === "i18n" && homeError.key === "offJ") {
       homeError = null;
       homeErrorField = null;

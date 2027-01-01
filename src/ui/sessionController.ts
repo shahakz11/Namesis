@@ -401,7 +401,19 @@ export function createSessionController(shell: AppShellContext): SessionControll
     handleBeforeUnload: lifecycle.handleBeforeUnload,
     handlePageHide: lifecycle.handlePageHide,
     handlePopState: lifecycle.handlePopState,
-    handleConnectivityChange: lifecycle.handleConnectivityChange,
+    handleConnectivityChange: (online) => {
+      state.mountedView?.lobby?.setOfflineStatus?.({
+        offline: !online,
+        readiness: services.getOfflinePackReadiness?.(),
+      });
+      lifecycle.handleConnectivityChange(online);
+    },
+    setOfflinePackReadiness: (readiness) => {
+      state.mountedView?.lobby?.setOfflineStatus?.({
+        offline: services.connectivity.isOffline(),
+        readiness,
+      });
+    },
     handlePwaInstallChange: screenRouter.handlePwaInstallChange,
     handleLocaleChange: screenRouter.handleLocaleChange,
     dispose,

@@ -449,7 +449,11 @@ describe("SSE streaming, keepalives, stream caps, and graceful shutdown", () => 
 
       for (const body of [body1, body2]) {
         expect(body).toContain("event: reconnect\n");
-        expect(body).toContain("retry: 1200\n");
+        const retryMatch = body.match(/retry: (\d+)\n/);
+        expect(retryMatch).not.toBeNull();
+        const retryMs = Number(retryMatch?.[1]);
+        expect(retryMs).toBeGreaterThanOrEqual(1_200);
+        expect(retryMs).toBeLessThanOrEqual(4_200);
         expect(body).toContain('data: {"reason":"server_shutdown"}\n\n');
       }
 
@@ -1090,6 +1094,225 @@ describe("SSE streaming, keepalives, stream caps, and graceful shutdown", () => 
       await vi.waitFor(() => {
         expect(registry.activeCount).toBe(0);
       });
+    }
+  });
+
+  it("emits varying per-stream jittered retry values in SseStreamRegistry.closeAllForShutdown clamped to 30s", () => {
+    const randomValues = [0.0, 0.25, 0.5, 0.75, 0.99];
+    let randomIdx = 0;
+    vi.spyOn(Math, "random").mockImplementation(() => {
+      const value = randomValues[randomIdx % randomValues.length] ?? 0.5;
+      randomIdx += 1;
+      return value;
+    });
+
+    const registry = new SseStreamRegistry({
+      keepaliveIntervalMs: 0,
+      reconnectRetryMs: 1_500,
+      reconnectRetryJitterMs: 3_000,
+    });
+    const frames: string[] = [];
+
+    for (let i = 0; i < 5; i += 1) {
+      const stream = {
+        requestId: `req-jitter-${i}`,
+        ipKey: `198.51.100.${i + 1}`,
+        ipHash: `hash-${i}`,
+        path: "/api/room/stream",
+        res: { writableEnded: false, destroyed: false, writableLength: 0 } as never,
+        write: () => true,
+        closeDeadSocket: () => {},
+        closeForShutdown: (reconnectFrame: string) => {
+          frames.push(reconnectFrame);
+          registry.unregister(stream);
+        },
+      };
+      registry.register(stream);
+    }
+
+    const closedCount = registry.closeAllForShutdown("SIGTERM");
+    expect(closedCount).toBe(5);
+    expect(registry.activeCount).toBe(0);
+
+    const parsedRetries = frames.map((frame) => {
+      expect(frame).toContain("event: reconnect\n");
+      expect(frame).toContain('data: {"reason":"server_shutdown"}\n\n');
+      const match = frame.match(/retry: (\d+)\n/);
+      expect(match).not.toBeNull();
+      return Number(match?.[1]);
+    });
+
+    for (const retryMs of parsedRetries) {
+      expect(retryMs).toBeGreaterThanOrEqual(1_500);
+      expect(retryMs).toBeLessThanOrEqual(4_500);
+    }
+    expect(new Set(parsedRetries).size).toBe(5);
+
+    // High base + jitter stays clamped to 30_000ms
+    const clampedRegistry = new SseStreamRegistry({
+      keepaliveIntervalMs: 0,
+      reconnectRetryMs: 29_000,
+      reconnectRetryJitterMs: 10_000,
+    });
+    let clampedFrame = "";
+    const clampedStream = {
+      requestId: "req-clamped",
+      ipKey: "198.51.100.99",
+      ipHash: "hash-clamped",
+      path: "/api/room/stream",
+      res: { writableEnded: false, destroyed: false, writableLength: 0 } as never,
+      write: () => true,
+      closeDeadSocket: () => {},
+      closeForShutdown: (reconnectFrame: string) => {
+        clampedFrame = reconnectFrame;
+        clampedRegistry.unregister(clampedStream);
+      },
+    };
+    clampedRegistry.register(clampedStream);
+    clampedRegistry.closeAllForShutdown("SIGTERM");
+    const clampedRetry = Number(clampedFrame.match(/retry: (\d+)\n/)?.[1]);
+    expect(clampedRetry).toBeLessThanOrEqual(30_000);
+  });
+
+  it("drains active host and client room streams on SIGTERM with event: reconnect + jittered retry frames before EOF and exact closedStreams count", async () => {
+    const distDir = createFixtureDist();
+    tempDirs.push(distDir);
+    const serverRecords: ServerLogRecord[] = [];
+    setServerLogSinkForTests((_line, rec) => serverRecords.push(rec));
+
+    let randomCalls = 0;
+    vi.spyOn(Math, "random").mockImplementation(() => {
+      randomCalls += 1;
+      return randomCalls === 1 ? 0.1 : 0.85;
+    });
+
+    let draining = false;
+    const registry = new SseStreamRegistry({
+      keepaliveIntervalMs: 60_000,
+      reconnectRetryMs: 1_500,
+      reconnectRetryJitterMs: 3_000,
+    });
+
+    const started = await startTestServer({
+      distDir,
+      isDraining: () => draining,
+      sseStreamRegistry: registry,
+    });
+    activeServer = started.server;
+
+    const fakeProcess = new EventEmitter();
+    const exitSpy = vi.fn();
+    const lifecycle = registerServerLifecycle(started.server, {
+      processTarget: fakeProcess,
+      shutdownTimeoutMs: 5_000,
+      exit: exitSpy,
+      onDrainingChange: (next) => {
+        draining = next;
+      },
+    });
+
+    try {
+      const hostToken = "host_shutdown_tok";
+      const openRes = await fetch(`${started.baseUrl}/api/room`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "host_open", code: "SHT01", hostToken }),
+      });
+      expect(openRes.status).toBe(200);
+
+      const joinRes = await fetch(`${started.baseUrl}/api/room`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "client_send",
+          code: "SHT01",
+          senderId: "s_sht1",
+          payload: { type: "JOIN", playerId: "p_sht1", nickname: "Alice" },
+        }),
+      });
+      expect(joinRes.status).toBe(200);
+      const joinData = (await joinRes.json()) as { clientToken: string };
+
+      const openRoomStream = (payload: Record<string, unknown>, forwardedFor: string) =>
+        new Promise<{ closed: Promise<string> }>((resolveStream, rejectStream) => {
+          let buffer = "";
+          let resolved = false;
+          let resolveClosed!: (text: string) => void;
+          const closed = new Promise<string>((r) => {
+            resolveClosed = r;
+          });
+          const body = JSON.stringify(payload);
+          const req = httpRequest(
+            {
+              hostname: "127.0.0.1",
+              port: started.port,
+              path: "/api/room/stream",
+              method: "POST",
+              headers: {
+                "Content-Type": "application/json",
+                "Content-Length": String(Buffer.byteLength(body)),
+                "X-Forwarded-For": forwardedFor,
+              },
+            },
+            (res) => {
+              res.setEncoding("utf8");
+              res.on("data", (chunk: string) => {
+                buffer += chunk;
+                if (!resolved && buffer.includes("event: connected")) {
+                  resolved = true;
+                  resolveStream({ closed });
+                }
+              });
+              res.on("end", () => resolveClosed(buffer));
+            },
+          );
+          req.on("error", rejectStream);
+          req.end(body);
+        });
+
+      const [hostStream, clientStream] = await Promise.all([
+        openRoomStream({ role: "host", code: "SHT01", hostToken }, "203.0.113.41"),
+        openRoomStream(
+          { role: "client", code: "SHT01", senderId: "s_sht1", clientToken: joinData.clientToken },
+          "203.0.113.42",
+        ),
+      ]);
+      expect(registry.activeCount).toBe(2);
+
+      fakeProcess.emit("SIGTERM");
+
+      const [hostBody, clientBody] = await Promise.all([hostStream.closed, clientStream.closed]);
+      await vi.waitFor(() => {
+        expect(exitSpy).toHaveBeenCalledWith(0);
+      });
+
+      expect(registry.activeCount).toBe(0);
+      const retries: number[] = [];
+      for (const body of [hostBody, clientBody]) {
+        expect(body).toContain("event: reconnect\n");
+        expect(body).toContain('data: {"reason":"server_shutdown"}\n\n');
+        const match = body.match(/retry: (\d+)\n/);
+        expect(match).not.toBeNull();
+        const retryMs = Number(match?.[1]);
+        expect(retryMs).toBeGreaterThanOrEqual(1_500);
+        expect(retryMs).toBeLessThanOrEqual(4_500);
+        retries.push(retryMs);
+      }
+      expect(retries[0]).not.toBe(retries[1]);
+
+      expect(
+        serverRecords.some(
+          (r) =>
+            r.event === "server.shutdown" &&
+            "timedOut" in r &&
+            r.timedOut === false &&
+            r.exitCode === 0 &&
+            r.closedStreams === 2,
+        ),
+      ).toBe(true);
+    } finally {
+      lifecycle.dispose();
+      activeServer = null;
     }
   });
 });

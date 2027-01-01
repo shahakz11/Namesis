@@ -105,7 +105,6 @@ export function registerServerLifecycle(
     }
 
     setDraining(true);
-    serverStreamManagers.get(server)?.closeAll();
     const signal = reason === "SIGTERM" || reason === "SIGINT" ? reason : undefined;
     const startLevel: ActiveLogLevel = exitCode === 0 ? "info" : "error";
     serverLogger.emit({
@@ -208,6 +207,7 @@ export function registerServerLifecycle(
 
       if (!server.listening) {
         closedStreams = activeStreamRegistry?.closeAllForShutdown(reason) ?? 0;
+        serverStreamManagers.get(server)?.closeAll();
         closeStoreAndFinalize(exitCode);
         return;
       }
@@ -222,6 +222,7 @@ export function registerServerLifecycle(
         closeStoreAndFinalize(closeErr ? 1 : exitCode, closeErr ?? undefined);
       });
       closedStreams = activeStreamRegistry?.closeAllForShutdown(reason) ?? 0;
+      serverStreamManagers.get(server)?.closeAll();
       server.closeIdleConnections?.();
     });
 

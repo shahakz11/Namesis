@@ -33,10 +33,12 @@ import {
   privacyNoticeModalLoader,
   statsBackupModalLoader,
 } from "../loaders/componentLoaders";
+import type { NameExplorerModalHandle } from "../modals/nameExplorerModal";
 import type { ModalRoundTimerSource } from "../modals/roundTimerSubbar";
 import type { PwaInstallController } from "../pwaInstall";
 import type { ActiveRoundTimerState } from "../sessionTypes";
 import type { ShortcutsContext } from "./headerBar";
+import type { OfflinePackReadinessByCountry } from "./offlinePack";
 
 interface OpenDeferredModalOptions<T> {
   loader: LazyModuleLoader<T>;
@@ -72,6 +74,9 @@ export interface ModalLaunchersDeps {
   getActiveRoundTimerState?: () => ActiveRoundTimerState | null;
   pauseSoloRoundForModal?: () => boolean;
   resumeSoloRoundFromModal?: () => boolean;
+  isOffline?: () => boolean;
+  getOfflinePackReadiness?: () => OfflinePackReadinessByCountry;
+  onCountryDatasetLoaded?: () => void;
 }
 
 interface OpenNameExplorerModalOptions {
@@ -115,6 +120,10 @@ export interface ModalLaunchersController {
   ) => void;
   openStatsBackupModal: (options?: { returnToDailyHubCountry?: GameCountry }) => void;
   openDailyHubModalForCountry: (country?: GameCountry, initialTab?: "stats" | "archive") => void;
+  syncOfflineStatus: (status: {
+    offline?: boolean;
+    readiness?: OfflinePackReadinessByCountry;
+  }) => void;
   dispose: () => void;
 }
 
@@ -383,6 +392,8 @@ export function createModalLaunchers(deps: ModalLaunchersDeps): ModalLaunchersCo
     openShortcutsModalForCurrentContext();
   };
 
+  let activeNameExplorerModal: NameExplorerModalHandle | null = null;
+
   const openNameExplorerModal = (options?: OpenNameExplorerModalOptions): void => {
     if (!(deps.isOnHomeScreen?.() ?? true)) return;
     let currentCountry: GameCountry = options?.country ?? deps.getActiveCountry();
@@ -392,17 +403,23 @@ export function createModalLaunchers(deps: ModalLaunchersDeps): ModalLaunchersCo
     openDeferredModal({
       loader: nameExplorerModalLoader,
       guard: () => deps.isOnHomeScreen?.() ?? true,
-      open: (mod) =>
-        mod.openNameExplorerModal(modalRoot, {
+      open: (mod) => {
+        const explorer = mod.openNameExplorerModal(modalRoot, {
           country: currentCountry,
           initialName: currentName ?? undefined,
           shareUrl: baseShareUrl,
+          isOffline: deps.isOffline?.(),
+          offlinePackReadiness: deps.getOfflinePackReadiness?.(),
+          onDatasetLoaded: () => deps.onCountryDatasetLoaded?.(),
           onNotify: showToast,
           onStateChange: (state) => {
             currentCountry = state.country;
             currentName = state.selectedName;
           },
           onClose: ({ programmatic }) => {
+            if (activeNameExplorerModal === explorer) {
+              activeNameExplorerModal = null;
+            }
             clearActiveModalState();
             if (
               !programmatic &&
@@ -418,7 +435,10 @@ export function createModalLaunchers(deps: ModalLaunchersDeps): ModalLaunchersCo
               });
             }
           },
-        }),
+        });
+        activeNameExplorerModal = explorer;
+        return explorer;
+      },
       reopenForLocale: () =>
         openNameExplorerModal({
           country: currentCountry,
@@ -573,6 +593,7 @@ export function createModalLaunchers(deps: ModalLaunchersDeps): ModalLaunchersCo
     activeModal?.close();
     activeModal = null;
     activeHostShortcutsModal = null;
+    activeNameExplorerModal = null;
     reopenActiveModalForLocale = null;
   };
 
@@ -603,6 +624,9 @@ export function createModalLaunchers(deps: ModalLaunchersDeps): ModalLaunchersCo
     openTodayDailySummaryModal,
     openStatsBackupModal,
     openDailyHubModalForCountry,
+    syncOfflineStatus: (status) => {
+      activeNameExplorerModal?.setOfflineStatus(status);
+    },
     dispose,
   };
 }

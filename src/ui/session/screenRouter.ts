@@ -741,12 +741,8 @@ export function createScreenRouter(deps: ScreenRouterDeps) {
             ? (pid) => rerollPlayerNicknameInRoom(pid)
             : undefined,
           onTransferHost: (pid) => handleManualHostTransfer(pid),
-          onUnblockPlayer: (pid) => {
-            unblockPlayerFromRoom(pid);
-          },
-          onUnblockAllPlayers: () => {
-            unblockAllPlayersFromRoom();
-          },
+          onUnblockPlayer: (pid) => unblockPlayerFromRoom(pid),
+          onUnblockAllPlayers: () => unblockAllPlayersFromRoom(),
           onToggleRoomLock: () => toggleRoomLock(),
           onToggleHideRoomCode: () => toggleHideRoomCode(),
           onStartGame: () => startRound(),
@@ -777,6 +773,8 @@ export function createScreenRouter(deps: ScreenRouterDeps) {
           initialPresetName: state.activeLobbyPresetName || undefined,
           relayFailoverActive: isRelayFailoverActive(),
           hideRoomCode: getHideRoomCode(),
+          isOffline: services.connectivity.isOffline(),
+          offlinePackReadiness: services.getOfflinePackReadiness?.(),
         },
       );
       ctx.finishRoomMount(
