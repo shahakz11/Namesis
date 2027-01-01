@@ -9,8 +9,10 @@ import {
   createSseBackpressureGuard,
   destroySseResponse,
   endSseResponse,
+  formatShutdownReconnectFrame,
   formatSseEventFrame,
   normalizeMaxBufferedBytes,
+  resolveSseRegistryConfig,
   sanitizeSseFieldLine,
 } from "./roomStreamHelpers.js";
 import { sanitizeLoggedPath, serverLogger } from "./serverLogger.js";
@@ -26,10 +28,6 @@ const DEFAULT_REQUEST_PORT = Number(process.env["PORT"]) || 8080;
 export const DEFAULT_MAX_BODY_BYTES = 16 * 1024; // 16 KiB
 export const DEFAULT_API_COMPRESSION_THRESHOLD_BYTES = 1024;
 
-const DEFAULT_SSE_MAX_GLOBAL_STREAMS = 200;
-const DEFAULT_SSE_MAX_PER_IP_STREAMS = 8;
-const DEFAULT_SSE_KEEPALIVE_INTERVAL_MS = 25_000;
-const DEFAULT_SSE_RECONNECT_RETRY_MS = 1_500;
 const SSE_KEEPALIVE_FRAME = ": keepalive\n\n";
 
 export function applySecurityHeaders(res: ServerResponse): void {
@@ -390,6 +388,7 @@ interface SseStreamRegistryOptions {
   readonly maxPerIpStreams?: number;
   readonly keepaliveIntervalMs?: number;
   readonly reconnectRetryMs?: number;
+  readonly reconnectRetryJitterMs?: number;
   readonly maxBufferedBytes?: number;
 }
 
@@ -440,26 +439,17 @@ export class SseStreamRegistry {
   readonly maxPerIpStreams: number;
   readonly keepaliveIntervalMs: number;
   readonly reconnectRetryMs: number;
+  readonly reconnectRetryJitterMs: number;
   readonly maxBufferedBytes: number;
 
   constructor(options?: SseStreamRegistryOptions) {
-    this.maxGlobalStreams = Math.max(
-      1,
-      Math.trunc(options?.maxGlobalStreams ?? DEFAULT_SSE_MAX_GLOBAL_STREAMS),
-    );
-    this.maxPerIpStreams = Math.max(
-      1,
-      Math.trunc(options?.maxPerIpStreams ?? DEFAULT_SSE_MAX_PER_IP_STREAMS),
-    );
-    this.keepaliveIntervalMs = Math.max(
-      0,
-      Math.trunc(options?.keepaliveIntervalMs ?? DEFAULT_SSE_KEEPALIVE_INTERVAL_MS),
-    );
-    this.reconnectRetryMs = Math.max(
-      0,
-      Math.trunc(options?.reconnectRetryMs ?? DEFAULT_SSE_RECONNECT_RETRY_MS),
-    );
-    this.maxBufferedBytes = normalizeMaxBufferedBytes(options?.maxBufferedBytes);
+    const cfg = resolveSseRegistryConfig(options);
+    this.maxGlobalStreams = cfg.maxGlobalStreams;
+    this.maxPerIpStreams = cfg.maxPerIpStreams;
+    this.keepaliveIntervalMs = cfg.keepaliveIntervalMs;
+    this.reconnectRetryMs = cfg.reconnectRetryMs;
+    this.reconnectRetryJitterMs = cfg.reconnectRetryJitterMs;
+    this.maxBufferedBytes = cfg.maxBufferedBytes;
   }
 
   get activeCount(): number {
@@ -545,15 +535,12 @@ export class SseStreamRegistry {
   closeAllForShutdown(reason = "SIGTERM"): number {
     this.stopKeepaliveTimer();
     const snapshot = [...this.activeStreams];
-    if (snapshot.length === 0) {
-      return 0;
-    }
-    const reconnectFrame = formatSseEventFrame(
-      "reconnect",
-      { reason: "server_shutdown" },
-      { retryMs: this.reconnectRetryMs },
-    );
+    if (snapshot.length === 0) return 0;
     for (const stream of snapshot) {
+      const reconnectFrame = formatShutdownReconnectFrame(
+        this.reconnectRetryMs,
+        this.reconnectRetryJitterMs,
+      );
       stream.closeForShutdown(reconnectFrame, reason);
     }
     return snapshot.length;

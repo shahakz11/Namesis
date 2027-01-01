@@ -990,28 +990,25 @@ export function createHostRelayChannel(deps: HostRelayChannelDeps) {
           }
           return;
         }
-        case "presence": {
-          const presence =
-            data["presence"] && typeof data["presence"] === "object"
-              ? (data["presence"] as Record<string, number>)
-              : undefined;
-          if (presence) {
-            processRelayPresence(presence, Date.now());
+        case "presence":
+          if (data["presence"] && typeof data["presence"] === "object") {
+            processRelayPresence(data["presence"] as Record<string, number>, Date.now());
           }
           return;
-        }
-        case "host_superseded": {
-          const hostEpoch =
+        case "host_superseded":
+          handleHostSuperseded(
             typeof data["hostEpoch"] === "number" && Number.isFinite(data["hostEpoch"])
               ? data["hostEpoch"]
-              : undefined;
-          handleHostSuperseded(hostEpoch, { httpStatus: 403 });
+              : undefined,
+            { httpStatus: 403 },
+          );
           return;
-        }
-        case "room_closed": {
+        case "reconnect":
+          relayConsecutiveErrors = 0;
+          return;
+        case "room_closed":
           handleRelayPollFailure(410, { httpStatus: 410, errorCode: "ROOM_CLOSED" });
           return;
-        }
         default:
           return;
       }

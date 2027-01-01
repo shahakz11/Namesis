@@ -185,8 +185,7 @@ export function createClientRelayChannel(deps: ClientRelayChannelDeps) {
       }
     },
     onEvent: (eventName, rawData) => {
-      if (deps.isInactive() || !relayMode || !rawData) return;
-      if (typeof rawData !== "object") return;
+      if (deps.isInactive() || !relayMode || !rawData || typeof rawData !== "object") return;
       const data = rawData as Record<string, unknown>;
       relayConsecutiveErrors = 0;
 
@@ -279,10 +278,11 @@ export function createClientRelayChannel(deps: ClientRelayChannelDeps) {
           });
           return;
         }
-        case "room_closed": {
+        case "reconnect":
+          return;
+        case "room_closed":
           deps.onRoomClosed({ httpStatus: 410 });
           return;
-        }
         default:
           return;
       }
