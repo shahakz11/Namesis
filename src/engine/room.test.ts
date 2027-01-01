@@ -7,6 +7,7 @@ import {
   isValidRoomState,
 } from "@/types";
 import {
+  areAllActiveHumansSubmitted,
   areAllActiveSubmitted,
   createRoomState,
   disambiguateNickname,
@@ -380,6 +381,54 @@ describe("room", () => {
       room.submissions[1] = {};
       expect(areAllActiveSubmitted(room)).toBe(false);
     });
+
+    it("excludes AFK-benched players from areAllActiveSubmitted and areAllActiveHumansSubmitted", () => {
+      const room = createRoomState("K7P2M");
+      room.round = 2;
+      room.players = {
+        p1: makePlayer({ id: "p1", nickname: "Maya" }),
+        p2: makePlayer({
+          id: "p2",
+          nickname: "Dan",
+          isAfkBenched: true,
+          consecutiveMissedRounds: 2,
+        }),
+        bot1: makePlayer({ id: "bot_1", nickname: "Bot", isBot: true }),
+      };
+
+      expect(areAllActiveHumansSubmitted(room)).toBe(false);
+      expect(areAllActiveSubmitted(room)).toBe(false);
+
+      room.submissions[2] = {
+        p1: { playerId: "p1", rawName: "נועה", normalizedName: "נועה", submittedAt: 10 },
+      };
+      expect(areAllActiveHumansSubmitted(room)).toBe(true);
+      expect(areAllActiveSubmitted(room)).toBe(false);
+
+      room.submissions[2]["bot_1"] = {
+        playerId: "bot_1",
+        rawName: "תמר",
+        normalizedName: "תמר",
+        submittedAt: 12,
+      };
+      expect(areAllActiveSubmitted(room)).toBe(true);
+    });
+
+    it("returns false when every connected human player is AFK-benched (prevents zero-submission instant-skip)", () => {
+      const room = createRoomState("K7P2M");
+      room.round = 3;
+      room.players = {
+        p1: makePlayer({ id: "p1", nickname: "Maya", isAfkBenched: true }),
+        p2: makePlayer({ id: "p2", nickname: "Dan", isAfkBenched: true }),
+        bot1: makePlayer({ id: "bot_1", nickname: "Bot", isBot: true }),
+      };
+      room.submissions[3] = {
+        bot_1: { playerId: "bot_1", rawName: "תמר", normalizedName: "תמר", submittedAt: 10 },
+      };
+
+      expect(areAllActiveHumansSubmitted(room)).toBe(false);
+      expect(areAllActiveSubmitted(room)).toBe(false);
+    });
   });
 
   describe("prototype-key protection", () => {
@@ -583,6 +632,53 @@ describe("room", () => {
           accepted: false,
           spectatorCount: -1,
         }),
+      ).toBe(false);
+    });
+
+    it("validates optional consecutiveMissedRounds and isAfkBenched on players in isValidRoomState and RETURN_FROM_AFK client messages", () => {
+      const room = createRoomState("AFK12");
+      room.players = {
+        p1: makePlayer({
+          id: "p1",
+          nickname: "Dan",
+          consecutiveMissedRounds: 2,
+          isAfkBenched: true,
+        }),
+      };
+      expect(isValidRoomState(room)).toBe(true);
+
+      const badCountRoom = createRoomState("AFK12");
+      badCountRoom.players = {
+        p1: {
+          ...makePlayer({ id: "p1", nickname: "Dan" }),
+          consecutiveMissedRounds: -1,
+        },
+      };
+      expect(isValidRoomState(badCountRoom)).toBe(false);
+
+      const badFloatRoom = createRoomState("AFK12");
+      badFloatRoom.players = {
+        p1: {
+          ...makePlayer({ id: "p1", nickname: "Dan" }),
+          consecutiveMissedRounds: 1.5,
+        },
+      };
+      expect(isValidRoomState(badFloatRoom)).toBe(false);
+
+      const badBoolRoom = createRoomState("AFK12");
+      badBoolRoom.players = {
+        p1: {
+          ...makePlayer({ id: "p1", nickname: "Dan" }),
+          isAfkBenched: "yes" as unknown as boolean,
+        },
+      };
+      expect(isValidRoomState(badBoolRoom)).toBe(false);
+
+      expect(isValidClientMessage({ type: "RETURN_FROM_AFK", playerId: "p_dan" })).toBe(true);
+      expect(isValidClientMessage({ type: "RETURN_FROM_AFK", playerId: "host_ABC" })).toBe(false);
+      expect(isValidClientMessage({ type: "RETURN_FROM_AFK", playerId: "bot_1" })).toBe(false);
+      expect(
+        isValidClientMessage({ type: "RETURN_FROM_AFK", playerId: "p_dan", extra: true }),
       ).toBe(false);
     });
   });
