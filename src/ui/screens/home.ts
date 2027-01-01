@@ -24,6 +24,7 @@ import {
 } from "@/types";
 import { announcePolite } from "../announcer";
 import {
+  createCompactCountryPickerShell,
   createInlineCountryPicker,
   type InlineCountryPickerView,
 } from "../components/countryPickerInline";
@@ -243,16 +244,33 @@ export function createHomeScreen(
     onChange: selectCountry,
   };
   let countryPicker: InlineCountryPickerView<GameCountry> =
-    createInlineCountryPicker(countryPickerOptions);
+    GAME_COUNTRIES.length >= 3
+      ? createCompactCountryPickerShell(countryPickerOptions)
+      : createInlineCountryPicker(countryPickerOptions);
   syncHomeCountryUi();
   const countrySelector = countryPicker.element;
   if (GAME_COUNTRIES.length >= 3) {
-    void import("../components/countryPicker").then(({ createCountryPicker }) => {
-      if (disposed) return;
-      const next = createCountryPicker({ ...countryPickerOptions, selected: activeCountry });
-      countryPicker.element.replaceWith(next.element);
-      countryPicker = next;
-    });
+    void import("../components/countryPicker")
+      .then(({ createCountryPicker }) => {
+        if (disposed) return;
+        const wasOpen = countryPicker.isOpen?.() ?? false;
+        const hadFocus =
+          typeof document !== "undefined" &&
+          document.activeElement instanceof Node &&
+          countryPicker.element.contains(document.activeElement);
+        const next = createCountryPicker({ ...countryPickerOptions, selected: activeCountry });
+        countryPicker.element.replaceWith(next.element);
+        countryPicker.dispose?.();
+        countryPicker = next;
+        if (wasOpen) {
+          next.open();
+        } else if (hadFocus) {
+          next.getFocusTarget()?.focus({ preventScroll: true });
+        }
+      })
+      .catch(() => {
+        // benign-catch: keep interactive compact country picker shell when chunk load fails offline
+      });
   }
 
   const homeExploreNamesBtn = el(

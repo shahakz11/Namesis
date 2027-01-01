@@ -44,6 +44,7 @@ import {
 import { type CountryCode, DEFAULT_COUNTRY_CODE, type UiLocale } from "@/types";
 import { formatDailyCareerShareSummary, normalizeShareUrl } from "@/ui/share/shareSummary";
 import { announcePolite } from "../announcer";
+import { createAccessibleTablist } from "../components/accessibleTablist";
 import { createDailyRarityGrid } from "../components/dailyRarityGrid";
 import {
   appendChildren,
@@ -1626,74 +1627,34 @@ export function openDailyHubModal(
     });
 
   // --- Segmented Tab Bar ---
-  const statsTabBtn = el(
-    "button",
-    {
-      id: "daily-hub-tab-stats",
-      attrs: {
-        type: "button",
-        role: "tab",
-        "aria-controls": "daily-hub-panel-stats",
-        "aria-selected": "true",
-        tabindex: "0",
-      },
-      on: {
-        click: () => setActiveTab("stats", false),
-      },
-    },
-    el("span", { text: t("modals.daily.tabStats") }),
-  );
+  const ACTIVE_TAB_CLASS =
+    "min-h-[44px] py-2 px-3 rounded-xl bg-gradient-to-r from-amber-500 to-amber-400 text-slate-950 font-extrabold text-xs shadow-md transition";
+  const INACTIVE_TAB_CLASS =
+    "min-h-[44px] py-2 px-3 rounded-xl bg-transparent hover:bg-white/5 text-slate-300 font-semibold text-xs transition";
 
-  const archiveTabBtn = el(
-    "button",
-    {
-      id: "daily-hub-tab-archive",
-      attrs: {
-        type: "button",
-        role: "tab",
-        "aria-controls": "daily-hub-panel-archive",
-        "aria-selected": "false",
-        tabindex: "-1",
+  const tabList = createAccessibleTablist<DailyHubTab>({
+    id: "daily-hub-tablist",
+    className: "grid grid-cols-2 gap-1.5 p-1 rounded-2xl bg-slate-900/85 border border-white/10",
+    ariaLabel: t("modals.daily.tabListAria"),
+    value: initialTab,
+    activeTabClass: ACTIVE_TAB_CLASS,
+    inactiveTabClass: INACTIVE_TAB_CLASS,
+    tabs: [
+      {
+        value: "stats",
+        id: "daily-hub-tab-stats",
+        panel: statsPanel,
+        content: [el("span", { text: t("modals.daily.tabStats") })],
       },
-      on: {
-        click: () => setActiveTab("archive", false),
+      {
+        value: "archive",
+        id: "daily-hub-tab-archive",
+        panel: archivePanel,
+        content: [el("span", { text: t("modals.daily.tabArchive") })],
       },
-    },
-    el("span", { text: t("modals.daily.tabArchive") }),
-  );
-
-  const tabList = el(
-    "div",
-    {
-      id: "daily-hub-tablist",
-      className: "grid grid-cols-2 gap-1.5 p-1 rounded-2xl bg-slate-900/85 border border-white/10",
-      attrs: {
-        role: "tablist",
-        "aria-label": t("modals.daily.tabListAria"),
-      },
-      on: {
-        keydown: (ev) => {
-          if (
-            ev.key === "ArrowLeft" ||
-            ev.key === "ArrowRight" ||
-            ev.key === "Home" ||
-            ev.key === "End"
-          ) {
-            ev.preventDefault();
-            if (ev.key === "Home") {
-              setActiveTab("stats", true);
-            } else if (ev.key === "End") {
-              setActiveTab("archive", true);
-            } else {
-              setActiveTab(activeTab === "stats" ? "archive" : "stats", true);
-            }
-          }
-        },
-      },
-    },
-    statsTabBtn,
-    archiveTabBtn,
-  );
+    ],
+    onChange: (nextTab) => syncTabState(nextTab),
+  });
 
   // --- Footer Strip ---
   const footerHintEl = el("p", {
@@ -1733,26 +1694,11 @@ export function openDailyHubModal(
 
   const footer = el("div", { className: "w-full" }, statsFooterStrip, selectedDayBar);
 
-  const ACTIVE_TAB_CLASS =
-    "min-h-[44px] py-2 px-3 rounded-xl bg-gradient-to-r from-amber-500 to-amber-400 text-slate-950 font-extrabold text-xs shadow-md transition";
-  const INACTIVE_TAB_CLASS =
-    "min-h-[44px] py-2 px-3 rounded-xl bg-transparent hover:bg-white/5 text-slate-300 font-semibold text-xs transition";
-
-  const setActiveTab = (nextTab: DailyHubTab, moveFocus: boolean): void => {
+  const syncTabState = (nextTab: DailyHubTab): void => {
     activeTab = nextTab;
     onTabChange?.(nextTab);
     const isStats = nextTab === "stats";
 
-    statsTabBtn.className = isStats ? ACTIVE_TAB_CLASS : INACTIVE_TAB_CLASS;
-    statsTabBtn.setAttribute("aria-selected", String(isStats));
-    statsTabBtn.tabIndex = isStats ? 0 : -1;
-
-    archiveTabBtn.className = !isStats ? ACTIVE_TAB_CLASS : INACTIVE_TAB_CLASS;
-    archiveTabBtn.setAttribute("aria-selected", String(!isStats));
-    archiveTabBtn.tabIndex = !isStats ? 0 : -1;
-
-    statsPanel.hidden = !isStats;
-    archivePanel.hidden = isStats;
     if (archiveNavBar) {
       archiveNavBar.hidden = isStats;
     }
@@ -1787,10 +1733,11 @@ export function openDailyHubModal(
       );
       scrollBodyEl?.dispatchEvent(new Event("scroll"));
     }
+  };
 
-    if (moveFocus) {
-      (isStats ? statsTabBtn : archiveTabBtn).focus();
-    }
+  const setActiveTab = (nextTab: DailyHubTab, moveFocus: boolean): void => {
+    tabList.setValue(nextTab, { focus: moveFocus });
+    syncTabState(nextTab);
   };
 
   setActiveTab(initialTab, false);
@@ -1822,13 +1769,13 @@ export function openDailyHubModal(
       },
       icon(Calendar, "w-4 h-4 sm:w-5 sm:h-5"),
     ),
-    headerSubbar: tabList,
+    headerSubbar: tabList.element,
     pinnedControls,
     body,
     footer,
     closeLabel: t("modals.daily.closeHubAria"),
     maxWidthClass: "max-w-lg",
-    initialFocus: initialTab === "archive" ? archiveTabBtn : statsTabBtn,
+    initialFocus: tabList.buttons.get(initialTab),
     onClose: () => {
       shareRow?.dispose();
       onClose?.();

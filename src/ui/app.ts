@@ -89,10 +89,10 @@ import { createHomeScreen, type HomeScreenView } from "./screens/home";
 import type { AppShellContext, HomeErrorDescriptor, SessionController } from "./sessionController";
 import type { HomeJoinErrorField } from "./sessionTypes";
 import { createAudioPopover } from "./shell/audioPopover";
+import { createDeferredIdlePrefetchController } from "./shell/deferredIdlePrefetch";
+import { createDeferredModalLaunchers } from "./shell/deferredModalLaunchers";
 import { createHeaderBar } from "./shell/headerBar";
-import { createIdlePrefetchController } from "./shell/idlePrefetch";
 import { createLazySoundController } from "./shell/lazySoundController";
-import { createModalLaunchers } from "./shell/modalLaunchers";
 import type { OfflinePackReadinessByCountry } from "./shell/offlinePack";
 import { isSaveDataEnabled } from "./shell/saveData";
 import {
@@ -323,7 +323,7 @@ export function mountNamesisApp(
       });
   };
 
-  const idlePrefetch = createIdlePrefetchController({
+  const idlePrefetch = createDeferredIdlePrefetchController({
     isDisposed: () => disposed,
     getSelectedHomeCountry: () => selectedHomeCountry,
     isOnline: () => connectivity.isOnline(),
@@ -420,7 +420,7 @@ export function mountNamesisApp(
       sessionController?.handleGlobalKeyDown(ev, target, isEditableTarget),
   });
 
-  const modalLaunchers = createModalLaunchers({
+  const modalLaunchers = createDeferredModalLaunchers({
     modalRoot,
     sound,
     pwaInstall,

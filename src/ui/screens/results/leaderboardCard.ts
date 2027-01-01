@@ -8,6 +8,7 @@ import { getCountryCalibration } from "@/engine/calibration";
 import { rankLeaderboard, rankTeamLeaderboard } from "@/engine/scoring";
 import { t } from "@/i18n";
 import { getOwnRecordValue, type RoomState } from "@/types";
+import { createAccessibleTablist } from "../../components/accessibleTablist";
 import { createPlayerAvatarBadge } from "../../components/avatarBadge";
 import {
   createKickConfirmationController,
@@ -51,81 +52,49 @@ export function createLeaderboardCard(options: LeaderboardCardOptions): Leaderbo
   const canHostTransfer = Boolean(options.canHostTransfer && options.onTransferHost);
 
   const leaderboardList = el("ol", { className: "space-y-2" });
+  const leaderboardPanel = el("div", { id: "results-standings-panel" }, leaderboardList);
   let latestRoom = options.initialRoom;
   let lastLeaderboardSignature: string | null = null;
   const hasTeams = (room: RoomState): boolean =>
     room.settings.teamMode === true && Boolean(room.teams && Object.keys(room.teams).length > 0);
-  let activeTab: "team" | "individual" = hasTeams(options.initialRoom) ? "team" : "individual";
+  const initialHasTeams = hasTeams(options.initialRoom);
+  let activeTab: "team" | "individual" = initialHasTeams ? "team" : "individual";
 
   const headingEl = el("h2", {
     className: "text-lg font-black text-white",
     text: activeTab === "team" ? t("results.teamCumulativeTitle") : t("results.cumulativeTitle"),
   });
 
-  const tabBtnClass = (selected: boolean): string =>
-    selected
-      ? "min-h-[36px] px-3 rounded-xl bg-amber-400 text-slate-950 font-black text-xs inline-flex items-center gap-1.5 transition"
-      : "min-h-[36px] px-3 rounded-xl bg-slate-900/80 hover:bg-slate-800 border border-slate-700/80 text-slate-200 font-bold text-xs inline-flex items-center gap-1.5 transition";
-
-  const teamTabBtn = el(
-    "button",
-    {
-      id: "btn-results-tab-team",
-      className: tabBtnClass(activeTab === "team"),
-      attrs: {
-        type: "button",
-        role: "tab",
-        "aria-selected": String(activeTab === "team"),
+  const standingsTabs = createAccessibleTablist<"team" | "individual">({
+    id: "results-standings-tabs",
+    className: "inline-flex items-center gap-1.5",
+    ariaLabel: t("results.standingsTabAria"),
+    value: activeTab,
+    hidden: !initialHasTeams,
+    panel: leaderboardPanel,
+    panelActive: initialHasTeams,
+    activeTabClass:
+      "min-h-[36px] px-3 rounded-xl bg-amber-400 text-slate-950 font-black text-xs inline-flex items-center gap-1.5 transition",
+    inactiveTabClass:
+      "min-h-[36px] px-3 rounded-xl bg-slate-900/80 hover:bg-slate-800 border border-slate-700/80 text-slate-200 font-bold text-xs inline-flex items-center gap-1.5 transition",
+    tabs: [
+      {
+        value: "team",
+        id: "btn-results-tab-team",
+        content: [icon(Users, "w-3.5 h-3.5 shrink-0"), el("span", { text: t("results.teamTab") })],
       },
-      on: {
-        click: () => {
-          if (activeTab === "team") return;
-          activeTab = "team";
-          lastLeaderboardSignature = null;
-          renderLeaderboard(latestRoom);
-        },
+      {
+        value: "individual",
+        id: "btn-results-tab-individual",
+        content: [el("span", { text: t("results.individualTab") })],
       },
+    ],
+    onChange: (nextTab) => {
+      activeTab = nextTab;
+      lastLeaderboardSignature = null;
+      renderLeaderboard(latestRoom);
     },
-    icon(Users, "w-3.5 h-3.5 shrink-0"),
-    el("span", { text: t("results.teamTab") }),
-  );
-
-  const individualTabBtn = el(
-    "button",
-    {
-      id: "btn-results-tab-individual",
-      className: tabBtnClass(activeTab === "individual"),
-      attrs: {
-        type: "button",
-        role: "tab",
-        "aria-selected": String(activeTab === "individual"),
-      },
-      on: {
-        click: () => {
-          if (activeTab === "individual") return;
-          activeTab = "individual";
-          lastLeaderboardSignature = null;
-          renderLeaderboard(latestRoom);
-        },
-      },
-    },
-    el("span", { text: t("results.individualTab") }),
-  );
-
-  const tabList = el(
-    "div",
-    {
-      id: "results-standings-tabs",
-      className: "inline-flex items-center gap-1.5",
-      attrs: {
-        role: "tablist",
-        "aria-label": t("results.standingsTabAria"),
-        hidden: !hasTeams(options.initialRoom),
-      },
-    },
-    teamTabBtn,
-    individualTabBtn,
-  );
+  });
 
   const leaderboardCard = el(
     "section",
@@ -143,9 +112,9 @@ export function createLeaderboardCard(options: LeaderboardCardOptions): Leaderbo
         icon(Trophy, "w-5 h-5 text-amber-300"),
         headingEl,
       ),
-      tabList,
+      standingsTabs.element,
     ),
-    leaderboardList,
+    leaderboardPanel,
   );
 
   const transferConfirmController = createTransferHostConfirmationController({
@@ -198,11 +167,9 @@ export function createLeaderboardCard(options: LeaderboardCardOptions): Leaderbo
     if (!isTeamMode) {
       activeTab = "individual";
     }
-    tabList.hidden = !isTeamMode;
-    teamTabBtn.className = tabBtnClass(activeTab === "team");
-    teamTabBtn.setAttribute("aria-selected", String(activeTab === "team"));
-    individualTabBtn.className = tabBtnClass(activeTab === "individual");
-    individualTabBtn.setAttribute("aria-selected", String(activeTab === "individual"));
+    standingsTabs.element.hidden = !isTeamMode;
+    standingsTabs.setPanelActive(isTeamMode);
+    standingsTabs.setValue(activeTab);
     headingEl.textContent =
       isTeamMode && activeTab === "team"
         ? t("results.teamCumulativeTitle")

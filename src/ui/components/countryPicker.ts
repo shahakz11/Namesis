@@ -20,28 +20,12 @@ import {
   type CountryPickerVariant,
   type CountryPickerView,
   createInlineCountryPicker,
+  createInlineSvgIcon,
+  HOME_COMPACT_TRIGGER_CLASS,
   type InlineCountryPickerOptions,
 } from "./countryPickerInline";
 
 export type { CountryPickerOption };
-
-const SVG_NS = "http://www.w3.org/2000/svg";
-
-function createInlineSvgIcon(pathD: string, className: string): SVGSVGElement {
-  const svg = document.createElementNS(SVG_NS, "svg");
-  svg.setAttribute("viewBox", "0 0 24 24");
-  svg.setAttribute("fill", "none");
-  svg.setAttribute("stroke", "currentColor");
-  svg.setAttribute("stroke-width", "2.25");
-  svg.setAttribute("stroke-linecap", "round");
-  svg.setAttribute("stroke-linejoin", "round");
-  svg.setAttribute("aria-hidden", "true");
-  svg.setAttribute("class", className);
-  const path = document.createElementNS(SVG_NS, "path");
-  path.setAttribute("d", pathD);
-  svg.appendChild(path);
-  return svg;
-}
 
 interface CountryPickerOptions<TCode extends string = GameCountry>
   extends InlineCountryPickerOptions<TCode> {
@@ -50,7 +34,7 @@ interface CountryPickerOptions<TCode extends string = GameCountry>
 
 function getTriggerClass(variant: CountryPickerVariant): string {
   if (variant === "home") {
-    return "min-h-[44px] max-w-full px-4 rounded-2xl bg-slate-950/80 hover:bg-slate-900 border border-amber-400/45 hover:border-amber-300/70 text-slate-100 font-bold text-sm shadow-inner transition inline-flex items-center justify-between gap-2.5";
+    return HOME_COMPACT_TRIGGER_CLASS;
   }
   if (variant === "lobby-solo") {
     return "min-h-[44px] w-full px-3.5 rounded-2xl bg-slate-950/75 hover:bg-slate-900 border border-white/15 hover:border-amber-400/50 text-white font-bold text-xs sm:text-sm transition flex items-center justify-between gap-2";

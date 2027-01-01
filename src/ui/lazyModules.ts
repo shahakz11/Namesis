@@ -51,6 +51,8 @@ import {
   resultsScreenLoader,
 } from "./loaders/screenLoaders";
 import { sessionControllerLoader } from "./loaders/sessionLoaders";
+import { idlePrefetchLoader } from "./shell/deferredIdlePrefetch";
+import { modalLaunchersLoader } from "./shell/deferredModalLaunchers";
 
 interface DeferredModulesRegistry {
   lobby?: typeof import("./screens/lobby");
@@ -89,6 +91,8 @@ interface DeferredModulesRegistry {
   pwaInstall?: typeof import("./pwaInstall");
   swUpdate?: typeof import("./swUpdate");
   sessionController?: typeof import("./sessionController");
+  modalLaunchers?: typeof import("./shell/modalLaunchers");
+  idlePrefetch?: typeof import("./shell/idlePrefetch");
 }
 
 export function registerLoadedDeferredModules(registry: DeferredModulesRegistry): void {
@@ -146,6 +150,12 @@ export function registerLoadedDeferredModules(registry: DeferredModulesRegistry)
   if (registry.sessionController) {
     sessionControllerLoader.register(registry.sessionController);
   }
+  if (registry.modalLaunchers) {
+    modalLaunchersLoader.register(registry.modalLaunchers);
+  }
+  if (registry.idlePrefetch) {
+    idlePrefetchLoader.register(registry.idlePrefetch);
+  }
 }
 
 export function resetLoadedDeferredModules(): void {
@@ -186,4 +196,6 @@ export function resetLoadedDeferredModules(): void {
   pwaInstallLoader.reset();
   swUpdateLoader.reset();
   sessionControllerLoader.reset();
+  modalLaunchersLoader.reset();
+  idlePrefetchLoader.reset();
 }
