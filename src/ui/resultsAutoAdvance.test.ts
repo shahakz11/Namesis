@@ -4,63 +4,17 @@ import { resetI18nForTests, setLocale } from "@/i18n";
 import {
   isValidResultsAutoAdvanceSec,
   isValidRoomState,
-  type Player,
   type RoomState,
   type RoundResult,
   resolveResultsAutoAdvanceSec,
 } from "@/types";
+import { makePlayer } from "../../tests/helpers/roomFixtures";
 import type { NameInsights } from "../data/nameInsights";
 import { getActiveAnnouncerElement, mountAnnouncerScope } from "./announcer";
 import { mountNamesisApp } from "./app";
 import { nameInsightsDataLoader } from "./loaders/engineLoaders";
 import { createLobbyScreen } from "./screens/lobby";
 import { createResultsScreen } from "./screens/results";
-
-vi.mock("qrcode", () => ({
-  default: {
-    toDataURL: vi.fn(async () => "data:image/png;base64,MOCK_QR"),
-  },
-}));
-
-vi.mock("canvas-confetti", () => {
-  const confettiFn = Object.assign(
-    vi.fn(() => null),
-    { reset: vi.fn() },
-  );
-  const confettiMock = Object.assign(confettiFn, {
-    create: vi.fn(() => confettiFn),
-  });
-  return {
-    default: confettiMock,
-  };
-});
-
-// Keep BroadcastChannel E2E tests 100% hermetic (no real PeerJS WebSocket connections)
-vi.mock("peerjs", () => ({
-  default: class MockPeer {
-    readonly id: string;
-    destroyed = false;
-    disconnected = false;
-    constructor(idOrOptions?: string | Record<string, unknown>) {
-      this.id = typeof idOrOptions === "string" ? idOrOptions : "mock-peer";
-    }
-    on(): this {
-      return this;
-    }
-    connect() {
-      return {
-        open: false,
-        send: vi.fn(),
-        close: vi.fn(),
-        on: vi.fn(),
-      };
-    }
-    reconnect(): void {}
-    destroy(): void {
-      this.destroyed = true;
-    }
-  },
-}));
 
 const MOCK_INSIGHTS: Record<string, NameInsights> = {
   אדר: {
@@ -90,21 +44,6 @@ const MOCK_INSIGHTS: Record<string, NameInsights> = {
     ],
   },
 };
-
-function makePlayer(overrides: Partial<Player> & { id: string; nickname: string }): Player {
-  return {
-    score: 0,
-    isBot: false,
-    isHost: false,
-    connected: true,
-    joinedMidRound: false,
-    streak: 0,
-    validRounds: 0,
-    firstPlaceCount: 0,
-    bestRarityCount: null,
-    ...overrides,
-  };
-}
 
 function makeResultsRoom(overrides?: Partial<RoomState>): RoomState {
   const room = createRoomState("TV123", {
