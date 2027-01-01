@@ -38,6 +38,9 @@
     --namesis-muted-badge-surface: rgba(30, 41, 59, 0.9);
     --namesis-muted-badge-border: rgba(100, 116, 139, 0.7);
     --namesis-muted-badge-text: #cbd5e1;
+    --namesis-muted-control-surface: #131d31;
+    --namesis-muted-control-border: #334155;
+    --namesis-muted-card-surface: #0f172a;
   }
 
   html {
@@ -227,6 +230,17 @@
     background-color: var(--namesis-muted-badge-surface);
     border-color: var(--namesis-muted-badge-border);
     color: var(--namesis-muted-badge-text);
+  }
+
+  .namesis-muted-control-row {
+    background-color: var(--namesis-muted-control-surface);
+    border-color: var(--namesis-muted-control-border);
+    color: var(--namesis-muted-text-strong);
+  }
+
+  .namesis-muted-control-label,
+  .namesis-muted-control-value {
+    color: var(--namesis-muted-text-strong);
   }
 }
 
@@ -573,6 +587,12 @@ dialog#daily-hub-modal[open][data-active-tab="archive"] .namesis-dialog-scroll-b
   box-shadow:
     0 20px 50px -20px rgba(2, 6, 23, 0.78),
     inset 0 1px 0 rgba(255, 255, 255, 0.1);
+}
+
+.namesis-muted-card .glass-card {
+  background: var(--namesis-muted-card-surface);
+  border-color: var(--namesis-muted-border);
+  box-shadow: 0 12px 30px -18px rgba(2, 6, 23, 0.72);
 }
 
 .glass-card-highlight {

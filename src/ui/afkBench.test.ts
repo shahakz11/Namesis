@@ -93,7 +93,8 @@ describe("AFK auto-bench UI and round orchestration", () => {
 
     expect(awayBanner?.hidden).toBe(false);
     expect(awayDesc?.textContent).toContain("420");
-    expect(guessSlot?.classList.contains("opacity-60")).toBe(true);
+    expect(guessSlot?.classList.contains("namesis-muted-card")).toBe(true);
+    expect(guessSlot?.classList.contains("opacity-60")).toBe(false);
     expect(awayHelper?.hidden).toBe(false);
 
     // Denominator excludes benched Dan: 1 of 2 (Maya + Noam), not 1 of 3
@@ -119,6 +120,7 @@ describe("AFK auto-bench UI and round orchestration", () => {
     view.patchRoom(updatedRoom);
 
     expect(awayBanner?.hidden).toBe(true);
+    expect(guessSlot?.classList.contains("namesis-muted-card")).toBe(false);
     expect(guessSlot?.classList.contains("opacity-60")).toBe(false);
     expect(awayHelper?.hidden).toBe(true);
     expect(counter?.textContent).toBe("1 of 3 submitted");

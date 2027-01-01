@@ -354,11 +354,13 @@ describe("Floating Dual-Channel Audio Popover & Host/Solo Music Phase Wiring", (
       expect(musicSlider.disabled).toBe(false);
       expect(sfxSlider.disabled).toBe(false);
 
-      // Muted visual dimming on rows, labels, icons, and percentage readouts
-      expect(musicSlider.parentElement?.classList.contains("opacity-75")).toBe(true);
-      expect(sfxSlider.parentElement?.classList.contains("opacity-75")).toBe(true);
-      expect(musicPct.classList.contains("text-slate-400")).toBe(true);
-      expect(sfxPct.classList.contains("text-slate-400")).toBe(true);
+      // Muted styling uses shared opaque muted-active tokens instead of container opacity dimming
+      expect(musicSlider.parentElement?.classList.contains("namesis-muted-control-row")).toBe(true);
+      expect(sfxSlider.parentElement?.classList.contains("namesis-muted-control-row")).toBe(true);
+      expect(musicSlider.parentElement?.classList.contains("opacity-75")).toBe(false);
+      expect(sfxSlider.parentElement?.classList.contains("opacity-75")).toBe(false);
+      expect(musicPct.classList.contains("namesis-muted-control-value")).toBe(true);
+      expect(sfxPct.classList.contains("namesis-muted-control-value")).toBe(true);
 
       // Dragging Music slider to 0% while muted keeps global mute active
       musicSlider.value = "0";
@@ -375,6 +377,9 @@ describe("Floating Dual-Channel Audio Popover & Host/Solo Music Phase Wiring", (
       expect(muteBtn.dataset.muted).toBe("false");
       expect(muteAllBtn.getAttribute("aria-pressed")).toBe("false");
       expect(musicPct.textContent).toBe("55%");
+      expect(musicSlider.parentElement?.classList.contains("namesis-muted-control-row")).toBe(
+        false,
+      );
       expect(musicSlider.parentElement?.classList.contains("opacity-75")).toBe(false);
       expect(musicPct.classList.contains("text-amber-300")).toBe(true);
       expect(sfxPct.classList.contains("text-emerald-300")).toBe(true);
