@@ -1157,20 +1157,18 @@ export function createPlayerRoster(options: PlayerRosterOptions): PlayerRosterHa
 
           let teamHeaderLeft: HTMLElement;
           if (isEditingThisTeam) {
-            const commitTeamRename = (): void => {
-              const trimmed = teamRenameDraft.trim().slice(0, 20);
+            const finishTeamRename = (commit: boolean): void => {
+              const trimmed = commit ? teamRenameDraft.trim().slice(0, 20) : "";
               editingTeamId = null;
               teamRenameDraft = "";
-              if (trimmed.length > 0) {
-                onRenameTeam?.(team.id, trimmed);
-              }
+              if (trimmed.length > 0) onRenameTeam?.(team.id, trimmed);
               renderPlayerList(currentRoom);
+              playerList
+                .querySelector<HTMLButtonElement>(`[data-rename-team-id="${team.id}"]`)
+                ?.focus();
             };
-            const cancelTeamRename = (): void => {
-              editingTeamId = null;
-              teamRenameDraft = "";
-              renderPlayerList(currentRoom);
-            };
+            const commitTeamRename = (): void => finishTeamRename(true);
+            const cancelTeamRename = (): void => finishTeamRename(false);
             const renameInput = el("input", {
               id: `inp-rename-team-${team.id}`,
               className:

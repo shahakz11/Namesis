@@ -1134,7 +1134,7 @@ export default defineConfig({
             sideEffects: false,
           },
           {
-            test: /src[\\/]ui[\\/](?:dom|confetti|share[\\/]shareSummary)\.ts$/,
+            test: /src[\\/]ui[\\/](?:dom|domDeferred|confetti|share[\\/]shareSummary)\.ts$/,
             sideEffects: false,
           },
         ],

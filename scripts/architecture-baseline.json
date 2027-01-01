@@ -25,7 +25,7 @@
     "src/ui/screens/lobby.ts": 1062,
     "src/ui/screens/lobby/customRuleDrawer.ts": 1284,
     "src/ui/screens/lobby/hostSettingsPanel.ts": 913,
-    "src/ui/screens/lobby/playerRoster.ts": 1500,
+    "src/ui/screens/lobby/playerRoster.ts": 1498,
     "src/ui/screens/podium.ts": 1121,
     "src/ui/session/lifecycle.ts": 2322,
     "src/ui/session/roundOrchestrator.ts": 961,

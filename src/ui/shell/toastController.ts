@@ -9,8 +9,7 @@
 import { X } from "lucide";
 import { t } from "@/i18n";
 import { announcePolite } from "../announcer";
-import { el, icon } from "../dom";
-import { replaceChildrenPreservingFocus } from "../domFocus";
+import { el, focusFirstAvailable, icon } from "../dom";
 
 interface ToastAction {
   label: string;
@@ -454,30 +453,36 @@ export function createToastController(
         icon(X, "w-4 h-4"),
       );
       const indicatorToneClass = options?.tone === "update" ? "bg-emerald-400" : "bg-rose-400";
-      replaceChildrenPreservingFocus(
-        actionToastInner,
-        [
-          el(
-            "span",
-            { className: "flex items-center gap-2 min-w-[10rem] flex-1 text-start leading-snug" },
-            el("span", {
-              className: `w-2 h-2 rounded-full ${indicatorToneClass} shrink-0`,
-              attrs: { "aria-hidden": "true" },
-            }),
-            el("span", { className: "min-w-0 break-words", text: message }),
-          ),
-          el(
-            "span",
-            { className: "inline-flex items-center gap-1.5 shrink-0 ms-auto" },
-            actionBtn,
-            closeBtn,
-          ),
-        ],
-        {
-          itemSelector: "button[data-toast-action], button[data-toast-dismiss]",
-          fallbacks: [closeBtn, actionPreviouslyFocusedEl],
-        },
+      const activeEl =
+        typeof document !== "undefined" && document.activeElement instanceof HTMLElement
+          ? document.activeElement
+          : null;
+      const focusTarget =
+        activeEl && actionToastInner.contains(activeEl)
+          ? activeEl.closest("button[data-toast-action]")
+            ? actionBtn
+            : closeBtn
+          : null;
+      actionToastInner.replaceChildren(
+        el(
+          "span",
+          { className: "flex items-center gap-2 min-w-[10rem] flex-1 text-start leading-snug" },
+          el("span", {
+            className: `w-2 h-2 rounded-full ${indicatorToneClass} shrink-0`,
+            attrs: { "aria-hidden": "true" },
+          }),
+          el("span", { className: "min-w-0 break-words", text: message }),
+        ),
+        el(
+          "span",
+          { className: "inline-flex items-center gap-1.5 shrink-0 ms-auto" },
+          actionBtn,
+          closeBtn,
+        ),
       );
+      if (focusTarget) {
+        focusFirstAvailable(focusTarget, closeBtn, actionPreviouslyFocusedEl);
+      }
       announcePolite(message);
       promoteToastContainer(isFocusInsideActionToast());
 

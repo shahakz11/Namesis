@@ -31,7 +31,15 @@ import {
   createNameInsightsCard,
   type NameInsightsCardHandle,
 } from "../components/nameInsights/nameInsightsCard";
-import { decorativeSeparator, el, formatNumber, icon, setDisabledPreservingFocus } from "../dom";
+import {
+  decorativeSeparator,
+  el,
+  formatNumber,
+  icon,
+  replaceChildrenPreservingFocus,
+  setDisabledPreservingFocus,
+  transferFocusIfContained,
+} from "../dom";
 import type { ModalHandle } from "../exitConfirmDialog";
 import { createAccessibleDialog } from "./dialog";
 
@@ -362,8 +370,13 @@ export function openNameExplorerModal(
   };
 
   const renderSuggestions = (query: string): void => {
+    const suggestionFocusOptions = {
+      itemSelector: "[data-explorer-suggestion]",
+      fallbacks: [searchInput],
+    };
+
     if (!activeDb) {
-      suggestionsContainer.replaceChildren();
+      replaceChildrenPreservingFocus(suggestionsContainer, [], suggestionFocusOptions);
       return;
     }
 
@@ -374,12 +387,16 @@ export function openNameExplorerModal(
     );
 
     if (suggestions.length === 0) {
-      suggestionsContainer.replaceChildren(
-        el("p", {
-          id: "name-explorer-no-matches",
-          className: "text-xs font-medium text-slate-300 py-1",
-          text: t("modals.explorer.noMatches"),
-        }),
+      replaceChildrenPreservingFocus(
+        suggestionsContainer,
+        [
+          el("p", {
+            id: "name-explorer-no-matches",
+            className: "text-xs font-medium text-slate-300 py-1",
+            text: t("modals.explorer.noMatches"),
+          }),
+        ],
+        suggestionFocusOptions,
       );
       return;
     }
@@ -419,7 +436,7 @@ export function openNameExplorerModal(
       );
     });
 
-    suggestionsContainer.replaceChildren(...pills);
+    replaceChildrenPreservingFocus(suggestionsContainer, pills, suggestionFocusOptions);
   };
 
   const handleSurpriseMe = (): void => {
@@ -448,6 +465,7 @@ export function openNameExplorerModal(
 
   const renderDatasetLoading = (): void => {
     setDisabledPreservingFocus(surpriseBtn, true, searchInput);
+    transferFocusIfContained(statusSlot, searchInput);
     statusSlot.replaceChildren(
       el(
         "div",
@@ -464,6 +482,7 @@ export function openNameExplorerModal(
 
   const renderDatasetError = (): void => {
     setDisabledPreservingFocus(surpriseBtn, true, searchInput);
+    transferFocusIfContained(statusSlot, searchInput);
     statusSlot.replaceChildren(
       el(
         "div",
@@ -500,6 +519,7 @@ export function openNameExplorerModal(
   const applyLoadedDatabase = (db: NameDatabase, initialQueryName: string | null): void => {
     activeDb = db;
     setDisabledPreservingFocus(surpriseBtn, db.getAllKeys().length === 0, searchInput);
+    transferFocusIfContained(statusSlot, searchInput);
     statusSlot.replaceChildren();
 
     if (initialQueryName) {
@@ -539,7 +559,10 @@ export function openNameExplorerModal(
     }
 
     activeDb = null;
-    suggestionsContainer.replaceChildren();
+    replaceChildrenPreservingFocus(suggestionsContainer, [], {
+      itemSelector: "[data-explorer-suggestion]",
+      fallbacks: [searchInput],
+    });
     if (!initialQueryName) {
       disposeInsightsCard();
       insightsSlot.replaceChildren();

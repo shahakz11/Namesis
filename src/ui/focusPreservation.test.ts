@@ -12,6 +12,7 @@ import { createSpectatorSeatBanner } from "./components/spectatorSeatBanner";
 import { setDisabledPreservingFocus } from "./dom";
 import { nameInsightsCardLoader } from "./loaders/componentLoaders";
 import { openDailyHubModal } from "./modals";
+import { openStatsBackupModal } from "./modals/statsBackupModal";
 import { createHomeScreen } from "./screens/home";
 import { createInputScreen } from "./screens/input";
 import { createLobbyScreen } from "./screens/lobby";
@@ -1415,6 +1416,55 @@ describe("Focus preservation across retry, claim, and offline flows", () => {
     } finally {
       lobby.dispose();
       localStorage.clear();
+    }
+  });
+
+  it("setDisabledPreservingFocus falls back to enclosing dialog controls and erasure keeps focus on confirmPanel", () => {
+    const dlg = document.createElement("dialog");
+    dlg.setAttribute("open", "");
+    dlg.setAttribute("tabindex", "-1");
+    const keepBtn = document.createElement("button");
+    keepBtn.type = "button";
+    const targetBtn = document.createElement("button");
+    targetBtn.type = "button";
+    const unfocusableDiv = document.createElement("div");
+    dlg.append(keepBtn, targetBtn, unfocusableDiv);
+    root.appendChild(dlg);
+
+    targetBtn.focus();
+    expect(setDisabledPreservingFocus(targetBtn, true, unfocusableDiv)).toBe(keepBtn);
+    expect(targetBtn.disabled).toBe(true);
+    expect(document.activeElement).toBe(keepBtn);
+
+    // When no other enabled control exists in dialog, falls back to dialog itself
+    expect(setDisabledPreservingFocus(keepBtn, true, unfocusableDiv)).toBe(dlg);
+    expect(document.activeElement).toBe(dlg);
+    dlg.remove();
+
+    // Local data erasure: clicking confirmBtn keeps focus on confirmPanel instead of document.body
+    const modalRoot = document.createElement("div");
+    root.appendChild(modalRoot);
+    const handle = openStatsBackupModal(modalRoot, { onReload: vi.fn() });
+    try {
+      const triggerBtn = handle.element.querySelector<HTMLButtonElement>(
+        "#btn-backup-erase-trigger",
+      )!;
+      const confirmPanel = handle.element.querySelector<HTMLElement>(
+        "#backup-erase-confirm-panel",
+      )!;
+      const confirmBtn = handle.element.querySelector<HTMLButtonElement>(
+        "#btn-backup-erase-confirm",
+      )!;
+      expect(confirmPanel.getAttribute("tabindex")).toBe("-1");
+      triggerBtn.click();
+      confirmBtn.focus();
+      expect(document.activeElement).toBe(confirmBtn);
+      confirmBtn.click();
+      expect(confirmBtn.disabled).toBe(true);
+      expect(document.activeElement).toBe(confirmPanel);
+      expect(document.activeElement).not.toBe(document.body);
+    } finally {
+      handle.close();
     }
   });
 });

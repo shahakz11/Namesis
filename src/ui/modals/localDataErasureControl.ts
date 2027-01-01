@@ -163,6 +163,7 @@ export function createLocalDataErasureSection(
       attrs: {
         hidden: true,
         role: "region",
+        tabindex: "-1",
         "aria-labelledby": confirmHeadingId,
       },
       dataset: { eraseConfirmPanel: "true" },
