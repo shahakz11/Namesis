@@ -122,6 +122,8 @@ export interface PendingHostPromotion {
   hostToken: string;
   hostEpoch: number;
   createdAt: number;
+  demotedPlayerId?: string;
+  demotedReconnectToken?: string;
 }
 
 export interface HostPromotionResponsePayload {
@@ -131,6 +133,8 @@ export interface HostPromotionResponsePayload {
   baseRoom: RoomSnapshotEntry;
   playerSubmissions: Record<string, unknown>;
   senderToPlayer: Record<string, string>;
+  demotedPlayerId?: string;
+  demotedReconnectToken?: string;
 }
 
 export interface RoomMeta {
@@ -768,12 +772,8 @@ export function storeSetObject<T>(
 }
 
 function storeMget(store: BlobStoreLike, keys: readonly string[]): Promise<Array<string | null>> {
-  if (keys.length === 0) {
-    return Promise.resolve([]);
-  }
-  if (typeof store.mget === "function") {
-    return store.mget(keys);
-  }
+  if (keys.length === 0) return Promise.resolve([]);
+  if (typeof store.mget === "function") return store.mget(keys);
   return Promise.all(keys.map((key) => store.get(key)));
 }
 
@@ -781,12 +781,8 @@ export function storeMgetObjects<T>(
   store: BlobStoreLike,
   keys: readonly string[],
 ): Promise<Array<T | null>> {
-  if (keys.length === 0) {
-    return Promise.resolve([]);
-  }
-  if (typeof store.mgetObjects === "function") {
-    return store.mgetObjects<T>(keys);
-  }
+  if (keys.length === 0) return Promise.resolve([]);
+  if (typeof store.mgetObjects === "function") return store.mgetObjects<T>(keys);
   if (typeof store.mget === "function") {
     return storeMget(store, keys).then((values) => values.map((raw) => parseJson<T>(raw)));
   }
@@ -794,9 +790,7 @@ export function storeMgetObjects<T>(
 }
 
 export async function storeMdel(store: BlobStoreLike, keys: readonly string[]): Promise<void> {
-  if (keys.length === 0) {
-    return;
-  }
+  if (keys.length === 0) return;
   if (typeof store.mdel === "function") {
     await store.mdel(keys);
     return;

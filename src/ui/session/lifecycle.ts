@@ -53,7 +53,6 @@ import {
   isUntimedRound,
   isValidAvatarColor,
   isValidAvatarEmoji,
-  isValidReconnectToken,
   isValidRoomCode,
   MAX_PLAYERS_PER_ROOM,
   type PeerStatus,
@@ -100,15 +99,16 @@ import {
   CLAIMABLE_SEAT_PHASES,
   type CreateHostSessionOptions,
   didCoreMatchRulesChange,
-  generatePlayerId,
   getDefaultHostNickname,
   getDefaultSpectatorNickname,
   type HomeErrorDescriptor,
   hostPlayerIdFor,
   isReactionPhase,
   JOIN_TIMEOUT_MS,
+  type JoinExistingRoomOptions,
   MAX_ROUND_EXTENSIONS,
   ROUND_EXTENSION_MS,
+  resolveJoinCredentials,
   type SessionChromeBridge,
   type SessionDomRefs,
   type SessionHomeBridge,
@@ -670,7 +670,12 @@ export function createSessionLifecycle(deps: SessionLifecycleDeps) {
     reactionsLoader.prefetch();
 
     startDeferredHostTransport((transport) => {
-      transport.start(promotedRoom.code, promotion.hostToken, hydrated.relayPlayerSenders);
+      transport.start(
+        promotedRoom.code,
+        promotion.hostToken,
+        hydrated.relayPlayerSenders,
+        hydrated.playerReconnectTokens,
+      );
     });
 
     if (promotedRoom.phase === "finalizing") {
@@ -969,7 +974,7 @@ export function createSessionLifecycle(deps: SessionLifecycleDeps) {
     rawCode: string,
     rawNickname: string,
     chosenAvatar?: PlayerAvatar,
-    options: { allowFreshFallback?: boolean; asSpectator?: boolean } = {},
+    options: JoinExistingRoomOptions = {},
   ): void => {
     if (services.connectivity.isOffline()) {
       services.sound.unlock();
@@ -1023,19 +1028,12 @@ export function createSessionLifecycle(deps: SessionLifecycleDeps) {
     });
     home.updateHomeJoinStatus(true, "", null);
 
-    const latestSession = loadPlayerSession();
-    const savedSessionRoleMatches = asSpectator
-      ? latestSession?.role === "spectator"
-      : latestSession?.role !== "spectator";
-    const isRejoin = Boolean(
-      latestSession &&
-        savedSessionRoleMatches &&
-        sanitizeRoomCode(latestSession.roomCode) === code &&
-        isValidReconnectToken(latestSession.reconnectToken),
+    const { isRejoin, playerId, savedReconnectToken, latestSession } = resolveJoinCredentials(
+      code,
+      asSpectator,
+      options,
+      loadPlayerSession,
     );
-    const playerId = isRejoin && latestSession ? latestSession.playerId : generatePlayerId();
-    const savedReconnectToken =
-      isRejoin && latestSession ? latestSession.reconnectToken : undefined;
     state.localPlayerId = playerId;
     state.role = asSpectator ? "spectator" : "player";
     state.peerStatus = "connecting";
@@ -1241,9 +1239,7 @@ export function createSessionLifecycle(deps: SessionLifecycleDeps) {
       return;
     }
     const target = getOwnRecordValue(state.room.players, targetPlayerId);
-    if (!target || target.isHost || target.isBot || !target.connected) {
-      return;
-    }
+    if (!target || target.isHost || target.isBot || !target.connected) return;
     const roomCode = state.room.code;
     const wasPlaying = Boolean(state.room.settings.hostPlays);
     const rejoinNick = (
@@ -1255,9 +1251,9 @@ export function createSessionLifecycle(deps: SessionLifecycleDeps) {
       .slice(0, 18);
     const rejoinAvatar: PlayerAvatar = { ...profile.getPreferredAvatar() };
 
-    void state.hostTransport.transferHost(targetPlayerId).then((ok) => {
+    void state.hostTransport.transferHost(targetPlayerId).then((result) => {
       if (services.isDisposed()) return;
-      if (!ok) {
+      if (!result.ok) {
         showToast(t("app.hostTransferFailed"));
         return;
       }
@@ -1267,6 +1263,8 @@ export function createSessionLifecycle(deps: SessionLifecycleDeps) {
       state.room = null;
       joinExistingRoom(roomCode, rejoinNick, rejoinAvatar, {
         asSpectator: !wasPlaying,
+        rejoinPlayerId: result.demotedPlayerId,
+        rejoinReconnectToken: result.demotedReconnectToken,
       });
     });
   };
