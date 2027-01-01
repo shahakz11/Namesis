@@ -599,6 +599,8 @@ export function createPhaseTimer(deps: PhaseTimerDeps) {
     computeSyncedRemainingMs,
     canAutoAdvanceFromResults,
     startSyncedPhaseTimer,
+    pauseRound,
+    resumeRound,
     togglePauseRound,
     extendRoundTimer,
     startResultsAutoAdvanceIfEligible,

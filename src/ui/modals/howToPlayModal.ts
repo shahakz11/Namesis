@@ -10,6 +10,11 @@ import { t } from "@/i18n";
 import { decorativeIcon, el, formatNumber, icon } from "../dom";
 import type { ModalHandle } from "../exitConfirmDialog";
 import { createAccessibleDialog } from "./dialog";
+import { createModalRoundTimerSubbar, type ModalRoundTimerSource } from "./roundTimerSubbar";
+
+interface HowToPlayModalOptions {
+  roundTimer?: ModalRoundTimerSource;
+}
 
 /**
  * Opens the "איך משחקים ב-Namesis?" rules modal per docs/GAME_SPEC.md §7.2.
@@ -18,6 +23,7 @@ export function openHowToPlayModal(
   container: HTMLElement,
   onClose?: () => void,
   calibration?: CountryCalibrationInput,
+  options?: HowToPlayModalOptions,
 ): ModalHandle {
   const cal = getCountryCalibration(calibration);
   const countryMeta = getCountryMeta(cal.country);
@@ -136,6 +142,8 @@ export function openHowToPlayModal(
     on: { click: () => handle.close() },
   });
 
+  const timerSubbar = createModalRoundTimerSubbar(options?.roundTimer);
+
   handle = createAccessibleDialog(container, {
     id: "modal-how-to-play",
     titleId: "modal-how-to-play-title",
@@ -152,12 +160,18 @@ export function openHowToPlayModal(
       },
       icon(CircleHelp, "w-5 h-5"),
     ),
+    headerSubbar: timerSubbar?.element,
     body,
     footer: okBtn,
     closeLabel: t("modals.htp.closeAria"),
     maxWidthClass: "max-w-xl",
-    onClose,
+    onClose: () => {
+      timerSubbar?.dispose();
+      onClose?.();
+    },
   });
+
+  timerSubbar?.announceAutoPauseIfNeeded();
 
   return handle;
 }
