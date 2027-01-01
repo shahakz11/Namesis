@@ -72,6 +72,9 @@ export interface HostMessageRouterCallbacks {
   onClientSubmit: (playerId: string, round: number, guess: string) => void;
   onClientReturnFromAfk?: (playerId: string) => void;
   onClientReaction?: (playerId: string, emoji: ReactionEmoji) => void;
+  onClientAssignTeam?: (playerId: string, targetPlayerId: string, teamId: string) => void;
+  onClientRenameTeam?: (playerId: string, teamId: string, name: string) => void;
+  onClientAutoBalanceTeams?: (playerId: string) => void;
   onClientLeave: (playerId: string) => void;
 }
 
@@ -614,6 +617,94 @@ export function createHostMessageRouter(deps: HostMessageRouterDeps) {
         recent.push(now);
         reactionTimestampsByPlayer.set(boundId, recent);
         deps.callbacks.onClientReaction?.(boundId, msg.emoji);
+        return;
+      }
+
+      case "ASSIGN_TEAM": {
+        const boundId = requireBoundPlayer(msg.playerId, "Join the room before assigning a team");
+        if (!boundId) return;
+        if (boundRoles.get(boundId) === "spectator") return;
+        if (latestRoom && latestRoom.phase !== "lobby") {
+          transport.sendReply({
+            type: "ERROR",
+            code: "TEAM_LOBBY_ONLY" satisfies HostErrorCode,
+            message: "Teams can only be changed in the lobby",
+          });
+          return;
+        }
+        if (latestRoom && latestRoom.settings.teamMode !== true) {
+          transport.sendReply({
+            type: "ERROR",
+            code: "TEAM_MODE_INACTIVE" satisfies HostErrorCode,
+            message: "Team Mode is not active in this room",
+          });
+          return;
+        }
+        if (latestRoom && !getOwnRecordValue(latestRoom.teams, msg.teamId)) {
+          transport.sendReply({
+            type: "ERROR",
+            code: "INVALID_TEAM" satisfies HostErrorCode,
+            message: "Requested team does not exist",
+          });
+          return;
+        }
+        deps.callbacks.onClientAssignTeam?.(boundId, msg.targetPlayerId, msg.teamId);
+        return;
+      }
+
+      case "RENAME_TEAM": {
+        const boundId = requireBoundPlayer(msg.playerId, "Join the room before renaming a team");
+        if (!boundId) return;
+        if (boundRoles.get(boundId) === "spectator") return;
+        if (latestRoom && latestRoom.phase !== "lobby") {
+          transport.sendReply({
+            type: "ERROR",
+            code: "TEAM_LOBBY_ONLY" satisfies HostErrorCode,
+            message: "Teams can only be renamed in the lobby",
+          });
+          return;
+        }
+        if (latestRoom && latestRoom.settings.teamMode !== true) {
+          transport.sendReply({
+            type: "ERROR",
+            code: "TEAM_MODE_INACTIVE" satisfies HostErrorCode,
+            message: "Team Mode is not active in this room",
+          });
+          return;
+        }
+        if (latestRoom && !getOwnRecordValue(latestRoom.teams, msg.teamId)) {
+          transport.sendReply({
+            type: "ERROR",
+            code: "INVALID_TEAM" satisfies HostErrorCode,
+            message: "Requested team does not exist",
+          });
+          return;
+        }
+        deps.callbacks.onClientRenameTeam?.(boundId, msg.teamId, msg.name);
+        return;
+      }
+
+      case "AUTO_BALANCE_TEAMS": {
+        const boundId = requireBoundPlayer(msg.playerId, "Join the room before balancing teams");
+        if (!boundId) return;
+        if (boundRoles.get(boundId) === "spectator") return;
+        if (latestRoom && latestRoom.phase !== "lobby") {
+          transport.sendReply({
+            type: "ERROR",
+            code: "TEAM_LOBBY_ONLY" satisfies HostErrorCode,
+            message: "Teams can only be balanced in the lobby",
+          });
+          return;
+        }
+        if (latestRoom && latestRoom.settings.teamMode !== true) {
+          transport.sendReply({
+            type: "ERROR",
+            code: "TEAM_MODE_INACTIVE" satisfies HostErrorCode,
+            message: "Team Mode is not active in this room",
+          });
+          return;
+        }
+        deps.callbacks.onClientAutoBalanceTeams?.(boundId);
         return;
       }
 

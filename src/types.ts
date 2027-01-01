@@ -11,12 +11,12 @@
  * - src/ui/       : XSS-safe DOM rendering, responsive RTL screens, modals, QR, confetti, live input hints
  */
 
+import type { ClientToHostMessage } from "../shared/clientMessage.js";
 import {
   AVATAR_COLORS,
   AVATAR_EMOJIS,
   type AvatarColor,
   type AvatarEmoji,
-  type ClientToHostMessage,
   isReservedLocalPlayerId,
   isSafeIdentifier,
   isUnsafePropertyKey,
@@ -24,11 +24,16 @@ import {
   isValidAvatarEmoji,
   isValidReactionEmoji,
   isValidReconnectToken,
+  isValidTeamColor,
+  isValidTeamCount,
   isValidUiLocale,
   REACTION_EMOJIS,
   type ReactionEmoji,
+  TEAM_COLORS,
+  type TeamColor,
+  type TeamCount,
   type UiLocale,
-} from "../shared/clientMessage.js";
+} from "../shared/clientPrimitives.js";
 import type { CountryCode } from "./engine/normalize";
 
 export {
@@ -44,9 +49,13 @@ export {
   isValidAvatarEmoji,
   isValidReactionEmoji,
   isValidReconnectToken,
+  isValidTeamCount,
   isValidUiLocale,
   REACTION_EMOJIS,
   type ReactionEmoji,
+  TEAM_COLORS,
+  type TeamColor,
+  type TeamCount,
   type UiLocale,
 };
 
@@ -185,6 +194,12 @@ export interface ConstraintDefinition {
   matcher: (normalizedName: string) => boolean;
 }
 
+export interface Team {
+  id: string;
+  name: string;
+  color: TeamColor;
+}
+
 export interface GameSettings {
   country: GameCountry;
   roundsCount: RoundsCount;
@@ -194,6 +209,8 @@ export interface GameSettings {
   customConstraintPool?: ConstraintId[];
   botDifficulty: BotDifficulty;
   hostPlays: boolean;
+  teamMode?: boolean;
+  teamCount?: TeamCount;
   resultsAutoAdvanceSec?: ResultsAutoAdvanceSec;
   allowSpectators?: boolean;
   friendlyNicknames?: boolean;
@@ -339,6 +356,8 @@ export interface Player {
   consecutiveMissedRounds?: number;
   /** Auto-benched AFK flag: excluded from active round submission gates until returning */
   isAfkBenched?: boolean;
+  /** Assigned squad ID when Team Mode is enabled */
+  teamId?: string;
 }
 
 export interface Spectator {
@@ -425,6 +444,39 @@ export interface PodiumEntry {
   rank: number;
 }
 
+export interface TeamRoundStanding {
+  team: Team;
+  rank: number;
+  averagePoints: number;
+  totalPoints: number;
+  activeMemberCount: number;
+  bestRarityCount: number | null;
+  firstPlaceCount: number;
+  memberResults: RoundResult[];
+}
+
+export interface TeamLeaderboardEntry {
+  team: Team;
+  rank: number;
+  previousRank: number | null;
+  /** Positive means moved up, negative means moved down, 0 means unchanged */
+  rankDelta: number;
+  averageScore: number;
+  totalScore: number;
+  roundAveragePoints: number;
+  activeMemberCount: number;
+  members: Player[];
+  bestRarityCount: number | null;
+  firstPlaceCount: number;
+}
+
+export interface TeamPodiumEntry {
+  team: Team;
+  rank: number;
+  averageScore: number;
+  members: Player[];
+}
+
 export type ScoringErrorKind = "db_load_failed" | "scoring_failed";
 
 interface ScoringError {
@@ -461,6 +513,8 @@ export interface RoomState {
   /** Round numbers (1-indexed) explicitly skipped by the host after a scoring failure */
   skippedRounds?: number[];
   players: Record<string, Player>;
+  /** Host-managed squads when Team Mode is active */
+  teams?: Record<string, Team>;
   /** Read-only spectators watching the room (never scored or counted as active players) */
   spectators?: Record<string, Spectator>;
   /** Round number (1-indexed) -> playerId -> Submission (host keeps full map) */
@@ -537,6 +591,9 @@ export type HostErrorCode =
   | "NICKNAME_REROLLS_EXHAUSTED"
   | "NICKNAME_LOCKED_BY_HOST"
   | "READY_LOBBY_ONLY"
+  | "TEAM_LOBBY_ONLY"
+  | "TEAM_MODE_INACTIVE"
+  | "INVALID_TEAM"
   | "CLAIM_SEAT_LOBBY_ONLY"
   | "INVALID_ROLE"
   | "ROOM_FULL"
@@ -732,6 +789,18 @@ export function isValidRoomState(value: unknown): value is SanitizedRoomState {
   ) {
     return false;
   }
+  if (
+    value["settings"]["teamMode"] !== undefined &&
+    typeof value["settings"]["teamMode"] !== "boolean"
+  ) {
+    return false;
+  }
+  if (
+    value["settings"]["teamCount"] !== undefined &&
+    !isValidTeamCount(value["settings"]["teamCount"])
+  ) {
+    return false;
+  }
   if (!isFiniteNumber(value["roundRemainingMs"]) || value["roundRemainingMs"] < 0) return false;
   if (!isFiniteNumber(value["roundTotalDurationMs"]) || value["roundTotalDurationMs"] < 0) {
     return false;
@@ -773,6 +842,19 @@ export function isValidRoomState(value: unknown): value is SanitizedRoomState {
     }
     if (playerVal["isAfkBenched"] !== undefined && typeof playerVal["isAfkBenched"] !== "boolean") {
       return false;
+    }
+    if (playerVal["teamId"] !== undefined && !isSafeIdentifier(playerVal["teamId"], 2, 64)) {
+      return false;
+    }
+  }
+  if (value["teams"] !== undefined) {
+    if (!isRecord(value["teams"])) return false;
+    for (const [teamKey, teamVal] of Object.entries(value["teams"])) {
+      if (!isSafeIdentifier(teamKey, 2, 64)) return false;
+      if (!isRecord(teamVal)) return false;
+      if (typeof teamVal["id"] !== "string" || teamVal["id"] !== teamKey) return false;
+      if (!isNonEmptyString(teamVal["name"], 1, 32)) return false;
+      if (!isValidTeamColor(teamVal["color"])) return false;
     }
   }
   if (value["spectators"] !== undefined) {

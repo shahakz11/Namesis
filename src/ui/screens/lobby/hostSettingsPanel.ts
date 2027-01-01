@@ -1,6 +1,7 @@
-import { Bot, Crown, Eye, Plus, Settings, ShieldCheck, Zap } from "lucide";
+import { Bot, Crown, Eye, Plus, Settings, ShieldCheck, Users, Zap } from "lucide";
 import { getCountryMeta } from "@/data/countryMeta";
 import { getAllActiveConstraintIds, normalizeCustomConstraintPool } from "@/engine/constraints";
+import { resolveTeamCount } from "@/engine/teams";
 import { getLocale, getLocaleDir, t, type UiLocale } from "@/i18n";
 import {
   type BotDifficulty,
@@ -17,6 +18,7 @@ import {
   type RoundsCount,
   resolveGameCountry,
   resolveResultsAutoAdvanceSec,
+  type TeamCount,
 } from "@/types";
 import {
   createPlayerIdentityBar,
@@ -545,8 +547,102 @@ export function createHostSettingsPanel(
 
   let allowSpectatorsSwitch: HTMLButtonElement | null = null;
   let friendlyNicknamesSwitch: HTMLButtonElement | null = null;
+  let playFormatSection: HTMLElement | null = null;
+  let squadCountSection: HTMLElement | null = null;
+  let ffaFormatBtn: HTMLButtonElement | null = null;
+  let teamFormatBtn: HTMLButtonElement | null = null;
+  const teamCountBtns = new Map<TeamCount, HTMLButtonElement>();
 
   if (!soloMode) {
+    const initialTeamMode = initialRoom.settings.teamMode === true;
+    const initialTeamCount = resolveTeamCount(initialRoom.settings.teamCount);
+
+    ffaFormatBtn = el("button", {
+      id: "btn-play-format-ffa",
+      className: pillClass(!initialTeamMode),
+      text: t("lobby.formatFfa"),
+      attrs: { type: "button", "aria-pressed": String(!initialTeamMode) },
+      on: {
+        click: () => {
+          onUpdateSettings({ teamMode: false });
+        },
+      },
+    });
+
+    teamFormatBtn = el(
+      "button",
+      {
+        id: "btn-play-format-team",
+        className: `${pillClass(initialTeamMode)} inline-flex items-center justify-center gap-1.5`,
+        attrs: { type: "button", "aria-pressed": String(initialTeamMode) },
+        on: {
+          click: () => {
+            onUpdateSettings({
+              teamMode: true,
+              teamCount: resolveTeamCount(currentRoom.settings.teamCount),
+            });
+          },
+        },
+      },
+      icon(Users, "w-4 h-4 shrink-0"),
+      el("span", { text: t("lobby.formatTeam") }),
+    );
+
+    playFormatSection = el(
+      "div",
+      { className: "space-y-2" },
+      el("div", {
+        className: "text-xs font-bold text-slate-300",
+        text: t("lobby.playFormatLabel"),
+      }),
+      el(
+        "div",
+        {
+          id: "play-format-group",
+          className: "grid grid-cols-2 gap-2",
+          attrs: { role: "group", "aria-label": t("lobby.playFormatLabel") },
+        },
+        ffaFormatBtn,
+        teamFormatBtn,
+      ),
+    );
+
+    const teamCountGroup = el("div", {
+      id: "team-count-group",
+      className: "grid grid-cols-3 gap-2",
+      attrs: { role: "group", "aria-label": t("lobby.squadsCountLabel") },
+    });
+    for (const count of [2, 3, 4] as const) {
+      const active = initialTeamCount === count;
+      const btn = el("button", {
+        id: `btn-team-count-${count}`,
+        className: pillClass(active),
+        text: t("lobby.teamsCountOption", { count }),
+        attrs: { type: "button", "aria-pressed": String(active) },
+        on: {
+          click: () => {
+            onUpdateSettings({ teamMode: true, teamCount: count });
+          },
+        },
+      });
+      teamCountBtns.set(count, btn);
+      teamCountGroup.appendChild(btn);
+    }
+
+    squadCountSection = el(
+      "div",
+      {
+        id: "squad-count-section",
+        className: "space-y-2",
+        attrs: { hidden: !initialTeamMode },
+      },
+      el("div", {
+        className: "text-xs font-bold text-slate-300",
+        text: t("lobby.squadsCountLabel"),
+      }),
+      teamCountGroup,
+    );
+
     const initialAllowSpectators = initialRoom.settings.allowSpectators !== false;
     const specKnob = el("span", {
       className: `${SPECTATOR_KNOB_BASE} translate-x-0`,
@@ -649,6 +745,8 @@ export function createHostSettingsPanel(
         text: t("lobby.settingsHeading"),
       }),
     ),
+    ...(playFormatSection ? [playFormatSection] : []),
+    ...(squadCountSection ? [squadCountSection] : []),
     el(
       "div",
       { className: "space-y-2" },
@@ -738,6 +836,20 @@ export function createHostSettingsPanel(
       const isActive = activeCountry === code;
       btn.className = pillClass(isActive);
       btn.setAttribute("aria-pressed", String(isActive));
+    }
+    if (ffaFormatBtn && teamFormatBtn && squadCountSection) {
+      const isTeamMode = room.settings.teamMode === true;
+      const activeTeamCount = resolveTeamCount(room.settings.teamCount);
+      ffaFormatBtn.className = pillClass(!isTeamMode);
+      ffaFormatBtn.setAttribute("aria-pressed", String(!isTeamMode));
+      teamFormatBtn.className = `${pillClass(isTeamMode)} inline-flex items-center justify-center gap-1.5`;
+      teamFormatBtn.setAttribute("aria-pressed", String(isTeamMode));
+      squadCountSection.hidden = !isTeamMode;
+      for (const [count, btn] of teamCountBtns) {
+        const isActive = activeTeamCount === count;
+        btn.className = pillClass(isActive);
+        btn.setAttribute("aria-pressed", String(isActive));
+      }
     }
     roundsGroup.setValue(room.settings.roundsCount);
     timerGroup.setValue(room.settings.roundDurationSec);

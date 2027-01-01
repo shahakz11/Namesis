@@ -24,12 +24,14 @@ import {
 import { getCountryMeta } from "@/data/countryMeta";
 import * as constraintsMod from "@/engine/constraints";
 import { getConstraintById, normalizeCustomConstraintPool } from "@/engine/constraints";
+import { canStartTeamGame, resolveTeamCount } from "@/engine/teams";
 import { t, type UiLocale } from "@/i18n";
 import {
   type AppRole,
   type CountryCode,
   DEFAULT_COUNTRY_CODE,
   type GameSettings,
+  getOwnRecordValue,
   type PeerStatus,
   type PlayerAvatar,
   type ReactionEmoji,
@@ -43,6 +45,7 @@ import type { BlockedPlayerInfo } from "../components/blockedPlayersList";
 import { createInvitePanel } from "../components/invitePanel";
 import { createReactionTray } from "../components/reactions";
 import { createRecoveryActionButton } from "../components/recoveryBanner";
+import { createTeamBadge } from "../components/teamBadge";
 import {
   decorativeIcon,
   el,
@@ -79,6 +82,9 @@ interface LobbyCallbacks {
   onToggleReady?: (ready: boolean) => void;
   onClaimSeat?: (nickname: string, avatar?: PlayerAvatar) => boolean | undefined;
   onAddBot: (count: number) => void;
+  onAssignPlayerTeam?: (playerId: string, teamId: string) => void;
+  onRenameTeam?: (teamId: string, name: string) => void;
+  onAutoBalanceTeams?: () => void;
   onKickPlayer: (playerId: string) => void;
   onRenamePlayer?: (playerId: string, nickname: string) => void;
   onRerollPlayerNickname?: (playerId: string) => void;
@@ -470,6 +476,9 @@ export function createLobbyScreen(
     onKickPlayer: callbacks.onKickPlayer,
     onRenamePlayer: callbacks.onRenamePlayer,
     onRerollPlayerNickname: callbacks.onRerollPlayerNickname,
+    onAssignPlayerTeam: callbacks.onAssignPlayerTeam,
+    onRenameTeam: callbacks.onRenameTeam,
+    onAutoBalanceTeams: callbacks.onAutoBalanceTeams,
     onTransferHost: callbacks.onTransferHost,
     onUnblockPlayer: callbacks.onUnblockPlayer,
     onUnblockAllPlayers: callbacks.onUnblockAllPlayers,
@@ -800,11 +809,14 @@ export function createLobbyScreen(
       }
       lastReadyCounterKey = readyCounterKey;
 
-      const canStart = connectedCount >= 2 && hasValidCustomPool;
+      const teamsValid = soloMode || canStartTeamGame(room).canStart;
+      const canStart = connectedCount >= 2 && teamsValid && hasValidCustomPool;
       startBtn.disabled = !canStart;
       const showRulesResetNotice = canStart && rulesResetNoticeVisible && showReadyCounter;
       if (connectedCount < 2) {
         startHelper.textContent = soloMode ? t("lobby.needOneBot") : t("lobby.needTwoPlayers");
+      } else if (!teamsValid) {
+        startHelper.textContent = t("lobby.teamNeedTwoSquads");
       } else if (!hasValidCustomPool) {
         startHelper.textContent = t("lobby.needCustomRule");
       } else if (showRulesResetNotice) {
@@ -864,7 +876,16 @@ export function createLobbyScreen(
       const autoAdvanceSec = resolveResultsAutoAdvanceSec(room.settings, { soloMode });
       const finalRoundDouble = room.settings.finalRoundMultiplier !== false;
       const friendlyNicknamesOn = room.settings.friendlyNicknames === true;
-      const nextSettingsSummarySignature = `${activeCountry}|${activeMode}|${room.settings.roundsCount}|${room.settings.roundDurationSec}|${autoAdvanceSec}|${finalRoundDouble ? 1 : 0}|${friendlyNicknamesOn ? 1 : 0}|${customPool.join(",")}`;
+      const teamModeOn = room.settings.teamMode === true;
+      const teamCount = resolveTeamCount(room.settings.teamCount);
+      const selfPlayerForSquad = localPlayerId
+        ? getOwnRecordValue(room.players, localPlayerId)
+        : undefined;
+      const selfTeam =
+        teamModeOn && selfPlayerForSquad?.teamId
+          ? getOwnRecordValue(room.teams, selfPlayerForSquad.teamId)
+          : undefined;
+      const nextSettingsSummarySignature = `${activeCountry}|${activeMode}|${room.settings.roundsCount}|${room.settings.roundDurationSec}|${autoAdvanceSec}|${finalRoundDouble ? 1 : 0}|${friendlyNicknamesOn ? 1 : 0}|${teamModeOn ? 1 : 0}:${teamCount}:${selfTeam?.id ?? ""}:${selfTeam?.name ?? ""}|${customPool.join(",")}`;
       if (nextSettingsSummarySignature !== lastSettingsSummarySignature) {
         lastSettingsSummarySignature = nextSettingsSummarySignature;
         const countryMeta = getCountryMeta(activeCountry);
@@ -974,6 +995,22 @@ export function createLobbyScreen(
                   icon(ShieldCheck, "w-3.5 h-3.5 text-emerald-300 shrink-0"),
                   el("span", { text: t("lobby.friendlyNicknamesBadge") }),
                 ),
+              ]
+            : []),
+          ...(teamModeOn
+            ? [
+                el(
+                  "span",
+                  {
+                    id: "guest-team-mode-badge",
+                    className:
+                      "inline-flex items-center gap-1 px-3 py-1 rounded-full border border-indigo-400/50 bg-indigo-500/15 text-indigo-200 text-xs font-bold",
+                    dataset: { teamMode: "true" },
+                  },
+                  icon(Users, "w-3.5 h-3.5 text-indigo-300 shrink-0"),
+                  el("span", { text: t("lobby.summary.teamMode", { count: teamCount }) }),
+                ),
+                ...(selfTeam ? [createTeamBadge(selfTeam, { prefix: t("input.yourSquad") })] : []),
               ]
             : []),
           ...(customSummaryLine ? [customSummaryLine] : []),

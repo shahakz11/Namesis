@@ -5,13 +5,14 @@
 
 import { Check, Moon } from "lucide";
 import { t } from "@/i18n";
-import type { Player, RoomState } from "@/types";
+import { getOwnRecordValue, type Player, type RoomState } from "@/types";
 import { createPlayerAvatarBadge } from "../../components/avatarBadge";
 import {
   createKickConfirmationController,
   createKickPlayerControls,
   requiresKickConfirmation,
 } from "../../components/kickPlayerButton";
+import { getTeamColorTokens } from "../../components/teamBadge";
 import { el, icon, mutateContainerPreservingFocus } from "../../dom";
 
 function getPlayerChipItemSignature(
@@ -23,7 +24,7 @@ function getPlayerChipItemSignature(
   const canKick = isHostView && !player.isHost;
   const isConfirmingKick =
     canKick && requiresKickConfirmation(player) && confirmingKickPlayerId === player.id;
-  return `${player.id}|${player.nickname}|${player.isHost ? 1 : 0}|${player.isBot ? 1 : 0}|${player.avatarEmoji ?? ""}|${player.avatarColor ?? ""}|${player.botEmoji ?? ""}|${player.connected ? 1 : 0}|${player.isAfkBenched ? 1 : 0}|${done ? 1 : 0}|${canKick ? 1 : 0}|${isConfirmingKick ? 1 : 0}`;
+  return `${player.id}|${player.nickname}|${player.teamId ?? ""}|${player.isHost ? 1 : 0}|${player.isBot ? 1 : 0}|${player.avatarEmoji ?? ""}|${player.avatarColor ?? ""}|${player.botEmoji ?? ""}|${player.connected ? 1 : 0}|${player.isAfkBenched ? 1 : 0}|${done ? 1 : 0}|${canKick ? 1 : 0}|${isConfirmingKick ? 1 : 0}`;
 }
 
 function getPlayerChipSignature(
@@ -106,6 +107,18 @@ export function createPlayerChipsController(
           })
         : null;
 
+    const latestRoom = getLatestRoom();
+    const playerTeam =
+      latestRoom.settings.teamMode === true && player.teamId
+        ? getOwnRecordValue(latestRoom.teams, player.teamId)
+        : undefined;
+    const teamDot = playerTeam
+      ? el("span", {
+          className: `w-2 h-2 rounded-full shrink-0 ${getTeamColorTokens(playerTeam.color).dot}`,
+          attrs: { title: playerTeam.name, "aria-hidden": "true" },
+        })
+      : null;
+
     return el(
       "div",
       {
@@ -115,6 +128,7 @@ export function createPlayerChipsController(
           ...(away ? { playerAway: "true" } : {}),
         },
       },
+      teamDot,
       createPlayerAvatarBadge(player, { size: "xs" }),
       done
         ? icon(Check, "w-4 h-4 text-emerald-300 shrink-0")

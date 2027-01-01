@@ -31,6 +31,7 @@ import {
 import { announceAssertive, announcePolite } from "../announcer";
 import { applyUiLocaleAttributes } from "../bidi";
 import { createSpectatorSeatBanner } from "../components/spectatorSeatBanner";
+import { createTeamBadge } from "../components/teamBadge";
 import { isBrowserOffline } from "../connectivity";
 import { el, formatNumber, icon, transferFocusIfContained } from "../dom";
 import { createCompactViewportController } from "./input/compactViewport";
@@ -282,15 +283,28 @@ export function createInputScreen(
       )
     : null;
 
+  const localTeam =
+    initialRoom.settings.teamMode === true && localPlayer?.teamId
+      ? getOwnRecordValue(initialRoom.teams, localPlayer.teamId)
+      : undefined;
+  const localSquadBadge = localTeam
+    ? el(
+        "div",
+        { id: "input-local-squad-badge", className: "shrink-0" },
+        createTeamBadge(localTeam, { prefix: t("input.yourSquad") }),
+      )
+    : null;
+
   const topStrip = el(
     "div",
     { className: "input-top-strip w-full space-y-2.5" },
     el(
       "div",
       {
-        className: dailyBadgeWrap
-          ? "input-top-strip-row flex flex-wrap sm:flex-nowrap items-center justify-between gap-2 sm:gap-3"
-          : "input-top-strip-row flex items-center justify-between gap-3",
+        className:
+          dailyBadgeWrap || localSquadBadge
+            ? "input-top-strip-row flex flex-wrap sm:flex-nowrap items-center justify-between gap-2 sm:gap-3"
+            : "input-top-strip-row flex items-center justify-between gap-3",
       },
       el("div", {
         className:
@@ -301,6 +315,7 @@ export function createInputScreen(
         }),
       }),
       dailyBadgeWrap,
+      localSquadBadge,
       timerPill,
     ),
     timerProgressBar,

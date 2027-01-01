@@ -21,6 +21,10 @@ import {
   type RoundResult,
   type Submission,
   type SubmissionStatus,
+  type Team,
+  type TeamLeaderboardEntry,
+  type TeamPodiumEntry,
+  type TeamRoundStanding,
 } from "@/types";
 import { type CountryCalibrationInput, getCountryCalibration } from "./calibration";
 import { matchesConstraint } from "./constraints";
@@ -364,6 +368,306 @@ export function computePodium(
   return rankLeaderboard(players, undefined, calibration)
     .slice(0, 3)
     .map(({ player, rank }) => ({ player, rank }));
+}
+
+function roundTeamAverage(value: number): number {
+  return Math.round(value * 10) / 10;
+}
+
+interface TeamStandingComparable {
+  averagePoints: number;
+  bestRarityCount: number | null;
+  firstPlaceCount: number;
+}
+
+function compareTeamsForStandings(a: TeamStandingComparable, b: TeamStandingComparable): number {
+  if (b.averagePoints !== a.averagePoints) return b.averagePoints - a.averagePoints;
+
+  const aRarity = a.bestRarityCount ?? Number.POSITIVE_INFINITY;
+  const bRarity = b.bestRarityCount ?? Number.POSITIVE_INFINITY;
+  if (aRarity !== bRarity) return aRarity - bRarity;
+
+  if (b.firstPlaceCount !== a.firstPlaceCount) {
+    return b.firstPlaceCount - a.firstPlaceCount;
+  }
+
+  return 0;
+}
+
+function getOrderedTeamList(teams: Readonly<Record<string, Team>> | readonly Team[]): Team[] {
+  const list = Array.isArray(teams) ? [...teams] : Object.values(teams);
+  return list.sort((a, b) => a.id.localeCompare(b.id));
+}
+
+/**
+ * Computes per-round team standings by averaging points across each squad's active
+ * teammates in that round. Tie-breakers:
+ * 1. `averagePoints` descending
+ * 2. lowest team `bestRarityCount` ascending (rarest valid name)
+ * 3. `firstPlaceCount` descending
+ */
+export function computeTeamRoundStandings(
+  teams: Readonly<Record<string, Team>> | readonly Team[],
+  players: readonly Player[] | Readonly<Record<string, Player>>,
+  roundResults: readonly RoundResult[],
+  calibration?: CountryCalibrationInput,
+): TeamRoundStanding[] {
+  const cal = getCountryCalibration(calibration);
+  const teamList = getOrderedTeamList(teams);
+  if (teamList.length === 0) return [];
+
+  const playerList = Array.isArray(players) ? players : Object.values(players);
+  const teamIdByPlayerId = new Map<string, string>();
+  for (const player of playerList) {
+    if (player.teamId) {
+      teamIdByPlayerId.set(player.id, player.teamId);
+    }
+  }
+
+  const resultsByTeamId = new Map<string, RoundResult[]>();
+  for (const team of teamList) {
+    resultsByTeamId.set(team.id, []);
+  }
+  for (const res of roundResults) {
+    const teamId = teamIdByPlayerId.get(res.playerId);
+    if (!teamId) continue;
+    const bucket = resultsByTeamId.get(teamId);
+    if (bucket) {
+      bucket.push(res);
+    }
+  }
+
+  const rawEntries = teamList.map((team) => {
+    const memberResults = resultsByTeamId.get(team.id) ?? [];
+    const activeMemberCount = memberResults.length;
+    let totalPoints = 0;
+    let bestRarityCount: number | null = null;
+    let firstPlaceCount = 0;
+
+    for (const res of memberResults) {
+      totalPoints += res.points;
+      if (res.status === "valid") {
+        if (res.rank === 1) {
+          firstPlaceCount += 1;
+        }
+        if (res.count > 0 && (bestRarityCount === null || res.count < bestRarityCount)) {
+          bestRarityCount = res.count;
+        }
+      }
+    }
+
+    const averagePoints =
+      activeMemberCount > 0 ? roundTeamAverage(totalPoints / activeMemberCount) : 0;
+
+    return {
+      team,
+      averagePoints,
+      totalPoints,
+      activeMemberCount,
+      bestRarityCount,
+      firstPlaceCount,
+      memberResults,
+    };
+  });
+
+  rawEntries.sort((a, b) => {
+    const cmp = compareTeamsForStandings(a, b);
+    if (cmp !== 0) return cmp;
+    const nameCmp = a.team.name.localeCompare(b.team.name, cal.collationLocale);
+    if (nameCmp !== 0) return nameCmp;
+    return a.team.id.localeCompare(b.team.id);
+  });
+
+  let prev: (typeof rawEntries)[number] | null = null;
+  let prevRank = 0;
+
+  return rawEntries.map((entry, idx): TeamRoundStanding => {
+    const isTie = prev !== null && compareTeamsForStandings(prev, entry) === 0;
+    const rank = isTie ? prevRank : idx + 1;
+    prev = entry;
+    prevRank = rank;
+    return {
+      ...entry,
+      rank,
+    };
+  });
+}
+
+/**
+ * Ranks teams cumulatively across rounds using fair per-round averages across active teammates.
+ * When `roundResults` is omitted or empty, falls back to averaging members' cumulative scores.
+ * Tie-breakers:
+ * 1. `averageScore` descending
+ * 2. lowest team `bestRarityCount` ascending
+ * 3. `firstPlaceCount` descending
+ */
+export function rankTeamLeaderboard(
+  teams: Readonly<Record<string, Team>> | readonly Team[],
+  players: readonly Player[] | Readonly<Record<string, Player>>,
+  options?: {
+    roundResults?: Readonly<Record<number, readonly RoundResult[]>>;
+    currentRound?: number;
+    previousRanks?: ReadonlyMap<string, number>;
+    calibration?: CountryCalibrationInput;
+  },
+): TeamLeaderboardEntry[] {
+  const cal = getCountryCalibration(options?.calibration);
+  const teamList = getOrderedTeamList(teams);
+  if (teamList.length === 0) return [];
+
+  const playerList = Array.isArray(players) ? players : Object.values(players);
+  const membersByTeamId = new Map<string, Player[]>();
+  for (const team of teamList) {
+    membersByTeamId.set(team.id, []);
+  }
+  for (const player of playerList) {
+    if (player.teamId) {
+      const bucket = membersByTeamId.get(player.teamId);
+      if (bucket) {
+        bucket.push(player);
+      }
+    }
+  }
+
+  const roundEntries = options?.roundResults
+    ? Object.entries(options.roundResults)
+        .map(([k, v]) => [Number(k), v] as const)
+        .filter(
+          ([roundNum, list]) => Number.isInteger(roundNum) && roundNum >= 1 && list.length > 0,
+        )
+        .sort((a, b) => a[0] - b[0])
+    : [];
+
+  const cumulativeAvgByTeam = new Map<string, number>();
+  const currentRoundAvgByTeam = new Map<string, number>();
+  const roundBestRarityByTeam = new Map<string, number | null>();
+  const roundFirstPlaceByTeam = new Map<string, number>();
+
+  for (const [roundNum, results] of roundEntries) {
+    const roundStandings = computeTeamRoundStandings(teamList, playerList, results, cal);
+    for (const rs of roundStandings) {
+      cumulativeAvgByTeam.set(
+        rs.team.id,
+        roundTeamAverage((cumulativeAvgByTeam.get(rs.team.id) ?? 0) + rs.averagePoints),
+      );
+      if (options?.currentRound !== undefined && roundNum === options.currentRound) {
+        currentRoundAvgByTeam.set(rs.team.id, rs.averagePoints);
+      }
+      if (rs.bestRarityCount !== null) {
+        const curBest = roundBestRarityByTeam.get(rs.team.id) ?? null;
+        if (curBest === null || rs.bestRarityCount < curBest) {
+          roundBestRarityByTeam.set(rs.team.id, rs.bestRarityCount);
+        }
+      }
+      roundFirstPlaceByTeam.set(
+        rs.team.id,
+        (roundFirstPlaceByTeam.get(rs.team.id) ?? 0) + rs.firstPlaceCount,
+      );
+    }
+  }
+
+  const hasRoundResults = roundEntries.length > 0;
+  const rawEntries = teamList.map((team) => {
+    const members = membersByTeamId.get(team.id) ?? [];
+    const activeMembers = members.filter((p) => !p.joinedMidRound);
+    const activeMemberCount = activeMembers.length > 0 ? activeMembers.length : members.length;
+    const totalScore = members.reduce((sum, p) => sum + p.score, 0);
+
+    let bestRarityCount: number | null = roundBestRarityByTeam.get(team.id) ?? null;
+    let firstPlaceFromMembers = 0;
+    for (const member of members) {
+      firstPlaceFromMembers += member.firstPlaceCount;
+      if (
+        member.bestRarityCount !== null &&
+        (bestRarityCount === null || member.bestRarityCount < bestRarityCount)
+      ) {
+        bestRarityCount = member.bestRarityCount;
+      }
+    }
+    const firstPlaceCount = Math.max(
+      firstPlaceFromMembers,
+      roundFirstPlaceByTeam.get(team.id) ?? 0,
+    );
+
+    const averageScore = hasRoundResults
+      ? (cumulativeAvgByTeam.get(team.id) ?? 0)
+      : activeMemberCount > 0
+        ? roundTeamAverage(
+            (activeMembers.length > 0 ? activeMembers : members).reduce(
+              (sum, p) => sum + p.score,
+              0,
+            ) / activeMemberCount,
+          )
+        : 0;
+
+    return {
+      team,
+      averagePoints: averageScore,
+      averageScore,
+      totalScore,
+      roundAveragePoints: currentRoundAvgByTeam.get(team.id) ?? 0,
+      activeMemberCount,
+      members,
+      bestRarityCount,
+      firstPlaceCount,
+    };
+  });
+
+  rawEntries.sort((a, b) => {
+    const cmp = compareTeamsForStandings(a, b);
+    if (cmp !== 0) return cmp;
+    const nameCmp = a.team.name.localeCompare(b.team.name, cal.collationLocale);
+    if (nameCmp !== 0) return nameCmp;
+    return a.team.id.localeCompare(b.team.id);
+  });
+
+  let prev: (typeof rawEntries)[number] | null = null;
+  let prevRank = 0;
+
+  return rawEntries.map((entry, idx): TeamLeaderboardEntry => {
+    const isTie = prev !== null && compareTeamsForStandings(prev, entry) === 0;
+    const rank = isTie ? prevRank : idx + 1;
+    const previousRank = options?.previousRanks?.get(entry.team.id) ?? null;
+    const rankDelta = previousRank !== null ? previousRank - rank : 0;
+
+    prev = entry;
+    prevRank = rank;
+
+    return {
+      team: entry.team,
+      rank,
+      previousRank,
+      rankDelta,
+      averageScore: entry.averageScore,
+      totalScore: entry.totalScore,
+      roundAveragePoints: entry.roundAveragePoints,
+      activeMemberCount: entry.activeMemberCount,
+      members: entry.members,
+      bestRarityCount: entry.bestRarityCount,
+      firstPlaceCount: entry.firstPlaceCount,
+    };
+  });
+}
+
+/**
+ * Computes top-3 team podium entries respecting tie-breakers and shared ranks.
+ */
+export function computeTeamPodium(
+  teams: Readonly<Record<string, Team>> | readonly Team[],
+  players: readonly Player[] | Readonly<Record<string, Player>>,
+  options?: {
+    roundResults?: Readonly<Record<number, readonly RoundResult[]>>;
+    calibration?: CountryCalibrationInput;
+  },
+): TeamPodiumEntry[] {
+  return rankTeamLeaderboard(teams, players, options)
+    .slice(0, 3)
+    .map(({ team, rank, averageScore, members }) => ({
+      team,
+      rank,
+      averageScore,
+      members,
+    }));
 }
 
 /**
