@@ -418,6 +418,7 @@ export function createAppHostTransportWithBridge(
       if (!resolvedPlayer) return;
       const { room, target } = resolvedPlayer;
       if (room.settings.friendlyNicknames === true) return;
+      if (target.nicknameLockedByHost === true) return;
       const trimmed = nextNickname.trim().slice(0, 18);
       if (trimmed.length < 2) return;
       const roomEngine = roomEngineLoader.get();

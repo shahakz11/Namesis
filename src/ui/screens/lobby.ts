@@ -80,6 +80,8 @@ interface LobbyCallbacks {
   onClaimSeat?: (nickname: string, avatar?: PlayerAvatar) => boolean | undefined;
   onAddBot: (count: number) => void;
   onKickPlayer: (playerId: string) => void;
+  onRenamePlayer?: (playerId: string, nickname: string) => void;
+  onRerollPlayerNickname?: (playerId: string) => void;
   onTransferHost?: (playerId: string) => void;
   onUnblockPlayer?: (playerId: string) => void;
   onUnblockAllPlayers?: () => void;
@@ -466,6 +468,8 @@ export function createLobbyScreen(
     onUpdateNickname: callbacks.onUpdateNickname,
     onRerollNickname: callbacks.onRerollNickname,
     onKickPlayer: callbacks.onKickPlayer,
+    onRenamePlayer: callbacks.onRenamePlayer,
+    onRerollPlayerNickname: callbacks.onRerollPlayerNickname,
     onTransferHost: callbacks.onTransferHost,
     onUnblockPlayer: callbacks.onUnblockPlayer,
     onUnblockAllPlayers: callbacks.onUnblockAllPlayers,

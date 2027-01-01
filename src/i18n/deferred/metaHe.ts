@@ -120,6 +120,7 @@ export const deferredMetaHe = {
   "we.FRIENDLY_NICKNAMES_ENFORCED": "לא ניתן להזין כינוי מותאם אישית כשמצב כינויים ידידותיים פעיל",
   "we.FRIENDLY_NICKNAMES_INACTIVE": "הגרלת כינוי זמינה רק כשמצב כינויים ידידותיים פעיל",
   "we.NICKNAME_REROLLS_EXHAUSTED": "לא נותרו הגרלות כינוי",
+  "we.NICKNAME_LOCKED_BY_HOST": "הכינוי שלך ננעל על ידי המארח",
   "we.READY_LOBBY_ONLY": "ניתן לסמן מוכנות רק בלובי או בפודיום",
   "we.INVALID_ROLE": "רק צופים יכולים לתפוס מושב פנוי",
   "we.CLAIM_SEAT_REJECTED": "לא ניתן לתפוס מושב כרגע",

@@ -155,6 +155,8 @@ interface ScreenRouterDeps {
   toggleRoomLock: () => void;
   toggleHideRoomCode: () => void;
   kickPlayerFromRoom: (playerId: string) => void;
+  renamePlayerInRoom?: (playerId: string, nickname: string) => void;
+  rerollPlayerNicknameInRoom?: (playerId: string) => void;
   closeInviteModalIfInLobby: (isLobbyPhase: boolean) => void;
   updateInviteModalSpectators: (allowed: boolean) => void;
   ensureHostPlayer: (targetRoom: RoomState, enabled: boolean, rawNick: string) => void;
@@ -242,6 +244,8 @@ export function createScreenRouter(deps: ScreenRouterDeps) {
     toggleRoomLock,
     toggleHideRoomCode,
     kickPlayerFromRoom,
+    renamePlayerInRoom,
+    rerollPlayerNicknameInRoom,
     closeInviteModalIfInLobby,
     updateInviteModalSpectators,
     ensureHostPlayer,
@@ -655,11 +659,12 @@ export function createScreenRouter(deps: ScreenRouterDeps) {
             if (state.room?.phase !== "lobby") return;
             if (state.room.settings.friendlyNicknames === true) return;
             if (state.role !== "player" || !state.localPlayerId || !state.clientTransport) return;
+            const selfPlayer = getOwnRecordValue(state.room.players, state.localPlayerId);
+            if (selfPlayer?.nicknameLockedByHost === true) return;
             const trimmed = nextNickname.trim().slice(0, 18);
             if (trimmed.length < 2) return;
             const sent = state.clientTransport.updateNickname?.(trimmed);
             if (sent === false) return;
-            const selfPlayer = getOwnRecordValue(state.room.players, state.localPlayerId);
             if (selfPlayer) {
               selfPlayer.nickname = trimmed;
               lobbyView.patch(state.room, getEffectiveRoomPeerStatus());
@@ -685,6 +690,12 @@ export function createScreenRouter(deps: ScreenRouterDeps) {
           onClaimSeat: (nextNickname, nextAvatar) => claimOpenSeat(nextNickname, nextAvatar),
           onAddBot: (count) => addBotsToRoom(count),
           onKickPlayer: (pid) => kickPlayerFromRoom(pid),
+          onRenamePlayer: renamePlayerInRoom
+            ? (pid, nickname) => renamePlayerInRoom(pid, nickname)
+            : undefined,
+          onRerollPlayerNickname: rerollPlayerNicknameInRoom
+            ? (pid) => rerollPlayerNicknameInRoom(pid)
+            : undefined,
           onTransferHost: (pid) => handleManualHostTransfer(pid),
           onUnblockPlayer: (pid) => {
             unblockPlayerFromRoom(pid);

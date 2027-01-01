@@ -273,6 +273,8 @@ export function createSessionController(shell: AppShellContext): SessionControll
     toggleRoomLock: moderation.toggleRoomLock,
     toggleHideRoomCode: moderation.toggleHideRoomCode,
     kickPlayerFromRoom: moderation.kickPlayerFromRoom,
+    renamePlayerInRoom: moderation.renamePlayerInRoom,
+    rerollPlayerNicknameInRoom: moderation.rerollPlayerNicknameInRoom,
     closeInviteModalIfInLobby: moderation.closeInviteModalIfInLobby,
     updateInviteModalSpectators: moderation.updateInviteModalSpectators,
     ensureHostPlayer: roundOrchestrator.ensureHostPlayer,

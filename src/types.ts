@@ -325,6 +325,8 @@ export interface Player {
   ready?: boolean;
   /** Remaining host-authoritative curated nickname rerolls while Friendly Nicknames mode is active */
   nicknameRerollsRemaining?: number;
+  /** True once the host has renamed or safe-name rerolled this player, preventing guest self-edits */
+  nicknameLockedByHost?: boolean;
   /** Consecutive Rank-1 wins (cosmetic streak badge) */
   streak: number;
   /** Total valid rounds scored across this game */
@@ -533,6 +535,7 @@ export type HostErrorCode =
   | "FRIENDLY_NICKNAMES_ENFORCED"
   | "FRIENDLY_NICKNAMES_INACTIVE"
   | "NICKNAME_REROLLS_EXHAUSTED"
+  | "NICKNAME_LOCKED_BY_HOST"
   | "READY_LOBBY_ONLY"
   | "CLAIM_SEAT_LOBBY_ONLY"
   | "INVALID_ROLE"

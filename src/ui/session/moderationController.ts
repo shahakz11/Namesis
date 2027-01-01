@@ -3,10 +3,12 @@
  * streamer mode (hide room code), invite & blocked-players modals, and kick action.
  */
 
-import { t } from "@/i18n";
+import { getLocale, t } from "@/i18n";
+import { pickUniqueFriendlyNickname } from "@/i18n/friendlyNicknames";
 import { loadHideRoomCodePreference, saveHideRoomCodePreference } from "@/network/storage";
 import { getOwnRecordValue, type PeerStatus, type Player, type RoomState } from "@/types";
 import { roomModalsLoader } from "../loaders/componentLoaders";
+import { roomEngineLoader } from "../loaders/engineLoaders";
 import type { BlockedPlayersModalHandle, RoomInviteModalHandle } from "../modals/roomModals";
 import type { BlockedPlayerInfo } from "../screens/lobby";
 import type { ResultsAutoAdvancePauseReason } from "../screens/results";
@@ -49,7 +51,8 @@ interface ModerationControllerDeps {
     SessionDomRefs,
     "screenMount" | "modalRoot" | "headerBlockedPlayersBtn" | "headerBlockedPlayersLabel"
   >;
-  services: Pick<SessionServices, "toastController" | "publicBaseUrl" | "isDisposed">;
+  services: Pick<SessionServices, "toastController" | "publicBaseUrl" | "isDisposed"> &
+    Partial<Pick<SessionServices, "getActiveUiLocale">>;
   profile: Pick<SessionProfileBridge, "updateUrlRoomParam">;
   chrome: Pick<SessionChromeBridge, "syncHeaderChrome" | "syncHeaderStatusStrip">;
   modals: Pick<
@@ -457,6 +460,69 @@ export function createModerationController(deps: ModerationControllerDeps) {
     });
   };
 
+  const renamePlayerInRoom = (playerId: string, nextNickname: string): void => {
+    if (!state.room || state.role !== "host" || state.room.phase !== "lobby") return;
+    const target = getOwnRecordValue(state.room.players, playerId);
+    if (!target || target.isHost || target.isBot) return;
+    const trimmed = nextNickname.trim().slice(0, 18);
+    if (trimmed.length < 2) return;
+    const roomEngine = roomEngineLoader.get();
+    if (!roomEngine) return;
+    const activeLocale = services.getActiveUiLocale?.() ?? getLocale();
+    const resolved = roomEngine.disambiguateNickname(
+      trimmed,
+      state.room.players,
+      playerId,
+      activeLocale,
+    );
+    target.nickname = resolved;
+    target.nicknameLockedByHost = true;
+    broadcastHostRoom({ immediateStorage: true });
+    if (state.mountedView?.lobby) {
+      state.mountedView.lobby.patch(
+        state.room,
+        getEffectiveRoomPeerStatus(),
+        getActiveBlockedPlayers(),
+      );
+    } else {
+      patchActiveRoomView();
+    }
+    showToast(t("lobby.hostRenameToast", { nickname: resolved }));
+  };
+
+  const rerollPlayerNicknameInRoom = (playerId: string): void => {
+    if (!state.room || state.role !== "host" || state.room.phase !== "lobby") return;
+    const target = getOwnRecordValue(state.room.players, playerId);
+    if (!target || target.isHost || target.isBot) return;
+    const roomEngine = roomEngineLoader.get();
+    if (!roomEngine) return;
+    const activeLocale = services.getActiveUiLocale?.() ?? getLocale();
+    const locale = state.guestUiLocales.get(playerId) ?? activeLocale;
+    const candidate = pickUniqueFriendlyNickname(state.room.players, locale, {
+      excludePlayerId: playerId,
+      excludeNicknames: [target.nickname],
+    });
+    const resolved = roomEngine.disambiguateNickname(
+      candidate,
+      state.room.players,
+      playerId,
+      locale,
+    );
+    target.nickname = resolved;
+    target.nicknameLockedByHost = true;
+    broadcastHostRoom({ immediateStorage: true });
+    if (state.mountedView?.lobby) {
+      state.mountedView.lobby.patch(
+        state.room,
+        getEffectiveRoomPeerStatus(),
+        getActiveBlockedPlayers(),
+      );
+    } else {
+      patchActiveRoomView();
+    }
+    showToast(t("lobby.hostSafeNameToast", { nickname: resolved }));
+  };
+
   const kickPlayerFromRoom = (playerId: string): void => {
     if (!state.room || state.role !== "host") return;
     if (state.isSoloSession && state.room.phase !== "lobby") return;
@@ -557,6 +623,8 @@ export function createModerationController(deps: ModerationControllerDeps) {
     openInviteModalForCurrentRoom,
     openBlockedPlayersModalForCurrentRoom,
     kickPlayerFromRoom,
+    renamePlayerInRoom,
+    rerollPlayerNicknameInRoom,
     closeInviteModalIfInLobby,
     updateInviteModalSpectators,
     clearModalRefs,
