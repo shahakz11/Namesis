@@ -32,8 +32,10 @@ export interface SharedCountrySocialLabels {
 
 export interface SharedCountryConfig {
   readonly code: GameCountry;
+  readonly slug: "il" | "us";
   readonly defaultLocale: SharedCountryLocale;
   readonly dailyTimezone: string;
+  readonly idlePrefetchEligible: boolean;
 }
 
 const VALID_GAME_COUNTRIES: ReadonlySet<string> = new Set<string>(GAME_COUNTRIES);
@@ -41,13 +43,17 @@ const VALID_GAME_COUNTRIES: ReadonlySet<string> = new Set<string>(GAME_COUNTRIES
 export const SHARED_COUNTRIES: Readonly<Record<GameCountry, SharedCountryConfig>> = {
   IL: {
     code: "IL",
+    slug: "il",
     defaultLocale: "he",
     dailyTimezone: "Asia/Jerusalem",
+    idlePrefetchEligible: false,
   },
   US: {
     code: "US",
+    slug: "us",
     defaultLocale: "en",
     dailyTimezone: "America/New_York",
+    idlePrefetchEligible: true,
   },
 };
 

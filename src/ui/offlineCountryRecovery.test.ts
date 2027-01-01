@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { getCountryDatasetCacheName } from "@/data/countryDatasetManifest";
 import { __resetLoadedNamesDbForTests, registerLoadedNamesDb } from "@/data/namesStore";
 import { setLocale, t } from "@/i18n";
 import { mountNamesisApp } from "./app";
@@ -118,7 +119,7 @@ function seedCompleteIlPack(buckets: Map<string, Map<string, Response>>): void {
     ]),
   );
   buckets.set(
-    "namesis-names-db-il-v1",
+    getCountryDatasetCacheName("IL"),
     new Map<string, Response>([["/assets/names-db-abc.js", new Response("ok", { status: 200 })]]),
   );
 }

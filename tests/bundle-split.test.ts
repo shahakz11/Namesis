@@ -53,8 +53,10 @@ const FORBIDDEN_INITIAL_PRELOAD_SUBSTRINGS = [
 const FORBIDDEN_INITIAL_MODULE_SUBSTRINGS = [
   "namesDbData.json",
   "namesDbData.bin",
+  "virtual:names-db-",
   "virtual:il-names-db",
   "virtual:usa-names-db",
+  "src/data/binaryNamesCodec",
   "src/data/frontCode",
   "src/data/loadIlNamesDb",
   "src/data/usa/",

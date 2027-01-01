@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { getCountryDatasetCacheName } from "@/data/countryDatasetManifest";
 import { __resetLoadedNamesDbForTests, registerLoadedNamesDb } from "@/data/namesStore";
 import { setLocale, t } from "@/i18n";
 import { databaseLoader } from "../loaders/engineLoaders";
@@ -17,7 +18,7 @@ import {
 const LEGACY_OFFLINE_PACK_CACHE_NAME = "namesis-offline-pack-v1";
 const MANIFEST_CACHE_NAME = "namesis-offline-manifest-v1";
 const LAZY_ASSETS_CACHE_NAME = "namesis-lazy-assets-v1";
-const IL_NAMES_DB_CACHE_NAME = "namesis-names-db-il-v1";
+const IL_NAMES_DB_CACHE_NAME = getCountryDatasetCacheName("IL");
 
 function createFakeCacheStorage(): {
   storage: CacheStorage;

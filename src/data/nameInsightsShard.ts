@@ -12,22 +12,29 @@ import {
   normalizeEnglishName,
   unifyFinalLetters,
 } from "../engine/normalize.ts";
+import {
+  COUNTRY_DATASET_LIST,
+  COUNTRY_DATASET_MANIFEST,
+  type InsightsShardKeyNormalizer,
+} from "./countryDatasetManifest.ts";
 
-export const NAME_INSIGHTS_SHARD_COUNT = 64;
+export const NAME_INSIGHTS_SHARD_COUNT =
+  COUNTRY_DATASET_MANIFEST[DEFAULT_COUNTRY_CODE].insights.shardCount;
 
-export const NAME_INSIGHTS_SHARD_COUNTS: Readonly<Record<CountryCode, number>> = Object.freeze({
-  IL: 64,
-  US: 256,
-});
+export const NAME_INSIGHTS_SHARD_COUNTS: Readonly<Record<CountryCode, number>> = Object.freeze(
+  Object.fromEntries(
+    COUNTRY_DATASET_LIST.map((entry) => [entry.code, entry.insights.shardCount]),
+  ) as Record<CountryCode, number>,
+);
 
 const FNV1A_32_OFFSET_BASIS = 0x811c9dc5;
 const FNV1A_32_PRIME = 0x01000193;
 
 /**
- * Returns the configured shard count for the requested country (`IL` -> 64, `US` -> 256).
+ * Returns the configured shard count for the requested country from the shared manifest.
  */
 export function getNameInsightsShardCount(country: CountryCode = DEFAULT_COUNTRY_CODE): number {
-  return NAME_INSIGHTS_SHARD_COUNTS[country] ?? NAME_INSIGHTS_SHARD_COUNT;
+  return COUNTRY_DATASET_MANIFEST[country]?.insights.shardCount ?? NAME_INSIGHTS_SHARD_COUNT;
 }
 
 /**
@@ -37,24 +44,37 @@ export function getShardIdWidth(shardCount: number = NAME_INSIGHTS_SHARD_COUNT):
   return shardCount > 99 ? 3 : 2;
 }
 
-const SHARD_KEY_NORMALIZERS: Readonly<Record<CountryCode, (value: string) => string>> =
-  Object.freeze({
-    IL: (value: string) => unifyFinalLetters(value).replace(/-/g, " "),
-    US: (value: string) => normalizeEnglishName(value).toLowerCase(),
-  });
+const SHARD_KEY_NORMALIZER_FNS: Readonly<
+  Record<InsightsShardKeyNormalizer, (value: string) => string>
+> = Object.freeze({
+  hebrew: (value: string) => unifyFinalLetters(value).replace(/-/g, " "),
+  latin: (value: string) => normalizeEnglishName(value).toLowerCase(),
+});
+
+/**
+ * Computes the unified shard routing key for an explicit manifest normalization
+ * strategy (`"hebrew"` or `"latin"`).
+ */
+export function getNameInsightsShardKeyForNormalizer(
+  canonicalOrNormalized: string,
+  normalizer: InsightsShardKeyNormalizer,
+): string {
+  return SHARD_KEY_NORMALIZER_FNS[normalizer](canonicalOrNormalized);
+}
 
 /**
  * Computes the unified shard routing key so country-specific variants always
- * route to the exact same shard:
- * - `IL`: Hebrew final-letter folding and hyphen -> space normalization.
- * - `US`: ASCII diacritic/separator folding and lowercase normalization.
+ * route to the exact same shard, selecting normalization declaratively from
+ * `COUNTRY_DATASET_MANIFEST[country].insights.shardKeyNormalizer`.
  */
 function getNameInsightsShardKey(
   canonicalOrNormalized: string,
   country: CountryCode = DEFAULT_COUNTRY_CODE,
 ): string {
-  const normalizer = SHARD_KEY_NORMALIZERS[country] ?? SHARD_KEY_NORMALIZERS[DEFAULT_COUNTRY_CODE];
-  return normalizer(canonicalOrNormalized);
+  const normalizer =
+    COUNTRY_DATASET_MANIFEST[country]?.insights.shardKeyNormalizer ??
+    COUNTRY_DATASET_MANIFEST[DEFAULT_COUNTRY_CODE].insights.shardKeyNormalizer;
+  return getNameInsightsShardKeyForNormalizer(canonicalOrNormalized, normalizer);
 }
 
 /**

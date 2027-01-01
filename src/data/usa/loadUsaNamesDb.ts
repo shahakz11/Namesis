@@ -5,18 +5,18 @@
  * and the initial entry bundle never download or parse U.S. SSA data.
  */
 
-import { loadUsaNamesDbBinaryInTest, USA_NAMES_DB_URL } from "virtual:usa-names-db";
+import { loadNamesDbBinaryInTest, NAMES_DB_URL } from "virtual:names-db-us";
 import {
   decodeFrontCodedBinaryNames,
   decodeFrontCodedBinaryTable,
   type SortedNamesTable,
-} from "../frontCode";
+} from "../binaryNamesCodec";
 
 async function fetchUsaNamesDbBinary(): Promise<Uint8Array> {
-  if (loadUsaNamesDbBinaryInTest) {
-    return loadUsaNamesDbBinaryInTest();
+  if (loadNamesDbBinaryInTest) {
+    return loadNamesDbBinaryInTest();
   }
-  const response = await fetch(USA_NAMES_DB_URL);
+  const response = await fetch(NAMES_DB_URL);
   if (!response.ok) {
     throw new Error(`Failed to fetch U.S. names database: HTTP ${response.status}`);
   }
