@@ -34,7 +34,7 @@ import { applyUiLocaleAttributes } from "../bidi";
 import { createSpectatorSeatBanner } from "../components/spectatorSeatBanner";
 import { createTeamBadge } from "../components/teamBadge";
 import { isBrowserOffline } from "../connectivity";
-import { el, formatNumber, icon, transferFocusIfContained } from "../dom";
+import { el, formatNumber, icon, renderMaskedValue, transferFocusIfContained } from "../dom";
 import { createCompactViewportController } from "./input/compactViewport";
 import { createGuessCardController } from "./input/guessCard";
 import { createHostRoundControls } from "./input/hostRoundControls";
@@ -199,14 +199,14 @@ export function createInputScreen(
         {
           id: "timer-pill",
           className: TIMER_PILL_UNTIMED_CLASS,
-          attrs: { "aria-label": t("input.untimedAria") },
           dataset: { untimed: "true" },
         },
         icon(InfinityIcon, "w-5 h-5 text-amber-300 shrink-0"),
-        el("span", {
-          className: "text-sm sm:text-base font-black tracking-tight",
-          text: t("input.untimedBadge"),
-        }),
+        renderMaskedValue(
+          t("input.untimedBadge"),
+          t("input.untimedAria"),
+          "text-sm sm:text-base font-black tracking-tight",
+        ),
       )
     : el(
         "div",
