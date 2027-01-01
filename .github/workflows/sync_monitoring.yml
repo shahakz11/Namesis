@@ -38,13 +38,12 @@ env:
   CLOUD_RUN_SERVICE: namesis
 
 jobs:
-  sync-monitoring:
-    name: Sync & Audit Cloud Monitoring
+  validate-monitoring:
+    name: Validate Monitoring Definitions
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 5
     permissions:
       contents: read
-      id-token: write
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -57,40 +56,74 @@ jobs:
       - name: Validate declarative monitoring definitions
         run: node scripts/sync-monitoring.mjs --validate-only
 
-      - name: Check Google Cloud Workload Identity Federation secrets
-        id: check-gcp-secrets
+  sync-monitoring:
+    name: Sync & Audit Cloud Monitoring
+    needs: validate-monitoring
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      id-token: write
+    environment:
+      name: production
+    steps:
+      - name: Verify GCP monitoring secrets
         env:
           GCP_WORKLOAD_IDENTITY_PROVIDER: ${{ secrets.GCP_WORKLOAD_IDENTITY_PROVIDER }}
           GCP_SERVICE_ACCOUNT: ${{ secrets.GCP_SERVICE_ACCOUNT }}
-          GITHUB_EVENT_NAME: ${{ github.event_name }}
         run: |
-          if [ -n "${GCP_WORKLOAD_IDENTITY_PROVIDER}" ] && [ -n "${GCP_SERVICE_ACCOUNT}" ]; then
-            echo "configured=true" >> "$GITHUB_OUTPUT"
-            exit 0
+          missing_secrets=()
+          if [ -z "$GCP_WORKLOAD_IDENTITY_PROVIDER" ]; then
+            missing_secrets+=("GCP_WORKLOAD_IDENTITY_PROVIDER")
+          fi
+          if [ -z "$GCP_SERVICE_ACCOUNT" ]; then
+            missing_secrets+=("GCP_SERVICE_ACCOUNT")
           fi
 
-          if [ "${GITHUB_EVENT_NAME}" = "pull_request" ]; then
-            echo "::notice::GCP Workload Identity Federation secrets are unavailable in this pull request context; offline validation passed and live drift audit is skipped."
-            echo "configured=false" >> "$GITHUB_OUTPUT"
-            exit 0
+          if [ "${#missing_secrets[@]}" -gt 0 ]; then
+            missing_list=""
+            for secret_name in "${missing_secrets[@]}"; do
+              if [ -n "$missing_list" ]; then
+                missing_list="${missing_list}, ${secret_name}"
+              else
+                missing_list="${secret_name}"
+              fi
+            done
+
+            echo "::error::Missing required GCP monitoring secret(s): ${missing_list}. Configure them in the 'production' GitHub environment (or repository Actions secrets) before running Cloud Monitoring sync."
+            if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+              printf '%s\n' \
+                '### Cloud Monitoring Sync Failed (Missing Secrets)' \
+                '' \
+                "The following required monitoring secret(s) are not configured: \`${missing_list}\`." \
+                '' \
+                "**Required secrets:** \`GCP_WORKLOAD_IDENTITY_PROVIDER\` and \`GCP_SERVICE_ACCOUNT\` for Cloud Run service \`${CLOUD_RUN_SERVICE}\` (\`${GCP_PROJECT_ID}\` / \`${GCP_REGION}\`)." \
+                '' \
+                "Configure both secrets under **Settings -> Environments -> \`production\`** (restricted to \`main\` only) or **Settings -> Secrets and variables -> Actions**, then re-run **Sync Cloud Monitoring** on \`main\`." \
+                >> "$GITHUB_STEP_SUMMARY"
+            fi
+            exit 1
           fi
 
-          echo "::error::Missing required GCP_WORKLOAD_IDENTITY_PROVIDER or GCP_SERVICE_ACCOUNT secret for Cloud Monitoring sync."
-          exit 1
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
 
       - name: Authenticate to Google Cloud
-        if: steps.check-gcp-secrets.outputs.configured == 'true'
         uses: google-github-actions/auth@9f7340860df7cdfaba9f643d21e26ff0024a5e77 # v3.1.0
         with:
           workload_identity_provider: ${{ secrets.GCP_WORKLOAD_IDENTITY_PROVIDER }}
           service_account: ${{ secrets.GCP_SERVICE_ACCOUNT }}
 
       - name: Set up Cloud SDK
-        if: steps.check-gcp-secrets.outputs.configured == 'true'
         uses: google-github-actions/setup-gcloud@aa5489c8933f4cc7a4f7d45035b3b1440c9c10db # v3.0.1
 
       - name: Audit or apply declarative Cloud Monitoring resources
-        if: steps.check-gcp-secrets.outputs.configured == 'true'
         env:
           CLOUDSDK_CORE_INTERACTIVE_UX_STYLE: OFF
           GITHUB_EVENT_NAME: ${{ github.event_name }}
@@ -103,7 +136,7 @@ jobs:
           set -euo pipefail
 
           is_dry_run="false"
-          if [ "${GITHUB_EVENT_NAME}" = "pull_request" ] || [ "${GITHUB_EVENT_NAME}" = "schedule" ] || [ "${INPUT_DRY_RUN}" = "true" ]; then
+          if [ "${GITHUB_EVENT_NAME}" = "schedule" ] || [ "${INPUT_DRY_RUN}" = "true" ]; then
             is_dry_run="true"
           fi
 
