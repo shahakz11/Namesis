@@ -811,10 +811,10 @@ describe("Normalized relay errorCode parsing and bridged transport diagnostics",
 
     // host_transfer JSON error + non-JSON error
     const transfer1 = await host.transferHost?.("p_h1");
-    expect(transfer1).toBe(false);
+    expect(transfer1).toEqual({ ok: false });
     hostActionModes["host_transfer"] = "non_json";
     const transfer2 = await host.transferHost?.("p_h1");
-    expect(transfer2).toBe(false);
+    expect(transfer2).toEqual({ ok: false });
 
     // host_leave JSON error
     const leave1 = await host.leaveRoom?.({ handoff: true });
@@ -943,7 +943,7 @@ describe("Normalized relay errorCode parsing and bridged transport diagnostics",
     // Thrown fetch during host_transfer -> 0 network.relay_post, exactly 1 host_failover with roomIdHash + requestId
     failWrites = true;
     const transferred = await host.transferHost?.("p_missing");
-    expect(transferred).toBe(false);
+    expect(transferred).toEqual({ ok: false });
     expect(records.filter((r) => r.scope === "network.relay_post")).toHaveLength(0);
     expect(records).toHaveLength(1);
     expect(records[0]).toMatchObject({

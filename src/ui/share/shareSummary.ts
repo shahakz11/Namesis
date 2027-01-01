@@ -14,7 +14,12 @@ import {
   resolveSoloRarestName,
   resolveSoloStanding,
 } from "@/engine/matchSummaryData";
-import { computePodium, type DailyRoundOutcome, formatDailyRarityGrid } from "@/engine/scoring";
+import {
+  computePodium,
+  computeTeamPodium,
+  type DailyRoundOutcome,
+  formatDailyRarityGrid,
+} from "@/engine/scoring";
 import { getLocale, tLocale } from "@/i18n";
 import { buildSoloChallengeUrl, extractSoloChallengeFromUrl } from "@/network/soloChallengeUrl";
 import {
@@ -287,20 +292,62 @@ export function formatShareSummary(
     return lines.join("\n");
   }
 
-  const podium = computePodium(Object.values(room.players), cal);
-  const lines: string[] = [
-    resolvedLocale === "en" ? "🏆 Namesis — Game Summary!" : "🏆 Namesis — סיכום משחק!",
-  ];
+  const players = Object.values(room.players);
+  const podium = computePodium(players, cal);
+  const isTeamMode =
+    room.settings.teamMode === true && Boolean(room.teams && Object.keys(room.teams).length > 0);
+  const teamPodium =
+    isTeamMode && room.teams
+      ? computeTeamPodium(room.teams, players, {
+          roundResults: room.roundResults,
+          calibration: cal,
+        })
+      : [];
 
-  for (const entry of podium) {
-    if (resolvedLocale === "en") {
+  const lines: string[] = [];
+
+  if (teamPodium.length > 0) {
+    lines.push(
+      resolvedLocale === "en"
+        ? "🏆 Namesis — Team Mode Summary!"
+        : "🏆 Namesis — סיכום משחק קבוצתי!",
+    );
+
+    for (const entry of teamPodium) {
+      const formattedAvg = entry.averageScore.toLocaleString(numberLocale);
+      if (resolvedLocale === "en") {
+        lines.push(
+          `${medalForRank(entry.rank)} #${entry.rank}: ${entry.team.name} (${formattedAvg} avg pts)`,
+        );
+      } else {
+        lines.push(
+          `${medalForRank(entry.rank)} מקום ${entry.rank}: ${entry.team.name} (${formattedAvg} נק׳ ממוצע)`,
+        );
+      }
+    }
+
+    const mvp = podium[0];
+    if (mvp) {
+      const formattedMvpScore = mvp.player.score.toLocaleString(numberLocale);
       lines.push(
-        `${medalForRank(entry.rank)} #${entry.rank}: ${entry.player.nickname} (${entry.player.score.toLocaleString(numberLocale)} pts)`,
+        resolvedLocale === "en"
+          ? `⭐ MVP: ${mvp.player.nickname} (${formattedMvpScore} pts)`
+          : `⭐ מצטיין/ת המשחק: ${mvp.player.nickname} (${formattedMvpScore} נק׳)`,
       );
-    } else {
-      lines.push(
-        `${medalForRank(entry.rank)} מקום ${entry.rank}: ${entry.player.nickname} (${entry.player.score.toLocaleString(numberLocale)} נק׳)`,
-      );
+    }
+  } else {
+    lines.push(resolvedLocale === "en" ? "🏆 Namesis — Game Summary!" : "🏆 Namesis — סיכום משחק!");
+
+    for (const entry of podium) {
+      if (resolvedLocale === "en") {
+        lines.push(
+          `${medalForRank(entry.rank)} #${entry.rank}: ${entry.player.nickname} (${entry.player.score.toLocaleString(numberLocale)} pts)`,
+        );
+      } else {
+        lines.push(
+          `${medalForRank(entry.rank)} מקום ${entry.rank}: ${entry.player.nickname} (${entry.player.score.toLocaleString(numberLocale)} נק׳)`,
+        );
+      }
     }
   }
 

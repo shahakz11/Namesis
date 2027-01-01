@@ -12,7 +12,7 @@ import type { ClientTransport } from "@/network/clientTransport";
 import type { HostTransport } from "@/network/hostTransport";
 import type { RulePresetDeepLink } from "@/network/rulePresets";
 import type { SavedSoloDailyCheckpoint } from "@/network/storage/checkpoints";
-import type { SavedHostSession } from "@/network/storage/sessions";
+import type { loadPlayerSession, SavedHostSession } from "@/network/storage/sessions";
 import type { SoloMatchRecordResult } from "@/network/storage/soloStats";
 import type { DailyChallengeDeepLink, SoloChallengeDeepLink, SoloRarestNameRecord } from "@/types";
 import {
@@ -22,11 +22,15 @@ import {
   type GameCountry,
   type GameSettings,
   type HostToClientMessage,
+  isReservedLocalPlayerId,
+  isSafeIdentifier,
+  isValidReconnectToken,
   type PeerStatus,
   type PlayerAvatar,
   type RoomState,
   type RoundPhase,
   resolveGameCountry,
+  sanitizeRoomCode,
   type UiLocale,
 } from "@/types";
 import type { ScreenRecoveryCardView } from "../components/screenRecoveryCard";
@@ -576,7 +580,61 @@ export function didCoreMatchRulesChange(prev: GameSettings, next: GameSettings):
   return false;
 }
 
-export function generatePlayerId(): string {
+export interface JoinExistingRoomOptions {
+  allowFreshFallback?: boolean;
+  asSpectator?: boolean;
+  rejoinPlayerId?: string;
+  rejoinReconnectToken?: string;
+}
+
+export function resolveJoinCredentials(
+  code: string,
+  asSpectator: boolean,
+  options: JoinExistingRoomOptions,
+  loadLatestSession: typeof loadPlayerSession,
+): {
+  isRejoin: boolean;
+  playerId: string;
+  savedReconnectToken: string | undefined;
+  latestSession: ReturnType<typeof loadPlayerSession>;
+} {
+  const explicitRejoinId =
+    typeof options.rejoinPlayerId === "string" &&
+    isSafeIdentifier(options.rejoinPlayerId, 2, 64) &&
+    !isReservedLocalPlayerId(options.rejoinPlayerId)
+      ? options.rejoinPlayerId
+      : undefined;
+  const explicitRejoinToken =
+    explicitRejoinId && isValidReconnectToken(options.rejoinReconnectToken)
+      ? options.rejoinReconnectToken
+      : undefined;
+  if (explicitRejoinId && explicitRejoinToken) {
+    return {
+      isRejoin: true,
+      playerId: explicitRejoinId,
+      savedReconnectToken: explicitRejoinToken,
+      latestSession: null,
+    };
+  }
+  const latestSession = loadLatestSession();
+  const savedSessionRoleMatches = asSpectator
+    ? latestSession?.role === "spectator"
+    : latestSession?.role !== "spectator";
+  const isRejoin = Boolean(
+    latestSession &&
+      savedSessionRoleMatches &&
+      sanitizeRoomCode(latestSession.roomCode) === code &&
+      isValidReconnectToken(latestSession.reconnectToken),
+  );
+  return {
+    isRejoin,
+    playerId: isRejoin && latestSession ? latestSession.playerId : generatePlayerId(),
+    savedReconnectToken: isRejoin && latestSession ? latestSession.reconnectToken : undefined,
+    latestSession,
+  };
+}
+
+function generatePlayerId(): string {
   try {
     if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
       return `p_${crypto.randomUUID().slice(0, 12)}`;

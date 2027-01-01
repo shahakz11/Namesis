@@ -6,7 +6,13 @@ import type {
   RoomState,
   SanitizedRoomState,
 } from "@/types";
-import { getOwnRecordValue, isValidClientMessage } from "@/types";
+import {
+  getOwnRecordValue,
+  isReservedLocalPlayerId,
+  isSafeIdentifier,
+  isValidClientMessage,
+  isValidReconnectToken,
+} from "@/types";
 import type { HostMessageTransportContext } from "./hostMessageRouter";
 import {
   createUniqueSenderId,
@@ -19,6 +25,7 @@ import {
   DEFAULT_RELAY_MAX_CONSECUTIVE_ERRORS,
   DEFAULT_RELAY_RECONNECTING_ERRORS,
   type FetchLike,
+  type HostTransferResult,
   MAX_HOST_RECONNECT_ATTEMPTS,
   postRelayJson,
   postRelayJsonWithTiming,
@@ -1537,22 +1544,23 @@ export function createHostRelayChannel(deps: HostRelayChannelDeps) {
     }
   }
 
-  async function transferHost(targetPlayerId: string): Promise<boolean> {
+  async function transferHost(targetPlayerId: string): Promise<HostTransferResult> {
     const targetCode = deps.getRoomCode();
-    if (deps.isDisposed() || !relayActive || !targetCode || !relayHostToken) {
-      return false;
-    }
-    const transferPayload = withOptionalAckIds(
-      { action: "host_transfer", code: targetCode, hostToken: relayHostToken, targetPlayerId },
-      relayPendingAckIds,
-    );
+    if (deps.isDisposed() || !relayActive || !targetCode || !relayHostToken) return { ok: false };
     const {
       response: res,
       rttMs,
       httpStatus,
       requestId,
       errorCode,
-    } = await postRelayJsonWithTiming(deps.relayFetch, deps.relayEndpoint, transferPayload);
+    } = await postRelayJsonWithTiming(
+      deps.relayFetch,
+      deps.relayEndpoint,
+      withOptionalAckIds(
+        { action: "host_transfer", code: targetCode, hostToken: relayHostToken, targetPlayerId },
+        relayPendingAckIds,
+      ),
+    );
     if (res) {
       deps.emitDiagnostic({
         kind: "relay_rtt",
@@ -1563,62 +1571,47 @@ export function createHostRelayChannel(deps: HostRelayChannelDeps) {
         httpStatus,
       });
     }
-    if (!res) {
+    const emitFail = (code?: string, status?: number): HostTransferResult => {
       deps.emitDiagnostic({
         kind: "host_failover",
         mode: "relay",
         action: "host_transfer",
         ok: false,
-        errorCode: "NETWORK_ERROR",
+        ...(status !== undefined ? { httpStatus: status } : {}),
+        ...(code ? { errorCode: code } : {}),
         rttMs,
         requestId,
       });
-      return false;
-    }
-    if (!res.ok) {
-      deps.emitDiagnostic({
-        kind: "host_failover",
-        mode: "relay",
-        action: "host_transfer",
-        ok: false,
-        httpStatus,
-        ...(errorCode ? { errorCode } : {}),
-        rttMs,
-        requestId,
-      });
-      return false;
-    }
+      return { ok: false };
+    };
+    if (!res) return emitFail("NETWORK_ERROR");
+    if (!res.ok) return emitFail(errorCode, httpStatus);
+    let demotedPlayerId: string | undefined;
+    let demotedReconnectToken: string | undefined;
     try {
-      const data = (await res.json()) as { ok?: boolean; error?: unknown };
+      const data = (await res.json()) as {
+        ok?: boolean;
+        error?: unknown;
+        demotedPlayerId?: unknown;
+        demotedReconnectToken?: unknown;
+      };
       if (!data?.ok) {
-        deps.emitDiagnostic({
-          kind: "host_failover",
-          mode: "relay",
-          action: "host_transfer",
-          ok: false,
+        return emitFail(
+          typeof data?.error === "string" ? sanitizeDiagnosticCode(data.error) : "INVALID_RESPONSE",
           httpStatus,
-          errorCode:
-            typeof data?.error === "string"
-              ? sanitizeDiagnosticCode(data.error)
-              : "INVALID_RESPONSE",
-          rttMs,
-          requestId,
-        });
-        return false;
+        );
+      }
+      if (
+        isSafeIdentifier(data.demotedPlayerId, 2, 64) &&
+        !isReservedLocalPlayerId(data.demotedPlayerId) &&
+        isValidReconnectToken(data.demotedReconnectToken)
+      ) {
+        demotedPlayerId = data.demotedPlayerId;
+        demotedReconnectToken = data.demotedReconnectToken;
       }
     } catch {
       // benign-catch: invalid JSON transfer response treated as failure
-      deps.emitDiagnostic({
-        kind: "host_failover",
-        mode: "relay",
-        action: "host_transfer",
-        ok: false,
-        httpStatus,
-        errorCode: "INVALID_JSON",
-        rttMs,
-        requestId,
-      });
-      return false;
+      return emitFail("INVALID_JSON", httpStatus);
     }
     deps.emitDiagnostic({
       kind: "host_failover",
@@ -1630,7 +1623,9 @@ export function createHostRelayChannel(deps: HostRelayChannelDeps) {
       requestId,
     });
     resetRelaySessionState(true);
-    return true;
+    return demotedPlayerId && demotedReconnectToken
+      ? { ok: true, demotedPlayerId, demotedReconnectToken }
+      : { ok: true };
   }
 
   async function leaveRoom(options?: { handoff?: boolean }): Promise<boolean> {
@@ -1661,26 +1656,15 @@ export function createHostRelayChannel(deps: HostRelayChannelDeps) {
         httpStatus,
       });
     }
-    if (!res) {
+    if (!res?.ok) {
       deps.emitDiagnostic({
         kind: "host_failover",
         mode: "relay",
         action: "host_leave",
         ok: false,
-        errorCode: "NETWORK_ERROR",
-        rttMs,
-        requestId,
-      });
-      return false;
-    }
-    if (!res.ok) {
-      deps.emitDiagnostic({
-        kind: "host_failover",
-        mode: "relay",
-        action: "host_leave",
-        ok: false,
-        httpStatus,
-        ...(errorCode ? { errorCode } : {}),
+        ...(res
+          ? { httpStatus, ...(errorCode ? { errorCode } : {}) }
+          : { errorCode: "NETWORK_ERROR" }),
         rttMs,
         requestId,
       });

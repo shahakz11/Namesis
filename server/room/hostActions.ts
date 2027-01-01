@@ -5,6 +5,7 @@ import { getRoomEventBus } from "../roomEventBus.js";
 import {
   buildSupersededHostResponse,
   buildTouchedHostMeta,
+  extractDemotionCredential,
   findEligibleHumanGuests,
   isSupersededHostToken,
   loadAuthorizedHostRoom,
@@ -1083,14 +1084,7 @@ export async function handleHostTransfer(ctx: RoomActionContext): Promise<RoomAp
   }
 
   return runAuthorizedHostMetaCas(
-    {
-      store,
-      code,
-      hostToken,
-      clientIp,
-      checkSuperseded: true,
-      recordFailureOnReload: false,
-    },
+    { store, code, hostToken, clientIp, checkSuperseded: true, recordFailureOnReload: false },
     async (currentMeta, currentEtag) => {
       const rotation = await rotateRoomHostMeta({
         store,
@@ -1100,11 +1094,10 @@ export async function handleHostTransfer(ctx: RoomActionContext): Promise<RoomAp
         target,
         now: Date.now(),
         rawAckIds: body["ackIds"],
+        issueDemotionCredential: true,
+        broadcastState,
       });
-      if (!rotation.modified) {
-        return { committed: false };
-      }
-
+      if (!rotation.modified) return { committed: false };
       setLoggedHostEpoch(rotation.nextEpoch);
       setLoggedHandoffOutcome("handoff");
       getRoomEventBus().publish(code, {
@@ -1122,6 +1115,7 @@ export async function handleHostTransfer(ctx: RoomActionContext): Promise<RoomAp
           hostEpoch: rotation.nextEpoch,
           targetPlayerId: target.playerId,
           targetSenderId: target.senderId,
+          ...extractDemotionCredential(rotation.promotion),
         }),
       };
     },
