@@ -1,6 +1,6 @@
 # Namesis Architecture Guide
 
-This guide documents the runtime topology, module layers, and CI-enforced architectural guardrails for **Namesis** so contributors can place new code in the right layer and pass local/CI checks on the first run.
+This guide documents the runtime topology, module layers, and CI-enforced architectural guardrails for **Namesis** so contributors can place new code in the right layer and pass local/CI checks on the first run. For the rationale, rejected alternatives, and tradeoffs behind foundational design decisions, see the [Architecture Decision Records](adr/README.md).
 
 ## Quick Verification Commands
 

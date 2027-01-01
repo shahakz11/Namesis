@@ -1,6 +1,6 @@
 # AGENTS.md
 
-Instructions for coding agents and maintainers working on **Namesis**. For human contributor onboarding, PR/issue templates, and auto-merge opt-out labels, see [CONTRIBUTING.md](CONTRIBUTING.md); for shipped milestones since `v1.0.0`, see [CHANGELOG.md](CHANGELOG.md). See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for system topology, module layer boundaries, file-size ratchets, internal-export checks, custom Biome catch rules, and dual TypeScript compilation targets.
+Instructions for coding agents and maintainers working on **Namesis**. For human contributor onboarding, PR/issue templates, and auto-merge opt-out labels, see [CONTRIBUTING.md](CONTRIBUTING.md); for shipped milestones since `v1.0.0`, see [CHANGELOG.md](CHANGELOG.md). See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for system topology, module layer boundaries, file-size ratchets, internal-export checks, custom Biome catch rules, and dual TypeScript compilation targets, and [docs/adr/README.md](docs/adr/README.md) for Architecture Decision Records (ADRs) capturing the rationale and tradeoffs behind core subsystems.
 
 ## Runtime & Environment
 
