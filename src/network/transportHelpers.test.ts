@@ -1,10 +1,13 @@
 import { describe, expect, it, vi } from "vitest";
-import type { TransportDiagnosticEvent } from "./protocol";
+import type { DataConnectionLike, PeerConnectionLike, TransportDiagnosticEvent } from "./protocol";
 import {
   buildRelayPollFailedPayload,
   createTransportDiagnosticEmitter,
   hashRoomCodeForDiagnostics,
+  hasIceStateSnapshot,
   pruneAcknowledgedRelayIds,
+  readPeerConnectionIceSnapshot,
+  readSelectedCandidatePairSummary,
   trackRelayMessageId,
 } from "./transportHelpers";
 
@@ -204,6 +207,188 @@ describe("transportHelpers shared relay and diagnostic helpers", () => {
       expect(trackRelayMessageId("c", pendingAckIds, seenMessageIds, 2)).toBe(true);
       // "a" was evicted because maxSeenEntries = 2
       expect(trackRelayMessageId("a", pendingAckIds, seenMessageIds, 2)).toBe(true);
+    });
+  });
+
+  describe("WebRTC ICE state and candidate-pair diagnostic helpers", () => {
+    function makeConn(peerConnection?: PeerConnectionLike | null): DataConnectionLike {
+      return {
+        open: true,
+        peerConnection,
+        send: vi.fn(),
+        close: vi.fn(),
+        on: vi.fn(),
+      };
+    }
+
+    it("reads only allowlisted ICE and signaling states and degrades silently on missing or throwing peerConnection", () => {
+      expect(readPeerConnectionIceSnapshot(null)).toEqual({});
+      expect(readPeerConnectionIceSnapshot(makeConn(undefined))).toEqual({});
+      expect(hasIceStateSnapshot(readPeerConnectionIceSnapshot(makeConn(null)))).toBe(false);
+
+      const snapshot = readPeerConnectionIceSnapshot(
+        makeConn({
+          iceConnectionState: "CHECKING",
+          iceGatheringState: "gathering",
+          connectionState: "connecting",
+          signalingState: "have-local-offer",
+        }),
+      );
+      expect(snapshot).toEqual({
+        iceConnectionState: "checking",
+        iceGatheringState: "gathering",
+        connectionState: "connecting",
+        signalingState: "have-local-offer",
+      });
+      expect(hasIceStateSnapshot(snapshot)).toBe(true);
+
+      // Strips unexpected strings, IP addresses, SDP fragments, and handles throwing getters
+      const hostilePc: PeerConnectionLike = {
+        iceConnectionState: "192.168.1.42:54321",
+        iceGatheringState: "v=0 o=- 12345 IN IP4 10.0.0.1",
+        get connectionState(): string {
+          throw new Error("getter unavailable");
+        },
+        signalingState: "stable",
+      };
+      expect(readPeerConnectionIceSnapshot(makeConn(hostilePc))).toEqual({
+        signalingState: "stable",
+      });
+    });
+
+    it("extracts candidate-pair types and protocol via transport.selectedCandidatePairId while stripping IPs and ports", async () => {
+      const statsMap = new Map<string, Record<string, unknown>>([
+        [
+          "t1",
+          {
+            id: "t1",
+            type: "transport",
+            selectedCandidatePairId: "pair-selected",
+          },
+        ],
+        [
+          "pair-other",
+          {
+            id: "pair-other",
+            type: "candidate-pair",
+            state: "succeeded",
+            localCandidateId: "lc-host",
+            remoteCandidateId: "rc-host",
+          },
+        ],
+        [
+          "pair-selected",
+          {
+            id: "pair-selected",
+            type: "candidate-pair",
+            state: "succeeded",
+            nominated: true,
+            localCandidateId: "lc-srflx",
+            remoteCandidateId: "rc-prflx",
+          },
+        ],
+        [
+          "lc-srflx",
+          {
+            id: "lc-srflx",
+            type: "local-candidate",
+            candidateType: "srflx",
+            protocol: "UDP",
+            address: "203.0.113.10",
+            ip: "203.0.113.10",
+            port: 51234,
+            relatedAddress: "192.168.1.5",
+            relatedPort: 50000,
+          },
+        ],
+        [
+          "rc-prflx",
+          {
+            id: "rc-prflx",
+            type: "remote-candidate",
+            candidateType: "prflx",
+            protocol: "udp",
+            address: "198.51.100.7",
+            port: 60123,
+          },
+        ],
+      ]);
+
+      const getStats = vi.fn().mockResolvedValue(statsMap);
+      const summary = await readSelectedCandidatePairSummary(makeConn({ getStats }));
+
+      expect(getStats).toHaveBeenCalledTimes(1);
+      expect(summary).toEqual({
+        localCandidateType: "srflx",
+        remoteCandidateType: "prflx",
+        candidateProtocol: "udp",
+      });
+      const serialized = JSON.stringify(summary);
+      expect(serialized).not.toContain("203.0.113.10");
+      expect(serialized).not.toContain("198.51.100.7");
+      expect(serialized).not.toContain("51234");
+      expect(serialized).not.toContain("60123");
+    });
+
+    it("falls back to selected/nominated candidate-pair and fails silently when getStats rejects or throws", async () => {
+      const fallbackMap = new Map<string, Record<string, unknown>>([
+        [
+          "pair-1",
+          {
+            id: "pair-1",
+            type: "candidate-pair",
+            state: "succeeded",
+            nominated: true,
+            localCandidateId: "lc-1",
+            remoteCandidateId: "rc-1",
+          },
+        ],
+        [
+          "lc-1",
+          {
+            id: "lc-1",
+            type: "local-candidate",
+            candidateType: "host",
+            protocol: "tcp",
+          },
+        ],
+        [
+          "rc-1",
+          {
+            id: "rc-1",
+            type: "remote-candidate",
+            candidateType: "relay",
+            protocol: "tcp",
+          },
+        ],
+      ]);
+
+      expect(
+        await readSelectedCandidatePairSummary(
+          makeConn({ getStats: () => Promise.resolve(fallbackMap) }),
+        ),
+      ).toEqual({
+        localCandidateType: "host",
+        remoteCandidateType: "relay",
+        candidateProtocol: "tcp",
+      });
+
+      expect(await readSelectedCandidatePairSummary(makeConn(undefined))).toBeNull();
+      expect(await readSelectedCandidatePairSummary(makeConn({}))).toBeNull();
+      expect(
+        await readSelectedCandidatePairSummary(
+          makeConn({ getStats: () => Promise.reject(new Error("stats blocked")) }),
+        ),
+      ).toBeNull();
+      expect(
+        await readSelectedCandidatePairSummary(
+          makeConn({
+            getStats: () => {
+              throw new Error("sync stats error");
+            },
+          }),
+        ),
+      ).toBeNull();
     });
   });
 });

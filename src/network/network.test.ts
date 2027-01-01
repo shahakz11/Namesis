@@ -35,6 +35,7 @@ import {
   HOME_COUNTRY_STORAGE_KEY,
   HOST_SESSION_STORAGE_KEY,
   HOST_SETTINGS_STORAGE_KEY,
+  type PeerConnectionLike,
   type PeerErrorLike,
   type PeerLike,
   PLAYER_AVATAR_STORAGE_KEY,
@@ -133,6 +134,7 @@ class MockDataConnection extends MiniEmitter implements DataConnectionLike {
   closed = false;
   sent: unknown[] = [];
   remote: MockDataConnection | null = null;
+  peerConnection?: PeerConnectionLike | null;
 
   constructor(remotePeerId: string) {
     super();
@@ -8378,6 +8380,508 @@ describe("network module", () => {
 
       expect(hostEvents.filter((e) => e.kind === "peer_error")).toHaveLength(0);
 
+      host.dispose();
+    });
+  });
+
+  describe("WebRTC ICE state and signaling diagnostics", () => {
+    it("emits ICE state snapshots on connect_timeout, HEARTBEAT_TIMEOUT, peer_error, and offline when peerConnection is present", async () => {
+      vi.useFakeTimers();
+      try {
+        const peerNet = new MockPeerNetwork();
+        // 1. connect_timeout + offline with ICE snapshot
+        const timeoutEvents: TransportDiagnosticEvent[] = [];
+        let timeoutConn: MockDataConnection | null = null;
+        const timeoutPeer = new MockPeer("client-ice-timeout", peerNet);
+        timeoutPeer.connect = (remoteId: string) => {
+          const conn = new MockDataConnection(remoteId);
+          conn.open = false;
+          conn.peerConnection = {
+            iceConnectionState: "checking",
+            iceGatheringState: "gathering",
+            connectionState: "connecting",
+            signalingState: "have-local-offer",
+          };
+          timeoutConn = conn;
+          return conn;
+        };
+
+        const timeoutClient = createClientTransport(
+          {
+            onStatusChange: vi.fn(),
+            onRoomSync: vi.fn(),
+            onJoinAck: vi.fn(),
+            onKicked: vi.fn(),
+            onError: vi.fn(),
+            onHostDisconnected: vi.fn(),
+          },
+          {
+            peerFactory: () => {
+              queueMicrotask(() => timeoutPeer.emit("open", timeoutPeer.id));
+              return timeoutPeer;
+            },
+            broadcastChannelFactory: () => null,
+            relayFetch: null,
+            connectTimeoutMs: 500,
+            onDiagnostic: (ev) => timeoutEvents.push(ev),
+          },
+        );
+
+        timeoutClient.connect("ICE01", "p_ice1", "Alice");
+        await flushMicrotasks();
+        expect(timeoutConn).not.toBeNull();
+
+        vi.advanceTimersByTime(500);
+
+        expect(timeoutEvents).toContainEqual(
+          expect.objectContaining({
+            kind: "connect_timeout",
+            mode: "peer",
+            iceConnectionState: "checking",
+            iceGatheringState: "gathering",
+            connectionState: "connecting",
+            signalingState: "have-local-offer",
+          }),
+        );
+        expect(timeoutEvents).toContainEqual(
+          expect.objectContaining({
+            kind: "offline",
+            mode: "peer",
+            reason: "connect_timeout",
+            iceConnectionState: "checking",
+            iceGatheringState: "gathering",
+            connectionState: "connecting",
+            signalingState: "have-local-offer",
+          }),
+        );
+        timeoutClient.dispose();
+
+        // 2. HEARTBEAT_TIMEOUT (peer_error) + conn error (peer_error) with ICE snapshot
+        const hbEvents: TransportDiagnosticEvent[] = [];
+        let hbConn: MockDataConnection | null = null;
+        const hbPeer = new MockPeer("client-ice-hb", peerNet);
+        hbPeer.connect = (remoteId: string) => {
+          const conn = new MockDataConnection(remoteId);
+          conn.open = true;
+          conn.peerConnection = {
+            iceConnectionState: "disconnected",
+            iceGatheringState: "complete",
+            connectionState: "disconnected",
+            signalingState: "stable",
+          };
+          hbConn = conn;
+          return conn;
+        };
+
+        const hbClient = createClientTransport(
+          {
+            onStatusChange: vi.fn(),
+            onRoomSync: vi.fn(),
+            onJoinAck: vi.fn(),
+            onKicked: vi.fn(),
+            onError: vi.fn(),
+            onHostDisconnected: vi.fn(),
+          },
+          {
+            peerFactory: () => {
+              queueMicrotask(() => hbPeer.emit("open", hbPeer.id));
+              return hbPeer;
+            },
+            broadcastChannelFactory: () => null,
+            relayFetch: null,
+            heartbeatIntervalMs: 100,
+            heartbeatTimeoutMs: 200,
+            maxReconnectAttempts: 2,
+            onDiagnostic: (ev) => hbEvents.push(ev),
+          },
+        );
+
+        hbClient.connect("ICE02", "p_ice2", "Bob");
+        await flushMicrotasks();
+        hbConn!.emit("data", {
+          type: "JOIN_ACK",
+          playerId: "p_ice2",
+          accepted: true,
+          assignedNickname: "Bob",
+        });
+        await flushMicrotasks();
+
+        // Trigger HEARTBEAT_TIMEOUT
+        vi.advanceTimersByTime(350);
+
+        expect(hbEvents).toContainEqual(
+          expect.objectContaining({
+            kind: "peer_error",
+            mode: "peer",
+            source: "connection",
+            peerErrorType: "HEARTBEAT_TIMEOUT",
+            iceConnectionState: "disconnected",
+            iceGatheringState: "complete",
+            connectionState: "disconnected",
+            signalingState: "stable",
+          }),
+        );
+        hbClient.dispose();
+
+        // 3. conn.on("error") emits peer_error with ICE snapshot
+        const errEvents: TransportDiagnosticEvent[] = [];
+        let errConn: MockDataConnection | null = null;
+        const errPeer = new MockPeer("client-ice-err", peerNet);
+        errPeer.connect = (remoteId: string) => {
+          const conn = new MockDataConnection(remoteId);
+          conn.open = true;
+          conn.peerConnection = {
+            iceConnectionState: "failed",
+            iceGatheringState: "complete",
+            connectionState: "failed",
+            signalingState: "stable",
+          };
+          errConn = conn;
+          return conn;
+        };
+
+        const errClient = createClientTransport(
+          {
+            onStatusChange: vi.fn(),
+            onRoomSync: vi.fn(),
+            onJoinAck: vi.fn(),
+            onKicked: vi.fn(),
+            onError: vi.fn(),
+            onHostDisconnected: vi.fn(),
+          },
+          {
+            peerFactory: () => {
+              queueMicrotask(() => errPeer.emit("open", errPeer.id));
+              return errPeer;
+            },
+            broadcastChannelFactory: () => null,
+            relayFetch: null,
+            onDiagnostic: (ev) => errEvents.push(ev),
+          },
+        );
+
+        errClient.connect("ICE03", "p_ice3", "Dana");
+        await flushMicrotasks();
+        errConn!.emit("error", { type: "network", message: "ICE failed" });
+
+        expect(errEvents).toContainEqual(
+          expect.objectContaining({
+            kind: "peer_error",
+            mode: "peer",
+            source: "connection",
+            peerErrorType: "network",
+            iceConnectionState: "failed",
+            iceGatheringState: "complete",
+            connectionState: "failed",
+            signalingState: "stable",
+          }),
+        );
+        errClient.dispose();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("emits signaling_disconnected on client and host peer.on('disconnected') including when data channel is open or relayActive is true", async () => {
+      const peerNet = new MockPeerNetwork();
+      // 1. Client: keeps live P2P DataChannel open and emits signaling_disconnected
+      const clientEvents: TransportDiagnosticEvent[] = [];
+      let clientConn: MockDataConnection | null = null;
+      const clientPeer = new MockPeer("client-sig", peerNet);
+      clientPeer.connect = (remoteId: string) => {
+        const conn = new MockDataConnection(remoteId);
+        conn.open = true;
+        conn.peerConnection = {
+          iceConnectionState: "connected",
+          iceGatheringState: "complete",
+          connectionState: "connected",
+          signalingState: "stable",
+        };
+        clientConn = conn;
+        return conn;
+      };
+
+      const clientStatuses: PeerStatus[] = [];
+      const client = createClientTransport(
+        {
+          onStatusChange: (s) => clientStatuses.push(s),
+          onRoomSync: vi.fn(),
+          onJoinAck: vi.fn(),
+          onKicked: vi.fn(),
+          onError: vi.fn(),
+          onHostDisconnected: vi.fn(),
+        },
+        {
+          peerFactory: () => {
+            queueMicrotask(() => clientPeer.emit("open", clientPeer.id));
+            return clientPeer;
+          },
+          broadcastChannelFactory: () => null,
+          relayFetch: null,
+          onDiagnostic: (ev) => clientEvents.push(ev),
+        },
+      );
+
+      client.connect("SIG01", "p_sig", "Eli");
+      await flushMicrotasks();
+      clientConn!.emit("data", {
+        type: "JOIN_ACK",
+        playerId: "p_sig",
+        accepted: true,
+        assignedNickname: "Eli",
+      });
+      await flushMicrotasks();
+
+      // Signaling socket disconnects while live DataChannel is open
+      clientPeer.emit("disconnected");
+
+      expect(client.status).toBe("ready");
+      expect(clientEvents).toContainEqual(
+        expect.objectContaining({
+          kind: "signaling_disconnected",
+          role: "client",
+          mode: "peer",
+          dataChannelOpen: true,
+          peerDestroyed: false,
+          iceConnectionState: "connected",
+          signalingState: "stable",
+        }),
+      );
+      client.dispose();
+
+      // 2. Host: emits signaling_disconnected even when relayActive is true
+      const hostEvents: TransportDiagnosticEvent[] = [];
+      const hostPeer = new MockPeer(peerIdForRoom("SIG02"), peerNet);
+      const relayFetch = vi.fn().mockImplementation(async () => ({
+        ok: true,
+        status: 200,
+        headers: new Headers(),
+        json: async () => ({ ok: true, hostToken: "ht_sig", roomCode: "SIG02", messages: [] }),
+        text: async () => JSON.stringify({ ok: true, hostToken: "ht_sig", roomCode: "SIG02" }),
+      }));
+
+      const host = createHostTransport(
+        {
+          onPeerStatusChange: vi.fn(),
+          onClientJoin: (_id, nick) => ({ accepted: true, assignedNickname: nick }),
+          onClientSubmit: vi.fn(),
+          onClientLeave: vi.fn(),
+          onPeerDisconnected: vi.fn(),
+        },
+        {
+          peerFactory: () => {
+            queueMicrotask(() => hostPeer.emit("open", hostPeer.id));
+            return hostPeer;
+          },
+          broadcastChannelFactory: () => null,
+          relayFetch,
+          eagerPeerFallback: true,
+          relayPollIntervalMs: 0,
+          onDiagnostic: (ev) => hostEvents.push(ev),
+        },
+      );
+
+      host.start("SIG02");
+      await flushMicrotasks();
+      await flushMicrotasks();
+
+      // Signaling disconnects while relayActive is true
+      hostPeer.emit("disconnected");
+
+      expect(hostEvents).toContainEqual(
+        expect.objectContaining({
+          kind: "signaling_disconnected",
+          role: "host",
+          mode: "peer",
+          relayActive: true,
+          peerDestroyed: false,
+        }),
+      );
+      expect(host.status).toBe("ready");
+      host.dispose();
+    });
+
+    it("captures one-shot ice_candidate_pair on open, attaches ICE snapshot on host peer errors/drops, and degrades silently when getStats rejects", async () => {
+      const peerNet = new MockPeerNetwork();
+      const statsMap = new Map<string, Record<string, unknown>>([
+        [
+          "t1",
+          {
+            id: "t1",
+            type: "transport",
+            selectedCandidatePairId: "pair-1",
+          },
+        ],
+        [
+          "pair-1",
+          {
+            id: "pair-1",
+            type: "candidate-pair",
+            state: "succeeded",
+            nominated: true,
+            localCandidateId: "lc-1",
+            remoteCandidateId: "rc-1",
+          },
+        ],
+        [
+          "lc-1",
+          {
+            id: "lc-1",
+            type: "local-candidate",
+            candidateType: "srflx",
+            protocol: "udp",
+            address: "203.0.113.55",
+            port: 44444,
+          },
+        ],
+        [
+          "rc-1",
+          {
+            id: "rc-1",
+            type: "remote-candidate",
+            candidateType: "host",
+            protocol: "udp",
+            address: "198.51.100.99",
+            port: 55555,
+          },
+        ],
+      ]);
+
+      const hostGetStats = vi.fn().mockResolvedValue(statsMap);
+      const clientGetStats = vi.fn().mockRejectedValue(new Error("getStats unavailable"));
+
+      const hostEvents: TransportDiagnosticEvent[] = [];
+      const hostPeer = new MockPeer(peerIdForRoom("ICE04"), peerNet);
+      const host = createHostTransport(
+        {
+          onPeerStatusChange: vi.fn(),
+          onClientJoin: (_id, nick) => ({ accepted: true, assignedNickname: nick }),
+          onClientSubmit: vi.fn(),
+          onClientLeave: vi.fn(),
+          onPeerDisconnected: vi.fn(),
+        },
+        {
+          peerFactory: () => {
+            queueMicrotask(() => hostPeer.emit("open", hostPeer.id));
+            return hostPeer;
+          },
+          broadcastChannelFactory: () => null,
+          relayFetch: null,
+          onDiagnostic: (ev) => hostEvents.push(ev),
+        },
+      );
+
+      host.start("ICE04");
+      await flushMicrotasks();
+
+      // Incoming peer connection with getStats() -> one-shot ice_candidate_pair on open
+      const incomingConn = new MockDataConnection("remote-ice");
+      incomingConn.open = false;
+      incomingConn.peerConnection = {
+        iceConnectionState: "connected",
+        iceGatheringState: "complete",
+        connectionState: "connected",
+        signalingState: "stable",
+        getStats: hostGetStats,
+      };
+      hostPeer.emit("connection", incomingConn);
+      incomingConn.open = true;
+      incomingConn.emit("open");
+      incomingConn.emit("open"); // duplicate open must not re-poll getStats()
+      await flushMicrotasks();
+
+      expect(hostGetStats).toHaveBeenCalledTimes(1);
+      const candidatePairEvent = hostEvents.find((e) => e.kind === "ice_candidate_pair");
+      expect(candidatePairEvent).toMatchObject({
+        kind: "ice_candidate_pair",
+        role: "host",
+        mode: "peer",
+        localCandidateType: "srflx",
+        remoteCandidateType: "host",
+        candidateProtocol: "udp",
+        iceConnectionState: "connected",
+        signalingState: "stable",
+      });
+      const serialized = JSON.stringify(candidatePairEvent);
+      expect(serialized).not.toContain("203.0.113.55");
+      expect(serialized).not.toContain("44444");
+
+      // Unexpected drop on host incoming connection emits peer_error with ICE state snapshot
+      incomingConn.peerConnection = {
+        iceConnectionState: "disconnected",
+        iceGatheringState: "complete",
+        connectionState: "disconnected",
+        signalingState: "stable",
+      };
+      incomingConn.close();
+
+      expect(hostEvents).toContainEqual(
+        expect.objectContaining({
+          kind: "peer_error",
+          role: "host",
+          mode: "peer",
+          source: "connection",
+          peerErrorType: "connection_closed",
+          iceConnectionState: "disconnected",
+          iceGatheringState: "complete",
+          connectionState: "disconnected",
+          signalingState: "stable",
+        }),
+      );
+
+      // Client with rejecting getStats() degrades silently without breaking connection setup
+      const clientEvents: TransportDiagnosticEvent[] = [];
+      const clientPeer = new MockPeer("client-reject-stats", peerNet);
+      let clientConn: MockDataConnection | null = null;
+      clientPeer.connect = (remoteId: string) => {
+        const conn = new MockDataConnection(remoteId);
+        conn.open = true;
+        conn.peerConnection = {
+          iceConnectionState: "connected",
+          iceGatheringState: "complete",
+          connectionState: "connected",
+          signalingState: "stable",
+          getStats: clientGetStats,
+        };
+        clientConn = conn;
+        return conn;
+      };
+
+      const client = createClientTransport(
+        {
+          onStatusChange: vi.fn(),
+          onRoomSync: vi.fn(),
+          onJoinAck: vi.fn(),
+          onKicked: vi.fn(),
+          onError: vi.fn(),
+          onHostDisconnected: vi.fn(),
+        },
+        {
+          peerFactory: () => {
+            queueMicrotask(() => clientPeer.emit("open", clientPeer.id));
+            return clientPeer;
+          },
+          broadcastChannelFactory: () => null,
+          relayFetch: null,
+          onDiagnostic: (ev) => clientEvents.push(ev),
+        },
+      );
+
+      client.connect("ICE04", "p_stats", "Noa");
+      await flushMicrotasks();
+      clientConn!.emit("data", {
+        type: "JOIN_ACK",
+        playerId: "p_stats",
+        accepted: true,
+        assignedNickname: "Noa",
+      });
+      await flushMicrotasks();
+
+      expect(clientGetStats).toHaveBeenCalledTimes(1);
+      expect(client.status).toBe("ready");
+      expect(clientEvents.filter((e) => e.kind === "ice_candidate_pair")).toHaveLength(0);
+
+      client.dispose();
       host.dispose();
     });
   });
