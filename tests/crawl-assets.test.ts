@@ -12,7 +12,7 @@ const INDEX_HTML_PATH = join(REPO_ROOT, "index.html");
 const PUBLIC_DIR = join(REPO_ROOT, "public");
 const SITEMAP_PATH = join(PUBLIC_DIR, "sitemap.xml");
 const ROBOTS_PATH = join(PUBLIC_DIR, "robots.txt");
-const SERVER_INDEX_PATH = join(REPO_ROOT, "server", "index.ts");
+const SERVER_STATIC_FILES_PATH = join(REPO_ROOT, "server", "staticFiles.ts");
 const VERCEL_JSON_PATH = join(REPO_ROOT, "vercel.json");
 
 interface ParsedSitemapAlternate {
@@ -219,8 +219,8 @@ describe("crawl response headers and routing in server/index.ts and vercel.json"
     }
   });
 
-  it("declares explicit crawl Content-Type headers in server/index.ts", () => {
-    const serverSource = readFileSync(SERVER_INDEX_PATH, "utf8");
+  it("declares explicit crawl Content-Type headers in server/staticFiles.ts", () => {
+    const serverSource = readFileSync(SERVER_STATIC_FILES_PATH, "utf8");
     expect(serverSource).toContain('"/sitemap.xml": "application/xml; charset=utf-8"');
     expect(serverSource).toContain('"/robots.txt": "text/plain; charset=utf-8"');
   });
