@@ -1,4 +1,5 @@
 import { randomBytes } from "node:crypto";
+import { isReservedLocalPlayerId } from "../../shared/clientPrimitives.js";
 import { buildMissingRoomResponse, recordIpLookupFailure } from "./memoryStore.js";
 import { loadRoomMetaWithEtag, runWithCasRetry } from "./runtimeState.js";
 import {
@@ -66,6 +67,67 @@ function appendPreviousHostToken(
 
 function generateRotatedHostToken(): string {
   return randomBytes(32).toString("hex");
+}
+
+function generateDemotedReconnectToken(): string {
+  return randomBytes(32).toString("hex");
+}
+
+function resolveDemotedPlayerId(
+  currentMeta: RoomMeta,
+  broadcastState: BroadcastState | null | undefined,
+  targetPlayerId: string,
+): string {
+  const roomObj = isPlainObject(broadcastState?.baseRoom?.room)
+    ? broadcastState.baseRoom.room
+    : null;
+  const playersMap = roomObj && isPlainObject(roomObj["players"]) ? roomObj["players"] : null;
+  const spectatorsMap =
+    roomObj && isPlainObject(roomObj["spectators"]) ? roomObj["spectators"] : null;
+
+  let candidate = isSafeIdentifier(currentMeta.hostPlayerId) ? currentMeta.hostPlayerId : undefined;
+  if (!candidate && playersMap) {
+    for (const [pid, rawPlayer] of Object.entries(playersMap)) {
+      if (isSafeIdentifier(pid) && isPlainObject(rawPlayer) && rawPlayer["isHost"] === true) {
+        candidate = pid;
+        break;
+      }
+    }
+  }
+
+  if (candidate && !isReservedLocalPlayerId(candidate) && candidate !== targetPlayerId) {
+    return candidate;
+  }
+
+  const occupiedIds = new Set<string>([targetPlayerId]);
+  if (playersMap) {
+    for (const pid of Object.keys(playersMap)) occupiedIds.add(pid);
+  }
+  if (spectatorsMap) {
+    for (const sid of Object.keys(spectatorsMap)) occupiedIds.add(sid);
+  }
+  for (let attempt = 0; attempt < 8; attempt += 1) {
+    const generated = `p_${randomBytes(6).toString("hex")}`;
+    if (!occupiedIds.has(generated)) {
+      return generated;
+    }
+  }
+  return `p_${randomBytes(12).toString("hex")}`;
+}
+
+export function extractDemotionCredential(
+  promotion: PendingHostPromotion,
+): { demotedPlayerId: string; demotedReconnectToken: string } | Record<string, never> {
+  if (
+    isNonEmptyString(promotion.demotedPlayerId) &&
+    isNonEmptyString(promotion.demotedReconnectToken)
+  ) {
+    return {
+      demotedPlayerId: promotion.demotedPlayerId,
+      demotedReconnectToken: promotion.demotedReconnectToken,
+    };
+  }
+  return {};
 }
 
 export function shouldTouchHostLastSeen(meta: RoomMeta, now: number): boolean {
@@ -221,6 +283,7 @@ export function buildHostPromotionPayload(
     baseRoom: broadcastState.baseRoom,
     playerSubmissions: broadcastState.playerSubmissions ?? {},
     senderToPlayer: broadcastState.senderToPlayer ?? {},
+    ...extractDemotionCredential(promotion),
   };
 }
 
@@ -345,6 +408,8 @@ interface RotateRoomHostMetaOptions {
   now: number;
   setHostLeaveRequestedAt?: boolean;
   omitPendingPromotion?: boolean;
+  issueDemotionCredential?: boolean;
+  broadcastState?: BroadcastState | null;
 }
 
 interface RotateRoomHostMetaResult {
@@ -365,18 +430,27 @@ export async function rotateRoomHostMeta(
     now,
     setHostLeaveRequestedAt = false,
     omitPendingPromotion = false,
+    issueDemotionCredential = false,
+    broadcastState = null,
   } = options;
   const newHostToken = generateRotatedHostToken();
   const nextEpoch =
     (typeof currentMeta.hostEpoch === "number" && Number.isFinite(currentMeta.hostEpoch)
       ? currentMeta.hostEpoch
       : 1) + 1;
+  const demotionCredential = issueDemotionCredential
+    ? {
+        demotedPlayerId: resolveDemotedPlayerId(currentMeta, broadcastState, target.playerId),
+        demotedReconnectToken: generateDemotedReconnectToken(),
+      }
+    : {};
   const promotion: PendingHostPromotion = {
     targetSenderId: target.senderId,
     targetPlayerId: target.playerId,
     hostToken: newHostToken,
     hostEpoch: nextEpoch,
     createdAt: now,
+    ...demotionCredential,
   };
   const nextMeta: RoomMeta = {
     ...currentMeta,

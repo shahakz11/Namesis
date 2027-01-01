@@ -871,7 +871,7 @@ describe("Host relay-first startup with lazy PeerJS fallback", () => {
       await flushAsync();
       expect(host.status).toBe("ready");
 
-      expect(await host.transferHost?.("p_alice")).toBe(false);
+      expect(await host.transferHost?.("p_alice")).toEqual({ ok: false });
       expect(hostEvents).toContainEqual(
         expect.objectContaining({
           kind: "host_failover",
@@ -882,7 +882,7 @@ describe("Host relay-first startup with lazy PeerJS fallback", () => {
       );
 
       transferMode = "null";
-      expect(await host.transferHost?.("p_alice")).toBe(false);
+      expect(await host.transferHost?.("p_alice")).toEqual({ ok: false });
       expect(hostEvents).toContainEqual(
         expect.objectContaining({
           kind: "host_failover",
@@ -893,7 +893,7 @@ describe("Host relay-first startup with lazy PeerJS fallback", () => {
       );
 
       transferMode = "bad_json";
-      expect(await host.transferHost?.("p_alice")).toBe(false);
+      expect(await host.transferHost?.("p_alice")).toEqual({ ok: false });
       expect(hostEvents).toContainEqual(
         expect.objectContaining({
           kind: "host_failover",
@@ -904,7 +904,7 @@ describe("Host relay-first startup with lazy PeerJS fallback", () => {
       );
 
       transferMode = "ok";
-      expect(await host.transferHost?.("p_alice")).toBe(true);
+      expect(await host.transferHost?.("p_alice")).toEqual({ ok: true });
       expect(hostEvents).toContainEqual(
         expect.objectContaining({
           kind: "host_failover",
