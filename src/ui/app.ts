@@ -744,18 +744,27 @@ export function mountNamesisApp(
     const todayDateKey = getDailyDateKey(undefined, selectedHomeCountry);
     const dailyStorage = loadDailyChallengeState(undefined, selectedHomeCountry);
     const todayDailyResult = getDailyResultForDate(dailyStorage, todayDateKey);
-    const activeDailyCheckpoint =
-      !isDeepLinked && !todayDailyResult ? loadDailyCheckpoint(selectedHomeCountry) : null;
+    const activeDailyCheckpoint = !isDeepLinked ? loadDailyCheckpoint(selectedHomeCountry) : null;
+    const activeDailyBase = activeDailyCheckpoint?.dailyChallenge
+      ? {
+          round: Math.max(1, activeDailyCheckpoint.room.round),
+          roundsCount: activeDailyCheckpoint.room.settings.roundsCount,
+          score:
+            activeDailyCheckpoint.room.players[activeDailyCheckpoint.localPlayerId]?.score ?? 0,
+          completedOutcomes: activeDailyCheckpoint.completedRoundOutcomes,
+          roundRemainingMs: activeDailyCheckpoint.roundRemainingMs,
+          phase: activeDailyCheckpoint.room.phase,
+        }
+      : null;
+    const isTodayDailyCheckpoint = activeDailyCheckpoint?.dailyChallenge?.dateKey === todayDateKey;
     const todayDailyInProgress =
-      activeDailyCheckpoint?.dailyChallenge &&
-      activeDailyCheckpoint.dailyChallenge.dateKey === todayDateKey
+      !todayDailyResult && isTodayDailyCheckpoint ? activeDailyBase : null;
+    const archiveDailyInProgress =
+      activeDailyBase && activeDailyCheckpoint?.dailyChallenge && !isTodayDailyCheckpoint
         ? {
-            round: Math.max(1, activeDailyCheckpoint.room.round),
-            roundsCount: activeDailyCheckpoint.room.settings.roundsCount,
-            score:
-              activeDailyCheckpoint.room.players[activeDailyCheckpoint.localPlayerId]?.score ?? 0,
-            completedOutcomes: activeDailyCheckpoint.completedRoundOutcomes,
-            roundRemainingMs: activeDailyCheckpoint.roundRemainingMs,
+            ...activeDailyBase,
+            dateKey: activeDailyCheckpoint.dailyChallenge.dateKey,
+            puzzleNumber: activeDailyCheckpoint.dailyChallenge.puzzleNumber,
           }
         : null;
     const homeDailyState = {
@@ -765,11 +774,14 @@ export function mountNamesisApp(
       bestStreak: dailyStorage.bestStreak,
       todayResult: todayDailyResult,
       inProgress: todayDailyInProgress,
+      archiveInProgress: archiveDailyInProgress,
       country: selectedHomeCountry,
     };
-    const activeSoloCheckpoint = !isDeepLinked ? loadSoloCheckpoint() : null;
+    const activeSoloCheckpoint = !isDeepLinked ? loadSoloCheckpoint(selectedHomeCountry) : null;
     const soloCheckpointInfo = activeSoloCheckpoint
       ? {
+          country: activeSoloCheckpoint.country,
+          phase: activeSoloCheckpoint.room.phase,
           round: Math.max(1, activeSoloCheckpoint.room.round),
           roundsCount: activeSoloCheckpoint.room.settings.roundsCount,
           score: activeSoloCheckpoint.room.players[activeSoloCheckpoint.localPlayerId]?.score ?? 0,
@@ -824,7 +836,7 @@ export function mountNamesisApp(
             { prefetch: () => prefetchSoloChunks(selectedHomeCountry) },
           ),
         onResumeSoloCheckpoint: () => {
-          const latestSoloCheckpoint = loadSoloCheckpoint();
+          const latestSoloCheckpoint = loadSoloCheckpoint(selectedHomeCountry);
           if (latestSoloCheckpoint) {
             withSessionController((ctrl) => ctrl.resumeSoloDailyCheckpoint(latestSoloCheckpoint), {
               prefetch: () => prefetchSoloChunks(resolveGameCountry(latestSoloCheckpoint.country)),
@@ -835,11 +847,13 @@ export function mountNamesisApp(
           }
         },
         onDiscardSoloCheckpoint: () => {
-          clearSoloCheckpoint();
+          clearSoloCheckpoint(selectedHomeCountry);
           rerenderHomeIfNotInRoom();
         },
         onStartDailyChallenge: () => startDailyChallengeSession(selectedHomeCountry),
         onResumeDailyChallenge: () => startDailyChallengeSession(selectedHomeCountry),
+        onResumeArchiveDailyChallenge: (dateKey) =>
+          startDailyChallengeSession(selectedHomeCountry, dateKey),
         onDiscardDailyCheckpoint: () => {
           clearDailyCheckpoint(selectedHomeCountry);
           rerenderHomeIfNotInRoom();

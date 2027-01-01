@@ -41,6 +41,7 @@ import {
   getDailyChallengeStorageKey,
   getDailyCheckpointStorageKey,
   getSoloCareerStatsStorageKey,
+  getSoloCheckpointStorageKey,
   HOME_COUNTRY_STORAGE_KEY,
   HOST_SESSION_STORAGE_KEY,
   HOST_SETTINGS_STORAGE_KEY,
@@ -1647,30 +1648,65 @@ export function parseSoloDailyCheckpoint(
 }
 
 /**
- * Loads the persisted mid-game Solo checkpoint from `localStorage`.
- * Silently prunes corrupted, invalid, or expired (> 24h) checkpoints.
+ * Loads the persisted country-scoped mid-game Solo checkpoint from `localStorage`.
+ * Performs a one-time fallback read & migration from the legacy global `SOLO_CHECKPOINT_STORAGE_KEY`
+ * using its saved `country` field, and silently prunes corrupted, invalid, or expired (> 24h) checkpoints.
  */
 export function loadSoloCheckpoint(
+  country: CountryCode = DEFAULT_COUNTRY_CODE,
   now: number = Date.now(),
   maxAgeMs: number = SOLO_DAILY_CHECKPOINT_TTL_MS,
 ): SavedSoloDailyCheckpoint | null {
-  const local = getBrowserStorage("localStorage");
-  const raw = readStorageItem(local, SOLO_CHECKPOINT_STORAGE_KEY);
-  if (raw === null) return null;
-
-  const parsed = parseSoloDailyCheckpoint(raw, "solo", { now, maxAgeMs });
-  if (!parsed) {
-    clearSoloCheckpoint();
+  if (!isValidGameCountry(country)) {
     return null;
   }
-  return parsed;
+  const local = getBrowserStorage("localStorage");
+  const key = getSoloCheckpointStorageKey(country);
+  const raw = readStorageItem(local, key);
+  if (raw !== null) {
+    const parsed = parseSoloDailyCheckpoint(raw, "solo", { country, now, maxAgeMs });
+    if (!parsed) {
+      removeStorageItem(local, key);
+      return null;
+    }
+    return parsed;
+  }
+
+  // One-time fallback read & migration from legacy global SOLO_CHECKPOINT_STORAGE_KEY
+  const rawLegacy = readStorageItem(local, SOLO_CHECKPOINT_STORAGE_KEY);
+  if (rawLegacy !== null) {
+    const parsedLegacy = parseSoloDailyCheckpoint(rawLegacy, "solo", { now, maxAgeMs });
+    if (!parsedLegacy) {
+      removeStorageItem(local, SOLO_CHECKPOINT_STORAGE_KEY);
+      return null;
+    }
+    const migratedKey = getSoloCheckpointStorageKey(parsedLegacy.country);
+    if (readStorageItem(local, migratedKey) === null) {
+      writeStorageItem(local, migratedKey, JSON.stringify(parsedLegacy));
+    }
+    removeStorageItem(local, SOLO_CHECKPOINT_STORAGE_KEY);
+    return parsedLegacy.country === country ? parsedLegacy : null;
+  }
+
+  return null;
 }
 
 /**
- * Clears any persisted mid-game Solo checkpoint from `localStorage`.
+ * Clears any persisted country-scoped mid-game Solo checkpoint from `localStorage`.
  */
-export function clearSoloCheckpoint(): void {
-  removeStorageItem(getBrowserStorage("localStorage"), SOLO_CHECKPOINT_STORAGE_KEY);
+export function clearSoloCheckpoint(country: CountryCode = DEFAULT_COUNTRY_CODE): void {
+  if (!isValidGameCountry(country)) {
+    return;
+  }
+  const local = getBrowserStorage("localStorage");
+  removeStorageItem(local, getSoloCheckpointStorageKey(country));
+  const rawLegacy = readStorageItem(local, SOLO_CHECKPOINT_STORAGE_KEY);
+  if (rawLegacy !== null) {
+    const parsedLegacy = parseSoloDailyCheckpoint(rawLegacy, "solo");
+    if (!parsedLegacy || parsedLegacy.country === country) {
+      removeStorageItem(local, SOLO_CHECKPOINT_STORAGE_KEY);
+    }
+  }
 }
 
 /**

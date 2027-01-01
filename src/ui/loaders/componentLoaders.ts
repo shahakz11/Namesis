@@ -9,6 +9,7 @@ type NameInsightsCardModule = typeof import("../components/nameInsights/nameInsi
 type ReactionsModule = typeof import("../components/reactions");
 type HostStatusBannerModule = typeof import("../components/hostStatusBanner");
 type DailyChallengeBannerModule = typeof import("../components/dailyChallengeBanner");
+type DailyArchiveResumeStripModule = typeof import("../components/dailyArchiveResumeStrip");
 type ImportedPresetBannerModule = typeof import("../components/importedPresetBanner");
 type SoloCareerStripModule = typeof import("../components/soloCareerStrip");
 type PwaInstallModule = typeof import("../pwaInstall");
@@ -53,6 +54,13 @@ export const dailyChallengeBannerLoader: LazyModuleLoader<DailyChallengeBannerMo
   createLazyModuleLoader<DailyChallengeBannerModule>(
     "dailyChallengeBanner",
     () => import("../components/dailyChallengeBanner"),
+    DEFERRED_I18N,
+  );
+
+export const dailyArchiveResumeStripLoader: LazyModuleLoader<DailyArchiveResumeStripModule> =
+  createLazyModuleLoader<DailyArchiveResumeStripModule>(
+    "dailyArchiveResumeStrip",
+    () => import("../components/dailyArchiveResumeStrip"),
     DEFERRED_I18N,
   );
 

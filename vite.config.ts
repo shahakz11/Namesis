@@ -740,6 +740,7 @@ const OFFLINE_PACK_ROOT_CHUNK_PATTERNS: readonly RegExp[] = [
   /^assets\/deferredHe-[^/]+\.js$/,
   /^assets\/deferredEn-[^/]+\.js$/,
   /^assets\/dailyChallengeBanner-[^/]+\.js$/,
+  /^assets\/dailyArchiveResumeStrip-[^/]+\.js$/,
   /^assets\/dailyArchive-[^/]+\.js$/,
   /^assets\/soloCareerStrip-[^/]+\.js$/,
   /^assets\/scorecardShareButton-[^/]+\.js$/,
@@ -1144,7 +1145,7 @@ export default defineConfig({
             },
             {
               name: "lucide-deferred",
-              test: /node_modules[\\/]lucide[\\/]dist[\\/]esm[\\/]icons[\\/](?:chevron-down|gem|pause|plus|send|trophy|wifi|zap)\.m?js$/,
+              test: /node_modules[\\/]lucide[\\/]dist[\\/]esm[\\/]icons[\\/](?:chevron-down|gem|log-out|pause|plus|send|trophy|wifi|zap)\.m?js$/,
             },
           ],
         },

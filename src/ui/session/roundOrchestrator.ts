@@ -759,7 +759,7 @@ export function createRoundOrchestrator(deps: RoundOrchestratorDeps) {
         state.hasPersistedSoloDailyCheckpoint = false;
         state.restoredCheckpointOutcomes = [];
       } else if (state.isSoloSession) {
-        clearSoloCheckpoint();
+        clearSoloCheckpoint(activeCountry);
         state.hasPersistedSoloDailyCheckpoint = false;
         state.restoredCheckpointOutcomes = [];
       }

@@ -32,6 +32,10 @@ export function getDailyChallengeStorageKey(country: CountryCode = DEFAULT_COUNT
   return `${DAILY_CHALLENGE_STORAGE_KEY}:${country}`;
 }
 
+export function getSoloCheckpointStorageKey(country: CountryCode = DEFAULT_COUNTRY_CODE): string {
+  return `${SOLO_CHECKPOINT_STORAGE_KEY}:${country}`;
+}
+
 export function getDailyCheckpointStorageKey(country: CountryCode = DEFAULT_COUNTRY_CODE): string {
   return `${DAILY_CHECKPOINT_STORAGE_KEY}:${country}`;
 }

@@ -10,6 +10,7 @@
 
 import {
   avatarPickerLoader,
+  dailyArchiveResumeStripLoader,
   dailyChallengeBannerLoader,
   dailyHubModalLoader,
   dailySummaryModalLoader,
@@ -78,6 +79,7 @@ interface DeferredModulesRegistry {
   audio?: typeof import("@/audio");
   hostStatusBanner?: typeof import("./components/hostStatusBanner");
   dailyChallengeBanner?: typeof import("./components/dailyChallengeBanner");
+  dailyArchiveResumeStrip?: typeof import("./components/dailyArchiveResumeStrip");
   importedPresetBanner?: typeof import("./components/importedPresetBanner");
   soloCareerStrip?: typeof import("./components/soloCareerStrip");
   pwaInstall?: typeof import("./pwaInstall");
@@ -119,6 +121,9 @@ export function registerLoadedDeferredModules(registry: DeferredModulesRegistry)
   if (registry.hostStatusBanner) hostStatusBannerLoader.register(registry.hostStatusBanner);
   if (registry.dailyChallengeBanner) {
     dailyChallengeBannerLoader.register(registry.dailyChallengeBanner);
+  }
+  if (registry.dailyArchiveResumeStrip) {
+    dailyArchiveResumeStripLoader.register(registry.dailyArchiveResumeStrip);
   }
   if (registry.importedPresetBanner) {
     importedPresetBannerLoader.register(registry.importedPresetBanner);
@@ -167,6 +172,7 @@ export function resetLoadedDeferredModules(): void {
   audioLoader.reset();
   hostStatusBannerLoader.reset();
   dailyChallengeBannerLoader.reset();
+  dailyArchiveResumeStripLoader.reset();
   importedPresetBannerLoader.reset();
   soloCareerStripLoader.reset();
   pwaInstallLoader.reset();

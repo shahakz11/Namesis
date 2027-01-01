@@ -19,6 +19,7 @@ import {
 import {
   DAILY_CHALLENGE_STORAGE_KEY,
   getDailyCheckpointStorageKey,
+  getSoloCheckpointStorageKey,
   HOST_SESSION_STORAGE_KEY,
   SOLO_CHECKPOINT_STORAGE_KEY,
   SOLO_DAILY_CHECKPOINT_TTL_MS,
@@ -162,9 +163,10 @@ describe("Solo and Daily checkpoint storage helpers", () => {
     };
 
     expect(saveSoloCheckpoint(soloCheckpoint)).toBe(true);
-    expect(window.localStorage.getItem(SOLO_CHECKPOINT_STORAGE_KEY)).not.toBeNull();
+    expect(window.localStorage.getItem(getSoloCheckpointStorageKey("IL"))).not.toBeNull();
+    expect(window.localStorage.getItem(SOLO_CHECKPOINT_STORAGE_KEY)).toBeNull();
 
-    const loaded = loadSoloCheckpoint(now + 1000);
+    const loaded = loadSoloCheckpoint("IL", now + 1000);
     expect(loaded).not.toBeNull();
     expect(loaded?.kind).toBe("solo");
     expect(loaded?.room.round).toBe(3);
@@ -178,10 +180,55 @@ describe("Solo and Daily checkpoint storage helpers", () => {
     expect(loadedHost?.roomCode).toBe("HOST9");
     expect(window.localStorage.getItem(HOST_SESSION_STORAGE_KEY)).not.toBeNull();
 
-    clearSoloCheckpoint();
-    expect(loadSoloCheckpoint(now + 1000)).toBeNull();
+    clearSoloCheckpoint("IL");
+    expect(loadSoloCheckpoint("IL", now + 1000)).toBeNull();
     expect(loadHostSession()?.roomCode).toBe("HOST9");
     clearHostSession();
+  });
+
+  it("scopes Solo checkpoints by country (IL vs US) and performs one-time legacy global key migration", () => {
+    const now = Date.now();
+    const ilSolo: SavedSoloDailyCheckpoint = {
+      version: 1,
+      kind: "solo",
+      country: "IL",
+      hostNickname: "שחקן",
+      localPlayerId: "host-SOLO1",
+      room: makeActiveRoom({ country: "IL", round: 3, score: 1120 }),
+      roundRemainingMs: 16_000,
+      completedRoundOutcomes: ["rare", "very_rare"],
+      savedAt: now,
+    };
+    const usSolo: SavedSoloDailyCheckpoint = {
+      version: 1,
+      kind: "solo",
+      country: "US",
+      hostNickname: "Player",
+      localPlayerId: "host-SOLO1",
+      room: makeActiveRoom({ country: "US", round: 2, score: 540 }),
+      roundRemainingMs: 24_000,
+      completedRoundOutcomes: ["legendary"],
+      savedAt: now,
+    };
+
+    expect(saveSoloCheckpoint(ilSolo)).toBe(true);
+    expect(saveSoloCheckpoint(usSolo)).toBe(true);
+    expect(loadSoloCheckpoint("IL", now + 500)?.room.round).toBe(3);
+    expect(loadSoloCheckpoint("US", now + 500)?.room.round).toBe(2);
+
+    clearSoloCheckpoint("IL");
+    expect(loadSoloCheckpoint("IL", now + 500)).toBeNull();
+    expect(loadSoloCheckpoint("US", now + 500)?.room.round).toBe(2);
+
+    // One-time fallback read & migration from legacy global SOLO_CHECKPOINT_STORAGE_KEY
+    window.localStorage.clear();
+    window.localStorage.setItem(SOLO_CHECKPOINT_STORAGE_KEY, JSON.stringify(ilSolo));
+
+    // Loading US first migrates the legacy IL record to IL's scoped key and returns null for US
+    expect(loadSoloCheckpoint("US", now + 500)).toBeNull();
+    expect(window.localStorage.getItem(SOLO_CHECKPOINT_STORAGE_KEY)).toBeNull();
+    expect(window.localStorage.getItem(getSoloCheckpointStorageKey("IL"))).not.toBeNull();
+    expect(loadSoloCheckpoint("IL", now + 500)?.room.round).toBe(3);
   });
 
   it("scopes Daily checkpoints by country (IL vs US) independently of completed Daily history", () => {
@@ -243,8 +290,12 @@ describe("Solo and Daily checkpoint storage helpers", () => {
     const now = Date.now();
 
     window.localStorage.setItem(SOLO_CHECKPOINT_STORAGE_KEY, "{broken-json");
-    expect(loadSoloCheckpoint(now)).toBeNull();
+    expect(loadSoloCheckpoint("IL", now)).toBeNull();
     expect(window.localStorage.getItem(SOLO_CHECKPOINT_STORAGE_KEY)).toBeNull();
+
+    window.localStorage.setItem(getSoloCheckpointStorageKey("IL"), "{broken-json");
+    expect(loadSoloCheckpoint("IL", now)).toBeNull();
+    expect(window.localStorage.getItem(getSoloCheckpointStorageKey("IL"))).toBeNull();
 
     window.localStorage.setItem(
       getDailyCheckpointStorageKey("IL"),
@@ -254,6 +305,7 @@ describe("Solo and Daily checkpoint storage helpers", () => {
     expect(window.localStorage.getItem(getDailyCheckpointStorageKey("IL"))).toBeNull();
 
     // Invalid country passed to loader returns null without throwing
+    expect(loadSoloCheckpoint("XX" as GameCountry, now)).toBeNull();
     expect(loadDailyCheckpoint("XX" as GameCountry, now)).toBeNull();
 
     // Lobby phase is rejected
@@ -288,8 +340,8 @@ describe("Solo and Daily checkpoint storage helpers", () => {
       savedAt: now,
     });
     expect(soloSaved).toBe(true);
-    expect(loadSoloCheckpoint(now + SOLO_DAILY_CHECKPOINT_TTL_MS + 1)).toBeNull();
-    expect(window.localStorage.getItem(SOLO_CHECKPOINT_STORAGE_KEY)).toBeNull();
+    expect(loadSoloCheckpoint("IL", now + SOLO_DAILY_CHECKPOINT_TTL_MS + 1)).toBeNull();
+    expect(window.localStorage.getItem(getSoloCheckpointStorageKey("IL"))).toBeNull();
   });
 
   it("prunes today's Daily checkpoint on midnight rollover and when already completed in loadDailyChallengeState", () => {
@@ -364,7 +416,7 @@ describe("Solo and Daily checkpoint storage helpers", () => {
     const getItemSpy = vi.spyOn(Storage.prototype, "getItem").mockImplementation(() => {
       throw new DOMException("Blocked", "SecurityError");
     });
-    expect(loadSoloCheckpoint(now)).toBeNull();
+    expect(loadSoloCheckpoint("IL", now)).toBeNull();
     expect(loadDailyCheckpoint("IL", now)).toBeNull();
     getItemSpy.mockRestore();
   });

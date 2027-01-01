@@ -11,94 +11,9 @@ import { t } from "@/i18n";
 import { mountAnnouncerScope } from "./announcer";
 import { el, icon } from "./dom";
 import { trapFocusOnTab } from "./focusTrap";
+import { applyBackgroundInert, type ModalHandle, restoreDialogOverlays } from "./modals/dialog";
 
-export interface ModalHandle {
-  element: HTMLDialogElement;
-  close: () => void;
-}
-
-export type DialogRole = "dialog" | "alertdialog";
-
-const inertRefCounts = new WeakMap<HTMLElement, { count: number; hadInert: boolean }>();
-
-export function applyBackgroundInert(container: HTMLElement): () => void {
-  const parent = container.parentElement;
-  const targets: HTMLElement[] = [];
-
-  if (parent && parent !== document.body) {
-    for (const child of Array.from(parent.children)) {
-      if (!(child instanceof HTMLElement)) continue;
-      if (child === container) continue;
-      if (child.id === "toast-banner" || child.id === "toast-region") continue;
-      if (child.getAttribute("aria-hidden") === "true") continue;
-      targets.push(child);
-    }
-  }
-
-  for (const target of targets) {
-    const existing = inertRefCounts.get(target);
-    if (existing) {
-      existing.count += 1;
-    } else {
-      const hadInert = target.hasAttribute("inert") || Boolean(target.inert);
-      inertRefCounts.set(target, { count: 1, hadInert });
-      if (!hadInert) {
-        target.setAttribute("inert", "");
-        if ("inert" in target) {
-          target.inert = true;
-        }
-      }
-    }
-  }
-
-  let released = false;
-  return () => {
-    if (released) return;
-    released = true;
-    for (const target of targets) {
-      const existing = inertRefCounts.get(target);
-      if (!existing) continue;
-      existing.count -= 1;
-      if (existing.count <= 0) {
-        inertRefCounts.delete(target);
-        if (!existing.hadInert) {
-          target.removeAttribute("inert");
-          if ("inert" in target) {
-            target.inert = false;
-          }
-        }
-      }
-    }
-  };
-}
-
-export function restoreDialogOverlays(dialog: HTMLDialogElement, container: HTMLElement): void {
-  const hostedToast = dialog.querySelector<HTMLElement>("#toast-banner");
-  if (hostedToast) {
-    const toastRegion =
-      container.parentElement?.querySelector<HTMLElement>("#toast-region") ?? null;
-    if (toastRegion) {
-      toastRegion.appendChild(hostedToast);
-      if (hostedToast.classList.contains("opacity-100")) {
-        toastRegion.hidden = false;
-      }
-    } else if (container.parentElement) {
-      container.parentElement.insertBefore(hostedToast, container);
-    }
-  }
-  const hostedErrorBanner = dialog.querySelector<HTMLElement>("#namesis-runtime-error-banner");
-  if (hostedErrorBanner && document.body) {
-    document.body.appendChild(hostedErrorBanner);
-    if (typeof hostedErrorBanner.showPopover === "function") {
-      try {
-        hostedErrorBanner.showPopover();
-        hostedErrorBanner.dataset.popoverOpen = "true";
-      } catch {
-        // benign-catch: ignore if popover is already open or unsupported
-      }
-    }
-  }
-}
+export type { ModalHandle };
 
 interface MinimalAlertDialogConfig {
   id: string;

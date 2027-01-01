@@ -30,6 +30,8 @@ import {
   parseSoloCareerStats,
   parseSoloDailyCheckpoint,
   pruneDailyHistory,
+  readStorageItem,
+  removeStorageItem,
   type SavedHostSession,
   type SavedSoloDailyCheckpoint,
   type SoloCareerStats,
@@ -46,6 +48,7 @@ import {
   getDailyChallengeStorageKey,
   getDailyCheckpointStorageKey,
   getSoloCareerStatsStorageKey,
+  getSoloCheckpointStorageKey,
   HOST_SESSION_STORAGE_KEY,
   SOLO_CHECKPOINT_STORAGE_KEY,
 } from "./storageKeys";
@@ -404,14 +407,28 @@ function writeSoloDailyCheckpoint(
 }
 
 /**
- * Persists a validated mid-game Solo vs. Bots checkpoint in `localStorage`,
+ * Persists a validated country-scoped mid-game Solo vs. Bots checkpoint in `localStorage`,
  * completely isolated from `HOST_SESSION_STORAGE_KEY`.
  */
 export function saveSoloCheckpoint(checkpoint: SavedSoloDailyCheckpoint): boolean {
   if (checkpoint.kind !== "solo") {
     return false;
   }
-  return writeSoloDailyCheckpoint(SOLO_CHECKPOINT_STORAGE_KEY, checkpoint);
+  const written = writeSoloDailyCheckpoint(
+    getSoloCheckpointStorageKey(checkpoint.country),
+    checkpoint,
+  );
+  if (written) {
+    const local = getBrowserStorage("localStorage");
+    const rawLegacy = readStorageItem(local, SOLO_CHECKPOINT_STORAGE_KEY);
+    if (rawLegacy !== null) {
+      const parsedLegacy = parseSoloDailyCheckpoint(rawLegacy, "solo");
+      if (!parsedLegacy || parsedLegacy.country === checkpoint.country) {
+        removeStorageItem(local, SOLO_CHECKPOINT_STORAGE_KEY);
+      }
+    }
+  }
+  return written;
 }
 
 /**

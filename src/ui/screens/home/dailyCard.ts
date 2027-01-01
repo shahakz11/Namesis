@@ -10,15 +10,33 @@ import {
   getLocale,
   isDeferredEnglishCatalogLoaded,
   isDeferredHebrewCatalogLoaded,
+  type TranslationKey,
   t,
 } from "@/i18n";
 import type { DailyChallengeResult } from "@/network/storage";
 import type { DailyChallengeDeepLink } from "@/network/url";
-import { type CountryCode, DEFAULT_COUNTRY_CODE } from "@/types";
+import { type CountryCode, DEFAULT_COUNTRY_CODE, type RoomState } from "@/types";
+import type { HomeArchiveDailyInProgressInfo } from "../../components/dailyArchiveResumeStrip";
 import { createDailyRarityGrid } from "../../components/dailyRarityGrid";
 import { createDailyRolloverController, type DailyRolloverController } from "../../dailyRollover";
 import { el, formatNumber, icon, transferFocusIfContained } from "../../dom";
-import { dailyChallengeBannerLoader } from "../../loaders/componentLoaders";
+import {
+  dailyArchiveResumeStripLoader,
+  dailyChallengeBannerLoader,
+} from "../../loaders/componentLoaders";
+
+function getCheckpointPauseStatusKey(phase?: RoomState["phase"]): TranslationKey {
+  switch (phase) {
+    case "countdown":
+      return "home.checkpointPausedCountdown";
+    case "finalizing":
+      return "home.checkpointPausedFinalizing";
+    case "results":
+      return "home.checkpointPausedResults";
+    default:
+      return "home.dailyTimerPaused";
+  }
+}
 
 interface HomeDailyInProgressInfo {
   round: number;
@@ -26,6 +44,7 @@ interface HomeDailyInProgressInfo {
   score: number;
   completedOutcomes: readonly DailyRoundOutcome[];
   roundRemainingMs: number;
+  phase?: RoomState["phase"];
 }
 
 export interface HomeDailyChallengeState {
@@ -36,6 +55,7 @@ export interface HomeDailyChallengeState {
   bestStreak: number;
   todayResult: DailyChallengeResult | null;
   inProgress?: HomeDailyInProgressInfo | null;
+  archiveInProgress?: HomeArchiveDailyInProgressInfo | null;
 }
 
 interface HomeDailyCardOptions {
@@ -46,6 +66,7 @@ interface HomeDailyCardOptions {
   getFocusFallbacks: () => ReadonlyArray<HTMLElement | null>;
   onStartDailyChallenge?: () => void;
   onResumeDailyChallenge?: () => void;
+  onResumeArchiveDailyChallenge?: (dateKey: string) => void;
   onDiscardDailyCheckpoint?: () => void;
   onAcceptDailyChallenge?: (challenge: DailyChallengeDeepLink) => void;
   onDismissDailyChallenge?: () => void;
@@ -263,7 +284,7 @@ export function createHomeDailyCard(options: HomeDailyCardOptions): HomeDailyCar
           icon(Clock, "w-3.5 h-3.5 text-slate-400 shrink-0"),
           el("span", {
             id: "home-daily-paused-label",
-            text: t("home.dailyTimerPaused"),
+            text: t(getCheckpointPauseStatusKey(inProgress.phase)),
           }),
         ),
       );
@@ -347,6 +368,39 @@ export function createHomeDailyCard(options: HomeDailyCardOptions): HomeDailyCar
         )
       : null;
 
+    const archiveInProgress = dailyState.archiveInProgress ?? null;
+    let archiveResumeStrip: HTMLElement | null = null;
+    if (archiveInProgress) {
+      const archiveStripOptions = {
+        archiveInProgress,
+        getFocusFallbacks: () => [dailyCtaBtn, ...options.getFocusFallbacks()],
+        onResume: options.onResumeArchiveDailyChallenge,
+        onDiscard: options.onDiscardDailyCheckpoint,
+      };
+      const cachedArchiveMod = dailyArchiveResumeStripLoader.get();
+      const needsDeferredCatalog =
+        (getLocale() === "he" && !isDeferredHebrewCatalogLoaded()) ||
+        (getLocale() === "en" && !isDeferredEnglishCatalogLoaded());
+      if (cachedArchiveMod && !needsDeferredCatalog) {
+        archiveResumeStrip = cachedArchiveMod.createDailyArchiveResumeStrip(archiveStripOptions);
+      } else {
+        const placeholder = el("div", {
+          id: "home-daily-archive-resume-slot",
+          attrs: { hidden: true },
+        });
+        archiveResumeStrip = placeholder;
+        void dailyArchiveResumeStripLoader
+          .load()
+          .then((mod) => {
+            if (!placeholder.isConnected) return;
+            placeholder.replaceWith(mod.createDailyArchiveResumeStrip(archiveStripOptions));
+          })
+          .catch(() => {
+            // benign-catch: non-critical archive resume strip chunk; keep Home interactive
+          });
+      }
+    }
+
     const headerBadges =
       roundProgressBadge || streakPill
         ? el(
@@ -367,6 +421,7 @@ export function createHomeDailyCard(options: HomeDailyCardOptions): HomeDailyCar
           dailyDateKey: dailyState.dateKey,
           dailyCompleted: String(isCompleted),
           dailyInProgress: String(isInProgress),
+          dailyArchiveInProgress: String(Boolean(archiveInProgress)),
         },
       },
       el(
@@ -395,6 +450,7 @@ export function createHomeDailyCard(options: HomeDailyCardOptions): HomeDailyCar
         headerBadges,
       ),
       dailyMiddleContent,
+      archiveResumeStrip,
       el("div", { className: "flex flex-col gap-2" }, dailyCtaBtn, dailyHubBtn, discardDailyBtn),
     );
   }
