@@ -123,7 +123,36 @@ describe("src/ui/shell sub-modules & app.ts public export surface", () => {
 
     popover.toggleMuted();
     expect(muted).toBe(true);
+    expect(dialog.dataset.muted).toBe("true");
     expect(showToast).toHaveBeenCalledTimes(1);
+
+    // Dragging a slider to 0% while muted keeps mute active
+    const musicSlider = popover.element.querySelector<HTMLInputElement>("#slider-audio-music")!;
+    const sfxSlider = popover.element.querySelector<HTMLInputElement>("#slider-audio-sfx")!;
+    const muteAllBtn = popover.element.querySelector<HTMLButtonElement>("#btn-audio-mute-all")!;
+    musicSlider.value = "0";
+    musicSlider.dispatchEvent(new Event("input", { bubbles: true }));
+    expect(muted).toBe(true);
+    expect(dialog.dataset.muted).toBe("true");
+
+    // Dragging SFX slider above 0% auto-unmutes
+    sfxSlider.value = "60";
+    sfxSlider.dispatchEvent(new Event("input", { bubbles: true }));
+    expect(muted).toBe(false);
+    expect(dialog.dataset.muted).toBe("false");
+    expect(muteAllBtn.getAttribute("aria-pressed")).toBe("false");
+
+    // Dragging SFX to 0% (with Music already 0%) syncs Mute All as pressed; toggleMuted restores last non-zero volumes
+    sfxSlider.value = "0";
+    sfxSlider.dispatchEvent(new Event("input", { bubbles: true }));
+    expect(dialog.dataset.muted).toBe("true");
+    expect(muteAllBtn.getAttribute("aria-pressed")).toBe("true");
+
+    popover.toggleMuted();
+    expect(muted).toBe(false);
+    expect(musicVolume).toBe(0.35);
+    expect(sfxVolume).toBe(0.6);
+    expect(dialog.dataset.muted).toBe("false");
 
     popover.dispose();
     popover.element.remove();
