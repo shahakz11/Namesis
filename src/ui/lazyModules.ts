@@ -11,13 +11,19 @@
 import {
   avatarPickerLoader,
   dailyChallengeBannerLoader,
+  dailyHubModalLoader,
+  dailySummaryModalLoader,
+  hostShortcutsModalLoader,
   hostStatusBannerLoader,
+  howToPlayModalLoader,
   importedPresetBannerLoader,
-  modalsLoader,
+  iosInstallGuideModalLoader,
   nameInsightsCardLoader,
   pwaInstallLoader,
   reactionsLoader,
+  roomModalsLoader,
   soloCareerStripLoader,
+  statsBackupModalLoader,
   swUpdateLoader,
 } from "./loaders/componentLoaders";
 import {
@@ -48,7 +54,13 @@ interface DeferredModulesRegistry {
   input?: typeof import("./screens/input");
   results?: typeof import("./screens/results");
   podium?: typeof import("./screens/podium");
-  modals?: typeof import("./modals");
+  howToPlayModal?: typeof import("./modals/howToPlayModal");
+  iosInstallGuideModal?: typeof import("./modals/iosInstallGuideModal");
+  hostShortcutsModal?: typeof import("./modals/hostShortcutsModal");
+  dailySummaryModal?: typeof import("./modals/dailySummaryModal");
+  statsBackupModal?: typeof import("./modals/statsBackupModal");
+  dailyHubModal?: typeof import("./modals/dailyHubModal");
+  roomModals?: typeof import("./modals/roomModals");
   hostTransport?: typeof import("@/network/hostTransport");
   hostTransportBridge?: typeof import("./hostTransportBridge");
   clientTransport?: typeof import("@/network/clientTransport");
@@ -78,7 +90,15 @@ export function registerLoadedDeferredModules(registry: DeferredModulesRegistry)
   if (registry.input) inputScreenLoader.register(registry.input);
   if (registry.results) resultsScreenLoader.register(registry.results);
   if (registry.podium) podiumScreenLoader.register(registry.podium);
-  if (registry.modals) modalsLoader.register(registry.modals);
+  if (registry.howToPlayModal) howToPlayModalLoader.register(registry.howToPlayModal);
+  if (registry.iosInstallGuideModal) {
+    iosInstallGuideModalLoader.register(registry.iosInstallGuideModal);
+  }
+  if (registry.hostShortcutsModal) hostShortcutsModalLoader.register(registry.hostShortcutsModal);
+  if (registry.dailySummaryModal) dailySummaryModalLoader.register(registry.dailySummaryModal);
+  if (registry.statsBackupModal) statsBackupModalLoader.register(registry.statsBackupModal);
+  if (registry.dailyHubModal) dailyHubModalLoader.register(registry.dailyHubModal);
+  if (registry.roomModals) roomModalsLoader.register(registry.roomModals);
   if (registry.hostTransport) hostTransportLoader.register(registry.hostTransport);
   if (registry.hostTransportBridge) {
     hostTransportBridgeLoader.register(registry.hostTransportBridge);
@@ -122,7 +142,13 @@ export function resetLoadedDeferredModules(): void {
   inputScreenLoader.reset();
   resultsScreenLoader.reset();
   podiumScreenLoader.reset();
-  modalsLoader.reset();
+  howToPlayModalLoader.reset();
+  iosInstallGuideModalLoader.reset();
+  hostShortcutsModalLoader.reset();
+  dailySummaryModalLoader.reset();
+  statsBackupModalLoader.reset();
+  dailyHubModalLoader.reset();
+  roomModalsLoader.reset();
   hostTransportLoader.reset();
   hostTransportBridgeLoader.reset();
   clientTransportLoader.reset();

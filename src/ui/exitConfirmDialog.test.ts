@@ -33,9 +33,23 @@ import * as soloCareerStrip from "./components/soloCareerStrip";
 import { openExitConfirmModal } from "./exitConfirmDialog";
 import * as hostTransportBridge from "./hostTransportBridge";
 import { registerLoadedDeferredModules, resetLoadedDeferredModules } from "./lazyModules";
-import { modalsLoader } from "./loaders/componentLoaders";
+import {
+  dailyHubModalLoader,
+  dailySummaryModalLoader,
+  hostShortcutsModalLoader,
+  howToPlayModalLoader,
+  iosInstallGuideModalLoader,
+  roomModalsLoader,
+  statsBackupModalLoader,
+} from "./loaders/componentLoaders";
 import { countdownScreenLoader } from "./loaders/screenLoaders";
-import * as modals from "./modals";
+import * as dailyHubModal from "./modals/dailyHubModal";
+import * as dailySummaryModal from "./modals/dailySummaryModal";
+import * as hostShortcutsModal from "./modals/hostShortcutsModal";
+import * as howToPlayModal from "./modals/howToPlayModal";
+import * as iosInstallGuideModal from "./modals/iosInstallGuideModal";
+import * as roomModals from "./modals/roomModals";
+import * as statsBackupModal from "./modals/statsBackupModal";
 import * as pwaInstall from "./pwaInstall";
 import * as countdown from "./screens/countdown";
 import * as input from "./screens/input";
@@ -91,6 +105,33 @@ function registerNonModalModules(): void {
   });
 }
 
+function registerAllModalModules(): void {
+  registerLoadedDeferredModules({
+    howToPlayModal,
+    iosInstallGuideModal,
+    hostShortcutsModal,
+    dailySummaryModal,
+    statsBackupModal,
+    dailyHubModal,
+    roomModals,
+  });
+}
+
+function mockAllModalLoadersRejected(): Array<ReturnType<typeof vi.spyOn>> {
+  const loaders = [
+    howToPlayModalLoader,
+    iosInstallGuideModalLoader,
+    hostShortcutsModalLoader,
+    dailySummaryModalLoader,
+    statsBackupModalLoader,
+    dailyHubModalLoader,
+    roomModalsLoader,
+  ];
+  return loaders.map((loader) =>
+    vi.spyOn(loader, "load").mockRejectedValue(new Error("Offline modal chunk")),
+  );
+}
+
 describe("Core bundled exit confirmation dialog and direct screen recovery exit", () => {
   let root: HTMLElement;
 
@@ -115,7 +156,7 @@ describe("Core bundled exit confirmation dialog and direct screen recovery exit"
     resetI18nForTests();
     registerHeCatalog(deferredHeCatalog);
     registerNonModalModules();
-    modalsLoader.register(modals);
+    registerAllModalModules();
   });
 
   it("renders localized Hebrew and English strings for Solo, Party guest, Party host, and host transfer without loading deferred catalogs", async () => {
@@ -202,10 +243,8 @@ describe("Core bundled exit confirmation dialog and direct screen recovery exit"
     expect(isDeferredEnglishCatalogLoaded()).toBe(false);
   });
 
-  it("opens #modal-exit-confirm synchronously on header exit and popstate even when modalsLoader rejects, and exits Solo cleanly", async () => {
-    const loadSpy = vi
-      .spyOn(modalsLoader, "load")
-      .mockRejectedValue(new Error("Offline modals chunk"));
+  it("opens #modal-exit-confirm synchronously on header exit and popstate even when deferred modal loaders reject, and exits Solo cleanly", async () => {
+    const loadSpies = mockAllModalLoadersRejected();
 
     const dispose = mountNamesisApp(root);
     root.querySelector<HTMLButtonElement>("#btn-solo-quick-play")?.click();
@@ -213,11 +252,13 @@ describe("Core bundled exit confirmation dialog and direct screen recovery exit"
     root.querySelector<HTMLButtonElement>("#btn-start-game")?.click();
     await flushMicrotasks();
 
-    // 1. Header exit opens #modal-exit-confirm synchronously without calling modalsLoader
+    // 1. Header exit opens #modal-exit-confirm synchronously without calling any modal loader
     root.querySelector<HTMLButtonElement>("#btn-exit-room")?.click();
     const dialog = root.querySelector<HTMLDialogElement>("#modal-exit-confirm");
     expect(dialog).not.toBeNull();
-    expect(loadSpy).not.toHaveBeenCalled();
+    for (const spy of loadSpies) {
+      expect(spy).not.toHaveBeenCalled();
+    }
 
     // Dismiss via Escape / cancel event
     dialog?.dispatchEvent(new Event("cancel", { cancelable: true }));
@@ -228,7 +269,9 @@ describe("Core bundled exit confirmation dialog and direct screen recovery exit"
     window.dispatchEvent(new PopStateEvent("popstate"));
     expect(pushStateSpy).toHaveBeenCalled();
     expect(root.querySelector("#modal-exit-confirm")).not.toBeNull();
-    expect(loadSpy).not.toHaveBeenCalled();
+    for (const spy of loadSpies) {
+      expect(spy).not.toHaveBeenCalled();
+    }
 
     // 3. Confirming exit returns to Home cleanly
     root.querySelector<HTMLButtonElement>("#btn-confirm-exit")?.click();
@@ -238,10 +281,8 @@ describe("Core bundled exit confirmation dialog and direct screen recovery exit"
     dispose();
   });
 
-  it("exits Daily Challenge via core exit confirmation dialog when modalsLoader rejects", async () => {
-    const loadSpy = vi
-      .spyOn(modalsLoader, "load")
-      .mockRejectedValue(new Error("Offline modals chunk"));
+  it("exits Daily Challenge via core exit confirmation dialog when deferred modal loaders reject", async () => {
+    const loadSpies = mockAllModalLoadersRejected();
 
     const dispose = mountNamesisApp(root);
     root.querySelector<HTMLButtonElement>("#btn-daily-challenge")?.click();
@@ -249,7 +290,9 @@ describe("Core bundled exit confirmation dialog and direct screen recovery exit"
 
     root.querySelector<HTMLButtonElement>("#btn-exit-room")?.click();
     expect(root.querySelector("#modal-exit-confirm")).not.toBeNull();
-    expect(loadSpy).not.toHaveBeenCalled();
+    for (const spy of loadSpies) {
+      expect(spy).not.toHaveBeenCalled();
+    }
 
     root.querySelector<HTMLButtonElement>("#btn-confirm-exit")?.click();
     expect(root.querySelector("#modal-exit-confirm")).toBeNull();
@@ -258,10 +301,8 @@ describe("Core bundled exit confirmation dialog and direct screen recovery exit"
     dispose();
   });
 
-  it("reopens #modal-exit-confirm in the new locale on language toggle without calling modalsLoader", async () => {
-    const loadSpy = vi
-      .spyOn(modalsLoader, "load")
-      .mockRejectedValue(new Error("Offline modals chunk"));
+  it("reopens #modal-exit-confirm in the new locale on language toggle without calling deferred modal loaders", async () => {
+    const loadSpies = mockAllModalLoadersRejected();
 
     const dispose = mountNamesisApp(root);
     root.querySelector<HTMLButtonElement>("#btn-solo-quick-play")?.click();
@@ -275,15 +316,15 @@ describe("Core bundled exit confirmation dialog and direct screen recovery exit"
     await setLocale("en", { persist: false, includeDeferred: false });
     expect(root.querySelector("#modal-exit-confirm")).not.toBeNull();
     expect(root.querySelector("#modal-exit-confirm-title")?.textContent).toBe("Exit Game?");
-    expect(loadSpy).not.toHaveBeenCalled();
+    for (const spy of loadSpies) {
+      expect(spy).not.toHaveBeenCalled();
+    }
 
     dispose();
   });
 
   it("exits directly via exitRoomToHome from screen recovery Return to Home in active Solo round without opening a modal", async () => {
-    const modalsSpy = vi
-      .spyOn(modalsLoader, "load")
-      .mockRejectedValue(new Error("Offline modals chunk"));
+    const loadSpies = mockAllModalLoadersRejected();
     countdownScreenLoader.reset();
     vi.spyOn(countdownScreenLoader, "load").mockRejectedValueOnce(new Error("Countdown offline"));
 
@@ -300,11 +341,13 @@ describe("Core bundled exit confirmation dialog and direct screen recovery exit"
     expect(homeBtn).not.toBeNull();
     homeBtn?.click();
 
-    // Must return directly to Home with no confirmation modal and no modalsLoader call
+    // Must return directly to Home with no confirmation modal and no deferred modal loader call
     expect(root.querySelector("#modal-exit-confirm")).toBeNull();
     expect(root.querySelector("#screen-load-recovery")).toBeNull();
     expect(root.querySelector("#btn-solo-quick-play")).not.toBeNull();
-    expect(modalsSpy).not.toHaveBeenCalled();
+    for (const spy of loadSpies) {
+      expect(spy).not.toHaveBeenCalled();
+    }
 
     dispose();
   });
@@ -330,7 +373,7 @@ describe("Core bundled exit confirmation dialog and direct screen recovery exit"
         dispose: vi.fn(),
       } as unknown as hostTransport.HostTransport;
     });
-    vi.spyOn(modalsLoader, "load").mockRejectedValue(new Error("Offline modals chunk"));
+    mockAllModalLoadersRejected();
 
     const savedRoom = roomEngine.createRoomState("PRTY1", { hostPlays: true });
     savedRoom.phase = "countdown";

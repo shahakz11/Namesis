@@ -6,7 +6,8 @@
 import { t } from "@/i18n";
 import { loadHideRoomCodePreference, saveHideRoomCodePreference } from "@/network/storage";
 import { getOwnRecordValue, type PeerStatus, type Player, type RoomState } from "@/types";
-import type { BlockedPlayersModalHandle, RoomInviteModalHandle } from "../modals";
+import { roomModalsLoader } from "../loaders/componentLoaders";
+import type { BlockedPlayersModalHandle, RoomInviteModalHandle } from "../modals/roomModals";
 import type { BlockedPlayerInfo } from "../screens/lobby";
 import type { ResultsAutoAdvancePauseReason } from "../screens/results";
 import {
@@ -368,6 +369,7 @@ export function createModerationController(deps: ModerationControllerDeps) {
   const openInviteModalForCurrentRoom = (): void => {
     if (!state.room || state.isSoloSession || state.room.phase === "lobby") return;
     modals.openDeferredModal({
+      loader: roomModalsLoader,
       guard: () => Boolean(state.room && !state.isSoloSession && state.room.phase !== "lobby"),
       open: (mod) => {
         if (!state.room) return null;
@@ -414,6 +416,7 @@ export function createModerationController(deps: ModerationControllerDeps) {
       return;
     }
     modals.openDeferredModal({
+      loader: roomModalsLoader,
       guard: () =>
         Boolean(
           state.room &&

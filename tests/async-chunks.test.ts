@@ -31,10 +31,16 @@ import * as soloCareerStrip from "@/ui/components/soloCareerStrip";
 import { registerLoadedDeferredModules, resetLoadedDeferredModules } from "@/ui/lazyModules";
 import {
   avatarPickerLoader,
+  dailyHubModalLoader,
+  dailySummaryModalLoader,
+  hostShortcutsModalLoader,
   hostStatusBannerLoader,
-  modalsLoader,
+  howToPlayModalLoader,
+  iosInstallGuideModalLoader,
   nameInsightsCardLoader,
   reactionsLoader,
+  roomModalsLoader,
+  statsBackupModalLoader,
 } from "@/ui/loaders/componentLoaders";
 import {
   botsLoader,
@@ -51,7 +57,13 @@ import {
   lobbyScreenLoader,
 } from "@/ui/loaders/screenLoaders";
 import { sessionControllerLoader } from "@/ui/loaders/sessionLoaders";
-import * as modals from "@/ui/modals";
+import * as dailyHubModal from "@/ui/modals/dailyHubModal";
+import * as dailySummaryModal from "@/ui/modals/dailySummaryModal";
+import * as hostShortcutsModal from "@/ui/modals/hostShortcutsModal";
+import * as howToPlayModal from "@/ui/modals/howToPlayModal";
+import * as iosInstallGuideModal from "@/ui/modals/iosInstallGuideModal";
+import * as roomModals from "@/ui/modals/roomModals";
+import * as statsBackupModal from "@/ui/modals/statsBackupModal";
 import * as pwaInstall from "@/ui/pwaInstall";
 import * as countdown from "@/ui/screens/countdown";
 import * as input from "@/ui/screens/input";
@@ -102,7 +114,13 @@ describe("async chunk loaders and race-free guards", () => {
       input,
       results,
       podium,
-      modals,
+      howToPlayModal,
+      iosInstallGuideModal,
+      hostShortcutsModal,
+      dailySummaryModal,
+      statsBackupModal,
+      dailyHubModal,
+      roomModals,
       hostTransport,
       clientTransport,
       avatarPicker,
@@ -137,7 +155,13 @@ describe("async chunk loaders and race-free guards", () => {
     expect(botsLoader.get()).toBeNull();
     expect(hostTransportLoader.get()).toBeNull();
     expect(clientTransportLoader.get()).toBeNull();
-    expect(modalsLoader.get()).toBeNull();
+    expect(howToPlayModalLoader.get()).toBeNull();
+    expect(iosInstallGuideModalLoader.get()).toBeNull();
+    expect(hostShortcutsModalLoader.get()).toBeNull();
+    expect(dailySummaryModalLoader.get()).toBeNull();
+    expect(statsBackupModalLoader.get()).toBeNull();
+    expect(dailyHubModalLoader.get()).toBeNull();
+    expect(roomModalsLoader.get()).toBeNull();
     expect(avatarPickerLoader.get()).toBeNull();
     expect(nameInsightsCardLoader.get()).toBeNull();
     expect(scoringLoader.get()).toBeNull();
@@ -182,18 +206,18 @@ describe("async chunk loaders and race-free guards", () => {
   });
 
   it("lazily loads How to Play modal on click and cancels if app is disposed while loading", async () => {
-    let resolveModal!: (mod: typeof modals) => void;
-    const deferredModalPromise = new Promise<typeof modals>((resolve) => {
+    let resolveModal!: (mod: typeof howToPlayModal) => void;
+    const deferredModalPromise = new Promise<typeof howToPlayModal>((resolve) => {
       resolveModal = resolve;
     });
-    vi.spyOn(modalsLoader, "load").mockReturnValueOnce(deferredModalPromise);
+    vi.spyOn(howToPlayModalLoader, "load").mockReturnValueOnce(deferredModalPromise);
 
     const dispose = mountNamesisApp(root);
     root.querySelector<HTMLButtonElement>("#btn-how-to-play")?.click();
 
     // Dispose before the modal chunk resolves
     dispose();
-    resolveModal(modals);
+    resolveModal(howToPlayModal);
     await flushMicrotasks();
 
     expect(root.querySelector("#modal-how-to-play")).toBeNull();
