@@ -13,7 +13,13 @@ type ImportedPresetBannerModule = typeof import("../components/importedPresetBan
 type SoloCareerStripModule = typeof import("../components/soloCareerStrip");
 type PwaInstallModule = typeof import("../pwaInstall");
 type SwUpdateModule = typeof import("../swUpdate");
-type ModalsModule = typeof import("../modals");
+type HowToPlayModalModule = typeof import("../modals/howToPlayModal");
+type IosInstallGuideModalModule = typeof import("../modals/iosInstallGuideModal");
+type HostShortcutsModalModule = typeof import("../modals/hostShortcutsModal");
+type DailySummaryModalModule = typeof import("../modals/dailySummaryModal");
+type StatsBackupModalModule = typeof import("../modals/statsBackupModal");
+type DailyHubModalModule = typeof import("../modals/dailyHubModal");
+type RoomModalsModule = typeof import("../modals/roomModals");
 
 export const avatarPickerLoader: LazyModuleLoader<AvatarPickerModule> =
   createLazyModuleLoader<AvatarPickerModule>(
@@ -70,8 +76,51 @@ export const pwaInstallLoader: LazyModuleLoader<PwaInstallModule> =
 export const swUpdateLoader: LazyModuleLoader<SwUpdateModule> =
   createLazyModuleLoader<SwUpdateModule>("swUpdate", () => import("../swUpdate"));
 
-export const modalsLoader: LazyModuleLoader<ModalsModule> = createLazyModuleLoader<ModalsModule>(
-  "modals",
-  () => import("../modals"),
-  DEFERRED_I18N,
-);
+export const howToPlayModalLoader: LazyModuleLoader<HowToPlayModalModule> =
+  createLazyModuleLoader<HowToPlayModalModule>(
+    "howToPlayModal",
+    () => import("../modals/howToPlayModal"),
+    DEFERRED_I18N,
+  );
+
+export const iosInstallGuideModalLoader: LazyModuleLoader<IosInstallGuideModalModule> =
+  createLazyModuleLoader<IosInstallGuideModalModule>(
+    "iosInstallGuideModal",
+    () => import("../modals/iosInstallGuideModal"),
+    DEFERRED_I18N,
+  );
+
+export const hostShortcutsModalLoader: LazyModuleLoader<HostShortcutsModalModule> =
+  createLazyModuleLoader<HostShortcutsModalModule>(
+    "hostShortcutsModal",
+    () => import("../modals/hostShortcutsModal"),
+    DEFERRED_I18N,
+  );
+
+export const dailySummaryModalLoader: LazyModuleLoader<DailySummaryModalModule> =
+  createLazyModuleLoader<DailySummaryModalModule>(
+    "dailySummaryModal",
+    () => import("../modals/dailySummaryModal"),
+    DEFERRED_I18N,
+  );
+
+export const statsBackupModalLoader: LazyModuleLoader<StatsBackupModalModule> =
+  createLazyModuleLoader<StatsBackupModalModule>(
+    "statsBackupModal",
+    () => import("../modals/statsBackupModal"),
+    DEFERRED_I18N,
+  );
+
+export const dailyHubModalLoader: LazyModuleLoader<DailyHubModalModule> =
+  createLazyModuleLoader<DailyHubModalModule>(
+    "dailyHubModal",
+    () => import("../modals/dailyHubModal"),
+    DEFERRED_I18N,
+  );
+
+export const roomModalsLoader: LazyModuleLoader<RoomModalsModule> =
+  createLazyModuleLoader<RoomModalsModule>(
+    "roomModals",
+    () => import("../modals/roomModals"),
+    DEFERRED_I18N,
+  );
