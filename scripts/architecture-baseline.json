@@ -32,6 +32,12 @@
     "src/ui/session/screenRouter.ts": 1630,
     "src/ui/shell/headerBar.ts": 824
   },
+  "maxTestFileLines": 1500,
+  "testFileLines": {
+    "server/room/authAndRouting.test.ts": 2347,
+    "server/room/observabilityAndTombstones.test.ts": 1546,
+    "server/room/rateLimitsAndQuotas.test.ts": 1569
+  },
   "cycles": [
     [
       "src/engine/dailyRarity.ts",
