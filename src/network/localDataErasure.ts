@@ -248,7 +248,9 @@ function triggerReload(reloadFn?: () => void): void {
 
 /**
  * Erases Namesis local browser data across `localStorage`, `sessionStorage`,
- * in-memory caches, and optionally `CacheStorage` (`namesis-*` and `workbox-*`).
+ * in-memory caches, and optionally `CacheStorage` (shared versioned `namesis-*`
+ * caches such as `namesis-names-db-v3` and `namesis-name-insights-v2`, any
+ * superseded per-country `namesis-*` buckets, and `workbox-*` caches).
  */
 export async function eraseAllLocalData(
   options: EraseLocalDataOptions = {},

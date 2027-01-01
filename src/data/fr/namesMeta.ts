@@ -12,29 +12,48 @@
 export { FR_UNISEX_NAMES, FR_UNISEX_NAMES_COUNT } from "../frUnisexNames";
 
 export const FR_PLACEHOLDER_NAMES: ReadonlySet<string> = new Set<string>([
-  "_PRENOMS_RARES",
+  "Anon",
   "Anonyme",
+  "Baby",
+  "Babyboy",
+  "Babygirl",
+  "Boy",
   "Bébé",
+  "Child",
   "Enfant",
+  "Female",
   "Fille",
+  "Fnu",
   "Garçon",
+  "Girl",
   "Inconnu",
   "Inconnue",
+  "Infant",
+  "Male",
+  "Newborn",
   "Non Renseigné",
+  "Noname",
+  "Not Stated",
+  "Notnamed",
   "Nouveau-Né",
+  "Other",
   "Sans Prénom",
+  "Twin",
+  "Unborn",
+  "Unk",
   "Unknown",
   "Unnamed",
+  "_PRENOMS_RARES",
 ]);
 
-export const FR_NAMES_DB_COUNT = 43459 as const;
+export const FR_NAMES_DB_COUNT = 43456 as const;
 
 export const FR_NAMES_DB_META = Object.freeze({
-  count: 43459,
+  count: 43456,
   unisexCount: 134,
   minCount: 5,
   maxCount: 2256975,
-  totalBirths: 87644320,
+  totalBirths: 87644275,
   yearRange: "1900-2025",
   source: "INSEE — Fichier des prénoms",
   sourceUrl: "https://www.insee.fr/fr/statistiques/8595130",

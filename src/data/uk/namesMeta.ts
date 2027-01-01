@@ -13,15 +13,22 @@ export { UK_UNISEX_NAMES, UK_UNISEX_NAMES_COUNT } from "../ukUnisexNames";
 
 export const UK_PLACEHOLDER_NAMES: ReadonlySet<string> = new Set<string>([
   "Anon",
+  "Anonyme",
   "Baby",
   "Babyboy",
   "Babygirl",
   "Boy",
+  "Bébé",
   "Child",
   "Childnotnamed",
+  "Enfant",
   "Female",
+  "Fille",
   "Fnu",
+  "Garçon",
   "Girl",
+  "Inconnu",
+  "Inconnue",
   "Infant",
   "Infantboy",
   "Infantfemale",
@@ -29,22 +36,28 @@ export const UK_PLACEHOLDER_NAMES: ReadonlySet<string> = new Set<string>([
   "Infantmale",
   "Male",
   "Newborn",
+  "Non Renseigné",
   "Noname",
+  "Not Stated",
   "Notnamed",
+  "Nouveau-Né",
+  "Other",
+  "Sans Prénom",
+  "Twin",
   "Unborn",
   "Unk",
   "Unknown",
   "Unnamed",
 ]);
 
-export const UK_NAMES_DB_COUNT = 39751 as const;
+export const UK_NAMES_DB_COUNT = 39749 as const;
 
 export const UK_NAMES_DB_META = Object.freeze({
-  count: 39751,
+  count: 39749,
   unisexCount: 204,
   minCount: 3,
   maxCount: 216053,
-  totalBirths: 20078771,
+  totalBirths: 20078538,
   yearRange: "1996-2025",
   source:
     "Office for National Statistics (ONS), National Records of Scotland (NRS), and Northern Ireland Statistics and Research Agency (NISRA)",

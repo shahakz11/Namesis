@@ -17,8 +17,8 @@ export const CA_PLACEHOLDER_NAMES: ReadonlySet<string> = new Set<string>([
   "Baby",
   "Babyboy",
   "Babygirl",
-  "Bébé",
   "Boy",
+  "Bébé",
   "Child",
   "Enfant",
   "Female",
@@ -31,23 +31,28 @@ export const CA_PLACEHOLDER_NAMES: ReadonlySet<string> = new Set<string>([
   "Infant",
   "Male",
   "Newborn",
+  "Non Renseigné",
   "Noname",
   "Not Stated",
   "Notnamed",
+  "Nouveau-Né",
+  "Other",
+  "Sans Prénom",
+  "Twin",
   "Unborn",
   "Unk",
   "Unknown",
   "Unnamed",
 ]);
 
-export const CA_NAMES_DB_COUNT = 18995 as const;
+export const CA_NAMES_DB_COUNT = 18992 as const;
 
 export const CA_NAMES_DB_META = Object.freeze({
-  count: 18995,
+  count: 18992,
   unisexCount: 136,
   minCount: 5,
   maxCount: 68025,
-  totalBirths: 11213734,
+  totalBirths: 11213718,
   yearRange: "1991-2025",
   source: "Statistics Canada — Table 17-10-0147-01",
   sourceUrl: "https://www150.statcan.gc.ca/t1/tbl1/en/tv.action?pid=1710014701",

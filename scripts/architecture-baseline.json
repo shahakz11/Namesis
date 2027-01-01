@@ -30,7 +30,7 @@
     "src/ui/session/lifecycle.ts": 2322,
     "src/ui/session/roundOrchestrator.ts": 961,
     "src/ui/session/screenRouter.ts": 1630,
-    "src/ui/shell/headerBar.ts": 824
+    "src/ui/shell/headerBar.ts": 821
   },
   "maxTestFileLines": 1500,
   "testFileLines": {

@@ -34,12 +34,16 @@ import { fileURLToPath } from "node:url";
 import { gzipSync } from "node:zlib";
 import {
   compressInsightsBrotli,
+  createLatinHygieneValidator,
   DEFAULT_UNISEX_MIN_MINORITY_RATIO,
   deriveUnisexNames,
+  foldLatinForKey,
+  mergeClericalPlaceholders,
   packageFrontCodedBinary,
   renderNamesMetaTs,
   renderUnisexNamesTs,
   sortLexicographically,
+  validateLatinNameToken,
   writeOutputFile,
 } from "./lib/dataset-packager.mjs";
 
@@ -49,60 +53,15 @@ export const IE_CSO_SOURCE_LABEL =
 export const IE_CSO_SOURCE_URL = "https://data.cso.ie/table/VSA50";
 export const IE_CSO_LICENSE = "Creative Commons Attribution 4.0 International (CC-BY 4.0)";
 
-export const IE_PLACEHOLDER_LIST = Object.freeze([
-  "Anon",
-  "Baby",
-  "Babyboy",
-  "Babygirl",
-  "Boy",
-  "Child",
-  "Female",
-  "Fnu",
-  "Girl",
-  "Infant",
-  "Male",
-  "Newborn",
-  "Noname",
-  "Notnamed",
-  "Unborn",
-  "Unk",
-  "Unknown",
-  "Unnamed",
-]);
+export const IE_PLACEHOLDER_LIST = mergeClericalPlaceholders();
 
-const COMBINING_MARKS_REGEX = /[\u0300-\u036f]/g;
 const LATIN_DASH_REGEX = /[־‐‑‒–—―]/g;
 const LATIN_APOSTROPHE_REGEX = /[׳‘’‚‛ʼ]/g;
 const VALID_FOLDED_NAME_REGEX = /^[A-Za-z]+(?:[ \-'][A-Za-z]+)*$/;
-const NON_NFD_FOLD_MAP = Object.freeze({
-  æ: "ae",
-  Æ: "AE",
-  œ: "oe",
-  Œ: "OE",
-  ø: "o",
-  Ø: "O",
-  ł: "l",
-  Ł: "L",
-  ß: "ss",
-  ẞ: "SS",
-  ð: "d",
-  Ð: "D",
-  þ: "th",
-  Þ: "TH",
-  đ: "d",
-  Đ: "D",
+
+const validateIeName = createLatinHygieneValidator({
+  extraPlaceholders: IE_PLACEHOLDER_LIST,
 });
-
-function foldLatinForKey(input) {
-  let preFolded = "";
-  for (let i = 0; i < input.length; i += 1) {
-    const ch = input[i];
-    preFolded += NON_NFD_FOLD_MAP[ch] ?? ch;
-  }
-  return preFolded.normalize("NFD").replace(COMBINING_MARKS_REGEX, "").toLowerCase();
-}
-
-const IE_PLACEHOLDER_FOLDED_SET = new Set(IE_PLACEHOLDER_LIST.map((name) => foldLatinForKey(name)));
 
 // Ireland has ~3.6M cumulative births across 6,051 names, so use >= 100 births for reference unisex metadata
 const IE_UNISEX_MIN_TOTAL = 100;
@@ -141,6 +100,9 @@ export function canonicalizeIeName(rawName) {
   }
   const letters = folded.replace(/[^a-z]/g, "");
   if (letters.length < 2) {
+    return "";
+  }
+  if (!validateLatinNameToken(folded, { checkPlaceholders: false }).valid) {
     return "";
   }
 
@@ -294,11 +256,16 @@ export function aggregateIeRecords(records) {
       continue;
     }
 
-    const key = foldLatinForKey(canonical);
-    if (IE_PLACEHOLDER_FOLDED_SET.has(key)) {
-      excludedPlaceholders.add(canonical);
+    const hygiene = validateIeName(canonical);
+    if (!hygiene.valid) {
+      if (hygiene.reason === "placeholder") {
+        excludedPlaceholders.add(canonical);
+      } else {
+        excludedNonNames.add(canonical);
+      }
       continue;
     }
+    const key = hygiene.folded;
 
     if (typeof year === "number" && Number.isInteger(year)) {
       if (year < minYear) minYear = year;

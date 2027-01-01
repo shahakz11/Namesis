@@ -642,7 +642,7 @@ export const COUNTRY_REGISTRY: Readonly<Record<GameCountry, CountryDescriptor>> 
       copy: CA_COPY,
       onlyInCountryEnFallback: (formattedCount: string) =>
         `only ${formattedCount} ${CA_COPY.en.inCountry}`,
-      ultraRareThreshold: 15,
+      ultraRareThreshold: 35,
       constraintScript: "latin",
       inputDir: "ltr",
       inputLang: "en",
@@ -690,7 +690,7 @@ export const COUNTRY_REGISTRY: Readonly<Record<GameCountry, CountryDescriptor>> 
       copy: IE_COPY,
       onlyInCountryEnFallback: (formattedCount: string) =>
         `only ${formattedCount} ${IE_COPY.en.inCountry}`,
-      ultraRareThreshold: 10,
+      ultraRareThreshold: 20,
       constraintScript: "latin",
       inputDir: "ltr",
       inputLang: "en",
