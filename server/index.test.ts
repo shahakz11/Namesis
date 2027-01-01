@@ -3318,4 +3318,147 @@ describe("Cloud Trace correlation, graceful shutdown, readiness, and static erro
       activeServer = null;
     }
   });
+
+  it("shares SseStreamRegistry caps across POST /api/room/stream and sseRoutes and reports metrics on /api/health and /api/ready", async () => {
+    const distDir = createFixtureDist();
+    tempDirs.push(distDir);
+    const healthRecords: HealthLogRecord[] = [];
+    setHealthLogLevelForTests("info");
+    setHealthLogSinkForTests((_line, rec) => healthRecords.push(rec));
+
+    const registry = new SseStreamRegistry({
+      maxGlobalStreams: 2,
+      maxPerIpStreams: 1,
+      keepaliveIntervalMs: 0,
+    });
+    const started = await startTestServer({
+      distDir,
+      sseStreamRegistry: registry,
+      sseRoutes: {
+        "/api/stream": (stream) => {
+          stream.sendEvent("connected", { ok: true });
+        },
+      },
+    });
+    activeServer = started.server;
+
+    const hostToken = "host_shared_reg_tok";
+    const openRoomRes = await fetch(`${started.baseUrl}/api/room`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ action: "host_open", code: "SHR01", hostToken }),
+    });
+    expect(openRoomRes.status).toBe(200);
+
+    const joinRes = await fetch(`${started.baseUrl}/api/room`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        action: "client_send",
+        code: "SHR01",
+        senderId: "s_shr1",
+        payload: { type: "JOIN", playerId: "p_shr1", nickname: "Shr1" },
+      }),
+    });
+    expect(joinRes.status).toBe(200);
+    const joinData = (await joinRes.json()) as { clientToken: string };
+
+    const hostController = new AbortController();
+    let genericReq: ReturnType<typeof httpRequest> | null = null;
+    try {
+      // 1. Open host room stream from IP A (uses IP A's 1 slot)
+      const hostRes = await fetch(`${started.baseUrl}/api/room/stream`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Accept: "text/event-stream",
+          "X-Forwarded-For": "203.0.113.10",
+        },
+        body: JSON.stringify({ role: "host", code: "SHR01", hostToken }),
+        signal: hostController.signal,
+      });
+      expect(hostRes.status).toBe(200);
+      expect(registry.activeCount).toBe(1);
+
+      // 2. Second stream on /api/room/stream from same IP A is rejected with 429
+      const perIpReject = await fetch(`${started.baseUrl}/api/room/stream`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-Forwarded-For": "203.0.113.10",
+        },
+        body: JSON.stringify({
+          role: "client",
+          code: "SHR01",
+          senderId: "s_shr1",
+          clientToken: joinData.clientToken,
+        }),
+      });
+      expect(perIpReject.status).toBe(429);
+      expect(perIpReject.headers.get("retry-after")).toBe("5");
+      expect(await perIpReject.json()).toEqual({ ok: false, error: "SSE_TOO_MANY_STREAMS" });
+
+      // 3. Open a generic SSE route stream from IP B -> fills global cap (2)
+      genericReq = await new Promise<ReturnType<typeof httpRequest>>(
+        (resolveConnected, rejectConnected) => {
+          const req = httpRequest(
+            {
+              hostname: "127.0.0.1",
+              port: started.port,
+              path: "/api/stream",
+              method: "GET",
+              headers: { "X-Forwarded-For": "203.0.113.20" },
+            },
+            (res) => {
+              res.setEncoding("utf8");
+              res.once("data", () => resolveConnected(req));
+            },
+          );
+          req.on("error", (err) => {
+            if (!req.destroyed) rejectConnected(err);
+          });
+          req.end();
+        },
+      );
+      expect(registry.activeCount).toBe(2);
+
+      // 4. Room stream from IP C hits shared global cap -> 503 SSE_CAPACITY_EXCEEDED
+      const globalReject = await fetch(`${started.baseUrl}/api/room/stream`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-Forwarded-For": "203.0.113.30",
+        },
+        body: JSON.stringify({
+          role: "client",
+          code: "SHR01",
+          senderId: "s_shr1",
+          clientToken: joinData.clientToken,
+        }),
+      });
+      expect(globalReject.status).toBe(503);
+      expect(globalReject.headers.get("retry-after")).toBe("5");
+      expect(await globalReject.json()).toEqual({ ok: false, error: "SSE_CAPACITY_EXCEEDED" });
+
+      // 5. Verify /api/health and /api/ready reflect combined SSE telemetry
+      expect((await fetch(`${started.baseUrl}/api/health`)).status).toBe(200);
+      expect((await fetch(`${started.baseUrl}/api/ready`)).status).toBe(200);
+      const healthLog = healthRecords.find((r) => r.event === "health.check");
+      const readyLog = healthRecords.find((r) => r.event === "ready.check");
+      for (const rec of [healthLog, readyLog]) {
+        expect(rec?.activeStreams).toBe(2);
+        expect(rec?.sseOpenedStreams).toBe(2);
+        expect(rec?.ssePerIpRejections).toBe(1);
+        expect(rec?.sseGlobalRejections).toBe(1);
+      }
+    } finally {
+      hostController.abort();
+      genericReq?.destroy();
+      setHealthLogSinkForTests(null);
+      setHealthLogLevelForTests(null);
+      await vi.waitFor(() => {
+        expect(registry.activeCount).toBe(0);
+      });
+    }
+  });
 });

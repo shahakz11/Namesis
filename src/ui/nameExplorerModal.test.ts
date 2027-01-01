@@ -60,6 +60,45 @@ const MOCK_US_DB: NameDatabase = createNameDatabase(
   { country: "US" },
 );
 
+const MOCK_GB_DB: NameDatabase = createNameDatabase(
+  {
+    "Lily-Rose": 8420,
+    "Lily-Mae": 6190,
+    Lily: 95400,
+    "Amelia-Rose": 5310,
+    Amelia: 112000,
+    "Ava-Rose": 4100,
+    "Ella-Mae": 3890,
+  },
+  { country: "GB" },
+);
+
+const MOCK_FR_DB: NameDatabase = createNameDatabase(
+  {
+    Céline: 168400,
+    Celestine: 15970,
+    Françoise: 402100,
+    Francois: 1200,
+    Stéphane: 298500,
+    Sébastien: 274100,
+    Elodie: 165200,
+    Élodie: 92400,
+    "Jean-Luc": 135600,
+    "Jean-Louis": 112300,
+    "Marie-Claire": 94200,
+    Lætitia: 62100,
+    Marie: 2256975,
+  },
+  { country: "FR" },
+);
+
+const MOCK_DBS: Record<GameCountry, NameDatabase> = {
+  IL: MOCK_IL_DB,
+  US: MOCK_US_DB,
+  GB: MOCK_GB_DB,
+  FR: MOCK_FR_DB,
+};
+
 function buildMockInsights(name: string, country: GameCountry, total: number): NameInsights {
   return {
     name,
@@ -145,6 +184,38 @@ describe("searchNameDatabaseSuggestions", () => {
     const exact = searchNameDatabaseSuggestions(MOCK_US_DB, "noam");
     expect(exact[0]).toEqual({ name: "Noam", count: 4200 });
   });
+
+  it("matches accented French names from unaccented queries, unaccented names from accented queries, and ligatures", () => {
+    const cel = searchNameDatabaseSuggestions(MOCK_FR_DB, "cel");
+    expect(cel[0]).toEqual({ name: "Céline", count: 168400 });
+    expect(cel[1]).toEqual({ name: "Celestine", count: 15970 });
+
+    const franc = searchNameDatabaseSuggestions(MOCK_FR_DB, "franc");
+    expect(franc[0]).toEqual({ name: "Françoise", count: 402100 });
+
+    const step = searchNameDatabaseSuggestions(MOCK_FR_DB, "step");
+    expect(step[0]).toEqual({ name: "Stéphane", count: 298500 });
+
+    const elo = searchNameDatabaseSuggestions(MOCK_FR_DB, "Élo");
+    expect(elo.map((s) => s.name)).toEqual(["Elodie", "Élodie"]);
+
+    const laet = searchNameDatabaseSuggestions(MOCK_FR_DB, "laet");
+    expect(laet[0]).toEqual({ name: "Lætitia", count: 62100 });
+  });
+
+  it("matches hyphenated French and UK names from space-separated queries and keeps exact hits first", () => {
+    const frCompound = searchNameDatabaseSuggestions(MOCK_FR_DB, "jean l");
+    expect(frCompound.map((s) => s.name)).toEqual(["Jean-Luc", "Jean-Louis"]);
+
+    const frExact = searchNameDatabaseSuggestions(MOCK_FR_DB, "jean luc");
+    expect(frExact[0]).toEqual({ name: "Jean-Luc", count: 135600 });
+
+    const gbCompound = searchNameDatabaseSuggestions(MOCK_GB_DB, "lily r");
+    expect(gbCompound.map((s) => s.name)).toEqual(["Lily-Rose"]);
+
+    const gbAmelia = searchNameDatabaseSuggestions(MOCK_GB_DB, "amelia r");
+    expect(gbAmelia.map((s) => s.name)).toEqual(["Amelia-Rose"]);
+  });
 });
 
 describe("Name Explorer modal", () => {
@@ -223,33 +294,59 @@ describe("Name Explorer modal", () => {
     handle.close();
   });
 
-  it("switches between Israel (CBS) and USA (SSA) datasets, updates bidi attributes, and supports Surprise Me", async () => {
+  it("renders compact country picker, switches across IL/US/GB/FR datasets, updates bidi attributes, and supports Surprise Me", async () => {
     await setLocale("en");
     const mockInsightsLoader = vi.fn(async (rawName: string, country: GameCountry) => {
-      const db = country === "US" ? MOCK_US_DB : MOCK_IL_DB;
+      const db = MOCK_DBS[country];
       const count = db.getCountForKey(rawName) ?? 0;
       return count > 0 ? buildMockInsights(rawName, country, count) : null;
     });
 
     const handle = openNameExplorerModal(root, {
       country: "IL",
-      loadDatabase: async (country) => (country === "US" ? MOCK_US_DB : MOCK_IL_DB),
+      loadDatabase: async (country) => MOCK_DBS[country],
       insightsLoader: mockInsightsLoader,
       random: () => 0.45,
     });
     await flushMicrotasks();
 
-    const ilBtn = handle.element.querySelector<HTMLButtonElement>("#btn-name-explorer-country-IL");
-    const usBtn = handle.element.querySelector<HTMLButtonElement>("#btn-name-explorer-country-US");
-    expect(ilBtn?.getAttribute("aria-pressed")).toBe("true");
-    expect(usBtn?.getAttribute("aria-pressed")).toBe("false");
+    const picker = handle.element.querySelector<HTMLElement>("#name-explorer-country-toggle");
+    expect(picker?.dataset.countryPickerMode).toBe("compact");
 
-    // Switch to USA
-    usBtn?.click();
+    const trigger = handle.element.querySelector<HTMLButtonElement>(
+      "#btn-name-explorer-country-trigger",
+    );
+    const ilOption = handle.element.querySelector<HTMLButtonElement>(
+      "#btn-name-explorer-country-IL",
+    );
+    const usOption = handle.element.querySelector<HTMLButtonElement>(
+      "#btn-name-explorer-country-US",
+    );
+    const gbOption = handle.element.querySelector<HTMLButtonElement>(
+      "#btn-name-explorer-country-GB",
+    );
+    const frOption = handle.element.querySelector<HTMLButtonElement>(
+      "#btn-name-explorer-country-FR",
+    );
+    expect(trigger).not.toBeNull();
+    expect(trigger?.className).toContain("min-h-[44px]");
+    expect(trigger?.getAttribute("aria-expanded")).toBe("false");
+    expect(trigger?.dataset.explorerCountry).toBe("IL");
+    expect(ilOption?.getAttribute("aria-selected")).toBe("true");
+    expect(usOption?.getAttribute("aria-selected")).toBe("false");
+    expect(gbOption).not.toBeNull();
+    expect(frOption).not.toBeNull();
+
+    // Open picker and switch to USA
+    trigger?.click();
+    expect(trigger?.getAttribute("aria-expanded")).toBe("true");
+    usOption?.click();
     await flushMicrotasks();
 
-    expect(usBtn?.getAttribute("aria-pressed")).toBe("true");
-    expect(ilBtn?.getAttribute("aria-pressed")).toBe("false");
+    expect(trigger?.getAttribute("aria-expanded")).toBe("false");
+    expect(trigger?.dataset.explorerCountry).toBe("US");
+    expect(usOption?.getAttribute("aria-selected")).toBe("true");
+    expect(ilOption?.getAttribute("aria-selected")).toBe("false");
     const card = handle.element.querySelector("#name-explorer-insights-card");
     expect(card?.textContent).toContain("SSA");
     const usPill = handle.element.querySelector<HTMLButtonElement>("[data-explorer-suggestion]");
@@ -268,7 +365,98 @@ describe("Name Explorer modal", () => {
     expect(searchInput?.getAttribute("dir")).toBe("ltr");
     expect(searchInput?.getAttribute("lang")).toBe("en");
 
+    // Switch to UK and verify space-separated hyphenated autocomplete
+    trigger?.click();
+    gbOption?.click();
+    await flushMicrotasks();
+    expect(trigger?.dataset.explorerCountry).toBe("GB");
+    if (searchInput) {
+      searchInput.value = "lily r";
+      searchInput.dispatchEvent(new Event("input", { bubbles: true }));
+    }
+    expect(
+      handle.element.querySelector<HTMLButtonElement>('[data-explorer-suggestion="Lily-Rose"]'),
+    ).not.toBeNull();
+
+    // Switch to France and verify unaccented diacritic autocomplete
+    trigger?.click();
+    frOption?.click();
+    await flushMicrotasks();
+    expect(trigger?.dataset.explorerCountry).toBe("FR");
+    if (searchInput) {
+      searchInput.value = "cel";
+      searchInput.dispatchEvent(new Event("input", { bubbles: true }));
+    }
+    const frFirstPill = handle.element.querySelector<HTMLButtonElement>(
+      "[data-explorer-suggestion]",
+    );
+    expect(frFirstPill?.dataset.explorerSuggestion).toBe("Céline");
+
     handle.close();
+  });
+
+  it("closes only the country picker on Escape without closing the modal and cleans up global listeners on close", async () => {
+    await setLocale("en");
+    const addDocSpy = vi.spyOn(document, "addEventListener");
+    const removeDocSpy = vi.spyOn(document, "removeEventListener");
+    const addWinSpy = vi.spyOn(window, "addEventListener");
+    const removeWinSpy = vi.spyOn(window, "removeEventListener");
+
+    const handle = openNameExplorerModal(root, {
+      country: "IL",
+      loadDatabase: async (country) => MOCK_DBS[country],
+      insightsLoader: async () => null,
+    });
+    await flushMicrotasks();
+
+    const trigger = handle.element.querySelector<HTMLButtonElement>(
+      "#btn-name-explorer-country-trigger",
+    );
+    const popup = handle.element.querySelector<HTMLElement>("#name-explorer-country-toggle-popup");
+    expect(trigger).not.toBeNull();
+    expect(popup).not.toBeNull();
+
+    // Open picker and press Escape inside popup -> picker closes, modal stays open, focus returns to trigger
+    trigger?.click();
+    expect(trigger?.getAttribute("aria-expanded")).toBe("true");
+    expect(popup?.hidden).toBe(false);
+
+    popup?.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }),
+    );
+    expect(trigger?.getAttribute("aria-expanded")).toBe("false");
+    expect(popup?.hidden).toBe(true);
+    expect(document.activeElement).toBe(trigger);
+    expect(root.querySelector("#name-explorer-modal")).not.toBeNull();
+
+    // Re-open picker and simulate native dialog cancel event -> picker closes, modal stays open
+    trigger?.click();
+    expect(trigger?.getAttribute("aria-expanded")).toBe("true");
+    const cancelEvent = new Event("cancel", { cancelable: true });
+    handle.element.dispatchEvent(cancelEvent);
+    expect(cancelEvent.defaultPrevented).toBe(true);
+    expect(trigger?.getAttribute("aria-expanded")).toBe("false");
+    expect(document.activeElement).toBe(trigger);
+    expect(root.querySelector("#name-explorer-modal")).not.toBeNull();
+
+    // Re-open picker and close modal -> global pointerdown and resize listeners are removed
+    trigger?.click();
+    expect(addDocSpy.mock.calls.some(([type]) => type === "pointerdown")).toBe(true);
+    expect(addWinSpy.mock.calls.some(([type]) => type === "resize")).toBe(true);
+
+    const removePointerBefore = removeDocSpy.mock.calls.filter(
+      ([type]) => type === "pointerdown",
+    ).length;
+    const removeResizeBefore = removeWinSpy.mock.calls.filter(([type]) => type === "resize").length;
+
+    handle.close();
+
+    expect(
+      removeDocSpy.mock.calls.filter(([type]) => type === "pointerdown").length,
+    ).toBeGreaterThan(removePointerBefore);
+    expect(removeWinSpy.mock.calls.filter(([type]) => type === "resize").length).toBeGreaterThan(
+      removeResizeBefore,
+    );
   });
 
   it("shows empty state for unmatched names via showEmptyStateForSingleCandidate and supports retry on DB load failure", async () => {

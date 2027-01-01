@@ -116,7 +116,11 @@ export interface AppServerOptions {
 
 export function createAppServer(options?: AppServerOptions): Server {
   const staticRoot = resolve(options?.distDir ?? DIST_DIR);
-  const roomStreamManager = new RoomStreamManager(options?.roomStreamOptions);
+  const sseStreamRegistry = options?.sseStreamRegistry ?? new SseStreamRegistry();
+  const roomStreamManager = new RoomStreamManager({
+    ...options?.roomStreamOptions,
+    sseStreamRegistry: options?.roomStreamOptions?.sseStreamRegistry ?? sseStreamRegistry,
+  });
   const staticCache =
     options?.staticCache ??
     new StaticAssetCache(options?.staticCacheMaxBytes ?? DEFAULT_STATIC_CACHE_MAX_BYTES);
@@ -131,7 +135,6 @@ export function createAppServer(options?: AppServerOptions): Server {
   const readFileFn: ReadFileFn = options?.fsOps?.readFile ?? options?.readFile ?? readFile;
   const accessFn = options?.fsOps?.access ?? access;
   const isDrainingFn = options?.isDraining ?? (() => false);
-  const sseStreamRegistry = options?.sseStreamRegistry ?? new SseStreamRegistry();
   const sseRoutes = options?.sseRoutes;
   const indexHtmlPath = join(staticRoot, "index.html");
   const indexHtmlCheckCacheMs = Math.max(0, options?.indexHtmlCheckCacheMs ?? 0);
