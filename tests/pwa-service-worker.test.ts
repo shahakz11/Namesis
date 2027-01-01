@@ -13,8 +13,7 @@ import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { gzipSync } from "node:zlib";
-import { build } from "vite";
-import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { createAppServer } from "../server/index.js";
 import {
   buildCountryCodeSplittingGroups,
@@ -29,6 +28,7 @@ import {
   getCountryInsightsShardCacheName,
   INSIGHTS_CACHE_VERSION,
 } from "../src/data/countryDatasetManifest.js";
+import { getDefaultProductionBuildFixture } from "./viteBuildFixtures.ts";
 
 const REPO_ROOT = resolve(import.meta.dirname, "..");
 const VERCEL_JSON_PATH = join(REPO_ROOT, "vercel.json");
@@ -69,24 +69,12 @@ function extractPrecacheUrls(swSource: string): string[] {
 }
 
 describe("PWA service worker build output and precache manifest", () => {
-  const buildDir = mkdtempSync(join(tmpdir(), "namesis-pwa-build-"));
   let swSource = "";
   let precacheUrls: string[] = [];
 
-  afterAll(() => {
-    rmSync(buildDir, { recursive: true, force: true });
-  });
-
   it("emits sw.js with selective precaching, navigation fallback denylist, and bounded runtime shard cache", async () => {
-    await build({
-      mode: "production",
-      logLevel: "silent",
-      build: {
-        outDir: buildDir,
-        emptyOutDir: true,
-        write: true,
-      },
-    });
+    const fixture = await getDefaultProductionBuildFixture();
+    const buildDir = fixture.outDir;
 
     const swPath = join(buildDir, "sw.js");
     expect(existsSync(swPath), "Expected production build to emit sw.js").toBe(true);
@@ -476,7 +464,7 @@ describe("PWA service worker build output and precache manifest", () => {
     expect(offlinePack.urls.some((url) => /\.map$/i.test(url))).toBe(false);
     expect(precacheUrls).not.toContain("offline-pack.json");
     expect(precacheUrls).not.toContain("sw-offline-pack.js");
-  }, 30000);
+  }, 60_000);
 
   it("derives isolated Workbox routes, cache bounds, globIgnores, codeSplitting groups, and offline-pack exclusions for IL, US, and synthetic third-country slugs (uk, ca)", () => {
     const syntheticDatasets: readonly CountryDatasetManifestEntry<string>[] = [

@@ -2,9 +2,9 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import vm from "node:vm";
-import { build } from "vite";
 import { describe, expect, it } from "vitest";
 import { EN_BOOT_CHUNK_PLACEHOLDER, transformEnglishBootPreloadHtml } from "../vite.config.ts";
+import { getDefaultProductionBuildFixture } from "./viteBuildFixtures.ts";
 
 const INDEX_HTML_PATH = resolve(import.meta.dirname, "..", "index.html");
 
@@ -103,30 +103,16 @@ describe("conditional English boot modulepreload", () => {
   });
 
   it("emits en-*.js path into pre-paint script without static modulepreload and injects runtime modulepreload only for English visitors", async () => {
-    const result = await build({
-      logLevel: "silent",
-      build: {
-        write: false,
-      },
-    });
+    const fixture = await getDefaultProductionBuildFixture();
 
-    const outputs = Array.isArray(result)
-      ? result.flatMap((item) => ("output" in item ? item.output : []))
-      : "output" in result
-        ? result.output
-        : [];
-
-    const htmlAsset = outputs.find(
-      (item) => item.type === "asset" && item.fileName === "index.html",
-    );
+    const htmlAsset = fixture.assets.find((item) => item.fileName === "index.html");
     expect(htmlAsset).toBeDefined();
-    const builtHtml = htmlAsset && htmlAsset.type === "asset" ? String(htmlAsset.source) : "";
+    const builtHtml = htmlAsset ? fixture.readText(htmlAsset.fileName) : "";
 
-    const enCoreChunk = outputs.find(
+    const enCoreChunk = fixture.chunks.find(
       (item) =>
-        item.type === "chunk" &&
         !item.isEntry &&
-        Object.keys(item.modules).some((id) => id.replace(/\\/g, "/").endsWith("src/i18n/en.ts")),
+        item.moduleIds.some((id) => id.replace(/\\/g, "/").endsWith("src/i18n/en.ts")),
     );
     expect(enCoreChunk).toBeDefined();
     const expectedHref = `/${enCoreChunk?.fileName ?? ""}`;
@@ -168,5 +154,5 @@ describe("conditional English boot modulepreload", () => {
       (link) => link.getAttribute("rel") === "modulepreload",
     );
     expect(hePreload).toBeUndefined();
-  });
+  }, 60_000);
 });
