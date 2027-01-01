@@ -136,6 +136,31 @@ describe("createSseFrameParser", () => {
       { event: "outbox", data: '{"line":1}\n{"line":2}' },
     ]);
   });
+
+  it("parses valid SSE retry integer directives in milliseconds and ignores negative or malformed values", () => {
+    const frames: Array<{ event: string; data: string }> = [];
+    const retries: number[] = [];
+    const parser = createSseFrameParser(
+      (event, data) => {
+        frames.push({ event, data });
+      },
+      (retryMs) => {
+        retries.push(retryMs);
+      },
+    );
+
+    parser.feed("retry: 0\n");
+    parser.feed("retry: 2500\r\n");
+    parser.feed("retry: -100\n");
+    parser.feed("retry: 12.5\n");
+    parser.feed("retry: abc\n");
+    parser.feed("retry:\n");
+    parser.feed("retry: 999999999999999999999\n");
+    parser.feed('event: reconnect\nretry: 1850\ndata: {"reason":"server_shutdown"}\n\n');
+
+    expect(retries).toEqual([0, 2500, 1850]);
+    expect(frames).toEqual([{ event: "reconnect", data: '{"reason":"server_shutdown"}' }]);
+  });
 });
 
 describe("Host & Client SSE push stream with polling fallback", () => {
@@ -144,6 +169,7 @@ describe("Host & Client SSE push stream with polling fallback", () => {
   });
 
   afterEach(() => {
+    vi.restoreAllMocks();
     vi.useRealTimers();
   });
 
@@ -445,8 +471,8 @@ describe("Host & Client SSE push stream with polling fallback", () => {
     hostPollCount = 0;
     await vi.advanceTimersByTimeAsync(1_600);
     expect(hostPollCount).toBeGreaterThanOrEqual(2);
-    // Bounded exponential backoff retried SSE after 1000ms
-    expect(hostStreamAttempts).toBe(2);
+    // Bounded jittered exponential backoff retried SSE within 1000ms
+    expect(hostStreamAttempts).toBeGreaterThanOrEqual(2);
 
     // Client receives HTTP 502 on SSE -> stays on polling and completes JOIN_ACK without losing messages
     client.connect("FALL1", "p_bob", "בוב");
@@ -527,6 +553,130 @@ describe("Host & Client SSE push stream with polling fallback", () => {
 
     host.dispose();
   });
+
+  it("handles event: reconnect cleanly on both host and client channels without terminal errors or unexpected disconnects", async () => {
+    vi.spyOn(Math, "random").mockReturnValue(0.25);
+    let hostStreamAttempts = 0;
+    let clientStreamAttempts = 0;
+    let hostStreamHandle: MockSseStreamHandle | null = null;
+    let clientStreamHandle: MockSseStreamHandle | null = null;
+
+    const mockFetch: FetchLike = async (input, init) => {
+      const body =
+        typeof init?.body === "string" ? (JSON.parse(init.body) as Record<string, unknown>) : {};
+      if (input === RELAY_STREAM_API_ENDPOINT) {
+        const { response, handle } = createMockSseResponse();
+        if (body["role"] === "host") {
+          hostStreamAttempts += 1;
+          hostStreamHandle = handle;
+          handle.pushFrame("connected", { ok: true, role: "host" });
+        } else {
+          clientStreamAttempts += 1;
+          clientStreamHandle = handle;
+          handle.pushFrame("connected", { ok: true, role: "client" });
+        }
+        return response;
+      }
+      const action = body["action"];
+      if (action === "client_send") {
+        return new Response(
+          JSON.stringify({ ok: true, id: "m1", seq: 1, clientToken: "ctok_rc" }),
+          {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          },
+        );
+      }
+      if (action === "client_poll") {
+        return new Response(
+          JSON.stringify({ ok: true, messages: [], roomSync: null, reactions: [], reactionSeq: 0 }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      return new Response(JSON.stringify({ ok: true, messages: [], presence: {} }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    };
+
+    const hostStatuses: string[] = [];
+    const host = createHostTransport(
+      {
+        onPeerStatusChange: (s) => hostStatuses.push(s),
+        onClientJoin: vi.fn(() => ({ accepted: true })),
+        onClientSubmit: vi.fn(),
+        onClientLeave: vi.fn(),
+        onPeerDisconnected: vi.fn(),
+      },
+      {
+        peerFactory: () => {
+          throw new Error("PeerJS disabled");
+        },
+        broadcastChannelFactory: () => null,
+        relayFetch: mockFetch,
+        relayPollIntervalMs: DEFAULT_RELAY_POLL_INTERVAL_MS,
+      },
+    );
+
+    const clientStatuses: string[] = [];
+    const onClientError = vi.fn();
+    const onHostDisconnected = vi.fn();
+    const client = createClientTransport(
+      {
+        onStatusChange: (s) => clientStatuses.push(s),
+        onRoomSync: vi.fn(),
+        onJoinAck: vi.fn(),
+        onKicked: vi.fn(),
+        onError: onClientError,
+        onHostDisconnected,
+      },
+      {
+        peerFactory: () => {
+          throw new Error("PeerJS disabled");
+        },
+        broadcastChannelFactory: () => null,
+        relayFetch: mockFetch,
+        relayPollIntervalMs: DEFAULT_RELAY_POLL_INTERVAL_MS,
+      },
+    );
+
+    host.start("RCN01");
+    client.connect("RCN01", "p_rc", "Alice");
+    await flushMicrotasks();
+    expect(hostStreamAttempts).toBe(1);
+    expect(clientStreamAttempts).toBe(1);
+
+    // Server sends graceful shutdown reconnect frame + retry directive before EOF
+    hostStreamHandle!.pushRaw(
+      'event: reconnect\nretry: 2000\ndata: {"reason":"server_shutdown"}\n\n',
+    );
+    hostStreamHandle!.close();
+    clientStreamHandle!.pushRaw(
+      'event: reconnect\nretry: 2500\ndata: {"reason":"server_shutdown"}\n\n',
+    );
+    clientStreamHandle!.close();
+    await flushMicrotasks();
+
+    // Neither channel should enter error/offline or trigger unexpected disconnect
+    expect(hostStatuses).not.toContain("error");
+    expect(hostStatuses).not.toContain("offline");
+    expect(clientStatuses).not.toContain("error");
+    expect(onClientError).not.toHaveBeenCalled();
+    expect(onHostDisconnected).not.toHaveBeenCalled();
+
+    // Before retry floor (2000ms + 250ms jitter = 2250ms for host), no reconnect yet
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(hostStreamAttempts).toBe(1);
+    expect(clientStreamAttempts).toBe(1);
+
+    // After host (2250ms) and client (2750ms) delays, both reconnect cleanly
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(hostStreamAttempts).toBe(2);
+    expect(clientStreamAttempts).toBe(2);
+
+    client.dispose();
+    host.dispose();
+  });
 });
 
 describe("createRelayStreamController terminal statuses and retry bounds", () => {
@@ -535,6 +685,7 @@ describe("createRelayStreamController terminal statuses and retry bounds", () =>
   });
 
   afterEach(() => {
+    vi.restoreAllMocks();
     vi.useRealTimers();
   });
 
@@ -580,6 +731,7 @@ describe("createRelayStreamController terminal statuses and retry bounds", () =>
   });
 
   it("stops reconnecting once maxReconnectAttempts is reached and resets budget after a successful open", async () => {
+    vi.spyOn(Math, "random").mockReturnValue(1);
     let attempts = 0;
     const onTerminalError = vi.fn();
 
@@ -676,5 +828,193 @@ describe("createRelayStreamController terminal statuses and retry bounds", () =>
     expect(resetAttempts).toBe(3);
 
     resetStream.stop();
+  });
+
+  it("honors SSE retry hints as a one-shot minimum delay plus jitter and clears the hint afterward", async () => {
+    vi.spyOn(Math, "random").mockReturnValue(0.5);
+    let attempts = 0;
+    let firstHandle: MockSseStreamHandle | null = null;
+
+    const stream = createRelayStreamController({
+      fetchFn: async () => {
+        attempts += 1;
+        if (attempts === 1) {
+          const { response, handle } = createMockSseResponse();
+          firstHandle = handle;
+          return response;
+        }
+        return new Response("Bad Gateway", { status: 502 });
+      },
+      endpoint: RELAY_STREAM_API_ENDPOINT,
+      getRequestBody: () => ({ role: "client", code: "HINT1" }),
+      onOpen: vi.fn(),
+      onClose: vi.fn(),
+      onEvent: vi.fn(),
+      reconnectBaseDelayMs: 1_000,
+      reconnectMaxDelayMs: 30_000,
+      maxReconnectAttempts: 3,
+    });
+
+    stream.start();
+    await flushMicrotasks();
+    expect(attempts).toBe(1);
+
+    // Server sends retry: 4000 before EOF -> 4000 + floor(0.5 * 1000) = 4500ms
+    firstHandle!.pushRaw('event: reconnect\nretry: 4000\ndata: {"reason":"server_shutdown"}\n\n');
+    firstHandle!.close();
+    await flushMicrotasks();
+
+    await vi.advanceTimersByTimeAsync(4_499);
+    expect(attempts).toBe(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(attempts).toBe(2);
+
+    // Hint was cleared after scheduling -> next retry uses full-jitter backoff: floor(0.5 * 2000) = 1000ms
+    await vi.advanceTimersByTimeAsync(999);
+    expect(attempts).toBe(2);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(attempts).toBe(3);
+
+    stream.stop();
+  });
+
+  it("parses HTTP Retry-After delta-seconds and HTTP-date on 503/429 responses, clamps to max delay, and ignores malformed values", async () => {
+    vi.spyOn(Math, "random").mockReturnValue(0.2);
+    const now = new Date("2026-01-01T12:00:00.000Z");
+    vi.setSystemTime(now);
+    let httpDateDeltaMs = 0;
+
+    const responses: Array<() => Response> = [
+      () =>
+        new Response(JSON.stringify({ ok: false, error: "SERVER_DRAINING" }), {
+          status: 503,
+          headers: { "Retry-After": "2" },
+        }),
+      () =>
+        new Response(JSON.stringify({ ok: false, error: "SSE_TOO_MANY_STREAMS" }), {
+          status: 429,
+          headers: { "Retry-After": "5" },
+        }),
+      () => {
+        const httpDate = new Date(Math.ceil((Date.now() + 3_000) / 1_000) * 1_000).toUTCString();
+        httpDateDeltaMs = Date.parse(httpDate) - Date.now();
+        return new Response(JSON.stringify({ ok: false, error: "SSE_CAPACITY_EXCEEDED" }), {
+          status: 503,
+          headers: { "Retry-After": httpDate },
+        });
+      },
+      () =>
+        new Response(JSON.stringify({ ok: false, error: "SSE_CAPACITY_EXCEEDED" }), {
+          status: 503,
+          headers: { "Retry-After": "120" },
+        }),
+      () =>
+        new Response(JSON.stringify({ ok: false, error: "SERVER_DRAINING" }), {
+          status: 503,
+          headers: { "Retry-After": "-5" },
+        }),
+      () =>
+        new Response(JSON.stringify({ ok: false, error: "SERVER_DRAINING" }), {
+          status: 503,
+          headers: { "Retry-After": "not-a-valid-date" },
+        }),
+    ];
+
+    let attempts = 0;
+    const stream = createRelayStreamController({
+      fetchFn: async () => {
+        const factory = responses[attempts] ?? responses[responses.length - 1]!;
+        attempts += 1;
+        return factory();
+      },
+      endpoint: RELAY_STREAM_API_ENDPOINT,
+      getRequestBody: () => ({ role: "client", code: "RTRA1" }),
+      onOpen: vi.fn(),
+      onClose: vi.fn(),
+      onEvent: vi.fn(),
+      reconnectBaseDelayMs: 1_000,
+      reconnectMaxDelayMs: 30_000,
+      maxReconnectAttempts: 6,
+    });
+
+    stream.start();
+    await flushMicrotasks();
+    expect(attempts).toBe(1);
+
+    // 1) 503 Retry-After: 2 -> 2000 + floor(0.2 * 1000) = 2200ms
+    await vi.advanceTimersByTimeAsync(2_199);
+    expect(attempts).toBe(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(attempts).toBe(2);
+
+    // 2) 429 Retry-After: 5 -> 5000 + 200 = 5200ms
+    await vi.advanceTimersByTimeAsync(5_199);
+    expect(attempts).toBe(2);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(attempts).toBe(3);
+
+    // 3) 503 Retry-After: HTTP-date -> httpDateDeltaMs + 200ms jitter
+    expect(httpDateDeltaMs).toBeGreaterThanOrEqual(3_000);
+    await vi.advanceTimersByTimeAsync(httpDateDeltaMs + 199);
+    expect(attempts).toBe(3);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(attempts).toBe(4);
+
+    // 4) 503 Retry-After: 120 -> clamped to reconnectMaxDelayMs (30_000ms)
+    await vi.advanceTimersByTimeAsync(29_999);
+    expect(attempts).toBe(4);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(attempts).toBe(5);
+
+    // 5) 503 Retry-After: -5 (ignored) -> attempt 5 full-jitter: floor(0.2 * 16000) = 3200ms
+    await vi.advanceTimersByTimeAsync(3_199);
+    expect(attempts).toBe(5);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(attempts).toBe(6);
+
+    // 6) 503 Retry-After: invalid string (ignored) -> attempt 6 full-jitter: floor(0.2 * 30000) = 6000ms
+    await vi.advanceTimersByTimeAsync(5_999);
+    expect(attempts).toBe(6);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(attempts).toBe(7);
+
+    stream.stop();
+  });
+
+  it("applies randomized full-jitter exponential backoff across clients in scheduleReconnect", async () => {
+    const observedDelays: number[] = [];
+    for (const randomVal of [0.1, 0.5, 0.9]) {
+      vi.spyOn(Math, "random").mockReturnValue(randomVal);
+      let attempts = 0;
+      let retryAtMs = 0;
+      const startTime = Date.now();
+
+      const stream = createRelayStreamController({
+        fetchFn: async () => {
+          attempts += 1;
+          if (attempts === 2) {
+            retryAtMs = Date.now() - startTime;
+          }
+          return new Response("Bad Gateway", { status: 502 });
+        },
+        endpoint: RELAY_STREAM_API_ENDPOINT,
+        getRequestBody: () => ({ role: "client", code: "JITT1" }),
+        onOpen: vi.fn(),
+        onClose: vi.fn(),
+        onEvent: vi.fn(),
+        reconnectBaseDelayMs: 1_000,
+        reconnectMaxDelayMs: 30_000,
+        maxReconnectAttempts: 1,
+      });
+
+      stream.start();
+      await flushMicrotasks();
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(attempts).toBe(2);
+      observedDelays.push(retryAtMs);
+      stream.stop();
+    }
+
+    expect(observedDelays).toEqual([100, 500, 900]);
   });
 });
