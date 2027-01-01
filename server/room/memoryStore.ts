@@ -1071,7 +1071,7 @@ function buildStoreHealthMetadata(
   now: number,
   externalHealthy: boolean,
 ): RoomStoreHealthMetadata {
-  pruneExpiredMemoryRooms(now, true);
+  pruneExpiredMemoryRooms(now, false);
   const activeRooms = countMemoryRooms();
   const maxRooms = maxMemoryRooms;
   const atCapacity = activeRooms >= maxRooms;
