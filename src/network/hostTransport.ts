@@ -24,6 +24,7 @@ import {
 import { createHostRelayChannel, type HostRelayChannelOptions } from "./hostRelayChannel";
 import {
   type DataConnectionLike,
+  type HostTransferResult,
   INVALID_REJOIN_REASON,
   MAX_UNAVAILABLE_ID_RETRIES,
   type TransportDiagnosticEvent,
@@ -64,7 +65,7 @@ export interface HostTransport {
   reconnect(): void;
   broadcast(room: RoomState, sanitize: RoomSanitizer): void;
   broadcastReaction?(burst: ReactionBurst): void;
-  transferHost?(targetPlayerId: string): Promise<boolean>;
+  transferHost?(targetPlayerId: string): Promise<HostTransferResult>;
   leaveRoom?(options?: { handoff?: boolean }): Promise<boolean>;
   kickPeer(playerId: string, reason?: string, reasonCode?: KickReasonCode): void;
   getDiagnostics?(): readonly TransportDiagnosticEvent[];
