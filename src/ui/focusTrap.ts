@@ -20,6 +20,7 @@ export function getFocusableElements(root: HTMLElement): HTMLElement[] {
   const result: HTMLElement[] = [];
   for (const node of candidates) {
     if (node.hidden) continue;
+    if (node.tabIndex < 0) continue;
     if (node.getAttribute("aria-hidden") === "true") continue;
     if (node.closest("[hidden], [inert]") !== null) continue;
     if (typeof window !== "undefined" && typeof window.getComputedStyle === "function") {

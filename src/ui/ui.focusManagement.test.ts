@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { createNameDatabase } from "@/engine/database";
 import { createRoomState } from "@/engine/room";
 import { createClientTransport } from "@/network/clientTransport";
 import {
@@ -8,8 +9,12 @@ import {
 } from "@/network/storage/sessions";
 import { installUiTestLifecycle, makePlayer } from "../../tests/helpers/uiTestHarness";
 import { mountNamesisApp } from "./app";
+import { createCountryPicker } from "./components/countryPicker";
 import { replaceChildrenPreservingFocus, setFieldError, transferFocusIfContained } from "./dom";
 import { createHostReconnectingOverlay, openExitConfirmModal, openHowToPlayModal } from "./modals";
+import { createAccessibleDialog } from "./modals/dialog";
+import { openNameExplorerModal } from "./modals/nameExplorerModal";
+import { openStatsBackupModal } from "./modals/statsBackupModal";
 import { createHomeScreen } from "./screens/home";
 import { createInputScreen } from "./screens/input";
 import { createLobbyScreen } from "./screens/lobby";
@@ -1298,5 +1303,196 @@ describe("Accessibility: Dynamic Focus Restoration & No Early-Finish Timeout", (
     chipKickBtns2[0]!.click();
     expect(document.activeElement).toBe(root.querySelector("#btn-toggle-pause"));
     midView.dispose();
+  });
+
+  it("hardens createAccessibleDialog initialFocus fallback and keeps Stats Backup focus inside modal", () => {
+    const mkBtn = (props: Partial<HTMLButtonElement>) =>
+      Object.assign(document.createElement("button"), { type: "button", ...props });
+    const disabledTarget = mkBtn({ disabled: true });
+    const enabledBtn = mkBtn({ textContent: "Enabled" });
+    const body1 = document.createElement("div");
+    body1.append(disabledTarget, enabledBtn);
+    const dlg1 = createAccessibleDialog(root, {
+      id: "dlg-fallback-1",
+      titleId: "dlg-fallback-1-title",
+      titleText: "Test",
+      titleIcon: document.createElement("span"),
+      body: body1,
+      dismissible: false,
+      initialFocus: disabledTarget,
+    });
+    expect(document.activeElement).toBe(enabledBtn);
+    dlg1.close();
+
+    const hiddenTarget = mkBtn({ hidden: true });
+    const body2 = document.createElement("div");
+    body2.append(hiddenTarget);
+    const dlg2 = createAccessibleDialog(root, {
+      id: "dlg-fallback-2",
+      titleId: "dlg-fallback-2-title",
+      titleText: "Test 2",
+      titleIcon: document.createElement("span"),
+      body: body2,
+      dismissible: false,
+      initialFocus: hiddenTarget,
+    });
+    expect(dlg2.element.getAttribute("tabindex")).toBe("-1");
+    expect(document.activeElement).toBe(dlg2.element);
+    dlg2.close();
+
+    const backup = openStatsBackupModal(root);
+    expect(backup.element.querySelector<HTMLButtonElement>("#btn-backup-copy-code")!.disabled).toBe(
+      true,
+    );
+    expect(backup.element.contains(document.activeElement)).toBe(true);
+    expect(document.activeElement).not.toBe(document.body);
+    expect((document.activeElement as HTMLButtonElement).disabled).not.toBe(true);
+    backup.close();
+  });
+
+  it("handles compact countryPicker Tab cleanly on mobile sheet and desktop popover", () => {
+    const origWidth = window.innerWidth;
+    const outsideBtn = Object.assign(document.createElement("button"), { type: "button" });
+    root.appendChild(outsideBtn);
+    const picker = createCountryPicker({
+      id: "focus-country-picker",
+      ariaLabel: "Country",
+      countries: [
+        { code: "IL", flag: "🇮🇱", shortLabel: "Israel" },
+        { code: "US", flag: "🇺🇸", shortLabel: "USA" },
+        { code: "GB", flag: "🇬🇧", shortLabel: "UK" },
+      ],
+      selected: "IL",
+      variant: "home",
+      datasetAttr: "homeCountry",
+      buttonIdPrefix: "btn-focus-country",
+      onChange: vi.fn(),
+    });
+    root.appendChild(picker.element);
+
+    const trigger = picker.element.querySelector<HTMLButtonElement>("#btn-focus-country-trigger")!;
+    const popup = picker.element.querySelector<HTMLElement>("[data-country-picker-popup]")!;
+    const closeBtn = picker.element.querySelector<HTMLButtonElement>(
+      "[data-country-picker-close]",
+    )!;
+    const options = Array.from(
+      picker.element.querySelectorAll<HTMLButtonElement>('[role="option"]'),
+    );
+    const tab = (shiftKey = false) =>
+      new KeyboardEvent("keydown", { key: "Tab", shiftKey, bubbles: true, cancelable: true });
+
+    try {
+      Object.defineProperty(window, "innerWidth", { configurable: true, value: 375 });
+      picker.open();
+      expect(document.activeElement).toBe(options[0]);
+      popup.dispatchEvent(tab());
+      expect(picker.isOpen()).toBe(true);
+      expect(document.activeElement).toBe(closeBtn);
+      popup.dispatchEvent(tab(true));
+      expect(picker.isOpen()).toBe(true);
+      expect(document.activeElement).toBe(options[0]);
+      picker.close({ restoreFocus: true });
+
+      Object.defineProperty(window, "innerWidth", { configurable: true, value: 1024 });
+      picker.open();
+      popup.dispatchEvent(tab());
+      expect(picker.isOpen()).toBe(false);
+      expect(document.activeElement).toBe(trigger);
+      expect(document.activeElement).not.toBe(document.body);
+
+      picker.open();
+      picker.element.dispatchEvent(
+        new FocusEvent("focusout", { bubbles: true, relatedTarget: outsideBtn }),
+      );
+      expect(picker.isOpen()).toBe(false);
+    } finally {
+      Object.defineProperty(window, "innerWidth", { configurable: true, value: origWidth });
+      picker.dispose();
+    }
+  });
+
+  it("preserves focus in Name Explorer modal on suggestion pill activation and dataset retry", async () => {
+    const mockDb = createNameDatabase({ נועם: 1200, נעה: 900, דנה: 600 }, { country: "IL" });
+    let attempts = 0;
+    const handle = openNameExplorerModal(root, {
+      country: "IL",
+      loadDatabase: async () => (++attempts === 1 ? Promise.reject(new Error("net")) : mockDb),
+      insightsLoader: async () => null,
+    });
+    const flush = () => new Promise<void>((r) => setTimeout(r, 0));
+    try {
+      await flush();
+      const searchInput = handle.element.querySelector<HTMLInputElement>(
+        "#inp-name-explorer-search",
+      )!;
+      const retryBtn = handle.element.querySelector<HTMLButtonElement>("#btn-name-explorer-retry")!;
+      retryBtn.focus();
+      retryBtn.click();
+      expect(document.activeElement).toBe(searchInput);
+
+      await flush();
+      const pill = handle.element.querySelector<HTMLButtonElement>("[data-explorer-suggestion]")!;
+      pill.focus();
+      pill.click();
+      expect(document.activeElement).not.toBe(document.body);
+      expect(handle.element.contains(document.activeElement)).toBe(true);
+      expect((document.activeElement as HTMLElement).hasAttribute("data-explorer-suggestion")).toBe(
+        true,
+      );
+    } finally {
+      handle.close();
+    }
+  });
+
+  it("restores focus to [data-rename-team-id] after saving or canceling team rename in lobby roster", () => {
+    const room = createRoomState("TEAMF", { hostPlays: true, teamMode: true });
+    room.teams = {
+      "team-a": { id: "team-a", name: "כחולים", color: "cobalt" },
+      "team-b": { id: "team-b", name: "אדומים", color: "crimson" },
+    };
+    room.players["host"] = makePlayer({
+      id: "host",
+      nickname: "מארח",
+      isHost: true,
+      teamId: "team-a",
+    });
+    room.players["p2"] = makePlayer({ id: "p2", nickname: "דנה", teamId: "team-b" });
+    const noop = vi.fn();
+    const onRenameTeam = vi.fn((teamId: string, name: string) => {
+      const target = room.teams?.[teamId];
+      if (target) target.name = name;
+    });
+    const lobby = createLobbyScreen(room, "host", "host", "ready", "https://example.com", "", {
+      onUpdateSettings: noop,
+      onToggleHostPlays: noop,
+      onHostNicknameChange: noop,
+      onAddBot: noop,
+      onKickPlayer: noop,
+      onStartGame: noop,
+      onNotify: noop,
+      onRenameTeam,
+    });
+    root.appendChild(lobby.element);
+    const getTeamRenameBtn = () =>
+      root.querySelector<HTMLButtonElement>('[data-rename-team-id="team-a"]')!;
+    try {
+      getTeamRenameBtn().focus();
+      getTeamRenameBtn().click();
+      const input1 = root.querySelector<HTMLInputElement>("#inp-rename-team-team-a")!;
+      input1.value = "נמרים";
+      input1.dispatchEvent(new Event("input", { bubbles: true }));
+      input1.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+      expect(onRenameTeam).toHaveBeenCalledWith("team-a", "נמרים");
+      expect(document.activeElement).toBe(getTeamRenameBtn());
+
+      getTeamRenameBtn().click();
+      root
+        .querySelector<HTMLInputElement>("#inp-rename-team-team-a")!
+        .dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+      expect(document.activeElement).toBe(getTeamRenameBtn());
+      expect(document.activeElement).not.toBe(document.body);
+    } finally {
+      lobby.dispose();
+    }
   });
 });

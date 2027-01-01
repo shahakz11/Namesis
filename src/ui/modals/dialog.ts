@@ -10,7 +10,7 @@
 import { ShieldCheck, X } from "lucide";
 import { t } from "@/i18n";
 import { mountAnnouncerScope } from "../announcer";
-import { type DomChild, el, icon } from "../dom";
+import { type DomChild, el, icon, isElementFocusable } from "../dom";
 import { getFocusableElements, trapFocusOnTab } from "../focusTrap";
 
 export interface ModalHandle {
@@ -377,6 +377,7 @@ export function createAccessibleDialog(container: HTMLElement, config: DialogCon
       className: `namesis-dialog namesis-dialog-max-h namesis-dialog-surface w-[calc(100%-0.5rem)] sm:w-[calc(100%-2rem)] ${config.maxWidthClass ?? "max-w-lg"} rounded-3xl ${config.centered ? "p-6" : "px-2.5 py-3.5 sm:p-6"} shadow-2xl flex flex-col overflow-hidden text-slate-50`,
       attrs: {
         role,
+        tabindex: "-1",
         "aria-modal": "true",
         "aria-labelledby": config.titleId,
         "aria-describedby": config.descriptionId,
@@ -410,7 +411,12 @@ export function createAccessibleDialog(container: HTMLElement, config: DialogCon
   // Move focus cleanly to the intended initial control
   const explicitTarget =
     typeof config.initialFocus === "function" ? config.initialFocus() : config.initialFocus;
-  const focusTarget = explicitTarget ?? closeBtn ?? dialog;
+  const focusTarget =
+    explicitTarget && isElementFocusable(explicitTarget) && dialog.contains(explicitTarget)
+      ? explicitTarget
+      : (getFocusableElements(dialog)[0] ??
+        (closeBtn && isElementFocusable(closeBtn) ? closeBtn : null) ??
+        dialog);
   focusTarget.focus();
 
   return { element: dialog, close };

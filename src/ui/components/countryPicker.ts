@@ -14,6 +14,7 @@ import { X } from "lucide";
 import { t } from "@/i18n";
 import type { GameCountry } from "@/types";
 import { el, icon, renderCountryLabel } from "../dom";
+import { trapFocusOnTab } from "../focusTrap";
 import {
   type CountryPickerOption,
   type CountryPickerVariant,
@@ -171,7 +172,7 @@ export function createCountryPicker<TCode extends string = GameCountry>(
             type: "button",
             role: "option",
             "aria-selected": String(selected),
-            tabindex: "-1",
+            tabindex: selected ? "0" : "-1",
           },
           dataset: {
             [datasetAttr]: opt.code,
@@ -206,6 +207,7 @@ export function createCountryPicker<TCode extends string = GameCountry>(
         type: "button",
         "aria-label": t("country.closePickerAria"),
       },
+      dataset: { countryPickerClose: "true" },
       on: {
         click: () => {
           close({ restoreFocus: true });
@@ -284,6 +286,7 @@ export function createCountryPicker<TCode extends string = GameCountry>(
       const selected = optCode === activeCode;
       btn.className = getOptionClass(selected);
       btn.setAttribute("aria-selected", String(selected));
+      btn.setAttribute("tabindex", selected ? "0" : "-1");
       const checkIcon = optionChecksByCode.get(optCode);
       if (checkIcon) {
         checkIcon.setAttribute(
@@ -317,10 +320,20 @@ export function createCountryPicker<TCode extends string = GameCountry>(
     }
   };
 
+  const isMobileSheetMode = (): boolean =>
+    typeof window !== "undefined" &&
+    window.innerWidth < 640 &&
+    !sheetHeader.hidden &&
+    !sheetCloseBtn.hidden &&
+    window.getComputedStyle?.(sheetHeader).display !== "none";
+
   const focusOptionAt = (index: number): void => {
     if (optionButtons.length === 0) return;
     const normalized =
       ((index % optionButtons.length) + optionButtons.length) % optionButtons.length;
+    optionButtons.forEach((btn, i) => {
+      btn.setAttribute("tabindex", i === normalized ? "0" : "-1");
+    });
     optionButtons[normalized]?.focus({ preventScroll: true });
   };
 
@@ -377,14 +390,14 @@ export function createCountryPicker<TCode extends string = GameCountry>(
   const close = (opts: { restoreFocus?: boolean } = {}): void => {
     if (!openState) return;
     openState = false;
+    if (opts.restoreFocus && !disposed) {
+      triggerBtn.focus({ preventScroll: true });
+    }
     backdrop.hidden = true;
     popup.hidden = true;
     triggerBtn.setAttribute("aria-expanded", "false");
     triggerChevron.classList.remove("rotate-180");
     detachGlobalListeners();
-    if (opts.restoreFocus && !disposed) {
-      triggerBtn.focus({ preventScroll: true });
-    }
   };
 
   const selectOptionAndClose = (code: TCode): void => {
@@ -437,7 +450,11 @@ export function createCountryPicker<TCode extends string = GameCountry>(
       return;
     }
     if (ev.key === "Tab") {
-      close({ restoreFocus: false });
+      if (isMobileSheetMode()) {
+        trapFocusOnTab(ev, popup);
+        return;
+      }
+      close({ restoreFocus: true });
       return;
     }
     const activeEl = typeof document !== "undefined" ? document.activeElement : null;
@@ -460,6 +477,14 @@ export function createCountryPicker<TCode extends string = GameCountry>(
       if (targetOpt) {
         selectOptionAndClose(targetOpt.code);
       }
+    }
+  });
+
+  wrapper.addEventListener("focusout", (ev: FocusEvent) => {
+    if (!openState || disposed || isMobileSheetMode()) return;
+    const nextTarget = ev.relatedTarget as Node | null;
+    if (nextTarget && !wrapper.contains(nextTarget)) {
+      close({ restoreFocus: false });
     }
   });
 

@@ -6,6 +6,7 @@
 import { createElement as createLucideElement } from "lucide";
 import type { CountryMetadata } from "@/data/countryMeta";
 import { getLocale, getNumberLocale, type UiLocale } from "@/i18n";
+import { getFocusableElements } from "./focusTrap";
 
 export { stopConfetti, triggerConfetti } from "./confetti";
 export { mutateContainerPreservingFocus, replaceChildrenPreservingFocus } from "./domFocus";
@@ -275,7 +276,10 @@ export function setDisabledPreservingFocus(
   if (!control) return null;
   let movedTo: HTMLElement | null = null;
   if (disabled && isFocusWithin(control)) {
-    movedTo = focusFirstAvailable(...fallbacks.filter((candidate) => candidate !== control));
+    const pick = (list: ReadonlyArray<HTMLElement | null | undefined>) =>
+      focusFirstAvailable(...list.filter((node) => node !== control));
+    const dialog = control.closest<HTMLElement>('dialog,[role="dialog"]');
+    movedTo = pick(fallbacks) ?? (dialog ? pick([...getFocusableElements(dialog), dialog]) : null);
   }
   control.disabled = disabled;
   return movedTo;
