@@ -9,7 +9,6 @@ import { isValidDailyDateKey } from "@/engine/dailyDate";
 import type { SoloChallengeConstraintMode } from "@/engine/soloSeedFormat";
 import {
   DEFAULT_COUNTRY_CODE,
-  DEFAULT_UI_LOCALE,
   type GameCountry,
   isValidGameCountry,
   isValidRoomCode,
@@ -18,6 +17,7 @@ import {
   sanitizeRoomCode,
   type UiLocale,
 } from "@/types";
+import { getDefaultLocaleForGameCountry } from "../../shared/countries";
 
 const LOCALHOST_HOSTNAMES = new Set(["localhost", "127.0.0.1", "0.0.0.0", "::1", "[::1]"]);
 const URL_SCHEME_PATTERN = /^[a-zA-Z][a-zA-Z\d+\-.]*:/;
@@ -129,8 +129,7 @@ function normalizeNonDefaultCountry(country?: GameCountry | string | null): Game
  * matching `server/socialPreview.ts`.
  */
 export function getDefaultLocaleForCountry(country?: GameCountry | string | null): UiLocale {
-  const normalizedCountry = typeof country === "string" ? country.trim().toUpperCase() : "";
-  return normalizedCountry === "US" ? "en" : DEFAULT_UI_LOCALE;
+  return getDefaultLocaleForGameCountry(country);
 }
 
 /**

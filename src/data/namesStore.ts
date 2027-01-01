@@ -13,6 +13,8 @@ export { type CountryCode, DEFAULT_COUNTRY_CODE, type SortedNamesTable };
 
 export const NAMES_DB_COUNT = 19734 as const;
 
+export const US_NAMES_DB_COUNT = 105940 as const;
+
 export const UNISEX_NAMES_COUNT = 333 as const;
 
 export const NAMES_DB_META = /* @__PURE__ */ Object.freeze({

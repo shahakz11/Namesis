@@ -5,9 +5,11 @@
  * never spoils database existence or rarity.
  */
 
-export type CountryCode = "IL" | "US";
+import { DEFAULT_GAME_COUNTRY, type GameCountry } from "../../shared/countries.ts";
 
-export const DEFAULT_COUNTRY_CODE: CountryCode = "IL";
+export type CountryCode = GameCountry;
+
+export const DEFAULT_COUNTRY_CODE: CountryCode = DEFAULT_GAME_COUNTRY;
 
 const INVISIBLE_BIDI_MARKS_REGEX = /[\u061C\u200B-\u200F\u202A-\u202E\u2060\u2066-\u2069\uFEFF]/g;
 

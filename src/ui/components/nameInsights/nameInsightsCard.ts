@@ -6,6 +6,7 @@
  */
 
 import { ChartColumn, Trophy } from "lucide";
+import { getCountryDescriptor } from "@/data/countryRegistry";
 import { formatNameInsightsTrivia } from "@/engine/shareSummary";
 import { getLocale, getLocaleDir, t } from "@/i18n";
 import { classifyErrorKind, reportDiagnostic } from "@/telemetry/diagnostics";
@@ -94,7 +95,7 @@ function renderCandidateSubtitle(
   candidate: NameInsightCandidate | undefined,
   country: CountryCode = DEFAULT_COUNTRY_CODE,
 ): void {
-  const sourceLabel = country === "US" ? t("iUsS") : t("iIlS");
+  const sourceLabel = t(getCountryDescriptor(country).insights.sourceNameKey);
   if (candidate?.subtitleDetail) {
     const detailChildren = Array.isArray(candidate.subtitleDetail)
       ? candidate.subtitleDetail
@@ -127,7 +128,8 @@ export function createNameInsightsCard(options: NameInsightsCardOptions): NameIn
     onNotify,
     onShareAction,
   } = options;
-  const isUs = country === "US";
+  const insightsDescriptor = getCountryDescriptor(country).insights;
+  const isUs = !insightsDescriptor.hasSectors;
   const loader =
     customLoader ??
     ((rawName: string) =>
@@ -195,9 +197,11 @@ export function createNameInsightsCard(options: NameInsightsCardOptions): NameIn
     ),
   );
 
-  const getDatasetShortName = (): string => (isUs ? t("iUsN") : t("iIlN"));
+  const getDatasetShortName = (): string => t(insightsDescriptor.shortNameKey);
   const getDatasetErrorSource = (): string =>
-    !isUs && getLocale() === "he" ? `ה${t("iIlN")}` : getDatasetShortName();
+    insightsDescriptor.hebrewDefiniteArticlePrefix && getLocale() === "he"
+      ? `ה${getDatasetShortName()}`
+      : getDatasetShortName();
 
   const switcherButtons: HTMLButtonElement[] = [];
   const switcherRow =

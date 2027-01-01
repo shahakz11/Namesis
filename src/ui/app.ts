@@ -8,6 +8,7 @@
  * - Lazy on-demand loading of `src/ui/sessionController.ts` for all in-room Solo, Daily, and Party sessions
  */
 
+import { getCountryBootMeta } from "@/data/countryBootMeta";
 import { NAMES_DB_COUNT } from "@/data/namesMeta";
 import { getDailyDateKey, getDailyPuzzleNumber } from "@/engine/dailyDate";
 import { applyDocumentLocale, getLocale, subscribeLocale, t } from "@/i18n";
@@ -1082,7 +1083,7 @@ export function mountNamesisApp(
   });
 
   const syncCountryPrefetch = (country: GameCountry): void => {
-    if (country === "US") {
+    if (getCountryBootMeta(country).prefetch) {
       idlePrefetch.scheduleUsDatasetIdlePrefetch();
     } else {
       idlePrefetch.cancelUsDatasetIdlePrefetch();
@@ -1251,7 +1252,10 @@ export function mountNamesisApp(
       swUpdate.checkForUpdate();
       idlePrefetch.scheduleAudioIdlePrefetch();
       idlePrefetch.scheduleOfflinePackIdleWarm();
-      if (!(sessionController?.isInRoom() ?? false) && selectedHomeCountry === "US") {
+      if (
+        !(sessionController?.isInRoom() ?? false) &&
+        getCountryBootMeta(selectedHomeCountry).prefetch
+      ) {
         idlePrefetch.scheduleUsDatasetIdlePrefetch();
       }
     } else {

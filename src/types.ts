@@ -17,6 +17,8 @@ import {
   AVATAR_EMOJIS,
   type AvatarColor,
   type AvatarEmoji,
+  isFiniteNumber,
+  isNonEmptyString,
   isReservedLocalPlayerId,
   isSafeIdentifier,
   isUnsafePropertyKey,
@@ -34,6 +36,12 @@ import {
   type TeamCount,
   type UiLocale,
 } from "../shared/clientPrimitives.js";
+import {
+  GAME_COUNTRIES,
+  type GameCountry,
+  isValidGameCountry,
+  resolveGameCountry,
+} from "../shared/countries.js";
 import type { CountryCode } from "./engine/normalize";
 
 export {
@@ -131,17 +139,7 @@ type ConstraintTier = "classic" | "spicy";
 
 export type BotDifficulty = "easy" | "medium" | "hard";
 
-export const GAME_COUNTRIES = ["IL", "US"] as const;
-
-export type GameCountry = (typeof GAME_COUNTRIES)[number];
-
-export function isValidGameCountry(value: unknown): value is GameCountry {
-  return value === "IL" || value === "US";
-}
-
-export function resolveGameCountry(value: unknown): GameCountry {
-  return isValidGameCountry(value) ? value : "IL";
-}
+export { GAME_COUNTRIES, type GameCountry, isValidGameCountry, resolveGameCountry };
 
 export const DEFAULT_UI_LOCALE: UiLocale = "he";
 
@@ -706,16 +704,6 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-function isNonEmptyString(value: unknown, minLen = 1, maxLen = 128): value is string {
-  if (typeof value !== "string") return false;
-  const trimmed = value.trim();
-  return trimmed.length >= minLen && value.length <= maxLen;
-}
-
-function isFiniteNumber(value: unknown): value is number {
-  return typeof value === "number" && Number.isFinite(value);
-}
-
 const ROOM_CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 const ROOM_CODE_LENGTH = 5;
 
@@ -776,70 +764,52 @@ export function isValidRoomState(value: unknown): value is SanitizedRoomState {
       if (!isNonEmptyString(constraintVal, 1, 64)) return false;
     }
   }
-  if (!isRecord(value["settings"])) return false;
-  const rawCountry = value["settings"]["country"];
+  const settings = value["settings"];
+  if (!isRecord(settings)) return false;
+  const isOptBool = (v: unknown): boolean => v === undefined || typeof v === "boolean";
+  const isNonNegFinite = (v: unknown): v is number => isFiniteNumber(v) && v >= 0;
+  const rawCountry = settings["country"];
   if (rawCountry === undefined) {
-    if (!Object.isFrozen(value["settings"]) && Object.isExtensible(value["settings"])) {
-      value["settings"]["country"] = DEFAULT_GAME_SETTINGS.country;
+    if (!Object.isFrozen(settings) && Object.isExtensible(settings)) {
+      settings["country"] = DEFAULT_GAME_SETTINGS.country;
     }
   } else if (!isValidGameCountry(rawCountry)) {
     return false;
   }
   if (
-    value["settings"]["resultsAutoAdvanceSec"] !== undefined &&
-    !isValidResultsAutoAdvanceSec(value["settings"]["resultsAutoAdvanceSec"])
+    settings["resultsAutoAdvanceSec"] !== undefined &&
+    !isValidResultsAutoAdvanceSec(settings["resultsAutoAdvanceSec"])
   ) {
     return false;
   }
   if (
-    value["settings"]["allowSpectators"] !== undefined &&
-    typeof value["settings"]["allowSpectators"] !== "boolean"
+    !isOptBool(settings["allowSpectators"]) ||
+    !isOptBool(settings["friendlyNicknames"]) ||
+    !isOptBool(settings["finalRoundMultiplier"]) ||
+    !isOptBool(settings["teamMode"])
   ) {
+    return false;
+  }
+  if (settings["teamCount"] !== undefined && !isValidTeamCount(settings["teamCount"])) {
     return false;
   }
   if (
-    value["settings"]["friendlyNicknames"] !== undefined &&
-    typeof value["settings"]["friendlyNicknames"] !== "boolean"
+    !isNonNegFinite(value["roundRemainingMs"]) ||
+    !isNonNegFinite(value["roundTotalDurationMs"])
   ) {
     return false;
   }
-  if (
-    value["settings"]["finalRoundMultiplier"] !== undefined &&
-    typeof value["settings"]["finalRoundMultiplier"] !== "boolean"
-  ) {
+  if (typeof value["isPaused"] !== "boolean" || !isOptBool(value["isLocked"])) return false;
+  if (!isNonNegFinite(value["roundToken"]) || typeof value["isFinalizingRound"] !== "boolean") {
     return false;
   }
-  if (
-    value["settings"]["teamMode"] !== undefined &&
-    typeof value["settings"]["teamMode"] !== "boolean"
-  ) {
-    return false;
-  }
-  if (
-    value["settings"]["teamCount"] !== undefined &&
-    !isValidTeamCount(value["settings"]["teamCount"])
-  ) {
-    return false;
-  }
-  if (!isFiniteNumber(value["roundRemainingMs"]) || value["roundRemainingMs"] < 0) return false;
-  if (!isFiniteNumber(value["roundTotalDurationMs"]) || value["roundTotalDurationMs"] < 0) {
-    return false;
-  }
-  if (typeof value["isPaused"] !== "boolean") return false;
-  if (value["isLocked"] !== undefined && typeof value["isLocked"] !== "boolean") return false;
-  if (!isFiniteNumber(value["roundToken"]) || value["roundToken"] < 0) return false;
-  if (typeof value["isFinalizingRound"] !== "boolean") return false;
   if (value["scoringError"] !== undefined && value["scoringError"] !== null) {
-    if (!isRecord(value["scoringError"])) return false;
-    const errKind = value["scoringError"]["kind"];
+    const scoringError = value["scoringError"];
+    if (!isRecord(scoringError)) return false;
+    const errKind = scoringError["kind"];
     if (errKind !== "db_load_failed" && errKind !== "scoring_failed") return false;
-    if (!isNonEmptyString(value["scoringError"]["message"], 1, 256)) return false;
-    if (
-      !isFiniteNumber(value["scoringError"]["occurredAt"]) ||
-      value["scoringError"]["occurredAt"] < 0
-    ) {
-      return false;
-    }
+    if (!isNonEmptyString(scoringError["message"], 1, 256)) return false;
+    if (!isNonNegFinite(scoringError["occurredAt"])) return false;
   }
   if (value["skippedRounds"] !== undefined) {
     if (!Array.isArray(value["skippedRounds"])) return false;
@@ -852,17 +822,11 @@ export function isValidRoomState(value: unknown): value is SanitizedRoomState {
   if (!isRecord(value["players"])) return false;
   for (const playerVal of Object.values(value["players"])) {
     if (!isRecord(playerVal)) continue;
-    if (
-      playerVal["consecutiveMissedRounds"] !== undefined &&
-      (!isFiniteNumber(playerVal["consecutiveMissedRounds"]) ||
-        !Number.isInteger(playerVal["consecutiveMissedRounds"]) ||
-        playerVal["consecutiveMissedRounds"] < 0)
-    ) {
+    const missed = playerVal["consecutiveMissedRounds"];
+    if (missed !== undefined && (!isNonNegFinite(missed) || !Number.isInteger(missed))) {
       return false;
     }
-    if (playerVal["isAfkBenched"] !== undefined && typeof playerVal["isAfkBenched"] !== "boolean") {
-      return false;
-    }
+    if (!isOptBool(playerVal["isAfkBenched"])) return false;
     if (playerVal["teamId"] !== undefined && !isSafeIdentifier(playerVal["teamId"], 2, 64)) {
       return false;
     }
@@ -870,30 +834,27 @@ export function isValidRoomState(value: unknown): value is SanitizedRoomState {
   if (value["teams"] !== undefined) {
     if (!isRecord(value["teams"])) return false;
     for (const [teamKey, teamVal] of Object.entries(value["teams"])) {
-      if (!isSafeIdentifier(teamKey, 2, 64)) return false;
-      if (!isRecord(teamVal)) return false;
+      if (!isSafeIdentifier(teamKey, 2, 64) || !isRecord(teamVal)) return false;
       if (typeof teamVal["id"] !== "string" || teamVal["id"] !== teamKey) return false;
-      if (!isNonEmptyString(teamVal["name"], 1, 32)) return false;
-      if (!isValidTeamColor(teamVal["color"])) return false;
+      if (!isNonEmptyString(teamVal["name"], 1, 32) || !isValidTeamColor(teamVal["color"])) {
+        return false;
+      }
     }
   }
   if (value["spectators"] !== undefined) {
     if (!isRecord(value["spectators"])) return false;
     for (const [specKey, specVal] of Object.entries(value["spectators"])) {
-      if (!isSafeIdentifier(specKey, 2, 64)) return false;
-      if (!isRecord(specVal)) return false;
+      if (!isSafeIdentifier(specKey, 2, 64) || !isRecord(specVal)) return false;
       if (typeof specVal["id"] !== "string" || specVal["id"] !== specKey) return false;
       if (!isNonEmptyString(specVal["nickname"], 1, 32)) return false;
-      if (typeof specVal["connected"] !== "boolean") return false;
-      if (!isFiniteNumber(specVal["joinedAt"]) || specVal["joinedAt"] < 0) return false;
+      if (typeof specVal["connected"] !== "boolean" || !isNonNegFinite(specVal["joinedAt"])) {
+        return false;
+      }
     }
   }
-  if (!isRecord(value["submissions"])) return false;
-  if (!Array.isArray(value["submittedPlayerIds"])) return false;
+  if (!isRecord(value["submissions"]) || !Array.isArray(value["submittedPlayerIds"])) return false;
   if (!isRecord(value["roundResults"])) return false;
-  if (!isFiniteNumber(value["version"]) || value["version"] < 0) return false;
-  if (!isFiniteNumber(value["updatedAt"]) || value["updatedAt"] < 0) return false;
-  return true;
+  return isNonNegFinite(value["version"]) && isNonNegFinite(value["updatedAt"]);
 }
 
 export { isValidClientMessage, isValidHostMessage } from "./typesWire";

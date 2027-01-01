@@ -6,6 +6,15 @@
  * (`rootDir: "server"`) compiles cleanly with zero extra runtime dependencies.
  */
 
+import {
+  DEFAULT_GAME_COUNTRY,
+  type GameCountry,
+  getDefaultLocaleForGameCountry,
+  getSharedCountryConfig,
+  getSharedCountrySocialLabels,
+  isValidGameCountry,
+} from "../shared/countries.js";
+
 export const DEFAULT_CANONICAL_ORIGIN = "https://namesis.netlify.app";
 const MAX_DAILY_CHALLENGE_TARGET_SCORE = 100_000;
 const MAX_CHALLENGER_NAME_LENGTH = 18;
@@ -13,7 +22,7 @@ const MAX_RULE_PRESET_NAME_LENGTH = 24;
 const RULE_PRESET_BIT_COUNT = 17;
 const MAX_RULE_PRESET_MASK = (1 << RULE_PRESET_BIT_COUNT) - 1;
 
-type SocialGameCountry = "IL" | "US";
+type SocialGameCountry = GameCountry;
 type SocialLocale = "he" | "en";
 
 interface ParsedDailyChallengeParams {
@@ -175,7 +184,7 @@ function isValidDailyDateKey(value: string): boolean {
 function parseGameCountry(raw: string | null): SocialGameCountry | null {
   if (raw === null) return null;
   const normalized = raw.trim().toUpperCase();
-  return normalized === "IL" || normalized === "US" ? normalized : null;
+  return isValidGameCountry(normalized) ? normalized : null;
 }
 
 function parseLocale(raw: string | null): SocialLocale | null {
@@ -301,7 +310,7 @@ export function hasDynamicSocialQuery(parsed: ParsedSocialQuery): boolean {
     parsed.preset !== null ||
     parsed.roomCode !== null ||
     parsed.lang === "en" ||
-    parsed.country === "US"
+    (parsed.country !== null && parsed.country !== DEFAULT_GAME_COUNTRY)
   );
 }
 
@@ -350,7 +359,10 @@ export function buildSocialPreviewCacheKey(
     ]);
   }
 
-  if (parsed.lang === "en" || parsed.country === "US") {
+  if (
+    parsed.lang === "en" ||
+    (parsed.country !== null && parsed.country !== DEFAULT_GAME_COUNTRY)
+  ) {
     return JSON.stringify(["locale", origin, parsed.country ?? "", parsed.lang ?? ""]);
   }
 
@@ -415,7 +427,8 @@ function buildSocialPreviewMetadataFromQuery(
 
   if (parsed.daily) {
     const { dateKey, country, targetScore, challengerName } = parsed.daily;
-    const locale: SocialLocale = parsed.lang ?? (country === "US" ? "en" : "he");
+    const countryConfig = getSharedCountryConfig(country);
+    const locale: SocialLocale = parsed.lang ?? countryConfig.defaultLocale;
     const isEnglish = locale === "en";
 
     const ogSearch = new URLSearchParams();
@@ -430,8 +443,9 @@ function buildSocialPreviewMetadataFromQuery(
     }
     const ogUrl = `${rootUrl}?${ogSearch.toString()}`;
 
-    const countryLabelEn = country === "US" ? "U.S." : "Israeli";
-    const countryLabelHe = country === "US" ? "ארה״ב" : "ישראל";
+    const socialLabels = getSharedCountrySocialLabels(country);
+    const countryLabelEn = socialLabels.en;
+    const countryLabelHe = socialLabels.he;
 
     const title = isEnglish
       ? challengerName
@@ -460,7 +474,8 @@ function buildSocialPreviewMetadataFromQuery(
 
   if (parsed.preset) {
     const { maskHex, country, ruleCount, name } = parsed.preset;
-    const locale: SocialLocale = parsed.lang ?? (country === "US" ? "en" : "he");
+    const countryConfig = getSharedCountryConfig(country);
+    const locale: SocialLocale = parsed.lang ?? countryConfig.defaultLocale;
     const isEnglish = locale === "en";
 
     const ogSearch = new URLSearchParams();
@@ -474,8 +489,9 @@ function buildSocialPreviewMetadataFromQuery(
     }
     const ogUrl = `${rootUrl}?${ogSearch.toString()}`;
 
-    const countryLabelEn = country === "US" ? "U.S." : "Israeli";
-    const countryLabelHe = country === "US" ? "ארה״ב" : "ישראל";
+    const socialLabels = getSharedCountrySocialLabels(country);
+    const countryLabelEn = socialLabels.en;
+    const countryLabelHe = socialLabels.he;
     const ruleCountEn = ruleCount === 1 ? "1 rule" : `${ruleCount} rules`;
     const ruleCountHe = ruleCount === 1 ? "חוק אחד" : `${ruleCount} חוקים`;
 
@@ -506,7 +522,7 @@ function buildSocialPreviewMetadataFromQuery(
 
   if (parsed.roomCode) {
     const roomCode = parsed.roomCode;
-    const locale: SocialLocale = parsed.lang ?? (parsed.country === "US" ? "en" : "he");
+    const locale: SocialLocale = parsed.lang ?? getDefaultLocaleForGameCountry(parsed.country);
     const isEnglish = locale === "en";
 
     const ogSearch = new URLSearchParams();
@@ -536,13 +552,17 @@ function buildSocialPreviewMetadataFromQuery(
     });
   }
 
-  if (parsed.lang === "en" || parsed.country === "US") {
-    const isEnglish = parsed.lang !== "he";
-    const locale: SocialLocale = isEnglish ? "en" : "he";
+  const nonDefaultCountry =
+    parsed.country !== null && parsed.country !== DEFAULT_GAME_COUNTRY ? parsed.country : null;
+  if (parsed.lang === "en" || nonDefaultCountry !== null) {
+    const locale: SocialLocale =
+      parsed.lang ??
+      (nonDefaultCountry ? getSharedCountryConfig(nonDefaultCountry).defaultLocale : "en");
+    const isEnglish = locale === "en";
 
     const selfSearch = new URLSearchParams();
-    if (parsed.country === "US") {
-      selfSearch.set("country", "US");
+    if (nonDefaultCountry !== null) {
+      selfSearch.set("country", nonDefaultCountry);
     }
     if (parsed.lang === "en") {
       selfSearch.set("lang", "en");
@@ -552,17 +572,14 @@ function buildSocialPreviewMetadataFromQuery(
     const selfUrl = `${rootUrl}?${selfSearch.toString()}`;
     const canonicalUrl = isEnglish ? `${rootUrl}?lang=en` : rootUrl;
 
-    const title = isEnglish
-      ? parsed.country === "US"
-        ? "Namesis — U.S. Rare Names Party Game"
-        : "Namesis — The Rare Names Party Game"
-      : "Namesis — משחק השמות הנדירים (מאגר ארה״ב)";
+    const countryLabels = nonDefaultCountry
+      ? getSharedCountrySocialLabels(nonDefaultCountry)
+      : null;
+    const defaultLabels = getSharedCountrySocialLabels(DEFAULT_GAME_COUNTRY);
+    const activeLabels = countryLabels ?? defaultLabels;
 
-    const description = isEnglish
-      ? parsed.country === "US"
-        ? "Real-time multiplayer party game powered by U.S. SSA baby name data. Pick the rarest real first name across 5 timed rounds — duplicate guesses score 0!"
-        : "Real-time multiplayer rare names party game. Pick the rarest real first name across 5 timed rounds and beat your friends — duplicate guesses score 0!"
-      : "משחק מסיבות בזמן אמת עם מאגר השמות הרשמי של ארה״ב (SSA) — בחרו את השם הפרטי הכי נדיר ונצחו את החברים!";
+    const title = isEnglish ? activeLabels.homeTitleEn : activeLabels.homeTitleHe;
+    const description = isEnglish ? activeLabels.homeDescriptionEn : activeLabels.homeDescriptionHe;
 
     return createSocialPreviewMetadata({
       origin,

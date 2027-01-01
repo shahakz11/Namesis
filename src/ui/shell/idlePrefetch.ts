@@ -3,6 +3,7 @@
  * optional US names dataset chunks.
  */
 
+import { getCountryBootMeta } from "@/data/countryBootMeta";
 import { getLoadedNamesDb, getLoadedNamesTable } from "@/data/namesMeta";
 import { ensureDeferredEnglishCatalog, getLocale, isDeferredEnglishCatalogLoaded } from "@/i18n";
 import type { GameCountry } from "@/types";
@@ -29,11 +30,11 @@ interface IdlePrefetchController {
   dispose: () => void;
 }
 
-function isUsDatasetLoaded(): boolean {
+function isCountryDatasetLoaded(country: GameCountry): boolean {
   return Boolean(
-    getLoadedNamesDb("US") ||
-      getLoadedNamesTable("US") ||
-      databaseLoader.get()?.getLoadedNameDatabase("US"),
+    getLoadedNamesDb(country) ||
+      getLoadedNamesTable(country) ||
+      databaseLoader.get()?.getLoadedNameDatabase(country),
   );
 }
 
@@ -95,37 +96,39 @@ export function createIdlePrefetchController(deps: IdlePrefetchDeps): IdlePrefet
   };
 
   const prefetchUsDatasetIfNeeded = (): void => {
+    const selectedCountry = deps.getSelectedHomeCountry();
     if (
       deps.isDisposed() ||
-      deps.getSelectedHomeCountry() !== "US" ||
+      !getCountryBootMeta(selectedCountry).prefetch ||
       !deps.isOnline() ||
       isSaveDataEnabled() ||
-      isUsDatasetLoaded()
+      isCountryDatasetLoaded(selectedCountry)
     ) {
       return;
     }
     const cachedDbMod = databaseLoader.get();
     const loadPromise = cachedDbMod
-      ? cachedDbMod.loadNameDatabaseForCountry("US")
-      : databaseLoader.load().then((dbMod) => dbMod.loadNameDatabaseForCountry("US"));
+      ? cachedDbMod.loadNameDatabaseForCountry(selectedCountry)
+      : databaseLoader.load().then((dbMod) => dbMod.loadNameDatabaseForCountry(selectedCountry));
     void loadPromise
       .then(() => {
         if (deps.isDisposed()) return;
         deps.onUsDatasetReady?.();
       })
       .catch(() => {
-        // benign-catch: best-effort idle US dataset prefetch; failed promises clear only "US" for later retries
+        // benign-catch: best-effort idle dataset prefetch; failed promises clear only that country for later retries
       });
   };
 
   const scheduleUsDatasetIdlePrefetch = (): void => {
+    const selectedCountry = deps.getSelectedHomeCountry();
     if (
       deps.isDisposed() ||
       usDatasetIdleCancel ||
-      deps.getSelectedHomeCountry() !== "US" ||
+      !getCountryBootMeta(selectedCountry).prefetch ||
       !deps.isOnline() ||
       isSaveDataEnabled() ||
-      isUsDatasetLoaded()
+      isCountryDatasetLoaded(selectedCountry)
     ) {
       return;
     }

@@ -34,7 +34,7 @@ export function createImportedPresetBanner(options: ImportedPresetBannerOptions)
 
   const presetTitle = preset.name?.trim() || t("home.importedPreset.defaultName");
   const countryMeta = getCountryMeta(preset.country);
-  const countryShort = preset.country === "US" ? t("country.us.short") : t("country.il.short");
+  const countryShort = countryMeta.shortLabel;
   const ruleCountText =
     preset.ruleIds.length === 1
       ? t("home.importedPreset.ruleCountOne")

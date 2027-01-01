@@ -1093,11 +1093,11 @@ export default defineConfig({
       treeshake: {
         moduleSideEffects: [
           {
-            test: /src[\\/]data[\\/](?:namesMeta|namesStore|namesLoader)\.ts$/,
+            test: /src[\\/]data[\\/](?:countryBootMeta|countryRegistry|namesMeta|namesStore|namesLoader)\.ts$/,
             sideEffects: false,
           },
           {
-            test: /src[\\/]engine[\\/](?:daily|dailyArchive|shareSummary)\.ts$/,
+            test: /src[\\/]engine[\\/](?:activeConstraintIds|daily|dailyDate|dailyArchive|shareSummary)\.ts$/,
             sideEffects: false,
           },
           {
@@ -1105,7 +1105,7 @@ export default defineConfig({
             sideEffects: false,
           },
           {
-            test: /(?:src[\\/]types|shared[\\/]client(?:Message|Primitives))\.ts$/,
+            test: /(?:src[\\/]types|shared[\\/](?:countries|client(?:Message|Primitives)))\.ts$/,
             sideEffects: false,
           },
           {
@@ -1117,6 +1117,11 @@ export default defineConfig({
       output: {
         codeSplitting: {
           groups: [
+            {
+              name: "types",
+              test: /(?:src[\\/]types|shared[\\/](?:countries|clientPrimitives)|src[\\/]data[\\/]countryBootMeta|src[\\/]engine[\\/]activeConstraintIds)\.ts$/,
+              includeDependenciesRecursively: false,
+            },
             {
               name: "names-db",
               test: /src[\\/]data[\\/](?:namesDbData|namesDb\.ts$|loadIlNamesDb\.ts$)|virtual:il-names-db/,

@@ -6,7 +6,7 @@
  * inflating the initial landing bundle.
  */
 
-import { IL_ACTIVE_CONSTRAINT_IDS, US_ACTIVE_CONSTRAINT_IDS } from "@/engine/activeConstraintIds";
+import { getCountryDescriptor } from "@/data/countryRegistry";
 import { classifyErrorKind, reportDiagnostic } from "@/telemetry/diagnostics";
 import {
   type ConstraintId,
@@ -65,9 +65,9 @@ interface DeleteRulePresetResult {
 }
 
 export function getActiveConstraintIdsForCountry(
-  country: CountryCode = "IL",
+  country: CountryCode = DEFAULT_COUNTRY_CODE,
 ): readonly ConstraintId[] {
-  return country === "US" ? US_ACTIVE_CONSTRAINT_IDS : IL_ACTIVE_CONSTRAINT_IDS;
+  return getCountryDescriptor(country).activeConstraintIds;
 }
 
 /**

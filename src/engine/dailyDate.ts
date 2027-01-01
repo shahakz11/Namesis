@@ -4,23 +4,12 @@
  */
 
 import { type CountryCode, DEFAULT_COUNTRY_CODE, type UiLocale } from "@/types";
+import {
+  getDailyTimezoneForGameCountry,
+  getDailyTimezoneLabelsForGameCountry,
+  getDefaultLocaleForGameCountry,
+} from "../../shared/countries";
 
-const DAILY_TIMEZONE = "Asia/Jerusalem";
-const DAILY_TIMEZONES: Readonly<Record<CountryCode, string>> = Object.freeze({
-  IL: "Asia/Jerusalem",
-  US: "America/New_York",
-});
-const DAILY_TIMEZONE_LABELS: Readonly<Record<CountryCode, Readonly<Record<UiLocale, string>>>> =
-  Object.freeze({
-    IL: Object.freeze({
-      he: "שעון ישראל",
-      en: "Israel Time (IST)",
-    }),
-    US: Object.freeze({
-      he: "שעון החוף המזרחי (ארה״ב)",
-      en: "ET (US Eastern)",
-    }),
-  });
 export const DAILY_LAUNCH_DATE_KEY = "2026-01-01";
 export const DAILY_ROUNDS_COUNT = 5 as const;
 
@@ -50,7 +39,7 @@ function getDateFormatterForCountry(
  * Returns the IANA timezone used for daily puzzle rollovers in the given country.
  */
 export function getDailyTimezone(country: CountryCode = DEFAULT_COUNTRY_CODE): string {
-  return DAILY_TIMEZONES[country] ?? DAILY_TIMEZONE;
+  return getDailyTimezoneForGameCountry(country);
 }
 
 /**
@@ -61,8 +50,8 @@ export function getDailyTimezoneLabel(
   country: CountryCode = DEFAULT_COUNTRY_CODE,
   locale?: UiLocale,
 ): string {
-  const countryLabels = DAILY_TIMEZONE_LABELS[country] ?? DAILY_TIMEZONE_LABELS.IL;
-  const resolvedLocale: UiLocale = locale ?? (country === "US" ? "en" : "he");
+  const countryLabels = getDailyTimezoneLabelsForGameCountry(country);
+  const resolvedLocale: UiLocale = locale ?? getDefaultLocaleForGameCountry(country);
   return countryLabels[resolvedLocale] ?? countryLabels.he;
 }
 

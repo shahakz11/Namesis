@@ -447,7 +447,7 @@ export function createHostSettingsPanel(
       },
       renderCountryLabel({
         flag: meta.flag,
-        shortLabel: code === "US" ? t("country.us.short") : t("country.il.short"),
+        shortLabel: meta.shortLabel,
       }),
     );
     countryBtns.set(code, btn);

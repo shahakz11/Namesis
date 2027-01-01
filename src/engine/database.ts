@@ -3,6 +3,7 @@
  * fallback with session caching.
  */
 
+import { getCountryDescriptor } from "@/data/countryRegistry";
 import {
   findSortedNameIndex,
   getLoadedNamesDb,
@@ -266,8 +267,16 @@ export function createNameDatabase(
   options?: CreateNameDatabaseOptions,
 ): NameDatabase {
   const country: CountryCode = options?.country ?? DEFAULT_COUNTRY_CODE;
+  const descriptor = getCountryDescriptor(country);
+  const {
+    defaultSkipNetwork: descriptorDefaultSkipNetwork,
+    supportsRemoteFallback,
+    fuzzyStrategy,
+    supportsLatinCaseFallback,
+  } = descriptor.database;
+  const isHebrewFuzzy = fuzzyStrategy === "hebrew_final_letters";
   const normalizer = getCountryNormalizer(country);
-  const defaultSkipNetwork = options?.skipNetwork ?? country === "US";
+  const defaultSkipNetwork = options?.skipNetwork ?? descriptorDefaultSkipNetwork;
   const loadedBundledDb = getLoadedNamesDb(country);
   const loadedBundledTable = getLoadedNamesTable(country);
   const effectiveBase: NameDatabaseSource = baseDb ?? loadedBundledDb ?? loadedBundledTable ?? {};
@@ -434,7 +443,7 @@ export function createNameDatabase(
   function ensureFuzzyIndex(): Map<string, IndexedEntry> {
     if (fuzzyIndex) return fuzzyIndex;
     const next = new Map<string, IndexedEntry>();
-    const toFuzzyKey = country === "IL" ? unifyFinalLetters : normalizer.toDedupeKey;
+    const toFuzzyKey = isHebrewFuzzy ? unifyFinalLetters : normalizer.toDedupeKey;
 
     // Sparse base pass: only index keys whose fuzzy key differs (`unified !== key`)
     // or keys that overwrite an earlier collision (`next.has(key)`),
@@ -542,12 +551,14 @@ export function createNameDatabase(
       return { found: false, canonical: "", count: 0, source: "none" };
     }
 
-    const canMatchFuzzy = country === "IL" ? hasFinalEligibleLetter(norm) : country !== "US";
+    const canMatchFuzzy = isHebrewFuzzy
+      ? hasFinalEligibleLetter(norm)
+      : fuzzyStrategy === "dedupe_key";
     const hit = normalizer.resolve(
       norm,
       lookupExact,
       canMatchFuzzy
-        ? country === "IL"
+        ? isHebrewFuzzy
           ? lookupHebrewFuzzyDirect
           : (variant) => ensureFuzzyIndex().get(variant) ?? lookupExact(variant)
         : undefined,
@@ -561,7 +572,7 @@ export function createNameDatabase(
       };
     }
 
-    if (country !== "US" && /[A-Za-z]/.test(norm)) {
+    if (supportsLatinCaseFallback && /[A-Za-z]/.test(norm)) {
       const titleCase = norm.charAt(0).toUpperCase() + norm.slice(1).toLowerCase();
       const titleHit = lookupExact(titleCase);
       if (titleHit) {
@@ -593,9 +604,9 @@ export function createNameDatabase(
     const localResult = lookup(rawName);
     if (localResult.found) return localResult;
 
-    // Israel data.gov.il fallback is strictly IL-only; SSA has no public CORS lookup API.
+    // Live remote fallback is enabled only for countries whose descriptor opts in.
     const shouldSkipNetwork =
-      country !== "IL" || (lookupOptions?.skipNetwork ?? defaultSkipNetwork);
+      !supportsRemoteFallback || (lookupOptions?.skipNetwork ?? defaultSkipNetwork);
     const norm = localResult.canonical;
     if (shouldSkipNetwork || !normalizer.isValid(norm)) {
       return localResult;
@@ -745,8 +756,8 @@ type UsNamesDbLoader = () => Promise<NameDatabaseSource>;
 
 const defaultDbPromises = new Map<CountryCode, Promise<NameDatabase>>();
 const loadedDbByCountry = new Map<CountryCode, NameDatabase>();
+const customCountryDbLoaders = new Map<CountryCode, UsNamesDbLoader>();
 let customDefaultDbLoader: DefaultNamesDbLoader | null = null;
-let customUsDbLoader: UsNamesDbLoader | null = null;
 
 /**
  * Returns the already-loaded `NameDatabase` instance for `country` if one has
@@ -793,23 +804,33 @@ function loadCachedNameDatabase(
 export function loadDefaultNameDatabase(
   country: CountryCode = DEFAULT_COUNTRY_CODE,
 ): Promise<NameDatabase> {
-  if (country === "US" && customDefaultDbLoader === null) {
-    return loadNameDatabaseForCountry("US");
+  const countryOverride = customCountryDbLoaders.get(country);
+  if (countryOverride && customDefaultDbLoader === null) {
+    return loadCachedNameDatabase(country, countryOverride, false);
   }
-  const loader: DefaultNamesDbLoader = customDefaultDbLoader ?? loadNamesTable;
-  return loadCachedNameDatabase(country, () => loader(country), customDefaultDbLoader === null);
+  if (customDefaultDbLoader !== null) {
+    const loader = customDefaultDbLoader;
+    return loadCachedNameDatabase(country, () => loader(country), false);
+  }
+  return loadCachedNameDatabase(country, () => loadNamesTable(country), true);
 }
 
 /**
- * Lazily loads and caches the `NameDatabase` for the requested country (`"IL"` or `"US"`).
- * Loading `"US"` uses the sorted parallel-array table directly and never loads the Israeli CBS dataset.
+ * Lazily loads and caches the `NameDatabase` for the requested country via the
+ * country registry's lazy sorted-table loader without bundling other countries.
  */
-export function loadNameDatabaseForCountry(country: GameCountry = "IL"): Promise<NameDatabase> {
-  if (country === "IL") {
-    return loadDefaultNameDatabase("IL");
+export function loadNameDatabaseForCountry(
+  country: GameCountry = DEFAULT_COUNTRY_CODE,
+): Promise<NameDatabase> {
+  const countryOverride = customCountryDbLoaders.get(country);
+  if (countryOverride) {
+    return loadCachedNameDatabase(country, countryOverride, false);
   }
-  const rawLoader = customUsDbLoader ?? (() => loadNamesTable("US"));
-  return loadCachedNameDatabase("US", rawLoader, customUsDbLoader === null);
+  if (country === DEFAULT_COUNTRY_CODE && customDefaultDbLoader !== null) {
+    const loader = customDefaultDbLoader;
+    return loadCachedNameDatabase(country, () => loader(country), false);
+  }
+  return loadCachedNameDatabase(country, () => loadNamesTable(country), true);
 }
 
 /**
@@ -831,7 +852,9 @@ export function __resetDefaultNameDatabaseForTests(loader?: DefaultNamesDbLoader
 export function __resetUsNameDatabaseForTests(loader?: UsNamesDbLoader | null): void {
   defaultDbPromises.delete("US");
   loadedDbByCountry.delete("US");
-  if (loader !== undefined) {
-    customUsDbLoader = loader;
+  if (loader === null) {
+    customCountryDbLoaders.delete("US");
+  } else if (loader !== undefined) {
+    customCountryDbLoaders.set("US", loader);
   }
 }

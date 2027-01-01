@@ -6,6 +6,7 @@
  * deferred chunks.
  */
 
+import { getCountryDescriptor } from "./countryRegistry";
 import {
   type CountryCode,
   DEFAULT_COUNTRY_CODE,
@@ -88,14 +89,8 @@ export function getLoadedNameCount(country: CountryCode, name: string): number |
 export function loadNamesDb(
   country: CountryCode = DEFAULT_COUNTRY_CODE,
 ): Promise<Readonly<Record<string, number>>> {
-  return loadCachedCountryAsset(
-    country,
-    loadedNamesDbByCountry,
-    pendingNamesDbByCountry,
-    async () =>
-      country === "US"
-        ? (await import("./usa/loadUsaNamesDb")).loadUsaNamesDbData()
-        : (await import("./loadIlNamesDb")).loadIlNamesDbData(),
+  return loadCachedCountryAsset(country, loadedNamesDbByCountry, pendingNamesDbByCountry, () =>
+    getCountryDescriptor(country).loadDb(),
   );
 }
 
@@ -108,10 +103,7 @@ export function loadNamesTable(country: CountryCode = "US"): Promise<SortedNames
     country,
     loadedNamesTableByCountry,
     pendingNamesTableByCountry,
-    async () =>
-      country === "US"
-        ? (await import("./usa/loadUsaNamesDb")).loadUsaNamesDbTable()
-        : (await import("./loadIlNamesDb")).loadIlNamesDbTable(),
+    () => getCountryDescriptor(country).loadTable(),
   );
 }
 

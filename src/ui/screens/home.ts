@@ -9,12 +9,19 @@
  */
 
 import { Download, Search, Sparkles } from "lucide";
-import { NAMES_DB_COUNT, US_NAMES_DB_COUNT } from "@/data/namesMeta";
+import { getCountryBootMeta } from "@/data/countryBootMeta";
+import { NAMES_DB_COUNT } from "@/data/namesMeta";
 import { t } from "@/i18n";
 import type { RulePresetDeepLink } from "@/network/rulePresets";
 import type { SoloCareerStats } from "@/network/storage";
 import type { DailyChallengeDeepLink, SoloChallengeDeepLink } from "@/network/url";
-import { GAME_COUNTRIES, type GameCountry, type PlayerAvatar, resolveGameCountry } from "@/types";
+import {
+  DEFAULT_COUNTRY_CODE,
+  GAME_COUNTRIES,
+  type GameCountry,
+  type PlayerAvatar,
+  resolveGameCountry,
+} from "@/types";
 import { announcePolite } from "../announcer";
 import { isIosInstallMode } from "../deferredPwaInstall";
 import { el, formatNumber, icon, renderCountryLabel, transferFocusIfContained } from "../dom";
@@ -179,20 +186,19 @@ export function createHomeScreen(
   createHostBtnRef = startCardView.createHostBtn;
 
   // Hero Header & Country Selector
-  const ilDbCount = initial.dbCount ?? NAMES_DB_COUNT;
+  const defaultDbCount = initial.dbCount ?? NAMES_DB_COUNT;
 
   const getBadgeText = (country: GameCountry): string => {
-    const count = formatNumber(country === "IL" ? ilDbCount : US_NAMES_DB_COUNT);
-    return country === "US"
-      ? t("country.us.homeBadge", { count })
-      : t("country.il.homeBadge", { count });
+    const desc = getCountryBootMeta(country);
+    const count = formatNumber(country === DEFAULT_COUNTRY_CODE ? defaultDbCount : desc.nameCount);
+    return t(desc.badgeKey, { count });
   };
 
   const getTaglineText = (country: GameCountry): string =>
-    country === "US" ? t("country.us.homeTagline") : t("country.il.homeTagline");
+    t(getCountryBootMeta(country).taglineKey);
 
   const getCountryShortText = (country: GameCountry): string =>
-    country === "US" ? t("country.us.short") : t("country.il.short");
+    t(getCountryBootMeta(country).shortKey);
 
   const heroBadgeText = el("span", {
     id: "home-dataset-badge-text",
@@ -240,7 +246,7 @@ export function createHomeScreen(
     },
     ...GAME_COUNTRIES.map((code) => {
       const selected = code === activeCountry;
-      const flag = code === "US" ? "🇺🇸" : "🇮🇱";
+      const flag = getCountryBootMeta(code).flag;
       const btn = el(
         "button",
         {

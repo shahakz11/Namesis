@@ -14,6 +14,7 @@ import {
   type RoomState,
   type UiLocale,
 } from "@/types";
+import { getDefaultLocaleForGameCountry } from "../../shared/countries";
 import {
   COUNTRY_CALIBRATIONS,
   type CountryCalibration,
@@ -86,7 +87,7 @@ export function createBotPlayer(
 ): Player | null {
   const cal = getCountryCalibration(calibration);
   const personas = locale ? getBotPersonasForLocale(locale) : cal.botPersonas;
-  const resolvedLocale: UiLocale = locale ?? (cal.country === "US" ? "en" : "he");
+  const resolvedLocale: UiLocale = locale ?? getDefaultLocaleForGameCountry(cal.country);
   const currentPlayers = Object.values(existingPlayers);
   const existingBots = currentPlayers.filter((p) => p.isBot);
   if (existingBots.length >= personas.length) {
@@ -166,7 +167,7 @@ export function relocalizeBotsForCountry(
 ): Record<string, Player> {
   const cal = getCountryCalibration(calibration);
   const targetPersonas = locale ? getBotPersonasForLocale(locale) : cal.botPersonas;
-  const resolvedLocale: UiLocale = locale ?? (cal.country === "US" ? "en" : "he");
+  const resolvedLocale: UiLocale = locale ?? getDefaultLocaleForGameCountry(cal.country);
   const maxBots = Math.min(MAX_BOTS_PER_ROOM, targetPersonas.length);
 
   // Reserve all human player nicknames first so disambiguateNickname avoids collisions
@@ -259,6 +260,28 @@ const US_PREFIX_RANGES: Readonly<
     ["U", "W"],
     ["X", "["],
   ],
+});
+
+const PREFIX_RANGES_BY_COUNTRY: Readonly<
+  Record<
+    CountryCalibration["country"],
+    Readonly<Partial<Record<ConstraintId, readonly (readonly [string, string])[]>>> | null
+  >
+> = Object.freeze({
+  IL: null,
+  US: US_PREFIX_RANGES,
+});
+
+interface UnisexCandidateSource {
+  readonly size: number;
+  readonly values: Iterable<string>;
+}
+
+const UNISEX_CANDIDATES_BY_COUNTRY: Readonly<
+  Record<CountryCalibration["country"], UnisexCandidateSource | null>
+> = Object.freeze({
+  IL: Object.freeze({ size: UNISEX_CANDIDATE_KEYS.length, values: UNISEX_CANDIDATE_KEYS }),
+  US: Object.freeze({ size: USA_UNISEX_NAMES.size, values: USA_UNISEX_NAMES }),
 });
 
 function lowerBound(keys: readonly string[], target: string): number {
@@ -355,19 +378,19 @@ function getBucketedPool(
   }
 
   const matching: string[] = [];
-  const usPrefixRanges =
-    calibration.country === "US" && hasAlignedCounts && isAsciiUpperSortedKeys(allKeys)
-      ? US_PREFIX_RANGES[constraint.id]
+  const countryPrefixRanges = PREFIX_RANGES_BY_COUNTRY[calibration.country];
+  const prefixRanges =
+    countryPrefixRanges && hasAlignedCounts && isAsciiUpperSortedKeys(allKeys)
+      ? countryPrefixRanges[constraint.id]
       : undefined;
+  const unisexCandidates = UNISEX_CANDIDATES_BY_COUNTRY[calibration.country];
 
   if (
     constraint.id === "unisex" &&
-    calibration.country === "IL" &&
-    allKeys.length > UNISEX_CANDIDATE_KEYS.length
+    unisexCandidates !== null &&
+    allKeys.length > unisexCandidates.size
   ) {
-    for (let i = 0; i < UNISEX_CANDIDATE_KEYS.length; i += 1) {
-      const key = UNISEX_CANDIDATE_KEYS[i];
-      if (key === undefined) continue;
+    for (const key of unisexCandidates.values) {
       const count = db.getCountForKey(key);
       if (count !== undefined) {
         matching.push(key);
@@ -382,29 +405,9 @@ function getBucketedPool(
         buckets[bucketIdx].push(key);
       }
     }
-  } else if (
-    constraint.id === "unisex" &&
-    calibration.country === "US" &&
-    allKeys.length > USA_UNISEX_NAMES.size
-  ) {
-    for (const key of USA_UNISEX_NAMES) {
-      const count = db.getCountForKey(key);
-      if (count !== undefined) {
-        matching.push(key);
-        const bucketIdx =
-          count >= commonMinInclusive
-            ? 0
-            : count >= mediumMinInclusive
-              ? 1
-              : count >= uncommonMinInclusive
-                ? 2
-                : 3;
-        buckets[bucketIdx].push(key);
-      }
-    }
-  } else if (usPrefixRanges && hasAlignedCounts) {
-    for (let r = 0; r < usPrefixRanges.length; r += 1) {
-      const range = usPrefixRanges[r];
+  } else if (prefixRanges && hasAlignedCounts) {
+    for (let r = 0; r < prefixRanges.length; r += 1) {
+      const range = prefixRanges[r];
       if (!range) continue;
       const start = lowerBound(allKeys, range[0]);
       const end = lowerBound(allKeys, range[1]);

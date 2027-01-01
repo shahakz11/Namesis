@@ -37,6 +37,12 @@ export function getShardIdWidth(shardCount: number = NAME_INSIGHTS_SHARD_COUNT):
   return shardCount > 99 ? 3 : 2;
 }
 
+const SHARD_KEY_NORMALIZERS: Readonly<Record<CountryCode, (value: string) => string>> =
+  Object.freeze({
+    IL: (value: string) => unifyFinalLetters(value).replace(/-/g, " "),
+    US: (value: string) => normalizeEnglishName(value).toLowerCase(),
+  });
+
 /**
  * Computes the unified shard routing key so country-specific variants always
  * route to the exact same shard:
@@ -47,10 +53,8 @@ function getNameInsightsShardKey(
   canonicalOrNormalized: string,
   country: CountryCode = DEFAULT_COUNTRY_CODE,
 ): string {
-  if (country === "US") {
-    return normalizeEnglishName(canonicalOrNormalized).toLowerCase();
-  }
-  return unifyFinalLetters(canonicalOrNormalized).replace(/-/g, " ");
+  const normalizer = SHARD_KEY_NORMALIZERS[country] ?? SHARD_KEY_NORMALIZERS[DEFAULT_COUNTRY_CODE];
+  return normalizer(canonicalOrNormalized);
 }
 
 /**
