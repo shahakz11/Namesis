@@ -1,4 +1,6 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
+import type { SseStreamRegistry } from "./apiAdapters.js";
+import { extractClientIpFromHeaders } from "./clientIp.js";
 import { hashRelayIdentifier, logRelayDiagnostic } from "./relayLogger.js";
 import {
   type AuthenticatedClientStreamSession,
@@ -24,10 +26,14 @@ import {
 export const DEFAULT_SSE_KEEPALIVE_INTERVAL_MS = 20_000;
 export const MAX_STREAM_REQUEST_BODY_BYTES = 16 * 1024;
 
+type RegisteredRoomSseStream = Parameters<SseStreamRegistry["register"]>[0];
+
 interface ActiveRoomStream {
   readonly code: string;
   readonly role: "host" | "client";
   readonly senderId?: string;
+  readonly ipKey: string;
+  readonly registeredSseStream?: RegisteredRoomSseStream;
   close(): void;
 }
 
@@ -40,6 +46,7 @@ export interface RoomStreamManagerOptions {
   readonly keepaliveIntervalMs?: number;
   readonly maxClientsPerRoom?: number;
   readonly eventBus?: RoomEventBus;
+  readonly sseStreamRegistry?: SseStreamRegistry;
 }
 
 interface HandleRoomStreamParams {
@@ -88,6 +95,7 @@ export class RoomStreamManager {
   private readonly keepaliveIntervalMs: number;
   private readonly maxClientsPerRoom: number;
   private readonly eventBusOverride?: RoomEventBus;
+  private readonly sseStreamRegistry?: SseStreamRegistry;
 
   constructor(options?: RoomStreamManagerOptions) {
     this.keepaliveIntervalMs = Math.max(
@@ -96,6 +104,7 @@ export class RoomStreamManager {
     );
     this.maxClientsPerRoom = Math.max(1, options?.maxClientsPerRoom ?? MAX_SENDERS_PER_ROOM);
     this.eventBusOverride = options?.eventBus;
+    this.sseStreamRegistry = options?.sseStreamRegistry;
   }
 
   private getEventBus(): RoomEventBus {
@@ -153,6 +162,9 @@ export class RoomStreamManager {
 
   private unregisterStream(stream: ActiveRoomStream): void {
     this.activeStreams.delete(stream);
+    if (stream.registeredSseStream) {
+      this.sseStreamRegistry?.unregister(stream.registeredSseStream);
+    }
     const slot = this.rooms.get(stream.code);
     if (!slot) return;
     if (stream.role === "host") {
@@ -167,23 +179,198 @@ export class RoomStreamManager {
     this.cleanupSlotIfEmpty(stream.code);
   }
 
+  private checkStreamCapacity(
+    clientIp: string,
+    existingStream: ActiveRoomStream | null,
+  ): RoomApiResult | null {
+    const registry = this.sseStreamRegistry;
+    if (!registry) return null;
+    const reject = (
+      reason: "global_limit" | "per_ip_limit",
+      status: number,
+      error: string,
+    ): RoomApiResult => {
+      registry.recordRejection(reason);
+      return { status, headers: { "Retry-After": "5" }, body: { ok: false, error } };
+    };
+    const capacity = registry.checkCapacity(clientIp);
+    if (capacity === "global_limit") {
+      if (!existingStream) {
+        return reject("global_limit", 503, "SSE_CAPACITY_EXCEEDED");
+      }
+      if (
+        existingStream.ipKey !== clientIp &&
+        registry.getIpStreamCount(clientIp) >= registry.maxPerIpStreams
+      ) {
+        return reject("per_ip_limit", 429, "SSE_TOO_MANY_STREAMS");
+      }
+      return null;
+    }
+    if (capacity === "per_ip_limit" && (!existingStream || existingStream.ipKey !== clientIp)) {
+      return reject("per_ip_limit", 429, "SSE_TOO_MANY_STREAMS");
+    }
+    return null;
+  }
+
+  private sendDrainingError(
+    res: ServerResponse,
+    requestId: string,
+    applySecurityHeaders: (res: ServerResponse) => void,
+    recordRejection: boolean,
+  ): void {
+    if (recordRejection) {
+      this.sseStreamRegistry?.recordRejection("draining");
+    }
+    sendJsonError(
+      res,
+      requestId,
+      {
+        status: 503,
+        headers: { "Retry-After": "2" },
+        body: { ok: false, error: "SERVER_DRAINING" },
+      },
+      applySecurityHeaders,
+    );
+  }
+
+  private createStreamRuntime(
+    res: ServerResponse,
+    requestId: string,
+    identity: {
+      readonly code: string;
+      readonly role: "host" | "client";
+      readonly senderId?: string;
+    },
+    clientIp: string,
+  ) {
+    let closed = false;
+    let keepaliveTimer: ReturnType<typeof setInterval> | null = null;
+    let unsubscribe: (() => void) | null = null;
+
+    const onDisconnect = (): void => {
+      closeStream();
+    };
+
+    const closeStream = (): void => {
+      if (closed) return;
+      closed = true;
+      if (keepaliveTimer !== null) {
+        clearInterval(keepaliveTimer);
+        keepaliveTimer = null;
+      }
+      if (unsubscribe !== null) {
+        unsubscribe();
+        unsubscribe = null;
+      }
+      this.unregisterStream(stream);
+      res.off("close", onDisconnect);
+      res.off("error", onDisconnect);
+      if (!res.writableEnded && !res.destroyed) {
+        try {
+          res.end();
+        } catch {
+          // benign-catch: ignore end errors on already-closed SSE socket
+        }
+      }
+    };
+
+    const registeredSseStream: RegisteredRoomSseStream | undefined = this.sseStreamRegistry
+      ? {
+          requestId,
+          ipKey: clientIp,
+          ipHash: hashRelayIdentifier("ip", clientIp),
+          path: "/api/room/stream",
+          res,
+          // RoomStreamManager manages its own keepalive frames after SSE headers are flushed.
+          write: () => !closed && !res.writableEnded && !res.destroyed,
+          closeDeadSocket: () => {
+            if (closed) return;
+            this.sseStreamRegistry?.recordDeadSocketCleanup();
+            closeStream();
+          },
+          closeForShutdown: (reconnectFrame: string) => {
+            if (closed) return;
+            if (res.headersSent && !res.writableEnded && !res.destroyed) {
+              try {
+                res.write(reconnectFrame);
+              } catch {
+                // benign-catch: best-effort reconnect frame before ending socket
+              }
+            }
+            closeStream();
+          },
+        }
+      : undefined;
+
+    const stream: ActiveRoomStream = {
+      code: identity.code,
+      role: identity.role,
+      ...(identity.senderId !== undefined ? { senderId: identity.senderId } : {}),
+      ipKey: clientIp,
+      registeredSseStream,
+      close: closeStream,
+    };
+
+    const writeRaw = (chunk: string): boolean => {
+      if (closed || res.writableEnded || res.destroyed) {
+        closeStream();
+        return false;
+      }
+      try {
+        res.write(chunk);
+        return true;
+      } catch {
+        // benign-catch: broken pipe or closed socket tears down SSE stream cleanly
+        closeStream();
+        return false;
+      }
+    };
+
+    return {
+      stream,
+      isClosed: () => closed,
+      setUnsubscribe: (fn: () => void) => {
+        unsubscribe = fn;
+      },
+      writeRaw,
+      activate: () => {
+        const slot = this.getOrCreateSlot(identity.code);
+        const previous =
+          identity.role === "host"
+            ? slot.host
+            : identity.senderId !== undefined
+              ? (slot.clients.get(identity.senderId) ?? null)
+              : null;
+        if (identity.role === "host") {
+          slot.host = stream;
+        } else if (identity.senderId !== undefined) {
+          slot.clients.set(identity.senderId, stream);
+        }
+        this.activeStreams.add(stream);
+        if (previous && previous !== stream) {
+          previous.close();
+        }
+        if (registeredSseStream) {
+          this.sseStreamRegistry?.register(registeredSseStream);
+        }
+        res.on("close", onDisconnect);
+        res.on("error", onDisconnect);
+      },
+      startKeepalive: () => {
+        if (closed) return;
+        keepaliveTimer = setInterval(() => {
+          writeRaw(": keepalive\n\n");
+        }, this.keepaliveIntervalMs);
+        keepaliveTimer.unref?.();
+      },
+    };
+  }
+
   async handleStreamRequest(params: HandleRoomStreamParams): Promise<void> {
     const { req, res, bodyBuffer, requestId, isDraining, applySecurityHeaders } = params;
 
     if (isDraining()) {
-      sendJsonError(
-        res,
-        requestId,
-        {
-          status: 503,
-          headers: {
-            "Content-Type": "application/json; charset=utf-8",
-            "Cache-Control": "no-store",
-          },
-          body: { ok: false, error: "SERVER_DRAINING" },
-        },
-        applySecurityHeaders,
-      );
+      this.sendDrainingError(res, requestId, applySecurityHeaders, true);
       return;
     }
 
@@ -199,24 +386,27 @@ export class RoomStreamManager {
 
     if (isDraining() || res.writableEnded || res.destroyed) {
       if (!res.headersSent && !res.writableEnded) {
-        sendJsonError(
-          res,
-          requestId,
-          {
-            status: 503,
-            headers: {
-              "Content-Type": "application/json; charset=utf-8",
-              "Cache-Control": "no-store",
-            },
-            body: { ok: false, error: "SERVER_DRAINING" },
-          },
-          applySecurityHeaders,
-        );
+        this.sendDrainingError(res, requestId, applySecurityHeaders, isDraining());
       }
       return;
     }
 
     const { session } = authResult;
+    const clientIp = extractClientIpFromHeaders(req.headers, {
+      ip: req.socket.remoteAddress ?? undefined,
+    });
+    const existingSlot = this.rooms.get(session.code);
+    const existingStream =
+      session.role === "host"
+        ? (existingSlot?.host ?? null)
+        : (existingSlot?.clients.get(session.senderId) ?? null);
+
+    const capacityRejection = this.checkStreamCapacity(clientIp, existingStream);
+    if (capacityRejection) {
+      sendJsonError(res, requestId, capacityRejection, applySecurityHeaders);
+      return;
+    }
+
     const slot = this.getOrCreateSlot(session.code);
 
     if (
@@ -228,23 +418,16 @@ export class RoomStreamManager {
       sendJsonError(
         res,
         requestId,
-        {
-          status: 429,
-          headers: {
-            "Content-Type": "application/json; charset=utf-8",
-            "Cache-Control": "no-store",
-          },
-          body: { ok: false, error: "STREAM_LIMIT_REACHED" },
-        },
+        { status: 429, headers: {}, body: { ok: false, error: "STREAM_LIMIT_REACHED" } },
         applySecurityHeaders,
       );
       return;
     }
 
     if (session.role === "host") {
-      await this.openHostStream(res, session, requestId, applySecurityHeaders);
+      await this.openHostStream(res, session, requestId, clientIp, applySecurityHeaders);
     } else {
-      await this.openClientStream(res, session, requestId, applySecurityHeaders);
+      await this.openClientStream(res, session, requestId, clientIp, applySecurityHeaders);
     }
   }
 
@@ -267,63 +450,22 @@ export class RoomStreamManager {
     res: ServerResponse,
     session: AuthenticatedHostStreamSession,
     requestId: string,
+    clientIp: string,
     applySecurityHeaders: (res: ServerResponse) => void,
   ): Promise<void> {
-    let closed = false;
-    let keepaliveTimer: ReturnType<typeof setInterval> | null = null;
-    let unsubscribe: (() => void) | null = null;
     let buffering = true;
     const bufferedEvents: RoomEvent[] = [];
     let lastInboxSeq = session.afterSeq;
-
-    const stream: ActiveRoomStream = {
-      code: session.code,
-      role: "host",
-      close: () => {
-        if (closed) return;
-        closed = true;
-        if (keepaliveTimer !== null) {
-          clearInterval(keepaliveTimer);
-          keepaliveTimer = null;
-        }
-        if (unsubscribe !== null) {
-          unsubscribe();
-          unsubscribe = null;
-        }
-        this.unregisterStream(stream);
-        res.off("close", onDisconnect);
-        res.off("error", onDisconnect);
-        if (!res.writableEnded && !res.destroyed) {
-          try {
-            res.end();
-          } catch {
-            // benign-catch: ignore end errors on already-closed SSE socket
-          }
-        }
-      },
-    };
-
-    const onDisconnect = (): void => {
-      stream.close();
-    };
-
-    const writeRaw = (chunk: string): boolean => {
-      if (closed || res.writableEnded || res.destroyed) {
-        stream.close();
-        return false;
-      }
-      try {
-        res.write(chunk);
-        return true;
-      } catch {
-        // benign-catch: broken pipe or closed socket tears down SSE stream cleanly
-        stream.close();
-        return false;
-      }
-    };
+    const runtime = this.createStreamRuntime(
+      res,
+      requestId,
+      { code: session.code, role: "host" },
+      clientIp,
+    );
+    const { stream, isClosed, writeRaw } = runtime;
 
     const dispatchHostEvent = (event: RoomEvent): void => {
-      if (closed) return;
+      if (isClosed()) return;
       switch (event.type) {
         case "inbox_message": {
           if (event.message.seq <= lastInboxSeq) return;
@@ -370,25 +512,18 @@ export class RoomStreamManager {
     };
 
     // Subscribe BEFORE reading catch-up state so no events are missed during connect
-    unsubscribe = this.getEventBus().subscribe(session.code, (event) => {
-      if (closed) return;
-      if (buffering) {
-        bufferedEvents.push(event);
-        return;
-      }
-      dispatchHostEvent(event);
-    });
+    runtime.setUnsubscribe(
+      this.getEventBus().subscribe(session.code, (event) => {
+        if (isClosed()) return;
+        if (buffering) {
+          bufferedEvents.push(event);
+          return;
+        }
+        dispatchHostEvent(event);
+      }),
+    );
 
-    const slot = this.getOrCreateSlot(session.code);
-    const previousHost = slot.host;
-    slot.host = stream;
-    this.activeStreams.add(stream);
-    if (previousHost && previousHost !== stream) {
-      previousHost.close();
-    }
-
-    res.on("close", onDisconnect);
-    res.on("error", onDisconnect);
+    runtime.activate();
 
     let catchUp: Awaited<ReturnType<typeof loadHostStreamCatchUp>>;
     try {
@@ -403,7 +538,7 @@ export class RoomStreamManager {
       return;
     }
 
-    if (closed) return;
+    if (isClosed()) return;
 
     this.openSseResponse(res, requestId, applySecurityHeaders);
     if (!writeRaw(formatSseFrame("connected", { ok: true, role: "host" }))) {
@@ -439,85 +574,38 @@ export class RoomStreamManager {
     }
 
     buffering = false;
-    while (bufferedEvents.length > 0 && !closed) {
+    while (bufferedEvents.length > 0 && !isClosed()) {
       const next = bufferedEvents.shift();
       if (next) {
         dispatchHostEvent(next);
       }
     }
 
-    if (closed) return;
-
-    keepaliveTimer = setInterval(() => {
-      writeRaw(": keepalive\n\n");
-    }, this.keepaliveIntervalMs);
-    keepaliveTimer.unref?.();
+    runtime.startKeepalive();
   }
 
   private async openClientStream(
     res: ServerResponse,
     session: AuthenticatedClientStreamSession,
     requestId: string,
+    clientIp: string,
     applySecurityHeaders: (res: ServerResponse) => void,
   ): Promise<void> {
-    let closed = false;
-    let keepaliveTimer: ReturnType<typeof setInterval> | null = null;
-    let unsubscribe: (() => void) | null = null;
     let buffering = true;
     const bufferedEvents: RoomEvent[] = [];
     let lastOutboxSeq = session.afterSeq;
     let lastSentVersion: number | null = session.sinceVersion;
     let lastReactionSeq = session.afterReactionSeq;
-
-    const stream: ActiveRoomStream = {
-      code: session.code,
-      role: "client",
-      senderId: session.senderId,
-      close: () => {
-        if (closed) return;
-        closed = true;
-        if (keepaliveTimer !== null) {
-          clearInterval(keepaliveTimer);
-          keepaliveTimer = null;
-        }
-        if (unsubscribe !== null) {
-          unsubscribe();
-          unsubscribe = null;
-        }
-        this.unregisterStream(stream);
-        res.off("close", onDisconnect);
-        res.off("error", onDisconnect);
-        if (!res.writableEnded && !res.destroyed) {
-          try {
-            res.end();
-          } catch {
-            // benign-catch: ignore end errors on already-closed SSE socket
-          }
-        }
-      },
-    };
-
-    const onDisconnect = (): void => {
-      stream.close();
-    };
-
-    const writeRaw = (chunk: string): boolean => {
-      if (closed || res.writableEnded || res.destroyed) {
-        stream.close();
-        return false;
-      }
-      try {
-        res.write(chunk);
-        return true;
-      } catch {
-        // benign-catch: broken pipe or closed socket tears down SSE stream cleanly
-        stream.close();
-        return false;
-      }
-    };
+    const runtime = this.createStreamRuntime(
+      res,
+      requestId,
+      { code: session.code, role: "client", senderId: session.senderId },
+      clientIp,
+    );
+    const { stream, isClosed, writeRaw } = runtime;
 
     const dispatchClientEvent = (event: RoomEvent): void => {
-      if (closed) return;
+      if (isClosed()) return;
       switch (event.type) {
         case "outbox_message": {
           if (event.targetSenderId !== session.senderId) return;
@@ -577,7 +665,7 @@ export class RoomStreamManager {
           if (event.targetSenderId === session.senderId) {
             void claimHostPromotionForStream(session.code, session.senderId)
               .then((hostPromotion) => {
-                if (closed || !hostPromotion) return;
+                if (isClosed() || !hostPromotion) return;
                 writeRaw(formatSseFrame("host_promotion", { hostPromotion }));
                 stream.close();
               })
@@ -614,25 +702,18 @@ export class RoomStreamManager {
     };
 
     // Subscribe BEFORE reading catch-up state so no events are missed during connect
-    unsubscribe = this.getEventBus().subscribe(session.code, (event) => {
-      if (closed) return;
-      if (buffering) {
-        bufferedEvents.push(event);
-        return;
-      }
-      dispatchClientEvent(event);
-    });
+    runtime.setUnsubscribe(
+      this.getEventBus().subscribe(session.code, (event) => {
+        if (isClosed()) return;
+        if (buffering) {
+          bufferedEvents.push(event);
+          return;
+        }
+        dispatchClientEvent(event);
+      }),
+    );
 
-    const slot = this.getOrCreateSlot(session.code);
-    const previousClient = slot.clients.get(session.senderId);
-    slot.clients.set(session.senderId, stream);
-    this.activeStreams.add(stream);
-    if (previousClient && previousClient !== stream) {
-      previousClient.close();
-    }
-
-    res.on("close", onDisconnect);
-    res.on("error", onDisconnect);
+    runtime.activate();
 
     let catchUp: Awaited<ReturnType<typeof loadClientStreamCatchUp>>;
     try {
@@ -647,7 +728,7 @@ export class RoomStreamManager {
       return;
     }
 
-    if (closed) return;
+    if (isClosed()) return;
 
     this.openSseResponse(res, requestId, applySecurityHeaders);
     if (!writeRaw(formatSseFrame("connected", { ok: true, role: "client" }))) {
@@ -701,18 +782,13 @@ export class RoomStreamManager {
     }
 
     buffering = false;
-    while (bufferedEvents.length > 0 && !closed) {
+    while (bufferedEvents.length > 0 && !isClosed()) {
       const next = bufferedEvents.shift();
       if (next) {
         dispatchClientEvent(next);
       }
     }
 
-    if (closed) return;
-
-    keepaliveTimer = setInterval(() => {
-      writeRaw(": keepalive\n\n");
-    }, this.keepaliveIntervalMs);
-    keepaliveTimer.unref?.();
+    runtime.startKeepalive();
   }
 }
