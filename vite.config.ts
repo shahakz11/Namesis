@@ -15,6 +15,7 @@ import {
   buildCountryWorkboxRuntimeCaching,
   COUNTRY_DATASET_LIST,
   type CountryDatasetManifestEntry,
+  computeLazyAssetsCacheMaxEntries,
   type InsightsSourceCompression,
 } from "./src/data/countryDatasetManifest.ts";
 import {
@@ -907,13 +908,13 @@ function offlinePackManifestPlugin(): Plugin {
       });
 
       const swOfflinePackScript = [
-        "// Purge legacy duplicate offline-pack, v1 dataset, and Google Fonts cache buckets when a new service worker activates.",
+        "// Purge legacy duplicate offline-pack, superseded per-country dataset/insights, and Google Fonts cache buckets when a new service worker activates.",
         'self.addEventListener("activate", (event) => {',
         "  event.waitUntil(",
         "    caches.keys().then((cacheNames) =>",
         "      Promise.all(",
         "        cacheNames",
-        `          .filter((name) => name.startsWith(${JSON.stringify(OFFLINE_PACK_CACHE_PREFIX)}) || /^namesis-names-db-[a-z0-9-]+-v1$/.test(name) || name === "namesis-name-insights-shards-v1" || name === "namesis-google-fonts-stylesheets-v1" || name === "namesis-google-fonts-webfonts-v1")`,
+        `          .filter((name) => name.startsWith(${JSON.stringify(OFFLINE_PACK_CACHE_PREFIX)}) || /^namesis-names-db-[a-z0-9-]+-v[12]$/.test(name) || /^namesis-name-insights-[a-z0-9-]+-v1$/.test(name) || name === "namesis-google-fonts-stylesheets-v1" || name === "namesis-google-fonts-webfonts-v1")`,
         "          .map((name) => caches.delete(name)),",
         "      ),",
         "    ),",
@@ -1067,7 +1068,7 @@ export default defineConfig({
               options: {
                 cacheName: "namesis-lazy-assets-v1",
                 expiration: {
-                  maxEntries: 160,
+                  maxEntries: computeLazyAssetsCacheMaxEntries(COUNTRY_DATASET_LIST),
                   maxAgeSeconds: 2_592_000,
                 },
                 cacheableResponse: {

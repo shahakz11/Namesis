@@ -23,10 +23,13 @@ import {
   buildCountryWorkboxRuntimeCaching,
   COUNTRY_DATASET_LIST,
   type CountryDatasetManifestEntry,
+  computeDatasetCacheMaxEntries,
+  computeInsightsCacheMaxEntries,
+  computeLazyAssetsCacheMaxEntries,
   DATASET_CACHE_VERSION,
-  getCountryDatasetCacheName,
-  getCountryInsightsShardCacheName,
   INSIGHTS_CACHE_VERSION,
+  SHARED_DATASET_CACHE_NAME,
+  SHARED_INSIGHTS_CACHE_NAME,
 } from "../src/data/countryDatasetManifest.js";
 import { getDefaultProductionBuildFixture } from "./viteBuildFixtures.ts";
 
@@ -254,83 +257,84 @@ describe("PWA service worker build output and precache manifest", () => {
     expect(manifestRoute).toMatch(/maxEntries:\s*1\b/);
     expect(manifestRoute).toMatch(/statuses:\s*\[0,\s*200\]/);
 
-    // Bounded per-country runtime caching rules for demographic shards (no shared cross-country bucket)
+    // Consolidated shared runtime caching rule for demographic shards (1 shared versioned bucket, 100% shard capacity)
     expect(
       routeSegments.some((entry) => entry.includes('"namesis-name-insights-shards-v1"')),
       "Legacy shared namesis-name-insights-shards-v1 route must not be registered",
     ).toBe(false);
     for (const entry of COUNTRY_DATASET_LIST) {
-      const cacheName = getCountryInsightsShardCacheName(entry.code);
-      expect(cacheName).toBe(`namesis-name-insights-${entry.slug}-${INSIGHTS_CACHE_VERSION}`);
-      const shardRoute = findRouteSegment(cacheName);
-      const shardRegex = extractRouteRegex(shardRoute);
-      const paddedZero = "0".repeat(entry.insights.shardCount > 100 ? 3 : 2);
       expect(
-        shardRegex.test(`/assets/name-insights-${entry.slug}-shard-${paddedZero}-abc.json`),
-      ).toBe(true);
-      for (const other of COUNTRY_DATASET_LIST) {
-        if (other.code === entry.code) continue;
-        expect(
-          shardRegex.test(`/assets/name-insights-${other.slug}-shard-00-abc.json`),
-          `Expected ${cacheName} route not to match ${other.slug} shards`,
-        ).toBe(false);
-      }
-      const expectedMaxEntries = Math.min(128, Math.max(64, entry.insights.shardCount));
-      expect(shardRoute).toMatch(/CacheFirst/);
-      expect(shardRoute).toMatch(new RegExp(`maxEntries:\\s*${expectedMaxEntries}\\b`));
-      expect(shardRoute).toMatch(/maxAgeSeconds:\s*2592e3|maxAgeSeconds:\s*2592000\b/);
-      expect(shardRoute).toMatch(/statuses:\s*\[0,\s*200\]/);
+        routeSegments.some((seg) => seg.includes(`"namesis-name-insights-${entry.slug}-v1"`)),
+        `Superseded per-country insights route for ${entry.slug} must not be registered`,
+      ).toBe(false);
+      expect(
+        routeSegments.some((seg) => seg.includes(`"namesis-names-db-${entry.slug}-v2"`)),
+        `Superseded per-country dataset route for ${entry.slug} must not be registered`,
+      ).toBe(false);
     }
 
-    // Bounded runtime caching rule for optional US dataset (.js loader + .bin data asset)
-    const usDatasetRoute = findRouteSegment(getCountryDatasetCacheName("US"));
-    expect(usDatasetRoute).toContain(`namesis-names-db-us-${DATASET_CACHE_VERSION}`);
-    expect(usDatasetRoute).toMatch(/names-db-us-/);
-    expect(usDatasetRoute).toMatch(/bin/);
-    const usRouteRegex = extractRouteRegex(usDatasetRoute);
-    expect(usRouteRegex.test(`/assets/${usBinFiles[0]}`)).toBe(true);
-    expect(usRouteRegex.test("/assets/names-db-us-abc123.js")).toBe(true);
-    expect(usRouteRegex.test("/assets/names-db-uk-abc123.js")).toBe(false);
-    expect(usRouteRegex.test("/assets/names-db-uk-def456.bin")).toBe(false);
-    expect(usDatasetRoute).toMatch(/CacheFirst/);
-    expect(usDatasetRoute).toMatch(/maxEntries:\s*2\b/);
-    expect(usDatasetRoute).toMatch(/maxAgeSeconds:\s*2592e3|maxAgeSeconds:\s*2592000\b/);
-    expect(usDatasetRoute).toMatch(/statuses:\s*\[0,\s*200\]/);
+    expect(SHARED_INSIGHTS_CACHE_NAME).toBe(`namesis-name-insights-${INSIGHTS_CACHE_VERSION}`);
+    const sharedInsightsRoute = findRouteSegment(SHARED_INSIGHTS_CACHE_NAME);
+    const sharedInsightsRegex = extractRouteRegex(sharedInsightsRoute);
+    const expectedInsightsMaxEntries = computeInsightsCacheMaxEntries(COUNTRY_DATASET_LIST);
+    for (const entry of COUNTRY_DATASET_LIST) {
+      const paddedZero = "0".repeat(entry.insights.shardCount > 99 ? 3 : 2);
+      expect(
+        sharedInsightsRegex.test(
+          `/assets/name-insights-${entry.slug}-shard-${paddedZero}-abc.json`,
+        ),
+      ).toBe(true);
+    }
+    expect(sharedInsightsRegex.test("/assets/name-insights-unknown-shard-00-abc.json")).toBe(false);
+    expect(sharedInsightsRoute).toMatch(/CacheFirst/);
+    expect(sharedInsightsRoute).toMatch(
+      new RegExp(`maxEntries:\\s*${expectedInsightsMaxEntries}\\b`),
+    );
+    expect(sharedInsightsRoute).toMatch(/maxAgeSeconds:\s*2592e3|maxAgeSeconds:\s*2592000\b/);
+    expect(sharedInsightsRoute).toMatch(/statuses:\s*\[0,\s*200\]/);
 
-    // Bounded runtime caching rule for Israeli CBS dataset (.js loader + .bin data asset)
-    const ilDatasetRoute = findRouteSegment(getCountryDatasetCacheName("IL"));
-    expect(ilDatasetRoute).toContain(`namesis-names-db-il-${DATASET_CACHE_VERSION}`);
-    const ilRouteRegex = extractRouteRegex(ilDatasetRoute);
-    expect(ilRouteRegex.test("/assets/names-db-abc123.js")).toBe(true);
-    expect(ilRouteRegex.test(`/assets/${ilBinFiles[0]}`)).toBe(true);
-    expect(ilRouteRegex.test("/assets/names-db-us-abc123.js")).toBe(false);
-    expect(ilRouteRegex.test(`/assets/${usBinFiles[0]}`)).toBe(false);
-    expect(ilRouteRegex.test("/assets/names-db-uk-def456.bin")).toBe(false);
-    expect(ilRouteRegex.test("/assets/names-db-ca-def456.bin")).toBe(false);
-    expect(ilDatasetRoute).toMatch(/CacheFirst/);
-    expect(ilDatasetRoute).toMatch(/maxEntries:\s*2\b/);
-    expect(ilDatasetRoute).toMatch(/maxAgeSeconds:\s*2592e3|maxAgeSeconds:\s*2592000\b/);
-    expect(ilDatasetRoute).toMatch(/statuses:\s*\[0,\s*200\]/);
+    // Consolidated shared runtime caching rule for all country datasets (.js loaders + .bin data assets)
+    expect(SHARED_DATASET_CACHE_NAME).toBe(`namesis-names-db-${DATASET_CACHE_VERSION}`);
+    const sharedDatasetRoute = findRouteSegment(SHARED_DATASET_CACHE_NAME);
+    const sharedDatasetRegex = extractRouteRegex(sharedDatasetRoute);
+    const expectedDatasetMaxEntries = computeDatasetCacheMaxEntries(COUNTRY_DATASET_LIST);
+    expect(sharedDatasetRegex.test("/assets/names-db-abc123.js")).toBe(true);
+    expect(sharedDatasetRegex.test(`/assets/${ilBinFiles[0]}`)).toBe(true);
+    expect(sharedDatasetRegex.test("/assets/names-db-us-abc123.js")).toBe(true);
+    expect(sharedDatasetRegex.test(`/assets/${usBinFiles[0]}`)).toBe(true);
+    expect(sharedDatasetRegex.test("/assets/names-db-gb-abc123.js")).toBe(true);
+    expect(sharedDatasetRegex.test("/assets/names-db-gb-def456.bin")).toBe(true);
+    expect(sharedDatasetRegex.test("/assets/names-db-fr-abc123.js")).toBe(true);
+    expect(sharedDatasetRegex.test("/assets/names-db-ca-def456.bin")).toBe(true);
+    expect(sharedDatasetRegex.test("/assets/names-db-ie-def456.bin")).toBe(true);
+    expect(sharedDatasetRegex.test("/assets/lobby-abc123.js")).toBe(false);
+    expect(sharedDatasetRoute).toMatch(/CacheFirst/);
+    expect(sharedDatasetRoute).toMatch(
+      new RegExp(`maxEntries:\\s*${expectedDatasetMaxEntries}\\b`),
+    );
+    expect(sharedDatasetRoute).toMatch(/maxAgeSeconds:\s*2592e3|maxAgeSeconds:\s*2592000\b/);
+    expect(sharedDatasetRoute).toMatch(/statuses:\s*\[0,\s*200\]/);
 
     // Bounded runtime caching rule for hashed lazy scripts, stylesheets, and self-hosted woff2 fonts
     const lazyAssetsRoute = findRouteSegment("namesis-lazy-assets-v1");
     const lazyAssetsRegex = extractRouteRegex(lazyAssetsRoute);
+    const expectedLazyMaxEntries = computeLazyAssetsCacheMaxEntries(COUNTRY_DATASET_LIST);
     expect(lazyAssetsRegex.test("/assets/lobby-abc123.js")).toBe(true);
     expect(lazyAssetsRegex.test("/assets/theme-abc123.css")).toBe(true);
     expect(lazyAssetsRegex.test("/assets/rubik-latin-400-normal-abc123.woff2")).toBe(true);
     expect(lazyAssetsRegex.test("/assets/rubik-hebrew-700-normal-abc123.woff2")).toBe(true);
     expect(lazyAssetsRegex.test("/assets/name-insights-il-shard-0-abc.json")).toBe(false);
     expect(lazyAssetsRoute).toMatch(/CacheFirst/);
-    expect(lazyAssetsRoute).toMatch(/maxEntries:\s*160\b/);
+    expect(lazyAssetsRoute).toMatch(new RegExp(`maxEntries:\\s*${expectedLazyMaxEntries}\\b`));
     expect(lazyAssetsRoute).toMatch(/maxAgeSeconds:\s*2592e3|maxAgeSeconds:\s*2592000\b/);
     expect(lazyAssetsRoute).toMatch(/statuses:\s*\[0,\s*200\]/);
 
-    // Dedicated dataset caches must precede the generic lazy assets route
-    const usRouteIdx = routeSegments.indexOf(usDatasetRoute);
-    const ilRouteIdx = routeSegments.indexOf(ilDatasetRoute);
+    // Dedicated insights and dataset caches must precede the generic lazy assets route
+    const insightsRouteIdx = routeSegments.indexOf(sharedInsightsRoute);
+    const datasetRouteIdx = routeSegments.indexOf(sharedDatasetRoute);
     const lazyRouteIdx = routeSegments.indexOf(lazyAssetsRoute);
-    expect(usRouteIdx).toBeLessThan(lazyRouteIdx);
-    expect(ilRouteIdx).toBeLessThan(lazyRouteIdx);
+    expect(insightsRouteIdx).toBeLessThan(lazyRouteIdx);
+    expect(datasetRouteIdx).toBeLessThan(lazyRouteIdx);
 
     // Bounded runtime caching rule for PWA icons
     const pwaIconsRoute = findRouteSegment("namesis-pwa-icons-v1");
@@ -357,7 +361,7 @@ describe("PWA service worker build output and precache manifest", () => {
     expect(swSource).toContain("clientsClaim");
     expect(swSource).toContain('importScripts("/sw-offline-pack.js")');
 
-    // Legacy duplicate offline-pack and Google Fonts cache cleanup script emitted alongside sw.js
+    // Legacy duplicate offline-pack, superseded per-country dataset/insights, and Google Fonts cache cleanup script emitted alongside sw.js
     const swOfflinePackPath = join(buildDir, "sw-offline-pack.js");
     expect(existsSync(swOfflinePackPath)).toBe(true);
     const swOfflinePackSource = readFileSync(swOfflinePackPath, "utf8");
@@ -366,6 +370,67 @@ describe("PWA service worker build output and precache manifest", () => {
     expect(swOfflinePackSource).toContain("namesis-google-fonts-stylesheets-v1");
     expect(swOfflinePackSource).toContain("namesis-google-fonts-webfonts-v1");
     expect(swOfflinePackSource).toContain("caches.delete");
+
+    // Execute the emitted activate listener against a mock CacheStorage to verify superseded per-country caches are purged while active shared caches remain
+    let activateHandler:
+      | ((event: { waitUntil: (promise: Promise<unknown>) => void }) => void)
+      | null = null;
+    const mockSelf = {
+      addEventListener: (
+        type: string,
+        listener: (event: { waitUntil: (promise: Promise<unknown>) => void }) => void,
+      ) => {
+        if (type === "activate") {
+          activateHandler = listener;
+        }
+      },
+    };
+    const simulatedCaches = new Set<string>([
+      SHARED_DATASET_CACHE_NAME,
+      SHARED_INSIGHTS_CACHE_NAME,
+      "namesis-lazy-assets-v1",
+      "namesis-offline-manifest-v1",
+      "namesis-privacy-page-v1",
+      "namesis-pwa-icons-v1",
+      "workbox-precache-v2-https://namesis.app/",
+      "namesis-offline-pack-v1",
+      "namesis-names-db-il-v1",
+      "namesis-names-db-us-v1",
+      "namesis-names-db-il-v2",
+      "namesis-names-db-us-v2",
+      "namesis-names-db-gb-v2",
+      "namesis-name-insights-shards-v1",
+      "namesis-name-insights-il-v1",
+      "namesis-name-insights-us-v1",
+      "namesis-name-insights-gb-v1",
+      "namesis-google-fonts-stylesheets-v1",
+      "namesis-google-fonts-webfonts-v1",
+    ]);
+    const mockCaches = {
+      keys: async () => [...simulatedCaches],
+      delete: async (name: string) => simulatedCaches.delete(name),
+    };
+    const runCleanupScript = new Function("self", "caches", swOfflinePackSource);
+    runCleanupScript(mockSelf, mockCaches);
+    expect(activateHandler).not.toBeNull();
+    let cleanupPromise: Promise<unknown> = Promise.resolve();
+    activateHandler!({
+      waitUntil: (promise) => {
+        cleanupPromise = promise;
+      },
+    });
+    await cleanupPromise;
+    expect([...simulatedCaches].sort()).toEqual(
+      [
+        SHARED_DATASET_CACHE_NAME,
+        SHARED_INSIGHTS_CACHE_NAME,
+        "namesis-lazy-assets-v1",
+        "namesis-offline-manifest-v1",
+        "namesis-privacy-page-v1",
+        "namesis-pwa-icons-v1",
+        "workbox-precache-v2-https://namesis.app/",
+      ].sort(),
+    );
 
     // Build-time offline-pack.json manifest completeness and strict exclusions
     const offlinePackPath = join(buildDir, "offline-pack.json");
@@ -579,86 +644,61 @@ describe("PWA service worker build output and precache manifest", () => {
     expect(globIgnores).toContain("**/names-db-au-*.js");
     expect(globIgnores).not.toContain("**/names-db-au-*.bin");
 
-    // 4. Workbox runtimeCaching routes each country to its own CacheFirst bucket with bounded capacity and zero collisions
+    // 4. Workbox runtimeCaching consolidates all country datasets into 1 shared CacheFirst bucket with dynamic capacity
     const runtimeRules = buildCountryWorkboxRuntimeCaching(syntheticDatasets);
-    expect(runtimeRules).toHaveLength(8);
-    const ilRule = runtimeRules.find((r) => r.options.cacheName === "namesis-names-db-il-v2")!;
-    const usRule = runtimeRules.find((r) => r.options.cacheName === "namesis-names-db-us-v2")!;
-    const caRule = runtimeRules.find((r) => r.options.cacheName === "namesis-names-db-ca-v2")!;
-    const ieRule = runtimeRules.find((r) => r.options.cacheName === "namesis-names-db-ie-v2")!;
-    const ukRule = runtimeRules.find((r) => r.options.cacheName === "namesis-names-db-uk-v2")!;
-    const auRule = runtimeRules.find((r) => r.options.cacheName === "namesis-names-db-au-v2")!;
-    expect(ilRule.options.expiration.maxEntries).toBe(2);
-    expect(usRule.options.expiration.maxEntries).toBe(2);
-    expect(caRule.options.expiration.maxEntries).toBe(2);
-    expect(ieRule.options.expiration.maxEntries).toBe(2);
-    expect(ukRule.options.expiration.maxEntries).toBe(2);
-    expect(auRule.options.expiration.maxEntries).toBe(1);
+    expect(runtimeRules).toHaveLength(1);
+    const sharedDatasetRule = runtimeRules[0]!;
+    expect(sharedDatasetRule.options.cacheName).toBe(SHARED_DATASET_CACHE_NAME);
+    expect(sharedDatasetRule.options.expiration.maxEntries).toBe(15);
 
-    const resolveMatchingCache = (url: string): string[] =>
-      runtimeRules.filter((r) => r.urlPattern.test(url)).map((r) => r.options.cacheName);
+    for (const matchingUrl of [
+      "/assets/names-db-abc123.js",
+      "/assets/names-db-il-def456.bin",
+      "/assets/names-db-us-abc123.js",
+      "/assets/names-db-us-def456.bin",
+      "/assets/names-db-ca-abc123.js",
+      "/assets/names-db-ca-def456.bin",
+      "/assets/names-db-ie-abc123.js",
+      "/assets/names-db-ie-def456.bin",
+      "/assets/names-db-uk-abc123.js",
+      "/assets/names-db-uk-def456.bin",
+      "/assets/names-db-au-abc123.js",
+    ]) {
+      expect(
+        sharedDatasetRule.urlPattern.test(matchingUrl),
+        `Expected shared dataset route to match ${matchingUrl}`,
+      ).toBe(true);
+    }
+    expect(sharedDatasetRule.urlPattern.test("/assets/names-db-au-def456.bin")).toBe(false);
+    expect(sharedDatasetRule.urlPattern.test("/assets/lobby-abc123.js")).toBe(false);
 
-    expect(resolveMatchingCache("/assets/names-db-abc123.js")).toEqual(["namesis-names-db-il-v2"]);
-    expect(resolveMatchingCache("/assets/names-db-il-def456.bin")).toEqual([
-      "namesis-names-db-il-v2",
-    ]);
-    expect(resolveMatchingCache("/assets/names-db-us-abc123.js")).toEqual([
-      "namesis-names-db-us-v2",
-    ]);
-    expect(resolveMatchingCache("/assets/names-db-us-def456.bin")).toEqual([
-      "namesis-names-db-us-v2",
-    ]);
-    expect(resolveMatchingCache("/assets/names-db-ca-abc123.js")).toEqual([
-      "namesis-names-db-ca-v2",
-    ]);
-    expect(resolveMatchingCache("/assets/names-db-ca-def456.bin")).toEqual([
-      "namesis-names-db-ca-v2",
-    ]);
-    expect(resolveMatchingCache("/assets/names-db-ie-abc123.js")).toEqual([
-      "namesis-names-db-ie-v2",
-    ]);
-    expect(resolveMatchingCache("/assets/names-db-ie-def456.bin")).toEqual([
-      "namesis-names-db-ie-v2",
-    ]);
-    expect(resolveMatchingCache("/assets/names-db-uk-abc123.js")).toEqual([
-      "namesis-names-db-uk-v2",
-    ]);
-    expect(resolveMatchingCache("/assets/names-db-uk-def456.bin")).toEqual([
-      "namesis-names-db-uk-v2",
-    ]);
-    expect(resolveMatchingCache("/assets/names-db-au-abc123.js")).toEqual([
-      "namesis-names-db-au-v2",
-    ]);
-
-    // 5. Workbox insights runtimeCaching routes each country's demographic shards to its own isolated cache
+    // 5. Workbox insights runtimeCaching consolidates all demographic shards into 1 shared CacheFirst bucket sized for 100% of shards
     const insightsRules = buildCountryInsightsWorkboxRuntimeCaching(syntheticDatasets);
-    expect(insightsRules).toHaveLength(8);
-    const resolveMatchingInsightsCache = (url: string): string[] =>
-      insightsRules.filter((r) => r.urlPattern.test(url)).map((r) => r.options.cacheName);
-    expect(resolveMatchingInsightsCache("/assets/name-insights-il-shard-00-abc.json")).toEqual([
-      "namesis-name-insights-il-v1",
-    ]);
-    expect(resolveMatchingInsightsCache("/assets/name-insights-us-shard-000-abc.json")).toEqual([
-      "namesis-name-insights-us-v1",
-    ]);
-    expect(resolveMatchingInsightsCache("/assets/name-insights-ca-shard-00-abc.json")).toEqual([
-      "namesis-name-insights-ca-v1",
-    ]);
-    expect(resolveMatchingInsightsCache("/assets/name-insights-ie-shard-00-abc.json")).toEqual([
-      "namesis-name-insights-ie-v1",
-    ]);
-    expect(resolveMatchingInsightsCache("/assets/name-insights-uk-shard-000-abc.json")).toEqual([
-      "namesis-name-insights-uk-v1",
-    ]);
-    expect(resolveMatchingInsightsCache("/assets/name-insights-au-shard-00-abc.json")).toEqual([
-      "namesis-name-insights-au-v1",
-    ]);
-    // Non-IL .js and .bin assets must never collide with the IL cache rule
-    expect(ilRule.urlPattern.test("/assets/names-db-uk-abc123.js")).toBe(false);
-    expect(ilRule.urlPattern.test("/assets/names-db-uk-def456.bin")).toBe(false);
-    expect(ilRule.urlPattern.test("/assets/names-db-ca-abc123.js")).toBe(false);
-    expect(ilRule.urlPattern.test("/assets/names-db-ie-abc123.js")).toBe(false);
-    expect(ilRule.urlPattern.test("/assets/names-db-au-abc123.js")).toBe(false);
+    expect(insightsRules).toHaveLength(1);
+    const sharedInsightsRule = insightsRules[0]!;
+    expect(sharedInsightsRule.options.cacheName).toBe(SHARED_INSIGHTS_CACHE_NAME);
+    expect(sharedInsightsRule.options.expiration.maxEntries).toBe(
+      computeInsightsCacheMaxEntries(syntheticDatasets),
+    );
+    for (const matchingShardUrl of [
+      "/assets/name-insights-il-shard-00-abc.json",
+      "/assets/name-insights-us-shard-000-abc.json",
+      "/assets/name-insights-ca-shard-00-abc.json",
+      "/assets/name-insights-ie-shard-00-abc.json",
+      "/assets/name-insights-uk-shard-000-abc.json",
+      "/assets/name-insights-au-shard-00-abc.json",
+    ]) {
+      expect(
+        sharedInsightsRule.urlPattern.test(matchingShardUrl),
+        `Expected shared insights route to match ${matchingShardUrl}`,
+      ).toBe(true);
+    }
+    expect(sharedInsightsRule.urlPattern.test("/assets/name-insights-zz-shard-00-abc.json")).toBe(
+      false,
+    );
+    expect(buildCountryWorkboxRuntimeCaching([])).toEqual([]);
+    expect(buildCountryInsightsWorkboxRuntimeCaching([])).toEqual([]);
+    expect(computeLazyAssetsCacheMaxEntries(syntheticDatasets)).toBe(128 + 8 * 8);
   });
 });
 

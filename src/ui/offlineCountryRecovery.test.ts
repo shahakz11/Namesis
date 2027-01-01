@@ -1,11 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { getCountryBootMeta } from "@/data/countryBootMeta";
-import { getCountryDatasetCacheName } from "@/data/countryDatasetManifest";
+import { SHARED_DATASET_CACHE_NAME } from "@/data/countryDatasetManifest";
 import { __resetLoadedNamesDbForTests, registerLoadedNamesDb } from "@/data/namesStore";
 import { setLocale, t } from "@/i18n";
 import { mountNamesisApp } from "./app";
 import { databaseLoader } from "./loaders/engineLoaders";
-import { OFFLINE_PACK_MANIFEST_URL, US_NAMES_DB_CACHE_NAME } from "./shell/offlinePack";
+import { OFFLINE_PACK_MANIFEST_URL } from "./shell/offlinePack";
 
 vi.mock("qrcode", () => ({
   default: { toDataURL: vi.fn(async () => "data:image/png;base64,") },
@@ -120,7 +120,7 @@ function seedCompleteIlPack(buckets: Map<string, Map<string, Response>>): void {
     ]),
   );
   buckets.set(
-    getCountryDatasetCacheName("IL"),
+    SHARED_DATASET_CACHE_NAME,
     new Map<string, Response>([["/assets/names-db-abc.js", new Response("ok", { status: 200 })]]),
   );
 }
@@ -224,16 +224,12 @@ describe("app.ts per-country offline readiness refresh & one-tap IL recovery", (
     }
   });
 
-  it("shows US as ready offline when namesis-names-db-us-v1 has both chunk and binary assets", async () => {
+  it("shows US as ready offline when shared dataset cache has both US chunk and binary assets", async () => {
     const { storage, buckets } = createFakeCacheStorage();
     seedCompleteIlPack(buckets);
-    buckets.set(
-      US_NAMES_DB_CACHE_NAME,
-      new Map([
-        ["/assets/names-db-us-abc123.js", new Response("export {}", { status: 200 })],
-        ["/assets/names-db-us-def456.bin", new Response("bin", { status: 200 })],
-      ]),
-    );
+    const datasetBucket = buckets.get(SHARED_DATASET_CACHE_NAME)!;
+    datasetBucket.set("/assets/names-db-us-abc123.js", new Response("export {}", { status: 200 }));
+    datasetBucket.set("/assets/names-db-us-def456.bin", new Response("bin", { status: 200 }));
     Object.defineProperty(globalThis, "caches", { configurable: true, value: storage });
     setNavigatorOnLine(false);
 
@@ -373,10 +369,9 @@ describe("app.ts per-country offline readiness refresh & one-tap IL recovery", (
       for (const country of ["GB", "FR"] as const) {
         const { storage, buckets } = createFakeCacheStorage();
         seedCompleteIlPack(buckets);
-        // Remove IL dataset cache and add complete US dataset cache
-        buckets.delete(getCountryDatasetCacheName("IL"));
+        // Replace IL dataset entries with complete US dataset entries in the shared dataset cache
         buckets.set(
-          US_NAMES_DB_CACHE_NAME,
+          SHARED_DATASET_CACHE_NAME,
           new Map([
             ["/assets/names-db-us-abc123.js", new Response("export {}", { status: 200 })],
             ["/assets/names-db-us-def456.bin", new Response("bin", { status: 200 })],
