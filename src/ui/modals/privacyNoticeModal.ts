@@ -15,10 +15,13 @@ import { clearTelemetryBuffers, isBrowserPrivacySignalEnabled } from "@/telemetr
 import { el, icon } from "../dom";
 import type { ModalHandle } from "../exitConfirmDialog";
 import { createAccessibleDialog } from "./dialog";
+import { createLocalDataErasureSection } from "./localDataErasureControl";
 import { createModalRoundTimerSubbar, type ModalRoundTimerSource } from "./roundTimerSubbar";
 
 interface PrivacyNoticeModalOptions {
   roundTimer?: ModalRoundTimerSource;
+  onOpenBackup?: () => void;
+  onReload?: () => void;
   onClose?: () => void;
 }
 
@@ -222,6 +225,19 @@ export function openPrivacyNoticeModal(
     ),
   );
 
+  const erasureSection = createLocalDataErasureSection({
+    idPrefix: "privacy",
+    onExportBackup: options?.onOpenBackup
+      ? () => {
+          const openBackup = options.onOpenBackup;
+          handle.close();
+          openBackup?.();
+        }
+      : undefined,
+    onReload: options?.onReload,
+  });
+  erasureSection.element.classList.add("mt-3");
+
   const standaloneLink = el(
     "a",
     {
@@ -238,7 +254,15 @@ export function openPrivacyNoticeModal(
     icon(ExternalLink, "w-4 h-4 shrink-0"),
   );
 
-  const body = el("div", {}, intro, telemetryControlCard, sectionList, standaloneLink);
+  const body = el(
+    "div",
+    {},
+    intro,
+    telemetryControlCard,
+    sectionList,
+    erasureSection.element,
+    standaloneLink,
+  );
 
   let handle!: ModalHandle;
   const closeBtn = el("button", {

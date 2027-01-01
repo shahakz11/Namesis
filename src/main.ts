@@ -7,6 +7,7 @@ import {
   setLocale,
   type UiLocale,
 } from "@/i18n";
+import { PRELOAD_RELOAD_STORAGE_KEY, UI_LANG_STORAGE_KEY } from "@/network/storageKeys";
 import {
   classifyErrorKind,
   initDiagnosticTelemetryDeferred,
@@ -186,7 +187,7 @@ function scheduleDeferredServiceWorkerRegistration(
   };
 }
 
-export const PRELOAD_RELOAD_STORAGE_KEY = "namesis_vite_preload_reload_at";
+export { PRELOAD_RELOAD_STORAGE_KEY };
 export const PRELOAD_RELOAD_COOLDOWN_MS = 15_000;
 
 const SVG_NS = "http://www.w3.org/2000/svg";
@@ -343,8 +344,6 @@ export function isBenignRuntimeError(info: {
 
   return BENIGN_ERROR_PATTERNS.some((pattern) => pattern.test(message));
 }
-
-const UI_LANG_STORAGE_KEY = "namesis_ui_lang_v1";
 
 const RECOVERY_COPY = {
   he: {

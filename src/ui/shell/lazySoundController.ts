@@ -14,6 +14,11 @@ import type {
   SoundStateChangeListener,
 } from "@/audio";
 import { resolveAudioContextCtor } from "@/audio/contextCtor";
+import {
+  AUDIO_MUSIC_VOLUME_STORAGE_KEY,
+  AUDIO_MUTE_STORAGE_KEY,
+  AUDIO_SFX_VOLUME_STORAGE_KEY,
+} from "@/network/storageKeys";
 import type { AudioCue } from "@/types";
 import { audioLoader } from "../loaders/engineLoaders";
 
@@ -98,18 +103,20 @@ function createDeferredSoundController(): DeferredSoundInternals {
   };
   let muted = false;
   try {
-    muted = typeof localStorage !== "undefined" && localStorage.getItem("namesis_muted") === "true";
+    muted =
+      typeof localStorage !== "undefined" &&
+      localStorage.getItem(AUDIO_MUTE_STORAGE_KEY) === "true";
   } catch {
     // benign-catch: localStorage unavailable in restricted/private browsing
     muted = false;
   }
-  let sfxVolume = readVol("namesis_sfx_volume", 0.8);
-  let musicVolume = readVol("namesis_music_volume", isReducedMotion() ? 0 : 0.35);
+  let sfxVolume = readVol(AUDIO_SFX_VOLUME_STORAGE_KEY, 0.8);
+  let musicVolume = readVol(AUDIO_MUSIC_VOLUME_STORAGE_KEY, isReducedMotion() ? 0 : 0.35);
   let desiredTrack: MusicTrack = null;
   const persistMute = (next: boolean): void => {
     try {
       if (typeof localStorage !== "undefined") {
-        localStorage.setItem("namesis_muted", String(next));
+        localStorage.setItem(AUDIO_MUTE_STORAGE_KEY, String(next));
       }
     } catch {
       // benign-catch: ignore storage quota or private-browsing errors
@@ -328,7 +335,7 @@ function createDeferredSoundController(): DeferredSoundInternals {
       if (controller) {
         controller.setSfxVolume(sfxVolume);
       } else {
-        persistVol("namesis_sfx_volume", sfxVolume);
+        persistVol(AUDIO_SFX_VOLUME_STORAGE_KEY, sfxVolume);
       }
     },
     getMusicVolume: () => (controller ? controller.getMusicVolume() : musicVolume),
@@ -337,7 +344,7 @@ function createDeferredSoundController(): DeferredSoundInternals {
       if (controller) {
         controller.setMusicVolume(musicVolume);
       } else {
-        persistVol("namesis_music_volume", musicVolume);
+        persistVol(AUDIO_MUSIC_VOLUME_STORAGE_KEY, musicVolume);
       }
     },
     setMusicTrack: (track: MusicTrack) => {

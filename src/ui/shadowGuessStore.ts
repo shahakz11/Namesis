@@ -5,7 +5,7 @@
  * `database.ts` or `scoring.ts` into the initial bundle or input chunk.
  */
 
-const SHADOW_GUESS_STORAGE_KEY = "namesis_shadow_guess_v1";
+import { SHADOW_GUESS_STORAGE_KEY } from "@/network/storageKeys";
 
 interface StoredShadowGuess {
   roomCode: string;
