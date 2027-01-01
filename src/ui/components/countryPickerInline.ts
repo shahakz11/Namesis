@@ -21,7 +21,7 @@ export interface InlineCountryPickerOptions<TCode extends string = GameCountry> 
   countries: readonly CountryPickerOption<TCode>[];
   selected: TCode;
   variant: CountryPickerVariant;
-  datasetAttr: "homeCountry" | "lobbyCountry";
+  datasetAttr: "homeCountry" | "lobbyCountry" | "explorerCountry";
   buttonIdPrefix: string;
   onChange: (code: TCode) => void;
   containerClass?: string;
