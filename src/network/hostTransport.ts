@@ -76,7 +76,11 @@ import {
   buildRelayPollFailedPayload,
   createRelayPollController,
   createTransportDiagnosticEmitter,
+  hasIceStateSnapshot,
+  hasPeerConnectionGetStats,
   pruneAcknowledgedRelayIds,
+  readPeerConnectionIceSnapshot,
+  readSelectedCandidatePairSummary,
   resolveTransportOptions,
   sanitizeDiagnosticCode,
   teardownBroadcastChannel,
@@ -545,6 +549,7 @@ export function createHostTransport(
               "send_failed",
             ),
             reconnectCount: hostReconnectAttempts,
+            ...readPeerConnectionIceSnapshot(conn),
           });
         }
       }
@@ -572,6 +577,7 @@ export function createHostTransport(
             "send_failed",
           ),
           reconnectCount: hostReconnectAttempts,
+          ...readPeerConnectionIceSnapshot(conn),
         });
       }
       return false;
@@ -2739,9 +2745,30 @@ export function createHostTransport(
     unauthenticatedConns.add(conn);
     startHandshakeTimer(conn);
 
+    let candidatePairCaptured = false;
+    const captureCandidatePair = (): void => {
+      if (candidatePairCaptured || disposed) return;
+      candidatePairCaptured = true;
+      if (!hasPeerConnectionGetStats(conn)) return;
+      void readSelectedCandidatePairSummary(conn)
+        .then((summary) => {
+          if (!summary || disposed) return;
+          emitDiagnostic({
+            kind: "ice_candidate_pair",
+            mode: "peer",
+            ...summary,
+            ...readPeerConnectionIceSnapshot(conn),
+          });
+        })
+        .catch(() => {
+          // benign-catch: one-shot host ICE stats capture must never disrupt peer setup
+        });
+    };
+
     // Flush any queued JOIN_ACK / SYNC_ROOM if client data arrived before host's `open` settled
     conn.on("open", () => {
       flushPendingPeerMessages(conn);
+      captureCandidatePair();
     });
 
     // IMPORTANT (Audit #6 P0-7 & P1-9):
@@ -2793,6 +2820,19 @@ export function createHostTransport(
     });
 
     conn.on("close", () => {
+      if (!disposed && (connToPlayerId.has(conn) || unauthenticatedConns.has(conn))) {
+        const iceSnapshot = readPeerConnectionIceSnapshot(conn);
+        if (hasIceStateSnapshot(iceSnapshot)) {
+          emitDiagnostic({
+            kind: "peer_error",
+            mode: "peer",
+            source: "connection",
+            peerErrorType: "connection_closed",
+            reconnectCount: hostReconnectAttempts,
+            ...iceSnapshot,
+          });
+        }
+      }
       handlePeerConnectionDrop(conn);
     });
 
@@ -2803,9 +2843,14 @@ export function createHostTransport(
         source: "connection",
         peerErrorType: sanitizeDiagnosticCode(err?.type),
         reconnectCount: hostReconnectAttempts,
+        ...readPeerConnectionIceSnapshot(conn),
       });
       handlePeerConnectionDrop(conn);
     });
+
+    if (conn.open) {
+      captureCandidatePair();
+    }
   }
 
   function openBroadcastChannel(): void {
@@ -2970,6 +3015,14 @@ export function createHostTransport(
     peer.on("disconnected", () => {
       if (disposed || activePeer !== peer) return;
       peerReady = false;
+      emitDiagnostic({
+        kind: "signaling_disconnected",
+        mode: "peer",
+        peerDestroyed: peer.destroyed === true,
+        dataChannelOpen: playerIdToConn.size > 0,
+        relayActive,
+        reconnectCount: hostReconnectAttempts,
+      });
       if (peer.destroyed) {
         if (!relayActive) {
           emitDiagnostic({

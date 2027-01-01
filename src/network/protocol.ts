@@ -110,6 +110,32 @@ type TransportErrorStage =
   | "peer_init"
   | "peer_signaling_reconnect";
 
+export type IceConnectionStateValue =
+  "new" | "checking" | "connected" | "completed" | "failed" | "disconnected" | "closed";
+
+export type IceGatheringStateValue = "new" | "gathering" | "complete";
+
+export type PeerConnectionStateValue =
+  "new" | "connecting" | "connected" | "disconnected" | "failed" | "closed";
+
+export type SignalingStateValue =
+  | "stable"
+  | "have-local-offer"
+  | "have-remote-offer"
+  | "have-local-pranswer"
+  | "have-remote-pranswer"
+  | "closed";
+
+export type IceCandidateTypeValue = "host" | "srflx" | "prflx" | "relay";
+export type IceCandidateProtocolValue = "udp" | "tcp";
+
+export interface IceStateSnapshot {
+  readonly iceConnectionState?: IceConnectionStateValue;
+  readonly iceGatheringState?: IceGatheringStateValue;
+  readonly connectionState?: PeerConnectionStateValue;
+  readonly signalingState?: SignalingStateValue;
+}
+
 export interface HostPromotionPayload {
   readonly hostToken: string;
   readonly hostEpoch: number;
@@ -165,13 +191,14 @@ export type TransportDiagnosticEvent =
       readonly rttMs?: number;
       readonly requestId?: string;
     })
-  | (TransportDiagnosticBase & {
-      readonly kind: "peer_error";
-      readonly source: "peer" | "connection";
-      readonly peerErrorType: string;
-      readonly reconnectCount?: number;
-      readonly terminal?: boolean;
-    })
+  | (TransportDiagnosticBase &
+      IceStateSnapshot & {
+        readonly kind: "peer_error";
+        readonly source: "peer" | "connection";
+        readonly peerErrorType: string;
+        readonly reconnectCount?: number;
+        readonly terminal?: boolean;
+      })
   | (TransportDiagnosticBase & {
       readonly kind: "join_rejected";
       readonly errorCode?: string;
@@ -192,11 +219,12 @@ export type TransportDiagnosticEvent =
       readonly httpStatus?: number;
       readonly rttMs?: number;
     })
-  | (TransportDiagnosticBase & {
-      readonly kind: "connect_timeout";
-      readonly timeoutMs: number;
-      readonly reconnectCount: number;
-    })
+  | (TransportDiagnosticBase &
+      IceStateSnapshot & {
+        readonly kind: "connect_timeout";
+        readonly timeoutMs: number;
+        readonly reconnectCount: number;
+      })
   | (TransportDiagnosticBase & {
       readonly kind: "reconnect_attempt";
       readonly attempt: number;
@@ -204,16 +232,32 @@ export type TransportDiagnosticEvent =
       readonly delayMs: number;
       readonly manual?: boolean;
     })
-  | (TransportDiagnosticBase & {
-      readonly kind: "offline";
-      readonly reason: TransportOfflineReason;
-      readonly reconnectCount?: number;
-      readonly peerErrorType?: string;
-      readonly httpStatus?: number;
-      readonly errorCode?: string;
-      readonly rttMs?: number;
-      readonly requestId?: string;
-    })
+  | (TransportDiagnosticBase &
+      IceStateSnapshot & {
+        readonly kind: "offline";
+        readonly reason: TransportOfflineReason;
+        readonly reconnectCount?: number;
+        readonly peerErrorType?: string;
+        readonly httpStatus?: number;
+        readonly errorCode?: string;
+        readonly rttMs?: number;
+        readonly requestId?: string;
+      })
+  | (TransportDiagnosticBase &
+      IceStateSnapshot & {
+        readonly kind: "signaling_disconnected";
+        readonly peerDestroyed?: boolean;
+        readonly dataChannelOpen?: boolean;
+        readonly relayActive?: boolean;
+        readonly reconnectCount?: number;
+      })
+  | (TransportDiagnosticBase &
+      IceStateSnapshot & {
+        readonly kind: "ice_candidate_pair";
+        readonly localCandidateType?: IceCandidateTypeValue;
+        readonly remoteCandidateType?: IceCandidateTypeValue;
+        readonly candidateProtocol?: IceCandidateProtocolValue;
+      })
   | (TransportDiagnosticBase & {
       readonly kind: "transport_error";
       readonly failureStage: TransportErrorStage;
@@ -405,9 +449,20 @@ export interface PeerErrorLike {
   message?: string;
 }
 
+export interface PeerConnectionLike {
+  readonly iceConnectionState?: string;
+  readonly iceGatheringState?: string;
+  readonly connectionState?: string;
+  readonly signalingState?: string;
+  addEventListener?(type: string, listener: () => void): void;
+  removeEventListener?(type: string, listener: () => void): void;
+  getStats?(): Promise<unknown>;
+}
+
 export interface DataConnectionLike {
   readonly peer?: string;
   readonly open: boolean;
+  readonly peerConnection?: PeerConnectionLike | null;
   send(data: unknown): void;
   close(): void;
   on(event: "open", cb: () => void): unknown;

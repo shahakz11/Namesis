@@ -55,6 +55,7 @@ import {
   DEFAULT_RELAY_HANDSHAKE_FAST_WINDOW_MS,
   DEFAULT_RELAY_HANDSHAKE_POLL_INTERVAL_MS,
   type HostPromotionPayload,
+  type IceStateSnapshot,
   isValidBroadcastEnvelope,
   MAX_CLIENT_RECONNECT_ATTEMPTS,
   MAX_PEER_UNAVAILABLE_RETRIES,
@@ -73,10 +74,14 @@ import {
   buildRelayPollFailedPayload,
   createRelayPollController,
   createTransportDiagnosticEmitter,
+  hasPeerConnectionGetStats,
   pruneAcknowledgedRelayIds,
+  readPeerConnectionIceSnapshot,
+  readSelectedCandidatePairSummary,
   rememberBoundedId,
   resolveTransportOptions,
   sanitizeDiagnosticCode,
+  sanitizeIceStateSnapshot,
   teardownBroadcastChannel,
   trackRelayMessageId,
 } from "./transportHelpers";
@@ -279,7 +284,7 @@ export function createClientTransport(
   });
   const emitDiagnostic = diagnostics.emit;
 
-  interface DisconnectDiagnosticMeta {
+  interface DisconnectDiagnosticMeta extends IceStateSnapshot {
     mode?: TransportMode;
     offlineReason?: TransportOfflineReason;
     peerErrorType?: string;
@@ -304,6 +309,7 @@ export function createClientTransport(
       errorCode: meta?.errorCode,
       rttMs: meta?.rttMs,
       requestId: meta?.requestId,
+      ...sanitizeIceStateSnapshot(meta),
     });
   }
 
@@ -852,6 +858,12 @@ export function createClientTransport(
     const wasRelay = relayMode || lastTransportMode === "relay";
     const disconnectMode: TransportMode =
       meta?.mode ?? (wasLocalTab ? "local" : wasRelay ? "relay" : "peer");
+    const iceSnapshot: IceStateSnapshot =
+      disconnectMode === "peer"
+        ? { ...readPeerConnectionIceSnapshot(activeConn), ...sanitizeIceStateSnapshot(meta) }
+        : {};
+    const enrichedMeta: DisconnectDiagnosticMeta | undefined =
+      meta || Object.keys(iceSnapshot).length > 0 ? { ...meta, ...iceSnapshot } : undefined;
 
     connectTimer = clearTimer(connectTimer);
     stopHeartbeat();
@@ -861,12 +873,12 @@ export function createClientTransport(
     lastSyncUpdatedAt = -1;
 
     if (wasLocalTab) {
-      enterTerminalOffline("room_closed", { ...meta, mode: "local" });
+      enterTerminalOffline("room_closed", { ...enrichedMeta, mode: "local" });
       return;
     }
 
     if (!hasJoinedOnce) {
-      emitOfflineDiagnostic("connection_lost", disconnectMode, meta);
+      emitOfflineDiagnostic("connection_lost", disconnectMode, enrichedMeta);
       relayMode = false;
       relayClientToken = null;
       setStatus("offline");
@@ -892,6 +904,7 @@ export function createClientTransport(
           source: "connection",
           peerErrorType: meta.errorCode,
           reconnectCount: reconnectAttempts,
+          ...iceSnapshot,
         });
       }
       emitDiagnostic({
@@ -922,7 +935,7 @@ export function createClientTransport(
       return;
     }
 
-    enterTerminalOffline("connection_lost", { ...meta, mode: disconnectMode });
+    enterTerminalOffline("connection_lost", { ...enrichedMeta, mode: disconnectMode });
   }
 
   function handleHostMessage(raw: unknown): void {
@@ -1106,15 +1119,17 @@ export function createClientTransport(
       if (currentStatus === "ready") return;
 
       const mode = getCurrentTransportMode();
+      const iceSnapshot = mode === "peer" ? readPeerConnectionIceSnapshot(activeConn) : {};
       emitDiagnostic({
         kind: "connect_timeout",
         mode,
         timeoutMs: connectTimeoutMs,
         reconnectCount: reconnectAttempts,
+        ...iceSnapshot,
       });
 
       if (hasJoinedOnce && !localTabMode) {
-        handleUnexpectedDisconnect({ mode });
+        handleUnexpectedDisconnect({ mode, ...iceSnapshot });
         return;
       }
 
@@ -1123,6 +1138,7 @@ export function createClientTransport(
         mode,
         reason: "connect_timeout",
         reconnectCount: reconnectAttempts,
+        ...iceSnapshot,
       });
       closePeerResources();
       closeBroadcastChannel(false);
@@ -1164,9 +1180,30 @@ export function createClientTransport(
       activeConn = conn;
 
       let handshakeSent = false;
+      let candidatePairCaptured = false;
+      const captureCandidatePair = (): void => {
+        if (candidatePairCaptured || disposed || activeConn !== conn) return;
+        candidatePairCaptured = true;
+        if (!hasPeerConnectionGetStats(conn)) return;
+        void readSelectedCandidatePairSummary(conn)
+          .then((summary) => {
+            if (!summary || disposed || activeConn !== conn) return;
+            emitDiagnostic({
+              kind: "ice_candidate_pair",
+              mode: "peer",
+              ...summary,
+              ...readPeerConnectionIceSnapshot(conn),
+            });
+          })
+          .catch(() => {
+            // benign-catch: one-shot client ICE stats capture must never disrupt connection setup
+          });
+      };
+
       const sendHandshake = (): void => {
         if (handshakeSent || disposed || activeConn !== conn) return;
         handshakeSent = true;
+        captureCandidatePair();
         const msg = buildHandshakeMessage(useRejoin);
         if (!sendClientMessage(msg)) {
           connectTimer = clearTimer(connectTimer);
@@ -1194,14 +1231,16 @@ export function createClientTransport(
       conn.on("error", (err: PeerErrorLike) => {
         if (disposed || activeConn !== conn) return;
         const peerErrorType = sanitizeDiagnosticCode(err?.type);
+        const iceSnapshot = readPeerConnectionIceSnapshot(conn);
         emitDiagnostic({
           kind: "peer_error",
           mode: "peer",
           source: "connection",
           peerErrorType,
           reconnectCount: reconnectAttempts,
+          ...iceSnapshot,
         });
-        handleUnexpectedDisconnect({ mode: "peer", peerErrorType });
+        handleUnexpectedDisconnect({ mode: "peer", peerErrorType, ...iceSnapshot });
       });
 
       // Handle synchronously-open mock or pre-opened connection
@@ -1214,6 +1253,7 @@ export function createClientTransport(
       if (disposed || activePeer !== peer) return;
       const errType = err?.type ?? "";
       const peerErrorType = sanitizeDiagnosticCode(errType);
+      const iceSnapshot = readPeerConnectionIceSnapshot(activeConn);
 
       if (errType === "peer-unavailable" && !hasJoinedOnce) {
         if (peerUnavailableAttempts < maxPeerUnavailableRetries) {
@@ -1223,6 +1263,7 @@ export function createClientTransport(
             source: "peer",
             peerErrorType,
             reconnectCount: reconnectAttempts,
+            ...iceSnapshot,
           });
           peerUnavailableAttempts += 1;
           connectTimer = clearTimer(connectTimer);
@@ -1251,6 +1292,7 @@ export function createClientTransport(
           peerErrorType,
           reconnectCount: reconnectAttempts,
           terminal: true,
+          ...iceSnapshot,
         });
         connectTimer = clearTimer(connectTimer);
         closePeerResources();
@@ -1268,16 +1310,26 @@ export function createClientTransport(
         source: "peer",
         peerErrorType,
         reconnectCount: reconnectAttempts,
+        ...iceSnapshot,
       });
 
-      handleUnexpectedDisconnect({ mode: "peer", peerErrorType });
+      handleUnexpectedDisconnect({ mode: "peer", peerErrorType, ...iceSnapshot });
     });
 
     peer.on("disconnected", () => {
       if (disposed || activePeer !== peer) return;
+      const dataChannelOpen = hasJoinedOnce && activeConn?.open === true;
+      emitDiagnostic({
+        kind: "signaling_disconnected",
+        mode: "peer",
+        peerDestroyed: peer.destroyed === true,
+        dataChannelOpen,
+        reconnectCount: reconnectAttempts,
+        ...readPeerConnectionIceSnapshot(activeConn),
+      });
       // If the WebRTC DataChannel is already open & authenticated, do NOT kill the live
       // P2P session just because the PeerJS signaling WebSocket idled out; heartbeat monitors P2P.
-      if (hasJoinedOnce && activeConn?.open) {
+      if (dataChannelOpen) {
         return;
       }
       if (hasJoinedOnce) {

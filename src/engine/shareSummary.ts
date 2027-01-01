@@ -392,3 +392,173 @@ export function formatNameInsightsTrivia(
     fallbackText: text,
   };
 }
+
+interface DailyCareerShareSummaryInput {
+  played: number;
+  winRate: number;
+  currentStreak: number;
+  bestStreak: number;
+  bestScore: number;
+  averageScore?: number;
+}
+
+interface SoloCareerShareSummaryInput {
+  gamesPlayed: number;
+  wins: number;
+  currentStreak: number;
+  bestStreak?: number;
+  bestScore: number;
+  rarestName: { name: string; count: number } | null;
+}
+
+const MAX_CAREER_RAREST_NAME_CHARS = 32;
+
+function isolatePlainTextBidi(text: string): string {
+  return `\u2068${text}\u2069`;
+}
+
+function truncateCareerRarestName(rawName: string): string {
+  const trimmed = rawName.trim();
+  const chars = Array.from(trimmed);
+  if (chars.length <= MAX_CAREER_RAREST_NAME_CHARS) {
+    return trimmed;
+  }
+  return `${chars
+    .slice(0, MAX_CAREER_RAREST_NAME_CHARS - 1)
+    .join("")
+    .trimEnd()}…`;
+}
+
+/**
+ * Formats a spoiler-free, localized Daily Challenge lifetime career summary
+ * with canonical URL normalization (`CANONICAL_ORIGIN`, `country`, `locale`),
+ * staying within X's 280 weighted-character limit.
+ */
+export function formatDailyCareerShareSummary(
+  stats: DailyCareerShareSummaryInput,
+  calibration?: CountryCalibrationInput,
+  locale?: UiLocale,
+): string {
+  const cal = getCountryCalibration(calibration);
+  const resolvedLocale: UiLocale = locale ?? DEFAULT_UI_LOCALE;
+  const numberLocale = locale ? getNumberLocale(locale) : cal.locale;
+  const cleanShareUrl = normalizeShareUrl(CANONICAL_ORIGIN, {
+    country: cal.country,
+    locale,
+  });
+
+  const safePlayed = Math.max(0, Math.floor(stats.played));
+  const safeWinRate = Math.min(100, Math.max(0, Math.round(stats.winRate)));
+  const safeBestScore = Math.max(0, Math.floor(stats.bestScore));
+  const safeCurrentStreak = Math.max(0, Math.floor(stats.currentStreak));
+  const safeBestStreak = Math.max(0, Math.floor(stats.bestStreak));
+
+  const formattedPlayed = safePlayed.toLocaleString(numberLocale);
+  const formattedBestScore = safeBestScore.toLocaleString(numberLocale);
+
+  if (resolvedLocale === "en") {
+    const lines: string[] = [
+      "📅 Namesis — Daily Challenge Stats",
+      `📊 ${formattedPlayed} played • ${safeWinRate}% wins • 🏆 Best ${formattedBestScore} pts`,
+    ];
+
+    const hasStreak = safeCurrentStreak > 0 || safeBestStreak > 0;
+    if (safeCurrentStreak > 0) {
+      lines.push(`🔥 ${formatStreakLabel(safeCurrentStreak, "en", numberLocale)}`);
+    } else if (safeBestStreak > 0) {
+      lines.push(`🔥 Best: ${formatStreakLabel(safeBestStreak, "en", numberLocale)}`);
+    }
+
+    lines.push(
+      "",
+      hasStreak
+        ? "Think you can beat my streak? Play now:"
+        : "Think you can beat my stats? Play now:",
+      cleanShareUrl,
+    );
+    return lines.join("\n");
+  }
+
+  const lines: string[] = [
+    "📅 Namesis — סטטיסטיקת האתגר היומי",
+    `📊 ${formattedPlayed} משחקים • ${safeWinRate}% ניצחונות • 🏆 שיא ${formattedBestScore} נק׳`,
+  ];
+
+  if (safeCurrentStreak > 0) {
+    lines.push(`🔥 ${formatStreakLabel(safeCurrentStreak, "he", numberLocale)}`);
+  } else if (safeBestStreak > 0) {
+    lines.push(`🔥 שיא: ${formatStreakLabel(safeBestStreak, "he", numberLocale)}`);
+  }
+
+  lines.push("", "חושבים שתצליחו לעקוף אותי? שחקו עכשיו:", cleanShareUrl);
+  return lines.join("\n");
+}
+
+/**
+ * Formats a concise, bidi-safe, localized Solo lifetime career summary with
+ * personal best, win rate, active streak (when > 0), lifetime rarest name (when present),
+ * and canonical URL normalization (`CANONICAL_ORIGIN`, `country`, `locale`),
+ * staying within X's 280 weighted-character limit.
+ */
+export function formatSoloCareerShareSummary(
+  stats: SoloCareerShareSummaryInput,
+  calibration?: CountryCalibrationInput,
+  locale?: UiLocale,
+): string {
+  const cal = getCountryCalibration(calibration);
+  const resolvedLocale: UiLocale = locale ?? DEFAULT_UI_LOCALE;
+  const numberLocale = locale ? getNumberLocale(locale) : cal.locale;
+  const cleanShareUrl = normalizeShareUrl(CANONICAL_ORIGIN, {
+    country: cal.country,
+    locale,
+  });
+
+  const safeGamesPlayed = Math.max(0, Math.floor(stats.gamesPlayed));
+  const safeWins = Math.min(safeGamesPlayed, Math.max(0, Math.floor(stats.wins)));
+  const winRate = safeGamesPlayed > 0 ? Math.round((safeWins / safeGamesPlayed) * 100) : 0;
+  const safeBestScore = Math.max(0, Math.floor(stats.bestScore));
+  const safeCurrentStreak = Math.max(0, Math.floor(stats.currentStreak));
+
+  const formattedBestScore = safeBestScore.toLocaleString(numberLocale);
+  const rarestNameText = stats.rarestName?.name
+    ? truncateCareerRarestName(stats.rarestName.name)
+    : "";
+  const rarestCount =
+    stats.rarestName && Number.isFinite(stats.rarestName.count)
+      ? Math.max(0, Math.floor(stats.rarestName.count))
+      : 0;
+
+  if (resolvedLocale === "en") {
+    const metricsParts = [`⭐ Best ${formattedBestScore} pts`, `${winRate}% wins`];
+    if (safeCurrentStreak > 0) {
+      metricsParts.push(`🔥 ${formatStreakLabel(safeCurrentStreak, "en", numberLocale)}`);
+    }
+
+    const lines: string[] = ["🏆 Namesis — Solo Career Stats", metricsParts.join(" • ")];
+
+    if (rarestNameText && rarestCount > 0) {
+      const formattedCount = rarestCount.toLocaleString(numberLocale);
+      const onlyText = getCountryMeta(cal.country, "en").formatOnlyInCountry(formattedCount, "en");
+      lines.push(`💎 Rarest name: "${isolatePlainTextBidi(rarestNameText)}" (${onlyText})`);
+    }
+
+    lines.push("", "Think you can beat my record? Play now:", cleanShareUrl);
+    return lines.join("\n");
+  }
+
+  const metricsParts = [`⭐ שיא ${formattedBestScore} נק׳`, `${winRate}% ניצחונות`];
+  if (safeCurrentStreak > 0) {
+    metricsParts.push(`🔥 ${formatStreakLabel(safeCurrentStreak, "he", numberLocale)}`);
+  }
+
+  const lines: string[] = ["🏆 Namesis — סטטיסטיקת סולו", metricsParts.join(" • ")];
+
+  if (rarestNameText && rarestCount > 0) {
+    const formattedCount = rarestCount.toLocaleString(numberLocale);
+    const onlyText = getCountryMeta(cal.country, "he").formatOnlyInCountry(formattedCount, "he");
+    lines.push(`💎 השם הכי נדיר: "${isolatePlainTextBidi(rarestNameText)}" (${onlyText})`);
+  }
+
+  lines.push("", "חושבים שתצליחו לעקוף את השיא שלי? שחקו עכשיו:", cleanShareUrl);
+  return lines.join("\n");
+}
