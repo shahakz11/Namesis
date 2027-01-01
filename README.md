@@ -104,7 +104,7 @@ Namesis builds to a static Vite bundle (`dist/`) plus a standalone Node.js serve
 ### Deploy to Vercel
 
 1. Push this repository to GitHub, GitLab, or Bitbucket.
-2. Import the repository in [Vercel](https://vercel.com/new) — `vercel.json` is automatically detected (`npm run build:deploy` -> runs `npm test` before `npm run build` -> publishes `dist/`).
+2. Import the repository in [Vercel](https://vercel.com/new) — `vercel.json` is automatically detected (`npm run build:deploy` -> runs `npm test` before `npm run build` -> strips hidden `.map` files from `dist/` -> publishes `dist/`).
 3. Click **Deploy**.
 
 Or via CLI:
