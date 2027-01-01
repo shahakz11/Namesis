@@ -1,4 +1,11 @@
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
+import {
+  decodeFrontCodedBinaryNames,
+  decodeFrontCodedBinaryTable,
+  encodeFrontCodedBinary,
+} from "@/data/frontCode";
 import {
   NAMES_DB,
   NAMES_DB_COUNT,
@@ -6,6 +13,8 @@ import {
   UNISEX_NAMES,
   UNISEX_NAMES_COUNT,
 } from "@/data/namesDb";
+import rawIlNamesDb from "@/data/namesDbData.json";
+import { loadCountryNamesDataset, loadNamesTable } from "@/data/namesLoader";
 import { isValidHebrewName } from "@/engine/normalize";
 import { createRoomState, sanitizeRoomForPeer } from "@/engine/room";
 import {
@@ -54,6 +63,66 @@ describe("NAMES_DB & UNISEX_NAMES integrity", () => {
     for (const name of UNISEX_NAMES) {
       expect(NAMES_DB[name]).toBeGreaterThan(0);
     }
+  });
+
+  it("matches bundled src/data/namesDbData.bin byte-for-byte with namesDbData.json across all 19,734 Hebrew entries", async () => {
+    const binPath = resolve(import.meta.dirname, "namesDbData.bin");
+    const bundledBin = new Uint8Array(readFileSync(binPath));
+    const jsonEntries = Object.entries(rawIlNamesDb as Record<string, number>).sort(([a], [b]) =>
+      a < b ? -1 : a > b ? 1 : 0,
+    );
+
+    const frontCodedLines = new Array<string>(jsonEntries.length);
+    const counts = new Array<number>(jsonEntries.length);
+    let prev = "";
+    for (let i = 0; i < jsonEntries.length; i += 1) {
+      const entry = jsonEntries[i];
+      expect(entry).toBeDefined();
+      const [name, count] = entry!;
+      let prefixLen = 0;
+      const maxPrefix = Math.min(prev.length, name.length);
+      while (prefixLen < maxPrefix && prev.charCodeAt(prefixLen) === name.charCodeAt(prefixLen)) {
+        prefixLen += 1;
+      }
+      frontCodedLines[i] = `${prefixLen}${name.slice(prefixLen)}`;
+      counts[i] = count;
+      prev = name;
+    }
+
+    const reEncodedBin = encodeFrontCodedBinary({ n: frontCodedLines.join("\n"), c: counts });
+    expect(bundledBin.byteLength).toBe(reEncodedBin.byteLength);
+    expect(Buffer.from(bundledBin).equals(Buffer.from(reEncodedBin))).toBe(true);
+
+    const binaryTable = decodeFrontCodedBinaryTable(bundledBin);
+    expect(binaryTable.names.length).toBe(NAMES_DB_COUNT);
+    expect(binaryTable.counts.length).toBe(NAMES_DB_COUNT);
+    expect(Object.isFrozen(binaryTable)).toBe(true);
+    expect(Object.isFrozen(binaryTable.names)).toBe(true);
+
+    let mismatches = 0;
+    for (let i = 0; i < jsonEntries.length; i += 1) {
+      const [expectedName, expectedCount] = jsonEntries[i]!;
+      if (binaryTable.names[i] !== expectedName || binaryTable.counts[i] !== expectedCount) {
+        mismatches += 1;
+      }
+    }
+    expect(mismatches).toBe(0);
+
+    const binaryRecord = decodeFrontCodedBinaryNames(bundledBin);
+    expect(Object.keys(binaryRecord).length).toBe(NAMES_DB_COUNT);
+    expect(binaryRecord).toEqual(rawIlNamesDb);
+
+    const [loadedTable, loadedDataset] = await Promise.all([
+      loadNamesTable("IL"),
+      loadCountryNamesDataset("IL"),
+    ]);
+    expect(loadedDataset).toBe(loadedTable);
+    expect(Object.isFrozen(loadedTable)).toBe(true);
+    expect(Object.isFrozen(loadedTable.names)).toBe(true);
+    expect(loadedTable.names).toEqual(binaryTable.names);
+    expect(
+      Buffer.from(loadedTable.counts.buffer).equals(Buffer.from(binaryTable.counts.buffer)),
+    ).toBe(true);
   });
 });
 
