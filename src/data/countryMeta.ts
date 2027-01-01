@@ -53,6 +53,21 @@ export interface CountryMetadata {
   openConstraintDescription: string;
   finalizingBannerText: string;
   hasInsightsData: boolean;
+  defaultUiLocale: UiLocale;
+  hasSectors: boolean;
+  defaultYearRange: string;
+  insightsSourceLabel: string;
+  insightsShortSource: string;
+  formatInsightsTotal: (formattedCount: string, yearRange?: string) => string;
+  lobbyModePresets: Readonly<{
+    classicTier: string;
+    classicPreview: string;
+    spicyTier: string;
+    spicyPreview: string;
+    nonePreview: string;
+    customTier: string;
+    customPreview: string;
+  }>;
   insightsButtonLabel: string;
   formatInsightsButtonAriaLabel: (name: string) => string;
   roundInsightsSwitcherAriaLabel: string;
@@ -116,6 +131,31 @@ function buildCountryMeta(code: GameCountry, lang: UiLocale): CountryMetadata {
       return tr(ui.finalizingBannerKey);
     },
     hasInsightsData: insights.available,
+    defaultUiLocale: descriptor.shared.defaultLocale,
+    hasSectors: insights.hasSectors,
+    defaultYearRange: insights.yearRange,
+    get insightsSourceLabel() {
+      return tr(insights.sourceNameKey);
+    },
+    get insightsShortSource() {
+      return tr(insights.shortNameKey);
+    },
+    formatInsightsTotal: (formattedCount: string, yearRange?: string) =>
+      tr(insights.totalBadgeKey, {
+        count: formattedCount,
+        range: yearRange ?? insights.yearRange,
+      }),
+    get lobbyModePresets() {
+      return Object.freeze({
+        classicTier: tr(ui.lobbyModeKeys.classicTier),
+        classicPreview: tr(ui.lobbyModeKeys.classicPreview),
+        spicyTier: tr(ui.lobbyModeKeys.spicyTier),
+        spicyPreview: tr(ui.lobbyModeKeys.spicyPreview),
+        nonePreview: tr(ui.lobbyModeKeys.nonePreview),
+        customTier: tr(ui.lobbyModeKeys.customTier),
+        customPreview: tr(ui.lobbyModeKeys.customPreview),
+      });
+    },
     get insightsButtonLabel() {
       return tr(ui.insightsButtonKey);
     },

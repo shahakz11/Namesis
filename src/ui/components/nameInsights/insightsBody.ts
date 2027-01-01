@@ -84,8 +84,6 @@ export function buildNameInsightsBody(insights: NameInsights): HTMLElement {
     insights.country ??
     (insights.attribution?.metricKind === "births" ? birthsCountry : DEFAULT_COUNTRY_CODE);
   const insightsDescriptor = getCountryDescriptor(resolvedCountry).insights;
-  const isUs =
-    insights.attribution?.metricKind === "births" || insightsDescriptor.metricKind === "births";
   const locale = getLocale();
   const dir = getLocaleDir(locale);
   const yearRange =
@@ -94,6 +92,12 @@ export function buildNameInsightsBody(insights: NameInsights): HTMLElement {
       ? `${insights.decades[0]?.startYear}–${insights.decades[insights.decades.length - 1]?.endYear}`
       : insightsDescriptor.yearRange);
   const shortSource = `${t(insightsDescriptor.shortNameKey)} (${yearRange})`;
+  const totalBadgeText = t(insightsDescriptor.totalBadgeKey, {
+    count: formatNumber(insights.total),
+    range: yearRange,
+  });
+  const sourceAttributionText = t("iSrc", { source: shortSource });
+  const hasLatinShortSource = /[A-Za-z]/.test(shortSource);
 
   const genderTotal = insights.gender.male + insights.gender.female;
   const maleShare = formatSharePct(insights.gender.male, genderTotal);
@@ -114,17 +118,10 @@ export function buildNameInsightsBody(insights: NameInsights): HTMLElement {
         dataset: { insightsTotalBadge: "true" },
       },
       icon(Users, "w-3.5 h-3.5 text-emerald-300 shrink-0"),
-      isUs
-        ? el(
-            "span",
-            {},
-            ...renderTextWithLtrToken(
-              t("iTUs", { count: formatNumber(insights.total), range: yearRange }),
-              shortSource,
-            ),
-          )
+      hasLatinShortSource && totalBadgeText.includes(shortSource)
+        ? el("span", {}, ...renderTextWithLtrToken(totalBadgeText, shortSource))
         : el("span", {
-            text: t("iTIl", { count: formatNumber(insights.total) }),
+            text: totalBadgeText,
           }),
     ),
     insights.peakYear !== null
@@ -286,7 +283,13 @@ export function buildNameInsightsBody(insights: NameInsights): HTMLElement {
       : null;
 
   // Historical Popularity Chart Section (silently omitted when no decade data exists)
-  const trendChartEl = buildTrendChart(insights.decades, insights.name, isUs);
+  const fallbackStartYear = insightsDescriptor.decadeSpecs[0]?.startYear ?? 1949;
+  const fallbackEndYear =
+    insightsDescriptor.decadeSpecs[insightsDescriptor.decadeSpecs.length - 1]?.endYear ?? 2024;
+  const trendChartEl = buildTrendChart(insights.decades, insights.name, {
+    startYear: fallbackStartYear,
+    endYear: fallbackEndYear,
+  });
   const trendSection = trendChartEl
     ? el(
         "div",
@@ -302,19 +305,19 @@ export function buildNameInsightsBody(insights: NameInsights): HTMLElement {
               text: t("iTH", { range: yearRange }),
             }),
           ),
-          isUs
+          hasLatinShortSource
             ? el(
                 "span",
                 {
                   className: "text-[11px] font-semibold text-slate-400",
                   dataset: { insightsAttribution: "true" },
                 },
-                ...renderTextWithLtrToken(t("iSrc", { source: shortSource }), shortSource),
+                ...renderTextWithLtrToken(sourceAttributionText, shortSource),
               )
             : el("span", {
                 className: "text-[11px] font-semibold text-slate-400",
                 dataset: { insightsAttribution: "true" },
-                text: t("iSrc", { source: shortSource }),
+                text: sourceAttributionText,
               }),
         ),
         trendChartEl,
@@ -339,7 +342,7 @@ export function buildNameInsightsBody(insights: NameInsights): HTMLElement {
  * Renders the placeholder skeleton matching the insights body layout for loading,
  * error, and empty states.
  */
-export function buildSkeletonOutlines(isUs: boolean, animated: boolean): HTMLElement {
+export function buildSkeletonOutlines(hasSectors: boolean, animated: boolean): HTMLElement {
   return el(
     "div",
     {
@@ -372,10 +375,9 @@ export function buildSkeletonOutlines(isUs: boolean, animated: boolean): HTMLEle
         el("div", { className: "h-3 w-24 rounded bg-slate-700/45" }),
       ),
     ),
-    // Sector bar placeholder (IL only)
-    isUs
-      ? null
-      : el(
+    // Sector bar placeholder (only for countries with demographic sectors)
+    hasSectors
+      ? el(
           "div",
           { className: "space-y-2" },
           el("div", { className: "h-3 w-32 rounded bg-slate-700/55" }),
@@ -386,7 +388,8 @@ export function buildSkeletonOutlines(isUs: boolean, animated: boolean): HTMLEle
             el("div", { className: "h-6 w-28 rounded-full bg-slate-700/45" }),
             el("div", { className: "h-6 w-24 rounded-full bg-slate-700/40" }),
           ),
-        ),
+        )
+      : null,
     // 160px trend chart area placeholder
     el(
       "div",
@@ -405,7 +408,7 @@ export function buildSkeletonOutlines(isUs: boolean, animated: boolean): HTMLEle
 }
 
 function buildStateOverlay(
-  isUs: boolean,
+  hasSectors: boolean,
   dataset: Record<string, string>,
   ...cardChildren: (HTMLElement | null)[]
 ): HTMLElement {
@@ -417,7 +420,7 @@ function buildStateOverlay(
       attrs: { dir: getLocaleDir(), lang: getLocale() },
       dataset,
     },
-    buildSkeletonOutlines(isUs, false),
+    buildSkeletonOutlines(hasSectors, false),
     el(
       "div",
       {
@@ -430,13 +433,13 @@ function buildStateOverlay(
 }
 
 export function buildInsightsErrorState(options: {
-  isUs: boolean;
+  hasSectors: boolean;
   source: string;
   candidateName: string;
   offline: boolean;
   onRetry: () => void;
 }): { container: HTMLElement; retryBtn: HTMLButtonElement } {
-  const { isUs, source, candidateName, offline, onRetry } = options;
+  const { hasSectors, source, candidateName, offline, onRetry } = options;
   const retryBtn = el(
     "button",
     {
@@ -458,7 +461,7 @@ export function buildInsightsErrorState(options: {
     : { insightsError: "true" };
 
   const container = buildStateOverlay(
-    isUs,
+    hasSectors,
     errorDataset,
     el(
       "div",
@@ -484,14 +487,14 @@ export function buildInsightsErrorState(options: {
 }
 
 export function buildInsightsEmptyState(options: {
-  isUs: boolean;
+  hasSectors: boolean;
   source: string;
   candidateName: string;
   hasMultipleCandidates: boolean;
 }): HTMLElement {
-  const { isUs, source, candidateName, hasMultipleCandidates } = options;
+  const { hasSectors, source, candidateName, hasMultipleCandidates } = options;
   return buildStateOverlay(
-    isUs,
+    hasSectors,
     { insightsEmpty: "true", insightsNoData: "true" },
     el(
       "div",

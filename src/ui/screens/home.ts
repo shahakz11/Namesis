@@ -23,8 +23,12 @@ import {
   resolveGameCountry,
 } from "@/types";
 import { announcePolite } from "../announcer";
+import {
+  createInlineCountryPicker,
+  type InlineCountryPickerView,
+} from "../components/countryPickerInline";
 import { isIosInstallMode } from "../deferredPwaInstall";
-import { el, formatNumber, icon, renderCountryLabel, transferFocusIfContained } from "../dom";
+import { el, formatNumber, icon, transferFocusIfContained } from "../dom";
 import { dailyChallengeBannerLoader } from "../loaders/componentLoaders";
 import type { PwaInstallMode } from "../pwaInstall";
 import type { HomeJoinErrorField } from "../sessionTypes";
@@ -176,9 +180,7 @@ export function createHomeScreen(
     getFocusFallbacks,
     onSoloQuickPlay: callbacks.onSoloQuickPlay,
     onCreateHostRoom: callbacks.onCreateHostRoom,
-    onSwitchCountry: (code) => {
-      selectCountry(code);
-    },
+    onSwitchCountry: (code) => selectCountry(code),
     onResumeSoloCheckpoint: callbacks.onResumeSoloCheckpoint,
     onDiscardSoloCheckpoint: callbacks.onDiscardSoloCheckpoint,
   });
@@ -188,43 +190,19 @@ export function createHomeScreen(
   // Hero Header & Country Selector
   const defaultDbCount = initial.dbCount ?? NAMES_DB_COUNT;
 
-  const getBadgeText = (country: GameCountry): string => {
-    const desc = getCountryBootMeta(country);
-    const count = formatNumber(country === DEFAULT_COUNTRY_CODE ? defaultDbCount : desc.nameCount);
-    return t(desc.badgeKey, { count });
-  };
-
-  const getTaglineText = (country: GameCountry): string =>
-    t(getCountryBootMeta(country).taglineKey);
-
-  const getCountryShortText = (country: GameCountry): string =>
-    t(getCountryBootMeta(country).shortKey);
-
-  const heroBadgeText = el("span", {
-    id: "home-dataset-badge-text",
-    text: getBadgeText(activeCountry),
-  });
-
+  const heroBadgeText = el("span", { id: "home-dataset-badge-text" });
   const heroTagline = el("p", {
     id: "home-tagline",
     className: "text-slate-200 text-base sm:text-lg max-w-md mx-auto leading-relaxed",
-    text: getTaglineText(activeCountry),
   });
 
-  const countryButtons = new Map<GameCountry, HTMLButtonElement>();
-  const homeCountryPillClass = (selected: boolean): string =>
-    selected
-      ? "min-h-[44px] px-4 rounded-xl bg-amber-400 text-slate-950 font-black text-sm shadow transition inline-flex items-center justify-center gap-1.5"
-      : "min-h-[44px] px-4 rounded-xl text-slate-200 hover:text-white hover:bg-white/5 font-bold text-sm transition inline-flex items-center justify-center gap-1.5";
-
   const syncHomeCountryUi = (): void => {
-    heroBadgeText.textContent = getBadgeText(activeCountry);
-    heroTagline.textContent = getTaglineText(activeCountry);
-    for (const [code, btn] of countryButtons) {
-      const selected = code === activeCountry;
-      btn.className = homeCountryPillClass(selected);
-      btn.setAttribute("aria-pressed", String(selected));
-    }
+    const desc = getCountryBootMeta(activeCountry);
+    heroBadgeText.textContent = t(desc.badgeKey, {
+      count: formatNumber(activeCountry === DEFAULT_COUNTRY_CODE ? defaultDbCount : desc.nameCount),
+    });
+    heroTagline.textContent = t(desc.taglineKey);
+    countryPicker.setSelected(activeCountry);
   };
 
   const selectCountry = (code: GameCountry): void => {
@@ -233,42 +211,37 @@ export function createHomeScreen(
     syncHomeCountryUi();
     startCardView.setActiveCountry(code);
     callbacks.onCountryChange?.(code);
-    announcePolite(t("country.selectedAnnouncement", { country: getCountryShortText(code) }));
+    announcePolite(
+      t("country.selectedAnnouncement", { country: t(getCountryBootMeta(code).shortKey) }),
+    );
   };
 
-  const countrySelector = el(
-    "div",
-    {
-      id: "home-country-selector",
-      className:
-        "inline-flex items-center gap-1 p-1 rounded-2xl bg-slate-950/75 border border-white/15 shadow-inner",
-      attrs: { role: "group", "aria-label": t("country.selectorAria") },
-    },
-    ...GAME_COUNTRIES.map((code) => {
-      const selected = code === activeCountry;
-      const flag = getCountryBootMeta(code).flag;
-      const btn = el(
-        "button",
-        {
-          id: `btn-home-country-${code}`,
-          className: homeCountryPillClass(selected),
-          attrs: {
-            type: "button",
-            "aria-pressed": String(selected),
-          },
-          dataset: { homeCountry: code },
-          on: {
-            click: () => {
-              selectCountry(code);
-            },
-          },
-        },
-        renderCountryLabel({ flag, shortLabel: getCountryShortText(code) }),
-      );
-      countryButtons.set(code, btn);
-      return btn;
+  let disposed = false;
+  const countryPickerOptions = {
+    id: "home-country-selector",
+    ariaLabel: t("country.selectorAria"),
+    countries: GAME_COUNTRIES.map((code) => {
+      const m = getCountryBootMeta(code);
+      return { code, flag: m.flag, shortLabel: t(m.shortKey) };
     }),
-  );
+    selected: activeCountry,
+    variant: "home" as const,
+    datasetAttr: "homeCountry" as const,
+    buttonIdPrefix: "btn-home-country",
+    onChange: selectCountry,
+  };
+  let countryPicker: InlineCountryPickerView<GameCountry> =
+    createInlineCountryPicker(countryPickerOptions);
+  syncHomeCountryUi();
+  const countrySelector = countryPicker.element;
+  if (GAME_COUNTRIES.length >= 3) {
+    void import("../components/countryPicker").then(({ createCountryPicker }) => {
+      if (disposed) return;
+      const next = createCountryPicker({ ...countryPickerOptions, selected: activeCountry });
+      countryPicker.element.replaceWith(next.element);
+      countryPicker = next;
+    });
+  }
 
   const homeExploreNamesBtn = el(
     "button",
@@ -435,19 +408,6 @@ export function createHomeScreen(
     main.dataset.offline = String(isOffline);
   };
 
-  const setOffline = (offline: boolean): void => {
-    isOffline = offline;
-    syncOfflineState();
-  };
-
-  const setOfflinePackReady = (ready: boolean): void => {
-    startCardView.setOfflinePackReady(ready);
-  };
-
-  const setOfflinePackReadiness = (readiness: OfflinePackReadinessByCountry): void => {
-    startCardView.setOfflinePackReadiness(readiness);
-  };
-
   const setInstallMode = (mode: PwaInstallMode): void => {
     const visible = mode !== "none";
     if (!visible) {
@@ -475,14 +435,19 @@ export function createHomeScreen(
   return {
     element: main,
     updateJoinStatus: joinCardView.updateJoinStatus,
-    setOffline,
-    setOfflinePackReady,
-    setOfflinePackReadiness,
+    setOffline: (offline: boolean): void => {
+      isOffline = offline;
+      syncOfflineState();
+    },
+    setOfflinePackReady: startCardView.setOfflinePackReady,
+    setOfflinePackReadiness: startCardView.setOfflinePackReadiness,
     setInstallMode,
     clearResumeSession: resumeBannersView.clearResumeSession,
     clearDeepLink: joinCardView.clearDeepLink,
     focusPrimaryInput: joinCardView.focusPrimaryInput,
     dispose: () => {
+      disposed = true;
+      countryPicker.dispose?.();
       joinCardView.dispose();
       dailyCardView.dispose();
     },

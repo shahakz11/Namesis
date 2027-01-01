@@ -1,9 +1,8 @@
 /**
  * Idle background prefetch controller for deferred English i18n catalog and
- * optional US names dataset chunks.
+ * optional country names dataset chunks.
  */
 
-import { getCountryBootMeta } from "@/data/countryBootMeta";
 import { getLoadedNamesDb, getLoadedNamesTable } from "@/data/namesMeta";
 import { ensureDeferredEnglishCatalog, getLocale, isDeferredEnglishCatalogLoaded } from "@/i18n";
 import type { GameCountry } from "@/types";
@@ -15,14 +14,14 @@ interface IdlePrefetchDeps {
   getSelectedHomeCountry: () => GameCountry;
   isOnline: () => boolean;
   onOfflinePackReady?: (ready: boolean) => void;
-  onUsDatasetReady?: () => void;
+  onCountryDatasetReady?: (country: GameCountry) => void;
 }
 
 interface IdlePrefetchController {
   prefetchDeferredEnglishIfNeeded: () => void;
   scheduleDeferredEnglishIdlePrefetch: () => void;
-  scheduleUsDatasetIdlePrefetch: () => void;
-  cancelUsDatasetIdlePrefetch: () => void;
+  scheduleCountryDatasetIdlePrefetch: (country?: GameCountry) => void;
+  cancelCountryDatasetIdlePrefetch: () => void;
   scheduleAudioIdlePrefetch: () => void;
   cancelAudioIdlePrefetch: () => void;
   scheduleOfflinePackIdleWarm: () => void;
@@ -38,9 +37,25 @@ function isCountryDatasetLoaded(country: GameCountry): boolean {
   );
 }
 
+function scheduleIdleTask(run: () => void, idleTimeoutMs: number): () => void {
+  const ric = window.requestIdleCallback;
+  const cic = window.cancelIdleCallback;
+  if (typeof ric === "function" && typeof cic === "function") {
+    const idleId = ric(run, { timeout: idleTimeoutMs });
+    return () => {
+      cic(idleId);
+    };
+  }
+  const timerId = window.setTimeout(run, 1500);
+  return () => {
+    window.clearTimeout(timerId);
+  };
+}
+
 export function createIdlePrefetchController(deps: IdlePrefetchDeps): IdlePrefetchController {
   let deferredEnIdleCancel: (() => void) | null = null;
-  let usDatasetIdleCancel: (() => void) | null = null;
+  let countryDatasetIdleCancel: (() => void) | null = null;
+  let pendingDatasetCountry: GameCountry | null = null;
   let audioIdleCancel: (() => void) | null = null;
   let offlinePackIdleCancel: (() => void) | null = null;
   let offlinePackWarmInFlight = false;
@@ -56,11 +71,6 @@ export function createIdlePrefetchController(deps: IdlePrefetchDeps): IdlePrefet
     });
   };
 
-  const cancelDeferredEnglishIdlePrefetch = (): void => {
-    deferredEnIdleCancel?.();
-    deferredEnIdleCancel = null;
-  };
-
   const scheduleDeferredEnglishIdlePrefetch = (): void => {
     if (
       deps.isDisposed() ||
@@ -70,86 +80,53 @@ export function createIdlePrefetchController(deps: IdlePrefetchDeps): IdlePrefet
     ) {
       return;
     }
-    const run = (): void => {
+    deferredEnIdleCancel = scheduleIdleTask(() => {
       deferredEnIdleCancel = null;
-      if (deps.isDisposed()) return;
-      prefetchDeferredEnglishIfNeeded();
-    };
-    const ric = window.requestIdleCallback;
-    const cic = window.cancelIdleCallback;
-    if (typeof ric === "function" && typeof cic === "function") {
-      const idleId = ric(run, { timeout: 2500 });
-      deferredEnIdleCancel = () => {
-        cic(idleId);
-      };
-      return;
-    }
-    const timerId = window.setTimeout(run, 1500);
-    deferredEnIdleCancel = () => {
-      window.clearTimeout(timerId);
-    };
+      if (!deps.isDisposed()) prefetchDeferredEnglishIfNeeded();
+    }, 2500);
   };
 
-  const cancelUsDatasetIdlePrefetch = (): void => {
-    usDatasetIdleCancel?.();
-    usDatasetIdleCancel = null;
+  const canPrefetchOnline = (): boolean =>
+    !deps.isDisposed() && deps.isOnline() && !isSaveDataEnabled();
+
+  const cancelCountryDatasetIdlePrefetch = (): void => {
+    countryDatasetIdleCancel?.();
+    countryDatasetIdleCancel = null;
+    pendingDatasetCountry = null;
   };
 
-  const prefetchUsDatasetIfNeeded = (): void => {
-    const selectedCountry = deps.getSelectedHomeCountry();
-    if (
-      deps.isDisposed() ||
-      !getCountryBootMeta(selectedCountry).prefetch ||
-      !deps.isOnline() ||
-      isSaveDataEnabled() ||
-      isCountryDatasetLoaded(selectedCountry)
-    ) {
+  const prefetchCountryDatasetIfNeeded = (targetCountry: GameCountry): void => {
+    if (!canPrefetchOnline() || isCountryDatasetLoaded(targetCountry)) {
       return;
     }
     const cachedDbMod = databaseLoader.get();
     const loadPromise = cachedDbMod
-      ? cachedDbMod.loadNameDatabaseForCountry(selectedCountry)
-      : databaseLoader.load().then((dbMod) => dbMod.loadNameDatabaseForCountry(selectedCountry));
+      ? cachedDbMod.loadNameDatabaseForCountry(targetCountry)
+      : databaseLoader.load().then((dbMod) => dbMod.loadNameDatabaseForCountry(targetCountry));
     void loadPromise
       .then(() => {
-        if (deps.isDisposed()) return;
-        deps.onUsDatasetReady?.();
+        if (!deps.isDisposed()) deps.onCountryDatasetReady?.(targetCountry);
       })
       .catch(() => {
         // benign-catch: best-effort idle dataset prefetch; failed promises clear only that country for later retries
       });
   };
 
-  const scheduleUsDatasetIdlePrefetch = (): void => {
-    const selectedCountry = deps.getSelectedHomeCountry();
-    if (
-      deps.isDisposed() ||
-      usDatasetIdleCancel ||
-      !getCountryBootMeta(selectedCountry).prefetch ||
-      !deps.isOnline() ||
-      isSaveDataEnabled() ||
-      isCountryDatasetLoaded(selectedCountry)
-    ) {
+  const scheduleCountryDatasetIdlePrefetch = (country?: GameCountry): void => {
+    const targetCountry = country ?? deps.getSelectedHomeCountry();
+    if (countryDatasetIdleCancel) {
+      if (pendingDatasetCountry === targetCountry) return;
+      cancelCountryDatasetIdlePrefetch();
+    }
+    if (!canPrefetchOnline() || isCountryDatasetLoaded(targetCountry)) {
       return;
     }
-    const run = (): void => {
-      usDatasetIdleCancel = null;
-      if (deps.isDisposed()) return;
-      prefetchUsDatasetIfNeeded();
-    };
-    const ric = window.requestIdleCallback;
-    const cic = window.cancelIdleCallback;
-    if (typeof ric === "function" && typeof cic === "function") {
-      const idleId = ric(run, { timeout: 2500 });
-      usDatasetIdleCancel = () => {
-        cic(idleId);
-      };
-      return;
-    }
-    const timerId = window.setTimeout(run, 1500);
-    usDatasetIdleCancel = () => {
-      window.clearTimeout(timerId);
-    };
+    pendingDatasetCountry = targetCountry;
+    countryDatasetIdleCancel = scheduleIdleTask(() => {
+      countryDatasetIdleCancel = null;
+      pendingDatasetCountry = null;
+      prefetchCountryDatasetIfNeeded(targetCountry);
+    }, 2500);
   };
 
   const cancelAudioIdlePrefetch = (): void => {
@@ -158,40 +135,16 @@ export function createIdlePrefetchController(deps: IdlePrefetchDeps): IdlePrefet
   };
 
   const scheduleAudioIdlePrefetch = (): void => {
-    if (
-      deps.isDisposed() ||
-      audioIdleCancel ||
-      !deps.isOnline() ||
-      isSaveDataEnabled() ||
-      audioLoader.get() !== null
-    ) {
+    if (!canPrefetchOnline() || audioIdleCancel || audioLoader.get() !== null) {
       return;
     }
-    const run = (): void => {
+    audioIdleCancel = scheduleIdleTask(() => {
       audioIdleCancel = null;
-      if (
-        deps.isDisposed() ||
-        !deps.isOnline() ||
-        isSaveDataEnabled() ||
-        audioLoader.get() !== null
-      ) {
+      if (!canPrefetchOnline() || audioLoader.get() !== null) {
         return;
       }
       audioLoader.prefetch();
-    };
-    const ric = window.requestIdleCallback;
-    const cic = window.cancelIdleCallback;
-    if (typeof ric === "function" && typeof cic === "function") {
-      const idleId = ric(run, { timeout: 2500 });
-      audioIdleCancel = () => {
-        cic(idleId);
-      };
-      return;
-    }
-    const timerId = window.setTimeout(run, 1500);
-    audioIdleCancel = () => {
-      window.clearTimeout(timerId);
-    };
+    }, 2500);
   };
 
   const getOfflinePackContextKey = (): string => `${getLocale()}:${deps.getSelectedHomeCountry()}`;
@@ -204,10 +157,8 @@ export function createIdlePrefetchController(deps: IdlePrefetchDeps): IdlePrefet
   const scheduleOfflinePackIdleWarm = (): void => {
     const contextKey = getOfflinePackContextKey();
     if (
-      deps.isDisposed() ||
+      !canPrefetchOnline() ||
       warmedOfflinePackContexts.has(contextKey) ||
-      !deps.isOnline() ||
-      isSaveDataEnabled() ||
       typeof caches === "undefined"
     ) {
       return;
@@ -219,17 +170,15 @@ export function createIdlePrefetchController(deps: IdlePrefetchDeps): IdlePrefet
     if (offlinePackIdleCancel) {
       return;
     }
-    const run = (): void => {
+    offlinePackIdleCancel = scheduleIdleTask(() => {
       offlinePackIdleCancel = null;
       const activeLocale = getLocale();
       const activeCountry = deps.getSelectedHomeCountry();
       const runContextKey = `${activeLocale}:${activeCountry}`;
       if (
-        deps.isDisposed() ||
+        !canPrefetchOnline() ||
         offlinePackWarmInFlight ||
-        warmedOfflinePackContexts.has(runContextKey) ||
-        !deps.isOnline() ||
-        isSaveDataEnabled()
+        warmedOfflinePackContexts.has(runContextKey)
       ) {
         return;
       }
@@ -260,25 +209,13 @@ export function createIdlePrefetchController(deps: IdlePrefetchDeps): IdlePrefet
             scheduleOfflinePackIdleWarm();
           }
         });
-    };
-    const ric = window.requestIdleCallback;
-    const cic = window.cancelIdleCallback;
-    if (typeof ric === "function" && typeof cic === "function") {
-      const idleId = ric(run, { timeout: 3000 });
-      offlinePackIdleCancel = () => {
-        cic(idleId);
-      };
-      return;
-    }
-    const timerId = window.setTimeout(run, 1500);
-    offlinePackIdleCancel = () => {
-      window.clearTimeout(timerId);
-    };
+    }, 3000);
   };
 
   const dispose = (): void => {
-    cancelDeferredEnglishIdlePrefetch();
-    cancelUsDatasetIdlePrefetch();
+    deferredEnIdleCancel?.();
+    deferredEnIdleCancel = null;
+    cancelCountryDatasetIdlePrefetch();
     cancelAudioIdlePrefetch();
     cancelOfflinePackIdleWarm();
   };
@@ -286,8 +223,8 @@ export function createIdlePrefetchController(deps: IdlePrefetchDeps): IdlePrefet
   return {
     prefetchDeferredEnglishIfNeeded,
     scheduleDeferredEnglishIdlePrefetch,
-    scheduleUsDatasetIdlePrefetch,
-    cancelUsDatasetIdlePrefetch,
+    scheduleCountryDatasetIdlePrefetch,
+    cancelCountryDatasetIdlePrefetch,
     scheduleAudioIdlePrefetch,
     cancelAudioIdlePrefetch,
     scheduleOfflinePackIdleWarm,

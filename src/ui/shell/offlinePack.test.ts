@@ -534,11 +534,11 @@ describe("offlinePack background warming & readiness", () => {
     ).resolves.toEqual({ IL: false, US: false });
   });
 
-  it("warms US dataset via idlePrefetch when online with Save-Data off and notifies onUsDatasetReady", async () => {
+  it("warms US dataset via idlePrefetch when online with Save-Data off and notifies onCountryDatasetReady", async () => {
     vi.useFakeTimers();
     __resetLoadedNamesDbForTests();
     const loadUsSpy = vi.fn(async () => ({}) as never);
-    const onUsDatasetReady = vi.fn();
+    const onCountryDatasetReady = vi.fn();
     vi.spyOn(databaseLoader, "get").mockReturnValue({
       loadNameDatabaseForCountry: loadUsSpy,
       getLoadedNameDatabase: () => null,
@@ -548,17 +548,18 @@ describe("offlinePack background warming & readiness", () => {
       isDisposed: () => false,
       getSelectedHomeCountry: () => "US",
       isOnline: () => true,
-      onUsDatasetReady,
+      onCountryDatasetReady,
     });
 
     try {
-      ctrl.scheduleUsDatasetIdlePrefetch();
+      ctrl.scheduleCountryDatasetIdlePrefetch("US");
       await vi.advanceTimersByTimeAsync(3000);
       await Promise.resolve();
 
       expect(loadUsSpy).toHaveBeenCalledTimes(1);
       expect(loadUsSpy).toHaveBeenCalledWith("US");
-      expect(onUsDatasetReady).toHaveBeenCalledTimes(1);
+      expect(onCountryDatasetReady).toHaveBeenCalledTimes(1);
+      expect(onCountryDatasetReady).toHaveBeenCalledWith("US");
     } finally {
       ctrl.dispose();
       vi.useRealTimers();

@@ -129,7 +129,7 @@ export function createNameInsightsCard(options: NameInsightsCardOptions): NameIn
     onShareAction,
   } = options;
   const insightsDescriptor = getCountryDescriptor(country).insights;
-  const isUs = !insightsDescriptor.hasSectors;
+  const hasSectors = insightsDescriptor.hasSectors;
   const loader =
     customLoader ??
     ((rawName: string) =>
@@ -371,7 +371,7 @@ export function createNameInsightsCard(options: NameInsightsCardOptions): NameIn
         className: "sr-only",
         text: loadingLabel,
       }),
-      buildSkeletonOutlines(isUs, true),
+      buildSkeletonOutlines(hasSectors, true),
     );
     bodySlot.replaceChildren(loadingEl);
     return loadingEl;
@@ -379,7 +379,7 @@ export function createNameInsightsCard(options: NameInsightsCardOptions): NameIn
 
   const renderError = (idx: number, candidateName: string, offline: boolean): HTMLButtonElement => {
     const { container, retryBtn } = buildInsightsErrorState({
-      isUs,
+      hasSectors,
       source: getDatasetErrorSource(),
       candidateName,
       offline,
@@ -394,7 +394,7 @@ export function createNameInsightsCard(options: NameInsightsCardOptions): NameIn
   const renderEmpty = (candidateName: string): void => {
     bodySlot.replaceChildren(
       buildInsightsEmptyState({
-        isUs,
+        hasSectors,
         source: getDatasetShortName(),
         candidateName,
         hasMultipleCandidates: candidates.length > 1,

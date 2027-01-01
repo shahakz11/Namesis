@@ -174,7 +174,7 @@ describe("src/ui/shell sub-modules & app.ts public export surface", () => {
         getSelectedHomeCountry: () => "US",
         isOnline: () => true,
       });
-      idle.scheduleUsDatasetIdlePrefetch();
+      idle.scheduleCountryDatasetIdlePrefetch("US");
       idle.dispose();
       vi.advanceTimersByTime(5000);
     } finally {

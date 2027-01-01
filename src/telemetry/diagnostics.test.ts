@@ -275,7 +275,7 @@ describe("src/telemetry/diagnostics", () => {
 
     vi.spyOn(window, "scrollTo").mockImplementation(() => {});
     namesMeta.__resetLoadedNamesDbForTests("IL");
-    vi.spyOn(databaseMod, "loadDefaultNameDatabase").mockRejectedValueOnce(
+    vi.spyOn(databaseMod, "loadNameDatabaseForCountry").mockRejectedValueOnce(
       new Error("Simulated names DB chunk failure"),
     );
 
@@ -313,7 +313,7 @@ describe("src/telemetry/diagnostics", () => {
 
     vi.spyOn(window, "scrollTo").mockImplementation(() => {});
     namesMeta.__resetLoadedNamesDbForTests("IL");
-    vi.spyOn(databaseMod, "loadDefaultNameDatabase").mockResolvedValue(
+    vi.spyOn(databaseMod, "loadNameDatabaseForCountry").mockResolvedValue(
       databaseMod.createNameDatabase({ דוד: 94200 }),
     );
     vi.spyOn(scoringMod, "scoreRound").mockRejectedValueOnce(

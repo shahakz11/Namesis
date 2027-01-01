@@ -65,7 +65,7 @@ function buildSmoothLinePath(
 export function buildTrendChart(
   decades: readonly NameInsightsDecade[],
   name: string,
-  isUs = false,
+  fallbackRange?: { startYear: number; endYear: number },
 ): HTMLElement | null {
   const maxCount = decades.reduce((acc, d) => Math.max(acc, d.count), 0);
 
@@ -79,8 +79,8 @@ export function buildTrendChart(
   const lineGradId = `insights-line-grad-${uid}`;
   const summaryId = `insights-trend-summary-${uid}`;
 
-  const startYear = decades[0]?.startYear ?? (isUs ? 1880 : 1949);
-  const endYear = decades[decades.length - 1]?.endYear ?? (isUs ? 2025 : 2024);
+  const startYear = decades[0]?.startYear ?? fallbackRange?.startYear ?? 1949;
+  const endYear = decades[decades.length - 1]?.endYear ?? fallbackRange?.endYear ?? 2024;
 
   const width = 360;
   const height = 160;
