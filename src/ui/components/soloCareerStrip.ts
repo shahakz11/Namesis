@@ -5,12 +5,17 @@
  * Solo Podium screen (below the 3 match highlight cards).
  */
 
-import { Gem, Trophy } from "lucide";
-import { t } from "@/i18n";
+import { Check, Gem, Share2, Trophy } from "lucide";
+import { CANONICAL_ORIGIN } from "@/config/site";
+import { formatSoloCareerShareSummary, normalizeShareUrl } from "@/engine/shareSummary";
+import { getLocale, t } from "@/i18n";
 import type { SoloCareerStats } from "@/network/storage";
-import type { GameCountry } from "@/types";
+import { DEFAULT_COUNTRY_CODE, type GameCountry } from "@/types";
+import { announcePolite } from "../announcer";
 import { isolateCountryNameText } from "../bidi";
-import { decorativeIcon, el, formatNumber, icon } from "../dom";
+import { decorativeIcon, el, formatNumber, icon, shareOrCopy } from "../dom";
+
+const COPY_FEEDBACK_MS = 2000;
 
 interface SoloCareerStripOptions {
   id: string;
@@ -45,6 +50,77 @@ export function createSoloCareerStrip(
         text: t("sS0"),
         dataset: { stat: "current-streak" },
       });
+
+  const shareAriaLabel = t("sShA");
+  let copyResetTimer: number | null = null;
+
+  const shareBtn = el(
+    "button",
+    {
+      id: `${options.id}-share-btn`,
+      className:
+        "min-w-[44px] min-h-[44px] px-2.5 rounded-xl bg-white/[0.06] hover:bg-white/[0.12] border border-white/15 text-slate-200 hover:text-white inline-flex items-center justify-center gap-1 text-[11px] font-bold transition active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400 shrink-0 whitespace-nowrap",
+      attrs: {
+        type: "button",
+        "aria-label": shareAriaLabel,
+        title: shareAriaLabel,
+      },
+      dataset: { action: "share-solo-stats" },
+    },
+    icon(Share2, "w-4 h-4 shrink-0"),
+  );
+
+  const flashCopied = (): void => {
+    if (copyResetTimer !== null && typeof window !== "undefined") {
+      window.clearTimeout(copyResetTimer);
+    }
+    const copiedLabel = t("sShCpd");
+    shareBtn.replaceChildren(
+      icon(Check, "w-3.5 h-3.5 text-emerald-300 shrink-0"),
+      el("span", { className: "text-emerald-200", text: copiedLabel }),
+    );
+    shareBtn.dataset["copied"] = "true";
+    shareBtn.setAttribute("aria-label", copiedLabel);
+    shareBtn.setAttribute("title", copiedLabel);
+
+    if (typeof window !== "undefined") {
+      copyResetTimer = window.setTimeout(() => {
+        copyResetTimer = null;
+        if (!shareBtn.isConnected) return;
+        shareBtn.replaceChildren(icon(Share2, "w-4 h-4 shrink-0"));
+        delete shareBtn.dataset["copied"];
+        shareBtn.setAttribute("aria-label", shareAriaLabel);
+        shareBtn.setAttribute("title", shareAriaLabel);
+      }, COPY_FEEDBACK_MS);
+    }
+  };
+
+  shareBtn.addEventListener("click", () => {
+    const activeLocale = getLocale();
+    const country = options.country ?? DEFAULT_COUNTRY_CODE;
+    const summary = formatSoloCareerShareSummary(stats, country, activeLocale);
+    const normalizedUrl = normalizeShareUrl(CANONICAL_ORIGIN, {
+      country,
+      locale: activeLocale,
+    });
+    const shareData: ShareData = {
+      title: t("sShT"),
+      text: summary,
+      ...(summary.includes(normalizedUrl) ? {} : { url: normalizedUrl }),
+    };
+
+    void shareOrCopy(shareData, summary).then((outcome) => {
+      if (outcome === "shared" || outcome === "aborted") {
+        return;
+      }
+      if (outcome === "copied") {
+        flashCopied();
+        announcePolite(t("sShOk"));
+      } else {
+        announcePolite(t("sShErr"));
+      }
+    });
+  });
 
   const rarestLabel = stats.rarestName
     ? `${stats.rarestName.name} (${formatNumber(stats.rarestName.count)})`
@@ -86,10 +162,10 @@ export function createSoloCareerStrip(
       className: `solo-stats-strip rounded-2xl px-3.5 py-2.5 ${options.className ?? ""}`.trim(),
       attrs: { "aria-label": headingText },
     },
-    // Header row: Trophy + title on start, streak pill on end
+    // Header row: Trophy + title on start, streak pill + share button on end
     el(
       "div",
-      { className: "flex items-center justify-between gap-2 mb-2" },
+      { className: "flex items-center justify-between gap-2 mb-1.5" },
       el(
         "div",
         { className: "flex items-center gap-1.5 min-w-0" },
@@ -99,7 +175,7 @@ export function createSoloCareerStrip(
           text: headingText,
         }),
       ),
-      streakPill,
+      el("div", { className: "flex items-center gap-1.5 shrink-0" }, streakPill, shareBtn),
     ),
     // 4-column horizontal tabular summary with soft vertical dividers on sm+
     el(
