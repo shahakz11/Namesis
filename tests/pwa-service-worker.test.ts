@@ -432,6 +432,14 @@ describe("PWA service worker build output and precache manifest", () => {
       },
       { label: "/assets/deferredHe-*.js", pattern: /^\/assets\/deferredHe-[^/]+\.js$/ },
       { label: "/assets/deferredEn-*.js", pattern: /^\/assets\/deferredEn-[^/]+\.js$/ },
+      {
+        label: "/assets/rubik-hebrew-wght-normal-*.woff2",
+        pattern: /^\/assets\/rubik-hebrew-wght-normal-[^/]+\.woff2$/i,
+      },
+      {
+        label: "/assets/rubik-latin-wght-normal-*.woff2",
+        pattern: /^\/assets\/rubik-latin-wght-normal-[^/]+\.woff2$/i,
+      },
     ];
     for (const { label, pattern } of requiredOfflinePackPatterns) {
       expect(

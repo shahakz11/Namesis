@@ -803,6 +803,7 @@ const OFFLINE_PACK_ROOT_CHUNK_PATTERNS: readonly RegExp[] = [
 
 const OFFLINE_PACK_ASSET_PATTERNS: readonly RegExp[] = [
   ...COUNTRY_OFFLINE_PACK_RULES.assetPatterns,
+  /^assets\/rubik-[^/]+\.woff2$/i,
 ];
 
 const OFFLINE_PACK_EXCLUDED_PATTERNS: readonly RegExp[] = [
