@@ -11,6 +11,7 @@ import {
 import {
   buildMissingRoomResponse,
   checkIpLookupFailureRateLimit,
+  isMemoryStore,
   recordIpLookupFailure,
   resolveStore,
 } from "./memoryStore.js";
@@ -20,6 +21,11 @@ import {
   pollMessageQueue,
   retryCasOperation,
 } from "./runtimeState.js";
+import {
+  clientStreamOpenRateLimitKey,
+  consumeStreamOpenRateLimit,
+  hostStreamOpenRateLimitKey,
+} from "./streamRateLimit.js";
 import {
   type BroadcastState,
   broadcastKey,
@@ -133,6 +139,17 @@ export async function authenticateRoomStreamBody(
     }
 
     const now = Date.now();
+    const streamRateLimitResponse = await consumeStreamOpenRateLimit(
+      store,
+      isMemoryStore(store),
+      hostStreamOpenRateLimitKey(code),
+      clientIp,
+      now,
+    );
+    if (streamRateLimitResponse) {
+      return { ok: false, response: streamRateLimitResponse };
+    }
+
     if (
       now - auth.meta.updatedAt > META_TTL_REFRESH_MS ||
       shouldTouchHostLastSeen(auth.meta, now)
@@ -182,6 +199,18 @@ export async function authenticateRoomStreamBody(
     return { ok: false, response: jsonResponse({ ok: false, error: "FORBIDDEN" }, 403) };
   }
 
+  const now = Date.now();
+  const streamRateLimitResponse = await consumeStreamOpenRateLimit(
+    store,
+    isMemoryStore(store),
+    clientStreamOpenRateLimitKey(code, senderId),
+    clientIp,
+    now,
+  );
+  if (streamRateLimitResponse) {
+    return { ok: false, response: streamRateLimitResponse };
+  }
+
   const sinceVersion =
     typeof body["sinceVersion"] === "number" && Number.isFinite(body["sinceVersion"])
       ? body["sinceVersion"]
@@ -199,7 +228,6 @@ export async function authenticateRoomStreamBody(
       : 0;
 
   if (expectedTokenEntry.rejectedAt === undefined) {
-    const now = Date.now();
     const presenceOps = buildPresenceWriteOps(
       store,
       code,
