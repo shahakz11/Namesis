@@ -1190,6 +1190,26 @@ export default defineConfig({
     globals: true,
     testTimeout: 15000,
     globalSetup: ["./tests/vitestGlobalSetup.ts"],
+    coverage: {
+      provider: "v8",
+      reporter: ["text", "json-summary", "lcov"],
+      include: ["src/**/*.ts", "shared/**/*.ts", "server/**/*.ts"],
+      exclude: [
+        "**/*.test.ts",
+        "**/*.spec.ts",
+        "**/*.d.ts",
+        "src/data/namesDb.ts",
+        "src/data/unisexNames.ts",
+        "src/data/*UnisexNames.ts",
+        "src/data/teamNames.ts",
+      ],
+      thresholds: {
+        lines: 90,
+        branches: 80,
+        functions: 90,
+        statements: 88,
+      },
+    },
     projects: [
       {
         extends: true,
