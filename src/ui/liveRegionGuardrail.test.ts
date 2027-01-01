@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { getCountryMeta } from "@/data/countryMeta";
+import { createNameDatabase } from "@/engine/database";
 import { createRoomState } from "@/engine/room";
 import { resetI18nForTests, setLocale, t } from "@/i18n";
 import { recordDailyChallengeResult } from "@/network/matchRecorder";
@@ -10,6 +11,7 @@ import type { Player, RoomState } from "@/types";
 import * as announcer from "./announcer";
 import { getActiveAnnouncerElement, mountAnnouncerScope } from "./announcer";
 import { openDailyHubModal, openStatsBackupModal } from "./modals";
+import { openNameExplorerModal } from "./modals/nameExplorerModal";
 import { createInputScreen } from "./screens/input";
 import { createLobbyScreen } from "./screens/lobby";
 import { createPodiumScreen } from "./screens/podium";
@@ -907,6 +909,89 @@ describe("live-region contract guardrail & status announcer migrations", () => {
         assertiveSpy.mockRestore();
         politeSpy.mockRestore();
       }
+    }
+  });
+
+  it("audits #away-banner and Name Explorer zero-match state with zero live-region violations and routes status messages through announcer", async () => {
+    await setLocale("en", { includeDeferred: true });
+
+    // 1. Input screen #away-banner (hidden -> visible) has no live-region attrs and announces via root scope
+    const room = makeInputRoom();
+    const inputView = createInputScreen(room, "player", "p_g1", makeInputCallbacks(), {
+      locale: "en",
+    });
+    root.appendChild(inputView.element);
+
+    const awayBanner = inputView.element.querySelector<HTMLElement>("#away-banner")!;
+    expect(awayBanner.hidden).toBe(true);
+    expect(awayBanner.getAttribute("role")).toBeNull();
+    expect(awayBanner.getAttribute("aria-live")).toBeNull();
+    expect(findLiveRegionViolations(inputView.element)).toEqual([]);
+
+    const politeSpy = vi.spyOn(announcer, "announcePolite");
+    const benchedRoom: RoomState = {
+      ...room,
+      version: room.version + 1,
+      players: {
+        ...room.players,
+        p_g1: { ...room.players["p_g1"]!, isAfkBenched: true, consecutiveMissedRounds: 2 },
+      },
+    };
+    inputView.patchRoom(benchedRoom);
+
+    expect(awayBanner.hidden).toBe(false);
+    expect(awayBanner.getAttribute("role")).toBeNull();
+    expect(awayBanner.getAttribute("aria-live")).toBeNull();
+    expect(findLiveRegionViolations(inputView.element)).toEqual([]);
+    expect(politeSpy).toHaveBeenCalledTimes(1);
+    expect(getPoliteText()).toContain(t("input.awayBannerTitle"));
+    inputView.dispose();
+    inputView.element.remove();
+
+    // 2. Name Explorer #name-explorer-suggestions / #name-explorer-no-matches has no live-region attrs and announces via dialog scope
+    vi.useFakeTimers();
+    politeSpy.mockClear();
+    const mockDb = createNameDatabase({ Noah: 510000, Olivia: 420000 }, { country: "US" });
+    const explorerHandle = openNameExplorerModal(root, {
+      country: "US",
+      loadDatabase: async () => mockDb,
+      insightsLoader: async () => null,
+    });
+
+    try {
+      for (let i = 0; i < 6; i += 1) {
+        await Promise.resolve();
+      }
+      expect(findLiveRegionViolations(explorerHandle.element)).toEqual([]);
+
+      const suggestions = explorerHandle.element.querySelector<HTMLElement>(
+        "#name-explorer-suggestions",
+      )!;
+      expect(suggestions.getAttribute("role")).toBe("group");
+      expect(suggestions.getAttribute("aria-live")).toBeNull();
+
+      const searchInput = explorerHandle.element.querySelector<HTMLInputElement>(
+        "#inp-name-explorer-search",
+      )!;
+      searchInput.value = "zzzz";
+      searchInput.dispatchEvent(new Event("input", { bubbles: true }));
+      vi.advanceTimersByTime(300);
+
+      const noMatches = explorerHandle.element.querySelector<HTMLElement>(
+        "#name-explorer-no-matches",
+      )!;
+      expect(noMatches).not.toBeNull();
+      expect(noMatches.getAttribute("role")).toBeNull();
+      expect(noMatches.getAttribute("aria-live")).toBeNull();
+      expect(findLiveRegionViolations(explorerHandle.element)).toEqual([]);
+
+      const activeScope = getActiveAnnouncerElement();
+      expect(activeScope).not.toBeNull();
+      expect(explorerHandle.element.contains(activeScope)).toBe(true);
+      expect(getPoliteText()).toBe(t("modals.explorer.noMatches"));
+    } finally {
+      explorerHandle.close();
+      vi.useRealTimers();
     }
   });
 });

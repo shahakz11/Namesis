@@ -270,18 +270,40 @@ describe("Floating Dual-Channel Audio Popover & Host/Solo Music Phase Wiring", (
   });
 
   it("relocalizes audio popover labels cleanly between Hebrew (RTL) and English (LTR)", async () => {
+    const getComputedButtonName = (button: HTMLButtonElement): string => {
+      const ariaLabel = button.getAttribute("aria-label");
+      if (ariaLabel?.trim()) {
+        return ariaLabel.replace(/\s+/g, " ").trim();
+      }
+      const collect = (node: Node): string => {
+        if (node.nodeType === Node.TEXT_NODE) return node.textContent ?? "";
+        if (node.nodeType === Node.ELEMENT_NODE) {
+          const elem = node as Element;
+          if (
+            elem.getAttribute("aria-hidden") === "true" ||
+            elem.hasAttribute("hidden") ||
+            elem.tagName.toLowerCase() === "svg"
+          ) {
+            return "";
+          }
+          return Array.from(elem.childNodes, collect).join("");
+        }
+        return "";
+      };
+      return collect(button).replace(/\s+/g, " ").trim();
+    };
+
     const dispose = mountNamesisApp(root);
     try {
+      const muteAllBtn = root.querySelector<HTMLButtonElement>("#btn-audio-mute-all")!;
       expect(root.querySelector("#audio-popover-title")?.textContent).toBe("שמע");
-      expect(root.querySelector("#btn-audio-mute-all")?.getAttribute("aria-label")).toBe(
-        "השתק הכל",
-      );
+      expect(muteAllBtn.getAttribute("aria-label")).toBeNull();
+      expect(getComputedButtonName(muteAllBtn)).toBe("השתק הכל");
 
       await setLocale("en", { persist: false });
       expect(root.querySelector("#audio-popover-title")?.textContent).toBe("Audio");
-      expect(root.querySelector("#btn-audio-mute-all")?.getAttribute("aria-label")).toBe(
-        "Mute all",
-      );
+      expect(muteAllBtn.getAttribute("aria-label")).toBeNull();
+      expect(getComputedButtonName(muteAllBtn)).toBe("Mute all");
       expect(root.querySelector("#audio-music-hint")?.textContent).toBe(
         "Host screen lobby & round music",
       );

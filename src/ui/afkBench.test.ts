@@ -1,8 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createNameDatabase } from "@/engine/database";
 import { createRoomState } from "@/engine/room";
-import { setLocale } from "@/i18n";
+import { setLocale, t } from "@/i18n";
 import type { Player, RoomState } from "@/types";
+import * as announcer from "./announcer";
 import { createInputScreen } from "./screens/input";
 import { createLeaderboardCard } from "./screens/results/leaderboardCard";
 import { createRoundOrchestrator } from "./session/roundOrchestrator";
@@ -322,5 +323,72 @@ describe("AFK auto-bench UI and round orchestration", () => {
     expect(state.room.players["p_dan"]?.consecutiveMissedRounds).toBe(0);
     expect(state.room.players["p_dan"]?.score).toBe(420);
     expect(showToast).toHaveBeenCalledWith("Dan is back in active play");
+  });
+
+  it("announces inactivity benching once via announcePolite on #away-banner transition without moving focus or overwriting finalizing", () => {
+    const initialRoom = makeInputRoom();
+    initialRoom.players["p_dan"] = {
+      ...initialRoom.players["p_dan"]!,
+      isAfkBenched: false,
+      consecutiveMissedRounds: 0,
+    };
+
+    const view = createInputScreen(
+      initialRoom,
+      "player",
+      "p_dan",
+      {
+        onSubmitGuess: vi.fn(() => true),
+        onFinishRoundEarly: vi.fn(),
+        onKickPlayer: vi.fn(),
+        onReturnFromAfk: vi.fn(() => true),
+      },
+      { locale: "en" },
+    );
+    document.body.appendChild(view.element);
+
+    const guessInput = view.element.querySelector<HTMLInputElement>("#inp-guess")!;
+    guessInput.focus();
+    const politeSpy = vi.spyOn(announcer, "announcePolite");
+
+    // Transition local player into isAfkBenched: true -> announces once without moving focus
+    const benchedRoom = makeInputRoom({ version: initialRoom.version + 1 });
+    view.patchRoom(benchedRoom);
+
+    const expectedDesc = t("input.awayBannerDesc", { score: "420" });
+    const expectedAnnouncement = `${t("input.awayBannerTitle")}. ${expectedDesc} ${t("input.awayGuessHelper")}`;
+    expect(politeSpy).toHaveBeenCalledTimes(1);
+    expect(politeSpy).toHaveBeenLastCalledWith(expectedAnnouncement);
+    expect(document.activeElement).toBe(guessInput);
+
+    // Subsequent patchRoom updates while banner remains visible must not re-announce
+    view.patchRoom(makeInputRoom({ version: initialRoom.version + 2, roundRemainingMs: 18_000 }));
+    expect(politeSpy).toHaveBeenCalledTimes(1);
+
+    // Unbenching then re-benching announces again once
+    const unbenchedRoom = makeInputRoom({ version: initialRoom.version + 3 });
+    unbenchedRoom.players["p_dan"] = {
+      ...unbenchedRoom.players["p_dan"]!,
+      isAfkBenched: false,
+      consecutiveMissedRounds: 0,
+    };
+    view.patchRoom(unbenchedRoom);
+    expect(politeSpy).toHaveBeenCalledTimes(1);
+
+    view.patchRoom(makeInputRoom({ version: initialRoom.version + 4 }));
+    expect(politeSpy).toHaveBeenCalledTimes(2);
+    expect(politeSpy).toHaveBeenLastCalledWith(expectedAnnouncement);
+
+    // Finalizing transition hides #away-banner and announces finalizing state instead
+    const finalizingRoom = makeInputRoom({
+      version: initialRoom.version + 5,
+      phase: "finalizing",
+      isFinalizingRound: true,
+    });
+    view.patchRoom(finalizingRoom);
+    expect(politeSpy).toHaveBeenCalledTimes(3);
+    expect(politeSpy.mock.lastCall?.[0]).not.toBe(expectedAnnouncement);
+
+    view.dispose();
   });
 });

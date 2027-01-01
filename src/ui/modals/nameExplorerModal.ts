@@ -32,6 +32,7 @@ import {
   type NameInsightsCardHandle,
 } from "../components/nameInsights/nameInsightsCard";
 import {
+  buttonLabelWithSrContext,
   decorativeSeparator,
   el,
   formatNumber,
@@ -44,6 +45,7 @@ import type { ModalHandle } from "../exitConfirmDialog";
 import { createAccessibleDialog } from "./dialog";
 
 const MAX_NAME_EXPLORER_SUGGESTIONS = 8;
+const ZERO_MATCH_ANNOUNCE_DEBOUNCE_MS = 300;
 
 interface NameExplorerSuggestion {
   readonly name: string;
@@ -227,6 +229,20 @@ export function openNameExplorerModal(
   let disposed = false;
   let programmaticClose = false;
   let activeInsightsCard: NameInsightsCardHandle | null = null;
+  let hasAnnouncedZeroMatches = false;
+  let zeroMatchAnnounceTimer: ReturnType<typeof setTimeout> | null = null;
+
+  const clearZeroMatchAnnouncementTimer = (): void => {
+    if (zeroMatchAnnounceTimer !== null) {
+      clearTimeout(zeroMatchAnnounceTimer);
+      zeroMatchAnnounceTimer = null;
+    }
+  };
+
+  const resetZeroMatchState = (): void => {
+    clearZeroMatchAnnouncementTimer();
+    hasAnnouncedZeroMatches = false;
+  };
 
   const disposeInsightsCard = (): void => {
     if (activeInsightsCard) {
@@ -256,6 +272,7 @@ export function openNameExplorerModal(
       activeCountry = code;
       selectedName = null;
       searchInput.value = "";
+      resetZeroMatchState();
       syncCountryUi();
       void loadActiveCountryDataset();
     },
@@ -286,7 +303,6 @@ export function openNameExplorerModal(
         "min-h-[44px] min-w-[44px] px-3.5 rounded-xl bg-slate-900/85 hover:bg-slate-800 border border-amber-400/35 hover:border-amber-400/60 text-slate-100 font-bold text-xs sm:text-sm inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 transition disabled:opacity-50 disabled:cursor-not-allowed",
       attrs: {
         type: "button",
-        "aria-label": t("modals.explorer.surpriseAria"),
       },
       on: {
         click: () => {
@@ -295,7 +311,10 @@ export function openNameExplorerModal(
       },
     },
     icon(Sparkles, "w-4 h-4 text-amber-300 shrink-0"),
-    el("span", { text: t("modals.explorer.surpriseBtn") }),
+    buttonLabelWithSrContext(
+      t("modals.explorer.surpriseBtn"),
+      t("modals.explorer.surpriseSrSuffix"),
+    ),
   );
 
   const searchRow = el(
@@ -376,6 +395,7 @@ export function openNameExplorerModal(
     };
 
     if (!activeDb) {
+      resetZeroMatchState();
       replaceChildrenPreservingFocus(suggestionsContainer, [], suggestionFocusOptions);
       return;
     }
@@ -398,8 +418,21 @@ export function openNameExplorerModal(
         ],
         suggestionFocusOptions,
       );
+      if (query.trim().length === 0) {
+        resetZeroMatchState();
+      } else if (!hasAnnouncedZeroMatches) {
+        clearZeroMatchAnnouncementTimer();
+        zeroMatchAnnounceTimer = setTimeout(() => {
+          zeroMatchAnnounceTimer = null;
+          if (disposed || !activeDb) return;
+          hasAnnouncedZeroMatches = true;
+          announcePolite(t("modals.explorer.noMatches"));
+        }, ZERO_MATCH_ANNOUNCE_DEBOUNCE_MS);
+      }
       return;
     }
+
+    resetZeroMatchState();
 
     const pills = suggestions.map((item) => {
       const isActive = selectedName !== null && item.name === selectedName;
@@ -559,6 +592,7 @@ export function openNameExplorerModal(
     }
 
     activeDb = null;
+    resetZeroMatchState();
     replaceChildrenPreservingFocus(suggestionsContainer, [], {
       itemSelector: "[data-explorer-suggestion]",
       fallbacks: [searchInput],
@@ -644,6 +678,7 @@ export function openNameExplorerModal(
   const cleanupExplorer = (): void => {
     disposed = true;
     loadGeneration += 1;
+    clearZeroMatchAnnouncementTimer();
     handle?.element.removeEventListener("cancel", onDialogCancelCapture, true);
     countryPicker.dispose();
     disposeInsightsCard();
