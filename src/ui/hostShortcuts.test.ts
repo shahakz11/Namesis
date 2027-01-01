@@ -1,7 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createRoomState } from "@/engine/room";
 import { resetI18nForTests, setLocale } from "@/i18n";
-import { loadSingleKeyShortcutsEnabled, saveSingleKeyShortcutsEnabled } from "@/network/storage";
+import {
+  loadSingleKeyShortcutsEnabled,
+  markHowToPlaySeen,
+  saveSingleKeyShortcutsEnabled,
+} from "@/network/storage";
 import { SINGLE_KEY_SHORTCUTS_STORAGE_KEY } from "@/network/storageKeys";
 import type { Player, RoomState, RoundResult } from "@/types";
 import { mountNamesisApp } from "./app";
@@ -308,6 +312,7 @@ describe("Host presentation keyboard shortcuts via mountNamesisApp", () => {
     window.history.replaceState({}, "", "/");
     window.localStorage.clear();
     window.sessionStorage.clear();
+    markHowToPlaySeen();
     resetI18nForTests();
     await setLocale("en");
     root = document.createElement("div");

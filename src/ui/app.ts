@@ -17,8 +17,11 @@ import {
   clearHostSession,
   clearPlayerSession,
   clearSoloCheckpoint,
+  getBrowserStorage,
   getDailyResultForDate,
   getEffectiveDailyStreak,
+  hasPriorGameplayHistory,
+  hasSeenHowToPlay,
   loadDailyChallengeState,
   loadDailyCheckpoint,
   loadHideRoomCodePreference,
@@ -188,6 +191,7 @@ export function mountNamesisApp(
   } else {
     selectedHomeCountry = urlCountry ?? savedHomeCountry ?? DEFAULT_COUNTRY_CODE;
   }
+  const hadPriorGameplayHistoryOnMount = hasPriorGameplayHistory();
   const savedSession = loadPlayerSession();
   const savedProfile = loadPlayerProfile();
   let preferredAvatar: PlayerAvatar = savedProfile.avatar
@@ -422,6 +426,7 @@ export function mountNamesisApp(
         syncHomeScreenView();
       }
     },
+    isOnHomeScreen: () => Boolean(mountedHomeView) && !(sessionController?.isInRoom() ?? false),
     startDailyChallengeSession: (country, targetDateKey) =>
       startDailyChallengeSession(country, targetDateKey),
     getShortcutsContext: headerBar.getShortcutsContext,
@@ -1144,6 +1149,34 @@ export function mountNamesisApp(
         prefetch: () => prefetchSoloChunks(selectedHomeCountry),
       });
     }
+  }
+
+  // Auto-open How to Play once for brand-new visitors landing directly on Home
+  const initialSearchParams = new URLSearchParams(rawInitialSearch);
+  const arrivedViaDeepLink =
+    Boolean(urlRoomCode) ||
+    Boolean(pendingDailyChallenge) ||
+    Boolean(rejectedInitialDailyDateStatus) ||
+    hasPresetQuery ||
+    Boolean(pendingRulePreset) ||
+    Boolean(urlLaunchMode) ||
+    initialSearchParams.has("room") ||
+    initialSearchParams.has("daily") ||
+    initialSearchParams.has("preset") ||
+    initialSearchParams.has("mode");
+
+  const isInRoom = (): boolean => sessionController?.isInRoom() ?? false;
+
+  if (
+    mountedHomeView &&
+    !isInRoom() &&
+    !modalLaunchers.getActiveModal() &&
+    !arrivedViaDeepLink &&
+    getBrowserStorage("localStorage") !== null &&
+    !hasSeenHowToPlay() &&
+    !(hadPriorGameplayHistoryOnMount || hasPriorGameplayHistory())
+  ) {
+    modalLaunchers.openHowToPlayModalForCurrentContext({ automatic: true });
   }
 
   // React to browser online/offline transitions without remounting `#screen-mount`

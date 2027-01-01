@@ -1,4 +1,5 @@
 import { expect, type Page, test } from "@playwright/test";
+import { markHowToPlaySeen } from "./helpers";
 
 type UiLocale = "he" | "en";
 type GameCountry = "IL" | "US";
@@ -110,6 +111,7 @@ async function enterOfflineInputRound(page: Page): Promise<void> {
 }
 
 test.beforeEach(async ({ page }) => {
+  await markHowToPlaySeen(page);
   await blockExternalNetwork(page);
 });
 

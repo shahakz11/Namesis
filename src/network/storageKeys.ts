@@ -23,6 +23,7 @@ export const SINGLE_KEY_SHORTCUTS_STORAGE_KEY = "namesis_single_key_shortcuts_v1
 export const STREAMER_MODE_STORAGE_KEY = "namesis_streamer_mode_v1";
 export const PWA_INSTALL_DISMISSED_AT_STORAGE_KEY = "namesis_pwa_install_dismissed_at_v1";
 export const PWA_INSTALL_DISMISS_COOLDOWN_MS = 14 * 24 * 60 * 60 * 1000;
+export const HOW_TO_PLAY_SEEN_STORAGE_KEY = "namesis_how_to_play_seen_v1";
 
 export function getSoloCareerStatsStorageKey(country: CountryCode = DEFAULT_COUNTRY_CODE): string {
   return `${SOLO_CAREER_STATS_STORAGE_KEY}:${country}`;

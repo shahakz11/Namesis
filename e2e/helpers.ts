@@ -1,4 +1,5 @@
-import { expect, type Page, type Response } from "@playwright/test";
+import { type BrowserContext, expect, type Page, type Response } from "@playwright/test";
+import { HOW_TO_PLAY_SEEN_STORAGE_KEY } from "../src/network/storageKeys";
 
 export const IL_NAMES_DB_ASSET_PATTERN = /\/assets\/names-db-(?!us-)[^/]+\.js$/i;
 export const US_NAMES_DB_BIN_ASSET_PATTERN = /\/assets\/names-db-us-[^/]+\.bin$/i;
@@ -22,12 +23,27 @@ export interface PageTelemetry {
 }
 
 /**
+ * Pre-seeds the How to Play onboarding seen flag in `localStorage` so E2E suites
+ * that focus on other flows land directly on an interactive Home screen.
+ */
+export async function markHowToPlaySeen(target: Page | BrowserContext): Promise<void> {
+  await target.addInitScript((storageKey: string) => {
+    try {
+      window.localStorage.setItem(storageKey, "1");
+    } catch {
+      // benign-catch: ignore restricted storage contexts
+    }
+  }, HOW_TO_PLAY_SEEN_STORAGE_KEY);
+}
+
+/**
  * Attaches deterministic offline-safe network guards and response/error recorders to a page:
  * - Blocks all non-local (third-party) origins so CI runs never depend on external services.
  * - Captures every same-origin HTTP response for production asset assertions.
  * - Captures every uncaught `pageerror` event.
  */
 export async function attachE2eTelemetry(page: Page): Promise<PageTelemetry> {
+  await markHowToPlaySeen(page);
   const pageErrors: Error[] = [];
   const responses: RecordedAssetResponse[] = [];
 
