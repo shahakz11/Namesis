@@ -1,11 +1,82 @@
-import { beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   DAILY_LAUNCH_DATE_KEY,
   isPlayableDailyDateKey,
+  isValidDailyDateKey,
   validateDailyDateKey,
 } from "@/engine/dailyDate";
 import { recordDailyChallengeResult } from "@/network/matchRecorder";
 import { loadDailyChallengeState } from "@/network/storage";
+
+describe("isValidDailyDateKey", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it("validates calendar dates and Gregorian leap years using arithmetic without Date.UTC", () => {
+    const utcSpy = vi.spyOn(Date, "UTC");
+
+    // Valid dates including leap years (divisible by 4, divisible by 400) and boundary year 0100/9999
+    for (const valid of [
+      "0100-01-01",
+      "0400-02-29",
+      "2000-02-29",
+      "2024-02-29",
+      "2026-01-31",
+      "2026-02-28",
+      "2026-04-30",
+      "2026-12-31",
+      "9999-12-31",
+    ]) {
+      expect(isValidDailyDateKey(valid), valid).toBe(true);
+    }
+
+    // Non-leap Feb 29 (non-multiple of 4, and century years not divisible by 400)
+    for (const invalidLeap of ["0100-02-29", "1900-02-29", "2026-02-29", "2100-02-29"]) {
+      expect(isValidDailyDateKey(invalidLeap), invalidLeap).toBe(false);
+    }
+
+    // Out-of-range months and days
+    for (const outOfRange of [
+      "2026-00-10",
+      "2026-13-01",
+      "2026-01-00",
+      "2026-01-32",
+      "2026-04-31",
+      "2026-06-31",
+      "2026-09-31",
+      "2026-11-31",
+    ]) {
+      expect(isValidDailyDateKey(outOfRange), outOfRange).toBe(false);
+    }
+
+    // Years 0000 through 0099 must be rejected (matching legacy Date.UTC behavior)
+    for (const subCentury of ["0000-01-01", "0001-06-15", "0050-02-28", "0099-12-31"]) {
+      expect(isValidDailyDateKey(subCentury), subCentury).toBe(false);
+    }
+
+    // Malformed strings and non-strings
+    for (const malformed of [
+      "",
+      "2026-2-5",
+      "2026/02/28",
+      "2026-02-28 ",
+      " 2026-02-28",
+      "2026-02-2a",
+      "202a-02-28",
+      "-001-01-01",
+      null,
+      undefined,
+      20260101,
+      {},
+      [],
+    ]) {
+      expect(isValidDailyDateKey(malformed), String(malformed)).toBe(false);
+    }
+
+    expect(utcSpy).not.toHaveBeenCalled();
+  });
+});
 
 describe("validateDailyDateKey & isPlayableDailyDateKey", () => {
   const fixedNow = Date.parse("2026-06-15T12:00:00Z"); // 2026-06-15 in both IL and US
