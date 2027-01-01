@@ -353,16 +353,14 @@ describe("Shared UI components & nameInsights localization (he / en)", () => {
     const group = createAvatarControlGroup({
       previewId: "test-av-preview",
       toggleId: "test-av-toggle",
-      randomId: "test-av-rand",
       pickerId: "test-av-drawer",
       initialValue: { emoji: "🦁", color: "amber" },
       onChange: vi.fn(),
     });
-    root.replaceChildren(group.toggleBtn, group.randomBtn, group.picker);
+    root.replaceChildren(group.toggleBtn, group.picker);
     assertNoHebrew(group.toggleBtn.getAttribute("aria-label"), "avatarControlGroup toggle aria");
     assertNoHebrew(group.toggleBtn.getAttribute("title"), "avatarControlGroup toggle title");
-    assertNoHebrew(group.randomBtn.getAttribute("aria-label"), "avatarControlGroup random aria");
-    assertNoHebrew(group.randomBtn.textContent, "avatarControlGroup random text");
+    expect(group.toggleBtn.querySelector('[data-avatar-edit-cue="true"]')).not.toBeNull();
     group.dispose();
   });
 

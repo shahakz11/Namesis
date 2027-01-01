@@ -32,6 +32,7 @@ export { getCountryNormalizer };
 const DATA_GOV_RESOURCE_ID = "c4fb2685-381f-4e99-a88e-b9b7ed703117";
 const DATA_GOV_ENDPOINT = "https://data.gov.il/api/3/action/datastore_search";
 const DEFAULT_LOOKUP_TIMEOUT_MS = 2500;
+const MAX_DIRECT_FUZZY_POSITIONS = 6;
 
 const FORBIDDEN_KEYS: ReadonlySet<string> = new Set([
   "__proto__",
@@ -288,6 +289,7 @@ export function createNameDatabase(
     (loadedBundledDb !== null && effectiveBase === loadedBundledDb);
   const baseEntries = isPreNormalizedBase ? null : new Map<string, IndexedEntry>();
   const remoteEntries = new Map<string, IndexedEntry>();
+  const remoteFuzzyEntries = new Map<string, IndexedEntry>();
   const remoteMissCache = new Set<string>();
   const inFlightLookups = new Map<string, Promise<NameLookupResult | null>>();
 
@@ -379,6 +381,55 @@ export function createNameDatabase(
       return baseEntries.get(key)?.count;
     }
     return baseRecord !== null && Object.hasOwn(baseRecord, key) ? baseRecord[key] : undefined;
+  }
+
+  function lookupHebrewFuzzyDirect(variant: string): IndexedEntry | undefined {
+    const remoteHit = remoteFuzzyEntries.get(variant);
+    if (remoteHit) return remoteHit;
+
+    if (fuzzyIndex) {
+      return fuzzyIndex.get(variant) ?? lookupExact(variant);
+    }
+
+    const positions: number[] = [];
+    for (let i = 0; i < variant.length; i += 1) {
+      const code = variant.charCodeAt(i);
+      if (
+        code === 0x05db ||
+        code === 0x05de ||
+        code === 0x05e0 ||
+        code === 0x05e4 ||
+        code === 0x05e6
+      ) {
+        positions.push(i);
+        if (positions.length > MAX_DIRECT_FUZZY_POSITIONS) {
+          return ensureFuzzyIndex().get(variant) ?? lookupExact(variant);
+        }
+      }
+    }
+
+    let matchedEntry: IndexedEntry | undefined = lookupExact(variant);
+    const total = 1 << positions.length;
+    if (total === 1) return matchedEntry;
+
+    const chars = variant.split("");
+    for (let mask = 1; mask < total; mask += 1) {
+      for (let bit = 0; bit < positions.length; bit += 1) {
+        const pos = positions[bit];
+        if (pos === undefined) continue;
+        const medialCode = variant.charCodeAt(pos);
+        chars[pos] = String.fromCharCode((mask & (1 << bit)) !== 0 ? medialCode - 1 : medialCode);
+      }
+      const hit = lookupExact(chars.join(""));
+      if (hit) {
+        if (matchedEntry) {
+          return ensureFuzzyIndex().get(variant);
+        }
+        matchedEntry = hit;
+      }
+    }
+
+    return matchedEntry;
   }
 
   function ensureFuzzyIndex(): Map<string, IndexedEntry> {
@@ -497,7 +548,9 @@ export function createNameDatabase(
       norm,
       lookupExact,
       canMatchFuzzy
-        ? (variant) => ensureFuzzyIndex().get(variant) ?? lookupExact(variant)
+        ? country === "IL"
+          ? lookupHebrewFuzzyDirect
+          : (variant) => ensureFuzzyIndex().get(variant) ?? lookupExact(variant)
         : undefined,
     );
     if (hit) {
@@ -617,6 +670,7 @@ export function createNameDatabase(
           remoteNewCount += 1;
         }
         remoteEntries.set(entry.canonical, entry);
+        remoteFuzzyEntries.set(normalizer.toDedupeKey(entry.canonical), entry);
         if (fuzzyIndex) {
           fuzzyIndex.set(normalizer.toDedupeKey(entry.canonical), entry);
         }

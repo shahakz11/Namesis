@@ -19,6 +19,22 @@ import {
   setServerLogLevelForTests,
   setServerLogSinkForTests,
 } from "./index.js";
+import { resolveStore } from "./room/memoryStore.js";
+import {
+  buildPresenceWriteOps,
+  bumpInProcessSenderRateEpoch,
+  clearPresenceCacheForTests,
+  deleteRoomKeys,
+  deleteSenderPresenceCacheEntry,
+  getRoomCacheIndexSizesForTests,
+  inProcessSenderRateEpoch,
+  resetInProcessRuntimeCaches,
+} from "./room/runtimeState.js";
+import {
+  MAX_INBOX_COUNT_ENTRIES,
+  MAX_PRESENCE_CACHE_ENTRIES,
+  MEMORY_SWEEP_MIN_INTERVAL_MS,
+} from "./room/types.js";
 import handleRoomRequest, {
   type BlobStoreLike,
   checkRoomStoreHealthMetadata,
@@ -319,7 +335,7 @@ describe("server/health liveness and readiness handlers", () => {
     });
   });
 
-  it("prunes expired rooms in getRoomStoreHealthMetadata even within the normal sweep throttle window", async () => {
+  it("throttles room expiry pruning in getRoomStoreHealthMetadata by MEMORY_SWEEP_MIN_INTERVAL_MS and prunes once the window elapses", async () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date("2026-06-15T12:00:00.000Z"));
     setMaxMemoryRoomsForTests(2);
@@ -327,7 +343,7 @@ describe("server/health liveness and readiness handlers", () => {
     expect((await openRoomForTest("EXP01", "tok-1", "198.51.100.11")).status).toBe(200);
     expect((await openRoomForTest("EXP02", "tok-2", "198.51.100.12")).status).toBe(200);
 
-    // Check just before 15m TTL boundary
+    // Check just before 15m TTL boundary (triggers a sweep at T = 15m - 100ms)
     vi.advanceTimersByTime(15 * 60 * 1000 - 100);
     expect(getRoomStoreHealthMetadata()).toEqual({
       type: "memory",
@@ -338,8 +354,20 @@ describe("server/health liveness and readiness handlers", () => {
       utilizationPercent: 100,
     });
 
-    // Advance 200ms (less than MEMORY_SWEEP_MIN_INTERVAL_MS = 1000ms) past expiry
+    // Advance 200ms (past expiry, but still within MEMORY_SWEEP_MIN_INTERVAL_MS = 1000ms):
+    // health probe must obey the throttle and skip re-scanning roomMetaCodes.
     vi.advanceTimersByTime(200);
+    expect(getRoomStoreHealthMetadata()).toEqual({
+      type: "memory",
+      ready: false,
+      activeRooms: 2,
+      maxRooms: 2,
+      atCapacity: true,
+      utilizationPercent: 100,
+    });
+
+    // Advance the remaining 800ms so MEMORY_SWEEP_MIN_INTERVAL_MS has elapsed since the prior sweep
+    vi.advanceTimersByTime(MEMORY_SWEEP_MIN_INTERVAL_MS - 200);
     expect(getRoomStoreHealthMetadata()).toEqual({
       type: "memory",
       ready: true,
@@ -348,6 +376,105 @@ describe("server/health liveness and readiness handlers", () => {
       atCapacity: false,
       utilizationPercent: 0,
     });
+  });
+
+  it("clears only the deleted room from per-room sender cache indexes without leaking entries", async () => {
+    const { store } = resolveStore();
+    const now = Date.now();
+
+    await Promise.all([
+      ...buildPresenceWriteOps(store, "ROOMA", "s1", now, 3_000, null),
+      ...buildPresenceWriteOps(store, "ROOMA", "s2", now, 3_000, null),
+      ...buildPresenceWriteOps(store, "ROOMB", "s1", now, 3_000, null),
+    ]);
+    bumpInProcessSenderRateEpoch("ROOMA:s1");
+    bumpInProcessSenderRateEpoch("ROOMA:s2");
+    bumpInProcessSenderRateEpoch("ROOMB:s1");
+
+    expect(getRoomCacheIndexSizesForTests()).toEqual({
+      presenceCacheSize: 3,
+      presenceRoomIndexSize: 2,
+      presenceIndexedKeyCount: 3,
+      senderRateEpochSize: 3,
+      senderRateRoomIndexSize: 2,
+      senderRateIndexedKeyCount: 3,
+    });
+
+    // Deleting a single sender removes only that key and keeps ROOMA's set for s2
+    deleteSenderPresenceCacheEntry("ROOMA", "ROOMA:s1");
+    expect(getRoomCacheIndexSizesForTests()).toEqual({
+      presenceCacheSize: 2,
+      presenceRoomIndexSize: 2,
+      presenceIndexedKeyCount: 2,
+      senderRateEpochSize: 3,
+      senderRateRoomIndexSize: 2,
+      senderRateIndexedKeyCount: 3,
+    });
+
+    // Deleting ROOMA clears remaining ROOMA entries from both maps and secondary indexes
+    await deleteRoomKeys(store, "ROOMA");
+    expect(inProcessSenderRateEpoch.has("ROOMA:s1")).toBe(false);
+    expect(inProcessSenderRateEpoch.has("ROOMA:s2")).toBe(false);
+    expect(inProcessSenderRateEpoch.has("ROOMB:s1")).toBe(true);
+    expect(getRoomCacheIndexSizesForTests()).toEqual({
+      presenceCacheSize: 1,
+      presenceRoomIndexSize: 1,
+      presenceIndexedKeyCount: 1,
+      senderRateEpochSize: 1,
+      senderRateRoomIndexSize: 1,
+      senderRateIndexedKeyCount: 1,
+    });
+
+    // clearPresenceCacheForTests clears presence cache and its index without clearing rate epochs
+    clearPresenceCacheForTests();
+    expect(getRoomCacheIndexSizesForTests()).toEqual({
+      presenceCacheSize: 0,
+      presenceRoomIndexSize: 0,
+      presenceIndexedKeyCount: 0,
+      senderRateEpochSize: 1,
+      senderRateRoomIndexSize: 1,
+      senderRateIndexedKeyCount: 1,
+    });
+
+    // resetInProcessRuntimeCaches clears both caches and both secondary indexes
+    resetInProcessRuntimeCaches();
+    expect(getRoomCacheIndexSizesForTests()).toEqual({
+      presenceCacheSize: 0,
+      presenceRoomIndexSize: 0,
+      presenceIndexedKeyCount: 0,
+      senderRateEpochSize: 0,
+      senderRateRoomIndexSize: 0,
+      senderRateIndexedKeyCount: 0,
+    });
+  });
+
+  it("evicts oldest entries from secondary indexes and removes empty per-room sets at FIFO capacity caps", async () => {
+    const { store } = resolveStore();
+    const now = Date.now();
+    const overflowCount = 25;
+
+    for (let i = 0; i < MAX_PRESENCE_CACHE_ENTRIES + overflowCount; i += 1) {
+      const code = `P${String(i).padStart(4, "0")}`;
+      await Promise.all(buildPresenceWriteOps(store, code, "s1", now, 3_000, null));
+    }
+
+    for (let i = 0; i < MAX_INBOX_COUNT_ENTRIES + overflowCount; i += 1) {
+      const code = `R${String(i).padStart(4, "0")}`;
+      bumpInProcessSenderRateEpoch(`${code}:s1`);
+    }
+
+    expect(getRoomCacheIndexSizesForTests()).toEqual({
+      presenceCacheSize: MAX_PRESENCE_CACHE_ENTRIES,
+      presenceRoomIndexSize: MAX_PRESENCE_CACHE_ENTRIES,
+      presenceIndexedKeyCount: MAX_PRESENCE_CACHE_ENTRIES,
+      senderRateEpochSize: MAX_INBOX_COUNT_ENTRIES,
+      senderRateRoomIndexSize: MAX_INBOX_COUNT_ENTRIES,
+      senderRateIndexedKeyCount: MAX_INBOX_COUNT_ENTRIES,
+    });
+    expect(inProcessSenderRateEpoch.has("R0000:s1")).toBe(false);
+    expect(inProcessSenderRateEpoch.has(`R${String(overflowCount).padStart(4, "0")}:s1`)).toBe(
+      true,
+    );
   });
 
   it("sets X-Request-Id and emits structured JSON logs to stdout for 200 (INFO), 405 (WARNING), and 503 (ERROR) without console.warn/console.error", async () => {

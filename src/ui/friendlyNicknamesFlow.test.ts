@@ -202,9 +202,10 @@ describe("Friendly Nicknames end-to-end flow", () => {
 
     expect(nickInput).not.toBeNull();
     expect(rollNickBtn).not.toBeNull();
-    expect(randomAvatarBtn).not.toBeNull();
-    expect(rollNickBtn?.className).toContain("min-h-[48px]");
-    expect(rollNickBtn?.className).toContain("min-w-[48px]");
+    expect(randomAvatarBtn).toBeNull();
+    expect(rollNickBtn?.className).toContain("min-h-[44px]");
+    expect(rollNickBtn?.className).toContain("min-w-[44px]");
+    expect(rollNickBtn?.querySelector("svg")).not.toBeNull();
     expect(rollNickBtn?.getAttribute("aria-label")).toBe("Roll random nickname");
 
     // Set an error on nick field, then roll nickname
