@@ -10451,12 +10451,16 @@ describe("Mobile Modal, Desktop Home Layout & Control Polish", () => {
     expect(nickInput?.classList.contains("p-0")).toBe(false);
     expect(nickInput?.classList.contains("text-end")).toBe(false);
 
-    const identityRow = nickInput?.parentElement;
+    const inputGroup = nickInput?.parentElement;
+    const identityRow = inputGroup?.parentElement;
+    expect(inputGroup).not.toBeNull();
     expect(identityRow).not.toBeNull();
     expect(identityRow?.classList.contains("namesis-input")).toBe(false);
+    expect(identityRow?.children.length).toBe(2);
     expect(identityRow?.children[0]?.id).toBe("btn-solo-avatar-toggle");
-    expect(identityRow?.children[1]).toBe(nickInput);
-    expect(identityRow?.children[2]?.id).toBe("btn-solo-avatar-random");
+    expect(identityRow?.children[1]).toBe(inputGroup);
+    expect(inputGroup?.querySelector("#btn-solo-nick-random")).not.toBeNull();
+    expect(lobby.element.querySelector("#btn-solo-avatar-random")).toBeNull();
 
     const label = lobby.element.querySelector<HTMLLabelElement>('label[for="inp-host-nick"]');
     expect(label).not.toBeNull();
@@ -10779,11 +10783,12 @@ describe("Curated Emoji & Color-Ring Avatar Picker", () => {
     nickInput.value = "יעל";
 
     const toggleBtn = root.querySelector<HTMLButtonElement>("#btn-home-avatar-toggle")!;
-    const randomBtn = root.querySelector<HTMLButtonElement>("#btn-home-avatar-random")!;
+    const randomBtn = root.querySelector<HTMLButtonElement>("#btn-home-avatar-random");
     const drawer = root.querySelector<HTMLElement>("#home-avatar-picker")!;
 
     expect(toggleBtn.className).toContain("min-h-[48px]");
-    expect(randomBtn.className).toContain("min-h-[48px]");
+    expect(toggleBtn.querySelector('[data-avatar-edit-cue="true"]')).not.toBeNull();
+    expect(randomBtn).toBeNull();
     expect(drawer.hidden).toBe(true);
 
     // Open picker and select rocket + violet
@@ -10983,9 +10988,10 @@ describe("Curated Emoji & Color-Ring Avatar Picker", () => {
     );
     root.replaceChildren(soloLobby.element);
     const soloToggle = root.querySelector<HTMLButtonElement>("#btn-solo-avatar-toggle")!;
-    const soloRandom = root.querySelector<HTMLButtonElement>("#btn-solo-avatar-random")!;
+    const soloRandom = root.querySelector<HTMLButtonElement>("#btn-solo-avatar-random");
     expect(soloToggle).not.toBeNull();
-    expect(soloRandom).not.toBeNull();
+    expect(soloToggle.querySelector('[data-avatar-edit-cue="true"]')).not.toBeNull();
+    expect(soloRandom).toBeNull();
     soloToggle.click();
     root
       .querySelector<HTMLButtonElement>('#solo-avatar-picker [data-avatar-color-option="sky"]')!
@@ -18445,7 +18451,7 @@ describe("WCAG 2.2 SC 4.1.3 Dynamic Banners & Avatar Randomizer Announcer Routin
     expect(getAnnouncerText("polite")).toContain(AVATAR_EMOJI_LABELS[pickerSelected.emoji]);
     expect(getAnnouncerText("polite")).toContain(AVATAR_COLOR_STYLES[pickerSelected.color].label);
 
-    // 2. Home screen #btn-home-avatar-random
+    // 2. Home screen avatar picker labeled randomize pill
     let homeAvatar = { emoji: "🐼" as const, color: "sky" as const };
     const home = createHomeScreen(
       {
@@ -18467,7 +18473,10 @@ describe("WCAG 2.2 SC 4.1.3 Dynamic Banners & Avatar Randomizer Announcer Routin
       },
     );
     root.appendChild(home.element);
-    const homeRandomBtn = root.querySelector<HTMLButtonElement>("#btn-home-avatar-random")!;
+    root.querySelector<HTMLButtonElement>("#btn-home-avatar-toggle")!.click();
+    const homeRandomBtn = root.querySelector<HTMLButtonElement>(
+      '#home-avatar-picker [data-avatar-randomize="true"]',
+    )!;
     homeRandomBtn.focus();
     homeRandomBtn.click();
     expect(document.activeElement).toBe(homeRandomBtn);
@@ -18475,7 +18484,7 @@ describe("WCAG 2.2 SC 4.1.3 Dynamic Banners & Avatar Randomizer Announcer Routin
     expect(getAnnouncerText("polite")).toContain(AVATAR_COLOR_STYLES[homeAvatar.color].label);
     home.dispose?.();
 
-    // 3. Solo lobby #btn-solo-avatar-random
+    // 3. Solo lobby avatar picker labeled randomize pill
     const soloRoom = createRoomState("SOLA1", { hostPlays: true });
     soloRoom.players["host_SOLA1"] = makePlayer({
       id: "host_SOLA1",
@@ -18507,7 +18516,10 @@ describe("WCAG 2.2 SC 4.1.3 Dynamic Banners & Avatar Randomizer Announcer Routin
       { soloMode: true },
     );
     root.appendChild(soloLobby.element);
-    const soloRandomBtn = root.querySelector<HTMLButtonElement>("#btn-solo-avatar-random")!;
+    root.querySelector<HTMLButtonElement>("#btn-solo-avatar-toggle")!.click();
+    const soloRandomBtn = root.querySelector<HTMLButtonElement>(
+      '#solo-avatar-picker [data-avatar-randomize="true"]',
+    )!;
     soloRandomBtn.focus();
     soloRandomBtn.click();
     expect(document.activeElement).toBe(soloRandomBtn);
