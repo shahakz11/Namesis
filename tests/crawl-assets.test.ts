@@ -309,4 +309,17 @@ describe("crawl response headers and routing in server/index.ts and vercel.json"
     expect(rewriteRegex.test("/")).toBe(true);
     expect(rewriteRegex.test("/room/ABCD")).toBe(true);
   });
+
+  it("strips hidden sourcemaps from dist after npm run build:deploy in vercel.json", () => {
+    const vercelConfig = JSON.parse(readFileSync(VERCEL_JSON_PATH, "utf8")) as {
+      buildCommand?: string;
+      outputDirectory?: string;
+    };
+
+    expect(vercelConfig.outputDirectory).toBe("dist");
+    expect(vercelConfig.buildCommand).toContain("npm run build:deploy");
+    expect(vercelConfig.buildCommand).toMatch(
+      /&&\s*find\s+dist\b.*-name\s+['"]?\*\.map['"]?\s+-delete\b/,
+    );
+  });
 });
