@@ -87,7 +87,9 @@ describe("Standalone /privacy route & hosting exclusions", () => {
     expect(html).toContain("Ireland");
     expect(html).toContain("קנדה");
     expect(html).toContain("אירלנד");
-    expect(html).toContain("Google Fonts");
+    expect(html).toContain("Rubik");
+    expect(html).not.toContain("fonts.googleapis.com");
+    expect(html).not.toContain("fonts.gstatic.com");
     expect(html).toContain("/api/room");
     expect(html).toContain("NMS1-");
   });

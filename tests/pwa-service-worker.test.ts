@@ -209,6 +209,19 @@ describe("PWA service worker build output and precache manifest", () => {
     expect(precacheUrls.some((url) => /og-image\./i.test(url))).toBe(false);
     expect(precacheUrls.some((url) => /\.(?:woff2?|ttf|otf)$/i.test(url))).toBe(false);
 
+    // Self-hosted Rubik variable woff2 font files (Hebrew & Latin subsets only, covering weights 300-900) are emitted under dist/assets/
+    const builtWoff2Files = builtAssetFiles.filter((file) => /\.woff2$/i.test(file));
+    expect(builtWoff2Files).toHaveLength(2);
+    for (const subset of ["hebrew", "latin"]) {
+      expect(
+        builtWoff2Files.some((file) =>
+          new RegExp(`^rubik-${subset}-wght-normal-[^/]+\\.woff2$`, "i").test(file),
+        ),
+        `Expected dist/assets/ to contain self-hosted Rubik ${subset} variable .woff2`,
+      ).toBe(true);
+    }
+    expect(builtAssetFiles.some((file) => /\.(?:woff|ttf|otf)$/i.test(file))).toBe(false);
+
     // Navigation fallback to /index.html with denylist excluding /api/, /sitemap.xml, /robots.txt
     expect(swSource).toContain('createHandlerBoundToURL("/index.html")');
     expect(swSource).toContain("denylist:");
@@ -299,11 +312,13 @@ describe("PWA service worker build output and precache manifest", () => {
     expect(ilDatasetRoute).toMatch(/maxAgeSeconds:\s*2592e3|maxAgeSeconds:\s*2592000\b/);
     expect(ilDatasetRoute).toMatch(/statuses:\s*\[0,\s*200\]/);
 
-    // Bounded runtime caching rule for hashed lazy scripts and stylesheets
+    // Bounded runtime caching rule for hashed lazy scripts, stylesheets, and self-hosted woff2 fonts
     const lazyAssetsRoute = findRouteSegment("namesis-lazy-assets-v1");
     const lazyAssetsRegex = extractRouteRegex(lazyAssetsRoute);
     expect(lazyAssetsRegex.test("/assets/lobby-abc123.js")).toBe(true);
     expect(lazyAssetsRegex.test("/assets/theme-abc123.css")).toBe(true);
+    expect(lazyAssetsRegex.test("/assets/rubik-latin-400-normal-abc123.woff2")).toBe(true);
+    expect(lazyAssetsRegex.test("/assets/rubik-hebrew-700-normal-abc123.woff2")).toBe(true);
     expect(lazyAssetsRegex.test("/assets/name-insights-il-shard-0-abc.json")).toBe(false);
     expect(lazyAssetsRoute).toMatch(/CacheFirst/);
     expect(lazyAssetsRoute).toMatch(/maxEntries:\s*160\b/);
@@ -329,25 +344,11 @@ describe("PWA service worker build output and precache manifest", () => {
     expect(pwaIconsRoute).toMatch(/maxAgeSeconds:\s*2592e3|maxAgeSeconds:\s*2592000\b/);
     expect(pwaIconsRoute).toMatch(/statuses:\s*\[0,\s*200\]/);
 
-    // Bounded runtime caching rule for Google Fonts stylesheets
-    const googleFontsStylesheetsRoute = findRouteSegment("namesis-google-fonts-stylesheets-v1");
-    expect(googleFontsStylesheetsRoute).toMatch(/fonts\\\.googleapis\\\.com/);
-    expect(googleFontsStylesheetsRoute).toMatch(/StaleWhileRevalidate/);
-    expect(googleFontsStylesheetsRoute).toMatch(/maxEntries:\s*8\b/);
-    expect(googleFontsStylesheetsRoute).toMatch(
-      /maxAgeSeconds:\s*2592e3|maxAgeSeconds:\s*2592000\b/,
-    );
-    expect(googleFontsStylesheetsRoute).toMatch(/statuses:\s*\[0,\s*200\]/);
-
-    // Bounded runtime caching rule for Google Fonts webfont binaries
-    const googleFontsWebfontsRoute = findRouteSegment("namesis-google-fonts-webfonts-v1");
-    expect(googleFontsWebfontsRoute).toMatch(/fonts\\\.gstatic\\\.com/);
-    expect(googleFontsWebfontsRoute).toMatch(/CacheFirst/);
-    expect(googleFontsWebfontsRoute).toMatch(/maxEntries:\s*16\b/);
-    expect(googleFontsWebfontsRoute).toMatch(
-      /maxAgeSeconds:\s*31536e3|maxAgeSeconds:\s*31536000\b/,
-    );
-    expect(googleFontsWebfontsRoute).toMatch(/statuses:\s*\[0,\s*200\]/);
+    // Third-party Google Fonts runtime caching rules must not be registered
+    expect(swSource).not.toContain("namesis-google-fonts-stylesheets-v1");
+    expect(swSource).not.toContain("namesis-google-fonts-webfonts-v1");
+    expect(swSource).not.toContain("fonts.googleapis.com");
+    expect(swSource).not.toContain("fonts.gstatic.com");
 
     // Prompt update mode: supports SKIP_WAITING message without forced auto-skipWaiting,
     // while enabling clientsClaim so first-visit pages are controlled immediately on activation.
@@ -356,12 +357,14 @@ describe("PWA service worker build output and precache manifest", () => {
     expect(swSource).toContain("clientsClaim");
     expect(swSource).toContain('importScripts("/sw-offline-pack.js")');
 
-    // Legacy duplicate offline-pack cache cleanup script emitted alongside sw.js
+    // Legacy duplicate offline-pack and Google Fonts cache cleanup script emitted alongside sw.js
     const swOfflinePackPath = join(buildDir, "sw-offline-pack.js");
     expect(existsSync(swOfflinePackPath)).toBe(true);
     const swOfflinePackSource = readFileSync(swOfflinePackPath, "utf8");
     expect(swOfflinePackSource).toContain("namesis-offline-pack-");
     expect(swOfflinePackSource).not.toContain("namesis-offline-pack-v1");
+    expect(swOfflinePackSource).toContain("namesis-google-fonts-stylesheets-v1");
+    expect(swOfflinePackSource).toContain("namesis-google-fonts-webfonts-v1");
     expect(swOfflinePackSource).toContain("caches.delete");
 
     // Build-time offline-pack.json manifest completeness and strict exclusions
@@ -429,6 +432,14 @@ describe("PWA service worker build output and precache manifest", () => {
       },
       { label: "/assets/deferredHe-*.js", pattern: /^\/assets\/deferredHe-[^/]+\.js$/ },
       { label: "/assets/deferredEn-*.js", pattern: /^\/assets\/deferredEn-[^/]+\.js$/ },
+      {
+        label: "/assets/rubik-hebrew-wght-normal-*.woff2",
+        pattern: /^\/assets\/rubik-hebrew-wght-normal-[^/]+\.woff2$/i,
+      },
+      {
+        label: "/assets/rubik-latin-wght-normal-*.woff2",
+        pattern: /^\/assets\/rubik-latin-wght-normal-[^/]+\.woff2$/i,
+      },
     ];
     for (const { label, pattern } of requiredOfflinePackPatterns) {
       expect(
