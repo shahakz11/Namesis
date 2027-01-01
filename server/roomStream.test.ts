@@ -3,7 +3,12 @@ import { EventEmitter } from "node:events";
 import type { Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { createAppServer, registerServerLifecycle } from "./index.js";
+import {
+  type HealthLogRecord,
+  setHealthLogLevelForTests,
+  setHealthLogSinkForTests,
+} from "./health.js";
+import { createAppServer, registerServerLifecycle, SseStreamRegistry } from "./index.js";
 import {
   clearPresenceCacheForTests,
   MAX_SENDERS_PER_ROOM,
@@ -37,6 +42,7 @@ interface SseTestClient {
 async function openSseStream(
   baseUrl: string,
   body: Record<string, unknown>,
+  extraHeaders?: Record<string, string>,
 ): Promise<SseTestClient> {
   const controller = new AbortController();
   const response = await fetch(`${baseUrl}/api/room/stream`, {
@@ -44,6 +50,7 @@ async function openSseStream(
     headers: {
       "Content-Type": "application/json",
       Accept: "text/event-stream",
+      ...extraHeaders,
     },
     body: JSON.stringify(body),
     signal: controller.signal,
@@ -234,6 +241,8 @@ describe("POST /api/room/stream SSE push endpoint", () => {
   });
 
   afterEach(async () => {
+    setHealthLogSinkForTests(null);
+    setHealthLogLevelForTests(null);
     for (const s of activeStreams.splice(0)) {
       s.close();
     }
@@ -761,7 +770,9 @@ describe("POST /api/room/stream SSE push endpoint", () => {
   });
 
   it("memoizes room_sync SSE frames once per broadcast across 10 clients in lobby and podium phases", async () => {
-    const { server, baseUrl } = await startServer();
+    const { server, baseUrl } = await startServer({
+      sseStreamRegistry: new SseStreamRegistry({ maxPerIpStreams: 20 }),
+    });
     activeServers.push(server);
 
     const hostToken = "host_memo_tok_12345";
@@ -1058,5 +1069,233 @@ describe("POST /api/room/stream SSE push endpoint", () => {
     } finally {
       stringifySpy.mockRestore();
     }
+  });
+
+  it("enforces default per-IP cap (8) on POST /api/room/stream, allows same-identity replacement at cap, and reports live metrics in /api/health", async () => {
+    const healthRecords: HealthLogRecord[] = [];
+    setHealthLogLevelForTests("info");
+    setHealthLogSinkForTests((_line, rec) => healthRecords.push(rec));
+
+    const { server, baseUrl } = await startServer();
+    activeServers.push(server);
+
+    const hostToken = "host_cap_per_ip_tok";
+    expect(
+      (await postRoom(baseUrl, { action: "host_open", code: "CAPIP", hostToken })).status,
+    ).toBe(200);
+
+    const clientTokens: Record<string, string> = {};
+    for (let i = 1; i <= 8; i += 1) {
+      const senderId = `sender_${i}`;
+      const joinRes = await postRoom(baseUrl, {
+        action: "client_send",
+        code: "CAPIP",
+        senderId,
+        payload: { type: "JOIN", playerId: `p_${i}`, nickname: `P${i}` },
+      });
+      expect(joinRes.status).toBe(200);
+      clientTokens[senderId] = String(joinRes.data["clientToken"]);
+    }
+
+    // Open 1 host + 7 clients = 8 concurrent streams from 127.0.0.1
+    const hostStream = await openSseStream(baseUrl, {
+      role: "host",
+      code: "CAPIP",
+      hostToken,
+    });
+    expect(hostStream.response.status).toBe(200);
+    expect(hostStream.response.headers.get("content-type")).toBe(
+      "text/event-stream; charset=utf-8",
+    );
+    activeStreams.push(hostStream);
+    await hostStream.waitForEvent((e) => e.event === "connected");
+
+    const clientStreams: SseTestClient[] = [];
+    for (let i = 1; i <= 7; i += 1) {
+      const senderId = `sender_${i}`;
+      const stream = await openSseStream(baseUrl, {
+        role: "client",
+        code: "CAPIP",
+        senderId,
+        clientToken: clientTokens[senderId],
+      });
+      expect(stream.response.status).toBe(200);
+      expect(stream.response.headers.get("content-type")).toBe("text/event-stream; charset=utf-8");
+      clientStreams.push(stream);
+      activeStreams.push(stream);
+      await stream.waitForEvent((e) => e.event === "connected");
+    }
+
+    // 9th concurrent stream from same IP must be rejected with HTTP 429 SSE_TOO_MANY_STREAMS
+    const rejectedRes = await fetch(`${baseUrl}/api/room/stream`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Accept: "text/event-stream" },
+      body: JSON.stringify({
+        role: "client",
+        code: "CAPIP",
+        senderId: "sender_8",
+        clientToken: clientTokens["sender_8"],
+      }),
+    });
+    expect(rejectedRes.status).toBe(429);
+    expect(rejectedRes.headers.get("retry-after")).toBe("5");
+    expect((await rejectedRes.json()) as { ok: boolean; error: string }).toEqual({
+      ok: false,
+      error: "SSE_TOO_MANY_STREAMS",
+    });
+
+    // GET /api/health must log activeStreams=8, maxPerIpStreams=8, sseOpenedStreams=8, ssePerIpRejections=1
+    const healthRes = await fetch(`${baseUrl}/api/health`);
+    expect(healthRes.status).toBe(200);
+    const healthLog = healthRecords.at(-1);
+    expect(healthLog?.activeStreams).toBe(8);
+    expect(healthLog?.maxPerIpStreams).toBe(8);
+    expect(healthLog?.sseOpenedStreams).toBe(8);
+    expect(healthLog?.ssePerIpRejections).toBe(1);
+
+    // Same-identity replacement at per-IP cap must succeed without self-blocking
+    const replacementHost = await openSseStream(baseUrl, {
+      role: "host",
+      code: "CAPIP",
+      hostToken,
+    });
+    expect(replacementHost.response.status).toBe(200);
+    activeStreams.push(replacementHost);
+    await replacementHost.waitForEvent((e) => e.event === "connected");
+    await hostStream.waitForClose();
+
+    const replacementClient = await openSseStream(baseUrl, {
+      role: "client",
+      code: "CAPIP",
+      senderId: "sender_1",
+      clientToken: clientTokens["sender_1"],
+    });
+    expect(replacementClient.response.status).toBe(200);
+    activeStreams.push(replacementClient);
+    await replacementClient.waitForEvent((e) => e.event === "connected");
+    await clientStreams[0]!.waitForClose();
+
+    await fetch(`${baseUrl}/api/health`);
+    const afterReplaceLog = healthRecords.at(-1);
+    expect(afterReplaceLog?.activeStreams).toBe(8);
+    expect(afterReplaceLog?.ssePerIpRejections).toBe(1);
+
+    // Disconnecting all streams unregisters them cleanly so activeStreams drops to 0
+    replacementHost.close();
+    replacementClient.close();
+    for (const s of clientStreams.slice(1)) {
+      s.close();
+    }
+    await vi.waitFor(async () => {
+      await fetch(`${baseUrl}/api/health`);
+      expect(healthRecords.at(-1)?.activeStreams).toBe(0);
+    });
+
+    // Previously rejected 9th sender can now connect once slots are freed
+    const nowAllowed = await openSseStream(baseUrl, {
+      role: "client",
+      code: "CAPIP",
+      senderId: "sender_8",
+      clientToken: clientTokens["sender_8"],
+    });
+    expect(nowAllowed.response.status).toBe(200);
+    activeStreams.push(nowAllowed);
+    await nowAllowed.waitForEvent((e) => e.event === "connected");
+  });
+
+  it("enforces global SseStreamRegistry cap with 503 SSE_CAPACITY_EXCEEDED and allows same-identity replacement at global cap", async () => {
+    const registry = new SseStreamRegistry({
+      maxGlobalStreams: 2,
+      maxPerIpStreams: 2,
+      keepaliveIntervalMs: 0,
+    });
+    const { server, baseUrl } = await startServer({ sseStreamRegistry: registry });
+    activeServers.push(server);
+
+    const hostToken = "host_global_cap_tok";
+    await postRoom(baseUrl, { action: "host_open", code: "GLB01", hostToken });
+    const join1 = await postRoom(baseUrl, {
+      action: "client_send",
+      code: "GLB01",
+      senderId: "s_g1",
+      payload: { type: "JOIN", playerId: "p_g1", nickname: "G1" },
+    });
+    const join2 = await postRoom(baseUrl, {
+      action: "client_send",
+      code: "GLB01",
+      senderId: "s_g2",
+      payload: { type: "JOIN", playerId: "p_g2", nickname: "G2" },
+    });
+
+    const hostStream = await openSseStream(
+      baseUrl,
+      { role: "host", code: "GLB01", hostToken },
+      { "X-Forwarded-For": "203.0.113.10" },
+    );
+    expect(hostStream.response.status).toBe(200);
+    activeStreams.push(hostStream);
+    await hostStream.waitForEvent((e) => e.event === "connected");
+
+    const client1 = await openSseStream(
+      baseUrl,
+      {
+        role: "client",
+        code: "GLB01",
+        senderId: "s_g1",
+        clientToken: String(join1.data["clientToken"]),
+      },
+      { "X-Forwarded-For": "203.0.113.20" },
+    );
+    expect(client1.response.status).toBe(200);
+    activeStreams.push(client1);
+    await client1.waitForEvent((e) => e.event === "connected");
+    expect(registry.activeCount).toBe(2);
+
+    // 3rd distinct stream from a 3rd IP hits global cap -> HTTP 503 SSE_CAPACITY_EXCEEDED
+    const globalReject = await fetch(`${baseUrl}/api/room/stream`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Accept: "text/event-stream",
+        "X-Forwarded-For": "203.0.113.30",
+      },
+      body: JSON.stringify({
+        role: "client",
+        code: "GLB01",
+        senderId: "s_g2",
+        clientToken: String(join2.data["clientToken"]),
+      }),
+    });
+    expect(globalReject.status).toBe(503);
+    expect(globalReject.headers.get("retry-after")).toBe("5");
+    expect((await globalReject.json()) as { ok: boolean; error: string }).toEqual({
+      ok: false,
+      error: "SSE_CAPACITY_EXCEEDED",
+    });
+    expect(registry.getMetricsSnapshot().globalRejections).toBe(1);
+
+    // Same-identity reconnect at global cap succeeds and replaces the old stream cleanly
+    const client1Reconnect = await openSseStream(
+      baseUrl,
+      {
+        role: "client",
+        code: "GLB01",
+        senderId: "s_g1",
+        clientToken: String(join1.data["clientToken"]),
+      },
+      { "X-Forwarded-For": "203.0.113.20" },
+    );
+    expect(client1Reconnect.response.status).toBe(200);
+    activeStreams.push(client1Reconnect);
+    await client1Reconnect.waitForEvent((e) => e.event === "connected");
+    await client1.waitForClose();
+    expect(registry.activeCount).toBe(2);
+
+    // Clean disconnect unregisters both streams
+    hostStream.close();
+    client1Reconnect.close();
+    await vi.waitFor(() => {
+      expect(registry.activeCount).toBe(0);
+    });
   });
 });
