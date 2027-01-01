@@ -7,11 +7,11 @@
 
 import { ChartColumn, Trophy } from "lucide";
 import { getCountryDescriptor } from "@/data/countryRegistry";
-import { formatNameInsightsTrivia } from "@/engine/shareSummary";
 import { getLocale, getLocaleDir, t } from "@/i18n";
 import { classifyErrorKind, reportDiagnostic } from "@/telemetry/diagnostics";
 import type { CountryCode } from "@/types";
 import { DEFAULT_COUNTRY_CODE } from "@/types";
+import { formatNameInsightsTrivia } from "@/ui/share/shareSummary";
 import { loadNameInsights, type NameInsights } from "../../../data/nameInsights";
 import { announceAssertive, announcePolite } from "../../announcer";
 import { applyCountryNameAttributes, isolateCountryNameText } from "../../bidi";

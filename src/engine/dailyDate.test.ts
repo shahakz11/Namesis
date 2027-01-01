@@ -6,7 +6,7 @@ import {
   validateDailyDateKey,
 } from "@/engine/dailyDate";
 import { recordDailyChallengeResult } from "@/network/matchRecorder";
-import { loadDailyChallengeState } from "@/network/storage";
+import { loadDailyChallengeState } from "@/network/storage/dailyHistory";
 
 describe("isValidDailyDateKey", () => {
   afterEach(() => {

@@ -10,7 +10,7 @@ import {
   isDeferredHebrewCatalogLoaded,
   t,
 } from "@/i18n";
-import type { SoloCareerStats } from "@/network/storage";
+import type { SoloCareerStats } from "@/network/storage/soloStats";
 import { DEFAULT_COUNTRY_CODE, GAME_COUNTRIES, type GameCountry } from "@/types";
 import type { HomeSoloCheckpointInfo } from "../../components/dailyArchiveResumeStrip";
 import { el, icon, setDisabledPreservingFocus, transferFocusIfContained } from "../../dom";

@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createRoomState } from "@/engine/room";
 import { resetI18nForTests, setLocale, t } from "@/i18n";
 import type { ClientTransport, createClientTransport } from "@/network/clientTransport";
-import { loadPlayerSession } from "@/network/storage";
+import { loadPlayerSession } from "@/network/storage/sessions";
 import { STREAMER_MODE_STORAGE_KEY } from "@/network/storageKeys";
 import { mountNamesisApp } from "./app";
 import { createInvitePanel } from "./components/invitePanel";

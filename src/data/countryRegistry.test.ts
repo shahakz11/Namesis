@@ -12,7 +12,7 @@ import {
   __resetUsNameDatabaseForTests,
   loadNameDatabaseForCountry,
 } from "@/engine/database";
-import { loadHostSettings, saveHostSettings } from "@/network/storage";
+import { loadHostSettings, saveHostSettings } from "@/network/storage/hostSettings";
 import { DEFAULT_GAME_SETTINGS } from "@/types";
 import { validateRumPayload } from "../../server/rum.js";
 import {

@@ -17,7 +17,7 @@ import {
   createEmptyDailyChallengeStorage,
   type DailyChallengeStorage,
   loadDailyChallengeState,
-} from "@/network/storage";
+} from "@/network/storage/dailyHistory";
 import type { RoomState } from "@/types";
 import * as announcer from "./announcer";
 import { openDailyHubModal, openStatsBackupModal } from "./modals";

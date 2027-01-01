@@ -17,13 +17,9 @@ import {
 import { deferredHeCatalog } from "@/i18n/deferredHe";
 import * as clientTransport from "@/network/clientTransport";
 import * as hostTransport from "@/network/hostTransport";
-import {
-  loadHostSession,
-  loadPlayerSession,
-  markHowToPlaySeen,
-  saveHostSession,
-  savePlayerSession,
-} from "@/network/storage";
+import { saveHostSession } from "@/network/matchRecorder";
+import { markHowToPlaySeen } from "@/network/storage/preferences";
+import { loadHostSession, loadPlayerSession, savePlayerSession } from "@/network/storage/sessions";
 import { mountNamesisApp } from "./app";
 import * as avatarPicker from "./components/avatarPicker";
 import * as dailyChallengeBanner from "./components/dailyChallengeBanner";

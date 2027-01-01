@@ -34,6 +34,7 @@ import {
   constraintsLoader,
   dailyEngineLoader,
   databaseLoader,
+  matchRecorderLoader,
   nameInsightsDataLoader,
   roomEngineLoader,
   scoringLoader,
@@ -77,6 +78,7 @@ interface DeferredModulesRegistry {
   constraints?: typeof import("@/engine/constraints");
   roomEngine?: typeof import("@/engine/room");
   dailyEngine?: typeof import("@/engine/daily");
+  matchRecorder?: typeof import("@/network/matchRecorder");
   reactions?: typeof import("./components/reactions");
   audio?: typeof import("@/audio");
   hostStatusBanner?: typeof import("./components/hostStatusBanner");
@@ -119,6 +121,7 @@ export function registerLoadedDeferredModules(registry: DeferredModulesRegistry)
   if (registry.constraints) constraintsLoader.register(registry.constraints);
   if (registry.roomEngine) roomEngineLoader.register(registry.roomEngine);
   if (registry.dailyEngine) dailyEngineLoader.register(registry.dailyEngine);
+  if (registry.matchRecorder) matchRecorderLoader.register(registry.matchRecorder);
   if (registry.reactions) reactionsLoader.register(registry.reactions);
   if (registry.audio) audioLoader.register(registry.audio);
   if (registry.hostStatusBanner) hostStatusBannerLoader.register(registry.hostStatusBanner);
@@ -172,6 +175,7 @@ export function resetLoadedDeferredModules(): void {
   constraintsLoader.reset();
   roomEngineLoader.reset();
   dailyEngineLoader.reset();
+  matchRecorderLoader.reset();
   reactionsLoader.reset();
   audioLoader.reset();
   hostStatusBannerLoader.reset();

@@ -15,9 +15,9 @@ import {
   US_INSIGHTS_ATTRIBUTION,
 } from "@/data/nameInsights";
 import { createRoomState } from "@/engine/room";
-import { formatNameInsightsTrivia } from "@/engine/shareSummary";
 import { ensureDeferredEnglishCatalog, resetI18nForTests, setLocale, t } from "@/i18n";
 import type { CountryCode, Player, RoomState } from "@/types";
+import { formatNameInsightsTrivia } from "@/ui/share/shareSummary";
 import { createNameInsightsCard } from "./components/nameInsights/nameInsightsCard";
 import { createPodiumScreen } from "./screens/podium";
 import { createResultsScreen } from "./screens/results";

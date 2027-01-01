@@ -8,7 +8,7 @@
 import { Play, Share2, Trophy, X } from "lucide";
 import { getDailyPuzzleNumber } from "@/engine/dailyDate";
 import { t } from "@/i18n";
-import type { DailyChallengeDeepLink } from "@/network/url";
+import type { DailyChallengeDeepLink } from "@/types";
 import { el, formatNumber, icon } from "../dom";
 
 interface DailyChallengeBannerOptions {

@@ -14,7 +14,11 @@ import {
   isWithinPeerPayloadLimits,
 } from "@/network/hostTransport";
 import { BROADCAST_CHANNEL_NAME } from "@/network/protocol";
-import { clearHostSettings, loadHostSettings, saveHostSettings } from "@/network/storage";
+import {
+  clearHostSettings,
+  loadHostSettings,
+  saveHostSettings,
+} from "@/network/storage/hostSettings";
 import {
   DEFAULT_GAME_SETTINGS,
   DEFAULT_PLAYER_AVATAR,

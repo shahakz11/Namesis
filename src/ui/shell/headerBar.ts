@@ -7,7 +7,10 @@
 import { ArrowRight, CircleHelp, Keyboard, Maximize2, Minimize2, Search, WifiOff } from "lucide";
 import type { SoundController } from "@/audio";
 import { getLocale, hasExtraHeCatalog, setLocale, t } from "@/i18n";
-import { loadSingleKeyShortcutsEnabled, saveSingleKeyShortcutsEnabled } from "@/network/storage";
+import {
+  loadSingleKeyShortcutsEnabled,
+  saveSingleKeyShortcutsEnabled,
+} from "@/network/storage/preferences";
 import { classifyErrorKind, reportDiagnostic } from "@/telemetry/bootBridge";
 import type { AppRole, UiLocale } from "@/types";
 import { announcePolite } from "../announcer";

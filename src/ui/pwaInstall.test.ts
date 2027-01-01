@@ -8,9 +8,9 @@ import {
 import {
   isPwaInstallPromptInCooldown,
   loadPwaInstallDismissedAt,
-  markHowToPlaySeen,
   savePwaInstallDismissedAt,
-} from "@/network/storage";
+} from "@/network/pwaInstallStorage";
+import { markHowToPlaySeen } from "@/network/storage/preferences";
 import { mountNamesisApp } from "./app";
 import { openIosInstallGuideModal } from "./modals";
 import {

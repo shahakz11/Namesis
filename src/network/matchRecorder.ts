@@ -16,34 +16,39 @@ import {
   type RoundResult,
   sanitizeRoomCode,
 } from "@/types";
+import { parseSoloDailyCheckpoint, type SavedSoloDailyCheckpoint } from "./storage/checkpoints";
 import {
-  createEmptySoloCareerStats,
+  getBrowserStorage,
+  readStorageItem,
+  removeStorageItem,
+  writeStorageItem,
+} from "./storage/core";
+import {
   type DailyChallengeRecordInput,
   type DailyChallengeRecordOutput,
   type DailyChallengeResult,
   type DailyChallengeStorage,
-  getBrowserStorage,
   getDailyResultForDate,
   invalidateDailyChallengeStateCache,
   loadDailyChallengeState,
+  pruneDailyHistory,
+  sanitizeDailyRoundDetails,
+  sanitizeDailyRoundOutcome,
+} from "./storage/dailyHistory";
+import {
+  type SavedHostSession,
+  sanitizePlayerReconnectTokens,
+  sanitizeRelayPlayerSenders,
+} from "./storage/sessions";
+import {
+  createEmptySoloCareerStats,
   loadSoloCareerStats,
   parseSoloCareerStats,
-  parseSoloDailyCheckpoint,
-  pruneDailyHistory,
-  readStorageItem,
-  removeStorageItem,
-  type SavedHostSession,
-  type SavedSoloDailyCheckpoint,
   type SoloCareerStats,
   type SoloMatchRecordInput,
   type SoloMatchRecordResult,
-  sanitizeDailyRoundDetails,
-  sanitizeDailyRoundOutcome,
-  sanitizePlayerReconnectTokens,
-  sanitizeRelayPlayerSenders,
   sanitizeSoloRarestName,
-  writeStorageItem,
-} from "./storage";
+} from "./storage/soloStats";
 import {
   getDailyChallengeStorageKey,
   getDailyCheckpointStorageKey,

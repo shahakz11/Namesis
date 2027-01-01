@@ -32,8 +32,12 @@ import {
 } from "@/engine/dailyRarity";
 import { createRoomState } from "@/engine/room";
 import { extractDailyRoundOutcomes } from "@/engine/scoring";
-import { formatDailyShareSummary, formatShareSummary } from "@/engine/shareSummary";
 import { computeDailyCareerStats } from "@/network/dailyStats";
+import {
+  recordDailyChallengeResult,
+  recordSoloGameResult,
+  saveDailyChallengeState,
+} from "@/network/matchRecorder";
 import {
   DAILY_CHALLENGE_STORAGE_KEY,
   getDailyChallengeStorageKey,
@@ -43,13 +47,11 @@ import {
   getDailyResultForDate,
   getEffectiveDailyStreak,
   loadDailyChallengeState,
-  loadSoloCareerStats,
   MAX_DAILY_HISTORY_ENTRIES,
-  recordDailyChallengeResult,
-  recordSoloGameResult,
-  saveDailyChallengeState,
-} from "@/network/storage";
+} from "@/network/storage/dailyHistory";
+import { loadSoloCareerStats } from "@/network/storage/soloStats";
 import { resolveRoundMultiplier } from "@/types";
+import { formatDailyShareSummary, formatShareSummary } from "@/ui/share/shareSummary";
 
 describe("daily challenge engine", () => {
   it("computes Asia/Jerusalem date keys across winter (UTC+2) and summer DST (UTC+3) midnight rollovers", () => {

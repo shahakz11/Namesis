@@ -4,7 +4,7 @@ import { registerEnCatalog, registerHeCatalog, resetI18nForTests, setLocale } fr
 import { deferredEnCatalog } from "@/i18n/deferredEn";
 import { deferredHeCatalog } from "@/i18n/deferredHe";
 import { enCatalog } from "@/i18n/en";
-import { loadDailyChallengeState } from "@/network/storage";
+import { loadDailyChallengeState } from "@/network/storage/dailyHistory";
 import { mountNamesisApp } from "./app";
 import { createDailyRolloverController } from "./dailyRollover";
 import { openDailySummaryModal } from "./modals";

@@ -22,15 +22,12 @@ import {
 import * as roomEngine from "@/engine/room";
 import { createRoomState } from "@/engine/room";
 import { getRarityTier, scoreRound } from "@/engine/scoring";
-import { formatShareSummary } from "@/engine/shareSummary";
 import { resetI18nForTests, setLocale, t } from "@/i18n";
-import {
-  recordDailyChallengeResult,
-  recordSoloGameResult,
-  saveHomeCountry,
-} from "@/network/storage";
+import { recordDailyChallengeResult, recordSoloGameResult } from "@/network/matchRecorder";
+import { saveHomeCountry } from "@/network/storage/preferences";
 import { HOME_COUNTRY_STORAGE_KEY, UI_LANG_STORAGE_KEY } from "@/network/storageKeys";
 import { DEFAULT_GAME_SETTINGS, isValidRoomState, type RoundResult } from "@/types";
+import { formatShareSummary } from "@/ui/share/shareSummary";
 import { mountNamesisApp } from "./app";
 import {
   applyCountryNameAttributes,

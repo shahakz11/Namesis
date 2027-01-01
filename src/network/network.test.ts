@@ -1,6 +1,39 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { getAllActiveConstraintIds } from "@/engine/constraints";
 import { sanitizeRoomForPeer } from "@/engine/room";
+import {
+  recordSoloGameResult,
+  saveHostSession,
+  saveSoloCareerStats,
+} from "@/network/matchRecorder";
+import {
+  clearHostSettings,
+  loadHostSettings,
+  saveHostSettings,
+} from "@/network/storage/hostSettings";
+import {
+  hasPriorGameplayHistory,
+  hasSeenHowToPlay,
+  loadHomeCountry,
+  loadUiLanguage,
+  markHowToPlaySeen,
+  saveHomeCountry,
+  saveUiLanguage,
+} from "@/network/storage/preferences";
+import {
+  loadPlayerAvatar,
+  loadPlayerProfile,
+  savePlayerAvatar,
+  savePlayerProfile,
+} from "@/network/storage/profile";
+import {
+  clearHostSession,
+  clearPlayerSession,
+  loadHostSession,
+  loadPlayerSession,
+  savePlayerSession,
+} from "@/network/storage/sessions";
+import { loadSoloCareerStats, type SoloCareerStats } from "@/network/storage/soloStats";
 import { type DiagnosticRecord, registerDiagnosticSink } from "@/telemetry/diagnostics";
 import { createTransportDiagnosticBridge } from "@/telemetry/transportDiagnostics";
 import type { HostToClientMessage, PeerStatus, RoomState, SanitizedRoomState } from "@/types";
@@ -59,32 +92,6 @@ import {
   sanitizeRulePresetName,
   saveRulePreset,
 } from "./rulePresets";
-import {
-  clearHostSession,
-  clearHostSettings,
-  clearPlayerSession,
-  hasPriorGameplayHistory,
-  hasSeenHowToPlay,
-  loadHomeCountry,
-  loadHostSession,
-  loadHostSettings,
-  loadPlayerAvatar,
-  loadPlayerProfile,
-  loadPlayerSession,
-  loadSoloCareerStats,
-  loadUiLanguage,
-  markHowToPlaySeen,
-  recordSoloGameResult,
-  type SoloCareerStats,
-  saveHomeCountry,
-  saveHostSession,
-  saveHostSettings,
-  savePlayerAvatar,
-  savePlayerProfile,
-  savePlayerSession,
-  saveSoloCareerStats,
-  saveUiLanguage,
-} from "./storage";
 import {
   DAILY_CHALLENGE_STORAGE_KEY,
   getDailyChallengeStorageKey,

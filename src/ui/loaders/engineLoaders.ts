@@ -13,6 +13,7 @@ type DatabaseModule = typeof import("@/engine/database");
 type BotsModule = typeof import("@/engine/bots");
 type ConstraintsModule = typeof import("@/engine/constraints");
 type DailyEngineModule = typeof import("@/engine/daily");
+type MatchRecorderModule = typeof import("@/network/matchRecorder");
 type NameInsightsDataModule = typeof import("@/data/nameInsights");
 type AudioModule = typeof import("@/audio");
 
@@ -37,6 +38,12 @@ export const constraintsLoader: LazyModuleLoader<ConstraintsModule> =
 
 export const dailyEngineLoader: LazyModuleLoader<DailyEngineModule> =
   createLazyModuleLoader<DailyEngineModule>("dailyEngine", () => import("@/engine/daily"));
+
+export const matchRecorderLoader: LazyModuleLoader<MatchRecorderModule> =
+  createLazyModuleLoader<MatchRecorderModule>(
+    "matchRecorder",
+    () => import("@/network/matchRecorder"),
+  );
 
 export const nameInsightsDataLoader: LazyModuleLoader<NameInsightsDataModule> =
   createLazyModuleLoader<NameInsightsDataModule>(

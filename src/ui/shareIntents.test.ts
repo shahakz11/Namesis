@@ -1,10 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createRoomState } from "@/engine/room";
-import { formatShareSummary } from "@/engine/shareSummary";
 import { ensureDeferredEnglishCatalog, setLocale, t } from "@/i18n";
 import { getCustomRulePresetsStorageKey } from "@/network/protocol";
 import { extractRulePresetFromUrl, saveRulePreset } from "@/network/rulePresets";
 import type { Player } from "@/types";
+import { formatShareSummary } from "@/ui/share/shareSummary";
 import { createInvitePanel } from "./components/invitePanel";
 import { openDailySummaryModal, openRoomInviteModal } from "./modals";
 import { createLobbyScreen } from "./screens/lobby";

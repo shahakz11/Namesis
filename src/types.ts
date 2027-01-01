@@ -42,7 +42,9 @@ import {
   isValidGameCountry,
   resolveGameCountry,
 } from "../shared/countries.js";
+import type { DailyRoundOutcome } from "./engine/dailyRarity";
 import type { CountryCode } from "./engine/normalize";
+import type { SoloChallengeConstraintMode } from "./engine/soloSeedFormat";
 
 export {
   AVATAR_COLORS,
@@ -855,6 +857,37 @@ export function isValidRoomState(value: unknown): value is SanitizedRoomState {
   if (!isRecord(value["submissions"]) || !Array.isArray(value["submittedPlayerIds"])) return false;
   if (!isRecord(value["roundResults"])) return false;
   return isNonNegFinite(value["version"]) && isNonNegFinite(value["updatedAt"]);
+}
+
+export interface SoloRarestNameRecord {
+  name: string;
+  count: number;
+}
+
+export interface DailyRoundDetail {
+  constraintId: ConstraintId;
+  submittedName: string;
+  canonicalName: string;
+  count: number;
+  status: SubmissionStatus;
+  points: number;
+  outcome: DailyRoundOutcome;
+}
+
+export interface DailyChallengeDeepLink {
+  dateKey: string;
+  country: GameCountry;
+  targetScore: number;
+  challengerName?: string;
+}
+
+export interface SoloChallengeDeepLink {
+  seed: string;
+  country: GameCountry;
+  roundsCount: RoundsCount;
+  constraintMode: SoloChallengeConstraintMode;
+  targetScore: number;
+  challengerName?: string;
 }
 
 export { isValidClientMessage, isValidHostMessage } from "./typesWire";

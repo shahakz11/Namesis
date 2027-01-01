@@ -8,13 +8,10 @@ import {
   resetI18nForTests,
   setLocale,
 } from "@/i18n";
-import {
-  type DailyChallengeResult,
-  type DailyRoundDetail,
-  markHowToPlaySeen,
-  recordDailyChallengeResult,
-} from "@/network/storage";
-import type { GameCountry } from "@/types";
+import { recordDailyChallengeResult } from "@/network/matchRecorder";
+import type { DailyChallengeResult } from "@/network/storage/dailyHistory";
+import { markHowToPlaySeen } from "@/network/storage/preferences";
+import type { DailyRoundDetail, GameCountry } from "@/types";
 import { mountNamesisApp } from "./app";
 import { openDailySummaryModal } from "./modals/dailySummaryModal";
 import { openNameExplorerModal, searchNameDatabaseSuggestions } from "./modals/nameExplorerModal";

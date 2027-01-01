@@ -6,12 +6,12 @@
 import { validateDailyDateKey } from "@/engine/dailyDate";
 import { t } from "@/i18n";
 import {
-  type DailyChallengeDeepLink,
   extractCountryFromUrl,
   extractDailyChallengeFromUrl,
   extractLaunchModeFromUrl,
   extractRoomCodeFromUrl,
 } from "@/network/url";
+import type { DailyChallengeDeepLink } from "@/types";
 import {
   type AppScreen,
   type GameCountry,

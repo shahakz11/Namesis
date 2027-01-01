@@ -8,7 +8,7 @@ import {
   type SoundController,
 } from "@/audio";
 import { resetI18nForTests, setLocale } from "@/i18n";
-import { markHowToPlaySeen } from "@/network/storage";
+import { markHowToPlaySeen } from "@/network/storage/preferences";
 import { mountNamesisApp } from "./app";
 import { audioLoader } from "./loaders/engineLoaders";
 

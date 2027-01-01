@@ -11,8 +11,7 @@ import {
 } from "@/engine/dailyDate";
 import type { DailyRoundOutcome } from "@/engine/dailyRarity";
 import { getLocaleDir, t } from "@/i18n";
-import type { DailyChallengeDeepLink } from "@/network/url";
-import type { GameCountry, UiLocale } from "@/types";
+import type { DailyChallengeDeepLink, GameCountry, UiLocale } from "@/types";
 import { createDailyChallengeComparisonCard } from "../../components/dailyChallengeComparison";
 import { createDailyRarityGrid } from "../../components/dailyRarityGrid";
 import { createScorecardShareButton } from "../../components/scorecardShareButton";

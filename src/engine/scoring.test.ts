@@ -2,6 +2,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { CANONICAL_ORIGIN } from "@/config/site";
 import type { Player, Submission } from "@/types";
 import {
+  formatDailyShareSummary,
+  formatShareSummary,
+  formatStreakLabel,
+  normalizeShareUrl,
+} from "@/ui/share/shareSummary";
+import {
   COUNTRY_CALIBRATIONS,
   getCountryCalibration,
   IL_CALIBRATION,
@@ -18,12 +24,6 @@ import {
   rankLeaderboard,
   scoreRound,
 } from "./scoring";
-import {
-  formatDailyShareSummary,
-  formatShareSummary,
-  formatStreakLabel,
-  normalizeShareUrl,
-} from "./shareSummary";
 
 function makePlayer(overrides: Partial<Player> & { id: string; nickname: string }): Player {
   return {

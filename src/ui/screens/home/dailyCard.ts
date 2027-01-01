@@ -13,8 +13,8 @@ import {
   type TranslationKey,
   t,
 } from "@/i18n";
-import type { DailyChallengeResult } from "@/network/storage";
-import type { DailyChallengeDeepLink } from "@/network/url";
+import type { DailyChallengeResult } from "@/network/storage/dailyHistory";
+import type { DailyChallengeDeepLink } from "@/types";
 import { type CountryCode, DEFAULT_COUNTRY_CODE, type RoomState } from "@/types";
 import type { HomeArchiveDailyInProgressInfo } from "../../components/dailyArchiveResumeStrip";
 import { createDailyRarityGrid } from "../../components/dailyRarityGrid";

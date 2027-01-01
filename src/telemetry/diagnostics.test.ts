@@ -3,7 +3,8 @@ import * as namesMeta from "@/data/namesMeta";
 import * as databaseMod from "@/engine/database";
 import * as scoringMod from "@/engine/scoring";
 import { postRelayJson, postRelayJsonWithTiming } from "@/network/protocol";
-import { loadDailyChallengeState, parseSoloCareerStats } from "@/network/storage";
+import { loadDailyChallengeState } from "@/network/storage/dailyHistory";
+import { parseSoloCareerStats } from "@/network/storage/soloStats";
 import { getDailyChallengeStorageKey } from "@/network/storageKeys";
 import {
   __resetDiagnosticsForTests,

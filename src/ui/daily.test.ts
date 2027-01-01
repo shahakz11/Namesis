@@ -8,11 +8,9 @@ import {
 } from "@/engine/dailyDate";
 import { createRoomState } from "@/engine/room";
 import { resetI18nForTests, setLocale, t } from "@/i18n";
-import {
-  loadDailyChallengeState,
-  recordDailyChallengeResult,
-  savePlayerProfile,
-} from "@/network/storage";
+import { recordDailyChallengeResult } from "@/network/matchRecorder";
+import { loadDailyChallengeState } from "@/network/storage/dailyHistory";
+import { savePlayerProfile } from "@/network/storage/profile";
 import { extractDailyChallengeFromUrl } from "@/network/url";
 import { mountNamesisApp } from "./app";
 import { createDailyRarityGrid } from "./components/dailyRarityGrid";

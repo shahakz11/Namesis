@@ -255,5 +255,3 @@ export function cloneSavedHostRoomForResume(savedRoom: RoomState): RoomState {
   }
   return restoredRoom;
 }
-
-export { saveHostSession } from "@/network/matchRecorder";

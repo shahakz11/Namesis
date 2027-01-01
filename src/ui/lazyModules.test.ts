@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as i18n from "@/i18n";
 import { deferredHeCatalog } from "@/i18n/deferredHe";
 import { heCatalog } from "@/i18n/he";
-import { saveSoloCareerStats } from "@/network/storage";
+import { saveSoloCareerStats } from "@/network/matchRecorder";
 import { mountNamesisApp } from "@/ui/app";
 import * as avatarPicker from "@/ui/components/avatarPicker";
 import * as dailyChallengeBanner from "@/ui/components/dailyChallengeBanner";

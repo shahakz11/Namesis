@@ -4,7 +4,11 @@ import { MAX_NICKNAME_REROLLS, pickUniqueFriendlyNickname } from "@/i18n/friendl
 import type { ClientReconnectState, ClientTransport } from "@/network/clientTransport";
 import type { HostTransport } from "@/network/hostTransport";
 import type { HostPromotionPayload } from "@/network/protocol";
-import { clearPlayerSession, loadPlayerSession, savePlayerSession } from "@/network/storage";
+import {
+  clearPlayerSession,
+  loadPlayerSession,
+  savePlayerSession,
+} from "@/network/storage/sessions";
 import { createTransportDiagnosticBridge } from "@/telemetry/transportDiagnostics";
 import {
   type AppRole,

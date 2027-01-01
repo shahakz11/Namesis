@@ -14,7 +14,7 @@ import { getCountryMeta } from "@/data/countryMeta";
 import { getCountryCalibration } from "@/engine/calibration";
 import { getConstraintById } from "@/engine/constraints";
 import { formatLocalizedList, t } from "@/i18n";
-import { loadSingleKeyShortcutsEnabled } from "@/network/storage";
+import { loadSingleKeyShortcutsEnabled } from "@/network/storage/preferences";
 import {
   type AppRole,
   type AudioCue,

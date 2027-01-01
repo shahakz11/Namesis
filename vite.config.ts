@@ -1057,11 +1057,11 @@ export default defineConfig({
             sideEffects: false,
           },
           {
-            test: /src[\\/]engine[\\/](?:activeConstraintIds|daily|dailyDate|dailyArchive|shareSummary)\.ts$/,
+            test: /src[\\/]engine[\\/](?:activeConstraintIds|daily|dailyDate|dailyArchive)\.ts$/,
             sideEffects: false,
           },
           {
-            test: /src[\\/]network[\\/](?:dailyStats|storage|matchRecorder|pwaInstallStorage)\.ts$/,
+            test: /src[\\/]network[\\/](?:dailyStats|storage(?:[\\/][^\\/]+)?|matchRecorder|pwaInstallStorage)\.ts$/,
             sideEffects: false,
           },
           {
@@ -1069,7 +1069,7 @@ export default defineConfig({
             sideEffects: false,
           },
           {
-            test: /src[\\/]ui[\\/](?:dom|confetti)\.ts$/,
+            test: /src[\\/]ui[\\/](?:dom|confetti|share[\\/]shareSummary)\.ts$/,
             sideEffects: false,
           },
         ],
@@ -1080,6 +1080,11 @@ export default defineConfig({
             {
               name: "types",
               test: /(?:src[\\/]types|shared[\\/](?:countries|clientPrimitives)|src[\\/]data[\\/]countryBootMeta|src[\\/]engine[\\/]activeConstraintIds)\.ts$/,
+              includeDependenciesRecursively: false,
+            },
+            {
+              name: "storage",
+              test: /(?:src[\\/]network[\\/]storage[\\/][^\\/]+|src[\\/]engine[\\/]dailyDate)\.ts$/,
               includeDependenciesRecursively: false,
             },
             ...buildCountryCodeSplittingGroups(COUNTRY_DATASET_LIST),

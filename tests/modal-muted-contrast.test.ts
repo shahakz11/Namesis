@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { DailyChallengeResult, DailyChallengeStorage } from "@/network/storage";
+import type { DailyChallengeResult, DailyChallengeStorage } from "@/network/storage/dailyHistory";
 import { openDailyHubModal, openDailySummaryModal, openHostShortcutsModal } from "@/ui/modals";
 
 type Rgb = [number, number, number];

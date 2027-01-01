@@ -24,25 +24,28 @@ import type { HostTransport } from "@/network/hostTransport";
 import { type HostPromotionPayload, prefetchPeerConstructor } from "@/network/protocol";
 import {
   clearDailyCheckpoint,
-  clearPlayerSession,
   clearSoloCheckpoint,
-  getDailyResultForDate,
-  loadDailyChallengeState,
   loadDailyCheckpoint,
-  loadHostSettings,
+  type SavedSoloDailyCheckpoint,
+} from "@/network/storage/checkpoints";
+import { getDailyResultForDate, loadDailyChallengeState } from "@/network/storage/dailyHistory";
+import { loadHostSettings } from "@/network/storage/hostSettings";
+import {
   loadPlayerAvatar,
   loadPlayerProfile,
-  loadPlayerSession,
-  type SavedHostSession,
-  type SavedSoloDailyCheckpoint,
   savePlayerAvatar,
   savePlayerProfile,
+} from "@/network/storage/profile";
+import {
+  clearPlayerSession,
+  loadPlayerSession,
+  type SavedHostSession,
   savePlayerSession,
-} from "@/network/storage";
-import type { DailyChallengeDeepLink, SoloChallengeDeepLink } from "@/network/url";
+} from "@/network/storage/sessions";
 import { classifyErrorKind, reportDiagnostic } from "@/telemetry/bootBridge";
 import {
   type AudioCue,
+  type DailyChallengeDeepLink,
   DEFAULT_COUNTRY_CODE,
   type GameCountry,
   type GameSettings,
@@ -60,6 +63,7 @@ import {
   type RoomState,
   resolveGameCountry,
   resolveRoundDurationSec,
+  type SoloChallengeDeepLink,
   sanitizeRoomCode,
 } from "@/types";
 import { announcePolite } from "../announcer";
@@ -70,6 +74,7 @@ import {
   botsLoader,
   constraintsLoader,
   dailyEngineLoader,
+  matchRecorderLoader,
   roomEngineLoader,
   scoringLoader,
 } from "../loaders/engineLoaders";
@@ -1628,6 +1633,7 @@ export function createSessionLifecycle(deps: SessionLifecycleDeps) {
       const syncRoomEngine = roomEngineLoader.get();
       const syncConstraints = constraintsLoader.get();
       const syncDailyEngine = options.soloMode ? dailyEngineLoader.get() : null;
+      matchRecorderLoader.prefetch();
       if (syncRoomEngine && syncConstraints && (!needsDailyEngine || syncDailyEngine)) {
         finishCreateHostSession(syncRoomEngine, syncDailyEngine);
         return;
@@ -1839,6 +1845,7 @@ export function createSessionLifecycle(deps: SessionLifecycleDeps) {
       syncScreenView();
     };
 
+    matchRecorderLoader.prefetch();
     if (roomEngineLoader.get() && constraintsLoader.get()) {
       finishResumeHostSession();
       return;
@@ -2055,6 +2062,7 @@ export function createSessionLifecycle(deps: SessionLifecycleDeps) {
     };
 
     const proceedResumeSoloDaily = (): void => {
+      matchRecorderLoader.prefetch();
       if (roomEngineLoader.get() && constraintsLoader.get()) {
         finishResumeSoloDaily();
         return;

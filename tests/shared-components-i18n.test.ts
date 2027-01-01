@@ -6,8 +6,8 @@ import {
   US_INSIGHTS_ATTRIBUTION,
 } from "@/data/nameInsights";
 import { resetI18nForTests, setLocale } from "@/i18n";
-import type { SoloCareerStats } from "@/network/storage";
-import type { DailyChallengeDeepLink } from "@/network/url";
+import type { SoloCareerStats } from "@/network/storage/soloStats";
+import type { DailyChallengeDeepLink } from "@/types";
 import { AVATAR_COLORS, AVATAR_EMOJIS, type Player, REACTION_EMOJIS } from "@/types";
 import { getActiveAnnouncerElement } from "@/ui/announcer";
 import {

@@ -7,10 +7,10 @@
 
 import { Check, Gem, Share2, Trophy } from "lucide";
 import { CANONICAL_ORIGIN } from "@/config/site";
-import { formatSoloCareerShareSummary, normalizeShareUrl } from "@/engine/shareSummary";
 import { getLocale, t } from "@/i18n";
-import type { SoloCareerStats } from "@/network/storage";
+import type { SoloCareerStats } from "@/network/storage/soloStats";
 import { DEFAULT_COUNTRY_CODE, type GameCountry } from "@/types";
+import { formatSoloCareerShareSummary, normalizeShareUrl } from "@/ui/share/shareSummary";
 import { announcePolite } from "../announcer";
 import { isolateCountryNameText } from "../bidi";
 import { decorativeIcon, el, formatNumber, icon, shareOrCopy } from "../dom";

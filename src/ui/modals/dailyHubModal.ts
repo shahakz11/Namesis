@@ -29,18 +29,20 @@ import {
 } from "@/engine/dailyArchive";
 import { DAILY_LAUNCH_DATE_KEY, getDailyPuzzleNumber } from "@/engine/dailyDate";
 import type { DailyRoundOutcome } from "@/engine/dailyRarity";
-import { formatDailyCareerShareSummary, normalizeShareUrl } from "@/engine/shareSummary";
 import { getLocale, getLocaleDir, type TranslationKey, t } from "@/i18n";
 import { computeDailyCareerStats } from "@/network/dailyStats";
 import {
   clearDailyCheckpoint,
+  loadDailyCheckpoint,
+  type SavedSoloDailyCheckpoint,
+} from "@/network/storage/checkpoints";
+import {
   type DailyChallengeStorage,
   getDailyResultForDate,
   loadDailyChallengeState,
-  loadDailyCheckpoint,
-  type SavedSoloDailyCheckpoint,
-} from "@/network/storage";
+} from "@/network/storage/dailyHistory";
 import { type CountryCode, DEFAULT_COUNTRY_CODE, type UiLocale } from "@/types";
+import { formatDailyCareerShareSummary, normalizeShareUrl } from "@/ui/share/shareSummary";
 import { announcePolite } from "../announcer";
 import { createDailyRarityGrid } from "../components/dailyRarityGrid";
 import {
