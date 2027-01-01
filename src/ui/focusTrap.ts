@@ -36,12 +36,6 @@ export function trapFocusOnTab(ev: KeyboardEvent, dialogRoot: HTMLElement): void
   if (ev.key !== "Tab") return;
 
   const focusables = getFocusableElements(dialogRoot);
-  if (focusables.length === 0) {
-    ev.preventDefault();
-    dialogRoot.focus();
-    return;
-  }
-
   const first = focusables[0];
   const last = focusables[focusables.length - 1];
   if (!first || !last) {
@@ -49,7 +43,6 @@ export function trapFocusOnTab(ev: KeyboardEvent, dialogRoot: HTMLElement): void
     dialogRoot.focus();
     return;
   }
-  const active = document.activeElement instanceof HTMLElement ? document.activeElement : null;
 
   if (focusables.length === 1) {
     ev.preventDefault();
@@ -57,13 +50,10 @@ export function trapFocusOnTab(ev: KeyboardEvent, dialogRoot: HTMLElement): void
     return;
   }
 
-  if (ev.shiftKey) {
-    if (!active || active === first || !dialogRoot.contains(active) || active === dialogRoot) {
-      ev.preventDefault();
-      last.focus();
-    }
-  } else if (!active || active === last || !dialogRoot.contains(active) || active === dialogRoot) {
+  const active = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+  const edge = ev.shiftKey ? first : last;
+  if (!active || active === edge || !dialogRoot.contains(active) || active === dialogRoot) {
     ev.preventDefault();
-    first.focus();
+    (ev.shiftKey ? last : first).focus();
   }
 }
