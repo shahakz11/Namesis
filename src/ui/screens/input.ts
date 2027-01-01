@@ -58,6 +58,7 @@ interface InputCallbacks {
   onSubmitGuess: (guess: string) => boolean | Promise<boolean> | undefined;
   onFinishRoundEarly: () => void;
   onKickPlayer: (playerId: string) => void;
+  onTransferHost?: (playerId: string) => void;
   onTogglePause?: () => void;
   onExtendTimer?: () => void;
   onRetryScoring?: () => void;
@@ -77,6 +78,7 @@ interface InputOptions {
   dailyChallenge?: boolean | InputDailyChallengeInfo | null;
   locale?: UiLocale;
   isOffline?: () => boolean;
+  relayFailoverActive?: boolean;
 }
 
 const dailyBadgeDateFormatters = new Map<UiLocale, Intl.DateTimeFormat>();
@@ -129,6 +131,12 @@ export function createInputScreen(
   const allowHostTimerControls = isHost && !isDailyChallenge;
   const checkOffline = options.isOffline ?? isBrowserOffline;
   const canHostKick = isHost && !isSoloMode;
+  const canHostTransfer =
+    isHost &&
+    !isSoloMode &&
+    !isDailyChallenge &&
+    Boolean(options.relayFailoverActive) &&
+    Boolean(callbacks.onTransferHost);
   const showEarlyFinishControls = isHost && !isSoloMode;
   const country = initialRoom.settings.country ?? DEFAULT_COUNTRY_CODE;
   const uiLocale = options.locale;
@@ -512,7 +520,9 @@ export function createInputScreen(
   const playerChips = createPlayerChipsController({
     isSoloMode,
     canHostKick,
+    canHostTransfer,
     onKickPlayer: callbacks.onKickPlayer,
+    onTransferHost: callbacks.onTransferHost,
     getLatestRoom: () => latestRoom,
     getFocusFallbacks: () => [
       hostControls.pauseToggleBtn,

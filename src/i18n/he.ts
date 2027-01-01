@@ -249,6 +249,15 @@ export const heCatalog = {
   "role.host": "מארח",
   "role.spectator": "צופה",
 
+  // Shared host-transfer controls (Lobby, Input, Results, Podium)
+  "lobby.makeHost": "הפוך למארח",
+  "lobby.makeHostAria": "הפוך למארח — העבר ניהול חדר אל {nickname}",
+  "lobby.transferConfirmPrompt": "להעביר ניהול אל {nickname}?",
+  "lobby.transferConfirmBtn": "אישור",
+  "lobby.transferConfirmAria": "אישור העברת ניהול חדר אל {nickname}",
+  "lobby.transferCancelBtn": "ביטול",
+  "lobby.transferCancelAria": "ביטול העברת ניהול חדר אל {nickname}",
+
   // PWA install & update (Home & app-level)
   "pwa.homeBtnPrefix": "התקינו את ",
   "pwa.homeBtnAria": "התקינו את Namesis למסך הבית",

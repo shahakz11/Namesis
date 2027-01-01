@@ -9,7 +9,7 @@ import { type RoomState, resolveResultsAutoAdvanceSec } from "@/types";
 import { announcePolite } from "../../announcer";
 import { el, icon, shortcutKeycap, syncActionButton } from "../../dom";
 
-export type ResultsAutoAdvancePauseReason = "insights" | "kick";
+export type ResultsAutoAdvancePauseReason = "insights" | "kick" | "transfer";
 
 interface AutoAdvanceDockOptions {
   initialRoom: RoomState;
@@ -336,7 +336,9 @@ export function createAutoAdvanceDock(options: AutoAdvanceDockOptions): AutoAdva
                 ? t("results.pausedForInsights")
                 : reason === "kick"
                   ? t("results.pausedForKick")
-                  : t("results.pausedManual");
+                  : reason === "transfer"
+                    ? t("results.pausedForTransfer")
+                    : t("results.pausedManual");
           } else {
             nextCaption = t("results.autoAdvanceHint");
           }

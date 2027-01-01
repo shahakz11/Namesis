@@ -1,4 +1,4 @@
-import { ArrowLeftRight, Crown, Pencil, Shuffle, Sparkles, Users, X } from "lucide";
+import { ArrowLeftRight, Pencil, Shuffle, Sparkles, Users, X } from "lucide";
 import { getCountryCalibration, stripBotSuffix } from "@/engine/calibration";
 import { getNextTeamId, getOrderedTeams } from "@/engine/teams";
 import { getLocale, getLocaleDir, t, type UiLocale } from "@/i18n";
@@ -34,6 +34,13 @@ import {
 } from "../../components/kickPlayerButton";
 import { getTeamColorTokens } from "../../components/teamBadge";
 import {
+  createTransferConfirmPrompt,
+  createTransferHostConfirmationController,
+  createTransferHostControls,
+  isTransferEligiblePlayer as isSharedTransferEligiblePlayer,
+  TRANSFER_ARMED_ROW_CLASS,
+} from "../../components/transferHostButton";
+import {
   decorativeIcon,
   el,
   icon,
@@ -44,8 +51,6 @@ import {
 import { avatarPickerLoader } from "../../loaders/componentLoaders";
 import type { ToastOptions } from "../../shell/toastController";
 
-const TRANSFER_ARMED_ROW_CLASS =
-  "bg-amber-950/20 border-amber-400/50 shadow-[0_0_16px_rgba(245,158,11,0.12)]";
 const HOST_RENAME_ROW_CLASS =
   "bg-slate-800/75 border-indigo-400/50 shadow-[0_0_16px_rgba(99,102,241,0.16)]";
 
@@ -149,7 +154,6 @@ export function createPlayerRoster(options: PlayerRosterOptions): PlayerRosterHa
   let currentPeerStatus: PeerStatus = initialPeerStatus;
   let disposed = false;
   let relayFailoverActive = Boolean(options.relayFailoverActive);
-  let transferArmedPlayerId: string | null = null;
   let hostRenamePlayerId: string | null = null;
   let hostRenameDraft = "";
   let hostRenameError: string | null = null;
@@ -241,35 +245,12 @@ export function createPlayerRoster(options: PlayerRosterOptions): PlayerRosterHa
   };
 
   const isTransferEligiblePlayer = (player: Player): boolean =>
-    Boolean(
-      isHost &&
-        !soloMode &&
-        relayFailoverActive &&
-        onTransferHost &&
-        !player.isHost &&
-        !player.isBot &&
-        player.connected,
-    );
-
-  const isFocusInsideTransferArmedRow = (playerId: string): boolean => {
-    if (typeof document === "undefined" || !(document.activeElement instanceof Node)) {
-      return false;
-    }
-    const armedRow = playerList.querySelector(`[data-lobby-player-id="${playerId}"]`);
-    return Boolean(armedRow?.contains(document.activeElement));
-  };
-
-  const cancelTransferArm = (cancelOptions?: { restoreFocus?: boolean }): void => {
-    if (transferArmedPlayerId === null) return;
-    const prevId = transferArmedPlayerId;
-    transferArmedPlayerId = null;
-    renderPlayerList(currentRoom);
-    if (cancelOptions?.restoreFocus) {
-      playerList
-        .querySelector<HTMLButtonElement>(`[data-transfer-host-player-id="${prevId}"]`)
-        ?.focus();
-    }
-  };
+    isSharedTransferEligiblePlayer(player, {
+      isHost,
+      soloMode,
+      relayFailoverActive,
+      hasOnTransferHost: Boolean(onTransferHost),
+    });
 
   const clearHostRenameState = (): void => {
     hostRenamePlayerId = null;
@@ -288,47 +269,24 @@ export function createPlayerRoster(options: PlayerRosterOptions): PlayerRosterHa
         player.connected,
     );
 
-  const armTransferHost = (playerId: string): void => {
-    kickConfirmController.reset();
-    clearHostRenameState();
-    transferArmedPlayerId = playerId;
-    renderPlayerList(currentRoom);
-    playerList
-      .querySelector<HTMLButtonElement>(`[data-confirm-transfer-host-id="${playerId}"]`)
-      ?.focus();
-  };
-
-  const handleTransferDocumentPointerDown = (ev: Event): void => {
-    if (transferArmedPlayerId === null) return;
-    const armedRow = playerList.querySelector(`[data-lobby-player-id="${transferArmedPlayerId}"]`);
-    if (armedRow && ev.target instanceof Node && armedRow.contains(ev.target)) {
-      return;
-    }
-    cancelTransferArm({ restoreFocus: false });
-  };
-
-  const handleTransferDocumentKeyDown = (ev: KeyboardEvent): void => {
-    if (ev.key !== "Escape" || transferArmedPlayerId === null) return;
-    if (typeof document !== "undefined" && document.querySelector("dialog[open]")) {
-      return;
-    }
-    const focusInsideRow = isFocusInsideTransferArmedRow(transferArmedPlayerId);
-    const activeTag =
-      typeof document !== "undefined" && document.activeElement instanceof HTMLElement
-        ? document.activeElement.tagName
-        : "";
-    if (!focusInsideRow && (activeTag === "INPUT" || activeTag === "TEXTAREA")) {
-      return;
-    }
-    ev.preventDefault();
-    ev.stopPropagation();
-    cancelTransferArm({ restoreFocus: focusInsideRow });
-  };
-
-  if (isHost && !soloMode && typeof document !== "undefined") {
-    document.addEventListener("pointerdown", handleTransferDocumentPointerDown);
-    document.addEventListener("keydown", handleTransferDocumentKeyDown);
-  }
+  const transferConfirmController = createTransferHostConfirmationController({
+    enabled: isHost && !soloMode,
+    container: playerList,
+    getArmedRow: (playerId) => playerList.querySelector(`[data-lobby-player-id="${playerId}"]`),
+    onStateChange: (change) => {
+      if (change.reason === "arm") {
+        kickConfirmController.reset();
+        clearHostRenameState();
+      }
+      renderPlayerList(
+        currentRoom,
+        undefined,
+        undefined,
+        change.focusConfirmForId,
+        change.focusTriggerForId,
+      );
+    },
+  });
 
   const kickConfirmController = createKickConfirmationController({
     enabled: isHost && !soloMode,
@@ -336,7 +294,7 @@ export function createPlayerRoster(options: PlayerRosterOptions): PlayerRosterHa
     getArmedRow: (playerId) => playerList.querySelector(`[data-lobby-player-id="${playerId}"]`),
     onStateChange: (change) => {
       if (change.reason === "arm") {
-        transferArmedPlayerId = null;
+        transferConfirmController.reset();
         clearHostRenameState();
       }
       renderPlayerList(currentRoom, change.focusConfirmForId, change.focusKickForId);
@@ -350,15 +308,12 @@ export function createPlayerRoster(options: PlayerRosterOptions): PlayerRosterHa
     room: RoomState,
     focusConfirmForId?: string,
     focusKickForId?: string,
+    focusTransferConfirmForId?: string,
+    focusTransferTriggerForId?: string,
   ): void => {
     const players: Player[] = Object.values(room.players);
     kickConfirmController.reconcile(players);
-    if (transferArmedPlayerId !== null) {
-      const target = players.find((p) => p.id === transferArmedPlayerId);
-      if (!target || !isTransferEligiblePlayer(target)) {
-        transferArmedPlayerId = null;
-      }
-    }
+    transferConfirmController.reconcile(players, isTransferEligiblePlayer);
     if (hostRenamePlayerId !== null) {
       const target = players.find((p) => p.id === hostRenamePlayerId);
       if (!target || room.phase !== "lobby" || !isHostRenameEligiblePlayer(target)) {
@@ -818,13 +773,13 @@ export function createPlayerRoster(options: PlayerRosterOptions): PlayerRosterHa
 
         const isArmed = isHost && !player.isHost && kickConfirmController.isArmed(player.id);
         const canTransferToPlayer = isTransferEligiblePlayer(player);
-        const isTransferArmed = canTransferToPlayer && transferArmedPlayerId === player.id;
+        const isTransferArmed = canTransferToPlayer && transferConfirmController.isArmed(player.id);
         const canHostRenamePlayer = isHostRenameEligiblePlayer(player);
         const isHostRenaming = canHostRenamePlayer && hostRenamePlayerId === player.id;
 
         const startHostRename = (): void => {
           kickConfirmController.reset();
-          transferArmedPlayerId = null;
+          transferConfirmController.reset();
           hostRenamePlayerId = player.id;
           hostRenameDraft = player.nickname;
           hostRenameError = null;
@@ -1020,79 +975,13 @@ export function createPlayerRoster(options: PlayerRosterOptions): PlayerRosterHa
             : null;
 
         const transferControls =
-          canTransferToPlayer && !isArmed && !isHostRenaming
-            ? isTransferArmed
-              ? el(
-                  "div",
-                  {
-                    className: "inline-flex items-center gap-1.5 shrink-0",
-                    dataset: { transferConfirmGroup: "true" },
-                  },
-                  el(
-                    "button",
-                    {
-                      className:
-                        "min-h-[44px] px-3 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-extrabold inline-flex items-center justify-center transition-colors whitespace-nowrap",
-                      attrs: {
-                        type: "button",
-                        "aria-label": t("lobby.transferConfirmAria", {
-                          nickname: player.nickname,
-                        }),
-                      },
-                      dataset: { confirmTransferHostId: player.id },
-                      on: {
-                        click: () => {
-                          transferArmedPlayerId = null;
-                          onTransferHost?.(player.id);
-                        },
-                      },
-                    },
-                    t("lobby.transferConfirmBtn"),
-                  ),
-                  el(
-                    "button",
-                    {
-                      className:
-                        "min-h-[44px] px-3 rounded-xl bg-slate-700/80 hover:bg-slate-600 text-slate-100 text-xs font-bold inline-flex items-center justify-center transition-colors whitespace-nowrap",
-                      attrs: {
-                        type: "button",
-                        "aria-label": t("lobby.transferCancelAria", {
-                          nickname: player.nickname,
-                        }),
-                      },
-                      dataset: { cancelTransferHostId: player.id },
-                      on: {
-                        click: () => cancelTransferArm({ restoreFocus: true }),
-                      },
-                    },
-                    t("lobby.transferCancelBtn"),
-                  ),
-                )
-              : el(
-                  "button",
-                  {
-                    className:
-                      "min-h-[44px] inline-flex items-center gap-1.5 px-3 rounded-xl bg-amber-500/15 hover:bg-amber-500/25 border border-amber-400/35 text-amber-200 text-xs font-bold transition-colors shrink-0 whitespace-nowrap",
-                    attrs: {
-                      type: "button",
-                      "aria-label": t("lobby.makeHostAria", { nickname: player.nickname }),
-                    },
-                    dataset: {
-                      transferHostBtn: "true",
-                      transferHostPlayerId: player.id,
-                    },
-                    on: {
-                      click: () => armTransferHost(player.id),
-                    },
-                  },
-                  icon(Crown, "w-3.5 h-3.5 text-amber-300 shrink-0"),
-                  el("span", { text: t("lobby.makeHost") }),
-                )
+          canTransferToPlayer && !isArmed && !isHostRenaming && onTransferHost
+            ? createTransferHostControls({
+                player,
+                controller: transferConfirmController,
+                onTransferHost,
+              })
             : null;
-
-        const transferPromptParts = isTransferArmed
-          ? t("lobby.transferConfirmPrompt", { nickname: "\u0000" }).split("\u0000")
-          : null;
 
         const teamSwitchBtn =
           isTeamMode &&
@@ -1173,17 +1062,8 @@ export function createPlayerRoster(options: PlayerRosterOptions): PlayerRosterHa
                         className: "text-[11px] font-medium text-rose-300/90",
                         text: t("lobby.kickConfirmPrompt"),
                       })
-                    : isTransferArmed && transferPromptParts
-                      ? el(
-                          "div",
-                          {
-                            className: "text-xs font-medium text-amber-300/90",
-                            dataset: { transferConfirmPrompt: "true" },
-                          },
-                          transferPromptParts[0] ?? "",
-                          el("bdi", { className: "font-bold", text: player.nickname }),
-                          transferPromptParts[1] ?? "",
-                        )
+                    : isTransferArmed
+                      ? createTransferConfirmPrompt(player.nickname)
                       : player.isBot && player.botTag
                         ? el("div", {
                             className: "text-xs text-slate-400 truncate",
@@ -1444,6 +1324,11 @@ export function createPlayerRoster(options: PlayerRosterOptions): PlayerRosterHa
       fallbacks: [...getFocusFallbacks(), playerCountHeading],
     });
     kickConfirmController.applyFocus(playerList, focusConfirmForId, focusKickForId);
+    transferConfirmController.applyFocus(
+      playerList,
+      focusTransferConfirmForId,
+      focusTransferTriggerForId,
+    );
 
     if (savedGuestNickSelection) {
       const restoredInput = playerList.querySelector<HTMLInputElement>("#inp-guest-nick");
@@ -1608,12 +1493,8 @@ export function createPlayerRoster(options: PlayerRosterOptions): PlayerRosterHa
       disposed = true;
       blockedPlayersController.dispose();
       kickConfirmController.dispose();
-      transferArmedPlayerId = null;
+      transferConfirmController.dispose();
       clearHostRenameState();
-      if (isHost && !soloMode && typeof document !== "undefined") {
-        document.removeEventListener("pointerdown", handleTransferDocumentPointerDown);
-        document.removeEventListener("keydown", handleTransferDocumentKeyDown);
-      }
     },
   };
 }

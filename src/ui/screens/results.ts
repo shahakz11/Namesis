@@ -49,6 +49,7 @@ interface ResultsCallbacks {
   onNextRound: () => void;
   onPlayCue: (cue: AudioCue, stepIndex?: number) => void;
   onKickPlayer?: (playerId: string) => void;
+  onTransferHost?: (playerId: string) => void;
   onSendReaction?: (emoji: ReactionEmoji) => void;
   onRevealComplete?: () => void;
   onTogglePauseAutoAdvance?: () => void;
@@ -66,6 +67,7 @@ interface ResultsOptions {
   locale?: UiLocale;
   skipReveal?: boolean;
   shareUrl?: string;
+  relayFailoverActive?: boolean;
 }
 
 export interface ResultsView {
@@ -89,6 +91,12 @@ export function createResultsScreen(
   const isSoloMode = Boolean(options.soloMode);
   const isDailyChallenge = Boolean(options.dailyChallenge);
   const canHostKick = isHost && !isSoloMode && Boolean(callbacks.onKickPlayer);
+  const canHostTransfer =
+    isHost &&
+    !isSoloMode &&
+    !isDailyChallenge &&
+    Boolean(options.relayFailoverActive) &&
+    Boolean(callbacks.onTransferHost);
   const isFinalRound = room.round >= room.settings.roundsCount;
   const countryMeta = getCountryMeta(room.settings.country);
   const country = countryMeta.code;
@@ -340,10 +348,14 @@ export function createResultsScreen(
     localPlayerId,
     previousRanks,
     canHostKick,
+    canHostTransfer,
     getFallbackFocusTarget: () => advanceSectionRef,
     onKickPlayer: callbacks.onKickPlayer,
+    onTransferHost: callbacks.onTransferHost,
     onArmKick: () => triggerSmartPause("kick"),
     onClearKickPause: callbacks.onClearAutoAdvanceKickPause,
+    onArmTransfer: () => triggerSmartPause("transfer"),
+    onClearTransferPause: callbacks.onClearAutoAdvanceKickPause,
   });
 
   const autoAdvanceDock = createAutoAdvanceDock({
