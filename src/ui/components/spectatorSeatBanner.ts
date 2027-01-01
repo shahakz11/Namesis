@@ -3,8 +3,11 @@ import { t } from "@/i18n";
 import { MAX_PLAYERS_PER_ROOM, type RoomState } from "@/types";
 import { el, icon, setDisabledPreservingFocus, transferFocusIfContained } from "../dom";
 
+type SpectatorSeatBannerCopyVariant = "nextRound" | "nextRematch";
+
 interface SpectatorSeatBannerOptions {
   layout?: "stacked" | "compact";
+  copyVariant?: SpectatorSeatBannerCopyVariant;
   onClaimSeat: () => boolean | undefined;
   getFocusFallback?: () => HTMLElement | null;
 }
@@ -20,6 +23,19 @@ export function createSpectatorSeatBanner(
   options: SpectatorSeatBannerOptions,
 ): SpectatorSeatBannerHandle {
   const layout = options.layout ?? "stacked";
+  const copyVariant = options.copyVariant ?? "nextRound";
+  const titleText =
+    copyVariant === "nextRematch"
+      ? t("match.spectator.rematchOpenSeatTitle")
+      : t("match.spectator.openSeatTitle");
+  const joinLabel =
+    copyVariant === "nextRematch"
+      ? t("match.spectator.joinNextRematch")
+      : t("match.spectator.joinNextRound");
+  const bannerAriaLabel =
+    copyVariant === "nextRematch"
+      ? t("match.spectator.rematchBannerAria")
+      : t("match.spectator.bannerAria");
   let isPending = false;
   let pendingFocusTarget: HTMLElement | null = null;
   let lastPlayerCount = -1;
@@ -29,7 +45,7 @@ export function createSpectatorSeatBanner(
   const titleEl = el("h2", {
     id: "spectator-open-seat-title",
     className: "text-sm sm:text-base font-black text-white leading-snug",
-    text: t("match.spectator.openSeatTitle"),
+    text: titleText,
     attrs: { tabindex: "-1" },
   });
 
@@ -43,7 +59,7 @@ export function createSpectatorSeatBanner(
     { className: "inline-flex items-center justify-center shrink-0" },
     icon(UserPlus, "w-5 h-5"),
   );
-  const btnLabelEl = el("span", { text: t("match.spectator.joinNextRound") });
+  const btnLabelEl = el("span", { text: joinLabel });
 
   const buttonClass =
     layout === "compact"
@@ -89,7 +105,7 @@ export function createSpectatorSeatBanner(
       setDisabledPreservingFocus(claimBtn, false);
       claimBtn.removeAttribute("aria-busy");
       btnIconSlot.replaceChildren(icon(UserPlus, "w-5 h-5"));
-      btnLabelEl.textContent = t("match.spectator.joinNextRound");
+      btnLabelEl.textContent = joinLabel;
     }
   };
 
@@ -103,7 +119,7 @@ export function createSpectatorSeatBanner(
     {
       id: "spectator-open-seat-banner",
       className: containerClass,
-      attrs: { "aria-label": t("match.spectator.bannerAria") },
+      attrs: { "aria-label": bannerAriaLabel },
     },
     el(
       "div",

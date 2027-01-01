@@ -709,6 +709,7 @@ export function createPodiumScreen(
     role === "spectator" && !soloMode && !dailyChallenge && callbacks.onClaimSeat
       ? createSpectatorSeatBanner(room, {
           layout: "compact",
+          copyVariant: "nextRematch",
           onClaimSeat: callbacks.onClaimSeat,
           getFocusFallback: () => homeBtn,
         })
