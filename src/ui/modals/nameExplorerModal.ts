@@ -7,7 +7,7 @@
  * and an embedded `createNameInsightsCard` with trivia sharing enabled.
  */
 
-import { RotateCcw, Search, Sparkles } from "lucide";
+import { RotateCcw, Search, Sparkles, X } from "lucide";
 import { getCountryDescriptor } from "@/data/countryRegistry";
 import type { NameInsights } from "@/data/nameInsights";
 import {
@@ -15,7 +15,6 @@ import {
   loadNameDatabaseForCountry,
   type NameDatabase,
 } from "@/engine/database";
-import { foldLatinForMatching, getCountryNormalizer, unifyFinalLetters } from "@/engine/normalize";
 import { getLocale, t } from "@/i18n";
 import { classifyErrorKind, reportDiagnostic } from "@/telemetry/diagnostics";
 import {
@@ -44,14 +43,16 @@ import {
 import type { ModalHandle } from "../exitConfirmDialog";
 import type { OfflinePackReadinessByCountry } from "../shell/offlinePack";
 import { createAccessibleDialog } from "./dialog";
+import { createNameExplorerEmptyStateCard } from "./nameExplorerEmptyState";
+import {
+  getTopSuggestionsForDatabase,
+  MAX_NAME_EXPLORER_SUGGESTIONS,
+  searchNameDatabaseSuggestions,
+} from "./nameExplorerSearch";
 
-const MAX_NAME_EXPLORER_SUGGESTIONS = 8;
+export { searchNameDatabaseSuggestions };
+
 const ZERO_MATCH_ANNOUNCE_DEBOUNCE_MS = 300;
-
-interface NameExplorerSuggestion {
-  readonly name: string;
-  readonly count: number;
-}
 
 interface NameExplorerModalOptions {
   country?: GameCountry;
@@ -76,139 +77,6 @@ export interface NameExplorerModalHandle extends ModalHandle {
     offline?: boolean;
     readiness?: OfflinePackReadinessByCountry;
   }) => void;
-}
-
-const featuredSuggestionsCache = new WeakMap<NameDatabase, readonly NameExplorerSuggestion[]>();
-const foldedPrefixKeysCache = new WeakMap<NameDatabase, readonly string[]>();
-
-function foldPrefixKey(input: string): string {
-  return foldLatinForMatching(input).replace(/[\s-]+/g, " ");
-}
-
-function getFoldedPrefixKeys(db: NameDatabase, keys: readonly string[]): readonly string[] {
-  const cached = foldedPrefixKeysCache.get(db);
-  if (cached && cached.length === keys.length) {
-    return cached;
-  }
-  const folded = keys.map((key) => foldPrefixKey(key));
-  foldedPrefixKeysCache.set(db, folded);
-  return folded;
-}
-
-function getTopSuggestionsForDatabase(
-  db: NameDatabase,
-  limit: number,
-): readonly NameExplorerSuggestion[] {
-  const cached = featuredSuggestionsCache.get(db);
-  if (cached && cached.length >= limit) {
-    return cached.slice(0, limit);
-  }
-
-  const keys = db.getAllKeys();
-  const counts = db.getAllCounts?.();
-  const top: NameExplorerSuggestion[] = [];
-
-  for (let i = 0; i < keys.length; i += 1) {
-    const name = keys[i];
-    if (!name) continue;
-    const count = counts ? (counts[i] ?? 0) : (db.getCountForKey(name) ?? 0);
-    if (count <= 0) continue;
-
-    if (top.length < limit) {
-      top.push({ name, count });
-      if (top.length === limit) {
-        top.sort((a, b) => b.count - a.count || a.name.localeCompare(b.name));
-      }
-      continue;
-    }
-
-    const last = top[top.length - 1];
-    if (last && count > last.count) {
-      top[top.length - 1] = { name, count };
-      top.sort((a, b) => b.count - a.count || a.name.localeCompare(b.name));
-    }
-  }
-
-  top.sort((a, b) => b.count - a.count || a.name.localeCompare(b.name));
-  if (limit >= MAX_NAME_EXPLORER_SUGGESTIONS) {
-    featuredSuggestionsCache.set(db, top);
-  }
-  return top;
-}
-
-/**
- * Searches a `NameDatabase` using exact/normalized lookup plus prefix matching,
- * returning up to `limit` suggestions ranked by exact match first and population
- * count descending.
- */
-export function searchNameDatabaseSuggestions(
-  db: NameDatabase,
-  rawQuery: string,
-  limit: number = MAX_NAME_EXPLORER_SUGGESTIONS,
-): NameExplorerSuggestion[] {
-  if (limit <= 0) return [];
-  const trimmed = rawQuery.trim();
-  if (!trimmed) {
-    return [...getTopSuggestionsForDatabase(db, limit)];
-  }
-
-  const results: NameExplorerSuggestion[] = [];
-  const seen = new Set<string>();
-
-  const exactLookup = db.lookup(trimmed);
-  if (exactLookup.found && exactLookup.count > 0 && exactLookup.canonical) {
-    results.push({ name: exactLookup.canonical, count: exactLookup.count });
-    seen.add(exactLookup.canonical);
-  }
-
-  const normalizer = getCountryNormalizer(db.country);
-  const normalized = normalizer.normalize(trimmed);
-  const queryBase = normalized || trimmed;
-  const fuzzyStrategy = getCountryDescriptor(db.country).database.fuzzyStrategy;
-  const useHebrewFuzzy = fuzzyStrategy === "hebrew_final_letters";
-  const useDedupeKeyFuzzy = fuzzyStrategy === "dedupe_key";
-  const lowerPrefix = useHebrewFuzzy || useDedupeKeyFuzzy ? "" : queryBase.toLowerCase();
-  const hebrewFuzzyPrefix = useHebrewFuzzy ? unifyFinalLetters(queryBase) : "";
-  const dedupeFuzzyPrefix = useDedupeKeyFuzzy ? foldPrefixKey(queryBase) : "";
-
-  const keys = db.getAllKeys();
-  const counts = db.getAllCounts?.();
-  const foldedKeys = useDedupeKeyFuzzy ? getFoldedPrefixKeys(db, keys) : null;
-  const prefixMatches: NameExplorerSuggestion[] = [];
-
-  for (let i = 0; i < keys.length; i += 1) {
-    const key = keys[i];
-    if (!key || seen.has(key)) continue;
-
-    let matches = false;
-    if (useHebrewFuzzy) {
-      matches =
-        (queryBase.length > 0 && key.startsWith(queryBase)) ||
-        (hebrewFuzzyPrefix.length > 0 && unifyFinalLetters(key).startsWith(hebrewFuzzyPrefix));
-    } else if (useDedupeKeyFuzzy) {
-      const foldedKey = foldedKeys?.[i] ?? "";
-      matches = dedupeFuzzyPrefix.length > 0 && foldedKey.startsWith(dedupeFuzzyPrefix);
-    } else {
-      matches = lowerPrefix.length > 0 && key.toLowerCase().startsWith(lowerPrefix);
-    }
-    if (!matches) continue;
-
-    const count = counts ? (counts[i] ?? 0) : (db.getCountForKey(key) ?? 0);
-    if (count <= 0) continue;
-    prefixMatches.push({ name: key, count });
-  }
-
-  prefixMatches.sort((a, b) => b.count - a.count || a.name.localeCompare(b.name));
-
-  const remaining = Math.max(0, limit - results.length);
-  for (let i = 0; i < Math.min(remaining, prefixMatches.length); i += 1) {
-    const match = prefixMatches[i];
-    if (match) {
-      results.push(match);
-    }
-  }
-
-  return results;
 }
 
 function getCountryShortLabel(country: GameCountry): string {
@@ -315,9 +183,11 @@ export function openNameExplorerModal(
   const searchInput = el("input", {
     id: "inp-name-explorer-search",
     className:
-      "w-full min-h-[44px] ps-10 pe-3.5 py-2 rounded-xl bg-slate-950/85 border border-slate-700/80 text-slate-100 placeholder:text-slate-400 text-sm sm:text-base font-medium focus:outline-none focus:border-amber-400 focus:ring-1 focus:ring-amber-400 transition",
+      "w-full min-h-[44px] ps-10 pe-11 py-2 rounded-xl bg-slate-950/85 border border-slate-700/80 text-slate-100 placeholder:text-slate-400 text-sm sm:text-base font-medium focus:outline-none focus:border-amber-400 focus:ring-1 focus:ring-amber-400 transition",
     attrs: {
-      type: "search",
+      type: "text",
+      inputmode: "search",
+      enterkeyhint: "search",
       autocomplete: "off",
       autocapitalize: "off",
       spellcheck: "false",
@@ -328,6 +198,41 @@ export function openNameExplorerModal(
   if (selectedName) {
     searchInput.value = selectedName;
   }
+
+  const clearSearchBtn = el(
+    "button",
+    {
+      id: "btn-name-explorer-clear",
+      className:
+        "group absolute inset-y-0 end-1 my-auto min-h-[44px] min-w-[44px] rounded-lg inline-flex items-center justify-center text-slate-300 hover:text-white focus:outline-none focus-visible:ring-2 focus-visible:ring-amber-400 transition",
+      attrs: {
+        type: "button",
+        "aria-label": t("modals.explorer.clearSearchAria"),
+        hidden: searchInput.value.length === 0,
+      },
+      on: {
+        click: () => {
+          clearSearchQuery();
+        },
+      },
+    },
+    el(
+      "span",
+      {
+        className:
+          "w-6 h-6 rounded-full bg-slate-800/85 group-hover:bg-slate-700 flex items-center justify-center transition-colors",
+        attrs: { "aria-hidden": "true" },
+      },
+      icon(X, "w-3.5 h-3.5"),
+    ),
+  );
+
+  const syncSearchInputUi = (): void => {
+    syncCountryInputAttributes(searchInput, activeCountry, getLocale());
+    const isEmpty = searchInput.value.length === 0;
+    clearSearchBtn.hidden = isEmpty;
+    clearSearchBtn.classList.toggle("hidden", isEmpty);
+  };
 
   const surpriseBtn = el(
     "button",
@@ -367,6 +272,7 @@ export function openNameExplorerModal(
         icon(Search, "w-4 h-4"),
       ),
       searchInput,
+      clearSearchBtn,
     ),
     surpriseBtn,
   );
@@ -390,11 +296,34 @@ export function openNameExplorerModal(
     className: "min-w-0",
   });
 
+  const setInsightsVisible = (visible: boolean): void => {
+    insightsSlot.hidden = !visible;
+    insightsSlot.classList.toggle("hidden", !visible);
+  };
+
+  const clearSearchQuery = (): void => {
+    searchInput.value = "";
+    syncSearchInputUi();
+    resetZeroMatchState();
+    if (!activeInsightsCard && activeDb) {
+      const featured = getTopSuggestionsForDatabase(activeDb, MAX_NAME_EXPLORER_SUGGESTIONS);
+      const defaultName = featured[0]?.name ?? activeDb.getAllKeys()[0] ?? null;
+      if (defaultName) {
+        mountInsightsForName(defaultName);
+      }
+    } else {
+      setInsightsVisible(true);
+    }
+    renderSuggestions("");
+    searchInput.focus();
+  };
+
   const mountInsightsForName = (name: string, announce = false): void => {
     const trimmed = name.trim();
     if (!trimmed) {
       disposeInsightsCard();
       insightsSlot.replaceChildren();
+      setInsightsVisible(true);
       selectedName = null;
       notifyStateChange();
       return;
@@ -416,13 +345,14 @@ export function openNameExplorerModal(
       onNotify: options.onNotify,
       showEmptyStateForSingleCandidate: true,
     });
+    setInsightsVisible(true);
     insightsSlot.replaceChildren(activeInsightsCard.element);
     if (announce) {
       announcePolite(t("modals.explorer.selectedAnnouncement", { name: trimmed }));
     }
   };
 
-  const renderSuggestions = (query: string): void => {
+  const renderSuggestions = (query: string, opts?: { preserveInsights?: boolean }): void => {
     const suggestionFocusOptions = {
       itemSelector: "[data-explorer-suggestion]",
       fallbacks: [searchInput],
@@ -441,18 +371,23 @@ export function openNameExplorerModal(
     );
 
     if (suggestions.length === 0) {
-      replaceChildrenPreservingFocus(
-        suggestionsContainer,
-        [
-          el("p", {
+      const hasQuery = query.trim().length > 0;
+      if (hasQuery && !opts?.preserveInsights) {
+        setInsightsVisible(false);
+      }
+      const emptyNode = hasQuery
+        ? createNameExplorerEmptyStateCard({
+            surpriseDisabled: activeDb.getAllKeys().length === 0,
+            onClear: clearSearchQuery,
+            onSurprise: handleSurpriseMe,
+          })
+        : el("p", {
             id: "name-explorer-no-matches",
             className: "text-xs font-medium text-slate-300 py-1",
             text: t("modals.explorer.noMatches"),
-          }),
-        ],
-        suggestionFocusOptions,
-      );
-      if (query.trim().length === 0) {
+          });
+      replaceChildrenPreservingFocus(suggestionsContainer, [emptyNode], suggestionFocusOptions);
+      if (!hasQuery) {
         resetZeroMatchState();
       } else if (!hasAnnouncedZeroMatches) {
         clearZeroMatchAnnouncementTimer();
@@ -466,6 +401,7 @@ export function openNameExplorerModal(
       return;
     }
 
+    setInsightsVisible(true);
     resetZeroMatchState();
 
     const pills = suggestions.map((item) => {
@@ -487,7 +423,7 @@ export function openNameExplorerModal(
           on: {
             click: () => {
               searchInput.value = item.name;
-              syncCountryInputAttributes(searchInput, activeCountry, getLocale());
+              syncSearchInputUi();
               mountInsightsForName(item.name, true);
               renderSuggestions(searchInput.value);
             },
@@ -519,7 +455,7 @@ export function openNameExplorerModal(
     if (!picked) return;
 
     searchInput.value = picked;
-    syncCountryInputAttributes(searchInput, activeCountry, getLocale());
+    syncSearchInputUi();
     mountInsightsForName(picked, true);
     renderSuggestions(searchInput.value);
   };
@@ -527,7 +463,7 @@ export function openNameExplorerModal(
   const syncCountryUi = (): void => {
     countryPicker.setSelected(activeCountry);
     searchInput.setAttribute("placeholder", getSearchPlaceholder(activeCountry));
-    syncCountryInputAttributes(searchInput, activeCountry, getLocale());
+    syncSearchInputUi();
   };
 
   const renderDatasetLoading = (): void => {
@@ -625,9 +561,9 @@ export function openNameExplorerModal(
       const resolvedName =
         lookupRes.found && lookupRes.canonical ? lookupRes.canonical : initialQueryName;
       searchInput.value = resolvedName;
-      syncCountryInputAttributes(searchInput, activeCountry, getLocale());
+      syncSearchInputUi();
       mountInsightsForName(resolvedName);
-      renderSuggestions(searchInput.value);
+      renderSuggestions(searchInput.value, { preserveInsights: true });
       return;
     }
 
@@ -688,7 +624,7 @@ export function openNameExplorerModal(
   };
 
   searchInput.addEventListener("input", () => {
-    syncCountryInputAttributes(searchInput, activeCountry, getLocale());
+    syncSearchInputUi();
     renderSuggestions(searchInput.value);
   });
 
@@ -706,9 +642,9 @@ export function openNameExplorerModal(
       const topSuggestion = suggestions[0];
       const nextName = topSuggestion ? topSuggestion.name : raw;
       searchInput.value = nextName;
-      syncCountryInputAttributes(searchInput, activeCountry, getLocale());
+      syncSearchInputUi();
       mountInsightsForName(nextName, true);
-      renderSuggestions(searchInput.value);
+      renderSuggestions(searchInput.value, { preserveInsights: true });
     } else {
       mountInsightsForName(raw, true);
     }
