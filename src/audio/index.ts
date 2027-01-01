@@ -1,22 +1,20 @@
 /**
  * Web Audio API Sound Effects & Procedural Ambient Music Synthesizer for Namesis.
- *
- * - Dual-channel gain bus: `sfxGain` & `musicGain` -> `masterGain` -> `ctx.destination`.
- * - Synthesizes all 9 cues defined in docs/GAME_SPEC.md §7.6 with smooth
- *   attack/release gain envelopes (zero external audio files, zero clicks/pops).
- * - Zero-asset procedural ambient loop scheduler for `"lobby"` (upbeat low-key groove)
- *   and `"input"` (subtle rhythmic pulse), with gentle ducking on `timer_urgent` and `reveal_step`.
- * - Honors iOS Safari / Chrome autoplay policies via lazy initialization & `unlock()`,
- *   respects `prefers-reduced-motion: reduce` (ambient music defaults to 0% unless opted in),
- *   fades out on tab hide (`visibilitychange`), and persists mute & channel volumes in `localStorage`.
+ * Dual-channel gain bus (`sfxGain` & `musicGain` -> `masterGain` -> `ctx.destination`),
+ * 9 cues per docs/GAME_SPEC.md §7.6, zero-asset procedural ambient loops (`"lobby"`, `"input"`),
+ * autoplay-safe lazy `unlock()`, `prefers-reduced-motion` support, tab-hide fade-out,
+ * and `localStorage` persistence for mute & channel volumes.
  */
 
+import {
+  AUDIO_MUSIC_VOLUME_STORAGE_KEY,
+  AUDIO_MUTE_STORAGE_KEY,
+  AUDIO_SFX_VOLUME_STORAGE_KEY,
+} from "@/network/storageKeys";
 import type { AudioCue } from "@/types";
 import { resolveAudioContextCtor } from "./contextCtor";
 
-export const AUDIO_MUTE_STORAGE_KEY = "namesis_muted";
-export const AUDIO_SFX_VOLUME_STORAGE_KEY = "namesis_sfx_volume";
-export const AUDIO_MUSIC_VOLUME_STORAGE_KEY = "namesis_music_volume";
+export { AUDIO_MUSIC_VOLUME_STORAGE_KEY, AUDIO_MUTE_STORAGE_KEY, AUDIO_SFX_VOLUME_STORAGE_KEY };
 
 export const DEFAULT_SFX_VOLUME = 0.8;
 export const DEFAULT_MUSIC_VOLUME = 0.35;

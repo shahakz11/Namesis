@@ -24,12 +24,14 @@ import { createRecoveryBanner } from "../components/recoveryBanner";
 import { el, formatNumber, icon, setFieldError, transferFocusIfContained } from "../dom";
 import type { ModalHandle } from "../exitConfirmDialog";
 import { createAccessibleDialog, createFooterWithPrivacyButton } from "./dialog";
+import { createLocalDataErasureSection } from "./localDataErasureControl";
 
 interface StatsBackupModalOptions {
   onBack?: () => void;
   onRestored?: (summary: StatsBackupSummary, status?: ApplyBackupStatus) => void;
   onOpenPrivacyNotice?: () => void;
   onNotify?: (message: string) => void;
+  onReload?: () => void;
   onClose?: () => void;
 }
 
@@ -331,27 +333,12 @@ export function openStatsBackupModal(
     el("p", { text: t("modals.backup.replaceWarning") }),
   );
 
-  // Pre-import preview card
-  const previewDailyVal = el("span", {
-    id: "backup-preview-daily-count",
-    className: "text-base font-extrabold text-white tabular-nums",
-    text: "0",
-  });
-  const previewStreakVal = el("span", {
-    id: "backup-preview-best-streak",
-    className: "text-base font-extrabold text-amber-300 tabular-nums",
-    text: "0",
-  });
-  const previewSoloVal = el("span", {
-    id: "backup-preview-solo-games",
-    className: "text-base font-extrabold text-white tabular-nums",
-    text: "0",
-  });
-  const previewPresetsVal = el("span", {
-    id: "backup-preview-presets-count",
-    className: "text-base font-extrabold text-white tabular-nums",
-    text: "0",
-  });
+  const makePreviewVal = (id: string, color = "text-white"): HTMLElement =>
+    el("span", { id, className: `text-base font-extrabold ${color} tabular-nums`, text: "0" });
+  const previewDailyVal = makePreviewVal("backup-preview-daily-count");
+  const previewStreakVal = makePreviewVal("backup-preview-best-streak", "text-amber-300");
+  const previewSoloVal = makePreviewVal("backup-preview-solo-games");
+  const previewPresetsVal = makePreviewVal("backup-preview-presets-count");
 
   const makePreviewStatTile = (valueEl: HTMLElement, label: string): HTMLElement =>
     el(
@@ -718,6 +705,12 @@ export function openStatsBackupModal(
     fileInput,
   );
 
+  const erasureSection = createLocalDataErasureSection({
+    idPrefix: "backup",
+    onExportBackup: () => downloadJsonBtn.click(),
+    onReload: options.onReload,
+  });
+
   const footerNoteEl = el("p", {
     id: "backup-modal-footer-note",
     className: "text-xs leading-relaxed text-slate-300/80 text-center px-1",
@@ -733,6 +726,7 @@ export function openStatsBackupModal(
     previewCard,
     transferCodeCard,
     jsonBackupCard,
+    erasureSection.element,
   );
 
   const titleIcon = options.onBack
