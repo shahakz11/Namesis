@@ -24,6 +24,7 @@ import {
   createNameInsightsCard,
 } from "./components/nameInsights/nameInsightsCard";
 import { createSoloCareerStrip } from "./components/soloCareerStrip";
+import { createTeamBadge } from "./components/teamBadge";
 import { decorativeIcon, decorativeSeparator } from "./dom";
 import { createCountdownScreen } from "./screens/countdown";
 import { createInputScreen } from "./screens/input";
@@ -601,6 +602,138 @@ describe("bidi helpers split (UI-locale vs. country-name)", () => {
       expect(parentSpan?.getAttribute("dir")).toBeNull();
       expect(parentSpan?.getAttribute("lang")).toBeNull();
       expect(parentSpan?.textContent).toBe(`${tc.canonicalName} (12)`);
+    });
+  });
+
+  describe("Team Badge and Team Podium <bdi> isolation", () => {
+    it("renders team.name inside <bdi> in createTeamBadge both with and without prefix while preserving truncation and tokens", () => {
+      const team = { id: "team_1", name: "Alpha!", color: "crimson" as const };
+
+      const plainBadge = createTeamBadge(team);
+      const plainLabelSpan = plainBadge.querySelector<HTMLSpanElement>("span.truncate");
+      expect(plainLabelSpan).not.toBeNull();
+      expect(plainLabelSpan?.classList.contains("max-w-[11rem]")).toBe(true);
+      const plainBdi = plainLabelSpan?.querySelector<HTMLElement>("bdi");
+      expect(plainBdi).not.toBeNull();
+      expect(plainBdi?.textContent).toBe("Alpha!");
+      expect(plainLabelSpan?.textContent).toBe("Alpha!");
+      expect(plainBadge.className).toContain("text-rose-100");
+
+      const prefixedBadge = createTeamBadge(team, { prefix: "הקבוצה שלך" });
+      const prefixedLabelSpan = prefixedBadge.querySelector<HTMLSpanElement>("span.truncate");
+      expect(prefixedLabelSpan).not.toBeNull();
+      expect(prefixedLabelSpan?.classList.contains("max-w-[11rem]")).toBe(true);
+      const prefixedBdi = prefixedLabelSpan?.querySelector<HTMLElement>("bdi");
+      expect(prefixedBdi).not.toBeNull();
+      expect(prefixedBdi?.textContent).toBe("Alpha!");
+      // Prefix remains outside <bdi> in host UI direction
+      expect(prefixedLabelSpan?.firstChild?.nodeType).toBe(Node.TEXT_NODE);
+      expect(prefixedLabelSpan?.firstChild?.textContent).toBe("הקבוצה שלך: ");
+      expect(prefixedLabelSpan?.textContent).toBe("הקבוצה שלך: Alpha!");
+    });
+
+    it("wraps Team Podium squad names and ·-joined member nicknames in <bdi> across cards and standings rows", async () => {
+      for (const locale of ["he", "en"] as const) {
+        await setLocale(locale, { persist: false });
+        const room = createRoomState("TPBD1", {
+          teamMode: true,
+          teamCount: 2,
+          hostPlays: true,
+          roundsCount: 3,
+        });
+        room.phase = "podium";
+        room.round = 3;
+        room.teams = {
+          team_1: { id: "team_1", name: "Alpha Squad!", color: "crimson" },
+          team_2: { id: "team_2", name: "קבוצת כחול!", color: "cobalt" },
+        };
+        room.players = {
+          p1: {
+            id: "p1",
+            nickname: "נועה",
+            teamId: "team_1",
+            score: 200,
+            isBot: false,
+            isHost: true,
+            connected: true,
+            joinedMidRound: false,
+            streak: 1,
+            validRounds: 3,
+            firstPlaceCount: 2,
+            bestRarityCount: 12,
+          },
+          p2: {
+            id: "p2",
+            nickname: "Alex!",
+            teamId: "team_1",
+            score: 160,
+            isBot: false,
+            isHost: false,
+            connected: true,
+            joinedMidRound: false,
+            streak: 0,
+            validRounds: 3,
+            firstPlaceCount: 0,
+            bestRarityCount: 40,
+          },
+          p3: {
+            id: "p3",
+            nickname: "Maya!",
+            teamId: "team_2",
+            score: 120,
+            isBot: false,
+            isHost: false,
+            connected: true,
+            joinedMidRound: false,
+            streak: 0,
+            validRounds: 2,
+            firstPlaceCount: 0,
+            bestRarityCount: 80,
+          },
+        };
+
+        const view = createPodiumScreen(
+          room,
+          "host",
+          "p1",
+          "https://namesis.app/",
+          {
+            onPlayAgain: vi.fn(),
+            onReturnHome: vi.fn(),
+            onNotify: vi.fn(),
+            onPlayCue: vi.fn(),
+          },
+          { locale },
+        );
+        root.replaceChildren(view.element);
+
+        // Team Podium card: h2 wraps team name in <bdi>, p wraps each member nickname in <bdi> separated by " · "
+        const team1Card = root.querySelector<HTMLElement>('[data-podium-team-id="team_1"]');
+        expect(team1Card).not.toBeNull();
+        const cardH2Bdi = team1Card?.querySelector<HTMLElement>("h2 > bdi");
+        expect(cardH2Bdi).not.toBeNull();
+        expect(cardH2Bdi?.textContent).toBe("Alpha Squad!");
+
+        const cardRosterP = team1Card?.querySelector<HTMLParagraphElement>("p");
+        expect(cardRosterP).not.toBeNull();
+        const cardRosterBdis = Array.from(cardRosterP?.querySelectorAll("bdi") ?? []);
+        expect(cardRosterBdis.map((el) => el.textContent)).toEqual(["נועה", "Alex!"]);
+        expect(cardRosterP?.textContent).toBe("נועה · Alex!");
+
+        // Team Podium standings row: badge wraps team name in <bdi> and roster span wraps each member nickname in <bdi>
+        const team1Row = root.querySelector<HTMLElement>('[data-podium-standing-team-id="team_1"]');
+        expect(team1Row).not.toBeNull();
+        const rowBadgeBdi = team1Row?.querySelector<HTMLElement>("span.truncate > bdi");
+        expect(rowBadgeBdi?.textContent).toBe("Alpha Squad!");
+
+        const rowRosterSpan = team1Row?.querySelector<HTMLSpanElement>("span.text-slate-300");
+        expect(rowRosterSpan).not.toBeNull();
+        const rowRosterBdis = Array.from(rowRosterSpan?.querySelectorAll("bdi") ?? []);
+        expect(rowRosterBdis.map((el) => el.textContent)).toEqual(["נועה", "Alex!"]);
+        expect(rowRosterSpan?.textContent).toBe("נועה · Alex!");
+
+        view.dispose?.();
+      }
     });
   });
 

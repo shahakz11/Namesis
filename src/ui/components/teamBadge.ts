@@ -3,8 +3,8 @@
  * All color pairs are tuned for WCAG 2.2 AA contrast on Namesis's dark surfaces.
  */
 
-import type { Team, TeamColor } from "@/types";
-import { el } from "../dom";
+import type { Player, Team, TeamColor } from "@/types";
+import { type DomChild, el } from "../dom";
 
 interface TeamColorTokens {
   card: string;
@@ -55,7 +55,6 @@ export function createTeamBadge(
 ): HTMLSpanElement {
   const tokens = getTeamColorTokens(team.color);
   const compact = options?.compact === true;
-  const label = options?.prefix ? `${options.prefix}: ${team.name}` : team.name;
   return el(
     "span",
     {
@@ -67,6 +66,27 @@ export function createTeamBadge(
       className: `rounded-full shrink-0 ${compact ? "w-1.5 h-1.5" : "w-2 h-2"} ${tokens.dot}`,
       attrs: { "aria-hidden": "true" },
     }),
-    el("span", { className: "truncate max-w-[11rem]" }, label),
+    el(
+      "span",
+      { className: "truncate max-w-[11rem]" },
+      options?.prefix ? `${options.prefix}: ` : null,
+      el("bdi", { text: team.name }),
+    ),
   );
+}
+
+/**
+ * Builds `<bdi>`-isolated member nicknames separated by `" · "` so mixed-script
+ * squad rosters preserve visual reading order in both RTL and LTR layouts.
+ */
+export function buildIsolatedMemberRoster(members: readonly Player[]): DomChild[] {
+  const children: DomChild[] = [];
+  for (let i = 0; i < members.length; i += 1) {
+    if (i > 0) children.push(" · ");
+    const member = members[i];
+    if (member) {
+      children.push(el("bdi", { text: member.nickname }));
+    }
+  }
+  return children;
 }

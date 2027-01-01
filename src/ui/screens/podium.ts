@@ -58,7 +58,11 @@ import {
 import { createReactionTray } from "../components/reactions";
 import { createSoloCareerStrip } from "../components/soloCareerStrip";
 import { createSpectatorSeatBanner } from "../components/spectatorSeatBanner";
-import { createTeamBadge, getTeamColorTokens } from "../components/teamBadge";
+import {
+  buildIsolatedMemberRoster,
+  createTeamBadge,
+  getTeamColorTokens,
+} from "../components/teamBadge";
 import {
   createStandingsTransferControls,
   createTransferConfirmPrompt,
@@ -135,6 +139,11 @@ function buildNewPersonalBestBadge(): HTMLElement {
   );
 }
 
+function getPodiumSlotOrderClass(slot: 1 | 2 | 3, useCenterFirstOrder: boolean): string {
+  if (!useCenterFirstOrder || slot === 3) return `order-${slot}`;
+  return slot === 1 ? "order-1 sm:order-2" : "order-2 sm:order-1";
+}
+
 function buildPodiumColumn(
   entry: PodiumEntry,
   slot: 1 | 2 | 3,
@@ -151,17 +160,7 @@ function buildPodiumColumn(
         : "podium-third sm:min-h-[175px]";
   // Apply desktop center-first ordering only for 3 entries with a sole rank-1 winner;
   // otherwise keep natural rank order so tied co-winners sit side by side at equal height.
-  const orderClasses = useCenterFirstOrder
-    ? slot === 1
-      ? "order-1 sm:order-2"
-      : slot === 2
-        ? "order-2 sm:order-1"
-        : "order-3"
-    : slot === 1
-      ? "order-1"
-      : slot === 2
-        ? "order-2"
-        : "order-3";
+  const orderClasses = getPodiumSlotOrderClass(slot, useCenterFirstOrder);
 
   return el(
     "article",
@@ -207,17 +206,7 @@ function buildTeamPodiumColumn(
       : entry.rank === 2
         ? "podium-second sm:min-h-[210px]"
         : "podium-third sm:min-h-[190px]";
-  const orderClasses = useCenterFirstOrder
-    ? slot === 1
-      ? "order-1 sm:order-2"
-      : slot === 2
-        ? "order-2 sm:order-1"
-        : "order-3"
-    : slot === 1
-      ? "order-1"
-      : slot === 2
-        ? "order-2"
-        : "order-3";
+  const orderClasses = getPodiumSlotOrderClass(slot, useCenterFirstOrder);
 
   return el(
     "article",
@@ -249,12 +238,13 @@ function buildTeamPodiumColumn(
     el(
       "h2",
       { className: `text-xl font-black break-words max-w-full ${tokens.headerText}` },
-      entry.team.name,
+      el("bdi", { text: entry.team.name }),
     ),
-    el("p", {
-      className: "text-xs font-semibold text-slate-300 max-w-full truncate",
-      text: entry.members.map((m) => m.nickname).join(" · "),
-    }),
+    el(
+      "p",
+      { className: "text-xs font-semibold text-slate-300 max-w-full truncate" },
+      ...buildIsolatedMemberRoster(entry.members),
+    ),
     el("div", {
       className:
         "px-3.5 py-1 rounded-full bg-slate-950/75 border border-slate-700/80 text-base font-black text-amber-300 tabular-nums",
@@ -660,10 +650,11 @@ export function createPodiumScreen(
               },
               el("bdi", { attrs: { dir: "ltr" }, text: `#${entry.rank}` }),
               createTeamBadge(entry.team),
-              el("span", {
-                className: "text-xs font-semibold text-slate-300",
-                text: entry.members.map((m) => m.nickname).join(" · "),
-              }),
+              el(
+                "span",
+                { className: "text-xs font-semibold text-slate-300" },
+                ...buildIsolatedMemberRoster(entry.members),
+              ),
             ),
             el("span", {
               className: "font-black text-amber-300 tabular-nums shrink-0 ms-auto",

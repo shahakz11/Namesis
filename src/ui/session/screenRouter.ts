@@ -9,7 +9,13 @@ import { getCountryMeta } from "@/data/countryMeta";
 import { findNextUnplayedDailyDateKey } from "@/engine/dailyArchive";
 import { getDailyDateKey } from "@/engine/dailyDate";
 import type { NameDatabase } from "@/engine/database";
-import { assignPlayerToTeam, autoBalanceTeams, ensureRoomTeams, renameTeam } from "@/engine/teams";
+import {
+  assignPlayerToTeam,
+  autoBalanceTeams,
+  ensureRoomTeams,
+  relocalizeDefaultTeams,
+  renameTeam,
+} from "@/engine/teams";
 import { t } from "@/i18n";
 import {
   isCuratedFriendlyNickname,
@@ -1526,15 +1532,11 @@ export function createScreenRouter(deps: ScreenRouterDeps) {
     const draftSpecNick = specNickEl ? specNickEl.value : null;
 
     const nextDefaultHostNick = relocalizeDefaultNickname(state.hostNickname);
-    if (nextDefaultHostNick) {
-      state.hostNickname = nextDefaultHostNick;
-    }
+    if (nextDefaultHostNick) state.hostNickname = nextDefaultHostNick;
 
     const rerenderForLocale = (): void => {
       unmountCurrentView();
-      helpers.runLocaleRerender(() => {
-        syncScreenView();
-      });
+      helpers.runLocaleRerender(syncScreenView);
     };
 
     if (state.role === "host" && state.room) {
@@ -1562,15 +1564,9 @@ export function createScreenRouter(deps: ScreenRouterDeps) {
         relocalizeHostBots(
           state.room.settings.country,
           () => {
-            if (
-              state.room &&
-              state.screen === "room" &&
-              (state.room.phase === "results" || state.room.phase === "podium")
-            ) {
-              rerenderForLocale();
-            } else {
-              patchActiveRoomView();
-            }
+            const phase = state.screen === "room" ? state.room?.phase : null;
+            if (phase === "results" || phase === "podium") rerenderForLocale();
+            else patchActiveRoomView();
           },
           "locale_relocalize",
         )
@@ -1578,10 +1574,11 @@ export function createScreenRouter(deps: ScreenRouterDeps) {
         roomPlayersChanged = true;
       }
 
-      if (roomPlayersChanged) {
-        syncStoredPlayerNicknames(state.room);
-        broadcastHostRoom();
-      }
+      const roomTeamsChanged =
+        Boolean(state.room.teams) &&
+        relocalizeDefaultTeams(state.room.teams, services.getActiveUiLocale());
+      if (roomPlayersChanged) syncStoredPlayerNicknames(state.room);
+      if (roomPlayersChanged || roomTeamsChanged) broadcastHostRoom();
     }
 
     lastHeaderLockState = null;

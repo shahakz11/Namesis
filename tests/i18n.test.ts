@@ -47,6 +47,7 @@ import {
 import { createHomeScreen } from "@/ui/screens/home";
 import { createLobbyScreen, getLobbyModePresets } from "@/ui/screens/lobby";
 import { createPodiumScreen } from "@/ui/screens/podium";
+import { localizeWireError } from "@/ui/session/errorMessages";
 
 describe("i18n core module", () => {
   beforeEach(() => {
@@ -1972,5 +1973,78 @@ describe("URL ?lang= parity, manifest neutrality, and bilingual landmarks", () =
       "Nickname reroll is only available while Friendly Nicknames mode is active",
     );
     expect(t("we.NICKNAME_REROLLS_EXHAUSTED")).toBe("No nickname rerolls remaining");
+  });
+
+  it("localizes Team Mode wire error codes in Hebrew and English via localizeWireError without fallback", async () => {
+    resetI18nForTests();
+    const rawFallback = "__RAW_ENGLISH_FALLBACK__";
+
+    expect(localizeWireError("TEAM_LOBBY_ONLY", rawFallback, "room")).toBe(
+      "ניתן לשנות קבוצות רק בלובי",
+    );
+    expect(localizeWireError("TEAM_MODE_INACTIVE", rawFallback, "room")).toBe(
+      "מצב קבוצות אינו פעיל בחדר זה",
+    );
+    expect(localizeWireError("INVALID_TEAM", rawFallback, "room")).toBe("הקבוצה שנבחרה אינה קיימת");
+
+    await setLocale("en", { persist: false });
+    expect(localizeWireError("TEAM_LOBBY_ONLY", rawFallback, "room")).toBe(
+      "Teams can only be changed in the lobby",
+    );
+    expect(localizeWireError("TEAM_MODE_INACTIVE", rawFallback, "room")).toBe(
+      "Team Mode is not active in this room",
+    );
+    expect(localizeWireError("INVALID_TEAM", rawFallback, "room")).toBe(
+      "Requested team does not exist",
+    );
+  });
+
+  it("guardrail: every HostErrorCode and ClientTransportErrorCode in src/types.ts resolves without raw English fallback", async () => {
+    const typesSource = readFileSync(resolve(process.cwd(), "src/types.ts"), "utf8");
+    const extractUnionLiterals = (typeName: string): string[] => {
+      const match = typesSource.match(
+        new RegExp(`export\\s+type\\s+${typeName}\\s*=([\\s\\S]*?);`),
+      );
+      expect(match, `Could not find union type ${typeName} in src/types.ts`).not.toBeNull();
+      const literals = Array.from(match![1]!.matchAll(/"([A-Z0-9_]+)"/g), (m) => m[1]!);
+      expect(literals.length, `${typeName} should have at least one literal`).toBeGreaterThan(0);
+      return literals;
+    };
+
+    const allErrorCodes = [
+      ...new Set([
+        ...extractUnionLiterals("HostErrorCode"),
+        ...extractUnionLiterals("ClientTransportErrorCode"),
+      ]),
+    ];
+
+    const sentinel = "__RAW_ENGLISH_FALLBACK__";
+    for (const locale of ["he", "en"] as const) {
+      resetI18nForTests();
+      if (locale === "en") {
+        await setLocale("en", { persist: false });
+      }
+      const genericHome = t("we.homeDef");
+      const genericRoom = t("we.roomDef");
+
+      for (const code of allErrorCodes) {
+        const resolved = localizeWireError(code, sentinel, "room");
+        expect(resolved, `Error code ${code} fell back to raw text in ${locale} locale`).not.toBe(
+          sentinel,
+        );
+        expect(
+          resolved,
+          `Error code ${code} fell back to generic home/room error in ${locale} locale`,
+        ).not.toBe(genericHome);
+        expect(
+          resolved,
+          `Error code ${code} fell back to generic home/room error in ${locale} locale`,
+        ).not.toBe(genericRoom);
+        expect(
+          resolved.trim().length,
+          `Error code ${code} resolved empty in ${locale}`,
+        ).toBeGreaterThan(0);
+      }
+    }
   });
 });
