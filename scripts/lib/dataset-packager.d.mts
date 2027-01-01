@@ -4,6 +4,43 @@ export const BINARY_NAMES_HEADER_BYTES: number;
 export const BINARY_NAMES_SEPARATOR: number;
 export const DEFAULT_UNISEX_MIN_TOTAL: number;
 export const DEFAULT_UNISEX_MIN_MINORITY_RATIO: number;
+export const SHARED_CLERICAL_PLACEHOLDERS: readonly string[];
+
+export type LatinHygieneReason =
+  "repeated_chars" | "roman_numeral" | "spaced_initial_pair" | "placeholder";
+
+export interface LatinHygieneOptions {
+  readonly extraPlaceholders?: Iterable<string>;
+  readonly includeSharedPlaceholders?: boolean;
+  readonly allowlist?: Iterable<string>;
+  readonly checkPlaceholders?: boolean;
+}
+
+export interface LatinHygieneResult {
+  readonly valid: boolean;
+  readonly reason?: LatinHygieneReason;
+  readonly folded: string;
+}
+
+export interface MergeClericalPlaceholdersOptions {
+  readonly asciiOnly?: boolean;
+}
+
+export function foldLatinForKey(input: string): string;
+
+export function mergeClericalPlaceholders(
+  extraPlaceholders?: Iterable<string>,
+  options?: MergeClericalPlaceholdersOptions,
+): readonly string[];
+
+export function createLatinHygieneValidator(
+  options?: LatinHygieneOptions,
+): (name: string) => LatinHygieneResult;
+
+export function validateLatinNameToken(
+  name: string,
+  options?: LatinHygieneOptions,
+): LatinHygieneResult;
 
 export interface ZipEntry {
   fileName: string;

@@ -38,13 +38,17 @@ import { fileURLToPath } from "node:url";
 import { gzipSync } from "node:zlib";
 import {
   compressInsightsBrotli,
+  createLatinHygieneValidator,
   DEFAULT_UNISEX_MIN_MINORITY_RATIO,
   deriveUnisexNames,
+  foldLatinForKey,
+  mergeClericalPlaceholders,
   packageFrontCodedBinary,
   readZipEntries,
   renderNamesMetaTs,
   renderUnisexNamesTs,
   sortLexicographically,
+  validateLatinNameToken,
   writeOutputFile,
 } from "./lib/dataset-packager.mjs";
 
@@ -69,69 +73,25 @@ export const UK_MIN_YEAR = 1996;
 export const UK_MAX_YEAR = 2025;
 export const UK_MIN_CUMULATIVE_COUNT = 3;
 
-export const UK_PLACEHOLDER_LIST = Object.freeze([
-  "Anon",
-  "Baby",
-  "Babyboy",
-  "Babygirl",
-  "Boy",
-  "Child",
+export const UK_PLACEHOLDER_LIST = mergeClericalPlaceholders([
   "Childnotnamed",
-  "Female",
-  "Fnu",
-  "Girl",
-  "Infant",
   "Infantboy",
   "Infantfemale",
   "Infantgirl",
   "Infantmale",
-  "Male",
-  "Newborn",
-  "Noname",
-  "Notnamed",
-  "Unborn",
-  "Unk",
-  "Unknown",
-  "Unnamed",
 ]);
 
-const UK_PLACEHOLDER_SET = new Set(UK_PLACEHOLDER_LIST.map((name) => name.toLowerCase()));
-const COMBINING_MARKS_REGEX = /[\u0300-\u036f]/g;
+const validateUkName = createLatinHygieneValidator({
+  extraPlaceholders: UK_PLACEHOLDER_LIST,
+});
 const LATIN_DASH_REGEX = /[־‐‑‒–—―]/g;
 const LATIN_APOSTROPHE_REGEX = /[׳‘’‚‛ʼ]/g;
 const VALID_FOLDED_NAME_REGEX = /^[A-Za-z]+(?:[ \-'][A-Za-z]+)*$/;
-const NON_NFD_FOLD_MAP = Object.freeze({
-  æ: "ae",
-  Æ: "AE",
-  œ: "oe",
-  Œ: "OE",
-  ø: "o",
-  Ø: "O",
-  ł: "l",
-  Ł: "L",
-  ß: "ss",
-  ẞ: "SS",
-  ð: "d",
-  Ð: "D",
-  þ: "th",
-  Þ: "TH",
-  đ: "d",
-  Đ: "D",
-});
 
 // 1996-2025 UK unisex criteria: >= 500 total births and >= 10% share in each sex
 const UK_UNISEX_MIN_TOTAL = 500;
 const UK_UNISEX_MIN_MINORITY_RATIO = DEFAULT_UNISEX_MIN_MINORITY_RATIO;
 const UK_DECADE_COUNT = 4; // 1996-1999, 2000s, 2010s, 2020-2025
-
-function foldLatinForKey(input) {
-  let preFolded = "";
-  for (let i = 0; i < input.length; i += 1) {
-    const ch = input[i];
-    preFolded += NON_NFD_FOLD_MAP[ch] ?? ch;
-  }
-  return preFolded.normalize("NFD").replace(COMBINING_MARKS_REGEX, "").toLowerCase();
-}
 
 /**
  * Normalizes and validates a raw UK baby name, returning `""` for non-name rows
@@ -156,6 +116,9 @@ export function canonicalizeUkName(rawName) {
   }
   const letters = folded.replace(/[^a-z]/g, "");
   if (letters.length < 2) {
+    return "";
+  }
+  if (!validateLatinNameToken(folded, { checkPlaceholders: false }).valid) {
     return "";
   }
 
@@ -617,11 +580,16 @@ export function aggregateUkRecords(records) {
       continue;
     }
 
-    const key = foldLatinForKey(canonical);
-    if (UK_PLACEHOLDER_SET.has(key)) {
-      excludedPlaceholders.add(canonical);
+    const hygiene = validateUkName(canonical);
+    if (!hygiene.valid) {
+      if (hygiene.reason === "placeholder") {
+        excludedPlaceholders.add(canonical);
+      } else {
+        excludedNonNames.add(canonical);
+      }
       continue;
     }
+    const key = hygiene.folded;
 
     if (year < minYear) minYear = year;
     if (year > maxYear) maxYear = year;
