@@ -1250,6 +1250,52 @@ describe("Per-country calibration UI integration (IL & US)", () => {
     const usModal = openHowToPlayModal(modalRoot, undefined, "US");
     expect(usModal.element.textContent).toContain("פחות מ-50");
     usModal.close();
+
+    const caModal = openHowToPlayModal(modalRoot, undefined, "CA");
+    expect(caModal.element.textContent).toContain("פחות מ-35");
+    caModal.close();
+
+    const ieModal = openHowToPlayModal(modalRoot, undefined, "IE");
+    expect(ieModal.element.textContent).toContain("פחות מ-20");
+    ieModal.close();
+
+    for (const [country, count, expectedText] of [
+      ["CA", 30, "פחות מ-35"],
+      ["IE", 18, "פחות מ-20"],
+    ] as const) {
+      const countryRoom = createRoomState(`${country}RES`, { country });
+      countryRoom.phase = "results";
+      countryRoom.round = 1;
+      countryRoom.players = {
+        p1: makePlayer({ id: "p1", nickname: "Alex", score: 120 }),
+      };
+      countryRoom.roundResults[1] = [
+        {
+          playerId: "p1",
+          nickname: "Alex",
+          submittedName: "Aabir",
+          canonicalName: "Aabir",
+          count,
+          status: "valid",
+          rank: 1,
+          basePoints: 100,
+          rarityBonus: 20,
+          points: 120,
+          rarityTier: "legendary",
+          rarityPct: 76,
+          source: "local_db",
+        },
+      ];
+      const countryResults = createResultsScreen(countryRoom, "host", null, new Map(), {
+        onNextRound: vi.fn(),
+        onPlayCue: vi.fn(),
+      });
+      expect(countryResults.element.querySelector("#gem-bonus-banner")?.textContent).toContain(
+        expectedText,
+      );
+      countryResults.dispose();
+    }
+
     modalRoot.remove();
   });
 
