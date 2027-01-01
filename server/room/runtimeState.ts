@@ -50,7 +50,8 @@ export const clientPollRateBuckets = new Map<string, number[]>();
 export const hostSendRateBuckets = new Map<string, number[]>();
 const ipLookupFailureRateBuckets = new Map<string, number[]>();
 const rateLimitMapLastSweepAt = new Map<Map<string, number[]>, number>();
-export const senderPresenceCache = new Map<string, CachedPresenceState>();
+const senderPresenceCache = new Map<string, CachedPresenceState>();
+const roomSenderPresenceCacheKeys = new Map<string, Set<string>>();
 export const roomInboxPendingCounts = new Map<string, number>();
 export const senderInboxPendingCounts = new Map<string, number>();
 const roomSenderInboxCountKeys = new Map<string, Set<string>>();
@@ -58,6 +59,7 @@ export const inProcessRoomLocks = new Map<string, Promise<void>>();
 export const inProcessIpRateLimitLocks = new Map<string, Promise<void>>();
 export const inProcessRoomQuotaEpoch = new Map<string, number>();
 export const inProcessSenderRateEpoch = new Map<string, number>();
+const roomSenderRateEpochKeys = new Map<string, Set<string>>();
 export const inProcessSenderIndexEpoch = new Map<string, number>();
 let inProcessEpochSeq = 0;
 let clientSendPruneCounter = 0;
@@ -86,6 +88,7 @@ export function shouldEmitThrottledWarning(subsystem: string, now: number): bool
 export function resetInProcessRuntimeCaches(): void {
   hostSendRateBuckets.clear();
   senderPresenceCache.clear();
+  roomSenderPresenceCacheKeys.clear();
   roomInboxPendingCounts.clear();
   senderInboxPendingCounts.clear();
   roomSenderInboxCountKeys.clear();
@@ -93,6 +96,7 @@ export function resetInProcessRuntimeCaches(): void {
   inProcessIpRateLimitLocks.clear();
   inProcessRoomQuotaEpoch.clear();
   inProcessSenderRateEpoch.clear();
+  roomSenderRateEpochKeys.clear();
   inProcessSenderIndexEpoch.clear();
   inProcessEpochSeq = 0;
   clientSendPruneCounter = 0;
@@ -109,6 +113,33 @@ export function resetRuntimeStateForTests(): void {
 
 export function clearPresenceCacheForTests(): void {
   senderPresenceCache.clear();
+  roomSenderPresenceCacheKeys.clear();
+}
+
+export function getRoomCacheIndexSizesForTests(): {
+  presenceCacheSize: number;
+  presenceRoomIndexSize: number;
+  presenceIndexedKeyCount: number;
+  senderRateEpochSize: number;
+  senderRateRoomIndexSize: number;
+  senderRateIndexedKeyCount: number;
+} {
+  let presenceIndexedKeyCount = 0;
+  for (const roomKeys of roomSenderPresenceCacheKeys.values()) {
+    presenceIndexedKeyCount += roomKeys.size;
+  }
+  let senderRateIndexedKeyCount = 0;
+  for (const roomKeys of roomSenderRateEpochKeys.values()) {
+    senderRateIndexedKeyCount += roomKeys.size;
+  }
+  return {
+    presenceCacheSize: senderPresenceCache.size,
+    presenceRoomIndexSize: roomSenderPresenceCacheKeys.size,
+    presenceIndexedKeyCount,
+    senderRateEpochSize: inProcessSenderRateEpoch.size,
+    senderRateRoomIndexSize: roomSenderRateEpochKeys.size,
+    senderRateIndexedKeyCount,
+  };
 }
 
 export type RateLimitReservation =
@@ -342,8 +373,9 @@ export function bumpInProcessRoomQuotaEpoch(code: string): void {
 }
 
 export function bumpInProcessSenderRateEpoch(senderCountKey: string): void {
-  setBoundedMapEntry(
+  setRoomIndexedBoundedEntry(
     inProcessSenderRateEpoch,
+    roomSenderRateEpochKeys,
     senderCountKey,
     nextInProcessEpoch(),
     MAX_INBOX_COUNT_ENTRIES,
@@ -493,22 +525,92 @@ export function clearRoomSenderInboxPendingCounts(code: string): void {
   roomSenderInboxCountKeys.delete(code);
 }
 
+function deleteRoomIndexedEntry<T>(
+  map: Map<string, T>,
+  roomKeyIndex: Map<string, Set<string>>,
+  key: string,
+  knownCode?: string,
+): void {
+  if (!map.delete(key)) {
+    return;
+  }
+  const code = knownCode ?? extractRoomCodeFromSenderCountKey(key);
+  if (!code) return;
+  const roomKeys = roomKeyIndex.get(code);
+  if (!roomKeys) return;
+  roomKeys.delete(key);
+  if (roomKeys.size === 0) {
+    roomKeyIndex.delete(code);
+  }
+}
+
+function setRoomIndexedBoundedEntry<T>(
+  map: Map<string, T>,
+  roomKeyIndex: Map<string, Set<string>>,
+  key: string,
+  value: T,
+  maxSize: number,
+  knownCode?: string,
+): void {
+  const isNew = !map.has(key);
+  map.set(key, value);
+  if (isNew) {
+    const code = knownCode ?? extractRoomCodeFromSenderCountKey(key);
+    if (code) {
+      let roomKeys = roomKeyIndex.get(code);
+      if (!roomKeys) {
+        roomKeys = new Set<string>();
+        roomKeyIndex.set(code, roomKeys);
+      }
+      roomKeys.add(key);
+    }
+  }
+  while (map.size > maxSize) {
+    const oldestKey = map.keys().next().value;
+    if (oldestKey === undefined) break;
+    deleteRoomIndexedEntry(map, roomKeyIndex, oldestKey);
+  }
+}
+
+function clearRoomIndexedEntries<T>(
+  map: Map<string, T>,
+  roomKeyIndex: Map<string, Set<string>>,
+  code: string,
+): void {
+  const roomKeys = roomKeyIndex.get(code);
+  if (!roomKeys) return;
+  for (const key of roomKeys) {
+    map.delete(key);
+  }
+  roomKeyIndex.delete(code);
+}
+
+function setSenderPresenceCacheEntry(
+  code: string,
+  cacheKey: string,
+  state: CachedPresenceState,
+): void {
+  setRoomIndexedBoundedEntry(
+    senderPresenceCache,
+    roomSenderPresenceCacheKeys,
+    cacheKey,
+    state,
+    MAX_PRESENCE_CACHE_ENTRIES,
+    code,
+  );
+}
+
+export function deleteSenderPresenceCacheEntry(code: string, cacheKey: string): void {
+  deleteRoomIndexedEntry(senderPresenceCache, roomSenderPresenceCacheKeys, cacheKey, code);
+}
+
 function clearRoomCaches(code: string): void {
-  const roomKeyPrefix = `${code}:`;
   roomInboxPendingCounts.delete(code);
   hostSendRateBuckets.delete(code);
   inProcessRoomQuotaEpoch.delete(code);
   inProcessSenderIndexEpoch.delete(code);
-  for (const key of senderPresenceCache.keys()) {
-    if (key.startsWith(roomKeyPrefix)) {
-      senderPresenceCache.delete(key);
-    }
-  }
-  for (const key of inProcessSenderRateEpoch.keys()) {
-    if (key.startsWith(roomKeyPrefix)) {
-      inProcessSenderRateEpoch.delete(key);
-    }
-  }
+  clearRoomIndexedEntries(senderPresenceCache, roomSenderPresenceCacheKeys, code);
+  clearRoomIndexedEntries(inProcessSenderRateEpoch, roomSenderRateEpochKeys, code);
   clearRoomSenderInboxPendingCounts(code);
 }
 
@@ -788,12 +890,10 @@ export function buildPresenceWriteOps(
       useLocalPresenceCache &&
       (!cached || cached.lastSeen < prevLastSeen || cached.lastPolledAt !== prevLastPolledAt)
     ) {
-      setBoundedMapEntry(
-        senderPresenceCache,
-        cacheKey,
-        { lastSeen: prevLastSeen, lastPolledAt: prevLastPolledAt },
-        MAX_PRESENCE_CACHE_ENTRIES,
-      );
+      setSenderPresenceCacheEntry(code, cacheKey, {
+        lastSeen: prevLastSeen,
+        lastPolledAt: prevLastPolledAt,
+      });
     }
     return [];
   }
@@ -813,12 +913,10 @@ export function buildPresenceWriteOps(
       lastPolledAt: now,
     };
     if (useLocalPresenceCache) {
-      setBoundedMapEntry(
-        senderPresenceCache,
-        cacheKey,
-        { lastSeen: prevLastSeen, lastPolledAt: now },
-        MAX_PRESENCE_CACHE_ENTRIES,
-      );
+      setSenderPresenceCacheEntry(code, cacheKey, {
+        lastSeen: prevLastSeen,
+        lastPolledAt: now,
+      });
     }
     const ops: Array<Promise<unknown>> = [
       storeSetObject(store, presenceKey(code, senderId, prevLastSeen), entry),
@@ -848,12 +946,10 @@ export function buildPresenceWriteOps(
   };
 
   if (useLocalPresenceCache) {
-    setBoundedMapEntry(
-      senderPresenceCache,
-      cacheKey,
-      { lastSeen: now, lastPolledAt: nextLastPolledAt },
-      MAX_PRESENCE_CACHE_ENTRIES,
-    );
+    setSenderPresenceCacheEntry(code, cacheKey, {
+      lastSeen: now,
+      lastPolledAt: nextLastPolledAt,
+    });
   }
 
   const ops: Array<Promise<unknown>> = [
