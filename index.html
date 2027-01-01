@@ -22,6 +22,7 @@
       var urlCountry = null;
       var urlShortCountry = null;
       var effectiveCountry = null;
+      var countryDefaultLocale = null;
       var search = "";
       var pairs;
       var pair;
@@ -35,8 +36,32 @@
       var manifestHref;
       var manifestLink;
       var enBootHref = "__NAMESIS_EN_BOOT_CHUNK__";
+      var countryLocalesRaw = "__NAMESIS_COUNTRY_DEFAULT_LOCALES__";
+      var countryLocales = { IL: "he", US: "en", GB: "en", FR: "en" };
+      var parsedCountryLocales;
+      var localeEntries;
+      var localeParts;
+      var localeCount = 0;
       var enPreloadLink;
       var headEl;
+      if (countryLocalesRaw && countryLocalesRaw.indexOf("__NAMESIS_") !== 0) {
+        parsedCountryLocales = {};
+        localeEntries = countryLocalesRaw.split(",");
+        for (i = 0; i < localeEntries.length; i++) {
+          localeParts = localeEntries[i].split(":");
+          if (
+            localeParts.length === 2 &&
+            localeParts[0] &&
+            (localeParts[1] === "he" || localeParts[1] === "en")
+          ) {
+            parsedCountryLocales[localeParts[0]] = localeParts[1];
+            localeCount++;
+          }
+        }
+        if (localeCount > 0) {
+          countryLocales = parsedCountryLocales;
+        }
+      }
       try {
         if (window.location && typeof window.location.search === "string") {
           search = window.location.search;
@@ -71,7 +96,7 @@
                   // Ignore malformed percent-encoding
                 }
                 val = val.replace(/^\s+|\s+$/g, "").toUpperCase();
-                if (val === "US" || val === "IL") {
+                if (countryLocales[val] === "he" || countryLocales[val] === "en") {
                   urlCountry = val;
                 }
               } else if (key === "c" && urlShortCountry === null) {
@@ -82,7 +107,7 @@
                   // Ignore malformed percent-encoding
                 }
                 val = val.replace(/^\s+|\s+$/g, "").toUpperCase();
-                if (val === "US" || val === "IL") {
+                if (countryLocales[val] === "he" || countryLocales[val] === "en") {
                   urlShortCountry = val;
                 }
               }
@@ -95,6 +120,7 @@
         urlShortCountry = null;
       }
       effectiveCountry = urlCountry !== null ? urlCountry : urlShortCountry;
+      countryDefaultLocale = effectiveCountry !== null ? countryLocales[effectiveCountry] : null;
       if (urlLang) {
         locale = urlLang;
       } else {
@@ -107,8 +133,8 @@
         }
         if (saved === "he" || saved === "en") {
           locale = saved;
-        } else if (effectiveCountry === "US") {
-          locale = "en";
+        } else if (countryDefaultLocale === "en") {
+          locale = countryDefaultLocale;
         } else if (typeof navigator !== "undefined") {
           langs =
             Object.prototype.toString.call(navigator.languages) === "[object Array]" &&
@@ -813,7 +839,7 @@
             </li>
           </ul>
           <p class="namesis-overview-copy namesis-overview-copy--meta">
-            מבוסס על שני מאגרי שמות רשמיים: הלשכה המרכזית לסטטיסטיקה בישראל (למ״ס) והביטוח הלאומי האמריקאי (<span dir="ltr" style="white-space:nowrap;">U.S. SSA</span>).
+            מבוסס על ארבעה מאגרי שמות רשמיים: הלשכה המרכזית לסטטיסטיקה בישראל (למ״ס), הביטוח הלאומי האמריקאי (<span dir="ltr" style="white-space:nowrap;">U.S. SSA</span>), הלשכה הבריטית לסטטיסטיקה (<span dir="ltr" style="white-space:nowrap;">UK ONS</span>) והמכון הצרפתי לסטטיסטיקה (<span dir="ltr" style="white-space:nowrap;">France INSEE</span>).
           </p>
         </div>
         <hr class="namesis-overview-divider" aria-hidden="true" />
@@ -837,7 +863,7 @@
             </li>
           </ul>
           <p class="namesis-overview-copy namesis-overview-copy--meta">
-            Powered by two official registries: the Israeli Central Bureau of Statistics (CBS) and the U.S. Social Security Administration (SSA).
+            Powered by four official registries: the Israeli Central Bureau of Statistics (CBS), the U.S. Social Security Administration (SSA), the UK Office for National Statistics (ONS), and France's National Institute of Statistics and Economic Studies (INSEE).
           </p>
         </div>
       </div>
@@ -939,7 +965,7 @@
               </li>
             </ul>
             <p class="namesis-overview-copy namesis-overview-copy--meta">
-              מאגרי נתונים רשמיים: הלשכה המרכזית לסטטיסטיקה בישראל (למ״ס) והביטוח הלאומי האמריקאי (<span dir="ltr" style="white-space:nowrap;">U.S. SSA</span>).
+              מאגרי נתונים רשמיים: הלשכה המרכזית לסטטיסטיקה בישראל (למ״ס), הביטוח הלאומי האמריקאי (<span dir="ltr" style="white-space:nowrap;">U.S. SSA</span>), הלשכה הבריטית לסטטיסטיקה (<span dir="ltr" style="white-space:nowrap;">UK ONS</span>) והמכון הצרפתי לסטטיסטיקה (<span dir="ltr" style="white-space:nowrap;">France INSEE</span>).
             </p>
           </div>
           <hr class="namesis-overview-divider" aria-hidden="true" />
@@ -963,7 +989,7 @@
               </li>
             </ul>
             <p class="namesis-overview-copy namesis-overview-copy--meta">
-              Official datasets: Israeli Central Bureau of Statistics (CBS) and U.S. Social Security Administration (SSA).
+              Official datasets: Israeli Central Bureau of Statistics (CBS), U.S. Social Security Administration (SSA), UK Office for National Statistics (ONS), and France INSEE.
             </p>
           </div>
         </section>

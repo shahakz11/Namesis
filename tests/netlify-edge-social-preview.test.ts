@@ -179,6 +179,29 @@ describe("netlify/edge-functions/social-preview.ts", () => {
     }
   });
 
+  it("rewrites English Solo Challenge links and top-level ?c=GB / ?c=FR links at the edge", async () => {
+    restoreFns.push(setNetlifyEnv({}));
+
+    for (const query of [
+      "solo=K7M4P2&c=US&r=5&m=classic&target=4200&by=Maya",
+      "solo=K7M4P2&c=GB&r=5&m=classic&target=4200",
+      "solo=K7M4P2&c=FR&r=7&m=spicy&target=5100",
+      "c=GB",
+      "c=FR",
+    ]) {
+      const res = await socialPreviewHandler(new Request(`https://namesis.netlify.app/?${query}`), {
+        next: async () => makeHtmlResponse(),
+      });
+      expect(res.status).toBe(200);
+      expect(res.headers.get("cache-control")).toBe("no-cache");
+      const body = await res.text();
+      expect(body).toContain('<html lang="en" dir="ltr">');
+      expect(body).toContain(`${DEFAULT_CANONICAL_ORIGIN}/og-image-en.jpg`);
+      expect(body).toContain('href="/manifest.en.webmanifest"');
+      expect(body).toBe(rewriteSocialPreviewHtml(INDEX_HTML, new URLSearchParams(query)));
+    }
+  });
+
   it("honors Netlify.env.get('VITE_CANONICAL_ORIGIN') when configured", async () => {
     restoreFns.push(setNetlifyEnv({ VITE_CANONICAL_ORIGIN: "https://custom.namesis.example" }));
 

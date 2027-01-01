@@ -14,23 +14,22 @@ import {
   getSharedCountrySocialLabels,
   isValidGameCountry,
 } from "../shared/countries.js";
+import {
+  buildDailyChallengePreviewFields,
+  buildSoloChallengePreviewFields,
+  type ParsedDailyChallengeParams,
+  type ParsedSoloChallengeParams,
+  parseDailyChallenge,
+  parseSoloChallenge,
+} from "./socialPreviewChallenges.js";
 
 export const DEFAULT_CANONICAL_ORIGIN = "https://namesis.netlify.app";
-const MAX_DAILY_CHALLENGE_TARGET_SCORE = 100_000;
-const MAX_CHALLENGER_NAME_LENGTH = 18;
 const MAX_RULE_PRESET_NAME_LENGTH = 24;
 const RULE_PRESET_BIT_COUNT = 17;
 const MAX_RULE_PRESET_MASK = (1 << RULE_PRESET_BIT_COUNT) - 1;
 
 type SocialGameCountry = GameCountry;
 type SocialLocale = "he" | "en";
-
-interface ParsedDailyChallengeParams {
-  readonly dateKey: string;
-  readonly country: SocialGameCountry;
-  readonly targetScore: number;
-  readonly challengerName?: string;
-}
 
 interface ParsedRulePresetParams {
   readonly maskHex: string;
@@ -41,6 +40,7 @@ interface ParsedRulePresetParams {
 
 interface ParsedSocialQuery {
   readonly daily: ParsedDailyChallengeParams | null;
+  readonly solo: ParsedSoloChallengeParams | null;
   readonly preset: ParsedRulePresetParams | null;
   readonly roomCode: string | null;
   readonly country: SocialGameCountry | null;
@@ -65,9 +65,7 @@ interface SocialPreviewMetadata {
   readonly twitterImageAlt: string;
 }
 
-const DATE_KEY_PATTERN = /^(\d{4})-(\d{2})-(\d{2})$/;
 const ROOM_CODE_PATTERN = /^[A-Za-z0-9]{4,6}$/;
-const STRICT_NON_NEGATIVE_INT_PATTERN = /^\d{1,6}$/;
 const STRICT_PRESET_BITMASK_PATTERN = /^[0-9a-f]{1,5}$/i;
 // biome-ignore lint/suspicious/noControlCharactersInRegex: intentional check to block ASCII control characters in untrusted URL params
 const UNSAFE_CHALLENGER_NAME_PATTERN = /[<>"'`\\\u0000-\u001F\u007F]/;
@@ -171,16 +169,6 @@ export function resolveCanonicalOrigin(
   return DEFAULT_CANONICAL_ORIGIN;
 }
 
-function isValidDailyDateKey(value: string): boolean {
-  const match = DATE_KEY_PATTERN.exec(value);
-  if (!match) return false;
-  const year = Number(match[1]);
-  const month = Number(match[2]);
-  const day = Number(match[3]);
-  const dt = new Date(Date.UTC(year, month - 1, day));
-  return dt.getUTCFullYear() === year && dt.getUTCMonth() === month - 1 && dt.getUTCDate() === day;
-}
-
 function parseGameCountry(raw: string | null): SocialGameCountry | null {
   if (raw === null) return null;
   const normalized = raw.trim().toUpperCase();
@@ -254,49 +242,20 @@ function parseRulePreset(searchParams: URLSearchParams): ParsedRulePresetParams 
     : { maskHex, country, ruleCount };
 }
 
-function parseDailyChallenge(searchParams: URLSearchParams): ParsedDailyChallengeParams | null {
-  const rawDate = (searchParams.get("daily") ?? "").trim();
-  if (!isValidDailyDateKey(rawDate)) {
-    return null;
-  }
-
-  const country = parseGameCountry(searchParams.get("c"));
-  if (!country) {
-    return null;
-  }
-
-  const rawTarget = (searchParams.get("target") ?? "").trim();
-  if (!STRICT_NON_NEGATIVE_INT_PATTERN.test(rawTarget)) {
-    return null;
-  }
-  const targetScore = Number(rawTarget);
-  if (
-    !Number.isSafeInteger(targetScore) ||
-    targetScore < 0 ||
-    targetScore > MAX_DAILY_CHALLENGE_TARGET_SCORE
-  ) {
-    return null;
-  }
-
-  const safeBy = sanitizePreviewLabel(searchParams.get("by"), MAX_CHALLENGER_NAME_LENGTH);
-  if (safeBy === null) {
-    return null;
-  }
-
-  return safeBy
-    ? { dateKey: rawDate, country, targetScore, challengerName: safeBy }
-    : { dateKey: rawDate, country, targetScore };
-}
-
 /**
  * Parses and strictly validates supported social preview query parameters.
  */
 export function parseSocialQuery(searchParams: URLSearchParams): ParsedSocialQuery {
+  const hasStructuredCountryOwner =
+    searchParams.has("daily") || searchParams.has("solo") || searchParams.has("preset");
   return {
     daily: parseDailyChallenge(searchParams),
+    solo: parseSoloChallenge(searchParams),
     preset: parseRulePreset(searchParams),
     roomCode: parseRoomCode(searchParams.get("room")),
-    country: parseGameCountry(searchParams.get("country")),
+    country:
+      parseGameCountry(searchParams.get("country")) ??
+      (!hasStructuredCountryOwner ? parseGameCountry(searchParams.get("c")) : null),
     lang: parseLocale(searchParams.get("lang")),
   };
 }
@@ -307,6 +266,7 @@ export function parseSocialQuery(searchParams: URLSearchParams): ParsedSocialQue
 export function hasDynamicSocialQuery(parsed: ParsedSocialQuery): boolean {
   return (
     parsed.daily !== null ||
+    parsed.solo !== null ||
     parsed.preset !== null ||
     parsed.roomCode !== null ||
     parsed.lang === "en" ||
@@ -330,6 +290,21 @@ export function buildSocialPreviewCacheKey(
       origin,
       dateKey,
       country,
+      targetScore,
+      challengerName ?? "",
+      parsed.lang ?? "",
+    ]);
+  }
+
+  if (parsed.solo) {
+    const { seed, country, roundsCount, constraintMode, targetScore, challengerName } = parsed.solo;
+    return JSON.stringify([
+      "solo",
+      origin,
+      seed,
+      country,
+      roundsCount,
+      constraintMode,
       targetScore,
       challengerName ?? "",
       parsed.lang ?? "",
@@ -370,9 +345,10 @@ export function buildSocialPreviewCacheKey(
 }
 
 const IMAGE_ALT_EN =
-  "Namesis — Real-time rare names party game powered by official U.S. SSA and Israeli CBS name registries";
+  "Namesis — Real-time rare names party game powered by official U.S. SSA, UK ONS, France INSEE, and Israeli CBS name registries";
 const IMAGE_ALT_HE =
   "Namesis — משחק מסיבות בזמן אמת לבחירת השם הכי נדיר | Real-time rare names party game";
+const JSON_LD_ALTERNATE_NAME_EN = "Namesis — The Rare Names Party Game";
 
 interface SocialPreviewMetadataInput {
   readonly origin: string;
@@ -426,50 +402,27 @@ function buildSocialPreviewMetadataFromQuery(
   const rootUrl = `${origin}/`;
 
   if (parsed.daily) {
-    const { dateKey, country, targetScore, challengerName } = parsed.daily;
-    const countryConfig = getSharedCountryConfig(country);
+    const countryConfig = getSharedCountryConfig(parsed.daily.country);
     const locale: SocialLocale = parsed.lang ?? countryConfig.defaultLocale;
-    const isEnglish = locale === "en";
-
-    const ogSearch = new URLSearchParams();
-    ogSearch.set("daily", dateKey);
-    ogSearch.set("c", country);
-    ogSearch.set("target", String(targetScore));
-    if (challengerName) {
-      ogSearch.set("by", challengerName);
-    }
-    if (parsed.lang) {
-      ogSearch.set("lang", parsed.lang);
-    }
-    const ogUrl = `${rootUrl}?${ogSearch.toString()}`;
-
-    const socialLabels = getSharedCountrySocialLabels(country);
-    const countryLabelEn = socialLabels.en;
-    const countryLabelHe = socialLabels.he;
-
-    const title = isEnglish
-      ? challengerName
-        ? `Namesis Daily (${dateKey}) — Beat ${challengerName}'s ${targetScore} pts!`
-        : `Namesis Daily Challenge (${dateKey}) — Beat ${targetScore} pts!`
-      : challengerName
-        ? `Namesis אתגר יומי (${dateKey}) — עקפו את ${challengerName} (${targetScore} נק׳)!`
-        : `Namesis אתגר יומי (${dateKey}) — עקפו ${targetScore} נק׳!`;
-
-    const description = isEnglish
-      ? challengerName
-        ? `${challengerName} scored ${targetScore} points in the ${countryLabelEn} Daily Challenge (${dateKey}). Pick the rarest real names across 5 rounds to beat their score!`
-        : `Can you beat ${targetScore} points in the ${countryLabelEn} Daily Challenge (${dateKey})? Pick the rarest real names across 5 rounds — duplicates score 0!`
-      : challengerName
-        ? `${challengerName} צבר/ה ${targetScore} נקודות באתגר היומי (${countryLabelHe}, ${dateKey}). בחרו את השמות הפרטיים הכי נדירים ב-5 סיבובים ונסו לנצח!`
-        : `האם תצליחו לעקוף ${targetScore} נקודות באתגר היומי (${countryLabelHe}, ${dateKey})? בחרו את השמות הפרטיים הכי נדירים ב-5 סיבובים!`;
-
-    return createSocialPreviewMetadata({
-      origin,
+    const { title, description, ogUrl } = buildDailyChallengePreviewFields(
+      parsed.daily,
       locale,
-      title,
-      description,
-      ogUrl,
-    });
+      parsed.lang,
+      rootUrl,
+    );
+    return createSocialPreviewMetadata({ origin, locale, title, description, ogUrl });
+  }
+
+  if (parsed.solo) {
+    const countryConfig = getSharedCountryConfig(parsed.solo.country);
+    const locale: SocialLocale = parsed.lang ?? countryConfig.defaultLocale;
+    const { title, description, ogUrl } = buildSoloChallengePreviewFields(
+      parsed.solo,
+      locale,
+      parsed.lang,
+      rootUrl,
+    );
+    return createSocialPreviewMetadata({ origin, locale, title, description, ogUrl });
   }
 
   if (parsed.preset) {
@@ -743,6 +696,7 @@ function renderSlot(slot: CompiledSlot, metadata: SocialPreviewMetadata): string
     case "jsonLd": {
       const record: Record<string, unknown> = {
         ...slot.baseRecord,
+        ...(metadata.locale === "en" ? { alternateName: JSON_LD_ALTERNATE_NAME_EN } : {}),
         url: metadata.canonicalUrl,
         image: metadata.ogImageUrl,
         description: metadata.description,

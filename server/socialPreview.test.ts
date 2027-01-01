@@ -177,7 +177,7 @@ describe("server/socialPreview", () => {
       expect(parseSocialQuery(new URLSearchParams("room=AB-CD")).roomCode).toBeNull();
     });
 
-    it("validates country and lang strictly", () => {
+    it("validates country and lang strictly and supports top-level ?c= fallback with ?country= precedence", () => {
       expect(parseSocialQuery(new URLSearchParams("country=us&lang=EN"))).toMatchObject({
         country: "US",
         lang: "en",
@@ -186,10 +186,82 @@ describe("server/socialPreview", () => {
         country: "IL",
         lang: "he",
       });
+      expect(parseSocialQuery(new URLSearchParams("c=gb"))).toMatchObject({
+        country: "GB",
+        lang: null,
+      });
+      expect(parseSocialQuery(new URLSearchParams("c=fr"))).toMatchObject({
+        country: "FR",
+        lang: null,
+      });
+      expect(parseSocialQuery(new URLSearchParams("country=IL&c=GB"))).toMatchObject({
+        country: "IL",
+      });
+      expect(parseSocialQuery(new URLSearchParams("country=FR&c=US"))).toMatchObject({
+        country: "FR",
+      });
       expect(parseSocialQuery(new URLSearchParams("country=DE&lang=fr"))).toMatchObject({
         country: null,
         lang: null,
       });
+    });
+
+    it("parses valid Solo Challenge parameters and strictly rejects out-of-bounds or unsafe values", () => {
+      expect(
+        parseSocialQuery(
+          new URLSearchParams("solo=k7m4p2&c=gb&r=5&m=CLASSIC&target=4200&by=  Dana   Cohen  "),
+        ).solo,
+      ).toEqual({
+        seed: "K7M4P2",
+        country: "GB",
+        roundsCount: 5,
+        constraintMode: "classic",
+        targetScore: 4200,
+        challengerName: "Dana Cohen",
+      });
+
+      expect(
+        parseSocialQuery(new URLSearchParams("solo=ABCD1234&c=FR&r=3&m=spicy&target=0")).solo,
+      ).toEqual({
+        seed: "ABCD1234",
+        country: "FR",
+        roundsCount: 3,
+        constraintMode: "spicy",
+        targetScore: 0,
+      });
+
+      expect(
+        parseSocialQuery(
+          new URLSearchParams(
+            "solo=123456789012&c=US&r=7&m=none&target=100000&by=ABCDEFGHIJKLMNOPQRSTUV",
+          ),
+        ).solo,
+      ).toEqual({
+        seed: "123456789012",
+        country: "US",
+        roundsCount: 7,
+        constraintMode: "none",
+        targetScore: 100_000,
+        challengerName: "ABCDEFGHIJKLMNOPQR",
+      });
+
+      for (const invalidQuery of [
+        "solo=ABC&c=US&r=5&m=classic&target=4200",
+        "solo=ABCDEFGHIJKLM&c=US&r=5&m=classic&target=4200",
+        "solo=AB-CD&c=US&r=5&m=classic&target=4200",
+        "solo=K7M4P2&c=DE&r=5&m=classic&target=4200",
+        "solo=K7M4P2&c=US&r=4&m=classic&target=4200",
+        "solo=K7M4P2&c=US&r=5&m=custom&target=4200",
+        "solo=K7M4P2&c=US&r=5&m=classic&target=-1",
+        "solo=K7M4P2&c=US&r=5&m=classic&target=100001",
+        "solo=K7M4P2&c=US&r=5&m=classic&target=42.5",
+        "solo=K7M4P2&c=US&r=5&m=classic&target=4200&by=<script>",
+      ]) {
+        expect(
+          parseSocialQuery(new URLSearchParams(invalidQuery)).solo,
+          `Expected null solo for ${invalidQuery}`,
+        ).toBeNull();
+      }
     });
 
     it("parses valid ?preset= queries with 17-bit mask popcount, country, and 24-char safe name", () => {
@@ -608,6 +680,87 @@ describe("server/socialPreview", () => {
         buildSocialPreviewMetadata(new URLSearchParams("country=IL"), DEFAULT_CANONICAL_ORIGIN),
       ).toBeNull();
     });
+
+    it("rewrites US, UK, and France Solo Challenge links in English even without &lang=en", () => {
+      for (const { country, label } of [
+        { country: "US", label: "U.S." },
+        { country: "GB", label: "UK" },
+        { country: "FR", label: "French" },
+      ]) {
+        const out = rewriteSocialPreviewHtml(
+          INDEX_HTML,
+          new URLSearchParams(`solo=K7M4P2&c=${country}&r=5&m=classic&target=4200&by=Maya`),
+        );
+        expect(extractHtmlLangDir(out)).toEqual({ lang: "en", dir: "ltr" });
+        expect(extractManifestHref(out)).toBe("/manifest.en.webmanifest");
+        expect(extractCanonicalHref(out)).toBe(`${DEFAULT_CANONICAL_ORIGIN}/`);
+        expect(extractTitle(out)).toContain("Solo Challenge");
+        expect(extractTitle(out)).toContain("Maya");
+        expect(extractTitle(out)).toContain("4200");
+        const desc = extractMetaContent(out, "name", "description");
+        expect(desc).toContain(label);
+        expect(desc).toContain("5-round");
+        expect(desc).toContain("Classic");
+        expect(desc).toContain("4200");
+        expect(extractMetaContent(out, "property", "og:url")).toBe(
+          `${DEFAULT_CANONICAL_ORIGIN}/?solo=K7M4P2&amp;c=${country}&amp;r=5&amp;m=classic&amp;target=4200&amp;by=Maya`,
+        );
+        expect(extractMetaContent(out, "property", "og:image")).toBe(
+          `${DEFAULT_CANONICAL_ORIGIN}/og-image-en.jpg`,
+        );
+        const jsonLd = extractJsonLd(out);
+        expect(jsonLd["inLanguage"]).toBe("en");
+        expect(jsonLd["alternateName"]).toBe("Namesis — The Rare Names Party Game");
+      }
+
+      // Hebrew Solo Challenge default for IL and explicit lang=en override
+      const ilHe = rewriteSocialPreviewHtml(
+        INDEX_HTML,
+        new URLSearchParams("solo=K7M4P2&c=IL&r=3&m=spicy&target=1900"),
+      );
+      expect(extractHtmlLangDir(ilHe)).toEqual({ lang: "he", dir: "rtl" });
+      expect(extractManifestHref(ilHe)).toBe("/manifest.webmanifest");
+      expect(extractTitle(ilHe)).toContain("אתגר סולו");
+      expect(extractTitle(ilHe)).toContain("1900");
+      expect(extractMetaContent(ilHe, "name", "description")).toContain("3 סיבובים");
+      expect(extractMetaContent(ilHe, "name", "description")).toContain("ישראל");
+      expect(extractJsonLd(ilHe)["alternateName"]).toBe("Namesis — משחק השמות הנדירים");
+
+      // Invalid solo query returns static HTML untouched (does not leak c=US as country home)
+      expect(
+        rewriteSocialPreviewHtml(
+          INDEX_HTML,
+          new URLSearchParams("solo=BAD!&c=US&r=5&m=classic&target=4200"),
+        ),
+      ).toBe(INDEX_HTML);
+    });
+
+    it("emits four-registry English image alt text, English JSON-LD alternateName, and four-registry static copy", () => {
+      const enOut = rewriteSocialPreviewHtml(INDEX_HTML, new URLSearchParams("c=GB"));
+      expect(extractHtmlLangDir(enOut)).toEqual({ lang: "en", dir: "ltr" });
+      expect(extractTitle(enOut)).toContain("UK");
+      expect(extractMetaContent(enOut, "property", "og:url")).toBe(
+        `${DEFAULT_CANONICAL_ORIGIN}/?country=GB`,
+      );
+
+      for (const alt of [
+        extractMetaContent(enOut, "property", "og:image:alt"),
+        extractMetaContent(enOut, "name", "twitter:image:alt"),
+      ]) {
+        expect(alt).toContain("U.S. SSA");
+        expect(alt).toContain("UK ONS");
+        expect(alt).toContain("France INSEE");
+        expect(alt).toContain("Israeli CBS");
+      }
+
+      expect(extractJsonLd(enOut)["alternateName"]).toBe("Namesis — The Rare Names Party Game");
+
+      // Static overview and <noscript> sections in index.html list all four official registries
+      expect(INDEX_HTML).toContain("UK Office for National Statistics (ONS)");
+      expect(INDEX_HTML).toContain("INSEE");
+      expect(INDEX_HTML).toContain("UK ONS");
+      expect(INDEX_HTML).toContain("France INSEE");
+    });
   });
 
   describe("pre-compiled template slots and canonical cache keys", () => {
@@ -631,6 +784,16 @@ describe("server/socialPreview", () => {
       ).toBe(true);
       expect(hasDynamicSocialQuery(parseSocialQuery(new URLSearchParams("preset=1f&c=IL")))).toBe(
         true,
+      );
+      expect(
+        hasDynamicSocialQuery(
+          parseSocialQuery(new URLSearchParams("solo=K7M4P2&c=GB&r=5&m=classic&target=4200")),
+        ),
+      ).toBe(true);
+      expect(hasDynamicSocialQuery(parseSocialQuery(new URLSearchParams("c=GB")))).toBe(true);
+      expect(hasDynamicSocialQuery(parseSocialQuery(new URLSearchParams("c=FR")))).toBe(true);
+      expect(hasDynamicSocialQuery(parseSocialQuery(new URLSearchParams("country=IL&c=GB")))).toBe(
+        false,
       );
     });
 
@@ -697,6 +860,22 @@ describe("server/socialPreview", () => {
         buildSocialPreviewCacheKey(parseSocialQuery(new URLSearchParams("room=BBBB")), origin),
       );
       expect(
+        buildSocialPreviewCacheKey(
+          parseSocialQuery(
+            new URLSearchParams("solo=k7m4p2&c=gb&r=5&m=CLASSIC&target=4200&by=  Maya  "),
+          ),
+          origin,
+        ),
+      ).toBe(
+        buildSocialPreviewCacheKey(
+          parseSocialQuery(
+            new URLSearchParams("target=4200&by=Maya&m=classic&r=5&c=GB&solo=K7M4P2&utm_source=x"),
+          ),
+          origin,
+        ),
+      );
+
+      expect(
         buildSocialPreviewCacheKey(parseSocialQuery(new URLSearchParams("lang=he")), origin),
       ).toBeNull();
     });
@@ -709,6 +888,10 @@ describe("server/socialPreview", () => {
         "daily=2026-05-01&c=US&target=420&by=A%26B+%24%26+%241",
         "daily=2026-05-01&c=IL&target=350",
         "daily=2026-05-01&c=IL&target=350&lang=en",
+        "solo=K7M4P2&c=GB&r=5&m=classic&target=4200&by=Maya",
+        "solo=K7M4P2&c=IL&r=3&m=spicy&target=1900",
+        "c=GB",
+        "c=FR",
         "preset=1f&c=US&n=Classic+Mix",
         "preset=7&c=IL",
         "preset=1&c=US&lang=he",
