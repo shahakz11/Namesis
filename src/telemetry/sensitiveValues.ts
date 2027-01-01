@@ -5,15 +5,32 @@
  * identical sensitive values before transmission.
  */
 
-const STORAGE_KEYS_TO_SCRUB = {
-  playerProfile: "namesis_player_profile_v1",
-  soloNickname: "namesis_solo_nickname_v1",
-  playerSession: "namesis_player_session_v1",
-  hostSession: "namesis_host_session_v1",
-} as const;
+import { GAME_COUNTRIES } from "../../shared/countries.js";
+
+const LOCAL_STORAGE = "localStorage" as const;
+const SESSION_STORAGE = "sessionStorage" as const;
+const KEY_PREFIX = "namesis_";
+const KEY_SUFFIX = "_v1";
+
+function storageKey(name: string): string {
+  return `${KEY_PREFIX}${name}${KEY_SUFFIX}`;
+}
+
+const PLAYER_PROFILE_KEY = storageKey("player_profile");
+const SOLO_NICKNAME_KEY = storageKey("solo_nickname");
+const PLAYER_SESSION_KEY = storageKey("player_session");
+const HOST_SESSION_KEY = storageKey("host_session");
+const CHECKPOINT_STORAGE_BASE_KEYS = [
+  storageKey("solo_checkpoint"),
+  storageKey("daily_checkpoint"),
+] as const;
 
 const MIN_SENSITIVE_VALUE_LENGTH = 2;
 const MIN_SENSITIVE_NICKNAME_LENGTH = 3;
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
 
 function addSensitiveValue(
   target: Set<string>,
@@ -28,7 +45,7 @@ function addSensitiveValue(
 }
 
 function readStorageSafely(
-  storageKind: "localStorage" | "sessionStorage",
+  storageKind: typeof LOCAL_STORAGE | typeof SESSION_STORAGE,
   key: string,
 ): string | null {
   try {
@@ -39,6 +56,46 @@ function readStorageSafely(
   } catch {
     // benign-catch: storage unavailable in restricted/private browsing
     return null;
+  }
+}
+
+function readJsonObject(
+  storageKind: typeof LOCAL_STORAGE | typeof SESSION_STORAGE,
+  key: string,
+): Record<string, unknown> | null {
+  const raw = readStorageSafely(storageKind, key);
+  if (!raw) return null;
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    return isPlainObject(parsed) ? parsed : null;
+  } catch {
+    // benign-catch: ignore corrupted storage entries while collecting secrets
+    return null;
+  }
+}
+
+function collectCheckpointSensitiveValues(target: Set<string>, key: string): void {
+  const parsed = readJsonObject(LOCAL_STORAGE, key);
+  if (!parsed) return;
+
+  addSensitiveValue(target, parsed["hostNickname"], MIN_SENSITIVE_NICKNAME_LENGTH);
+
+  for (const metaKey of ["soloChallenge", "dailyChallenge"] as const) {
+    const meta = parsed[metaKey];
+    const challenger = isPlainObject(meta) ? meta["challenger"] : null;
+    if (isPlainObject(challenger)) {
+      addSensitiveValue(target, challenger["challengerName"], MIN_SENSITIVE_NICKNAME_LENGTH);
+    }
+  }
+
+  const room = parsed["room"];
+  const players = isPlainObject(room) ? room["players"] : null;
+  if (isPlainObject(players)) {
+    for (const player of Object.values(players)) {
+      if (isPlainObject(player)) {
+        addSensitiveValue(target, player["nickname"], MIN_SENSITIVE_NICKNAME_LENGTH);
+      }
+    }
   }
 }
 
@@ -53,49 +110,41 @@ export function collectKnownSensitiveStrings(extraSensitiveValues?: readonly str
 
   addSensitiveValue(
     values,
-    readStorageSafely("localStorage", STORAGE_KEYS_TO_SCRUB.soloNickname),
+    readStorageSafely(LOCAL_STORAGE, SOLO_NICKNAME_KEY),
     MIN_SENSITIVE_NICKNAME_LENGTH,
   );
 
-  const profileRaw = readStorageSafely("localStorage", STORAGE_KEYS_TO_SCRUB.playerProfile);
-  if (profileRaw) {
-    try {
-      const parsed = JSON.parse(profileRaw) as Record<string, unknown>;
-      addSensitiveValue(values, parsed?.["nickname"], MIN_SENSITIVE_NICKNAME_LENGTH);
-    } catch {
-      // benign-catch: ignore corrupted storage entries while collecting secrets
+  const profile = readJsonObject(LOCAL_STORAGE, PLAYER_PROFILE_KEY);
+  if (profile) {
+    addSensitiveValue(values, profile["nickname"], MIN_SENSITIVE_NICKNAME_LENGTH);
+  }
+
+  for (const kind of [LOCAL_STORAGE, SESSION_STORAGE] as const) {
+    const playerSession = readJsonObject(kind, PLAYER_SESSION_KEY);
+    if (playerSession) {
+      addSensitiveValue(values, playerSession["nickname"], MIN_SENSITIVE_NICKNAME_LENGTH);
+      addSensitiveValue(values, playerSession["reconnectToken"]);
+      addSensitiveValue(values, playerSession["roomCode"]);
     }
   }
 
-  for (const kind of ["localStorage", "sessionStorage"] as const) {
-    const playerRaw = readStorageSafely(kind, STORAGE_KEYS_TO_SCRUB.playerSession);
-    if (playerRaw) {
-      try {
-        const parsed = JSON.parse(playerRaw) as Record<string, unknown>;
-        addSensitiveValue(values, parsed?.["nickname"], MIN_SENSITIVE_NICKNAME_LENGTH);
-        addSensitiveValue(values, parsed?.["reconnectToken"]);
-        addSensitiveValue(values, parsed?.["roomCode"]);
-      } catch {
-        // benign-catch: ignore corrupted storage entries while collecting secrets
+  const hostSession = readJsonObject(LOCAL_STORAGE, HOST_SESSION_KEY);
+  if (hostSession) {
+    addSensitiveValue(values, hostSession["hostNickname"], MIN_SENSITIVE_NICKNAME_LENGTH);
+    addSensitiveValue(values, hostSession["relayHostToken"]);
+    addSensitiveValue(values, hostSession["roomCode"]);
+    const tokenMap = hostSession["playerReconnectTokens"];
+    if (isPlainObject(tokenMap)) {
+      for (const token of Object.values(tokenMap)) {
+        addSensitiveValue(values, token);
       }
     }
   }
 
-  const hostRaw = readStorageSafely("localStorage", STORAGE_KEYS_TO_SCRUB.hostSession);
-  if (hostRaw) {
-    try {
-      const parsed = JSON.parse(hostRaw) as Record<string, unknown>;
-      addSensitiveValue(values, parsed?.["hostNickname"], MIN_SENSITIVE_NICKNAME_LENGTH);
-      addSensitiveValue(values, parsed?.["relayHostToken"]);
-      addSensitiveValue(values, parsed?.["roomCode"]);
-      const tokenMap = parsed?.["playerReconnectTokens"];
-      if (tokenMap && typeof tokenMap === "object" && !Array.isArray(tokenMap)) {
-        for (const token of Object.values(tokenMap as Record<string, unknown>)) {
-          addSensitiveValue(values, token);
-        }
-      }
-    } catch {
-      // benign-catch: ignore corrupted storage entries while collecting secrets
+  for (const baseKey of CHECKPOINT_STORAGE_BASE_KEYS) {
+    collectCheckpointSensitiveValues(values, baseKey);
+    for (const country of GAME_COUNTRIES) {
+      collectCheckpointSensitiveValues(values, `${baseKey}:${country}`);
     }
   }
 
