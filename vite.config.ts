@@ -710,12 +710,9 @@ function releaseShaHtmlPlugin(releaseSha: string): Plugin {
   };
 }
 
-const OFFLINE_PACK_CACHE_NAME = "namesis-offline-pack-v1";
 const OFFLINE_PACK_CACHE_PREFIX = "namesis-offline-pack-";
 const OFFLINE_PACK_FILENAME = "offline-pack.json";
 const SW_OFFLINE_PACK_FILENAME = "sw-offline-pack.js";
-
-const OFFLINE_PACK_PWA_ICONS = ["icon-192.png", "icon-512.png", "apple-touch-icon.png"] as const;
 
 const OFFLINE_PACK_ROOT_CHUNK_PATTERNS: readonly RegExp[] = [
   /^assets\/sessionController-[^/]+\.js$/,
@@ -740,7 +737,6 @@ const OFFLINE_PACK_ROOT_CHUNK_PATTERNS: readonly RegExp[] = [
   /^assets\/daily-[^/]+\.js$/,
   /^assets\/normalize-[^/]+\.js$/,
   /^assets\/names-db-(?!us-)[^/]+\.js$/,
-  /^assets\/en-[^/]+\.js$/,
   /^assets\/deferredHe-[^/]+\.js$/,
   /^assets\/deferredEn-[^/]+\.js$/,
   /^assets\/dailyChallengeBanner-[^/]+\.js$/,
@@ -784,6 +780,7 @@ const OFFLINE_PACK_EXCLUDED_PATTERNS: readonly RegExp[] = [
   /^assets\/storage-[^/]+\.js$/,
   /^assets\/dailyRarity-[^/]+\.js$/,
   /^assets\/i18n-[^/]+\.js$/,
+  /^assets\/en-[^/]+\.js$/,
   /^assets\/dom-[^/]+\.js$/,
   /^assets\/announcer-[^/]+\.js$/,
   /^assets\/engineLoaders-[^/]+\.js$/,
@@ -846,10 +843,6 @@ function offlinePackManifestPlugin(): Plugin {
         }
       }
 
-      for (const iconFile of OFFLINE_PACK_PWA_ICONS) {
-        includedFiles.add(iconFile);
-      }
-
       const urls = [...includedFiles]
         .sort((a, b) => a.localeCompare(b))
         .map((file) => `${normalizedBase}${file}`);
@@ -857,7 +850,6 @@ function offlinePackManifestPlugin(): Plugin {
       const manifestJson = JSON.stringify(
         {
           version: 1,
-          cacheName: OFFLINE_PACK_CACHE_NAME,
           urls,
         },
         null,
@@ -871,15 +863,13 @@ function offlinePackManifestPlugin(): Plugin {
       });
 
       const swOfflinePackScript = [
-        "// Purge outdated offline-pack cache versions when a new service worker activates.",
+        "// Purge legacy duplicate offline-pack cache buckets when a new service worker activates.",
         'self.addEventListener("activate", (event) => {',
         "  event.waitUntil(",
         "    caches.keys().then((cacheNames) =>",
         "      Promise.all(",
         "        cacheNames",
-        "          .filter(",
-        `            (name) => name.startsWith(${JSON.stringify(OFFLINE_PACK_CACHE_PREFIX)}) && name !== ${JSON.stringify(OFFLINE_PACK_CACHE_NAME)},`,
-        "          )",
+        `          .filter((name) => name.startsWith(${JSON.stringify(OFFLINE_PACK_CACHE_PREFIX)}))`,
         "          .map((name) => caches.delete(name)),",
         "      ),",
         "    ),",
@@ -968,6 +958,20 @@ export default defineConfig({
             /^\/offline-pack\.json$/,
           ],
           runtimeCaching: [
+            {
+              urlPattern: /\/offline-pack\.json$/i,
+              handler: "NetworkFirst",
+              options: {
+                cacheName: "namesis-offline-manifest-v1",
+                expiration: {
+                  maxEntries: 1,
+                  maxAgeSeconds: 2_592_000,
+                },
+                cacheableResponse: {
+                  statuses: [0, 200],
+                },
+              },
+            },
             {
               urlPattern: /\/assets\/name-insights-[a-z]+-shard-\d+(?:-[^./]+)?\.json$/i,
               handler: "CacheFirst",

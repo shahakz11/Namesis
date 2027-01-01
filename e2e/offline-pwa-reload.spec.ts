@@ -218,24 +218,36 @@ async function waitForOfflinePackWarmed(page: Page): Promise<string[]> {
       async () =>
         await page.evaluate(async () => {
           const cacheNames = await caches.keys();
-          if (!cacheNames.includes("namesis-offline-pack-v1")) return false;
-          const cache = await caches.open("namesis-offline-pack-v1");
-          const manifestRes = await cache.match("/offline-pack.json");
+          if (cacheNames.some((name) => name.startsWith("namesis-offline-pack-"))) {
+            return false;
+          }
+          const manifestRes = await caches.match("/offline-pack.json");
           if (!manifestRes?.ok) return false;
           const manifest = (await manifestRes.json()) as { urls?: string[] };
           if (!Array.isArray(manifest.urls) || manifest.urls.length === 0) return false;
-          const keys = await cache.keys();
-          const paths = new Set(keys.map((req) => new URL(req.url).pathname));
-          return manifest.urls.every((url) => paths.has(url));
+          const locale = document.documentElement.lang === "en" ? "en" : "he";
+          const requiredUrls = manifest.urls.filter((url) => {
+            if (locale === "en" && /\/assets\/deferredHe-[^/]+\.js$/i.test(url)) return false;
+            if (locale === "he" && /\/assets\/deferredEn-[^/]+\.js$/i.test(url)) return false;
+            return true;
+          });
+          const matches = await Promise.all(requiredUrls.map((url) => caches.match(url)));
+          return matches.every((res) => Boolean(res?.ok));
         }),
       { timeout: 30_000, intervals: [250, 500, 1_000] },
     )
     .toBe(true);
 
   return await page.evaluate(async () => {
-    const cache = await caches.open("namesis-offline-pack-v1");
-    const keys = await cache.keys();
-    return keys.map((req) => new URL(req.url).pathname);
+    const manifestRes = await caches.match("/offline-pack.json");
+    if (!manifestRes?.ok) return [];
+    const manifest = (await manifestRes.json()) as { urls?: string[] };
+    const locale = document.documentElement.lang === "en" ? "en" : "he";
+    return (manifest.urls ?? []).filter((url) => {
+      if (locale === "en" && /\/assets\/deferredHe-[^/]+\.js$/i.test(url)) return false;
+      if (locale === "he" && /\/assets\/deferredEn-[^/]+\.js$/i.test(url)) return false;
+      return true;
+    });
   });
 }
 
@@ -396,6 +408,24 @@ test.describe("Offline PWA reload E2E", () => {
       });
 
       const cacheNames = Object.keys(cacheSnapshot);
+      expect(cacheNames.some((name) => name.startsWith("namesis-offline-pack-"))).toBe(false);
+
+      // Verify zero duplicate warmed URLs across Workbox caches
+      const seenByCache = new Map<string, string[]>();
+      for (const [cacheName, paths] of Object.entries(cacheSnapshot)) {
+        for (const pathname of paths) {
+          const owners = seenByCache.get(pathname) ?? [];
+          owners.push(cacheName);
+          seenByCache.set(pathname, owners);
+        }
+      }
+      for (const warmedUrl of warmedPackUrls) {
+        expect(
+          seenByCache.get(warmedUrl),
+          `Expected warmed URL ${warmedUrl} to exist in exactly one Workbox cache`,
+        ).toHaveLength(1);
+      }
+
       const precacheName = cacheNames.find((name) => name.startsWith("workbox-precache-"));
       expect(precacheName).toBeDefined();
       const precacheUrls = precacheName ? (cacheSnapshot[precacheName] ?? []) : [];
