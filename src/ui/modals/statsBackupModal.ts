@@ -248,7 +248,7 @@ export function openStatsBackupModal(
   const restoreInput = el("input", {
     id: "backup-restore-code-input",
     className:
-      "w-full min-h-[44px] bg-[#090B1A] border border-white/15 focus:border-amber-400 focus:ring-1 focus:ring-amber-400 rounded-xl px-3 py-2.5 text-[13px] font-mono text-white placeholder-slate-400 transition-colors",
+      "w-full min-h-[44px] bg-[#090B1A] border border-white/15 focus:border-amber-400 focus:ring-1 focus:ring-amber-400 rounded-xl px-3 py-2.5 text-[13px] font-mono placeholder:font-sans text-white placeholder-slate-400 transition-colors",
     attrs: {
       type: "text",
       dir: getLocaleDir(),
@@ -271,21 +271,37 @@ export function openStatsBackupModal(
 
   restoreInput.addEventListener("input", handleRestoreInput);
 
-  const ACTIVE_MODE_CLASS =
-    "min-h-[44px] bg-amber-400 text-slate-950 font-bold text-xs py-2 px-2.5 rounded-lg transition-all text-center";
+  const MERGE_ACTIVE_MODE_CLASS =
+    "min-h-[44px] bg-amber-400 text-slate-950 font-bold text-xs py-2 px-2.5 rounded-lg transition-all text-center shadow-sm";
+  const REPLACE_ACTIVE_MODE_CLASS =
+    "min-h-[44px] bg-rose-600 text-white font-bold text-xs py-2 px-2.5 rounded-lg transition-all text-center shadow-sm";
   const INACTIVE_MODE_CLASS =
     "min-h-[44px] bg-transparent text-slate-300 hover:text-white font-medium text-xs py-2 px-2.5 rounded-lg transition-all text-center";
 
+  const MERGE_PREVIEW_CARD_CLASS =
+    "rounded-2xl bg-indigo-950/60 border border-amber-400/35 p-3.5 flex flex-col gap-3 transition-colors";
+  const REPLACE_PREVIEW_CARD_CLASS =
+    "rounded-2xl bg-rose-950/25 border border-rose-500/45 p-3.5 flex flex-col gap-3 transition-colors";
+
+  const MERGE_BADGE_CLASS =
+    "text-[11px] font-bold px-2.5 py-1 rounded-full bg-amber-400/15 border border-amber-400/35 text-amber-200 transition-colors";
+  const REPLACE_BADGE_CLASS =
+    "text-[11px] font-bold px-2.5 py-1 rounded-full bg-rose-500/20 border border-rose-400/40 text-rose-200 transition-colors";
+
+  const MERGE_CONFIRM_BTN_CLASS =
+    "flex-1 min-h-[44px] px-4 py-2.5 rounded-xl bg-amber-400 hover:bg-amber-300 active:scale-[0.99] text-slate-950 font-bold text-xs sm:text-[13px] transition shadow-sm";
+  const REPLACE_CONFIRM_BTN_CLASS =
+    "flex-1 min-h-[44px] px-4 py-2.5 rounded-xl bg-rose-600 hover:bg-rose-700 active:scale-[0.99] text-white font-bold text-xs sm:text-[13px] transition shadow-sm";
+
   const previewModeBadgeEl = el("span", {
     id: "backup-preview-mode-badge",
-    className:
-      "text-[11px] font-bold px-2.5 py-1 rounded-full bg-amber-400/15 border border-amber-400/35 text-amber-200",
+    className: MERGE_BADGE_CLASS,
     text: t("modals.backup.previewModeMerge"),
   });
 
   const mergeModeBtn = el("button", {
     id: "btn-backup-mode-merge",
-    className: ACTIVE_MODE_CLASS,
+    className: MERGE_ACTIVE_MODE_CLASS,
     attrs: {
       type: "button",
       role: "radio",
@@ -309,20 +325,94 @@ export function openStatsBackupModal(
     text: t("modals.backup.modeReplace"),
   });
 
+  const replaceWarningEl = el(
+    "div",
+    {
+      id: "backup-replace-warning",
+      className:
+        "rounded-xl bg-rose-500/10 border border-rose-500/30 px-3 py-2.5 text-xs leading-snug text-rose-200 flex items-start gap-2",
+      attrs: { hidden: true },
+    },
+    icon(TriangleAlert, "w-4 h-4 text-rose-400 shrink-0 mt-0.5"),
+    el("p", { text: t("modals.backup.replaceWarning") }),
+  );
+
+  // Pre-import preview card
+  const previewDailyVal = el("span", {
+    id: "backup-preview-daily-count",
+    className: "text-base font-extrabold text-white tabular-nums",
+    text: "0",
+  });
+  const previewStreakVal = el("span", {
+    id: "backup-preview-best-streak",
+    className: "text-base font-extrabold text-amber-300 tabular-nums",
+    text: "0",
+  });
+  const previewSoloVal = el("span", {
+    id: "backup-preview-solo-games",
+    className: "text-base font-extrabold text-white tabular-nums",
+    text: "0",
+  });
+  const previewPresetsVal = el("span", {
+    id: "backup-preview-presets-count",
+    className: "text-base font-extrabold text-white tabular-nums",
+    text: "0",
+  });
+
+  const makePreviewStatTile = (valueEl: HTMLElement, label: string): HTMLElement =>
+    el(
+      "div",
+      {
+        className:
+          "rounded-xl bg-[#090B1A] border border-white/10 px-3 py-2 flex flex-col items-center text-center gap-0.5",
+      },
+      valueEl,
+      el("span", { className: "text-[11px] text-slate-300 font-medium", text: label }),
+    );
+
+  const confirmRestoreBtn = el("button", {
+    id: "btn-backup-confirm-restore",
+    className: MERGE_CONFIRM_BTN_CLASS,
+    attrs: { type: "button" },
+    text: t("modals.backup.confirmMergeBtn"),
+  });
+
+  const cancelPreviewBtn = el("button", {
+    id: "btn-backup-cancel-preview",
+    className:
+      "min-h-[44px] px-3.5 py-2.5 rounded-xl bg-white/[0.06] hover:bg-white/[0.12] border border-white/15 text-slate-200 font-semibold text-xs sm:text-[13px] transition",
+    attrs: { type: "button" },
+    text: t("modals.backup.cancelPreviewBtn"),
+  });
+
   const setRestoreMode = (mode: BackupRestoreMode, moveFocus = false): void => {
     activeMode = mode;
     const isMerge = mode === "merge";
-    mergeModeBtn.className = isMerge ? ACTIVE_MODE_CLASS : INACTIVE_MODE_CLASS;
+    mergeModeBtn.className = isMerge ? MERGE_ACTIVE_MODE_CLASS : INACTIVE_MODE_CLASS;
     mergeModeBtn.setAttribute("aria-checked", String(isMerge));
     mergeModeBtn.tabIndex = isMerge ? 0 : -1;
 
-    replaceModeBtn.className = !isMerge ? ACTIVE_MODE_CLASS : INACTIVE_MODE_CLASS;
+    replaceModeBtn.className = !isMerge ? REPLACE_ACTIVE_MODE_CLASS : INACTIVE_MODE_CLASS;
     replaceModeBtn.setAttribute("aria-checked", String(!isMerge));
     replaceModeBtn.tabIndex = !isMerge ? 0 : -1;
 
+    previewCard.className = isMerge ? MERGE_PREVIEW_CARD_CLASS : REPLACE_PREVIEW_CARD_CLASS;
+    previewModeBadgeEl.className = isMerge ? MERGE_BADGE_CLASS : REPLACE_BADGE_CLASS;
     previewModeBadgeEl.textContent = isMerge
       ? t("modals.backup.previewModeMerge")
       : t("modals.backup.previewModeReplace");
+
+    replaceWarningEl.hidden = isMerge;
+
+    confirmRestoreBtn.className = isMerge ? MERGE_CONFIRM_BTN_CLASS : REPLACE_CONFIRM_BTN_CLASS;
+    confirmRestoreBtn.textContent = isMerge
+      ? t("modals.backup.confirmMergeBtn")
+      : t("modals.backup.confirmReplaceBtn");
+    if (isMerge) {
+      confirmRestoreBtn.removeAttribute("aria-describedby");
+    } else {
+      confirmRestoreBtn.setAttribute("aria-describedby", "backup-replace-warning");
+    }
 
     if (moveFocus) {
       (isMerge ? mergeModeBtn : replaceModeBtn).focus();
@@ -365,61 +455,11 @@ export function openStatsBackupModal(
     replaceModeBtn,
   );
 
-  // Pre-import preview card
-  const previewDailyVal = el("span", {
-    id: "backup-preview-daily-count",
-    className: "text-base font-extrabold text-white tabular-nums",
-    text: "0",
-  });
-  const previewStreakVal = el("span", {
-    id: "backup-preview-best-streak",
-    className: "text-base font-extrabold text-amber-300 tabular-nums",
-    text: "0",
-  });
-  const previewSoloVal = el("span", {
-    id: "backup-preview-solo-games",
-    className: "text-base font-extrabold text-white tabular-nums",
-    text: "0",
-  });
-  const previewPresetsVal = el("span", {
-    id: "backup-preview-presets-count",
-    className: "text-base font-extrabold text-white tabular-nums",
-    text: "0",
-  });
-
-  const makePreviewStatTile = (valueEl: HTMLElement, label: string): HTMLElement =>
-    el(
-      "div",
-      {
-        className:
-          "rounded-xl bg-[#090B1A] border border-white/10 px-3 py-2 flex flex-col items-center text-center gap-0.5",
-      },
-      valueEl,
-      el("span", { className: "text-[11px] text-slate-300 font-medium", text: label }),
-    );
-
-  const confirmRestoreBtn = el("button", {
-    id: "btn-backup-confirm-restore",
-    className:
-      "flex-1 min-h-[44px] px-4 py-2.5 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 font-bold text-xs sm:text-[13px] transition shadow-sm",
-    attrs: { type: "button" },
-    text: t("modals.backup.confirmRestoreBtn"),
-  });
-
-  const cancelPreviewBtn = el("button", {
-    id: "btn-backup-cancel-preview",
-    className:
-      "min-h-[44px] px-3.5 py-2.5 rounded-xl bg-white/[0.06] hover:bg-white/[0.12] border border-white/15 text-slate-200 font-semibold text-xs sm:text-[13px] transition",
-    attrs: { type: "button" },
-    text: t("modals.backup.cancelPreviewBtn"),
-  });
-
   const previewCard = el(
     "section",
     {
       id: "backup-preview-card",
-      className:
-        "rounded-2xl bg-indigo-950/60 border border-amber-400/35 p-3.5 flex flex-col gap-3",
+      className: MERGE_PREVIEW_CARD_CLASS,
       attrs: {
         hidden: true,
         "aria-labelledby": "backup-preview-heading",
@@ -443,6 +483,8 @@ export function openStatsBackupModal(
       makePreviewStatTile(previewSoloVal, t("modals.backup.previewSoloGames")),
       makePreviewStatTile(previewPresetsVal, t("modals.backup.previewPresets")),
     ),
+    modeGroup,
+    replaceWarningEl,
     el("div", { className: "flex items-center gap-2" }, confirmRestoreBtn, cancelPreviewBtn),
   );
 
@@ -459,10 +501,7 @@ export function openStatsBackupModal(
     previewStreakVal.textContent = formatNumber(summary.bestDailyStreak);
     previewSoloVal.textContent = formatNumber(summary.soloGamesPlayed);
     previewPresetsVal.textContent = formatNumber(summary.presetsCount);
-    previewModeBadgeEl.textContent =
-      activeMode === "merge"
-        ? t("modals.backup.previewModeMerge")
-        : t("modals.backup.previewModeReplace");
+    setRestoreMode("merge");
     previewCard.hidden = false;
     confirmRestoreBtn.focus();
   };
@@ -566,7 +605,6 @@ export function openStatsBackupModal(
       }),
       restoreInput,
     ),
-    modeGroup,
     previewRestoreBtn,
   );
 
@@ -687,7 +725,8 @@ export function openStatsBackupModal(
   );
 
   const footerNoteEl = el("p", {
-    className: "text-xs leading-relaxed text-slate-400 text-center px-1 pt-0.5",
+    id: "backup-modal-footer-note",
+    className: "text-xs leading-relaxed text-slate-300/80 text-center px-1",
     text: t("modals.backup.footerNote"),
   });
 
@@ -700,7 +739,6 @@ export function openStatsBackupModal(
     previewCard,
     transferCodeCard,
     jsonBackupCard,
-    footerNoteEl,
   );
 
   const titleIcon = options.onBack
@@ -740,6 +778,7 @@ export function openStatsBackupModal(
     titleIcon,
     descriptionId: "backup-modal-subtitle",
     body,
+    footer: footerNoteEl,
     closeLabel: t("modals.backup.closeAria"),
     maxWidthClass: "max-w-md",
     initialFocus: copyCodeBtn,

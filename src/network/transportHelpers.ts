@@ -404,13 +404,13 @@ export function createTransportDiagnosticBus(
   };
 }
 
-type TransportDiagnosticPayload = TransportDiagnosticEvent extends infer E
+export type TransportDiagnosticPayload = TransportDiagnosticEvent extends infer E
   ? E extends TransportDiagnosticEvent
     ? Omit<E, "ts" | "role" | "hasRoomCode" | "roomIdHash">
     : never
   : never;
 
-type TransportDiagnosticPayloadWithOptionalMode = TransportDiagnosticEvent extends infer E
+export type TransportDiagnosticPayloadWithOptionalMode = TransportDiagnosticEvent extends infer E
   ? E extends TransportDiagnosticEvent
     ? Omit<E, "ts" | "role" | "mode" | "hasRoomCode" | "roomIdHash"> & {
         readonly mode?: TransportMode;

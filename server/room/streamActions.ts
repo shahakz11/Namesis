@@ -31,7 +31,10 @@ import {
   type InboxMessage,
   inboxPrefix,
   isNonEmptyString,
+  isPlainObject,
   isSafeIdentifier,
+  isSecretBroadcastPhase,
+  isUnsafeKey,
   jsonResponse,
   MAX_INBOX_SIZE,
   MAX_OUTBOX_PER_SENDER,
@@ -483,6 +486,67 @@ export async function loadClientStreamCatchUp(
     reactionSeq,
     hostPromotion,
     hostMigrating,
+  };
+}
+
+export interface BroadcastProjectionTarget {
+  readonly bucketKey: string;
+  readonly projectionPlayerId: string | null;
+  readonly roomVersion: number | null;
+}
+
+export function resolveBroadcastProjectionTarget(
+  event: RoomBroadcastEvent,
+  senderId: string,
+  lastSentVersion: number | null,
+): BroadcastProjectionTarget | null {
+  if (!event.baseRoom || !isPlainObject(event.baseRoom)) {
+    return null;
+  }
+  const boundPlayerId = event.senderToPlayer ? getOwn(event.senderToPlayer, senderId) : undefined;
+  if (!boundPlayerId) {
+    return null;
+  }
+  const storedVersion =
+    event.roomVersion !== undefined ? event.roomVersion : extractRoomVersion(event.baseRoom);
+  if (lastSentVersion !== null && storedVersion !== undefined && storedVersion <= lastSentVersion) {
+    return null;
+  }
+
+  const phase = event.baseRoom["phase"];
+  const round = event.baseRoom["round"];
+  const isSecretPhase = isSecretBroadcastPhase(phase) && typeof round === "number";
+  const hasOwnSubmission =
+    isSecretPhase &&
+    event.playerSubmissions !== undefined &&
+    !isUnsafeKey(boundPlayerId) &&
+    getOwn(event.playerSubmissions, boundPlayerId) !== undefined;
+
+  return {
+    bucketKey: hasOwnSubmission ? `player:${boundPlayerId}` : "shared",
+    projectionPlayerId: hasOwnSubmission ? boundPlayerId : null,
+    roomVersion: storedVersion ?? null,
+  };
+}
+
+export function buildBroadcastRoomSyncSnapshot(
+  event: RoomBroadcastEvent,
+  projectionPlayerId: string | null,
+): RoomSnapshotEntry | null {
+  if (!event.baseRoom) {
+    return null;
+  }
+  const projected = projectRoomForPlayer(
+    event.baseRoom,
+    projectionPlayerId !== null ? event.playerSubmissions : undefined,
+    projectionPlayerId,
+  );
+  if (!projected) {
+    return null;
+  }
+  return {
+    room: projected,
+    serverNow: event.serverNow,
   };
 }
 
