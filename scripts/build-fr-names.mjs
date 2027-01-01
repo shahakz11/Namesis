@@ -31,14 +31,18 @@ import { fileURLToPath } from "node:url";
 import { gzipSync } from "node:zlib";
 import {
   compressInsightsBrotli,
+  createLatinHygieneValidator,
   DEFAULT_UNISEX_MIN_MINORITY_RATIO,
   DEFAULT_UNISEX_MIN_TOTAL,
   deriveUnisexNames,
+  foldLatinForKey,
+  mergeClericalPlaceholders,
   packageFrontCodedBinary,
   readZipEntries,
   renderNamesMetaTs,
   renderUnisexNamesTs,
   sortLexicographically,
+  validateLatinNameToken,
   writeOutputFile,
 } from "./lib/dataset-packager.mjs";
 
@@ -48,55 +52,15 @@ export const FR_INSEE_SOURCE_LABEL =
 export const FR_INSEE_SOURCE_URL = "https://www.insee.fr/fr/statistiques/8595130";
 export const FR_INSEE_LICENSE = "Licence Ouverte v2.0 (Etalab)";
 
-export const FR_PLACEHOLDER_LIST = Object.freeze([
-  "_PRENOMS_RARES",
-  "Anonyme",
-  "Bébé",
-  "Enfant",
-  "Fille",
-  "Garçon",
-  "Inconnu",
-  "Inconnue",
-  "Non Renseigné",
-  "Nouveau-Né",
-  "Sans Prénom",
-  "Unknown",
-  "Unnamed",
-]);
+export const FR_PLACEHOLDER_LIST = mergeClericalPlaceholders(["_PRENOMS_RARES"]);
 
-const COMBINING_MARKS_REGEX = /[\u0300-\u036f]/g;
 const LATIN_DASH_REGEX = /[־‐‑‒–—―]/g;
 const LATIN_APOSTROPHE_REGEX = /[׳‘’‚‛ʼ]/g;
 const VALID_FOLDED_NAME_REGEX = /^[A-Za-z]+(?:[ \-'][A-Za-z]+)*$/;
-const NON_NFD_FOLD_MAP = Object.freeze({
-  æ: "ae",
-  Æ: "AE",
-  œ: "oe",
-  Œ: "OE",
-  ø: "o",
-  Ø: "O",
-  ł: "l",
-  Ł: "L",
-  ß: "ss",
-  ẞ: "SS",
-  ð: "d",
-  Ð: "D",
-  þ: "th",
-  Þ: "TH",
-  đ: "d",
-  Đ: "D",
+
+const validateFrName = createLatinHygieneValidator({
+  extraPlaceholders: FR_PLACEHOLDER_LIST,
 });
-
-function foldLatinForKey(input) {
-  let preFolded = "";
-  for (let i = 0; i < input.length; i += 1) {
-    const ch = input[i];
-    preFolded += NON_NFD_FOLD_MAP[ch] ?? ch;
-  }
-  return preFolded.normalize("NFD").replace(COMBINING_MARKS_REGEX, "").toLowerCase();
-}
-
-const FR_PLACEHOLDER_FOLDED_SET = new Set(FR_PLACEHOLDER_LIST.map((name) => foldLatinForKey(name)));
 
 const FR_UNISEX_MIN_TOTAL = DEFAULT_UNISEX_MIN_TOTAL;
 const FR_UNISEX_MIN_MINORITY_RATIO = DEFAULT_UNISEX_MIN_MINORITY_RATIO;
@@ -134,6 +98,9 @@ export function canonicalizeFrName(rawName) {
   }
   const letters = folded.replace(/[^a-z]/g, "");
   if (letters.length < 2) {
+    return "";
+  }
+  if (!validateLatinNameToken(folded, { checkPlaceholders: false }).valid) {
     return "";
   }
 
@@ -275,11 +242,16 @@ export function aggregateFrRecords(records) {
       continue;
     }
 
-    const key = foldLatinForKey(canonical);
-    if (FR_PLACEHOLDER_FOLDED_SET.has(key)) {
-      excludedPlaceholders.add(canonical);
+    const hygiene = validateFrName(canonical);
+    if (!hygiene.valid) {
+      if (hygiene.reason === "placeholder") {
+        excludedPlaceholders.add(canonical);
+      } else {
+        excludedNonNames.add(canonical);
+      }
       continue;
     }
+    const key = hygiene.folded;
 
     if (typeof year === "number" && Number.isInteger(year)) {
       if (year < minYear) minYear = year;

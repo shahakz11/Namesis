@@ -577,7 +577,7 @@ describe("constraints", () => {
 
       const usaDb = await loadNamesDb("US");
       const dbKeys = Object.keys(usaDb);
-      expect(dbKeys).toHaveLength(105940);
+      expect(dbKeys).toHaveLength(105937);
 
       const allInputs = [...dbKeys, ...edgeInputs];
 

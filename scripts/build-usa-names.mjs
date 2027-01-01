@@ -33,13 +33,16 @@ import {
   BINARY_NAMES_SEPARATOR,
   BINARY_NAMES_VERSION,
   compressInsightsBrotli,
+  createLatinHygieneValidator,
   DEFAULT_UNISEX_MIN_MINORITY_RATIO,
   DEFAULT_UNISEX_MIN_TOTAL,
   deriveUnisexNames,
   encodeFrontCoded,
   encodeFrontCodedBinary,
+  mergeClericalPlaceholders,
   readZipEntries,
   sortLexicographically,
+  validateLatinNameToken,
   verifyFrontCodedBinary,
 } from "./lib/dataset-packager.mjs";
 
@@ -53,36 +56,23 @@ export {
   verifyFrontCodedBinary,
 };
 
-export const SSA_PLACEHOLDER_LIST = Object.freeze([
-  "Anon",
-  "Baby",
-  "Babyboy",
-  "Babygirl",
-  "Boy",
-  "Child",
-  "Childnotnamed",
-  "Female",
-  "Fnu",
-  "Girl",
-  "Infant",
-  "Infantboy",
-  "Infantfemale",
-  "Infantgirl",
-  "Infantmale",
-  "Infantof",
-  "Male",
-  "Newborn",
-  "Noname",
-  "Nonamegiven",
-  "Notnamed",
-  "Unborn",
-  "Unk",
-  "Unknown",
-  "Unkown",
-  "Unnamed",
-]);
+export const SSA_PLACEHOLDER_LIST = mergeClericalPlaceholders(
+  [
+    "Childnotnamed",
+    "Infantboy",
+    "Infantfemale",
+    "Infantgirl",
+    "Infantmale",
+    "Infantof",
+    "Nonamegiven",
+    "Unkown",
+  ],
+  { asciiOnly: true },
+);
 
-const SSA_PLACEHOLDER_SET = new Set(SSA_PLACEHOLDER_LIST.map((name) => name.toLowerCase()));
+const validateSsaName = createLatinHygieneValidator({
+  extraPlaceholders: SSA_PLACEHOLDER_LIST,
+});
 const YOB_FILE_REGEX = /^yob(\d{4})\.txt$/;
 const ASCII_NAME_REGEX = /^[A-Za-z]+$/;
 
@@ -91,10 +81,15 @@ const UNISEX_MIN_MINORITY_RATIO = DEFAULT_UNISEX_MIN_MINORITY_RATIO;
 
 /**
  * Normalizes a raw SSA ASCII name to canonical TitleCase (e.g. "MARY" -> "Mary").
+ * Returns `""` for non-ASCII tokens or names failing shared Latin structural hygiene
+ * (4+ repeated characters, standalone Roman numerals, or spaced initial pairs).
  */
 export function canonicalizeSsaName(rawName) {
   const trimmed = String(rawName ?? "").trim();
   if (!ASCII_NAME_REGEX.test(trimmed)) {
+    return "";
+  }
+  if (!validateLatinNameToken(trimmed, { checkPlaceholders: false }).valid) {
     return "";
   }
   return trimmed[0].toUpperCase() + trimmed.slice(1).toLowerCase();
@@ -176,15 +171,25 @@ export function aggregateSsaRecords(yobEntries) {
         throw new Error(`Malformed SSA record in ${entry.fileName}:${i + 1}: "${line}"`);
       }
 
-      const canonical = canonicalizeSsaName(parts[0]);
+      const rawName = parts[0].trim();
       const sex = parts[1].trim().toUpperCase();
       const count = Number.parseInt(parts[2].trim(), 10);
 
-      if (!canonical || (sex !== "M" && sex !== "F") || !Number.isInteger(count) || count < 1) {
+      if (
+        !ASCII_NAME_REGEX.test(rawName) ||
+        (sex !== "M" && sex !== "F") ||
+        !Number.isInteger(count) ||
+        count < 1
+      ) {
         throw new Error(`Invalid SSA record in ${entry.fileName}:${i + 1}: "${line}"`);
       }
 
       totalRawBirths += count;
+      const canonical = canonicalizeSsaName(rawName);
+      if (!canonical) {
+        continue;
+      }
+
       rawTotals.set(canonical, (rawTotals.get(canonical) ?? 0) + count);
       if (sex === "M") {
         maleCounts.set(canonical, (maleCounts.get(canonical) ?? 0) + count);
@@ -201,8 +206,11 @@ export function aggregateSsaRecords(yobEntries) {
   let totalBirths = 0;
 
   for (const [name, count] of rawTotals.entries()) {
-    if (SSA_PLACEHOLDER_SET.has(name.toLowerCase())) {
-      excludedPlaceholders.push(name);
+    const hygiene = validateSsaName(name);
+    if (!hygiene.valid) {
+      if (hygiene.reason === "placeholder") {
+        excludedPlaceholders.push(name);
+      }
       continue;
     }
     filteredCounts.set(name, count);
@@ -252,7 +260,7 @@ export function renderUsaUnisexNamesTs(stats, unisexNames) {
  *
  * Official U.S. Social Security Administration (SSA) unisex first-names set
  * (${yearRange}, >= ${UNISEX_MIN_TOTAL.toLocaleString("en-US")} births and >= ${Math.round(UNISEX_MIN_MINORITY_RATIO * 100)}% share in each sex,
- * excluding the 26 SSA placeholder tokens).
+ * excluding the ${SSA_PLACEHOLDER_LIST.length} SSA placeholder tokens).
  *
  * Source: U.S. Social Security Administration — National Data
  * (\`https://www.ssa.gov/oact/babynames/limits.html\`).
@@ -337,15 +345,21 @@ export function buildUsaNameInsights(yobEntries) {
         throw new Error(`Malformed SSA record in ${entry.fileName}:${i + 1}: "${line}"`);
       }
 
-      const canonical = canonicalizeSsaName(parts[0]);
+      const rawName = parts[0].trim();
       const sex = parts[1].trim().toUpperCase();
       const count = Number.parseInt(parts[2].trim(), 10);
 
-      if (!canonical || (sex !== "M" && sex !== "F") || !Number.isInteger(count) || count < 1) {
+      if (
+        !ASCII_NAME_REGEX.test(rawName) ||
+        (sex !== "M" && sex !== "F") ||
+        !Number.isInteger(count) ||
+        count < 1
+      ) {
         throw new Error(`Invalid SSA record in ${entry.fileName}:${i + 1}: "${line}"`);
       }
 
-      if (SSA_PLACEHOLDER_SET.has(canonical.toLowerCase())) {
+      const canonical = canonicalizeSsaName(rawName);
+      if (!canonical || !validateSsaName(canonical).valid) {
         continue;
       }
 

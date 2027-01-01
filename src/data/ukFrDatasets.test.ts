@@ -17,9 +17,14 @@ import {
 } from "../../scripts/build-uk-names.mjs";
 import {
   compressInsightsBrotli,
+  createLatinHygieneValidator,
   deriveUnisexNames,
+  foldLatinForKey,
+  mergeClericalPlaceholders,
   packageFrontCodedBinary,
+  SHARED_CLERICAL_PLACEHOLDERS,
   sortLexicographically,
+  validateLatinNameToken,
   verifyFrontCodedBinary,
 } from "../../scripts/lib/dataset-packager.mjs";
 import { createNameDatabase } from "../engine/database";
@@ -119,6 +124,61 @@ describe("shared dataset packager (scripts/lib/dataset-packager.mjs)", () => {
     >;
     expect(parsed.Alex).toEqual(insights.Alex);
     expect(parsed.Oliver).toEqual(insights.Oliver);
+  });
+
+  it("enforces shared Latin hygiene rules while preserving valid names and per-country allowlists", () => {
+    expect(foldLatinForKey("Bébé")).toBe("bebe");
+    expect(foldLatinForKey("Garçon")).toBe("garcon");
+    expect(foldLatinForKey("Lætitia")).toBe("laetitia");
+    expect(SHARED_CLERICAL_PLACEHOLDERS).toContain("Twin");
+    expect(SHARED_CLERICAL_PLACEHOLDERS).toContain("Other");
+    expect(SHARED_CLERICAL_PLACEHOLDERS).toContain("Bébé");
+    expect(SHARED_CLERICAL_PLACEHOLDERS).toContain("Baby");
+    expect(SHARED_CLERICAL_PLACEHOLDERS).toContain("Boy");
+
+    // Repeated characters (4+ consecutive rejected; 2-3 consecutive accepted)
+    expect(validateLatinNameToken("Olivierxxxxxxxxxxxxx")).toEqual({
+      valid: false,
+      reason: "repeated_chars",
+      folded: "olivierxxxxxxxxxxxxx",
+    });
+    expect(validateLatinNameToken("Aaaaron").valid).toBe(false);
+    expect(validateLatinNameToken("Aaron").valid).toBe(true);
+    expect(validateLatinNameToken("Hannah").valid).toBe(true);
+    expect(validateLatinNameToken("Aaa").valid).toBe(true);
+
+    // Standalone Roman numerals rejected; substrings inside real names accepted
+    expect(validateLatinNameToken("Ii").reason).toBe("roman_numeral");
+    expect(validateLatinNameToken("Iii").reason).toBe("roman_numeral");
+    expect(validateLatinNameToken("IV").reason).toBe("roman_numeral");
+    expect(validateLatinNameToken("Liv").valid).toBe(true);
+    expect(validateLatinNameToken("Ivan").valid).toBe(true);
+
+    // Spaced single-letter pairs rejected; compact names accepted
+    expect(validateLatinNameToken("A J").reason).toBe("spaced_initial_pair");
+    expect(validateLatinNameToken("C J").reason).toBe("spaced_initial_pair");
+    expect(validateLatinNameToken("Aj").valid).toBe(true);
+    expect(validateLatinNameToken("Cj").valid).toBe(true);
+    expect(validateLatinNameToken("Li").valid).toBe(true);
+    expect(validateLatinNameToken("Bo").valid).toBe(true);
+    expect(validateLatinNameToken("Mary Jo").valid).toBe(true);
+
+    // Bilingual clerical placeholders rejected unless explicitly allowlisted
+    expect(validateLatinNameToken("Twin").reason).toBe("placeholder");
+    expect(validateLatinNameToken("Other").reason).toBe("placeholder");
+    expect(validateLatinNameToken("Bebe").reason).toBe("placeholder");
+    expect(validateLatinNameToken("Bébé").reason).toBe("placeholder");
+    expect(validateLatinNameToken("Baby").reason).toBe("placeholder");
+    expect(validateLatinNameToken("Boy").reason).toBe("placeholder");
+    expect(validateLatinNameToken("Bebe", { allowlist: ["Bebe"] }).valid).toBe(true);
+
+    // ASCII-only placeholder merging folds diacritics and omits multi-word/hyphenated entries
+    const asciiPlaceholders = mergeClericalPlaceholders(["Infantof"], { asciiOnly: true });
+    expect(asciiPlaceholders).toContain("Bebe");
+    expect(asciiPlaceholders).toContain("Other");
+    expect(asciiPlaceholders).toContain("Infantof");
+    expect(asciiPlaceholders).not.toContain("Not Stated");
+    expect(asciiPlaceholders).not.toContain("Nouveau-Né");
   });
 });
 
@@ -326,11 +386,18 @@ describe("UK unified dataset adapter (ONS + NRS + NISRA) & shipped assets (GB)",
     expect(UK_UNISEX_NAMES.size).toBe(UK_UNISEX_NAMES_COUNT);
     expect(UK_UNISEX_NAMES.size).toBeGreaterThan(50);
 
-    // Excluded placeholder must not exist in shipped binary
+    // Excluded placeholders & hygiene-rejected tokens must not exist in shipped binary
     expect(decoded.Baby).toBeUndefined();
+    expect(decoded.Twin).toBeUndefined();
+    expect(decoded.Bebe).toBeUndefined();
     expect(decoded.Jack).toBeGreaterThan(200_000);
     expect(decoded.Oliver).toBeGreaterThan(165_000);
     expect(decoded.Olivia).toBeGreaterThan(130_000);
+
+    const validateUk = createLatinHygieneValidator({ extraPlaceholders: UK_PLACEHOLDER_NAMES });
+    for (const name of names) {
+      expect(validateUk(name).valid, `UK bundled name failed hygiene: "${name}"`).toBe(true);
+    }
     // Scottish and Northern Irish names present with combined UK totals
     expect(decoded.Eilidh).toBeGreaterThan(5_000);
     expect(decoded.Struan).toBeGreaterThan(1_000);
@@ -360,6 +427,9 @@ describe("UK unified dataset adapter (ONS + NRS + NISRA) & shipped assets (GB)",
     >;
     expect(insights.Oliver).toBeDefined();
     expect(insights.Oliver).toHaveLength(8);
+    expect(Object.keys(insights).length).toBe(UK_NAMES_DB_COUNT);
+    expect(insights.Twin).toBeUndefined();
+    expect(insights.Bebe).toBeUndefined();
     expect(insights.Eilidh).toBeDefined();
     expect(insights.Eilidh).toHaveLength(8);
     expect(insights.Caolan).toBeDefined();
@@ -419,9 +489,17 @@ describe("France INSEE dataset adapter, UTF-8 NFC & diacritic matching (FR)", ()
     expect(FR_UNISEX_NAMES.size).toBe(FR_UNISEX_NAMES_COUNT);
     expect(FR_UNISEX_NAMES.size).toBeGreaterThan(50);
 
-    // Placeholders excluded
+    // Placeholders excluded (French + English shared clerical placeholders)
     expect(decoded._PRENOMS_RARES).toBeUndefined();
+    expect(decoded.Baby).toBeUndefined();
+    expect(decoded.Boy).toBeUndefined();
+    expect(decoded.Malé).toBeUndefined();
     expect(decoded.Chloé).toBeGreaterThan(100_000);
+
+    const validateFr = createLatinHygieneValidator({ extraPlaceholders: FR_PLACEHOLDER_NAMES });
+    for (const name of names) {
+      expect(validateFr(name).valid, `FR bundled name failed hygiene: "${name}"`).toBe(true);
+    }
 
     // Deterministic diacritic-insensitive lookup in NameDatabase -> canonical UTF-8 NFC display
     const frDb = createNameDatabase(decoded, { country: "FR" });
@@ -440,6 +518,9 @@ describe("France INSEE dataset adapter, UTF-8 NFC & diacritic matching (FR)", ()
     >;
     expect(allFrInsights.Chloé).toBeDefined();
     expect(allFrInsights.Chloé).toHaveLength(17); // 4 header fields + 13 decades (1900s..2020-2025)
+    expect(Object.keys(allFrInsights).length).toBe(FR_NAMES_DB_COUNT);
+    expect(allFrInsights.Baby).toBeUndefined();
+    expect(allFrInsights.Boy).toBeUndefined();
 
     const chloeShardIndex = getNameInsightsShardIndex("Chloe", "FR");
     expect(chloeShardIndex).toBe(getNameInsightsShardIndex("Chloé", "FR"));

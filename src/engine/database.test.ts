@@ -819,7 +819,7 @@ describe("database", () => {
       vi.stubGlobal("fetch", fetchMock);
 
       const usDb = await loadDefaultNameDatabase("US");
-      expect(usDb.getCount()).toBe(105940);
+      expect(usDb.getCount()).toBe(105937);
       expect(Object.isFrozen(usDb.getAllKeys())).toBe(true);
 
       const hit = usDb.lookup("Mary");
@@ -1057,7 +1057,7 @@ describe("database", () => {
       expect(flakyUsLoader).toHaveBeenCalledTimes(2);
     });
 
-    it("loads production US NameDatabase from sorted parallel arrays with full 105,940-entry parity and zero dictionary materialization", async () => {
+    it("loads production US NameDatabase from sorted parallel arrays with full 105,937-entry parity and zero dictionary materialization", async () => {
       __resetDefaultNameDatabaseForTests(null);
       __resetUsNameDatabaseForTests(null);
       __resetLoadedNamesDbForTests("US");
@@ -1069,7 +1069,7 @@ describe("database", () => {
       expect(tableDb.getAllCounts?.()).toBeInstanceOf(Uint32Array);
       expect(tableDb.getAllKeys()).toBe(getLoadedNamesTable("US")!.names);
       expect(Object.isFrozen(tableDb.getAllKeys())).toBe(true);
-      expect(tableDb.getCount()).toBe(105940);
+      expect(tableDb.getCount()).toBe(105937);
       expect(objectKeysSpy).not.toHaveBeenCalled();
       objectKeysSpy.mockRestore();
 

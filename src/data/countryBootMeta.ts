@@ -68,7 +68,7 @@ const BOOT_META_TUPLES: Readonly<Record<GameCountry, BootMetaTuple>> = {
     "במדינה",
   ],
   US: [
-    105_940,
+    105_937,
     "🇺🇸",
     "ארה״ב",
     "אמריקאי באנגלית",
@@ -79,7 +79,7 @@ const BOOT_META_TUPLES: Readonly<Record<GameCountry, BootMetaTuple>> = {
     "",
   ],
   GB: [
-    39_751,
+    39_749,
     "🇬🇧",
     "בריטניה",
     "בריטי",
@@ -90,7 +90,7 @@ const BOOT_META_TUPLES: Readonly<Record<GameCountry, BootMetaTuple>> = {
     " in the UK",
   ],
   FR: [
-    43_459,
+    43_456,
     "🇫🇷",
     "צרפת",
     "צרפתי",
@@ -100,7 +100,7 @@ const BOOT_META_TUPLES: Readonly<Record<GameCountry, BootMetaTuple>> = {
     "French",
   ],
   CA: [
-    18_995,
+    18_992,
     "🇨🇦",
     "קנדה",
     "קנדי",
@@ -109,7 +109,7 @@ const BOOT_META_TUPLES: Readonly<Record<GameCountry, BootMetaTuple>> = {
     `${CA_AGENCY}${EN_NAMES_SUFFIX}`,
     "Canadian",
   ],
-  IE: [6_051, "🇮🇪", "אירלנד", "אירי", "(CSO)", "Ireland", `Ireland CSO${EN_NAMES_SUFFIX}`, "Irish"],
+  IE: [6_047, "🇮🇪", "אירלנד", "אירי", "(CSO)", "Ireland", `Ireland CSO${EN_NAMES_SUFFIX}`, "Irish"],
 };
 
 const freeze = Object.freeze;
