@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { getCountryMeta } from "@/data/countryMeta";
 import { resetI18nForTests, setLocale } from "@/i18n";
 import { type CountryPickerOption, createCountryPicker } from "./countryPicker";
+import { createCompactCountryPickerShell, HOME_COMPACT_TRIGGER_CLASS } from "./countryPickerInline";
 
 const TWO_COUNTRIES: readonly CountryPickerOption<string>[] = [
   { code: "IL", flag: "🇮🇱", shortLabel: "ישראל" },
@@ -156,6 +157,74 @@ describe("shared countryPicker component", () => {
 
       picker.dispose();
     }
+  });
+
+  it("renders a compact trigger shell matching home geometry with a hidden toggleable fallback list", () => {
+    const onChange = vi.fn();
+    const shell = createCompactCountryPickerShell({
+      id: "home-country-selector",
+      ariaLabel: "Choose country",
+      countries: THREE_COUNTRIES,
+      selected: "IL",
+      variant: "home",
+      datasetAttr: "homeCountry",
+      buttonIdPrefix: "btn-home-country",
+      onChange,
+    });
+    document.body.appendChild(shell.element);
+
+    expect(shell.element.id).toBe("home-country-selector");
+    expect(shell.element.className).toBe("relative inline-block max-w-full");
+    expect(shell.element.dataset["countryPickerMode"]).toBe("compact");
+    expect(shell.element.dataset["countryPickerShell"]).toBe("true");
+    expect(shell.isOpen?.()).toBe(false);
+
+    const trigger = shell.element.querySelector<HTMLButtonElement>("#btn-home-country-trigger");
+    expect(trigger).not.toBeNull();
+    expect(trigger?.className).toBe(HOME_COMPACT_TRIGGER_CLASS);
+    expect(trigger?.className).toContain("min-h-[44px]");
+    expect(trigger?.getAttribute("aria-haspopup")).toBe("listbox");
+    expect(trigger?.getAttribute("aria-expanded")).toBe("false");
+    expect(trigger?.dataset["homeCountry"]).toBe("IL");
+    expect(shell.getFocusTarget()).toBe(trigger);
+
+    const fallback = shell.element.querySelector<HTMLElement>("#home-country-selector-fallback");
+    expect(fallback).not.toBeNull();
+    expect(fallback?.hidden).toBe(true);
+
+    const ilBtn = shell.element.querySelector<HTMLButtonElement>("#btn-home-country-IL");
+    const usBtn = shell.element.querySelector<HTMLButtonElement>("#btn-home-country-US");
+    expect(ilBtn?.getAttribute("aria-pressed")).toBe("true");
+    expect(usBtn?.getAttribute("aria-pressed")).toBe("false");
+
+    // Clicking trigger opens fallback list without shifting layout
+    trigger!.click();
+    expect(shell.isOpen?.()).toBe(true);
+    expect(fallback?.hidden).toBe(false);
+    expect(trigger?.getAttribute("aria-expanded")).toBe("true");
+
+    // Selecting a fallback option updates trigger, closes fallback list, and notifies caller
+    usBtn!.click();
+    expect(onChange).toHaveBeenCalledWith("US");
+    expect(shell.isOpen?.()).toBe(false);
+    expect(fallback?.hidden).toBe(true);
+    expect(trigger?.getAttribute("aria-expanded")).toBe("false");
+    expect(trigger?.dataset["homeCountry"]).toBe("US");
+    expect(trigger?.textContent).toContain("USA");
+    expect(usBtn?.getAttribute("aria-pressed")).toBe("true");
+    expect(ilBtn?.getAttribute("aria-pressed")).toBe("false");
+
+    // External setSelected keeps trigger and fallback buttons in sync
+    shell.setSelected("GB");
+    expect(trigger?.dataset["homeCountry"]).toBe("GB");
+    expect(trigger?.textContent).toContain("UK");
+    expect(
+      shell.element
+        .querySelector<HTMLButtonElement>("#btn-home-country-GB")
+        ?.getAttribute("aria-pressed"),
+    ).toBe("true");
+
+    shell.dispose?.();
   });
 
   it("exposes complete metadata-driven CountryMetadata fields in both Hebrew and English", async () => {

@@ -49,7 +49,7 @@ interface OpenDeferredModalOptions<T> {
   suppressErrorToast?: boolean;
 }
 
-interface ModalLaunchersDeps {
+export interface ModalLaunchersDeps {
   modalRoot: HTMLElement;
   sound: SoundController;
   pwaInstall: PwaInstallController;
@@ -85,7 +85,7 @@ interface OpenNameExplorerModalOptions {
   };
 }
 
-interface ModalLaunchersController {
+export interface ModalLaunchersController {
   openDeferredModal: <T>(modalOptions: OpenDeferredModalOptions<T>) => void;
   getActiveModal: () => ModalHandle | null;
   setActiveModal: (modal: ModalHandle | null, reopenForLocale?: (() => void) | null) => void;

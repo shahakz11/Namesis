@@ -9,7 +9,7 @@ import type { GameCountry } from "@/types";
 import { audioLoader, databaseLoader } from "../loaders/engineLoaders";
 import { isSaveDataEnabled } from "./saveData";
 
-interface IdlePrefetchDeps {
+export interface IdlePrefetchDeps {
   isDisposed: () => boolean;
   getSelectedHomeCountry: () => GameCountry;
   isOnline: () => boolean;
@@ -17,7 +17,7 @@ interface IdlePrefetchDeps {
   onCountryDatasetReady?: (country: GameCountry) => void;
 }
 
-interface IdlePrefetchController {
+export interface IdlePrefetchController {
   prefetchDeferredEnglishIfNeeded: () => void;
   scheduleDeferredEnglishIdlePrefetch: () => void;
   scheduleCountryDatasetIdlePrefetch: (country?: GameCountry) => void;

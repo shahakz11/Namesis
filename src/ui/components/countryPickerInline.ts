@@ -32,6 +32,7 @@ export interface InlineCountryPickerView<TCode extends string = GameCountry> {
   element: HTMLElement;
   setSelected: (code: TCode) => void;
   getFocusTarget: () => HTMLButtonElement | null;
+  isOpen?: () => boolean;
   dispose?: () => void;
 }
 
@@ -42,6 +43,31 @@ export interface CountryPickerView<TCode extends string = GameCountry>
   open: () => void;
   close: (opts?: { restoreFocus?: boolean }) => void;
   dispose: () => void;
+}
+
+export const HOME_COMPACT_TRIGGER_CLASS =
+  "min-h-[44px] max-w-full px-4 rounded-2xl bg-slate-950/80 hover:bg-slate-900 border border-amber-400/45 hover:border-amber-300/70 text-slate-100 font-bold text-sm shadow-inner transition inline-flex items-center justify-between gap-2.5";
+
+const SVG_NS = "http://www.w3.org/2000/svg";
+
+export function createInlineSvgIcon(pathD: string, className: string): SVGSVGElement {
+  const svg = document.createElementNS(SVG_NS, "svg");
+  for (const [k, v] of [
+    ["viewBox", "0 0 24 24"],
+    ["fill", "none"],
+    ["stroke", "currentColor"],
+    ["stroke-width", "2.25"],
+    ["stroke-linecap", "round"],
+    ["stroke-linejoin", "round"],
+    ["aria-hidden", "true"],
+    ["class", className],
+  ] as const) {
+    svg.setAttribute(k, v);
+  }
+  const path = document.createElementNS(SVG_NS, "path");
+  path.setAttribute("d", pathD);
+  svg.appendChild(path);
+  return svg;
 }
 
 const HOME_INLINE_CONTAINER_CLASS =
@@ -123,5 +149,99 @@ export function createInlineCountryPicker<TCode extends string = GameCountry>(
           countries.findIndex((o) => o.code === activeCode),
         )
       ] ?? null,
+  };
+}
+
+export function createCompactCountryPickerShell<TCode extends string = GameCountry>(
+  options: InlineCountryPickerOptions<TCode>,
+): InlineCountryPickerView<TCode> {
+  const { id, ariaLabel, countries, variant, datasetAttr, buttonIdPrefix, onChange } = options;
+  let activeCode: TCode = options.selected;
+  let openState = false;
+
+  const fallbackId = `${id}-fallback`;
+  const triggerLabelSlot = el("span", {
+    className: "inline-flex items-center gap-1.5 min-w-0 truncate",
+  });
+  const triggerChevron = createInlineSvgIcon(
+    "m6 9 6 6 6-6",
+    "w-4 h-4 text-amber-300 shrink-0 transition-transform duration-150",
+  );
+
+  const setOpen = (nextOpen: boolean): void => {
+    openState = nextOpen;
+    fallback.element.hidden = !nextOpen;
+    triggerBtn.setAttribute("aria-expanded", String(nextOpen));
+    triggerChevron.classList.toggle("rotate-180", nextOpen);
+  };
+
+  const syncTrigger = (): void => {
+    const activeOpt = countries.find((opt) => opt.code === activeCode) ?? countries[0];
+    if (!activeOpt) return;
+    triggerLabelSlot.replaceChildren(renderCountryLabel(activeOpt));
+    triggerBtn.dataset[datasetAttr] = activeOpt.code;
+    triggerBtn.setAttribute("aria-label", `${ariaLabel}: ${activeOpt.shortLabel}`);
+  };
+
+  const triggerBtn = el(
+    "button",
+    {
+      id: `${buttonIdPrefix}-trigger`,
+      className: HOME_COMPACT_TRIGGER_CLASS,
+      attrs: {
+        type: "button",
+        "aria-haspopup": "listbox",
+        "aria-expanded": "false",
+        "aria-controls": fallbackId,
+      },
+      dataset: {
+        [datasetAttr]: activeCode,
+        countryPickerTrigger: "true",
+      },
+      on: {
+        click: () => setOpen(!openState),
+      },
+    },
+    triggerLabelSlot,
+    triggerChevron,
+  );
+
+  const fallback = createInlineCountryPicker({
+    ...options,
+    id: fallbackId,
+    containerClass: `${HOME_INLINE_CONTAINER_CLASS} absolute top-full start-0 z-50 mt-2`,
+    onChange: (code) => {
+      activeCode = code;
+      syncTrigger();
+      setOpen(false);
+      onChange(code);
+    },
+  });
+  fallback.element.hidden = true;
+  syncTrigger();
+
+  const wrapper = el(
+    "div",
+    {
+      id,
+      className: variant === "home" ? "relative inline-block max-w-full" : "relative w-full",
+      dataset: { countryPickerMode: "compact", countryPickerShell: "true" },
+    },
+    triggerBtn,
+    fallback.element,
+  );
+
+  return {
+    element: wrapper,
+    setSelected: (code: TCode) => {
+      activeCode = code;
+      fallback.setSelected(code);
+      syncTrigger();
+    },
+    getFocusTarget: () => triggerBtn,
+    isOpen: () => openState,
+    dispose: () => {
+      setOpen(false);
+    },
   };
 }
