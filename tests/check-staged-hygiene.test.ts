@@ -267,7 +267,7 @@ describe("check-staged-hygiene", () => {
 });
 
 describe("lint-staged.config.mjs", () => {
-  it("preserves existing checks and wires export audit and scripts checks", async () => {
+  it("preserves existing checks and wires export audit, architecture, nested scripts, and GritQL checks", async () => {
     const mod = (await import(pathToFileURL(LINT_STAGED_CONFIG_PATH).href)) as {
       default: Record<string, Array<string | (() => string)>>;
     };
@@ -283,9 +283,9 @@ describe("lint-staged.config.mjs", () => {
     expect((tsRules![0] as () => string)()).toBe("npm run typecheck");
     expect(tsRules![1]).toBe("vitest related --run --passWithNoTests");
 
-    expect(config["scripts/*.mjs"]).toEqual(["vitest related --run --passWithNoTests"]);
+    expect(config["scripts/**/*.mjs"]).toEqual(["vitest related --run --passWithNoTests"]);
 
-    const scriptTypesRules = config["scripts/*.d.mts"];
+    const scriptTypesRules = config["scripts/**/*.d.mts"];
     expect(scriptTypesRules).toHaveLength(1);
     expect(typeof scriptTypesRules![0]).toBe("function");
     expect((scriptTypesRules![0] as () => string)()).toBe("npm run typecheck");
@@ -296,6 +296,18 @@ describe("lint-staged.config.mjs", () => {
     expect(exportAuditRules).toHaveLength(1);
     expect(typeof exportAuditRules![0]).toBe("function");
     expect((exportAuditRules![0] as () => string)()).toBe("npm run check:exports");
+
+    const archAuditKey =
+      "{src/**/*.{ts,tsx},server/**/*.{ts,tsx},shared/**/*.{ts,tsx},scripts/check-architecture.mjs,scripts/architecture-baseline.json}";
+    const archAuditRules = config[archAuditKey];
+    expect(archAuditRules).toHaveLength(1);
+    expect(typeof archAuditRules![0]).toBe("function");
+    expect((archAuditRules![0] as () => string)()).toBe("npm run check:arch");
+
+    const gritRules = config["biome-plugins/*.grit"];
+    expect(gritRules).toHaveLength(1);
+    expect(typeof gritRules![0]).toBe("function");
+    expect((gritRules![0] as () => string)()).toBe("npm run check");
   });
 });
 
