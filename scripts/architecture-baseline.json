@@ -27,10 +27,10 @@
     "src/ui/screens/lobby/customRuleDrawer.ts": 1285,
     "src/ui/screens/lobby/hostSettingsPanel.ts": 913,
     "src/ui/screens/lobby/playerRoster.ts": 1500,
-    "src/ui/screens/podium.ts": 1168,
+    "src/ui/screens/podium.ts": 1159,
     "src/ui/session/lifecycle.ts": 2322,
     "src/ui/session/roundOrchestrator.ts": 961,
-    "src/ui/session/screenRouter.ts": 1633,
+    "src/ui/session/screenRouter.ts": 1630,
     "src/ui/shell/headerBar.ts": 824
   },
   "cycles": [

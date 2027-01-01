@@ -16,6 +16,7 @@ import {
   getNextTeamId,
   getOrderedTeams,
   pickSmallestTeamId,
+  relocalizeDefaultTeams,
   renameTeam,
 } from "@/engine/teams";
 import { createHostMessageRouter } from "@/network/hostMessageRouter";
@@ -130,6 +131,38 @@ describe("Team engine helpers", () => {
 
     teamRoom.players["p2"]!.teamId = "team_2";
     expect(canStartTeamGame(teamRoom).canStart).toBe(true);
+  });
+
+  it("relocalizes untouched default squad names across locales while preserving custom names", () => {
+    expect(relocalizeDefaultTeams(undefined, "en")).toBe(false);
+
+    const teams = createDefaultTeams(4, "he");
+    expect(teams["team_1"]?.name).toBe("קבוצת ארגמן");
+    expect(teams["team_2"]?.name).toBe("קבוצת כחול");
+
+    // Host customizes team_2 and even renames team_3 to another color's default name
+    teams["team_2"]!.name = "Alpha Wolves";
+    teams["team_3"]!.name = "Team Crimson";
+
+    // Switching to same locale is a no-op
+    expect(relocalizeDefaultTeams(teams, "he")).toBe(false);
+
+    // Switching Hebrew -> English updates only untouched defaults matching each team's color
+    expect(relocalizeDefaultTeams(teams, "en")).toBe(true);
+    expect(teams["team_1"]?.name).toBe("Team Crimson");
+    expect(teams["team_2"]?.name).toBe("Alpha Wolves");
+    expect(teams["team_3"]?.name).toBe("Team Crimson");
+    expect(teams["team_4"]?.name).toBe("Team Amber");
+
+    // Re-running in English is a no-op
+    expect(relocalizeDefaultTeams(teams, "en")).toBe(false);
+
+    // Switching English -> Hebrew relocalizes untouched defaults back to Hebrew
+    expect(relocalizeDefaultTeams(teams, "he")).toBe(true);
+    expect(teams["team_1"]?.name).toBe("קבוצת ארגמן");
+    expect(teams["team_2"]?.name).toBe("Alpha Wolves");
+    expect(teams["team_3"]?.name).toBe("Team Crimson");
+    expect(teams["team_4"]?.name).toBe("קבוצת ענבר");
   });
 });
 

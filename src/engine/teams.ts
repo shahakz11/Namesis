@@ -47,6 +47,36 @@ export function createDefaultTeams(
 }
 
 /**
+ * Replaces untouched default squad names (matched across all locales in `DEFAULT_TEAM_NAMES`
+ * for each team's color) with the target locale's default name, preserving host-customized names.
+ * Returns `true` if any squad name changed.
+ */
+export function relocalizeDefaultTeams(
+  teams: Record<string, Team> | undefined,
+  locale: UiLocale = DEFAULT_UI_LOCALE,
+): boolean {
+  if (!teams) return false;
+  const targetNames = DEFAULT_TEAM_NAMES[locale] ?? DEFAULT_TEAM_NAMES[DEFAULT_UI_LOCALE];
+  const allLocaleNames = Object.values(DEFAULT_TEAM_NAMES);
+  let changed = false;
+
+  for (const team of Object.values(teams)) {
+    const targetName = targetNames[team.color];
+    if (!targetName) continue;
+    const trimmed = team.name.trim();
+    const isUntouchedDefault = allLocaleNames.some(
+      (localeNames) => localeNames[team.color] === trimmed,
+    );
+    if (isUntouchedDefault && team.name !== targetName) {
+      team.name = targetName;
+      changed = true;
+    }
+  }
+
+  return changed;
+}
+
+/**
  * Picks the squad ID with the fewest assigned players (tie-breaking by squad order).
  */
 export function pickSmallestTeamId(room: Pick<RoomState, "players" | "teams">): string | undefined {

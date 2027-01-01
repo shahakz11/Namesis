@@ -769,4 +769,92 @@ describe("Session relocalization on locale switch and Results skipReveal", () =>
     await vi.advanceTimersByTimeAsync(5000);
     expect(confettiMock).not.toHaveBeenCalled();
   });
+
+  it("relocalizes untouched default squad names on Party host locale switch, preserves custom squad names, and broadcasts updated room", async () => {
+    type HostCallbacks = Parameters<
+      typeof import("@/network/hostTransport").createHostTransport
+    >[0];
+    const broadcastMock = vi.fn();
+    const mockHostTransport = {
+      status: "ready" as const,
+      roomCode: "",
+      start: vi.fn(),
+      broadcast: broadcastMock,
+      broadcastReaction: vi.fn(),
+      kickPeer: vi.fn(),
+      dispose: vi.fn(),
+    } as unknown as HostTransport;
+    const originalHostMod = hostTransportLoader.get();
+    vi.spyOn(hostTransportLoader, "get").mockReturnValue({
+      ...(originalHostMod ?? {}),
+      createHostTransport: (_cbs: HostCallbacks) => mockHostTransport,
+    } as typeof import("@/network/hostTransport"));
+
+    cleanup = mountNamesisApp(root);
+
+    root.querySelector<HTMLButtonElement>("#btn-create-room")?.click();
+    await vi.waitFor(() => {
+      expect(root.querySelector("#play-format-group")).not.toBeNull();
+    });
+
+    // Enable Host Plays and Team Mode (2 default squads in Hebrew: קבוצת ארגמן, קבוצת כחול)
+    root.querySelector<HTMLButtonElement>("#btn-toggle-host-plays")?.click();
+    const formatButtons = root.querySelectorAll<HTMLButtonElement>("#play-format-group button");
+    formatButtons[1]?.click();
+
+    await vi.waitFor(() => {
+      const listText = root.querySelector("#player-list")?.textContent ?? "";
+      expect(listText).toContain("קבוצת ארגמן");
+      expect(listText).toContain("קבוצת כחול");
+    });
+
+    // Host customizes team_2 to "Alpha Wolves"
+    root.querySelector<HTMLButtonElement>('[data-rename-team-id="team_2"]')?.click();
+    const renameInput = root.querySelector<HTMLInputElement>("#inp-rename-team-team_2")!;
+    expect(renameInput).not.toBeNull();
+    renameInput.value = "Alpha Wolves";
+    renameInput.dispatchEvent(new Event("input", { bubbles: true }));
+    renameInput.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+
+    await vi.waitFor(() => {
+      const listText = root.querySelector("#player-list")?.textContent ?? "";
+      expect(listText).toContain("Alpha Wolves");
+    });
+
+    broadcastMock.mockClear();
+
+    // Switch host locale Hebrew -> English
+    root.querySelector<HTMLButtonElement>("#btn-lang-switcher")?.click();
+
+    await vi.waitFor(() => {
+      expect(getLocale()).toBe("en");
+      const listText = root.querySelector("#player-list")?.textContent ?? "";
+      expect(listText).toContain("Team Crimson");
+      expect(listText).toContain("Alpha Wolves");
+      expect(listText).not.toContain("קבוצת ארגמן");
+    });
+
+    expect(broadcastMock).toHaveBeenCalled();
+    const roomAfterEn = broadcastMock.mock.calls.at(-1)?.[0] as RoomState | undefined;
+    expect(roomAfterEn?.teams?.["team_1"]?.name).toBe("Team Crimson");
+    expect(roomAfterEn?.teams?.["team_2"]?.name).toBe("Alpha Wolves");
+
+    broadcastMock.mockClear();
+
+    // Switch host locale English -> Hebrew
+    root.querySelector<HTMLButtonElement>("#btn-lang-switcher")?.click();
+
+    await vi.waitFor(() => {
+      expect(getLocale()).toBe("he");
+      const listText = root.querySelector("#player-list")?.textContent ?? "";
+      expect(listText).toContain("קבוצת ארגמן");
+      expect(listText).toContain("Alpha Wolves");
+      expect(listText).not.toContain("Team Crimson");
+    });
+
+    expect(broadcastMock).toHaveBeenCalled();
+    const roomAfterHe = broadcastMock.mock.calls.at(-1)?.[0] as RoomState | undefined;
+    expect(roomAfterHe?.teams?.["team_1"]?.name).toBe("קבוצת ארגמן");
+    expect(roomAfterHe?.teams?.["team_2"]?.name).toBe("Alpha Wolves");
+  });
 });
