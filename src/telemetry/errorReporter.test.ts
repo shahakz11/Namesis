@@ -132,6 +132,49 @@ describe("src/telemetry/errorReporter", () => {
     expect(scrubTelemetryText("GET /?room=ABCDE#hash failed", 200)).toBe("GET / failed");
   });
 
+  it("redacts challengerName fields and nicknames stored in country-scoped checkpoints", () => {
+    window.localStorage.setItem(
+      "namesis_daily_checkpoint_v1:CA",
+      JSON.stringify({
+        version: 1,
+        kind: "daily",
+        country: "CA",
+        hostNickname: "MapleHostSecret",
+        dailyChallenge: {
+          challenger: { challengerName: "QuebecRivalSecret" },
+        },
+        room: {
+          players: {
+            p1: { id: "p1", nickname: "TorontoPlayerSecret" },
+          },
+        },
+      }),
+    );
+
+    const scrubbedKvAndJson = scrubTelemetryText(
+      'Failed for challengerName=InlineRival challengerName: "QuotedRival" {"challengerName":"JsonRival"}',
+      300,
+    );
+    expect(scrubbedKvAndJson).not.toContain("InlineRival");
+    expect(scrubbedKvAndJson).not.toContain("QuotedRival");
+    expect(scrubbedKvAndJson).not.toContain("JsonRival");
+    expect(scrubbedKvAndJson).toContain("challengerName=[redacted]");
+    expect(scrubbedKvAndJson).toContain('"challengerName":"[redacted]"');
+
+    const payload = buildClientErrorPayload({
+      kind: "error",
+      error: new Error(
+        "Checkpoint restore failed for MapleHostSecret vs QuebecRivalSecret (TorontoPlayerSecret)",
+      ),
+      phase: "room:input",
+    });
+
+    const serialized = JSON.stringify(payload);
+    expect(serialized).not.toContain("MapleHostSecret");
+    expect(serialized).not.toContain("QuebecRivalSecret");
+    expect(serialized).not.toContain("TorontoPlayerSecret");
+  });
+
   it("preserves identifiers, stack paths, and fingerprints for short nicknames while redacting structured fields and standalone Hebrew nicknames", () => {
     const beaconSpy = vi.fn(() => true);
     Object.defineProperty(navigator, "sendBeacon", {
