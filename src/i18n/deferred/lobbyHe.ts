@@ -3,6 +3,15 @@
  */
 
 export const deferredLobbyHe = {
+  // Shared host-transfer controls (Lobby, Input, Results, Podium)
+  "lobby.makeHost": "הפוך למארח",
+  "lobby.makeHostAria": "הפוך למארח — העבר ניהול חדר אל {nickname}",
+  "lobby.transferConfirmPrompt": "להעביר ניהול אל {nickname}?",
+  "lobby.transferConfirmBtn": "אישור",
+  "lobby.transferConfirmAria": "אישור העברת ניהול חדר אל {nickname}",
+  "lobby.transferCancelBtn": "ביטול",
+  "lobby.transferCancelAria": "ביטול העברת ניהול חדר אל {nickname}",
+
   // Lobby screen
   "lobby.heading": "לובי המשחק",
   "lobby.playersHeading": "שחקנים בחדר ({count})",
@@ -30,31 +39,53 @@ export const deferredLobbyHe = {
   "lobby.mode.classic.guestBadge": "מצב קלאסי",
   "lobby.mode.classic.ilTier": "מאגר קלאסי",
   "lobby.mode.classic.usTier": "מאגר קלאסי (ארה״ב)",
+  "lobby.mode.classic.gbTier": "מאגר קלאסי (בריטניה)",
+  "lobby.mode.classic.frTier": "מאגר קלאסי (צרפת)",
   "lobby.mode.classic.ilPreview":
     "סיבוב 1 פתוח לחימום, ומהסיבוב השני חוקים קלאסיים כמו אות פתיחה, אורך שם ויוניסקס.",
   "lobby.mode.classic.usPreview":
     "סיבוב 1 פתוח לחימום, ומהסיבוב השני חוקים קלאסיים באנגלית כמו אות פתיחה (A, J, M), אורך שם, סיום בתנועה ושמות יוניסקס.",
+  "lobby.mode.classic.gbPreview":
+    "סיבוב 1 פתוח לחימום, ומהסיבוב השני חוקים קלאסיים לבריטניה כמו אות פתיחה (A, J, M), אורך שם, סיום בתנועה ושמות יוניסקס.",
+  "lobby.mode.classic.frPreview":
+    "סיבוב 1 פתוח לחימום, ומהסיבוב השני חוקים קלאסיים לצרפת כמו אות פתיחה (A, J, M), אורך שם, סיום בתנועה ושמות יוניסקס.",
   "lobby.mode.spicy.label": "חריף",
   "lobby.mode.spicy.guestBadge": "מצב חריף",
   "lobby.mode.spicy.ilTier": "מאגר חריף",
   "lobby.mode.spicy.usTier": "מאגר חריף (ארה״ב)",
+  "lobby.mode.spicy.gbTier": "מאגר חריף (בריטניה)",
+  "lobby.mode.spicy.frTier": "מאגר חריף (צרפת)",
   "lobby.mode.spicy.ilPreview":
     "אתגרים מתקדמים כבר מהסיבוב הראשון — בלי אותיות חוזרות, בלי י׳/ו׳, אותיות נדירות ועוד.",
   "lobby.mode.spicy.usPreview":
     "אתגרים מתקדמים באנגלית כבר מהסיבוב הראשון — בלי אותיות חוזרות, אותיות כפולות, בלי A/E, אותיות נדירות (Q/X/Z) ועוד.",
+  "lobby.mode.spicy.gbPreview":
+    "אתגרים מתקדמים לבריטניה כבר מהסיבוב הראשון — בלי אותיות חוזרות, אותיות כפולות, בלי A/E, אותיות נדירות (Q/X/Z) ועוד.",
+  "lobby.mode.spicy.frPreview":
+    "אתגרים מתקדמים לצרפת כבר מהסיבוב הראשון — בלי אותיות חוזרות, אותיות כפולות, בלי A/E, אותיות נדירות (Q/X/Z) ועוד.",
   "lobby.mode.none.label": "פתוח",
   "lobby.mode.none.guestBadge": "מצב פתוח",
   "lobby.mode.none.tier": "ללא אילוצים",
   "lobby.mode.none.ilPreview": "משחק חופשי בלי הגבלות — כל שם פרטי תקין בעברית מתקבל בכל סיבוב.",
   "lobby.mode.none.usPreview":
     "משחק חופשי בלי הגבלות — כל שם פרטי תקין באנגלית (ארה״ב) מתקבל בכל סיבוב.",
+  "lobby.mode.none.gbPreview":
+    "משחק חופשי בלי הגבלות — כל שם פרטי בריטי תקין (אנגליה וויילס) מתקבל בכל סיבוב.",
+  "lobby.mode.none.frPreview":
+    "משחק חופשי בלי הגבלות — כל שם פרטי צרפתי תקין (עם או בלי אקסנטים) מתקבל בכל סיבוב.",
   "lobby.mode.custom.label": "מותאם אישית",
   "lobby.mode.custom.guestBadge": "מותאם אישית",
   "lobby.mode.custom.ilTier": "מאגר מותאם אישית",
   "lobby.mode.custom.usTier": "מאגר מותאם אישית (ארה״ב)",
+  "lobby.mode.custom.gbTier": "מאגר מותאם אישית (בריטניה)",
+  "lobby.mode.custom.frTier": "מאגר מותאם אישית (צרפת)",
   "lobby.mode.custom.ilPreview": "בחרו בדיוק אילו חוקים קלאסיים וחריפים ייכללו במאגר המשחק שלכם.",
   "lobby.mode.custom.usPreview":
     "בחרו בדיוק אילו חוקים קלאסיים וחריפים באנגלית ייכללו במאגר המשחק שלכם.",
+  "lobby.mode.custom.gbPreview":
+    "בחרו בדיוק אילו חוקים קלאסיים וחריפים לבריטניה ייכללו במאגר המשחק שלכם.",
+  "lobby.mode.custom.frPreview":
+    "בחרו בדיוק אילו חוקים קלאסיים וחריפים לצרפת ייכללו במאגר המשחק שלכם.",
   "lobby.customRuleOne": "חוק אחד",
   "lobby.customRuleOther": "חוקים",
   "lobby.customBadgeWithCount": "מותאם אישית ({countLabel})",

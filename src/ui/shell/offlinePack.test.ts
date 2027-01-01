@@ -422,6 +422,8 @@ describe("offlinePack background warming & readiness", () => {
     ).resolves.toEqual({
       IL: true,
       US: false,
+      GB: false,
+      FR: false,
     });
 
     // English requires deferredEn-abc.js -> not ready until deferredEn is warmed
@@ -430,6 +432,8 @@ describe("offlinePack background warming & readiness", () => {
     ).resolves.toEqual({
       IL: false,
       US: false,
+      GB: false,
+      FR: false,
     });
     buckets
       .get(LAZY_ASSETS_CACHE_NAME)
@@ -439,6 +443,8 @@ describe("offlinePack background warming & readiness", () => {
     ).resolves.toEqual({
       IL: true,
       US: false,
+      GB: false,
+      FR: false,
     });
 
     // Partial US cache: only JS chunk without .bin -> still false
@@ -471,6 +477,8 @@ describe("offlinePack background warming & readiness", () => {
     ).resolves.toEqual({
       IL: true,
       US: true,
+      GB: false,
+      FR: false,
     });
 
     // Without IL dataset cached, US can still be ready while IL is false (e.g. en + US visit)
@@ -480,6 +488,8 @@ describe("offlinePack background warming & readiness", () => {
     ).resolves.toEqual({
       IL: false,
       US: true,
+      GB: false,
+      FR: false,
     });
 
     // Empty US cache, but US dataset loaded in memory -> US true
@@ -493,6 +503,8 @@ describe("offlinePack background warming & readiness", () => {
     ).resolves.toEqual({
       IL: false,
       US: true,
+      GB: false,
+      FR: false,
     });
 
     // If cached manifest is missing, even loaded US returns false
@@ -508,6 +520,8 @@ describe("offlinePack background warming & readiness", () => {
     ).resolves.toEqual({
       IL: false,
       US: false,
+      GB: false,
+      FR: false,
     });
 
     __resetLoadedNamesDbForTests();
@@ -531,7 +545,7 @@ describe("offlinePack background warming & readiness", () => {
     );
     await expect(
       checkOfflinePackReadinessByCountry({ cacheStorage: throwingStorage }),
-    ).resolves.toEqual({ IL: false, US: false });
+    ).resolves.toEqual({ IL: false, US: false, GB: false, FR: false });
   });
 
   it("warms US dataset via idlePrefetch when online with Save-Data off and notifies onCountryDatasetReady", async () => {
@@ -629,7 +643,7 @@ describe("Home offline banner readiness copy (English & Hebrew)", () => {
           errorMessage: "",
           selectedCountry: "US",
           isOffline: true,
-          offlinePackReadiness: { IL: true, US: false },
+          offlinePackReadiness: { IL: true, US: false, GB: false, FR: false },
         },
         {
           onSoloQuickPlay: vi.fn(),
@@ -657,13 +671,13 @@ describe("Home offline banner readiness copy (English & Hebrew)", () => {
       // Focus the recovery button, then verify focus transfers cleanly when hiding it via readiness update
       switchBtn?.focus();
       expect(document.activeElement).toBe(switchBtn);
-      homeView.setOfflinePackReadiness({ IL: false, US: false });
+      homeView.setOfflinePackReadiness({ IL: false, US: false, GB: false, FR: false });
       expect(switchBtn?.hidden).toBe(true);
       expect(notice?.textContent).toContain(t("offPInc"));
       expect(document.activeElement).toBe(soloBtn);
 
       // Restore uncached US + cached IL, focus recovery button, and click to recover
-      homeView.setOfflinePackReadiness({ IL: true, US: false });
+      homeView.setOfflinePackReadiness({ IL: true, US: false, GB: false, FR: false });
       expect(switchBtn?.hidden).toBe(false);
       switchBtn?.focus();
       switchBtn?.click();

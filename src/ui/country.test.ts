@@ -196,7 +196,7 @@ describe("Country setting, validation, selectors, LTR input, and dynamic dataset
       expect(isValidRoomState(frozenLegacy)).toBe(true);
 
       // Invalid values rejected
-      for (const badCountry of ["FR", "UK", "", 123, null, {}]) {
+      for (const badCountry of ["DE", "UK", "", 123, null, {}]) {
         const badRoom = JSON.parse(JSON.stringify(ilRoom)) as Record<string, unknown>;
         (badRoom["settings"] as Record<string, unknown>)["country"] = badCountry;
         expect(isValidRoomState(badRoom)).toBe(false);
@@ -340,9 +340,10 @@ describe("Country setting, validation, selectors, LTR input, and dynamic dataset
         root.querySelector<HTMLButtonElement>("#btn-home-country-US")!.click();
         root.querySelector<HTMLButtonElement>("#btn-solo-quick-play")!.click();
         await vi.waitFor(() => {
-          expect(root.querySelector("#btn-lobby-country-US")?.getAttribute("aria-pressed")).toBe(
-            "true",
-          );
+          const usOption = root.querySelector("#btn-lobby-country-US");
+          expect(
+            usOption?.getAttribute("aria-selected") ?? usOption?.getAttribute("aria-pressed"),
+          ).toBe("true");
         });
       } finally {
         dispose();
@@ -376,8 +377,10 @@ describe("Country setting, validation, selectors, LTR input, and dynamic dataset
 
       const usBtn = root.querySelector<HTMLButtonElement>("#btn-lobby-country-US");
       const ilBtn = root.querySelector<HTMLButtonElement>("#btn-lobby-country-IL");
-      expect(ilBtn?.getAttribute("aria-pressed")).toBe("true");
-      expect(usBtn?.getAttribute("aria-pressed")).toBe("false");
+      const getSelectedAttr = (btn: HTMLButtonElement | null) =>
+        btn?.getAttribute("aria-selected") ?? btn?.getAttribute("aria-pressed");
+      expect(getSelectedAttr(ilBtn)).toBe("true");
+      expect(getSelectedAttr(usBtn)).toBe("false");
       assertCountryLabelA11y(ilBtn, "IL");
       assertCountryLabelA11y(usBtn, "US");
 
@@ -386,8 +389,8 @@ describe("Country setting, validation, selectors, LTR input, and dynamic dataset
 
       room.settings.country = "US";
       hostLobby.patch(room, "ready");
-      expect(ilBtn?.getAttribute("aria-pressed")).toBe("false");
-      expect(usBtn?.getAttribute("aria-pressed")).toBe("true");
+      expect(getSelectedAttr(ilBtn)).toBe("false");
+      expect(getSelectedAttr(usBtn)).toBe("true");
       hostLobby.dispose();
 
       // Guest view shows synced USA country badge
@@ -1618,15 +1621,14 @@ describe("Country setting, validation, selectors, LTR input, and dynamic dataset
     });
 
     it("ignores invalid or corrupted values in namesis_home_country_v1 and falls back to IL", () => {
-      for (const corrupted of ["FR", "", "us", "123"]) {
+      for (const corrupted of ["DE", "", "us", "123"]) {
         localStorage.setItem(HOME_COUNTRY_STORAGE_KEY, corrupted);
         window.history.replaceState({}, "", "/");
         const dispose = mountNamesisApp(root);
         try {
+          const ilOption = root.querySelector<HTMLButtonElement>("#btn-home-country-IL");
           expect(
-            root
-              .querySelector<HTMLButtonElement>("#btn-home-country-IL")
-              ?.getAttribute("aria-pressed"),
+            ilOption?.getAttribute("aria-selected") ?? ilOption?.getAttribute("aria-pressed"),
           ).toBe("true");
         } finally {
           dispose();

@@ -25817,10 +25817,9 @@ describe("Local custom rule presets & stateless ?preset= deep links", () => {
       const drawer = root.querySelector<HTMLElement>("#custom-rule-pool-drawer");
       expect(drawer).not.toBeNull();
       expect(drawer?.hidden).toBe(false);
+      const usLobbyOption = root.querySelector<HTMLButtonElement>("#btn-lobby-country-US");
       expect(
-        root
-          .querySelector<HTMLButtonElement>("#btn-lobby-country-US")
-          ?.getAttribute("aria-pressed"),
+        usLobbyOption?.getAttribute("aria-selected") ?? usLobbyOption?.getAttribute("aria-pressed"),
       ).toBe("true");
       const checkedRules = Array.from(
         drawer!.querySelectorAll<HTMLInputElement>('input[type="checkbox"]:checked'),

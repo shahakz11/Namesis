@@ -610,9 +610,35 @@ const US_NORMALIZER: CountryNormalizer = createLatinNormalizer({
   scriptLabels: { en: "English", he: "באנגלית" },
 });
 
+const GB_NORMALIZER: CountryNormalizer = createLatinNormalizer({
+  country: "GB",
+  canonicalMode: "nfc",
+  preserveSeparators: true,
+  allowedSeparators: DEFAULT_LATIN_SEPARATORS,
+  minLetters: MIN_NAME_LETTERS,
+  maxLetters: MAX_NAME_LENGTH,
+  maxRawLength: MAX_NAME_LENGTH,
+  foldNonNfdLetters: true,
+  scriptLabels: { en: "English", he: "באנגלית" },
+});
+
+const FR_NORMALIZER: CountryNormalizer = createLatinNormalizer({
+  country: "FR",
+  canonicalMode: "nfc",
+  preserveSeparators: true,
+  allowedSeparators: DEFAULT_LATIN_SEPARATORS,
+  minLetters: MIN_NAME_LETTERS,
+  maxLetters: MAX_NAME_LENGTH,
+  maxRawLength: MAX_NAME_LENGTH,
+  foldNonNfdLetters: true,
+  scriptLabels: { en: "French / Latin", he: "בצרפתית / לטינית" },
+});
+
 const COUNTRY_NORMALIZERS: Readonly<Record<CountryCode, CountryNormalizer>> = Object.freeze({
   IL: IL_NORMALIZER,
   US: US_NORMALIZER,
+  GB: GB_NORMALIZER,
+  FR: FR_NORMALIZER,
 });
 
 /**

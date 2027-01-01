@@ -126,11 +126,14 @@ test.describe("Solo vs Bots E2E against production bundle", () => {
     await page.clock.install({ time: FIXED_SOLO_TIME });
 
     await page.goto("/?lang=en");
-    await expect(page.locator("#btn-home-country-US")).toBeVisible();
+    const countryTrigger = page.locator("#btn-home-country-trigger");
+    await expect(countryTrigger).toBeVisible();
 
-    // Switch dataset country to US
+    // Switch dataset country to US via the compact 4-country picker
+    await countryTrigger.click();
+    await expect(page.locator("#btn-home-country-US")).toBeVisible();
     await page.locator("#btn-home-country-US").click();
-    await expect(page.locator("#btn-home-country-US")).toHaveAttribute("aria-pressed", "true");
+    await expect(countryTrigger).toHaveAttribute("data-home-country", "US");
 
     // Start Solo vs Bots in US mode
     await page.locator("#btn-solo-quick-play").click();

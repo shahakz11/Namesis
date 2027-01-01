@@ -444,47 +444,53 @@ export function createNameDatabase(
     if (fuzzyIndex) return fuzzyIndex;
     const next = new Map<string, IndexedEntry>();
     const toFuzzyKey = isHebrewFuzzy ? unifyFinalLetters : normalizer.toDedupeKey;
+    const preferHighestCount = !isHebrewFuzzy && fuzzyStrategy === "dedupe_key";
 
-    // Sparse base pass: only index keys whose fuzzy key differs (`unified !== key`)
-    // or keys that overwrite an earlier collision (`next.has(key)`),
-    // preserving exact last-key-wins semantics of a full scan.
-    if (baseEntries) {
-      for (const [key, entry] of baseEntries.entries()) {
-        const unified = toFuzzyKey(key);
-        if (unified !== key || next.has(key)) {
+    const upsert = (key: string, entry: IndexedEntry) => {
+      const unified = toFuzzyKey(key);
+      if (preferHighestCount) {
+        const existing = next.get(unified);
+        if (!existing || entry.count > existing.count) {
           next.set(unified, entry);
         }
+        return;
+      }
+      // Sparse base pass for Hebrew: only index keys whose fuzzy key differs (`unified !== key`)
+      // or keys that overwrite an earlier collision (`next.has(key)`),
+      // preserving exact last-key-wins semantics of a full scan.
+      if (unified !== key || next.has(key)) {
+        next.set(unified, entry);
+      }
+    };
+
+    if (baseEntries) {
+      for (const [key, entry] of baseEntries.entries()) {
+        upsert(key, entry);
       }
     } else if (sortedTable) {
       const { names, counts } = sortedTable;
       for (let i = 0; i < names.length; i += 1) {
         const key = names[i];
         if (key === undefined) continue;
-        const unified = toFuzzyKey(key);
-        if (unified !== key || next.has(key)) {
-          const count = counts[i];
-          if (count !== undefined) {
-            next.set(unified, {
-              canonical: key,
-              count,
-              source: "local_db",
-            });
-          }
+        const count = counts[i];
+        if (count !== undefined) {
+          upsert(key, {
+            canonical: key,
+            count,
+            source: "local_db",
+          });
         }
       }
     } else if (baseRecord) {
       const keys = ensureCachedKeys();
       for (const key of keys) {
-        const unified = toFuzzyKey(key);
-        if (unified !== key || next.has(key)) {
-          const count = baseRecord[key];
-          if (count !== undefined) {
-            next.set(unified, {
-              canonical: key,
-              count,
-              source: "local_db",
-            });
-          }
+        const count = baseRecord[key];
+        if (count !== undefined) {
+          upsert(key, {
+            canonical: key,
+            count,
+            source: "local_db",
+          });
         }
       }
     }

@@ -151,7 +151,7 @@ describe("Solo challenge URL encoding, validation & deep-link precedence", () =>
 
   it("rejects tampered, malformed, or out-of-range Solo challenge URLs", () => {
     expect(extractSoloChallengeFromUrl("?solo=BAD!&c=IL&r=5&m=classic&target=300")).toBeNull();
-    expect(extractSoloChallengeFromUrl("?solo=K7M4P2&c=FR&r=5&m=classic&target=300")).toBeNull();
+    expect(extractSoloChallengeFromUrl("?solo=K7M4P2&c=DE&r=5&m=classic&target=300")).toBeNull();
     expect(extractSoloChallengeFromUrl("?solo=K7M4P2&c=IL&r=4&m=classic&target=300")).toBeNull();
     expect(extractSoloChallengeFromUrl("?solo=K7M4P2&c=IL&r=5&m=custom&target=300")).toBeNull();
     expect(extractSoloChallengeFromUrl("?solo=K7M4P2&c=IL&r=5&m=classic&target=-10")).toBeNull();

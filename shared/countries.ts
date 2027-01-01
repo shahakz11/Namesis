@@ -7,7 +7,7 @@
  * Runtime-neutral ES2022 only: no DOM globals, no Node built-ins, no `src/` imports.
  */
 
-export const GAME_COUNTRIES = ["IL", "US"] as const;
+export const GAME_COUNTRIES = ["IL", "US", "GB", "FR"] as const;
 
 export type GameCountry = (typeof GAME_COUNTRIES)[number];
 
@@ -32,7 +32,7 @@ export interface SharedCountrySocialLabels {
 
 export interface SharedCountryConfig {
   readonly code: GameCountry;
-  readonly slug: "il" | "us";
+  readonly slug: "il" | "us" | "gb" | "fr";
   readonly defaultLocale: SharedCountryLocale;
   readonly dailyTimezone: string;
   readonly idlePrefetchEligible: boolean;
@@ -55,6 +55,20 @@ export const SHARED_COUNTRIES: Readonly<Record<GameCountry, SharedCountryConfig>
     dailyTimezone: "America/New_York",
     idlePrefetchEligible: true,
   },
+  GB: {
+    code: "GB",
+    slug: "gb",
+    defaultLocale: "en",
+    dailyTimezone: "Europe/London",
+    idlePrefetchEligible: false,
+  },
+  FR: {
+    code: "FR",
+    slug: "fr",
+    defaultLocale: "en",
+    dailyTimezone: "Europe/Paris",
+    idlePrefetchEligible: false,
+  },
 };
 
 const SHARED_COUNTRY_TIMEZONE_LABELS: Readonly<
@@ -67,6 +81,14 @@ const SHARED_COUNTRY_TIMEZONE_LABELS: Readonly<
   US: {
     he: "שעון החוף המזרחי (ארה״ב)",
     en: "ET (US Eastern)",
+  },
+  GB: {
+    he: "שעון בריטניה (GMT/BST)",
+    en: "UK Time (GMT/BST)",
+  },
+  FR: {
+    he: "שעון צרפת (CET/CEST)",
+    en: "France Time (CET/CEST)",
   },
 };
 
@@ -91,6 +113,26 @@ export const SHARED_COUNTRY_SOCIAL_LABELS: Readonly<
       "Real-time multiplayer party game powered by U.S. SSA baby name data. Pick the rarest real first name across 5 timed rounds — duplicate guesses score 0!",
     homeDescriptionHe:
       "משחק מסיבות בזמן אמת עם מאגר השמות הרשמי של ארה״ב (SSA) — בחרו את השם הפרטי הכי נדיר ונצחו את החברים!",
+  }),
+  GB: /*#__PURE__*/ Object.freeze({
+    en: "UK",
+    he: "בריטניה",
+    homeTitleEn: "Namesis — UK Rare Names Party Game",
+    homeTitleHe: "Namesis — משחק השמות הנדירים (מאגר בריטניה)",
+    homeDescriptionEn:
+      "Real-time multiplayer party game powered by UK ONS baby name data (England & Wales). Pick the rarest real first name across 5 timed rounds — duplicate guesses score 0!",
+    homeDescriptionHe:
+      "משחק מסיבות בזמן אמת עם מאגר השמות הרשמי של בריטניה (ONS) — בחרו את השם הפרטי הכי נדיר ונצחו את החברים!",
+  }),
+  FR: /*#__PURE__*/ Object.freeze({
+    en: "French",
+    he: "צרפת",
+    homeTitleEn: "Namesis — France Rare Names Party Game",
+    homeTitleHe: "Namesis — משחק השמות הנדירים (מאגר צרפת)",
+    homeDescriptionEn:
+      "Real-time multiplayer party game powered by France INSEE first name data. Pick the rarest real first name across 5 timed rounds — duplicate guesses score 0!",
+    homeDescriptionHe:
+      "משחק מסיבות בזמן אמת עם מאגר השמות הרשמי של צרפת (INSEE) — בחרו את השם הפרטי הכי נדיר ונצחו את החברים!",
   }),
 });
 

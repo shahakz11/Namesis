@@ -9,7 +9,9 @@
 import {
   type CountryCode,
   DEFAULT_COUNTRY_CODE,
+  foldLatinForMatching,
   normalizeEnglishName,
+  normalizeLatinName,
   unifyFinalLetters,
 } from "../engine/normalize.ts";
 import {
@@ -49,6 +51,7 @@ const SHARD_KEY_NORMALIZER_FNS: Readonly<
 > = Object.freeze({
   hebrew: (value: string) => unifyFinalLetters(value).replace(/-/g, " "),
   latin: (value: string) => normalizeEnglishName(value).toLowerCase(),
+  latin_nfc: (value: string) => foldLatinForMatching(normalizeLatinName(value)).replace(/-/g, " "),
 });
 
 /**

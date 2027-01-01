@@ -6207,7 +6207,7 @@ describe("network module", () => {
         "data:text/html,?daily=2026-03-15&c=IL&target=420",
         "?daily=2026-02-29&c=IL&target=420",
         "?daily=2026-13-01&c=IL&target=420",
-        "?daily=2026-03-15&c=FR&target=420",
+        "?daily=2026-03-15&c=DE&target=420",
         "?daily=2026-03-15&target=420",
         "?daily=2026-03-15&c=IL&target=-10",
         "?daily=2026-03-15&c=IL&target=12.5",
@@ -8116,13 +8116,13 @@ describe("network module", () => {
     });
 
     it("rejects invalid or corrupted country values safely without throwing", () => {
-      for (const bad of ["FR", "UK", "", "us", "il", "123", "null", "{}"]) {
+      for (const bad of ["DE", "UK", "", "us", "il", "123", "null", "{}"]) {
         window.localStorage.setItem(HOME_COUNTRY_STORAGE_KEY, bad);
         expect(loadHomeCountry()).toBeNull();
       }
 
       window.localStorage.removeItem(HOME_COUNTRY_STORAGE_KEY);
-      expect(saveHomeCountry("FR" as never)).toBe(false);
+      expect(saveHomeCountry("DE" as never)).toBe(false);
       expect(saveHomeCountry("" as never)).toBe(false);
       expect(window.localStorage.getItem(HOME_COUNTRY_STORAGE_KEY)).toBeNull();
     });

@@ -22,11 +22,7 @@ export const US_NAMES_DB_CACHE_NAME = getCountryDatasetCacheName("US");
 const DEFERRED_HE_CHUNK_PATTERN = /\/assets\/deferredHe-[^/]+\.js$/i;
 const DEFERRED_EN_CHUNK_PATTERN = /\/assets\/deferredEn-[^/]+\.js$/i;
 const IL_DATASET_MATCHERS = getCountryDatasetAssetMatchers(COUNTRY_DATASET_MANIFEST.IL);
-const US_DATASET_MATCHERS = getCountryDatasetAssetMatchers(COUNTRY_DATASET_MANIFEST.US);
 const IL_NAMES_DB_ASSET_PATTERN = IL_DATASET_MATCHERS.anyAssetPattern;
-const US_NAMES_DB_CHUNK_PATTERN = US_DATASET_MATCHERS.chunkPattern;
-const US_NAMES_DB_BINARY_PATTERN =
-  US_DATASET_MATCHERS.binaryPattern ?? US_DATASET_MATCHERS.chunkPattern;
 
 const WARM_BATCH_CONCURRENCY = 4;
 const SW_CONTROLLER_WAIT_TIMEOUT_MS = 2_000;
@@ -215,11 +211,11 @@ export async function purgeOutdatedOfflinePackCaches(
   return deleted;
 }
 
-function isUsDatasetLoadedInMemory(): boolean {
+function isDatasetLoadedInMemory(country: GameCountry): boolean {
   return Boolean(
-    getLoadedNamesDb("US") ||
-      getLoadedNamesTable("US") ||
-      databaseLoader.get()?.getLoadedNameDatabase("US"),
+    getLoadedNamesDb(country) ||
+      getLoadedNamesTable(country) ||
+      databaseLoader.get()?.getLoadedNameDatabase(country),
   );
 }
 
@@ -253,25 +249,37 @@ async function areUrlsCachedInWorkbox(
   }
 }
 
-async function isUsDatasetCachedInStorage(
+const EMPTY_OFFLINE_PACK_READINESS: OfflinePackReadinessByCountry = {
+  IL: false,
+  US: false,
+  GB: false,
+  FR: false,
+};
+
+async function isOnDemandDatasetCachedInStorage(
   cacheStorage: CacheStorage,
-  usCacheName: string,
+  country: GameCountry,
+  cacheNameOverride?: string,
 ): Promise<boolean> {
+  const cacheName = cacheNameOverride ?? getCountryDatasetCacheName(country);
+  const matchers = getCountryDatasetAssetMatchers(COUNTRY_DATASET_MANIFEST[country]);
+  const chunkPattern = matchers.chunkPattern;
+  const binaryPattern = matchers.binaryPattern ?? matchers.chunkPattern;
   try {
     const cacheNames = await cacheStorage.keys();
-    if (!cacheNames.includes(usCacheName)) {
+    if (!cacheNames.includes(cacheName)) {
       return false;
     }
-    const cache = await cacheStorage.open(usCacheName);
+    const cache = await cacheStorage.open(cacheName);
     const cachedRequests = await cache.keys();
     let hasChunk = false;
     let hasBinary = false;
     for (const req of cachedRequests) {
       const path = toPathname(req.url);
-      if (!hasChunk && US_NAMES_DB_CHUNK_PATTERN.test(path)) {
+      if (!hasChunk && chunkPattern.test(path)) {
         hasChunk = true;
       }
-      if (!hasBinary && US_NAMES_DB_BINARY_PATTERN.test(path)) {
+      if (!hasBinary && binaryPattern.test(path)) {
         hasBinary = true;
       }
       if (hasChunk && hasBinary) {
@@ -280,7 +288,7 @@ async function isUsDatasetCachedInStorage(
     }
     return false;
   } catch {
-    // benign-catch: treat unreadable US dataset cache as not yet ready
+    // benign-catch: treat unreadable dataset cache as not yet ready
     return false;
   }
 }
@@ -291,19 +299,19 @@ export async function checkOfflinePackReadinessByCountry(
   const cacheStorage =
     deps.cacheStorage === undefined ? getDefaultCacheStorage() : deps.cacheStorage;
   if (!cacheStorage) {
-    return { IL: false, US: false };
+    return EMPTY_OFFLINE_PACK_READINESS;
   }
   const manifestUrl = deps.manifestUrl ?? OFFLINE_PACK_MANIFEST_URL;
   const locale = deps.locale ?? getLocale();
   const manifest = await readCachedOfflinePackManifest(cacheStorage, manifestUrl);
   if (!manifest || manifest.urls.length === 0) {
-    return { IL: false, US: false };
+    return EMPTY_OFFLINE_PACK_READINESS;
   }
 
   const baseUrls = filterOfflinePackUrls(manifest.urls, { locale, country: "US" });
   const baseReady = baseUrls.length > 0 && (await areUrlsCachedInWorkbox(cacheStorage, baseUrls));
   if (!baseReady) {
-    return { IL: false, US: false };
+    return EMPTY_OFFLINE_PACK_READINESS;
   }
 
   const ilDatasetUrls = manifest.urls.filter((url) =>
@@ -311,12 +319,21 @@ export async function checkOfflinePackReadinessByCountry(
   );
   const ilReady = await areUrlsCachedInWorkbox(cacheStorage, ilDatasetUrls);
 
-  const checkUsInMemory = deps.isUsDatasetLoaded ?? isUsDatasetLoadedInMemory;
+  const checkUsInMemory = deps.isUsDatasetLoaded ?? (() => isDatasetLoadedInMemory("US"));
   const usCacheName = deps.usCacheName ?? US_NAMES_DB_CACHE_NAME;
-  const usReady =
-    checkUsInMemory() || (await isUsDatasetCachedInStorage(cacheStorage, usCacheName));
+  const [usReady, gbReady, frReady] = await Promise.all([
+    checkUsInMemory()
+      ? Promise.resolve(true)
+      : isOnDemandDatasetCachedInStorage(cacheStorage, "US", usCacheName),
+    isDatasetLoadedInMemory("GB")
+      ? Promise.resolve(true)
+      : isOnDemandDatasetCachedInStorage(cacheStorage, "GB"),
+    isDatasetLoadedInMemory("FR")
+      ? Promise.resolve(true)
+      : isOnDemandDatasetCachedInStorage(cacheStorage, "FR"),
+  ]);
 
-  return { IL: ilReady, US: usReady };
+  return { IL: ilReady, US: usReady, GB: gbReady, FR: frReady };
 }
 
 export async function checkOfflinePackReadiness(
@@ -344,11 +361,15 @@ export async function checkOfflinePackReadiness(
   if (!coreReady) return false;
   if (getCountryDescriptor(country).database.hasBundledOfflineCoreDataset) return true;
 
-  const checkUsInMemory = deps.isUsDatasetLoaded ?? isUsDatasetLoadedInMemory;
-  if (checkUsInMemory()) return true;
+  if (country === "US") {
+    const checkUsInMemory = deps.isUsDatasetLoaded ?? (() => isDatasetLoadedInMemory("US"));
+    if (checkUsInMemory()) return true;
+    const usCacheName = deps.usCacheName ?? US_NAMES_DB_CACHE_NAME;
+    return isOnDemandDatasetCachedInStorage(cacheStorage, "US", usCacheName);
+  }
 
-  const usCacheName = deps.usCacheName ?? US_NAMES_DB_CACHE_NAME;
-  return isUsDatasetCachedInStorage(cacheStorage, usCacheName);
+  if (isDatasetLoadedInMemory(country)) return true;
+  return isOnDemandDatasetCachedInStorage(cacheStorage, country);
 }
 
 export async function warmOfflinePack(

@@ -155,7 +155,7 @@ describe("server/socialPreview", () => {
         parseSocialQuery(new URLSearchParams("daily=2026-02-30&c=US&target=420")).daily,
       ).toBeNull();
       expect(
-        parseSocialQuery(new URLSearchParams("daily=2026-05-01&c=FR&target=420")).daily,
+        parseSocialQuery(new URLSearchParams("daily=2026-05-01&c=DE&target=420")).daily,
       ).toBeNull();
       expect(
         parseSocialQuery(new URLSearchParams("daily=2026-05-01&c=US&target=-1")).daily,
@@ -186,7 +186,7 @@ describe("server/socialPreview", () => {
         country: "IL",
         lang: "he",
       });
-      expect(parseSocialQuery(new URLSearchParams("country=GB&lang=fr"))).toMatchObject({
+      expect(parseSocialQuery(new URLSearchParams("country=DE&lang=fr"))).toMatchObject({
         country: null,
         lang: null,
       });
@@ -224,7 +224,7 @@ describe("server/socialPreview", () => {
       expect(parseSocialQuery(new URLSearchParams("preset=20000&c=US")).preset).toBeNull();
       expect(parseSocialQuery(new URLSearchParams("preset=zzzz&c=US")).preset).toBeNull();
       expect(parseSocialQuery(new URLSearchParams("preset=1f")).preset).toBeNull();
-      expect(parseSocialQuery(new URLSearchParams("preset=1f&c=FR")).preset).toBeNull();
+      expect(parseSocialQuery(new URLSearchParams("preset=1f&c=DE")).preset).toBeNull();
 
       for (const unsafe of ["<script>", '"><svg>', "O'Neil", "a\\b", "a`b", "bad\u0007name"]) {
         const params = new URLSearchParams({
@@ -544,7 +544,7 @@ describe("server/socialPreview", () => {
         "preset=0&c=US",
         "preset=20000&c=US",
         "preset=1f",
-        "preset=1f&c=FR",
+        "preset=1f&c=DE",
         "preset=1f&c=US&n=<script>alert(1)</script>",
       ]) {
         expect(rewriteSocialPreviewHtml(INDEX_HTML, new URLSearchParams(query))).toBe(INDEX_HTML);

@@ -370,8 +370,10 @@ describe("live-region contract guardrail & status announcer migrations", () => {
     );
     root.appendChild(lobby.element);
 
-    const usBtn = lobby.element.querySelector<HTMLButtonElement>("#btn-lobby-country-US")!;
-    usBtn.focus();
+    const countryFocusEl =
+      lobby.element.querySelector<HTMLButtonElement>("#btn-lobby-country-trigger") ??
+      lobby.element.querySelector<HTMLButtonElement>("#btn-lobby-country-US")!;
+    countryFocusEl.focus();
     const politeSpy = vi.spyOn(announcer, "announcePolite");
 
     // Simulate switching room country from IL to US (drops IL-only `no_yod_vav` -> 2 of 17)
@@ -402,7 +404,7 @@ describe("live-region contract guardrail & status announcer migrations", () => {
     expect(politeSpy).toHaveBeenCalledTimes(1);
     expect(politeSpy).toHaveBeenCalledWith(expectedNotice);
     expect(getPoliteText()).toBe(expectedNotice);
-    expect(document.activeElement).toBe(usBtn);
+    expect(document.activeElement).toBe(countryFocusEl);
 
     // Subsequent unrelated patch must not re-announce the same country switch notice
     lobby.patch(switchedRoom, "ready");

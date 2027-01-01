@@ -3,7 +3,12 @@
  * construction helpers shared by the IL and US constraint catalogs.
  */
 
-import { UNISEX_NAMES, USA_UNISEX_NAMES } from "@/data/unisexNames";
+import {
+  FR_UNISEX_NAMES,
+  UK_UNISEX_NAMES,
+  UNISEX_NAMES,
+  USA_UNISEX_NAMES,
+} from "@/data/unisexNames";
 import type { ConstraintDefinition, ConstraintId, CountryCode, UiLocale } from "@/types";
 import { getDefaultLocaleForGameCountry } from "../../../shared/countries";
 import {
@@ -26,14 +31,20 @@ const UNISEX_FUZZY_SET: ReadonlySet<string> = new Set<string>(
   Array.from(UNISEX_NAMES, (name) => unifyFinalLetters(normalizeHebrewName(name))),
 );
 
+function buildLatinUnisexSet(source: ReadonlySet<string>): ReadonlySet<string> {
+  return new Set<string>(
+    Array.from(source, (name) => foldLatinForMatching(normalizeLatinName(name))),
+  );
+}
+
 /**
- * Case-folded lowercase index of the SSA-derived US unisex names (1880-2025).
- * Used exclusively by the US `unisex` matcher during server-side scoring
+ * Case-folded lowercase indexes of the SSA (US), ONS (GB), and INSEE (FR) unisex names.
+ * Used exclusively by country `unisex` matchers during server-side scoring
  * and bot selection (never invoked by `validateLiveInput`).
  */
-const US_UNISEX_LOWER_SET: ReadonlySet<string> = new Set<string>(
-  Array.from(USA_UNISEX_NAMES, (name) => foldLatinForMatching(normalizeLatinName(name))),
-);
+const US_UNISEX_LOWER_SET: ReadonlySet<string> = buildLatinUnisexSet(USA_UNISEX_NAMES);
+const UK_UNISEX_LOWER_SET: ReadonlySet<string> = buildLatinUnisexSet(UK_UNISEX_NAMES);
+const FR_UNISEX_LOWER_SET: ReadonlySet<string> = buildLatinUnisexSet(FR_UNISEX_NAMES);
 
 /**
  * Precomputed, deduplicated candidate keys derived from `UNISEX_NAMES`
@@ -61,11 +72,23 @@ export function matchesIlUnisex(norm: string): boolean {
   return getFuzzyHebrewNameVariants(norm).some((variant) => UNISEX_FUZZY_SET.has(variant));
 }
 
-export function matchesUsUnisex(norm: string): boolean {
+function matchesLatinUnisexSet(norm: string, set: ReadonlySet<string>): boolean {
   const folded = foldLatinForMatching(norm);
-  if (US_UNISEX_LOWER_SET.has(folded)) return true;
+  if (set.has(folded)) return true;
   const compact = latinLettersOnly(norm);
-  return compact.length > 0 && US_UNISEX_LOWER_SET.has(compact);
+  return compact.length > 0 && set.has(compact);
+}
+
+export function matchesUsUnisex(norm: string): boolean {
+  return matchesLatinUnisexSet(norm, US_UNISEX_LOWER_SET);
+}
+
+export function matchesUkUnisex(norm: string): boolean {
+  return matchesLatinUnisexSet(norm, UK_UNISEX_LOWER_SET);
+}
+
+export function matchesFrUnisex(norm: string): boolean {
+  return matchesLatinUnisexSet(norm, FR_UNISEX_LOWER_SET);
 }
 
 function isSeparatorCode(code: number): boolean {

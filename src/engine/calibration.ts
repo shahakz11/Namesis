@@ -163,12 +163,68 @@ export const US_CALIBRATION: Readonly<CountryCalibration> = Object.freeze({
 });
 
 /**
+ * UK England & Wales ONS calibration profile (1996–2025 cumulative totals, 39,385 names, counts 3–190,333).
+ */
+const GB_CALIBRATION: Readonly<CountryCalibration> = Object.freeze({
+  country: "GB",
+  ultraRareThreshold: 15,
+  ultraRareBonusPoints: 20,
+  rarityTierThresholds: Object.freeze({
+    legendaryMaxExclusive: 100,
+    veryRareMaxExclusive: 500,
+    rareMaxExclusive: 2_500,
+    familiarMaxExclusive: 15_000,
+  }),
+  rarityPctMaxCount: 180_000,
+  botBucketThresholds: Object.freeze({
+    commonMinInclusive: 15_000,
+    mediumMinInclusive: 3_000,
+    uncommonMinInclusive: 500,
+  }),
+  bigBlunderThreshold: 10_000,
+  botPersonas: US_BOT_PERSONAS,
+  botSuffixPattern: /\s*\(Bot\)$/i,
+  fallbackGuess: "Jack",
+  locale: "en-GB",
+  collationLocale: "en",
+});
+
+/**
+ * France INSEE calibration profile (1900–2025 cumulative totals, 43,459 names, counts 5–2,256,975).
+ */
+const FR_CALIBRATION: Readonly<CountryCalibration> = Object.freeze({
+  country: "FR",
+  ultraRareThreshold: 30,
+  ultraRareBonusPoints: 20,
+  rarityTierThresholds: Object.freeze({
+    legendaryMaxExclusive: 300,
+    veryRareMaxExclusive: 1_500,
+    rareMaxExclusive: 10_000,
+    familiarMaxExclusive: 60_000,
+  }),
+  rarityPctMaxCount: 2_000_000,
+  botBucketThresholds: Object.freeze({
+    commonMinInclusive: 50_000,
+    mediumMinInclusive: 10_000,
+    uncommonMinInclusive: 1_500,
+  }),
+  bigBlunderThreshold: 30_000,
+  botPersonas: US_BOT_PERSONAS,
+  botSuffixPattern: /\s*\(Bot\)$/i,
+  fallbackGuess: "Marie",
+  locale: "fr-FR",
+  collationLocale: "fr",
+});
+
+/**
  * Static registry of per-country calibration profiles keyed by `CountryCode`.
  */
 export const COUNTRY_CALIBRATIONS: Readonly<Record<CountryCode, CountryCalibration>> =
   Object.freeze({
     IL: IL_CALIBRATION,
     US: US_CALIBRATION,
+    GB: GB_CALIBRATION,
+    FR: FR_CALIBRATION,
   });
 
 /**
