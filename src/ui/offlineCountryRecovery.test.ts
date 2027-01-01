@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { getCountryBootMeta } from "@/data/countryBootMeta";
 import { getCountryDatasetCacheName } from "@/data/countryDatasetManifest";
 import { __resetLoadedNamesDbForTests, registerLoadedNamesDb } from "@/data/namesStore";
 import { setLocale, t } from "@/i18n";
@@ -172,7 +173,7 @@ describe("app.ts per-country offline readiness refresh & one-tap IL recovery", (
 
       // Initially on IL with complete IL pack -> ready banner, recovery button hidden
       let notice = root.querySelector<HTMLElement>("#home-party-offline-notice");
-      let switchBtn = root.querySelector<HTMLButtonElement>("#btn-home-offline-switch-il");
+      let switchBtn = root.querySelector<HTMLButtonElement>("#btn-home-offline-switch-country");
       expect(notice?.hidden).toBe(false);
       expect(notice?.dataset.offlinePackReady).toBe("true");
       expect(notice?.textContent).toContain(t("offP"));
@@ -185,13 +186,21 @@ describe("app.ts per-country offline readiness refresh & one-tap IL recovery", (
       await flushAsync();
 
       notice = root.querySelector<HTMLElement>("#home-party-offline-notice");
-      switchBtn = root.querySelector<HTMLButtonElement>("#btn-home-offline-switch-il");
+      switchBtn = root.querySelector<HTMLButtonElement>("#btn-home-offline-switch-country");
       expect(notice?.hidden).toBe(false);
       expect(notice?.dataset.offlinePackReady).toBe("false");
-      expect(notice?.textContent).toContain(t("offPUsInc"));
+      expect(notice?.textContent).toContain(
+        t("offPC", {
+          country: getCountryBootMeta("US").bootCopy.en.short,
+          fallback: getCountryBootMeta("IL").bootCopy.en.short,
+        }),
+      );
       expect(notice?.textContent).not.toContain(t("offP"));
       expect(switchBtn?.hidden).toBe(false);
-      expect(switchBtn?.textContent).toContain(t("offPSwitchIl"));
+      expect(switchBtn?.dataset.fallbackCountry).toBe("IL");
+      expect(switchBtn?.textContent).toContain(
+        t("offPS", { fallback: getCountryBootMeta("IL").bootCopy.en.short }),
+      );
 
       // Solo button remains enabled (never permanently disabled)
       const soloBtn = root.querySelector<HTMLButtonElement>("#btn-solo-quick-play");
@@ -206,7 +215,7 @@ describe("app.ts per-country offline readiness refresh & one-tap IL recovery", (
         "true",
       );
       notice = root.querySelector<HTMLElement>("#home-party-offline-notice");
-      switchBtn = root.querySelector<HTMLButtonElement>("#btn-home-offline-switch-il");
+      switchBtn = root.querySelector<HTMLButtonElement>("#btn-home-offline-switch-country");
       expect(notice?.dataset.offlinePackReady).toBe("true");
       expect(notice?.textContent).toContain(t("offP"));
       expect(switchBtn?.hidden).toBe(true);
@@ -238,7 +247,7 @@ describe("app.ts per-country offline readiness refresh & one-tap IL recovery", (
       await flushAsync();
 
       const notice = root.querySelector<HTMLElement>("#home-party-offline-notice");
-      const switchBtn = root.querySelector<HTMLButtonElement>("#btn-home-offline-switch-il");
+      const switchBtn = root.querySelector<HTMLButtonElement>("#btn-home-offline-switch-country");
       expect(notice?.dataset.offlinePackReady).toBe("true");
       expect(notice?.textContent).toContain(t("offP"));
       expect(switchBtn?.hidden).toBe(true);
@@ -284,7 +293,7 @@ describe("app.ts per-country offline readiness refresh & one-tap IL recovery", (
       await flushMicrotasks();
 
       const notice = root.querySelector<HTMLElement>("#home-party-offline-notice");
-      const switchBtn = root.querySelector<HTMLButtonElement>("#btn-home-offline-switch-il");
+      const switchBtn = root.querySelector<HTMLButtonElement>("#btn-home-offline-switch-country");
       expect(notice?.hidden).toBe(false);
       expect(notice?.dataset.offlinePackReady).toBe("true");
       expect(notice?.textContent).toContain(t("offP"));
@@ -292,6 +301,128 @@ describe("app.ts per-country offline readiness refresh & one-tap IL recovery", (
     } finally {
       dispose();
       vi.useRealTimers();
+    }
+  });
+
+  it("warms GB and FR datasets on selection and online reconnect so going offline shows them ready", async () => {
+    for (const country of ["GB", "FR"] as const) {
+      vi.useFakeTimers();
+      __resetLoadedNamesDbForTests();
+      const { storage, buckets } = createFakeCacheStorage();
+      seedCompleteIlPack(buckets);
+      Object.defineProperty(globalThis, "caches", { configurable: true, value: storage });
+      setNavigatorOnLine(false);
+
+      const loadSpy = vi.fn(async () => {
+        registerLoadedNamesDb(country, { Alice: 1000 });
+        return {} as never;
+      });
+      vi.spyOn(databaseLoader, "get").mockReturnValue({
+        loadNameDatabaseForCountry: loadSpy,
+        getLoadedNameDatabase: () => null,
+      } as never);
+
+      const root = document.createElement("div");
+      document.body.appendChild(root);
+      const dispose = mountNamesisApp(root);
+
+      try {
+        await vi.advanceTimersByTimeAsync(0);
+        await flushMicrotasks(24);
+        root.querySelector<HTMLButtonElement>(`#btn-home-country-${country}`)?.click();
+        await vi.advanceTimersByTimeAsync(0);
+        await flushMicrotasks(24);
+
+        // While offline, no dataset prefetch runs and banner offers IL fallback with country's own name
+        expect(loadSpy).not.toHaveBeenCalled();
+        let notice = root.querySelector<HTMLElement>("#home-party-offline-notice");
+        expect(notice?.dataset.offlinePackReady).toBe("false");
+        expect(notice?.textContent).toContain(getCountryBootMeta(country).bootCopy.en.short);
+        expect(notice?.textContent).not.toContain("U.S.");
+
+        // Reconnect online -> idle dataset prefetch runs for GB/FR
+        setNavigatorOnLine(true);
+        window.dispatchEvent(new Event("online"));
+        await vi.advanceTimersByTimeAsync(3000);
+        await flushMicrotasks();
+
+        expect(loadSpy).toHaveBeenCalledWith(country);
+
+        // Going offline again -> GB/FR is now ready
+        setNavigatorOnLine(false);
+        window.dispatchEvent(new Event("offline"));
+        await flushMicrotasks();
+
+        notice = root.querySelector<HTMLElement>("#home-party-offline-notice");
+        const switchBtn = root.querySelector<HTMLButtonElement>("#btn-home-offline-switch-country");
+        expect(notice?.dataset.offlinePackReady).toBe("true");
+        expect(notice?.textContent).toContain(t("offP"));
+        expect(switchBtn?.hidden).toBe(true);
+      } finally {
+        dispose();
+        root.remove();
+        vi.restoreAllMocks();
+        vi.useRealTimers();
+      }
+    }
+  });
+
+  it("recovers from uncached GB or FR to cached US when IL is uncached in both English and Hebrew", async () => {
+    for (const locale of ["en", "he"] as const) {
+      await setLocale(locale, { persist: false });
+      for (const country of ["GB", "FR"] as const) {
+        const { storage, buckets } = createFakeCacheStorage();
+        seedCompleteIlPack(buckets);
+        // Remove IL dataset cache and add complete US dataset cache
+        buckets.delete(getCountryDatasetCacheName("IL"));
+        buckets.set(
+          US_NAMES_DB_CACHE_NAME,
+          new Map([
+            ["/assets/names-db-us-abc123.js", new Response("export {}", { status: 200 })],
+            ["/assets/names-db-us-def456.bin", new Response("bin", { status: 200 })],
+          ]),
+        );
+        Object.defineProperty(globalThis, "caches", { configurable: true, value: storage });
+        setNavigatorOnLine(false);
+
+        const root = document.createElement("div");
+        document.body.appendChild(root);
+        const dispose = mountNamesisApp(root);
+
+        try {
+          await flushAsync();
+          root.querySelector<HTMLButtonElement>(`#btn-home-country-${country}`)?.click();
+          await flushAsync();
+
+          const activeLabel = getCountryBootMeta(country).bootCopy[locale].short;
+          const usLabel = getCountryBootMeta("US").bootCopy[locale].short;
+          let notice = root.querySelector<HTMLElement>("#home-party-offline-notice");
+          let switchBtn = root.querySelector<HTMLButtonElement>("#btn-home-offline-switch-country");
+          expect(notice?.dataset.offlinePackReady).toBe("false");
+          expect(notice?.textContent).toContain(
+            t("offPC", { country: activeLabel, fallback: usLabel }),
+          );
+          expect(switchBtn?.hidden).toBe(false);
+          expect(switchBtn?.dataset.fallbackCountry).toBe("US");
+          expect(switchBtn?.textContent).toContain(t("offPS", { fallback: usLabel }));
+
+          switchBtn?.click();
+          await flushAsync();
+
+          const usBtn = root.querySelector<HTMLButtonElement>("#btn-home-country-US");
+          expect(usBtn?.getAttribute("aria-selected") ?? usBtn?.getAttribute("aria-pressed")).toBe(
+            "true",
+          );
+          notice = root.querySelector<HTMLElement>("#home-party-offline-notice");
+          switchBtn = root.querySelector<HTMLButtonElement>("#btn-home-offline-switch-country");
+          expect(notice?.dataset.offlinePackReady).toBe("true");
+          expect(notice?.textContent).toContain(t("offP"));
+          expect(switchBtn?.hidden).toBe(true);
+        } finally {
+          dispose();
+          root.remove();
+        }
+      }
     }
   });
 });

@@ -60,14 +60,14 @@ export const SHARED_COUNTRIES: Readonly<Record<GameCountry, SharedCountryConfig>
     slug: "gb",
     defaultLocale: "en",
     dailyTimezone: "Europe/London",
-    idlePrefetchEligible: false,
+    idlePrefetchEligible: true,
   },
   FR: {
     code: "FR",
     slug: "fr",
     defaultLocale: "en",
     dailyTimezone: "Europe/Paris",
-    idlePrefetchEligible: false,
+    idlePrefetchEligible: true,
   },
 };
 

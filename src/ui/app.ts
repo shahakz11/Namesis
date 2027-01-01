@@ -47,6 +47,7 @@ import {
   type DailyChallengeDeepLink,
   DEFAULT_COUNTRY_CODE,
   DEFAULT_PLAYER_AVATAR,
+  GAME_COUNTRIES,
   type GameCountry,
   isValidAvatarColor,
   isValidAvatarEmoji,
@@ -298,12 +299,9 @@ export function mountNamesisApp(
     toastController.dismissToastByTag(SW_UPDATE_TOAST_TAG);
   };
 
-  let offlinePackReadiness: OfflinePackReadinessByCountry = {
-    IL: false,
-    US: false,
-    GB: false,
-    FR: false,
-  };
+  let offlinePackReadiness: OfflinePackReadinessByCountry = Object.fromEntries(
+    GAME_COUNTRIES.map((code) => [code, false]),
+  ) as OfflinePackReadinessByCountry;
   let offlinePackReadinessSeq = 0;
 
   const setOfflinePackReadiness = (readiness: OfflinePackReadinessByCountry): void => {

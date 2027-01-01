@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { getCountryBootMeta } from "@/data/countryBootMeta";
 import { getCountryDatasetCacheName } from "@/data/countryDatasetManifest";
 import { __resetLoadedNamesDbForTests, registerLoadedNamesDb } from "@/data/namesStore";
 import { setLocale, t } from "@/i18n";
@@ -527,6 +528,97 @@ describe("offlinePack background warming & readiness", () => {
     __resetLoadedNamesDbForTests();
   });
 
+  it("checks Workbox cache readiness and generic overrides for GB and FR datasets", async () => {
+    const { storage, buckets } = createFakeCacheStorage();
+    const gbCacheName = getCountryDatasetCacheName("GB");
+    const frCacheName = getCountryDatasetCacheName("FR");
+    const manifest = {
+      version: 1,
+      urls: [
+        "/assets/sessionController-abc.js",
+        "/assets/deferredHe-abc.js",
+        "/assets/deferredEn-abc.js",
+        "/assets/names-db-abc.js",
+        "/assets/names-db-il-abc.bin",
+      ],
+    };
+    buckets.set(
+      MANIFEST_CACHE_NAME,
+      new Map([
+        [
+          OFFLINE_PACK_MANIFEST_URL,
+          new Response(JSON.stringify(manifest), {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          }),
+        ],
+      ]),
+    );
+    buckets.set(
+      LAZY_ASSETS_CACHE_NAME,
+      new Map([
+        ["/assets/sessionController-abc.js", new Response("ok", { status: 200 })],
+        ["/assets/deferredEn-abc.js", new Response("ok", { status: 200 })],
+      ]),
+    );
+    __resetLoadedNamesDbForTests();
+
+    // Partial GB cache (chunk only) -> false
+    buckets.set(
+      gbCacheName,
+      new Map([["/assets/names-db-gb-chunk1.js", new Response("export {}", { status: 200 })]]),
+    );
+    await expect(
+      checkOfflinePackReadiness("GB", { cacheStorage: storage, locale: "en" }),
+    ).resolves.toBe(false);
+
+    // Complete GB cache (chunk + binary) -> true; FR still false
+    buckets
+      .get(gbCacheName)
+      ?.set("/assets/names-db-gb-data1.bin", new Response("bin", { status: 200 }));
+    await expect(
+      checkOfflinePackReadinessByCountry({ cacheStorage: storage, locale: "en" }),
+    ).resolves.toEqual({ IL: false, US: false, GB: true, FR: false });
+
+    // Custom per-country cache name override for FR + in-memory override for US
+    buckets.set(
+      "custom-fr-cache",
+      new Map([
+        ["/assets/names-db-fr-chunk1.js", new Response("export {}", { status: 200 })],
+        ["/assets/names-db-fr-data1.bin", new Response("bin", { status: 200 })],
+      ]),
+    );
+    await expect(
+      checkOfflinePackReadiness("FR", {
+        cacheStorage: storage,
+        locale: "en",
+        countryCacheNames: { FR: "custom-fr-cache" },
+      }),
+    ).resolves.toBe(true);
+    await expect(
+      checkOfflinePackReadinessByCountry({
+        cacheStorage: storage,
+        locale: "en",
+        countryCacheNames: { FR: "custom-fr-cache" },
+        isCountryDatasetLoaded: (code) => code === "US",
+      }),
+    ).resolves.toEqual({ IL: false, US: true, GB: true, FR: true });
+
+    // Standard FR Workbox cache (chunk + binary)
+    buckets.set(
+      frCacheName,
+      new Map([
+        ["/assets/names-db-fr-chunk1.js", new Response("export {}", { status: 200 })],
+        ["/assets/names-db-fr-data1.bin", new Response("bin", { status: 200 })],
+      ]),
+    );
+    await expect(
+      checkOfflinePackReadiness("FR", { cacheStorage: storage, locale: "en" }),
+    ).resolves.toBe(true);
+
+    __resetLoadedNamesDbForTests();
+  });
+
   it("falls back safely to false when CacheStorage inspection throws", async () => {
     const throwingStorage = {
       keys: async () => {
@@ -548,36 +640,38 @@ describe("offlinePack background warming & readiness", () => {
     ).resolves.toEqual({ IL: false, US: false, GB: false, FR: false });
   });
 
-  it("warms US dataset via idlePrefetch when online with Save-Data off and notifies onCountryDatasetReady", async () => {
+  it("warms US, GB, and FR datasets via idlePrefetch when online with Save-Data off and notifies onCountryDatasetReady", async () => {
     vi.useFakeTimers();
     __resetLoadedNamesDbForTests();
-    const loadUsSpy = vi.fn(async () => ({}) as never);
+    const loadSpy = vi.fn(async () => ({}) as never);
     const onCountryDatasetReady = vi.fn();
     vi.spyOn(databaseLoader, "get").mockReturnValue({
-      loadNameDatabaseForCountry: loadUsSpy,
+      loadNameDatabaseForCountry: loadSpy,
       getLoadedNameDatabase: () => null,
     } as never);
 
-    const ctrl = createIdlePrefetchController({
-      isDisposed: () => false,
-      getSelectedHomeCountry: () => "US",
-      isOnline: () => true,
-      onCountryDatasetReady,
-    });
+    for (const country of ["US", "GB", "FR"] as const) {
+      expect(getCountryBootMeta(country).prefetch).toBe(true);
+      const ctrl = createIdlePrefetchController({
+        isDisposed: () => false,
+        getSelectedHomeCountry: () => country,
+        isOnline: () => true,
+        onCountryDatasetReady,
+      });
 
-    try {
-      ctrl.scheduleCountryDatasetIdlePrefetch("US");
-      await vi.advanceTimersByTimeAsync(3000);
-      await Promise.resolve();
+      try {
+        ctrl.scheduleCountryDatasetIdlePrefetch(country);
+        await vi.advanceTimersByTimeAsync(3000);
+        await Promise.resolve();
 
-      expect(loadUsSpy).toHaveBeenCalledTimes(1);
-      expect(loadUsSpy).toHaveBeenCalledWith("US");
-      expect(onCountryDatasetReady).toHaveBeenCalledTimes(1);
-      expect(onCountryDatasetReady).toHaveBeenCalledWith("US");
-    } finally {
-      ctrl.dispose();
-      vi.useRealTimers();
+        expect(loadSpy).toHaveBeenCalledWith(country);
+        expect(onCountryDatasetReady).toHaveBeenCalledWith(country);
+      } finally {
+        ctrl.dispose();
+      }
     }
+
+    vi.useRealTimers();
   });
 });
 
@@ -630,7 +724,7 @@ describe("Home offline banner readiness copy (English & Hebrew)", () => {
     }
   });
 
-  it("renders US-specific uncached notice with one-tap IL recovery button and preserves focus in Hebrew and English", async () => {
+  it("renders country-specific uncached notice with one-tap fallback recovery button and preserves focus in Hebrew and English", async () => {
     for (const locale of ["he", "en"] as const) {
       await setLocale(locale, { persist: false });
       const onCountryChange = vi.fn();
@@ -657,15 +751,18 @@ describe("Home offline banner readiness copy (English & Hebrew)", () => {
 
       const notice = homeView.element.querySelector<HTMLElement>("#home-party-offline-notice");
       const switchBtn = homeView.element.querySelector<HTMLButtonElement>(
-        "#btn-home-offline-switch-il",
+        "#btn-home-offline-switch-country",
       );
       const soloBtn = homeView.element.querySelector<HTMLButtonElement>("#btn-solo-quick-play");
 
+      const usLabel = getCountryBootMeta("US").bootCopy[locale].short;
+      const ilLabel = getCountryBootMeta("IL").bootCopy[locale].short;
       expect(notice?.hidden).toBe(false);
       expect(notice?.dataset.offlinePackReady).toBe("false");
-      expect(notice?.textContent).toContain(t("offPUsInc"));
+      expect(notice?.textContent).toContain(t("offPC", { country: usLabel, fallback: ilLabel }));
       expect(switchBtn?.hidden).toBe(false);
-      expect(switchBtn?.textContent).toContain(t("offPSwitchIl"));
+      expect(switchBtn?.dataset.fallbackCountry).toBe("IL");
+      expect(switchBtn?.textContent).toContain(t("offPS", { fallback: ilLabel }));
       expect(soloBtn?.disabled).toBe(false);
 
       // Focus the recovery button, then verify focus transfers cleanly when hiding it via readiness update
@@ -690,6 +787,59 @@ describe("Home offline banner readiness copy (English & Hebrew)", () => {
 
       homeView.dispose?.();
       homeView.element.remove();
+    }
+  });
+
+  it("renders parameterized GB and FR offline copy and supports non-IL cached fallback (US) in English and Hebrew", async () => {
+    for (const locale of ["he", "en"] as const) {
+      await setLocale(locale, { persist: false });
+      for (const activeCountry of ["GB", "FR"] as const) {
+        const onCountryChange = vi.fn();
+        const homeView = createHomeScreen(
+          {
+            initialRoomCode: "",
+            initialNickname: "",
+            isDeepLinked: false,
+            isJoining: false,
+            errorMessage: "",
+            selectedCountry: activeCountry,
+            isOffline: true,
+            offlinePackReadiness: { IL: false, US: true, GB: false, FR: false },
+          },
+          {
+            onSoloQuickPlay: vi.fn(),
+            onCreateHostRoom: vi.fn(),
+            onCountryChange,
+            onJoinRoom: vi.fn(),
+            onClearDeepLink: vi.fn(),
+          },
+        );
+        document.body.appendChild(homeView.element);
+
+        const notice = homeView.element.querySelector<HTMLElement>("#home-party-offline-notice");
+        const switchBtn = homeView.element.querySelector<HTMLButtonElement>(
+          "#btn-home-offline-switch-country",
+        );
+
+        const activeLabel = getCountryBootMeta(activeCountry).bootCopy[locale].short;
+        const usLabel = getCountryBootMeta("US").bootCopy[locale].short;
+        expect(notice?.textContent).toContain(activeLabel);
+        expect(notice?.textContent).toContain(
+          t("offPC", { country: activeLabel, fallback: usLabel }),
+        );
+        expect(switchBtn?.hidden).toBe(false);
+        expect(switchBtn?.dataset.fallbackCountry).toBe("US");
+        expect(switchBtn?.textContent).toContain(t("offPS", { fallback: usLabel }));
+
+        switchBtn?.click();
+        expect(onCountryChange).toHaveBeenCalledWith("US");
+        expect(notice?.dataset.offlinePackReady).toBe("true");
+        expect(notice?.textContent).toContain(t("offP"));
+        expect(switchBtn?.hidden).toBe(true);
+
+        homeView.dispose?.();
+        homeView.element.remove();
+      }
     }
   });
 });
