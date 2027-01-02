@@ -1,7 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { getCountryDescriptor } from "@/data/countryRegistry";
 import type { NameInsights } from "@/data/nameInsights";
 import { getDailyDateKey } from "@/engine/dailyDate";
 import { createNameDatabase, type NameDatabase } from "@/engine/database";
+import { foldLatinForMatching, getCountryNormalizer, unifyFinalLetters } from "@/engine/normalize";
 import {
   ensureDeferredEnglishCatalog,
   ensureDeferredHebrewCatalog,
@@ -18,6 +20,7 @@ import { getActiveAnnouncerElement } from "./announcer";
 import { mountNamesisApp } from "./app";
 import { openDailySummaryModal } from "./modals/dailySummaryModal";
 import { openNameExplorerModal, searchNameDatabaseSuggestions } from "./modals/nameExplorerModal";
+import * as nameExplorerSearch from "./modals/nameExplorerSearch";
 
 vi.mock("qrcode", () => ({
   default: { toDataURL: vi.fn().mockResolvedValue("data:image/png;base64,mock") },
@@ -261,6 +264,145 @@ describe("searchNameDatabaseSuggestions", () => {
 
     const gbAmelia = searchNameDatabaseSuggestions(MOCK_GB_DB, "amelia r");
     expect(gbAmelia.map((s) => s.name)).toEqual(["Amelia-Rose"]);
+  });
+
+  it("matches baseline linear-scan + full-sort ranking across all 8 countries and tie-breaking edge cases", () => {
+    const referenceLinearSearch = (
+      db: NameDatabase,
+      rawQuery: string,
+      limit = 8,
+    ): Array<{ name: string; count: number }> => {
+      if (limit <= 0) return [];
+      const trimmed = rawQuery.trim();
+      if (!trimmed) return [...nameExplorerSearch.getTopSuggestionsForDatabase(db, limit)];
+
+      const results: Array<{ name: string; count: number }> = [];
+      const seen = new Set<string>();
+      const exact = db.lookup(trimmed);
+      if (exact.found && exact.count > 0 && exact.canonical) {
+        results.push({ name: exact.canonical, count: exact.count });
+        seen.add(exact.canonical);
+      }
+
+      const normalizer = getCountryNormalizer(db.country);
+      const queryBase = normalizer.normalize(trimmed) || trimmed;
+      const fuzzyStrategy = getCountryDescriptor(db.country).database.fuzzyStrategy;
+      const useHebrew = fuzzyStrategy === "hebrew_final_letters";
+      const useDedupe = fuzzyStrategy === "dedupe_key";
+      const lowerPrefix = useHebrew || useDedupe ? "" : queryBase.toLowerCase();
+      const hebrewPrefix = useHebrew ? unifyFinalLetters(queryBase) : "";
+      const dedupePrefix = useDedupe ? foldLatinForMatching(queryBase).replace(/[\s-]+/g, " ") : "";
+
+      const keys = db.getAllKeys();
+      const counts = db.getAllCounts?.();
+      const matches: Array<{ name: string; count: number }> = [];
+      for (let i = 0; i < keys.length; i += 1) {
+        const key = keys[i];
+        if (!key || seen.has(key)) continue;
+        let ok = false;
+        if (useHebrew) {
+          ok =
+            (queryBase.length > 0 && key.startsWith(queryBase)) ||
+            (hebrewPrefix.length > 0 && unifyFinalLetters(key).startsWith(hebrewPrefix));
+        } else if (useDedupe) {
+          ok =
+            dedupePrefix.length > 0 &&
+            foldLatinForMatching(key)
+              .replace(/[\s-]+/g, " ")
+              .startsWith(dedupePrefix);
+        } else {
+          ok = lowerPrefix.length > 0 && key.toLowerCase().startsWith(lowerPrefix);
+        }
+        if (!ok) continue;
+        const count = counts ? (counts[i] ?? 0) : (db.getCountForKey(key) ?? 0);
+        if (count <= 0) continue;
+        matches.push({ name: key, count });
+      }
+      matches.sort((a, b) => b.count - a.count || a.name.localeCompare(b.name));
+      return [...results, ...matches.slice(0, Math.max(0, limit - results.length))];
+    };
+
+    const cases: Array<{ country: GameCountry; queries: readonly string[] }> = [
+      { country: "IL", queries: ["נ", "נו", "נועמ", "דניאל", "אב", "zzz"] },
+      { country: "US", queries: ["n", "no", "noam", "ol", "li", "123"] },
+      { country: "GB", queries: ["l", "lily", "lily r", "amelia r", "e"] },
+      { country: "FR", queries: ["c", "cel", "franc", "élo", "laet", "jean l", "marie"] },
+      { country: "CA", queries: ["w", "ch", "ze"] },
+      { country: "IE", queries: ["j", "s", "croi", "siob"] },
+      { country: "CH", queries: ["m", "jur", "ang", "ambj"] },
+      { country: "AT", queries: ["m", "l", "ren", "cac"] },
+    ];
+
+    for (const { country, queries } of cases) {
+      const db = MOCK_DBS[country];
+      for (const query of queries) {
+        for (const limit of [0, 1, 3, 8]) {
+          expect(searchNameDatabaseSuggestions(db, query, limit)).toEqual(
+            referenceLinearSearch(db, query, limit),
+          );
+        }
+      }
+    }
+
+    // Equal-count tie-breaking by localeCompare ascending and zero-count filtering
+    const tieDb = createNameDatabase(
+      {
+        Alpha: 100,
+        Amber: 100,
+        Aaron: 100,
+        Avery: 100,
+        Adam: 200,
+        Aria: 0,
+      },
+      { country: "US" },
+    );
+    expect(searchNameDatabaseSuggestions(tieDb, "a", 3)).toEqual([
+      { name: "Adam", count: 200 },
+      { name: "Aaron", count: 100 },
+      { name: "Alpha", count: 100 },
+    ]);
+  });
+
+  it("handles unsorted and mixed-case custom NameDatabase instances accurately without assuming NFCB sort order", () => {
+    const unsortedUsDb = createNameDatabase(
+      {
+        Zoe: 500,
+        Noah: 900,
+        Aaron: 700,
+        Nora: 850,
+        noam: 600,
+        McDonald: 400,
+        Nolan: 850,
+      },
+      { country: "US", preNormalized: true },
+    );
+    expect(searchNameDatabaseSuggestions(unsortedUsDb, "no")).toEqual([
+      { name: "Noah", count: 900 },
+      { name: "Nolan", count: 850 },
+      { name: "Nora", count: 850 },
+      { name: "noam", count: 600 },
+    ]);
+    expect(searchNameDatabaseSuggestions(unsortedUsDb, "mcd")).toEqual([
+      { name: "McDonald", count: 400 },
+    ]);
+
+    // Sorted parallel-array US table with Title-Case ASCII keys uses O(log N) binary search
+    const sortedUsTable = {
+      names: Object.freeze(["Aaron", "Adam", "Alan", "Alex", "Alice", "Noah", "Nora"]),
+      counts: new Uint32Array([100, 300, 200, 300, 50, 900, 400]),
+    };
+    const sortedUsDb = createNameDatabase(sortedUsTable, { country: "US", preNormalized: true });
+    expect(searchNameDatabaseSuggestions(sortedUsDb, "a", 3)).toEqual([
+      { name: "Adam", count: 300 },
+      { name: "Alex", count: 300 },
+      { name: "Alan", count: 200 },
+    ]);
+    expect(searchNameDatabaseSuggestions(sortedUsDb, "al")).toEqual([
+      { name: "Alex", count: 300 },
+      { name: "Alan", count: 200 },
+      { name: "Alice", count: 50 },
+    ]);
+    expect(searchNameDatabaseSuggestions(sortedUsDb, "123")).toEqual([]);
   });
 });
 
@@ -777,6 +919,106 @@ describe("Name Explorer modal", () => {
     const cancelEvent = new Event("cancel", { cancelable: true });
     handle.element.dispatchEvent(cancelEvent);
     expect(root.querySelector("#name-explorer-modal")).toBeNull();
+  });
+
+  it("invokes searchNameDatabaseSuggestions only once on Enter when the query already matches the top suggestion or has zero matches", async () => {
+    await setLocale("en");
+    const handle = openNameExplorerModal(root, {
+      country: "US",
+      loadDatabase: async (country) => MOCK_DBS[country],
+      insightsLoader: async () => null,
+    });
+    await flushMicrotasks();
+
+    const searchInput = handle.element.querySelector<HTMLInputElement>(
+      "#inp-name-explorer-search",
+    )!;
+    const searchSpy = vi.spyOn(nameExplorerSearch, "searchNameDatabaseSuggestions");
+
+    // Pressing Enter when query already equals the top suggestion ("Noah") calls search once
+    searchInput.value = "Noah";
+    searchSpy.mockClear();
+    searchInput.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    expect(searchSpy).toHaveBeenCalledTimes(1);
+    expect(searchInput.value).toBe("Noah");
+
+    // Pressing Enter on a zero-match query also calls search only once
+    searchInput.value = "Zzznotfound";
+    searchSpy.mockClear();
+    searchInput.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    expect(searchSpy).toHaveBeenCalledTimes(1);
+    expect(searchInput.value).toBe("Zzznotfound");
+
+    handle.close();
+  });
+
+  it("schedules idle index pre-warming on dataset load and cancels pending idle callbacks on country switch and close", async () => {
+    await setLocale("en");
+    const idleCallbacks = new Map<number, (deadline: { timeRemaining: () => number }) => void>();
+    let nextIdleId = 1;
+    const requestIdleSpy = vi.fn((cb: (deadline: { timeRemaining: () => number }) => void) => {
+      const id = nextIdleId++;
+      idleCallbacks.set(id, cb);
+      return id;
+    });
+    const cancelIdleSpy = vi.fn((id: number) => {
+      idleCallbacks.delete(id);
+    });
+
+    const originalReq = (globalThis as Record<string, unknown>).requestIdleCallback;
+    const originalCancel = (globalThis as Record<string, unknown>).cancelIdleCallback;
+    (globalThis as Record<string, unknown>).requestIdleCallback = requestIdleSpy;
+    (globalThis as Record<string, unknown>).cancelIdleCallback = cancelIdleSpy;
+
+    try {
+      const freshFrDb = createNameDatabase(
+        { Céline: 168400, Celestine: 15970, "Jean-Luc": 135600 },
+        { country: "FR" },
+      );
+      const freshChDb = createNameDatabase(
+        { Maria: 73705, Jürgen: 2369, Angèle: 426 },
+        { country: "CH" },
+      );
+
+      const handle = openNameExplorerModal(root, {
+        country: "FR",
+        loadDatabase: async (country) => (country === "CH" ? freshChDb : freshFrDb),
+        insightsLoader: async () => null,
+      });
+      await flushMicrotasks();
+
+      expect(requestIdleSpy).toHaveBeenCalledTimes(1);
+      const firstId = requestIdleSpy.mock.results[0]?.value as number;
+      expect(idleCallbacks.has(firstId)).toBe(true);
+
+      // Switching countries cancels the pending FR idle warmup and schedules CH idle warmup
+      handle.element
+        .querySelector<HTMLButtonElement>("#btn-name-explorer-country-trigger")
+        ?.click();
+      handle.element.querySelector<HTMLButtonElement>("#btn-name-explorer-country-CH")?.click();
+      await flushMicrotasks();
+
+      expect(cancelIdleSpy).toHaveBeenCalledWith(firstId);
+      expect(requestIdleSpy).toHaveBeenCalledTimes(2);
+      const secondId = requestIdleSpy.mock.results[1]?.value as number;
+      expect(idleCallbacks.has(secondId)).toBe(true);
+
+      // Closing the modal cancels the pending CH idle warmup
+      handle.close();
+      expect(cancelIdleSpy).toHaveBeenCalledWith(secondId);
+      expect(idleCallbacks.size).toBe(0);
+    } finally {
+      if (originalReq === undefined) {
+        delete (globalThis as Record<string, unknown>).requestIdleCallback;
+      } else {
+        (globalThis as Record<string, unknown>).requestIdleCallback = originalReq;
+      }
+      if (originalCancel === undefined) {
+        delete (globalThis as Record<string, unknown>).cancelIdleCallback;
+      } else {
+        (globalThis as Record<string, unknown>).cancelIdleCallback = originalCancel;
+      }
+    }
   });
 });
 
