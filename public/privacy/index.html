@@ -251,7 +251,7 @@
           <article class="notice-block">
             <h2>4. אבחון תקלות ומדדי ביצועים (<code dir="ltr">/api/telemetry</code> ו-<code dir="ltr">/api/rum</code>)</h2>
             <p>
-              בגרסאות ייצור, האפליקציה עשויה לשלוח אותות אבחון קלים (<code dir="ltr">/api/telemetry</code>) ומדדי ביצועי טעינה ורשת (<code dir="ltr">/api/rum</code>) כדי לזהות תקלות טעינה ולשפר מהירות. אותות אלה אינם כוללים חשבונות, עוגיות, כינויי שחקנים, קודי חדר או פרמטרי כתובת רגישים — ערכים רגישים מסוננים מראש בצד הדפדפן.
+              בגרסאות ייצור, האפליקציה עשויה לשלוח אותות אבחון קלים (<code dir="ltr">/api/telemetry</code>) ומדדי ביצועי טעינה ורשת (<code dir="ltr">/api/rum</code>) כדי לזהות תקלות טעינה ולשפר מהירות. אותות אלה אינם כוללים חשבונות, עוגיות, כינויי שחקנים, קודי חדר או פרמטרי כתובת רגישים — ערכים רגישים מסוננים מראש בצד הדפדפן. ניתן לכבות או להפעיל שליחת אבחון בכל עת דרך מתג האבחון בחלון <strong>פרטיות ונתונים</strong> בתוך האפליקציה (כיבוי מנקה מיד גם נתונים ממתינים בתור). בנוסף, אם הדפדפן שולח אות פרטיות <code dir="ltr">Do Not Track (DNT)</code> או <code dir="ltr">Global Privacy Control (GPC)</code>, שליחת האבחון מושבתת אוטומטית.
             </p>
           </article>
 
@@ -265,7 +265,7 @@
           <article class="notice-block">
             <h2>6. כיצד למחוק נתונים מקומיים</h2>
             <p>
-              ניתן למחוק את כל נתוני Namesis השמורים במכשיר בכל עת דרך הגדרות הדפדפן (ניקוי נתוני אתר / אחסון מקומי עבור הדומיין) או על ידי הסרת אפליקציית ה-PWA מהמכשיר.
+              ניתן למחוק את כל נתוני Namesis השמורים במכשיר ישירות מתוך האפליקציה באמצעות כפתור <strong>מחיקת נתונים מקומיים</strong> (זמין בחלונות <strong>פרטיות ונתונים</strong> ו<strong>גיבוי והעברה</strong>), כולל אפשרות לייצוא גיבוי לפני המחיקה, שמירת העדפות שפה וטלמטריה, או ניקוי מטמון האופליין. לחלופין, ניתן למחוק נתוני אתר בכל עת דרך הגדרות הדפדפן או על ידי הסרת אפליקציית ה-PWA מהמכשיר.
             </p>
           </article>
         </div>
@@ -305,7 +305,7 @@
           <article class="notice-block">
             <h2>4. Diagnostics &amp; Performance Beacons (<code>/api/telemetry</code> &amp; <code>/api/rum</code>)</h2>
             <p>
-              In production builds, the app may send lightweight boot/error diagnostics (<code>/api/telemetry</code>) and Core Web Vitals or chunk-load performance beacons (<code>/api/rum</code>) to detect crashes and improve speed. These beacons contain no accounts, cookies, player nicknames, room codes, or raw query strings — sensitive values are redacted client-side before sending.
+              In production builds, the app may send lightweight boot/error diagnostics (<code>/api/telemetry</code>) and Core Web Vitals or chunk-load performance beacons (<code>/api/rum</code>) to detect crashes and improve speed. These beacons contain no accounts, cookies, player nicknames, room codes, or raw query strings — sensitive values are redacted client-side before sending. You can turn diagnostics off or back on at any time using the in-app diagnostics toggle inside the <strong>Privacy &amp; Data</strong> modal (turning it off also clears any queued beacons immediately). In addition, when your browser sends a <code>Do Not Track (DNT)</code> or <code>Global Privacy Control (GPC)</code> privacy signal, diagnostics are disabled automatically.
             </p>
           </article>
 
@@ -319,7 +319,7 @@
           <article class="notice-block">
             <h2>6. How to Clear Local Data</h2>
             <p>
-              You can remove all locally stored Namesis data at any time through your browser's site data or storage settings for this site, or by removing the installed PWA from your device.
+              You can wipe all locally stored Namesis data directly inside the app using the built-in <strong>Erase Local Data</strong> control (available in both the <strong>Privacy &amp; Data</strong> and <strong>Backup &amp; Transfer</strong> modals), with options to export a backup first, keep UI language and telemetry preferences, or clear offline caches. You can also remove site data at any time through your browser's site data or storage settings, or by removing the installed PWA from your device.
             </p>
           </article>
         </div>
