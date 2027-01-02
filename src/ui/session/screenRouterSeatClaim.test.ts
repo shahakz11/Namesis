@@ -91,148 +91,80 @@ function makeRoom(code: string, phase: RoomState["phase"], round: number): RoomS
   return room;
 }
 
+function stubSlice<T>(overrides: NoInfer<Partial<T>> = {}): T {
+  const noop = vi.fn();
+  return new Proxy(overrides as Record<string, unknown>, {
+    get(target, prop) {
+      if (typeof prop === "string" && prop in target) return target[prop];
+      return noop;
+    },
+  }) as T;
+}
+
 function createRouterHarness() {
   const state = createInitialSessionState();
   const playCue = vi.fn<(cue: AudioCue, stepIndex?: number) => void>();
   const screenMount = document.createElement("div");
   document.body.appendChild(screenMount);
 
-  const dummyEl = () => document.createElement("div");
-  const dummyBtn = () => document.createElement("button");
-  const dummySpan = () => document.createElement("span");
-
   const router = createScreenRouter({
     state,
     dom: {
-      root: dummyEl(),
-      auroraLayer: dummyEl(),
+      root: document.createElement("div"),
+      auroraLayer: document.createElement("div"),
       screenMount,
-      toastRegion: dummyEl(),
-      modalRoot: dummyEl(),
-      headerRoomPill: dummyBtn(),
-      headerRoomCodeLabel: dummySpan(),
-      headerLockBtn: dummyBtn(),
-      headerSpectatorPill: dummySpan(),
-      headerSpectatorCountLabel: dummySpan(),
-      headerBlockedPlayersBtn: dummyBtn(),
-      headerBlockedPlayersLabel: dummySpan(),
+      toastRegion: document.createElement("div"),
+      modalRoot: document.createElement("div"),
+      headerRoomPill: document.createElement("button"),
+      headerRoomCodeLabel: document.createElement("span"),
+      headerLockBtn: document.createElement("button"),
+      headerSpectatorPill: document.createElement("span"),
+      headerSpectatorCountLabel: document.createElement("span"),
+      headerBlockedPlayersBtn: document.createElement("button"),
+      headerBlockedPlayersLabel: document.createElement("span"),
     },
     services: {
-      toastController: {
-        showToast: vi.fn(),
-        syncBottomOffset: vi.fn(),
-        getActiveTag: () => null,
-        dismiss: vi.fn(),
-        handleScreenUnmount: vi.fn(),
-      } as never,
-      connectivity: { isOnline: () => true, subscribe: () => () => {}, dispose: vi.fn() } as never,
-      sound: {
-        play: vi.fn(),
-        unlock: vi.fn(),
-        setMusicPhase: vi.fn(),
-        stopMusic: vi.fn(),
-      } as never,
-      pwaInstall: {
-        getState: () => ({ mode: "hidden", canShowPodiumPrompt: false }),
-      } as never,
-      swUpdate: { setScreenPhase: vi.fn() } as never,
+      toastController: stubSlice(),
+      connectivity: stubSlice({ isOffline: () => false }),
+      sound: stubSlice(),
+      pwaInstall: stubSlice({
+        getState: () => ({
+          mode: "none",
+          canShowPodiumPrompt: false,
+          isStandalone: false,
+          isInstalled: false,
+          iosBrowser: null,
+          canInstallOnHome: false,
+          isPrompting: false,
+        }),
+      }),
+      swUpdate: stubSlice(),
       reloadPage: vi.fn(),
       publicBaseUrl: "https://namesis.app",
       isDisposed: () => false,
       getActiveUiLocale: () => "en",
       isSingleKeyShortcutsEnabled: () => false,
     },
-    profile: {
-      setSelectedHomeCountry: vi.fn(),
-      getPreferredAvatar: () => ({ emoji: "🦊", color: "indigo" }),
-      setPreferredAvatar: vi.fn(),
-      setPreferredNickname: vi.fn(),
-      updateUrlCountryParam: vi.fn(),
-      updateUrlRoomParam: vi.fn(),
-    },
-    home: {
-      isLocaleRerender: () => false,
-      hasMountedHomeView: () => false,
-      unmountHomeView: vi.fn(),
-      showHomeScreen: vi.fn(),
-    },
-    chrome: {
-      focusMountedScreen: vi.fn(),
-      resetWindowScroll: vi.fn(),
-      syncHeaderChrome: vi.fn(),
-      syncHeaderStatusStrip: vi.fn(),
-      syncDocumentTitle: vi.fn(),
-      syncUpdateToastVisibility: vi.fn(),
-      syncShortcutsChrome: vi.fn(),
-      handleInstallAction: vi.fn(),
-    },
-    modals: {
-      getActiveModal: () => null,
-      openDailyHubModalForCountry: vi.fn(),
-      openStatsBackupModal: vi.fn(),
-    },
+    profile: stubSlice({ getPreferredAvatar: () => ({ emoji: "🦊", color: "indigo" }) }),
+    home: stubSlice({ isLocaleRerender: () => false, hasMountedHomeView: () => false }),
+    chrome: stubSlice(),
+    modals: stubSlice({ getActiveModal: () => null }),
     playCue,
-    ensureHostDb: vi.fn(),
-    getNamesDbLoadErrToast: () => "err",
-    relocalizeDefaultNickname: () => null,
-    syncStoredPlayerNicknames: vi.fn(),
-    relocalizeHostBots: () => false,
-    getEffectiveRoomPeerStatus: () => "idle",
-    handleHostReconnect: vi.fn(),
-    syncHostStatusBanner: vi.fn(),
-    sendLocalReaction: vi.fn(),
-    clearReactionOverlay: vi.fn(),
-    hasReconnectOverlay: () => false,
-    rerenderReconnectOverlayForLocale: vi.fn(),
-    isInHostBatch: () => false,
-    markHostBatchViewPatch: vi.fn(),
-    broadcastHostRoom: vi.fn(),
-    patchCurrentPlayerSession: vi.fn(),
-    addBotsToRoom: vi.fn(),
-    flushPendingBotGuesses: vi.fn(),
-    hasActivePhaseTimer: () => false,
-    getRoundExtensionsUsed: () => 0,
-    getResultsRevealCompletedToken: () => -1,
-    setResultsRevealCompletedToken: vi.fn(),
-    getResultsAutoAdvancePauseReason: () => null,
-    computeCurrentRemainingMs: () => 0,
-    getInputTotalDurationMs: () => 30_000,
-    canAutoAdvanceFromResults: () => false,
-    togglePauseRound: vi.fn(),
-    extendRoundTimer: vi.fn(),
-    startResultsAutoAdvanceIfEligible: vi.fn(),
-    pauseResultsAutoAdvance: vi.fn(),
-    clearResultsAutoAdvanceKickPauseReason: vi.fn(),
-    togglePauseResultsAutoAdvance: vi.fn(),
-    extendResultsAutoAdvance: vi.fn(),
-    getHideRoomCode: () => false,
-    getActiveBlockedPlayers: () => [],
-    syncBlockedPlayersChrome: vi.fn(),
-    unblockPlayerFromRoom: () => false,
-    unblockAllPlayersFromRoom: vi.fn(),
-    toggleRoomLock: vi.fn(),
-    toggleHideRoomCode: vi.fn(),
-    kickPlayerFromRoom: vi.fn(),
-    closeInviteModalIfInLobby: vi.fn(),
-    updateInviteModalSpectators: vi.fn(),
-    ensureHostPlayer: vi.fn(),
-    startRound: vi.fn(),
-    recordHostSubmission: vi.fn(),
-    finalizeRound: vi.fn(),
-    retryFinalizeRound: vi.fn(),
-    skipFailedRound: vi.fn(),
-    advanceFromResults: vi.fn(),
-    restartSameRoom: vi.fn(),
-    clearSeatClaimTimeout: vi.fn(),
-    pushRoomHistoryGuard: vi.fn(),
-    isRelayFailoverActive: () => false,
-    leaveToHome: vi.fn(),
-    exitRoomToHome: vi.fn(),
-    requestRoomExit: vi.fn(),
-    handleManualHostTransfer: vi.fn(),
-    claimOpenSeat: vi.fn(() => true),
-    createHostSession: vi.fn(),
-    startDailyChallengeSession: vi.fn(),
+    database: stubSlice({ getNamesDbLoadErrToast: () => "err" }),
+    overlays: stubSlice({ getEffectiveRoomPeerStatus: () => "idle" }),
+    persistence: stubSlice({ isInHostBatch: () => false }),
+    bots: stubSlice(),
+    timer: stubSlice({
+      getResultsAutoAdvancePauseReason: () => null,
+      computeCurrentRemainingMs: () => 0,
+      getInputTotalDurationMs: () => 30_000,
+    }),
+    moderation: stubSlice({ getHideRoomCode: () => false, getActiveBlockedPlayers: () => [] }),
+    rounds: stubSlice(),
+    lifecycle: stubSlice({
+      isRelayFailoverActive: () => false,
+      claimOpenSeat: vi.fn(() => true),
+    }),
   });
 
   return { state, router, playCue, screenMount };
