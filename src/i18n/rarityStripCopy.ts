@@ -10,28 +10,29 @@ import type { UiLocale } from "@/types";
 
 interface RarityStripCopy {
   readonly title: string;
-  readonly subtitle: string;
+  readonly subtitle: (metricUnit: string) => string;
   readonly fullRules: string;
   readonly dismissAria: string;
-  readonly formatPeople: (count: string) => string;
+  readonly formatCount: (count: string, metricUnit: string) => string;
   readonly badges: readonly [string, string, string];
 }
 
 export const RARITY_STRIP_COPY: Readonly<Record<UiLocale, RarityStripCopy>> = {
   he: {
     title: "איך עובדת הנדירות",
-    subtitle: "פחות אנשים = יותר נקודות. בחירה זהה לשחקן אחר מזכה ב-0.",
+    subtitle: (metricUnit) => `פחות ${metricUnit} = יותר נקודות. בחירה זהה לשחקן אחר מזכה ב-0.`,
     fullRules: "כל החוקים",
     dismissAria: "הסתרת הסבר הנדירות",
-    formatPeople: (count) => `${count} אנשים`,
+    formatCount: (count, metricUnit) => `${count} ${metricUnit}`,
     badges: ["נפוץ מדי", "בחירה מעולה", "בונוס ייחודיות +20"],
   },
   en: {
     title: "How rarity works",
-    subtitle: "Fewer people = higher score. Matching another player scores 0.",
+    subtitle: (metricUnit) =>
+      `Fewer ${metricUnit} = higher score. Matching another player scores 0.`,
     fullRules: "Full rules",
     dismissAria: "Dismiss rarity explanation",
-    formatPeople: (count) => `${count} people`,
+    formatCount: (count, metricUnit) => `${count} ${metricUnit}`,
     badges: ["Too common", "Great pick", "Ultra-rare bonus +20"],
   },
 };

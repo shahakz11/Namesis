@@ -7,10 +7,11 @@ import {
   getSoloCareerStatsStorageKey,
   HOW_TO_PLAY_SEEN_STORAGE_KEY,
 } from "@/network/storageKeys";
-import { GAME_COUNTRIES } from "@/types";
+import { GAME_COUNTRIES, type GameCountry } from "@/types";
 import { mountNamesisApp } from "./app";
 import { howToPlayModalLoader } from "./loaders/componentLoaders";
 import { createHomeScreen } from "./screens/home";
+import { createHomeRarityStrip } from "./screens/home/rarityStrip";
 
 vi.mock("qrcode", () => ({
   default: {
@@ -199,53 +200,108 @@ describe("First-visit inline rarity strip onboarding", () => {
   });
 
   it("updates the inline strip cleanly in place across all 8 countries and UI locale switches", async () => {
-    // 1. Verify all 8 supported countries render their exact rarity examples with proper dir & lang
-    for (const country of GAME_COUNTRIES) {
-      const view = createHomeScreen(
-        {
-          initialRoomCode: "",
-          initialNickname: "",
-          isDeepLinked: false,
-          isJoining: false,
-          errorMessage: "",
-          selectedCountry: country,
-          showRarityStrip: true,
-        },
-        {
-          onSoloQuickPlay: vi.fn(),
-          onCreateHostRoom: vi.fn(),
-          onJoinRoom: vi.fn(),
-          onClearDeepLink: vi.fn(),
-        },
-      );
-      let strip: HTMLElement | null = null;
-      await vi.waitFor(() => {
-        strip = view.element.querySelector<HTMLElement>("#home-rarity-strip");
-        expect(strip, country).not.toBeNull();
-      });
-      const rarityMeta = getCountryRarityExamples(country);
-      const names = [...strip!.querySelectorAll<HTMLElement>("[data-rarity-example-name]")];
-      expect(
-        names.map((el) => el.textContent),
-        country,
-      ).toEqual(rarityMeta.rarityExamples.map((e) => e.name));
-      expect(
-        names.every((el) => el.getAttribute("dir") === rarityMeta.inputDir),
-        country,
-      ).toBe(true);
-      expect(
-        names.every((el) => el.getAttribute("lang") === rarityMeta.inputLang),
-        country,
-      ).toBe(true);
-      view.dispose?.();
+    const expectedUnits: Record<GameCountry, { he: string; en: string }> = {
+      IL: { he: "אנשים", en: "people" },
+      US: { he: "אנשים", en: "people" },
+      GB: { he: "לידות", en: "births" },
+      FR: { he: "לידות", en: "births" },
+      CA: { he: "לידות", en: "births" },
+      IE: { he: "לידות", en: "births" },
+      CH: { he: "תושבים", en: "residents" },
+      AT: { he: "לידות", en: "births" },
+    };
+
+    // 1. Verify all 8 supported countries render their exact rarity examples, units, dir & lang
+    for (const locale of ["he", "en"] as const) {
+      await setLocale(locale, { persist: false });
+      for (const country of GAME_COUNTRIES) {
+        const view = createHomeScreen(
+          {
+            initialRoomCode: "",
+            initialNickname: "",
+            isDeepLinked: false,
+            isJoining: false,
+            errorMessage: "",
+            selectedCountry: country,
+            showRarityStrip: true,
+          },
+          {
+            onSoloQuickPlay: vi.fn(),
+            onCreateHostRoom: vi.fn(),
+            onJoinRoom: vi.fn(),
+            onClearDeepLink: vi.fn(),
+          },
+        );
+        let strip: HTMLElement | null = null;
+        await vi.waitFor(() => {
+          strip = view.element.querySelector<HTMLElement>("#home-rarity-strip");
+          expect(strip, `${country}:${locale}`).not.toBeNull();
+        });
+        const rarityMeta = getCountryRarityExamples(country);
+        const expectedUnit = expectedUnits[country][locale];
+        const names = [...strip!.querySelectorAll<HTMLElement>("[data-rarity-example-name]")];
+        const counts = [...strip!.querySelectorAll<HTMLElement>("[data-rarity-example-count]")];
+        const subtitleText = strip!.querySelector("#home-rarity-strip-subtitle")?.textContent ?? "";
+
+        expect(
+          names.map((el) => el.textContent),
+          `${country}:${locale}`,
+        ).toEqual(rarityMeta.rarityExamples.map((e) => e.name));
+        expect(
+          names.every((el) => el.getAttribute("dir") === rarityMeta.inputDir),
+          `${country}:${locale}`,
+        ).toBe(true);
+        expect(
+          names.every((el) => el.getAttribute("lang") === rarityMeta.inputLang),
+          `${country}:${locale}`,
+        ).toBe(true);
+        expect(subtitleText, `${country}:${locale}`).toContain(expectedUnit);
+        if (locale === "he") {
+          expect(subtitleText, `${country}:${locale}`).toContain("ב-0");
+        }
+        expect(counts, `${country}:${locale}`).toHaveLength(3);
+        expect(
+          counts.every((el) => (el.textContent ?? "").endsWith(` ${expectedUnit}`)),
+          `${country}:${locale}`,
+        ).toBe(true);
+        view.dispose?.();
+      }
     }
 
-    // 2. Verify live UI locale switching on mounted app updates the inline strip in place
+    // 2. Verify setCountry updates both #home-rarity-strip-subtitle and example counts in place
+    for (const locale of ["en", "he"] as const) {
+      await setLocale(locale, { persist: false });
+      const stripView = createHomeRarityStrip({
+        country: "IL",
+        getFocusFallbacks: () => [],
+        onDismiss: vi.fn(),
+        onOpenHowToPlay: vi.fn(),
+      });
+      for (const nextCountry of ["GB", "CH", "CA", "US", "IL"] as const) {
+        stripView.setCountry(nextCountry);
+        const expectedUnit = expectedUnits[nextCountry][locale];
+        const subtitleText =
+          stripView.element.querySelector("#home-rarity-strip-subtitle")?.textContent ?? "";
+        const counts = [
+          ...stripView.element.querySelectorAll<HTMLElement>("[data-rarity-example-count]"),
+        ];
+        expect(stripView.element.dataset.country).toBe(nextCountry);
+        expect(subtitleText, `switch:${nextCountry}:${locale}`).toContain(expectedUnit);
+        expect(
+          counts.every((el) => (el.textContent ?? "").endsWith(` ${expectedUnit}`)),
+          `switch:${nextCountry}:${locale}`,
+        ).toBe(true);
+      }
+    }
+
+    // 3. Verify live UI locale switching on mounted app updates the inline strip in place
+    await setLocale("he", { persist: false });
     const dispose = mountNamesisApp(root);
     await vi.waitFor(() => {
       const heStrip = root.querySelector<HTMLElement>("#home-rarity-strip");
       expect(heStrip?.textContent).toContain("איך עובדת הנדירות");
       expect(heStrip?.textContent).toContain("נפוץ מדי");
+      expect(heStrip?.querySelector("#home-rarity-strip-subtitle")?.textContent).toContain("אנשים");
     });
 
     await setLocale("en", { persist: false });
@@ -254,6 +310,9 @@ describe("First-visit inline rarity strip onboarding", () => {
       expect(enStrip?.textContent).toContain("How rarity works");
       expect(enStrip?.textContent).toContain("Too common");
       expect(enStrip?.textContent).toContain("Ultra-rare bonus +20");
+      expect(enStrip?.querySelector("#home-rarity-strip-subtitle")?.textContent).toContain(
+        "people",
+      );
     });
     expect(root.querySelector("dialog#modal-how-to-play")).toBeNull();
     dispose();
