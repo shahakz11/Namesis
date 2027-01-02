@@ -188,6 +188,8 @@ export const enCatalog: Record<TranslationKey, string> = {
   "home.dailyStreakOne": "1 day streak",
   "home.dailyStreakMany": "{count} day streak",
   "home.dailyFreezePill": "Freeze {count}/2 • {days}d",
+  "home.dailyFreezePillOneDay": "Freeze {count}/2 • 1d",
+  "home.dailyFreezePillFull": "Freeze {count}/2",
   "home.dailyNextIn": "Next challenge in ",
   "home.dailyRoundBadge": "Round {round}/{total}",
   "home.dailyTimerPaused": "Timer paused",
