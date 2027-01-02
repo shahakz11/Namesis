@@ -22,6 +22,7 @@ import { getTelemetrySessionId } from "@/telemetry/rumState";
 import { mountNamesisApp } from "@/ui/app";
 import { createDeferredPwaInstallController } from "@/ui/deferredPwaInstall";
 import { createDeferredSwUpdateCoordinator } from "@/ui/deferredSwUpdate";
+import { getTopOpenDialog } from "@/ui/dialogStack";
 import type { SwUpdateCoordinator } from "@/ui/swUpdate";
 
 export interface NamesisBootController {
@@ -502,9 +503,7 @@ function safeHideRuntimeBannerPopover(banner: HTMLElement): void {
 }
 
 function getRuntimeBannerHost(): HTMLElement {
-  const openDialogs = document.querySelectorAll<HTMLDialogElement>("dialog[open]");
-  const topDialog = openDialogs[openDialogs.length - 1];
-  return topDialog ?? document.body;
+  return getTopOpenDialog() ?? document.body;
 }
 
 export function showRuntimeRecoveryBanner(reload: () => void = defaultReload): HTMLElement {
