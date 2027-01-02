@@ -1,7 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createRoomState } from "@/engine/room";
 import { resetI18nForTests, setLocale } from "@/i18n";
+import { getSoloCheckpointStorageKey, SOLO_CHECKPOINT_STORAGE_KEY } from "@/network/storageKeys";
 import { DEFAULT_GAME_SETTINGS, type RoomState } from "@/types";
+import { matchRecorderLoader } from "../loaders/engineLoaders";
 import {
   isInvalidReconnectTokenReason,
   localizeKickReason,
@@ -16,6 +18,7 @@ import {
   countActivePlayers,
   createInitialSessionState,
   didCoreMatchRulesChange,
+  HOST_STORAGE_DEBOUNCE_MS,
   isReactionPhase,
   KICK_BLOCKLIST_TTL_MS,
   sliceAppShellContext,
@@ -71,6 +74,7 @@ describe("session sub-controllers", () => {
 
   afterEach(() => {
     vi.useRealTimers();
+    vi.restoreAllMocks();
   });
 
   describe("errorMessages", () => {
@@ -366,6 +370,137 @@ describe("session sub-controllers", () => {
 
       persistence.setHostBatchDepth(0);
       expect(persistence.isInHostBatch()).toBe(false);
+    });
+
+    it("debounces non-immediate solo checkpoint writes within 250 ms and skips repeated legacy reads", async () => {
+      await matchRecorderLoader.load();
+      const state = createInitialSessionState();
+      state.screen = "room";
+      state.role = "host";
+      state.isSoloSession = true;
+      state.localPlayerId = "host_ABCD";
+      state.hostNickname = "Host";
+      state.room = makeRoom({ phase: "input", round: 1 });
+
+      const persistence = createSessionPersistence({
+        state,
+        services: { isDisposed: () => false },
+        computeCurrentRemainingMs: () => 18_000,
+      });
+
+      const setItemSpy = vi.spyOn(Storage.prototype, "setItem");
+      const getItemSpy = vi.spyOn(Storage.prototype, "getItem");
+
+      // Rapid bot submission burst (3 calls within 160 ms) coalesces into 1 write
+      persistence.broadcastHostRoom();
+      vi.advanceTimersByTime(80);
+      persistence.broadcastHostRoom();
+      vi.advanceTimersByTime(80);
+      persistence.broadcastHostRoom();
+
+      expect(setItemSpy).not.toHaveBeenCalled();
+
+      vi.advanceTimersByTime(HOST_STORAGE_DEBOUNCE_MS);
+      expect(setItemSpy).toHaveBeenCalledTimes(1);
+      expect(setItemSpy).toHaveBeenCalledWith(
+        getSoloCheckpointStorageKey("IL"),
+        expect.any(String),
+      );
+      expect(getItemSpy).toHaveBeenCalledTimes(1);
+      expect(getItemSpy).toHaveBeenCalledWith(SOLO_CHECKPOINT_STORAGE_KEY);
+
+      // Subsequent solo save in the same session performs zero legacy localStorage.getItem reads
+      setItemSpy.mockClear();
+      getItemSpy.mockClear();
+
+      persistence.broadcastHostRoom();
+      vi.advanceTimersByTime(HOST_STORAGE_DEBOUNCE_MS);
+
+      expect(setItemSpy).toHaveBeenCalledTimes(1);
+      expect(getItemSpy).not.toHaveBeenCalled();
+    });
+
+    it("flushes pending debounced solo saves on immediateStorage and persistSoloDailyCheckpointNow, and respects hostBatchDepth", async () => {
+      await matchRecorderLoader.load();
+      const state = createInitialSessionState();
+      state.screen = "room";
+      state.role = "host";
+      state.isSoloSession = true;
+      state.localPlayerId = "host_ABCD";
+      state.hostNickname = "Host";
+      state.room = makeRoom({ phase: "input", round: 1 });
+
+      const persistence = createSessionPersistence({
+        state,
+        services: { isDisposed: () => false },
+        computeCurrentRemainingMs: () => 15_000,
+      });
+
+      const setItemSpy = vi.spyOn(Storage.prototype, "setItem");
+
+      // Inside a host batch, solo saves are deferred
+      persistence.setHostBatchDepth(1);
+      persistence.broadcastHostRoom();
+      expect(persistence.consumeHostBatchFlags().shouldScheduleStorage).toBe(true);
+      expect(setItemSpy).not.toHaveBeenCalled();
+      persistence.setHostBatchDepth(0);
+
+      // Schedule debounced save, then flush via immediateStorage: true
+      persistence.broadcastHostRoom();
+      expect(setItemSpy).not.toHaveBeenCalled();
+
+      persistence.broadcastHostRoom({ immediateStorage: true });
+      expect(setItemSpy).toHaveBeenCalledTimes(1);
+
+      // Advancing past debounce window must not double-write
+      vi.advanceTimersByTime(HOST_STORAGE_DEBOUNCE_MS);
+      expect(setItemSpy).toHaveBeenCalledTimes(1);
+
+      // Schedule another debounced save, then flush via persistSoloDailyCheckpointNow (unload/pagehide)
+      setItemSpy.mockClear();
+      persistence.broadcastHostRoom();
+      expect(setItemSpy).not.toHaveBeenCalled();
+
+      expect(persistence.persistSoloDailyCheckpointNow()).toBe(true);
+      expect(setItemSpy).toHaveBeenCalledTimes(1);
+
+      vi.advanceTimersByTime(HOST_STORAGE_DEBOUNCE_MS);
+      expect(setItemSpy).toHaveBeenCalledTimes(1);
+    });
+
+    it("cancels pending debounced solo saves on clearActiveSoloDailyCheckpoint, cancelPendingHostStorageSave, and podium transition", async () => {
+      await matchRecorderLoader.load();
+      const state = createInitialSessionState();
+      state.screen = "room";
+      state.role = "host";
+      state.isSoloSession = true;
+      state.localPlayerId = "host_ABCD";
+      state.hostNickname = "Host";
+      state.room = makeRoom({ phase: "input", round: 1 });
+
+      const persistence = createSessionPersistence({
+        state,
+        services: { isDisposed: () => false },
+        computeCurrentRemainingMs: () => 12_000,
+      });
+
+      const setItemSpy = vi.spyOn(Storage.prototype, "setItem");
+
+      persistence.broadcastHostRoom();
+      persistence.clearActiveSoloDailyCheckpoint();
+      vi.advanceTimersByTime(HOST_STORAGE_DEBOUNCE_MS);
+      expect(setItemSpy).not.toHaveBeenCalled();
+
+      persistence.broadcastHostRoom();
+      persistence.cancelPendingHostStorageSave();
+      vi.advanceTimersByTime(HOST_STORAGE_DEBOUNCE_MS);
+      expect(setItemSpy).not.toHaveBeenCalled();
+
+      persistence.broadcastHostRoom();
+      state.room.phase = "podium";
+      persistence.broadcastHostRoom({ immediateStorage: true });
+      vi.advanceTimersByTime(HOST_STORAGE_DEBOUNCE_MS);
+      expect(setItemSpy).not.toHaveBeenCalled();
     });
   });
 });

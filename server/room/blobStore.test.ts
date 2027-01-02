@@ -1297,4 +1297,193 @@ describe("BlobStoreLike batch operations, fallback wrappers, and multi-instance 
       instanceB.resetMemoryStoreForTests();
     }
   });
+
+  it("batches Stage-1/Stage-2 reclamation reads via mgetObjects and coalesces deletions per batch", async () => {
+    const batch = createBatchCapableSharedStore();
+    setStoreForTests(batch.store);
+
+    const code = "RCL01";
+    const hostToken = "host-rcl-01";
+    expect((await post({ action: "host_open", code, hostToken }, "192.0.2.21")).status).toBe(200);
+
+    // Fill all 40 slots with active polling senders so Stage-1 cannot reclaim them.
+    for (let i = 1; i <= MAX_SENDERS_PER_ROOM; i += 1) {
+      const senderId = `rcl_${String(i).padStart(2, "0")}`;
+      const ip = `198.51.100.${i}`;
+      const joinRes = await post(
+        {
+          action: "client_send",
+          code,
+          senderId,
+          payload: { type: "JOIN", playerId: `p_${i}`, nickname: `Player ${i}` },
+        },
+        ip,
+      );
+      expect(joinRes.status).toBe(200);
+      const token = joinRes.data["clientToken"] as string;
+      expect(
+        (await post({ action: "client_poll", code, senderId, clientToken: token, afterSeq: 0 }, ip))
+          .status,
+      ).toBe(200);
+    }
+
+    // Queue outbox items for 10 senders (priority 2): 5 with KICKED + extra PONGs, 5 with only PONGs.
+    for (let i = 1; i <= 10; i += 1) {
+      const senderId = `rcl_${String(i).padStart(2, "0")}`;
+      for (let m = 0; m < 2; m += 1) {
+        expect(
+          (
+            await post(
+              {
+                action: "host_send",
+                code,
+                hostToken,
+                targetSenderId: senderId,
+                payload: { type: "PONG", ts: m },
+              },
+              "192.0.2.21",
+            )
+          ).status,
+        ).toBe(200);
+      }
+      if (i <= 5) {
+        expect(
+          (
+            await post(
+              {
+                action: "host_send",
+                code,
+                hostToken,
+                targetSenderId: senderId,
+                payload: { type: "KICKED", reason: "inactive" },
+              },
+              "192.0.2.21",
+            )
+          ).status,
+        ).toBe(200);
+      }
+    }
+
+    batch.resetCounts();
+    const joinAtCap = await post(
+      {
+        action: "client_send",
+        code,
+        senderId: "rcl_newcomer",
+        payload: { type: "JOIN", playerId: "p_newcomer", nickname: "Newcomer" },
+      },
+      "203.0.113.50",
+    );
+    expect(joinAtCap.status).toBe(200);
+    // 0 per-key get calls; 2 batched mgetObjects calls (Stage-1 + Stage-2) in batch 1, then early exit.
+    expect(batch.counts.get).toBe(0);
+    expect(batch.counts.mgetObjects).toBe(2);
+    // Coalesced deletion across all 5 reclaimed senders: 1 mdel, 0 single deletes, 1 shared counter decrement (+ 1 seq incrBy).
+    expect(batch.counts.mdel).toBe(1);
+    expect(batch.counts.delete).toBe(0);
+    expect(batch.counts.incrBy).toBe(2);
+    // No N per-candidate getObject reads (only room meta/broadcast/client-token lookups).
+    expect(batch.counts.getObject).toBeLessThanOrEqual(5);
+  });
+
+  it("allows concurrent client_send and host_poll inbox quota updates while reserveSenderSlot awaits slow reclamation I/O", async () => {
+    const base = createBatchCapableSharedStore();
+    let signalReclamationStarted!: () => void;
+    const reclamationStarted = new Promise<void>((resolve) => {
+      signalReclamationStarted = resolve;
+    });
+    let releaseReclamation!: () => void;
+    const reclamationGate = new Promise<void>((resolve) => {
+      releaseReclamation = resolve;
+    });
+    let pausedOnce = false;
+
+    const gatedStore = {
+      ...base.store,
+      async mgetObjects<T = unknown>(keys: readonly string[]): Promise<Array<T | null>> {
+        if (!pausedOnce && keys.some((k) => k.includes(":client:"))) {
+          pausedOnce = true;
+          signalReclamationStarted();
+          await reclamationGate;
+        }
+        return base.store.mgetObjects!(keys);
+      },
+    };
+    setStoreForTests(gatedStore);
+
+    const code = "LCK01";
+    const hostToken = "host-lck-01";
+    expect((await post({ action: "host_open", code, hostToken }, "192.0.2.22")).status).toBe(200);
+
+    let activeToken = "";
+    for (let i = 1; i <= MAX_SENDERS_PER_ROOM; i += 1) {
+      const senderId = `lck_${String(i).padStart(2, "0")}`;
+      const ip = `198.51.100.${i}`;
+      const joinRes = await post(
+        {
+          action: "client_send",
+          code,
+          senderId,
+          payload: { type: "JOIN", playerId: `p_${i}`, nickname: `Player ${i}` },
+        },
+        ip,
+      );
+      expect(joinRes.status).toBe(200);
+      if (i === 1) {
+        activeToken = joinRes.data["clientToken"] as string;
+      }
+      if (i >= 2) {
+        expect(
+          (
+            await post(
+              {
+                action: "host_send",
+                code,
+                hostToken,
+                targetSenderId: senderId,
+                payload: { type: "JOIN_ACK", playerId: `p_${i}`, accepted: false, reason: "full" },
+              },
+              "192.0.2.22",
+            )
+          ).status,
+        ).toBe(200);
+      }
+    }
+
+    // Start a full-room JOIN that pauses inside reclaimSenderSlots while holding the sender-slot lock.
+    const slowJoinPromise = post(
+      {
+        action: "client_send",
+        code,
+        senderId: "lck_newcomer",
+        payload: { type: "JOIN", playerId: "p_newcomer", nickname: "Newcomer" },
+      },
+      "203.0.113.51",
+    );
+    await reclamationStarted;
+
+    // Concurrent active client_send and host_poll (with ackIds quota decrement) must not block on reclamation.
+    const concurrentSend = await post(
+      {
+        action: "client_send",
+        code,
+        senderId: "lck_01",
+        clientToken: activeToken,
+        payload: { type: "SUBMIT_GUESS", playerId: "p_1", round: 1, guess: "אריאל" },
+      },
+      "198.51.100.1",
+    );
+    expect(concurrentSend.status).toBe(200);
+    const guessId = concurrentSend.data["id"] as string;
+
+    const concurrentPoll = await post(
+      { action: "host_poll", code, hostToken, afterSeq: 0, ackIds: [guessId] },
+      "192.0.2.22",
+    );
+    expect(concurrentPoll.status).toBe(200);
+
+    releaseReclamation();
+    const slowJoinRes = await slowJoinPromise;
+    expect(slowJoinRes.status).toBe(200);
+  });
 });
