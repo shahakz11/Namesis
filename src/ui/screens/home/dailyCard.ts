@@ -53,6 +53,8 @@ export interface HomeDailyChallengeState {
   puzzleNumber: number;
   currentStreak: number;
   bestStreak: number;
+  streakFreezes?: number;
+  streakFreezeProgress?: number;
   todayResult: DailyChallengeResult | null;
   inProgress?: HomeDailyInProgressInfo | null;
   archiveInProgress?: HomeArchiveDailyInProgressInfo | null;
@@ -89,6 +91,36 @@ const OUTCOME_SQUARE_CLASS: Record<DailyRoundOutcome, string> = {
   miss: "bg-slate-700 border border-slate-500/60",
 };
 
+function isDeferredCatalogMissing(): boolean {
+  return getLocale() === "he"
+    ? !isDeferredHebrewCatalogLoaded()
+    : !isDeferredEnglishCatalogLoaded();
+}
+
+function mountDeferredSlot<T>(
+  loader: { get: () => T | null; load: () => Promise<T> },
+  render: (mod: T) => HTMLElement,
+  placeholder: HTMLElement,
+  onReplace?: (rendered: HTMLElement) => void,
+): HTMLElement {
+  const cached = loader.get();
+  if (cached && !isDeferredCatalogMissing()) {
+    return render(cached);
+  }
+  void loader
+    .load()
+    .then((mod) => {
+      if (!placeholder.isConnected) return;
+      const rendered = render(mod);
+      onReplace?.(rendered);
+      placeholder.replaceWith(rendered);
+    })
+    .catch(() => {
+      // benign-catch: non-critical deferred home slot chunk failure; keep Home interactive
+    });
+  return placeholder;
+}
+
 export function createHomeDailyCard(options: HomeDailyCardOptions): HomeDailyCardView {
   let dailyRolloverController: DailyRolloverController | null = null;
   let dailyCard: HTMLElement | null = null;
@@ -108,31 +140,18 @@ export function createHomeDailyCard(options: HomeDailyCardOptions): HomeDailyCar
         options.onDismissDailyChallenge?.();
       },
     };
-    const cachedBannerMod = dailyChallengeBannerLoader.get();
-    const needsDeferredCatalog =
-      (getLocale() === "he" && !isDeferredHebrewCatalogLoaded()) ||
-      (getLocale() === "en" && !isDeferredEnglishCatalogLoaded());
-    if (cachedBannerMod && !needsDeferredCatalog) {
-      dailyCard = cachedBannerMod.createDailyChallengeBanner(bannerOptions);
-    } else {
-      const placeholder = el("section", {
+    dailyCard = mountDeferredSlot(
+      dailyChallengeBannerLoader,
+      (mod) => mod.createDailyChallengeBanner(bannerOptions),
+      el("section", {
         id: "home-daily-challenge-banner-slot",
         className:
           "glass-card-daily rounded-3xl p-4 sm:p-5 min-h-[168px] border-amber-400/60 shadow-[0_0_25px_rgba(245,158,11,0.14)]",
-      });
-      dailyCard = placeholder;
-      void dailyChallengeBannerLoader
-        .load()
-        .then((mod) => {
-          if (!placeholder.isConnected) return;
-          const rendered = mod.createDailyChallengeBanner(bannerOptions);
-          dailyCard = rendered;
-          placeholder.replaceWith(rendered);
-        })
-        .catch(() => {
-          // benign-catch: non-critical banner chunk failure; keep Home interactive
-        });
-    }
+      }),
+      (rendered) => {
+        dailyCard = rendered;
+      },
+    );
   } else if (dailyState) {
     const todayResult = dailyState.todayResult;
     const isCompleted = todayResult !== null;
@@ -143,25 +162,44 @@ export function createHomeDailyCard(options: HomeDailyCardOptions): HomeDailyCar
         ? t("home.dailyStreakOne")
         : t("home.dailyStreakMany", { count: formatNumber(dailyState.currentStreak) });
 
+    const pillCls =
+      "inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full border text-xs font-bold shrink-0";
     const streakPill =
       dailyState.currentStreak > 0
         ? el(
             "div",
             {
               id: "home-daily-streak-pill",
-              className:
-                "inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-amber-500/15 border border-amber-400/40 text-amber-300 text-xs font-bold shrink-0",
+              className: `${pillCls} bg-amber-500/15 border-amber-400/40 text-amber-300`,
             },
             icon(Flame, "w-3.5 h-3.5 text-amber-400 shrink-0"),
             el("span", { text: streakLabel }),
           )
         : null;
 
+    const fc = dailyState.streakFreezes ?? 0;
+    const fp = dailyState.streakFreezeProgress ?? 0;
+    let freezePill: HTMLElement | null = null;
+    if (fc > 0 || fp > 0 || dailyState.currentStreak > 0) {
+      const txt = t("home.dailyFreezePill", { count: fc, days: 7 - fp });
+      freezePill = el(
+        "div",
+        {
+          id: "home-daily-freeze-pill",
+          className: `${pillCls} bg-sky-500/15 border-sky-400/40 text-sky-200 tabular-nums`,
+        },
+        icon(
+          [["path", { d: "M12 2 4 5v7c0 5 8 10 8 10s8-5 8-10V5z" }]],
+          "w-3.5 h-3.5 text-sky-300 shrink-0",
+        ),
+        el("span", { text: fc >= 2 ? txt.split(" • ")[0] : txt }),
+      );
+    }
+
     const roundProgressBadge = inProgress
       ? el("span", {
           id: "home-daily-round-badge",
-          className:
-            "inline-flex items-center px-2.5 py-0.5 rounded-full bg-amber-500/15 border border-amber-400/40 text-amber-300 text-xs font-bold tabular-nums shrink-0",
+          className: `${pillCls} bg-amber-500/15 border-amber-400/40 text-amber-300 tabular-nums`,
           text: t("home.dailyRoundBadge", {
             round: inProgress.round,
             total: inProgress.roundsCount,
@@ -174,8 +212,7 @@ export function createHomeDailyCard(options: HomeDailyCardOptions): HomeDailyCar
           "span",
           {
             id: "home-daily-completed-badge",
-            className:
-              "inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-emerald-500/15 border border-emerald-400/40 text-emerald-300 text-xs font-bold shrink-0",
+            className: `${pillCls} bg-emerald-500/15 border-emerald-400/40 text-emerald-300`,
           },
           icon(Check, "w-3.5 h-3.5 text-emerald-400 shrink-0"),
           el("span", { text: t("home.dailyCompleted") }),
@@ -295,13 +332,15 @@ export function createHomeDailyCard(options: HomeDailyCardOptions): HomeDailyCar
       });
     }
 
+    const ctaBaseCls =
+      "w-full sm:flex-1 min-h-[48px] rounded-2xl font-black text-sm sm:text-base px-5 inline-flex items-center justify-center gap-2";
     const dailyCtaBtn = el(
       "button",
       {
         id: "btn-daily-challenge",
         className: isCompleted
-          ? "w-full sm:flex-1 min-h-[48px] rounded-2xl bg-emerald-700 hover:bg-emerald-800 border border-emerald-300/40 text-white font-black text-sm sm:text-base px-5 inline-flex items-center justify-center gap-2 transition"
-          : "w-full sm:flex-1 min-h-[48px] rounded-2xl btn-daily-glow text-slate-950 font-black text-sm sm:text-base px-5 inline-flex items-center justify-center gap-2",
+          ? `${ctaBaseCls} bg-emerald-700 hover:bg-emerald-800 border border-emerald-300/40 text-white transition`
+          : `${ctaBaseCls} btn-daily-glow text-slate-950`,
         attrs: { type: "button" },
         dataset: {
           dailyState: isCompleted ? "completed" : isInProgress ? "in_progress" : "unplayed",
@@ -377,37 +416,24 @@ export function createHomeDailyCard(options: HomeDailyCardOptions): HomeDailyCar
         onResume: options.onResumeArchiveDailyChallenge,
         onDiscard: options.onDiscardDailyCheckpoint,
       };
-      const cachedArchiveMod = dailyArchiveResumeStripLoader.get();
-      const needsDeferredCatalog =
-        (getLocale() === "he" && !isDeferredHebrewCatalogLoaded()) ||
-        (getLocale() === "en" && !isDeferredEnglishCatalogLoaded());
-      if (cachedArchiveMod && !needsDeferredCatalog) {
-        archiveResumeStrip = cachedArchiveMod.createDailyArchiveResumeStrip(archiveStripOptions);
-      } else {
-        const placeholder = el("div", {
+      archiveResumeStrip = mountDeferredSlot(
+        dailyArchiveResumeStripLoader,
+        (mod) => mod.createDailyArchiveResumeStrip(archiveStripOptions),
+        el("div", {
           id: "home-daily-archive-resume-slot",
           attrs: { hidden: true },
-        });
-        archiveResumeStrip = placeholder;
-        void dailyArchiveResumeStripLoader
-          .load()
-          .then((mod) => {
-            if (!placeholder.isConnected) return;
-            placeholder.replaceWith(mod.createDailyArchiveResumeStrip(archiveStripOptions));
-          })
-          .catch(() => {
-            // benign-catch: non-critical archive resume strip chunk; keep Home interactive
-          });
-      }
+        }),
+      );
     }
 
     const headerBadges =
-      roundProgressBadge || streakPill
+      roundProgressBadge || streakPill || freezePill
         ? el(
             "div",
-            { className: "flex items-center gap-1.5 shrink-0" },
+            { className: "flex flex-wrap items-center gap-1.5" },
             roundProgressBadge,
             streakPill,
+            freezePill,
           )
         : null;
 

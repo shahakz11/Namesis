@@ -220,6 +220,9 @@ describe("Daily Challenge roundDetails storage & sanitization", () => {
         currentStreak: 2,
         bestStreak: 2,
         lastCompletedDateKey: "2026-03-20",
+        streakFreezes: 0,
+        streakFreezeProgress: 0,
+        frozenDateKeys: [],
         updatedAt: now,
         history: {
           "2026-03-19": {
@@ -318,6 +321,9 @@ describe("Daily Challenge state caching & parse fast paths", () => {
         currentStreak: 1,
         bestStreak: 1,
         lastCompletedDateKey: "2026-03-15",
+        streakFreezes: 0,
+        streakFreezeProgress: 0,
+        frozenDateKeys: [],
         updatedAt: now - 86_400_000,
         history: {
           "2026-03-15": makeDailyResult("2026-03-15", 250, 74),
@@ -383,6 +389,9 @@ describe("Daily Challenge state caching & parse fast paths", () => {
         currentStreak: 3,
         bestStreak: 3,
         lastCompletedDateKey: "2026-03-16",
+        streakFreezes: 0,
+        streakFreezeProgress: 0,
+        frozenDateKeys: [],
         updatedAt: now,
         history: { "2026-03-16": makeDailyResult("2026-03-16", 300, 75) },
       },

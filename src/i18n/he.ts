@@ -181,6 +181,7 @@ export const heCatalog = {
   "home.dailyCompleted": "הושלם",
   "home.dailyStreakOne": "רצף יום 1",
   "home.dailyStreakMany": "רצף {count} ימים",
+  "home.dailyFreezePill": "הקפאה {count}/2 • עוד {days}",
   "home.dailyNextIn": "האתגר הבא בעוד ",
   "home.dailyRoundBadge": "סיבוב {round}/{total}",
   "home.dailyTimerPaused": "הטיימר מושהה",

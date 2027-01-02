@@ -11,6 +11,7 @@ import { formatDailyCareerShareSummary, normalizeShareUrl } from "@/ui/share/sha
 import { el, formatNumber, icon } from "../../dom";
 import { createShareActionRow, type ShareActionRowHandle } from "../../shareIntents";
 import { DAILY_RARITY_ROWS } from "./formatting";
+import { createStreakFreezeStrip } from "./streakFreezeStrip";
 
 type DailyCareerStats = ReturnType<typeof computeDailyCareerStats>;
 
@@ -40,6 +41,8 @@ function createStatCard(
 
 export function renderDailyHubStatsPanel(params: {
   stats: DailyCareerStats;
+  streakFreezes: number;
+  streakFreezeProgress: number;
   country: CountryCode;
   onOpenArchive: () => void;
   onOpenBackup: () => void;
@@ -48,7 +51,15 @@ export function renderDailyHubStatsPanel(params: {
   statsPanel: HTMLElement;
   shareRow: ShareActionRowHandle | null;
 } {
-  const { stats, country, onOpenArchive, onOpenBackup, onNotify } = params;
+  const {
+    stats,
+    streakFreezes,
+    streakFreezeProgress,
+    country,
+    onOpenArchive,
+    onOpenBackup,
+    onNotify,
+  } = params;
 
   const backupTriggerBtn = el(
     "button",
@@ -209,6 +220,11 @@ export function renderDailyHubStatsPanel(params: {
           "daily-stat-best-streak",
         ),
       ),
+      createStreakFreezeStrip({
+        id: "daily-stats-freeze-pill",
+        streakFreezes,
+        streakFreezeProgress,
+      }),
       el(
         "div",
         { className: "grid grid-cols-2 gap-2.5" },

@@ -33,6 +33,9 @@ function makePopulatedDailyStorage(): DailyChallengeStorage {
     currentStreak: 2,
     bestStreak: 3,
     lastCompletedDateKey: "2026-04-12",
+    streakFreezes: 0,
+    streakFreezeProgress: 0,
+    frozenDateKeys: [],
     updatedAt: 1_775_000_000_000,
     history: {
       "2026-04-11": {
