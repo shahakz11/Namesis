@@ -8,16 +8,19 @@ import {
   resolveRequestId,
   runWithRelayRequestContext,
 } from "./relayLogger.js";
-import { handleClientPoll, handleClientSend } from "./room/clientActions.js";
+import { handleClientPoll } from "./room/clientPoll.js";
+import { handleClientSend } from "./room/clientSend.js";
+import {
+  handleHostLeaveOrClose,
+  handleHostOpen,
+  handleHostTransfer,
+} from "./room/hostLifecycleActions.js";
 import {
   handleHostBroadcast,
   handleHostBroadcastReaction,
-  handleHostLeaveOrClose,
-  handleHostOpen,
   handleHostPoll,
   handleHostSend,
-  handleHostTransfer,
-} from "./room/hostActions.js";
+} from "./room/hostMessagingActions.js";
 import { getActiveStoreModeForContext, resolveStore } from "./room/memoryStore.js";
 import { authenticateRoomStreamBody, type RoomStreamAuthResult } from "./room/streamActions.js";
 import {
