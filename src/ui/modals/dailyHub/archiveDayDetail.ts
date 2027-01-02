@@ -173,7 +173,7 @@ export function createArchiveDayDetail(params: {
         }),
       );
       selectedActionBtn.className =
-        "min-h-[44px] bg-white/[0.08] hover:bg-white/[0.14] border border-white/15 text-slate-100 font-bold text-xs sm:text-sm px-3.5 py-2 rounded-lg inline-flex items-center gap-1.5 transition-colors shrink-0 whitespace-nowrap";
+        "min-h-[44px] bg-white/10 hover:bg-white/15 border border-white/15 text-slate-100 font-bold text-xs sm:text-sm px-3.5 py-2 rounded-lg inline-flex items-center gap-1.5 transition-colors shrink-0 whitespace-nowrap";
       selectedActionBtn.replaceChildren(
         icon(Play, "w-3.5 h-3.5 fill-current shrink-0"),
         el("span", { text: t("modals.daily.playArchive") }),

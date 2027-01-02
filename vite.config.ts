@@ -2,7 +2,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { brotliDecompressSync } from "node:zlib";
 import tailwindcss from "@tailwindcss/vite";
-import { defineConfig, type Plugin } from "vite";
+import { defineConfig, minifySync, type Plugin } from "vite";
 import { VitePWA } from "vite-plugin-pwa";
 import { configDefaults, type ViteUserConfig } from "vitest/config";
 import { SHARED_COUNTRIES } from "./shared/countries.ts";
@@ -765,6 +765,18 @@ function stripHtmlCommentsPlugin(): Plugin {
             /(<script\s+type="application\/ld\+json">)([\s\S]*?)(<\/script>)/g,
             (_, open: string, json: string, close: string) =>
               `${open}${JSON.stringify(JSON.parse(json))}${close}`,
+          )
+          .replace(
+            /(<script(?![^>]*(?:\bsrc\b|application\/ld\+json))[^>]*>)([\s\S]*?)(<\/script>)/g,
+            (full, open: string, code: string, close: string) => {
+              const trimmed = code.trim();
+              if (!trimmed || trimmed.includes("enBootHref")) return full;
+              const minified = minifySync("inline.js", trimmed, {
+                compress: true,
+                mangle: true,
+              });
+              return minified.errors.length === 0 ? `${open}${minified.code.trim()}${close}` : full;
+            },
           );
       },
     },

@@ -91,6 +91,36 @@ const OUTCOME_SQUARE_CLASS: Record<DailyRoundOutcome, string> = {
   miss: "bg-slate-700 border border-slate-500/60",
 };
 
+function isDeferredCatalogMissing(): boolean {
+  return getLocale() === "he"
+    ? !isDeferredHebrewCatalogLoaded()
+    : !isDeferredEnglishCatalogLoaded();
+}
+
+function mountDeferredSlot<T>(
+  loader: { get: () => T | null; load: () => Promise<T> },
+  render: (mod: T) => HTMLElement,
+  placeholder: HTMLElement,
+  onReplace?: (rendered: HTMLElement) => void,
+): HTMLElement {
+  const cached = loader.get();
+  if (cached && !isDeferredCatalogMissing()) {
+    return render(cached);
+  }
+  void loader
+    .load()
+    .then((mod) => {
+      if (!placeholder.isConnected) return;
+      const rendered = render(mod);
+      onReplace?.(rendered);
+      placeholder.replaceWith(rendered);
+    })
+    .catch(() => {
+      // benign-catch: non-critical deferred home slot chunk failure; keep Home interactive
+    });
+  return placeholder;
+}
+
 export function createHomeDailyCard(options: HomeDailyCardOptions): HomeDailyCardView {
   let dailyRolloverController: DailyRolloverController | null = null;
   let dailyCard: HTMLElement | null = null;
@@ -110,31 +140,18 @@ export function createHomeDailyCard(options: HomeDailyCardOptions): HomeDailyCar
         options.onDismissDailyChallenge?.();
       },
     };
-    const cachedBannerMod = dailyChallengeBannerLoader.get();
-    const needsDeferredCatalog =
-      (getLocale() === "he" && !isDeferredHebrewCatalogLoaded()) ||
-      (getLocale() === "en" && !isDeferredEnglishCatalogLoaded());
-    if (cachedBannerMod && !needsDeferredCatalog) {
-      dailyCard = cachedBannerMod.createDailyChallengeBanner(bannerOptions);
-    } else {
-      const placeholder = el("section", {
+    dailyCard = mountDeferredSlot(
+      dailyChallengeBannerLoader,
+      (mod) => mod.createDailyChallengeBanner(bannerOptions),
+      el("section", {
         id: "home-daily-challenge-banner-slot",
         className:
           "glass-card-daily rounded-3xl p-4 sm:p-5 min-h-[168px] border-amber-400/60 shadow-[0_0_25px_rgba(245,158,11,0.14)]",
-      });
-      dailyCard = placeholder;
-      void dailyChallengeBannerLoader
-        .load()
-        .then((mod) => {
-          if (!placeholder.isConnected) return;
-          const rendered = mod.createDailyChallengeBanner(bannerOptions);
-          dailyCard = rendered;
-          placeholder.replaceWith(rendered);
-        })
-        .catch(() => {
-          // benign-catch: non-critical banner chunk failure; keep Home interactive
-        });
-    }
+      }),
+      (rendered) => {
+        dailyCard = rendered;
+      },
+    );
   } else if (dailyState) {
     const todayResult = dailyState.todayResult;
     const isCompleted = todayResult !== null;
@@ -315,13 +332,15 @@ export function createHomeDailyCard(options: HomeDailyCardOptions): HomeDailyCar
       });
     }
 
+    const ctaBaseCls =
+      "w-full sm:flex-1 min-h-[48px] rounded-2xl font-black text-sm sm:text-base px-5 inline-flex items-center justify-center gap-2";
     const dailyCtaBtn = el(
       "button",
       {
         id: "btn-daily-challenge",
         className: isCompleted
-          ? "w-full sm:flex-1 min-h-[48px] rounded-2xl bg-emerald-700 hover:bg-emerald-800 border border-emerald-300/40 text-white font-black text-sm sm:text-base px-5 inline-flex items-center justify-center gap-2 transition"
-          : "w-full sm:flex-1 min-h-[48px] rounded-2xl btn-daily-glow text-slate-950 font-black text-sm sm:text-base px-5 inline-flex items-center justify-center gap-2",
+          ? `${ctaBaseCls} bg-emerald-700 hover:bg-emerald-800 border border-emerald-300/40 text-white transition`
+          : `${ctaBaseCls} btn-daily-glow text-slate-950`,
         attrs: { type: "button" },
         dataset: {
           dailyState: isCompleted ? "completed" : isInProgress ? "in_progress" : "unplayed",
@@ -397,28 +416,14 @@ export function createHomeDailyCard(options: HomeDailyCardOptions): HomeDailyCar
         onResume: options.onResumeArchiveDailyChallenge,
         onDiscard: options.onDiscardDailyCheckpoint,
       };
-      const cachedArchiveMod = dailyArchiveResumeStripLoader.get();
-      const needsDeferredCatalog =
-        (getLocale() === "he" && !isDeferredHebrewCatalogLoaded()) ||
-        (getLocale() === "en" && !isDeferredEnglishCatalogLoaded());
-      if (cachedArchiveMod && !needsDeferredCatalog) {
-        archiveResumeStrip = cachedArchiveMod.createDailyArchiveResumeStrip(archiveStripOptions);
-      } else {
-        const placeholder = el("div", {
+      archiveResumeStrip = mountDeferredSlot(
+        dailyArchiveResumeStripLoader,
+        (mod) => mod.createDailyArchiveResumeStrip(archiveStripOptions),
+        el("div", {
           id: "home-daily-archive-resume-slot",
           attrs: { hidden: true },
-        });
-        archiveResumeStrip = placeholder;
-        void dailyArchiveResumeStripLoader
-          .load()
-          .then((mod) => {
-            if (!placeholder.isConnected) return;
-            placeholder.replaceWith(mod.createDailyArchiveResumeStrip(archiveStripOptions));
-          })
-          .catch(() => {
-            // benign-catch: non-critical archive resume strip chunk; keep Home interactive
-          });
-      }
+        }),
+      );
     }
 
     const headerBadges =
