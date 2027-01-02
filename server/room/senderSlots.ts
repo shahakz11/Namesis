@@ -1,14 +1,13 @@
 import { logRelayDiagnostic, recordRelayCasRetry } from "../relayLogger.js";
 import { isExternalRelayStore, isMemoryStore } from "./memoryStore.js";
+import { retryCasOperation, sleepCasJitter } from "./roomQueueOps.js";
 import {
   bumpInProcessSenderIndexEpoch,
-  decrementSharedCounter,
   deleteSenderPresenceCacheEntry,
-  inProcessSenderIndexEpoch,
-  retryCasOperation,
-  sleepCasJitter,
   withRoomContentionLock,
-} from "./runtimeState.js";
+} from "./runtimeLocks.js";
+import { decrementSharedCounter } from "./runtimeRateLimits.js";
+import { inProcessSenderIndexEpoch } from "./runtimeState.js";
 import {
   type BlobGetObjectWithMetadataResult,
   type BlobListResult,
