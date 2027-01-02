@@ -11,8 +11,8 @@ import {
   getRoomStoreHealthMetadata,
   resetMemoryStoreForTests,
   setStoreForTests,
-  writeClosedRoomTombstone,
 } from "./room/memoryStore.js";
+import { writeClosedRoomTombstone } from "./room/roomTombstones.js";
 import { CLOSED_ROOM_TOMBSTONE_TTL_MS } from "./room/types.js";
 import {
   createRedisRelayStore,
