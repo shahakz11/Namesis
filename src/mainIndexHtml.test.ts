@@ -84,16 +84,23 @@ describe("index.html async fonts, pre-paint localization, noscript, and PWA meta
     expect(bodyNoscript).toContain("JavaScript is required to play");
     expect(bodyNoscript).toContain("רענן עמוד");
     expect(bodyNoscript).toContain("Reload page");
-    // Enriched bilingual game guide: 5-round gameplay, CBS & SSA datasets, and 3 game modes
+    // Enriched bilingual game guide: 5-round gameplay, all 8 official datasets, and 3 game modes
     expect(bodyNoscript).toContain("5 סיבובים");
     expect(bodyNoscript).toContain("למ״ס");
     expect(bodyNoscript).toContain("U.S. SSA");
+    expect(bodyNoscript).toContain("UK ONS");
+    expect(bodyNoscript).toContain("France INSEE");
+    expect(bodyNoscript).toContain("Statistics Canada");
+    expect(bodyNoscript).toContain("CSO Ireland");
+    expect(bodyNoscript).toContain("Swiss BFS");
+    expect(bodyNoscript).toContain("Statistik Austria");
     expect(bodyNoscript).toContain("אתגר יומי");
     expect(bodyNoscript).toContain("Solo Quick Play");
     expect(bodyNoscript).toContain("Daily Challenge");
     expect(bodyNoscript).toContain("Multiplayer Party Rooms");
     expect(bodyNoscript).toContain("Israeli Central Bureau of Statistics (CBS)");
     expect(bodyNoscript).toContain("U.S. Social Security Administration (SSA)");
+    expect(bodyNoscript).toContain("UK Office for National Statistics (ONS)");
   });
 
   it("includes a visible bilingual #namesis-static-overview inside #app with >= 40 crawlable words", () => {
@@ -108,26 +115,43 @@ describe("index.html async fonts, pre-paint localization, noscript, and PWA meta
     expect(parsed.getElementById("namesis-browser-banner")?.contains(overviewEl)).toBe(false);
 
     // Must contain both Hebrew RTL and English LTR semantic sections
-    expect(overviewEl?.querySelector('[dir="rtl"][lang="he"]')).not.toBeNull();
-    expect(overviewEl?.querySelector('[dir="ltr"][lang="en"]')).not.toBeNull();
+    const heOverview = overviewEl?.querySelector('[dir="rtl"][lang="he"]');
+    const enOverview = overviewEl?.querySelector('[dir="ltr"][lang="en"]');
+    expect(heOverview).not.toBeNull();
+    expect(enOverview).not.toBeNull();
 
     const overviewText = (overviewEl?.textContent ?? "").replace(/\s+/g, " ").trim();
+    const heOverviewText = (heOverview?.textContent ?? "").replace(/\s+/g, " ").trim();
+    const enOverviewText = (enOverview?.textContent ?? "").replace(/\s+/g, " ").trim();
     const wordCount = overviewText.split(/\s+/).filter(Boolean).length;
     expect(wordCount).toBeGreaterThanOrEqual(40);
 
-    // Core gameplay, official datasets (CBS & SSA), and all 3 modes
-    expect(overviewText).toContain("משחק השמות הנדירים");
-    expect(overviewText).toContain("5 סיבובים");
-    expect(overviewText).toContain("למ״ס");
-    expect(overviewText).toContain("משחק יחיד מהיר מול בוטים");
-    expect(overviewText).toContain("אתגר יומי");
-    expect(overviewText).toContain("מסיבה מרובת משתתפים בזמן אמת");
-    expect(overviewText).toContain("5 timed rounds");
-    expect(overviewText).toContain("Solo Quick Play");
-    expect(overviewText).toContain("Daily Challenge");
-    expect(overviewText).toContain("Multiplayer Party Rooms");
-    expect(overviewText).toContain("Israeli Central Bureau of Statistics (CBS)");
-    expect(overviewText).toContain("U.S. Social Security Administration (SSA)");
+    // Core gameplay, all 8 official datasets, and all 3 modes
+    expect(heOverviewText).toContain("משחק השמות הנדירים");
+    expect(heOverviewText).toContain("5 סיבובים");
+    expect(heOverviewText).toContain("למ״ס");
+    expect(heOverviewText).toContain("U.S. SSA");
+    expect(heOverviewText).toContain("UK ONS");
+    expect(heOverviewText).toContain("France INSEE");
+    expect(heOverviewText).toContain("Statistics Canada");
+    expect(heOverviewText).toContain("CSO Ireland");
+    expect(heOverviewText).toContain("Swiss BFS");
+    expect(heOverviewText).toContain("Statistik Austria");
+    expect(heOverviewText).toContain("משחק יחיד מהיר מול בוטים");
+    expect(heOverviewText).toContain("אתגר יומי");
+    expect(heOverviewText).toContain("מסיבה מרובת משתתפים בזמן אמת");
+    expect(enOverviewText).toContain("5 timed rounds");
+    expect(enOverviewText).toContain("Solo Quick Play");
+    expect(enOverviewText).toContain("Daily Challenge");
+    expect(enOverviewText).toContain("Multiplayer Party Rooms");
+    expect(enOverviewText).toContain("Israeli Central Bureau of Statistics (CBS)");
+    expect(enOverviewText).toContain("U.S. Social Security Administration (SSA)");
+    expect(enOverviewText).toContain("UK Office for National Statistics (ONS)");
+    expect(enOverviewText).toContain("France INSEE");
+    expect(enOverviewText).toContain("Statistics Canada");
+    expect(enOverviewText).toContain("CSO Ireland");
+    expect(enOverviewText).toContain("Swiss BFS");
+    expect(enOverviewText).toContain("Statistik Austria");
 
     // Ensure static overview is visibly styled and never cloaked via hidden CSS
     expect(overviewEl?.hasAttribute("hidden")).toBe(false);

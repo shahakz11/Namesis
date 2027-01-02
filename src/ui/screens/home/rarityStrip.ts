@@ -55,13 +55,20 @@ const RARITY_TIER_STYLES: readonly [RarityTierStyle, RarityTierStyle, RarityTier
 ];
 
 export function createHomeRarityStrip(options: HomeRarityStripOptions): HomeRarityStripView {
-  const copy = RARITY_STRIP_COPY[getLocale()];
+  const locale = getLocale();
+  const copy = RARITY_STRIP_COPY[locale];
+  const subtitleEl = el("span", {
+    id: "home-rarity-strip-subtitle",
+    className: "text-xs text-slate-300/90",
+  });
   const cardsGrid = el("div", {
     className: "grid grid-cols-1 md:grid-cols-3 gap-2",
   });
 
   const renderExamples = (country: GameCountry): void => {
     const rarityMeta = getCountryRarityExamples(country);
+    const metricUnit = rarityMeta.metricUnit[locale];
+    subtitleEl.textContent = copy.subtitle(metricUnit);
     const cards = rarityMeta.rarityExamples.map((example, idx) => {
       const style = RARITY_TIER_STYLES[idx] ?? RARITY_TIER_STYLES[0];
       const badgeText = copy.badges[idx] ?? copy.badges[0];
@@ -82,7 +89,7 @@ export function createHomeRarityStrip(options: HomeRarityStripOptions): HomeRari
           }),
           el("div", {
             className: `text-[11px] leading-tight whitespace-nowrap ${style.countClass}`,
-            text: copy.formatPeople(formatNumber(example.fallbackCount)),
+            text: copy.formatCount(formatNumber(example.fallbackCount), metricUnit),
             dataset: { rarityExampleCount: "true" },
           }),
         ),
@@ -161,11 +168,7 @@ export function createHomeRarityStrip(options: HomeRarityStripOptions): HomeRari
           className: "text-xs font-bold text-amber-400 shrink-0",
           text: copy.title,
         }),
-        el("span", {
-          id: "home-rarity-strip-subtitle",
-          className: "text-xs text-slate-300/90",
-          text: copy.subtitle,
-        }),
+        subtitleEl,
       ),
       el("div", { className: "flex items-center gap-1 shrink-0" }, fullRulesBtn, dismissBtn),
     ),
