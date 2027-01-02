@@ -161,15 +161,15 @@ describe("Mobile Modal, Desktop Home Layout & Control Polish", () => {
 
     const cardsGrid = home.element.querySelector<HTMLElement>(".grid.grid-cols-1.md\\:grid-cols-2");
     expect(cardsGrid).not.toBeNull();
-    expect(cardsGrid?.classList.contains("items-start")).toBe(true);
-    expect(cardsGrid?.classList.contains("items-stretch")).toBe(false);
+    expect(cardsGrid?.classList.contains("items-stretch")).toBe(true);
+    expect(cardsGrid?.classList.contains("items-start")).toBe(false);
 
     // Resume banner sits full-width as a direct child of <main> above the two-column grid
     const resumeBanner = home.element.querySelector<HTMLElement>("#resume-session-banner");
     expect(resumeBanner?.parentElement).toBe(home.element);
     expect(cardsGrid?.contains(resumeBanner)).toBe(false);
 
-    // Default order: startCard first, joinCard second, both hugging their content
+    // Default order: startCard first, joinCard second, stretched to equal height with bottom-anchored actions
     const gridCards = Array.from(cardsGrid!.children) as HTMLElement[];
     expect(gridCards.length).toBe(2);
     const startCardEl = gridCards[0]!;
@@ -181,12 +181,12 @@ describe("Mobile Modal, Desktop Home Layout & Control Polish", () => {
       startCardEl
         .querySelector("#btn-solo-quick-play")
         ?.parentElement?.classList.contains("mt-auto"),
-    ).toBe(false);
+    ).toBe(true);
     const joinFormEl = joinCardEl.querySelector("form");
-    expect(joinFormEl?.classList.contains("flex-1")).toBe(false);
+    expect(joinFormEl?.classList.contains("flex-1")).toBe(true);
     const joinBtnEl = joinCardEl.querySelector("#btn-join-room");
     expect(joinBtnEl?.classList.contains("mt-auto")).toBe(false);
-    expect(joinBtnEl?.parentElement?.classList.contains("mt-auto")).toBe(false);
+    expect(joinBtnEl?.parentElement?.classList.contains("mt-auto")).toBe(true);
 
     // startCard header uses text-start on all widths (no text-center)
     const startHeadingWrapper = gridCards[0]?.querySelector("h2")?.parentElement;

@@ -520,7 +520,7 @@ export function createHomeJoinCard(options: HomeJoinCardOptions): HomeJoinCardVi
     {
       id: "btn-join-room",
       className:
-        "w-full min-h-[52px] rounded-2xl btn-action-indigo disabled:opacity-45 disabled:cursor-not-allowed text-white font-black text-base px-5 inline-flex items-center justify-center gap-2 shadow-lg shadow-indigo-950/50 transition",
+        "w-full min-h-[48px] rounded-2xl btn-action-indigo disabled:opacity-45 disabled:cursor-not-allowed text-white font-black text-base px-5 inline-flex items-center justify-center gap-2 shadow-lg shadow-indigo-950/50 transition",
       attrs: { type: "submit" },
     },
     joinBtnIcon,
@@ -550,7 +550,7 @@ export function createHomeJoinCard(options: HomeJoinCardOptions): HomeJoinCardVi
   const joinForm = el(
     "form",
     {
-      className: "flex flex-col gap-3.5",
+      className: "flex-1 flex flex-col gap-2.5",
       attrs: { novalidate: true },
       on: {
         submit: (ev) => {
@@ -580,12 +580,12 @@ export function createHomeJoinCard(options: HomeJoinCardOptions): HomeJoinCardVi
       identityBar.picker,
     ),
     errorBanner,
-    el("div", { className: "flex flex-col gap-2" }, joinBtn, spectateSecondaryBtn),
+    el("div", { className: "flex flex-col gap-2 mt-auto pt-1" }, joinBtn, spectateSecondaryBtn),
   );
 
   const element = el(
     "section",
-    { className: "glass-card rounded-3xl p-5 sm:p-6 flex flex-col gap-4" },
+    { className: "glass-card rounded-3xl p-4 sm:p-5 flex flex-col gap-3" },
     el(
       "div",
       { className: "flex items-center justify-between gap-2" },
