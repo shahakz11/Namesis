@@ -220,6 +220,10 @@ describe("Multiplayer lobby emoji reactions", () => {
         expect(tray).not.toBeNull();
         expect(tray?.getAttribute("role")).toBe("group");
         expect(tray?.getAttribute("aria-label")).toBeTruthy();
+        expect(tray?.className).toContain("px-1");
+        expect(tray?.className).toContain("sm:px-2.5");
+        expect(tray?.className).toContain("gap-0.5");
+        expect(tray?.className).toContain("sm:gap-1");
 
         const buttons = Array.from(tray?.querySelectorAll<HTMLButtonElement>("button") ?? []);
         expect(buttons).toHaveLength(REACTION_EMOJIS.length);
