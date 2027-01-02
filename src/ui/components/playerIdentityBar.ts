@@ -11,10 +11,11 @@
 
 import { Dice5 } from "lucide";
 import { getLocale, t } from "@/i18n";
-import { generateFriendlyNickname } from "@/i18n/friendlyNicknames";
 import type { PlayerAvatar } from "@/types";
 import { announcePolite } from "../announcer";
 import { el, icon } from "../dom";
+import { runDeferredModule } from "../lazyLoader";
+import { friendlyNicknamesLoader } from "../loaders/componentLoaders";
 import { createAvatarControlGroup } from "./avatarControlGroup";
 
 interface PlayerIdentityBarAvatarOptions {
@@ -113,12 +114,21 @@ export function createPlayerIdentityBar(options: PlayerIdentityBarOptions): Play
       dataset: { nickRandomize: "true" },
       on: {
         click: () => {
-          const nextNick = generateFriendlyNickname(getLocale(), {
-            exclude: input.value.trim(),
-          });
-          input.value = nextNick;
-          options.onNicknameRolled?.(nextNick);
-          announcePolite(t("home.randomNicknameSr", { nickname: nextNick }));
+          runDeferredModule(
+            friendlyNicknamesLoader,
+            ({ generateFriendlyNickname }) => {
+              if (!input.isConnected) return;
+              const nextNick = generateFriendlyNickname(getLocale(), {
+                exclude: input.value.trim(),
+              });
+              input.value = nextNick;
+              options.onNicknameRolled?.(nextNick);
+              announcePolite(t("home.randomNicknameSr", { nickname: nextNick }));
+            },
+            () => {
+              // benign-catch: ignore transient chunk load failure for optional random nickname roll
+            },
+          );
         },
       },
     },

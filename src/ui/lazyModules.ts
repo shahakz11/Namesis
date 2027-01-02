@@ -14,6 +14,7 @@ import {
   dailyChallengeBannerLoader,
   dailyHubModalLoader,
   dailySummaryModalLoader,
+  friendlyNicknamesLoader,
   hostShortcutsModalLoader,
   hostStatusBannerLoader,
   howToPlayModalLoader,
@@ -72,6 +73,7 @@ interface DeferredModulesRegistry {
   hostTransportBridge?: typeof import("./hostTransportBridge");
   clientTransport?: typeof import("@/network/clientTransport");
   avatarPicker?: typeof import("./components/avatarPicker");
+  friendlyNicknames?: typeof import("@/i18n/friendlyNicknames");
   nameInsightsCard?: typeof import("./components/nameInsights/nameInsightsCard");
   nameInsights?: typeof import("@/data/nameInsights");
   scoring?: typeof import("@/engine/scoring");
@@ -117,6 +119,7 @@ export function registerLoadedDeferredModules(registry: DeferredModulesRegistry)
   }
   if (registry.clientTransport) clientTransportLoader.register(registry.clientTransport);
   if (registry.avatarPicker) avatarPickerLoader.register(registry.avatarPicker);
+  if (registry.friendlyNicknames) friendlyNicknamesLoader.register(registry.friendlyNicknames);
   if (registry.nameInsightsCard) nameInsightsCardLoader.register(registry.nameInsightsCard);
   if (registry.nameInsights) nameInsightsDataLoader.register(registry.nameInsights);
   if (registry.scoring) scoringLoader.register(registry.scoring);
@@ -177,6 +180,7 @@ export function resetLoadedDeferredModules(): void {
   clientTransportLoader.reset();
   peerJsLoader.reset();
   avatarPickerLoader.reset();
+  friendlyNicknamesLoader.reset();
   nameInsightsCardLoader.reset();
   nameInsightsDataLoader.reset();
   scoringLoader.reset();
