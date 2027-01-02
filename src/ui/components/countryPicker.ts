@@ -26,6 +26,11 @@ import {
   HOME_COMPACT_TRIGGER_CLASS,
   type InlineCountryPickerOptions,
 } from "./countryPickerInline";
+import {
+  buildCountrySearchTerms,
+  matchesCountrySearchTerms,
+  normalizeCountrySearchText,
+} from "./countryPickerSearch";
 
 export type { CountryPickerOption };
 
@@ -40,20 +45,24 @@ interface CountryPickerOptions<TCode extends string = GameCountry>
   offlineReadiness?: Readonly<Partial<Record<TCode, boolean>>>;
 }
 
+const BTN_ROW_BASE =
+  "min-h-[44px] w-full px-3.5 transition flex items-center justify-between gap-2";
+const getCheckIconClass = (selected: boolean): string =>
+  `w-4 h-4 shrink-0 ${selected ? "text-slate-950" : "opacity-0"}`;
+
 function getTriggerClass(variant: CountryPickerVariant): string {
-  if (variant === "home") {
-    return HOME_COMPACT_TRIGGER_CLASS;
-  }
-  if (variant === "lobby-solo") {
-    return "min-h-[44px] w-full px-3.5 rounded-2xl bg-slate-950/75 hover:bg-slate-900 border border-white/15 hover:border-amber-400/50 text-white font-bold text-xs sm:text-sm transition flex items-center justify-between gap-2";
-  }
-  return "min-h-[44px] w-full px-3.5 rounded-xl bg-slate-900/80 hover:bg-slate-800 border border-slate-700/80 hover:border-amber-400/50 text-white font-bold text-sm transition flex items-center justify-between gap-2";
+  if (variant === "home") return HOME_COMPACT_TRIGGER_CLASS;
+  return variant === "lobby-solo"
+    ? `${BTN_ROW_BASE} rounded-2xl bg-slate-950/75 hover:bg-slate-900 border border-white/15 hover:border-amber-400/50 text-white font-bold text-xs sm:text-sm`
+    : `${BTN_ROW_BASE} rounded-xl bg-slate-900/80 hover:bg-slate-800 border border-slate-700/80 hover:border-amber-400/50 text-white font-bold text-sm`;
 }
 
 function getOptionClass(selected: boolean): string {
-  return selected
-    ? "min-h-[44px] w-full px-3.5 rounded-xl bg-amber-400 text-slate-950 font-black text-sm shadow-sm transition flex items-center justify-between gap-2 text-start"
-    : "min-h-[44px] w-full px-3.5 rounded-xl text-slate-100 hover:bg-white/10 focus-visible:bg-white/10 font-bold text-sm transition flex items-center justify-between gap-2 text-start";
+  return `${BTN_ROW_BASE} rounded-xl text-sm text-start ${
+    selected
+      ? "bg-amber-400 text-slate-950 font-black shadow-sm"
+      : "text-slate-100 hover:bg-white/10 focus-visible:bg-white/10 font-bold"
+  }`;
 }
 
 function getOfflineBadgeClass(selected: boolean, ready: boolean): string {
@@ -86,32 +95,16 @@ export function createCountryPicker<TCode extends string = GameCountry>(
 
   // Inline mode (<= 2 countries): direct toggle buttons preserving existing IDs and test contracts
   if (!compact) {
-    const inline =
-      variant === "home"
-        ? createInlineCountryPicker(options)
-        : createInlineCountryPicker({
-            ...options,
-            containerClass:
-              variant === "lobby-solo"
-                ? "grid grid-cols-2 gap-1 bg-slate-950/75 p-1 rounded-2xl border border-white/10"
-                : "grid grid-cols-2 gap-2",
-            getButtonClass: (active: boolean): string =>
-              variant === "lobby-solo"
-                ? active
-                  ? "min-h-[44px] px-2 rounded-xl font-bold text-xs sm:text-sm bg-amber-400 text-slate-950 shadow-sm transition inline-flex items-center justify-center gap-1.5"
-                  : "min-h-[44px] px-2 rounded-xl font-semibold text-xs sm:text-sm text-slate-300 hover:text-white hover:bg-white/5 transition inline-flex items-center justify-center gap-1.5"
-                : active
-                  ? "min-h-[44px] px-2.5 rounded-xl font-bold text-sm bg-amber-400 text-slate-950 border border-amber-300 shadow transition inline-flex items-center justify-center gap-1.5"
-                  : "min-h-[44px] px-2.5 rounded-xl font-bold text-sm bg-slate-900/75 hover:bg-slate-800 text-slate-200 border border-slate-700/80 transition inline-flex items-center justify-center gap-1.5",
-          });
+    const noop = (): void => {};
+    const retFalse = (): boolean => false;
     return {
-      ...inline,
-      isCompact: () => false,
-      isOpen: () => false,
-      open: () => {},
-      close: () => {},
-      setOfflineStatus: () => {},
-      dispose: () => {},
+      ...createInlineCountryPicker(options),
+      isCompact: retFalse,
+      isOpen: retFalse,
+      open: noop,
+      close: noop,
+      setOfflineStatus: noop,
+      dispose: noop,
     };
   }
 
@@ -137,22 +130,17 @@ export function createCountryPicker<TCode extends string = GameCountry>(
   const findOption = (code: TCode): CountryPickerOption<TCode> | undefined =>
     countries.find((opt) => opt.code === code) ?? countries[0];
 
-  const getOptionOfflineReady = (opt: CountryPickerOption<TCode>): boolean | undefined => {
-    if (readinessMap && Object.hasOwn(readinessMap, opt.code)) {
-      return readinessMap[opt.code];
-    }
-    return opt.offlineReady;
-  };
+  const getOptionOfflineReady = (opt: CountryPickerOption<TCode>): boolean | undefined =>
+    readinessMap?.[opt.code] ?? opt.offlineReady;
 
   const shouldShowOfflineBadges = (): boolean => {
-    let hasReady = false;
-    let hasUncached = false;
+    let mask = 0;
     for (const opt of countries) {
       const ready = getOptionOfflineReady(opt);
-      if (ready === true) hasReady = true;
-      else if (ready === false) hasUncached = true;
+      if (ready === true) mask |= 1;
+      else if (ready === false) mask |= 2;
     }
-    return offlineMode ? hasReady || hasUncached : hasReady && hasUncached;
+    return offlineMode ? mask !== 0 : mask === 3;
   };
 
   const listboxId = `${id}-listbox`;
@@ -186,11 +174,16 @@ export function createCountryPicker<TCode extends string = GameCountry>(
     triggerChevron,
   );
 
-  const optionButtons: HTMLButtonElement[] = [];
-  const optionButtonsByCode = new Map<TCode, HTMLButtonElement>();
-  const optionChecksByCode = new Map<TCode, SVGElement>();
-  const optionBadgesByCode = new Map<TCode, HTMLSpanElement>();
-  const optionByButton = new Map<HTMLButtonElement, CountryPickerOption<TCode>>();
+  interface OptionEntry {
+    readonly opt: CountryPickerOption<TCode>;
+    readonly btn: HTMLButtonElement;
+    readonly check: SVGElement;
+    readonly badge: HTMLSpanElement;
+    readonly search: readonly string[];
+  }
+
+  const optionEntries: OptionEntry[] = [];
+  const optionEntryByButton = new Map<HTMLButtonElement, OptionEntry>();
 
   const listbox = el(
     "div",
@@ -206,15 +199,12 @@ export function createCountryPicker<TCode extends string = GameCountry>(
     },
     ...countries.map((opt) => {
       const selected = opt.code === activeCode;
-      const badgeEl = el("span", {
+      const badge = el("span", {
         attrs: { hidden: true },
         dataset: { countryOfflineBadge: "none" },
       });
-      const checkIcon = createInlineSvgIcon(
-        "M20 6 9 17l-5-5",
-        selected ? "w-4 h-4 text-slate-950 shrink-0" : "w-4 h-4 opacity-0 shrink-0",
-      );
-      const optionBtn = el(
+      const check = createInlineSvgIcon("M20 6 9 17l-5-5", getCheckIconClass(selected));
+      const btn = el(
         "button",
         {
           id: `${buttonIdPrefix}-${opt.code}`,
@@ -240,14 +230,18 @@ export function createCountryPicker<TCode extends string = GameCountry>(
           { className: "inline-flex items-center gap-2 min-w-0 truncate" },
           renderCountryLabel({ flag: opt.flag, shortLabel: opt.shortLabel }),
         ),
-        el("span", { className: "inline-flex items-center gap-1.5 shrink-0" }, badgeEl, checkIcon),
+        el("span", { className: "inline-flex items-center gap-1.5 shrink-0" }, badge, check),
       );
-      optionButtons.push(optionBtn);
-      optionButtonsByCode.set(opt.code, optionBtn);
-      optionChecksByCode.set(opt.code, checkIcon);
-      optionBadgesByCode.set(opt.code, badgeEl);
-      optionByButton.set(optionBtn, opt);
-      return optionBtn;
+      const entry: OptionEntry = {
+        opt,
+        btn,
+        check,
+        badge,
+        search: buildCountrySearchTerms(opt),
+      };
+      optionEntries.push(entry);
+      optionEntryByButton.set(btn, entry);
+      return btn;
     }),
   );
 
@@ -272,34 +266,33 @@ export function createCountryPicker<TCode extends string = GameCountry>(
   let searchContainer: HTMLElement | null = null;
 
   const getVisibleOptionButtons = (): HTMLButtonElement[] =>
-    optionButtons.filter((btn) => !btn.hidden);
+    optionEntries.filter((e) => !e.btn.hidden).map((e) => e.btn);
 
   const syncScrollCue = (): void => {
     const hasOverflow = listbox.scrollHeight - listbox.clientHeight - listbox.scrollTop > 2;
     scrollCue.hidden = !hasOverflow;
   };
 
+  const setTabTarget = (target: HTMLButtonElement | null): void => {
+    for (const { btn } of optionEntries) {
+      btn.setAttribute("tabindex", btn === target ? "0" : "-1");
+    }
+  };
+
   const applySearchFilter = (rawQuery: string): void => {
-    const query = rawQuery.trim().toLowerCase();
     let visibleCount = 0;
-    for (const opt of countries) {
-      const btn = optionButtonsByCode.get(opt.code);
-      if (!btn) continue;
-      const matches =
-        query.length === 0 ||
-        opt.shortLabel.toLowerCase().includes(query) ||
-        opt.code.toLowerCase().includes(query);
-      btn.hidden = !matches;
+    for (const entry of optionEntries) {
+      const matches = matchesCountrySearchTerms(entry.search, rawQuery);
+      entry.btn.hidden = !matches;
       if (matches) visibleCount += 1;
     }
     emptyState.hidden = visibleCount > 0;
     listbox.hidden = visibleCount === 0;
     const visible = getVisibleOptionButtons();
-    const activeVisible = visible.find((btn) => optionByButton.get(btn)?.code === activeCode);
-    const tabTarget = activeVisible ?? visible[0] ?? null;
-    for (const btn of optionButtons) {
-      btn.setAttribute("tabindex", btn === tabTarget ? "0" : "-1");
-    }
+    const activeVisible = visible.find(
+      (btn) => optionEntryByButton.get(btn)?.opt.code === activeCode,
+    );
+    setTabTarget(activeVisible ?? visible[0] ?? null);
     syncScrollCue();
   };
 
@@ -359,9 +352,7 @@ export function createCountryPicker<TCode extends string = GameCountry>(
       },
       dataset: { countryPickerClose: "true" },
       on: {
-        click: () => {
-          close({ restoreFocus: true });
-        },
+        click: () => closeWithFocus(),
       },
     },
     icon(X, "w-4 h-4"),
@@ -393,9 +384,7 @@ export function createCountryPicker<TCode extends string = GameCountry>(
     attrs: { hidden: true, "aria-hidden": "true" },
     dataset: { countryPickerBackdrop: "true" },
     on: {
-      click: () => {
-        close({ restoreFocus: true });
-      },
+      click: () => closeWithFocus(),
     },
   });
 
@@ -426,26 +415,18 @@ export function createCountryPicker<TCode extends string = GameCountry>(
 
   const syncOfflineBadgesUi = (): void => {
     const showBadges = shouldShowOfflineBadges();
-    for (const opt of countries) {
-      const badgeEl = optionBadgesByCode.get(opt.code);
-      if (!badgeEl) continue;
+    for (const { opt, badge } of optionEntries) {
       const ready = getOptionOfflineReady(opt);
-      if (!showBadges || ready === undefined) {
-        badgeEl.hidden = true;
-        badgeEl.dataset.countryOfflineBadge = "none";
-        badgeEl.replaceChildren();
-        continue;
-      }
-      const selected = opt.code === activeCode;
-      badgeEl.hidden = false;
-      badgeEl.className = getOfflineBadgeClass(selected, ready);
-      badgeEl.dataset.countryOfflineBadge = ready ? "ready" : "needs-internet";
-      if (ready) {
-        badgeEl.replaceChildren(el("span", { text: t("country.offlineReady") }));
+      const visible = showBadges && ready !== undefined;
+      badge.hidden = !visible;
+      badge.dataset.countryOfflineBadge = !visible ? "none" : ready ? "ready" : "needs-internet";
+      if (!visible) {
+        badge.replaceChildren();
       } else {
-        badgeEl.replaceChildren(
-          icon(WifiOff, "w-3 h-3 shrink-0"),
-          el("span", { text: t("country.needsInternet") }),
+        badge.className = getOfflineBadgeClass(opt.code === activeCode, ready);
+        badge.replaceChildren(
+          ...(ready ? [] : [icon(WifiOff, "w-3 h-3 shrink-0")]),
+          el("span", { text: t(ready ? "country.offlineReady" : "country.needsInternet") }),
         );
       }
     }
@@ -460,18 +441,12 @@ export function createCountryPicker<TCode extends string = GameCountry>(
       triggerBtn.dataset[datasetAttr] = activeOpt.code;
       triggerBtn.setAttribute("aria-label", `${ariaLabel}: ${activeOpt.shortLabel}`);
     }
-    for (const [optCode, btn] of optionButtonsByCode) {
-      const selected = optCode === activeCode;
+    for (const { opt, btn, check } of optionEntries) {
+      const selected = opt.code === activeCode;
       btn.className = getOptionClass(selected);
       btn.setAttribute("aria-selected", String(selected));
       btn.setAttribute("tabindex", selected ? "0" : "-1");
-      const checkIcon = optionChecksByCode.get(optCode);
-      if (checkIcon) {
-        checkIcon.setAttribute(
-          "class",
-          selected ? "w-4 h-4 text-slate-950 shrink-0" : "w-4 h-4 opacity-0 shrink-0",
-        );
-      }
+      check.setAttribute("class", getCheckIconClass(selected));
     }
     syncOfflineBadgesUi();
   };
@@ -479,24 +454,13 @@ export function createCountryPicker<TCode extends string = GameCountry>(
 
   const syncPopupPosition = (): void => {
     popup.style.setProperty("--country-picker-shift-x", "0px");
-    if (typeof window === "undefined" || window.innerWidth < 640) {
-      return;
-    }
-    const viewportWidth = window.innerWidth;
-    if (viewportWidth <= 0) return;
+    const viewportWidth = typeof window !== "undefined" ? window.innerWidth : 0;
+    if (viewportWidth < 640) return;
     const rect = popup.getBoundingClientRect();
     if (rect.width <= 0) return;
-    const margin = 8;
-    let shiftX = 0;
-    if (rect.right > viewportWidth - margin) {
-      shiftX = Math.round(viewportWidth - margin - rect.right);
-    }
-    if (rect.left + shiftX < margin) {
-      shiftX += Math.round(margin - (rect.left + shiftX));
-    }
-    if (shiftX !== 0) {
-      popup.style.setProperty("--country-picker-shift-x", `${shiftX}px`);
-    }
+    let shiftX = rect.right > viewportWidth - 8 ? Math.round(viewportWidth - 8 - rect.right) : 0;
+    if (rect.left + shiftX < 8) shiftX += Math.round(8 - (rect.left + shiftX));
+    if (shiftX) popup.style.setProperty("--country-picker-shift-x", `${shiftX}px`);
   };
 
   const isMobileSheetMode = (): boolean =>
@@ -509,58 +473,44 @@ export function createCountryPicker<TCode extends string = GameCountry>(
   const focusVisibleOptionAt = (index: number): void => {
     const visible = getVisibleOptionButtons();
     if (visible.length === 0) return;
-    const normalized = ((index % visible.length) + visible.length) % visible.length;
-    const target = visible[normalized];
-    for (const btn of optionButtons) {
-      btn.setAttribute("tabindex", btn === target ? "0" : "-1");
-    }
+    const target = visible[((index % visible.length) + visible.length) % visible.length] ?? null;
+    setTabTarget(target);
     target?.focus({ preventScroll: true });
     target?.scrollIntoView?.({ block: "nearest" });
   };
 
   const getActiveVisibleOptionIndex = (): number => {
     const visible = getVisibleOptionButtons();
-    const idx = visible.findIndex((btn) => optionByButton.get(btn)?.code === activeCode);
+    const idx = visible.findIndex((btn) => optionEntryByButton.get(btn)?.opt.code === activeCode);
     return Math.max(idx, 0);
   };
 
   const handleTypeaheadKey = (key: string, currentVisibleIdx: number): boolean => {
     const visible = getVisibleOptionButtons();
-    if (visible.length === 0) return false;
-    const char = key.toLowerCase();
-    const isRepeatedSingleChar =
-      typeaheadBuffer.length === 1 && typeaheadBuffer === char && currentVisibleIdx >= 0;
-    const nextBuffer = isRepeatedSingleChar ? char : typeaheadBuffer + char;
+    const len = visible.length;
+    const char = normalizeCountrySearchText(key);
+    if (!len || !char) return false;
+    const repeated = typeaheadBuffer === char && currentVisibleIdx >= 0;
+    const nextBuffer = repeated ? char : typeaheadBuffer + char;
+    if (typeaheadTimer !== null) clearTimeout(typeaheadTimer);
     typeaheadBuffer = nextBuffer;
-    if (typeaheadTimer !== null) {
-      clearTimeout(typeaheadTimer);
-    }
-    typeaheadTimer = setTimeout(() => {
-      typeaheadBuffer = "";
-      typeaheadTimer = null;
-    }, TYPEAHEAD_RESET_MS);
+    typeaheadTimer = setTimeout(clearTypeahead, TYPEAHEAD_RESET_MS);
 
-    const startOffset = isRepeatedSingleChar ? (currentVisibleIdx + 1) % visible.length : 0;
+    const nextIdx = (currentVisibleIdx + 1) % len;
     const matchAt = (query: string, offset: number): number => {
-      for (let step = 0; step < visible.length; step += 1) {
-        const idx = (offset + step) % visible.length;
+      for (let step = 0; step < len; step += 1) {
+        const idx = (offset + step) % len;
         const btn = visible[idx];
-        const opt = btn ? optionByButton.get(btn) : undefined;
-        if (!opt) continue;
-        if (
-          opt.shortLabel.toLowerCase().startsWith(query) ||
-          opt.code.toLowerCase().startsWith(query)
-        ) {
-          return idx;
-        }
+        const entry = btn ? optionEntryByButton.get(btn) : undefined;
+        if (entry && matchesCountrySearchTerms(entry.search, query, true)) return idx;
       }
       return -1;
     };
 
-    let matchedIdx = matchAt(nextBuffer, startOffset);
+    let matchedIdx = matchAt(nextBuffer, repeated ? nextIdx : 0);
     if (matchedIdx === -1 && nextBuffer.length > 1) {
       typeaheadBuffer = char;
-      matchedIdx = matchAt(char, (currentVisibleIdx + 1) % visible.length);
+      matchedIdx = matchAt(char, nextIdx);
     }
     if (matchedIdx >= 0) {
       focusVisibleOptionAt(matchedIdx);
@@ -569,51 +519,49 @@ export function createCountryPicker<TCode extends string = GameCountry>(
     return false;
   };
 
-  const handleDocumentPointerDown = (ev: PointerEvent): void => {
-    if (!openState || disposed) return;
-    const target = ev.target as Node | null;
-    if (target && !wrapper.contains(target)) {
-      close({ restoreFocus: false });
-    }
+  const dismissIfOutside = (node: Node | null): void => {
+    if (node && !wrapper.contains(node)) close({ restoreFocus: false });
   };
 
-  const handleWindowResize = (): void => {
-    if (!openState || disposed) return;
+  const handleDocumentPointerDown = (ev: Event): void => {
+    if (openState && !disposed) dismissIfOutside(ev.target as Node | null);
+  };
+
+  const syncLayout = (): void => {
     syncPopupPosition();
     syncScrollCue();
   };
 
-  const attachGlobalListeners = (): void => {
-    if (typeof document !== "undefined")
-      document.addEventListener("pointerdown", handleDocumentPointerDown);
-    if (typeof window !== "undefined") window.addEventListener("resize", handleWindowResize);
+  const handleWindowResize = (): void => {
+    if (!openState || disposed) return;
+    syncLayout();
   };
 
-  const detachGlobalListeners = (): void => {
-    if (typeof document !== "undefined")
-      document.removeEventListener("pointerdown", handleDocumentPointerDown);
-    if (typeof window !== "undefined") window.removeEventListener("resize", handleWindowResize);
+  const setGlobalListeners = (attach: boolean): void => {
+    const method = attach ? "addEventListener" : "removeEventListener";
+    if (typeof document !== "undefined") document[method]("pointerdown", handleDocumentPointerDown);
+    if (typeof window !== "undefined") window[method]("resize", handleWindowResize);
+  };
+
+  const setPopupOpenVisuals = (nextOpen: boolean): void => {
+    backdrop.hidden = !nextOpen;
+    popup.hidden = !nextOpen;
+    triggerBtn.setAttribute("aria-expanded", String(nextOpen));
+    triggerChevron.classList.toggle("rotate-180", nextOpen);
+    setGlobalListeners(nextOpen);
   };
 
   const open = (focusIndex?: number): void => {
     if (disposed) return;
     if (!openState) {
       openState = true;
-      backdrop.hidden = false;
-      popup.hidden = false;
-      triggerBtn.setAttribute("aria-expanded", "true");
-      triggerChevron.classList.add("rotate-180");
-      syncPopupPosition();
-      syncScrollCue();
+      setPopupOpenVisuals(true);
+      syncLayout();
       if (typeof requestAnimationFrame === "function") {
         requestAnimationFrame(() => {
-          if (openState && !disposed) {
-            syncPopupPosition();
-            syncScrollCue();
-          }
+          if (openState && !disposed) syncLayout();
         });
       }
-      attachGlobalListeners();
     }
     focusVisibleOptionAt(focusIndex ?? getActiveVisibleOptionIndex());
   };
@@ -629,12 +577,11 @@ export function createCountryPicker<TCode extends string = GameCountry>(
     if (opts.restoreFocus && !disposed) {
       triggerBtn.focus({ preventScroll: true });
     }
-    backdrop.hidden = true;
-    popup.hidden = true;
-    triggerBtn.setAttribute("aria-expanded", "false");
-    triggerChevron.classList.remove("rotate-180");
-    detachGlobalListeners();
+    setPopupOpenVisuals(false);
   };
+
+  const closeWithFocus = (): void => close({ restoreFocus: true });
+  const toggleOpen = (): void => (openState ? closeWithFocus() : open());
 
   const selectOptionAndClose = (code: TCode): void => {
     const changed = activeCode !== code;
@@ -642,47 +589,41 @@ export function createCountryPicker<TCode extends string = GameCountry>(
       activeCode = code;
       syncSelectionUi();
     }
-    close({ restoreFocus: true });
-    if (changed) {
-      onChange(code);
-    }
+    closeWithFocus();
+    if (changed) onChange(code);
   };
 
-  triggerBtn.addEventListener("click", () => {
-    if (openState) {
-      close({ restoreFocus: true });
-    } else {
-      open();
-    }
-  });
+  const selectVisibleAt = (visible: HTMLButtonElement[], idx: number): void => {
+    const opt = visible[idx] ? optionEntryByButton.get(visible[idx])?.opt : undefined;
+    if (opt) selectOptionAndClose(opt.code);
+  };
+
+  triggerBtn.addEventListener("click", toggleOpen);
 
   triggerBtn.addEventListener("keydown", (ev: KeyboardEvent) => {
-    if (ev.key === "ArrowDown") {
+    const k = ev.key;
+    if (k === "ArrowDown" || k === "ArrowUp") {
       ev.preventDefault();
-      open(getActiveVisibleOptionIndex());
-    } else if (ev.key === "ArrowUp") {
+      open(
+        k === "ArrowDown" ? getActiveVisibleOptionIndex() : getVisibleOptionButtons().length - 1,
+      );
+    } else if (k === "Enter" || k === " ") {
       ev.preventDefault();
-      open(getVisibleOptionButtons().length - 1);
-    } else if (ev.key === "Enter" || ev.key === " ") {
-      ev.preventDefault();
-      if (openState) {
-        close({ restoreFocus: true });
-      } else {
-        open();
-      }
-    } else if (ev.key === "Escape" && openState) {
+      toggleOpen();
+    } else if (k === "Escape" && openState) {
       ev.preventDefault();
       ev.stopPropagation();
-      close({ restoreFocus: true });
+      closeWithFocus();
     }
   });
 
   popup.addEventListener("keydown", (ev: KeyboardEvent) => {
     if (!openState) return;
-    if (ev.key === "Escape") {
+    const k = ev.key;
+    if (k === "Escape") {
       ev.preventDefault();
       ev.stopPropagation();
-      close({ restoreFocus: true });
+      closeWithFocus();
       return;
     }
 
@@ -690,75 +631,61 @@ export function createCountryPicker<TCode extends string = GameCountry>(
     const isSearchFocused = Boolean(searchInput && activeEl === searchInput);
     const visible = getVisibleOptionButtons();
 
-    if (ev.key === "Tab") {
+    if (k === "Tab") {
       if (isMobileSheetMode()) {
         trapFocusOnTab(ev, popup);
-        return;
-      }
-      if (isSearchFocused && !ev.shiftKey && visible.length > 0) {
+      } else if (isSearchFocused && !ev.shiftKey && visible.length > 0) {
         ev.preventDefault();
         focusVisibleOptionAt(0);
-        return;
-      }
-      close({ restoreFocus: true });
-      return;
-    }
-
-    if (isSearchFocused) {
-      if (ev.key === "ArrowDown" && visible.length > 0) {
-        ev.preventDefault();
-        focusVisibleOptionAt(0);
-      } else if (ev.key === "ArrowUp" && visible.length > 0) {
-        ev.preventDefault();
-        focusVisibleOptionAt(visible.length - 1);
-      } else if (ev.key === "Enter" && visible.length > 0) {
-        ev.preventDefault();
-        const firstOpt = visible[0] ? optionByButton.get(visible[0]) : undefined;
-        if (firstOpt) {
-          selectOptionAndClose(firstOpt.code);
-        }
+      } else {
+        closeWithFocus();
       }
       return;
     }
 
-    const currentIdx = visible.indexOf(activeEl as HTMLButtonElement);
-    if (ev.key === "ArrowDown") {
-      ev.preventDefault();
-      focusVisibleOptionAt(currentIdx >= 0 ? currentIdx + 1 : 0);
-    } else if (ev.key === "ArrowUp") {
-      ev.preventDefault();
-      focusVisibleOptionAt(currentIdx >= 0 ? currentIdx - 1 : visible.length - 1);
-    } else if (ev.key === "Home") {
-      ev.preventDefault();
-      focusVisibleOptionAt(0);
-    } else if (ev.key === "End") {
-      ev.preventDefault();
-      focusVisibleOptionAt(visible.length - 1);
-    } else if ((ev.key === "Enter" || ev.key === " ") && currentIdx >= 0) {
-      ev.preventDefault();
-      const targetBtn = visible[currentIdx];
-      const targetOpt = targetBtn ? optionByButton.get(targetBtn) : undefined;
-      if (targetOpt) {
-        selectOptionAndClose(targetOpt.code);
+    const currentIdx = isSearchFocused ? -1 : visible.indexOf(activeEl as HTMLButtonElement);
+    const navIdx =
+      k === "ArrowDown"
+        ? currentIdx >= 0
+          ? currentIdx + 1
+          : 0
+        : k === "ArrowUp"
+          ? currentIdx >= 0
+            ? currentIdx - 1
+            : visible.length - 1
+          : !isSearchFocused && k === "Home"
+            ? 0
+            : !isSearchFocused && k === "End"
+              ? visible.length - 1
+              : -1;
+    if (navIdx >= 0) {
+      if (visible.length > 0 || !isSearchFocused) {
+        ev.preventDefault();
+        focusVisibleOptionAt(navIdx);
       }
+    } else if (isSearchFocused) {
+      if (k === "Enter" && visible.length > 0) {
+        ev.preventDefault();
+        selectVisibleAt(visible, 0);
+      }
+    } else if ((k === "Enter" || k === " ") && currentIdx >= 0) {
+      ev.preventDefault();
+      selectVisibleAt(visible, currentIdx);
     } else if (
-      ev.key.length === 1 &&
-      ev.key.trim().length > 0 &&
+      k.length === 1 &&
+      k.trim().length > 0 &&
       !ev.ctrlKey &&
       !ev.metaKey &&
-      !ev.altKey
+      !ev.altKey &&
+      handleTypeaheadKey(k, currentIdx)
     ) {
-      if (handleTypeaheadKey(ev.key, currentIdx)) {
-        ev.preventDefault();
-      }
+      ev.preventDefault();
     }
   });
 
   wrapper.addEventListener("focusout", (ev: FocusEvent) => {
-    if (!openState || disposed || isMobileSheetMode()) return;
-    const nextTarget = ev.relatedTarget as Node | null;
-    if (nextTarget && !wrapper.contains(nextTarget)) {
-      close({ restoreFocus: false });
+    if (openState && !disposed && !isMobileSheetMode()) {
+      dismissIfOutside(ev.relatedTarget as Node | null);
     }
   });
 
@@ -790,7 +717,7 @@ export function createCountryPicker<TCode extends string = GameCountry>(
       disposed = true;
       openState = false;
       clearTypeahead();
-      detachGlobalListeners();
+      setGlobalListeners(false);
     },
   };
 }

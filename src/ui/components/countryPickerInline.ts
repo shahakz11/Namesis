@@ -12,6 +12,7 @@ export interface CountryPickerOption<TCode extends string = GameCountry> {
   readonly flag: string;
   readonly shortLabel: string;
   readonly offlineReady?: boolean;
+  readonly searchTerms?: readonly string[];
 }
 
 export interface CountryPickerOfflineStatus<TCode extends string = GameCountry> {
