@@ -139,7 +139,7 @@ export function createReactionTray(
   });
 
   const baseClass =
-    "glass-card reaction-tray flex w-full items-center justify-between gap-1 rounded-full px-2.5 py-1.5";
+    "glass-card reaction-tray flex w-full items-center justify-between gap-0.5 sm:gap-1 rounded-full px-1 sm:px-2.5 py-1.5";
   const tray = el(
     "div",
     {
