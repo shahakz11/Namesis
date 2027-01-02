@@ -375,6 +375,125 @@ test.describe("Mobile portrait and compact landscape input layout", () => {
       .poll(async () => scrollFade.evaluate((el) => getComputedStyle(el).opacity))
       .toBe("0");
   });
+
+  for (const scenario of [
+    {
+      locale: "he" as const,
+      expectedUiDir: "rtl" as const,
+      country: "US" as const,
+      expectedCountryDir: "ltr" as const,
+      sampleName: "James",
+    },
+    {
+      locale: "en" as const,
+      expectedUiDir: "ltr" as const,
+      country: "IL" as const,
+      expectedCountryDir: "rtl" as const,
+      sampleName: "דנה",
+    },
+  ]) {
+    test(`Name Explorer mobile (390x844) aligns search wrapper dir with zero clear-button overlap in ${scenario.locale}+${scenario.country}`, async ({
+      page,
+      hasTouch,
+    }) => {
+      await page.setViewportSize({ width: 390, height: 844 });
+      await page.goto(`/?lang=${scenario.locale}&country=${scenario.country}`);
+
+      const exploreBtn = page.locator("#btn-explore-names");
+      await expect(exploreBtn).toBeVisible();
+      await exploreBtn.click();
+
+      const searchInput = page.locator("#inp-name-explorer-search");
+      const clearBtn = page.locator("#btn-name-explorer-clear");
+      await expect(searchInput).toBeVisible();
+      await expect(page.locator("[data-explorer-suggestion]").first()).toBeVisible();
+
+      // Empty state: input and wrapper both follow the active UI locale direction (wrapper has no lang)
+      await expect(searchInput).toHaveAttribute("dir", scenario.expectedUiDir);
+      const emptyWrapperAttrs = await searchInput.evaluate((el) => ({
+        dir: el.parentElement?.getAttribute("dir") ?? null,
+        lang: el.parentElement?.getAttribute("lang") ?? null,
+      }));
+      expect(emptyWrapperAttrs).toEqual({ dir: scenario.expectedUiDir, lang: null });
+
+      // Typing cross-script query flips both input and wrapper dir to country script
+      await searchInput.fill(scenario.sampleName);
+      await expect(clearBtn).toBeVisible();
+      await expect(searchInput).toHaveAttribute("dir", scenario.expectedCountryDir);
+
+      const geometry = await page.evaluate(() => {
+        const inp = document.querySelector<HTMLInputElement>("#inp-name-explorer-search");
+        const wrap = inp?.parentElement ?? null;
+        const clear = document.querySelector<HTMLButtonElement>("#btn-name-explorer-clear");
+        const searchIcon = wrap?.querySelector<HTMLElement>('span[aria-hidden="true"]') ?? null;
+        if (!inp || !wrap || !clear || !searchIcon) return null;
+        const ir = inp.getBoundingClientRect();
+        const cr = clear.getBoundingClientRect();
+        const sr = searchIcon.getBoundingClientRect();
+        const cs = getComputedStyle(inp);
+        const padLeft = Number.parseFloat(cs.paddingLeft);
+        const padRight = Number.parseFloat(cs.paddingRight);
+        const textStartX = cs.direction === "ltr" ? ir.left + padLeft : ir.right - padRight;
+        return {
+          wrapperDir: wrap.getAttribute("dir"),
+          wrapperLang: wrap.getAttribute("lang"),
+          computedDir: cs.direction,
+          padLeft,
+          padRight,
+          inputCenterY: ir.top + ir.height / 2,
+          textStartX,
+          clearLeft: cr.left,
+          clearRight: cr.right,
+          searchIconLeft: sr.left,
+          searchIconRight: sr.right,
+        };
+      });
+
+      expect(geometry).not.toBeNull();
+      if (geometry) {
+        expect(geometry.wrapperDir).toBe(scenario.expectedCountryDir);
+        expect(geometry.wrapperLang).toBeNull();
+        expect(geometry.computedDir).toBe(scenario.expectedCountryDir);
+
+        if (scenario.expectedCountryDir === "ltr") {
+          expect(geometry.searchIconRight).toBeLessThanOrEqual(geometry.textStartX);
+          expect(geometry.textStartX).toBeLessThan(geometry.clearLeft);
+          expect(geometry.padRight).toBeGreaterThanOrEqual(48);
+        } else {
+          expect(geometry.searchIconLeft).toBeGreaterThanOrEqual(geometry.textStartX);
+          expect(geometry.textStartX).toBeGreaterThan(geometry.clearRight);
+          expect(geometry.padLeft).toBeGreaterThanOrEqual(48);
+        }
+
+        // Tapping/clicking the first character position must keep the typed query intact
+        const firstCharX =
+          scenario.expectedCountryDir === "ltr" ? geometry.textStartX + 4 : geometry.textStartX - 4;
+        if (hasTouch) {
+          await page.touchscreen.tap(firstCharX, geometry.inputCenterY);
+        } else {
+          await page.mouse.click(firstCharX, geometry.inputCenterY);
+        }
+        await expect(searchInput).toHaveValue(scenario.sampleName);
+      }
+
+      // Clearing resets wrapper dir back to UI locale direction
+      if (hasTouch) {
+        await clearBtn.tap();
+      } else {
+        await clearBtn.click();
+      }
+      await expect(searchInput).toHaveValue("");
+      await expect(clearBtn).toBeHidden();
+      await expect(searchInput).toHaveAttribute("dir", scenario.expectedUiDir);
+      const resetWrapperAttrs = await searchInput.evaluate((el) => ({
+        dir: el.parentElement?.getAttribute("dir") ?? null,
+        lang: el.parentElement?.getAttribute("lang") ?? null,
+      }));
+      expect(resetWrapperAttrs).toEqual({ dir: scenario.expectedUiDir, lang: null });
+
+      await assertNoHorizontalOverflow(page);
+    });
+  }
 });
 
 test.describe("Touch and WebKit overlay, compact viewport, and audio unlock", () => {
