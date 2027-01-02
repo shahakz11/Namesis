@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { t } from "@/i18n";
 import { initAppBootstrap } from "@/main";
 import { mountNamesisApp } from "@/ui/app";
 import { createDeferredPwaInstallController } from "@/ui/deferredPwaInstall";
@@ -6,6 +7,8 @@ import { createDeferredSwUpdateCoordinator } from "@/ui/deferredSwUpdate";
 import { pwaInstallLoader, swUpdateLoader } from "@/ui/loaders/componentLoaders";
 import type { BeforeInstallPromptEvent } from "@/ui/pwaInstall";
 import * as pwaInstallMod from "@/ui/pwaInstall";
+import { modalLaunchersLoader } from "@/ui/shell/deferredModalLaunchers";
+import * as modalLaunchersMod from "@/ui/shell/modalLaunchers";
 import * as swUpdateMod from "@/ui/swUpdate";
 
 function createMockBeforeInstallPromptEvent(): {
@@ -39,6 +42,7 @@ describe("deferred PWA install and SW update boot stubs", () => {
     // Restore cached loaders for subsequent tests in the same worker
     pwaInstallLoader.register(pwaInstallMod);
     swUpdateLoader.register(swUpdateMod);
+    modalLaunchersLoader.register(modalLaunchersMod);
     document.body.innerHTML = "";
     window.localStorage.clear();
     window.sessionStorage.clear();
@@ -694,5 +698,113 @@ describe("deferred PWA install and SW update boot stubs", () => {
     await Promise.resolve();
     expect(pwaLoadSpy).toHaveBeenCalledTimes(1);
     expect(swLoadSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it("invokes native prompt() synchronously when modalLaunchersLoader is unloaded without loading modalLaunchers", async () => {
+    modalLaunchersLoader.reset();
+    const modalLoadSpy = vi.spyOn(modalLaunchersLoader, "load");
+
+    const pwaInstall = createDeferredPwaInstallController();
+    const disposeApp = mountNamesisApp(root, { pwaInstall });
+
+    try {
+      const { event, promptSpy } = createMockBeforeInstallPromptEvent();
+      window.dispatchEvent(event);
+      await pwaInstall.hydrate();
+
+      expect(pwaInstall.getState().mode).toBe("native");
+      const installBtn = root.querySelector<HTMLButtonElement>("#btn-home-install");
+      expect(installBtn).not.toBeNull();
+
+      // Must invoke prompt() synchronously inside the click turn without loading modalLaunchers
+      installBtn?.click();
+      expect(promptSpy).toHaveBeenCalledTimes(1);
+      expect(modalLoadSpy).not.toHaveBeenCalled();
+    } finally {
+      disposeApp();
+      pwaInstall.dispose();
+    }
+  });
+
+  it("still invokes native prompt() synchronously when modalLaunchersLoader.load() rejects", async () => {
+    modalLaunchersLoader.reset();
+    const modalLoadSpy = vi
+      .spyOn(modalLaunchersLoader, "load")
+      .mockRejectedValue(new TypeError("Offline: failed to fetch modalLaunchers chunk"));
+
+    const pwaInstall = createDeferredPwaInstallController();
+    const disposeApp = mountNamesisApp(root, { pwaInstall });
+
+    try {
+      const { event, promptSpy } = createMockBeforeInstallPromptEvent();
+      window.dispatchEvent(event);
+      await pwaInstall.hydrate();
+
+      root.querySelector<HTMLButtonElement>("#btn-home-install")?.click();
+      expect(promptSpy).toHaveBeenCalledTimes(1);
+      expect(modalLoadSpy).not.toHaveBeenCalled();
+    } finally {
+      disposeApp();
+      pwaInstall.dispose();
+    }
+  });
+
+  it("displays localized pwa.guideLoadErr toast on iOS install tap when modalLaunchersLoader.load() rejects", async () => {
+    const iosUserAgents = [
+      "Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Mobile/15E148 Safari/604.1",
+      "Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) CriOS/125.0.6422.80 Mobile/15E148 Safari/604.1",
+    ];
+
+    for (const userAgent of iosUserAgents) {
+      modalLaunchersLoader.reset();
+      const modalLoadSpy = vi
+        .spyOn(modalLaunchersLoader, "load")
+        .mockRejectedValue(new TypeError("Offline: failed to fetch modalLaunchers chunk"));
+
+      const pwaInstall = createDeferredPwaInstallController({
+        nav: { userAgent },
+      });
+      const disposeApp = mountNamesisApp(root, { pwaInstall });
+
+      try {
+        await pwaInstall.hydrate();
+        expect(root.querySelector<HTMLElement>("#home-install-bar")?.hidden).toBe(false);
+
+        root.querySelector<HTMLButtonElement>("#btn-home-install")?.click();
+
+        await vi.waitFor(() => {
+          expect(modalLoadSpy).toHaveBeenCalledTimes(1);
+          const toastBanner = root.querySelector<HTMLElement>("#toast-banner");
+          expect(toastBanner?.classList.contains("opacity-100")).toBe(true);
+          expect(toastBanner?.textContent).toContain(t("pwa.guideLoadErr"));
+        });
+      } finally {
+        disposeApp();
+        pwaInstall.dispose();
+        modalLoadSpy.mockRestore();
+      }
+    }
+  });
+
+  it("surfaces localized error toast when another deferred modal action fails to load modalLaunchers", async () => {
+    modalLaunchersLoader.reset();
+    vi.spyOn(modalLaunchersLoader, "load").mockRejectedValue(
+      new TypeError("Offline: failed to fetch modalLaunchers chunk"),
+    );
+
+    const disposeApp = mountNamesisApp(root);
+    try {
+      const privacyBtn = root.querySelector<HTMLButtonElement>("#btn-home-privacy");
+      expect(privacyBtn).not.toBeNull();
+      privacyBtn?.click();
+
+      await vi.waitFor(() => {
+        const toastBanner = root.querySelector<HTMLElement>("#toast-banner");
+        expect(toastBanner?.classList.contains("opacity-100")).toBe(true);
+        expect(toastBanner?.textContent).toContain(t("nav.privacyErr"));
+      });
+    } finally {
+      disposeApp();
+    }
   });
 });
