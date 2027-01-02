@@ -119,6 +119,57 @@ describe("Backup & Transfer modal and triggers", () => {
     populatedHandle.close();
   });
 
+  it("lazily opens Backup & Transfer from Daily Hub fallback and returns to Daily Hub on back", async () => {
+    const hubHandle = openDailyHubModal(root, {
+      country: "IL",
+      todayDateKey: "2026-04-12",
+      storage: makePopulatedDailyStorage(),
+      onPlayDate: vi.fn(),
+      onViewResult: vi.fn(),
+    });
+
+    const backupBtn = hubHandle.element.querySelector<HTMLButtonElement>("#btn-daily-hub-backup")!;
+    backupBtn.click();
+    // Repeated click while loading is ignored and does not open duplicate modals
+    backupBtn.click();
+
+    await vi.waitFor(() => {
+      expect(root.querySelector("#stats-backup-modal")).not.toBeNull();
+    });
+    expect(root.querySelectorAll("#stats-backup-modal")).toHaveLength(1);
+    expect(root.querySelector("#daily-hub-modal")).toBeNull();
+
+    const backBtn = root.querySelector<HTMLButtonElement>("#btn-backup-back")!;
+    expect(backBtn).not.toBeNull();
+    backBtn.click();
+
+    expect(root.querySelector("#stats-backup-modal")).toBeNull();
+    const reopenedHub = root.querySelector<HTMLElement>("#daily-hub-modal");
+    expect(reopenedHub).not.toBeNull();
+    reopenedHub?.querySelector<HTMLButtonElement>("button[aria-label]")?.click();
+  });
+
+  it("invokes provided options.onOpenBackup immediately without running Daily Hub fallback", async () => {
+    const onOpenBackup = vi.fn();
+    const hubHandle = openDailyHubModal(root, {
+      country: "IL",
+      todayDateKey: "2026-04-12",
+      storage: makePopulatedDailyStorage(),
+      onPlayDate: vi.fn(),
+      onViewResult: vi.fn(),
+      onOpenBackup,
+    });
+
+    const backupBtn = hubHandle.element.querySelector<HTMLButtonElement>("#btn-daily-hub-backup")!;
+    backupBtn.click();
+
+    expect(onOpenBackup).toHaveBeenCalledTimes(1);
+    await flushMicrotasks();
+    expect(root.querySelector("#stats-backup-modal")).toBeNull();
+    expect(root.querySelector("#daily-hub-modal")).not.toBeNull();
+    hubHandle.close();
+  });
+
   it("copies transfer code, validates invalid input without mutating storage, previews and restores valid code", async () => {
     // Generate a valid transfer code from populated stats
     saveDailyChallengeState(makePopulatedDailyStorage(), "IL");
