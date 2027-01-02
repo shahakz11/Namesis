@@ -252,42 +252,44 @@ export const deferredModalsHe = {
   "modals.privacy.title": "פרטיות ונתונים",
   "modals.privacy.closeAria": "סגירת הודעת פרטיות ונתונים",
   "modals.privacy.intro":
-    "Namesis פועל ללא חשבונות משתמשים, ללא עוגיות פרסום וללא כלי מעקב צד שלישי. המשחק כולל 6 מאגרי שמות רשמיים (ישראל, ארה״ב, בריטניה, צרפת, קנדה ואירלנד) ופועל בעיקר בדפדפן שלך.",
-  "modals.privacy.storageTitle": "אחסון מקומי בדפדפן (namesis_*)",
+    "Namesis פועל ללא חשבונות משתמשים, ללא עוגיות פרסום וללא כלי מעקב צד שלישי. ההתקדמות שלך נשמרת בדפדפן שלך.",
+  "modals.privacy.storageTitle": "נשמר במכשיר הזה",
   "modals.privacy.storageBody":
-    "כדי לשמור את ההתקדמות וההעדפות שלך בין ביקורים, הדפדפן שומר מפתחות מקומיים בתחילית namesis_* ב-localStorage וב-sessionStorage: פרופיל מקומי (כינוי ואווטאר), היסטוריית אתגר יומי ורצפים, סטטיסטיקת סולו ונקודות שמירה זמניות בכל 6 המדינות, ערכות חוקים מותאמות, הגדרות מארח ומזהי שחזור זמניים לחדרים, שפת ממשק, מדינת ברירת מחדל, הגדרות שמע, קיצורי מקלדת, מצב סטרימר, סטטוס התקנת PWA וניחושי תרגול. נתונים אלה נשארים במכשיר שלך בלבד.",
-  "modals.privacy.backupTitle": "גיבוי ידני וקודי העברה",
+    "הפרופיל, הרצפים, סטטיסטיקת הסולו, ערכות החוקים וההגדרות נשארים בדפדפן הזה בלבד.",
+  "modals.privacy.backupTitle": "גיבויים וקודי העברה",
   "modals.privacy.backupBody":
-    "קודי העברה (NMS1-...) וקובצי גיבוי JSON נוצרים ונקראים מקומית בדפדפן בלבד. הם אינם נשלחים לשרתי Namesis, ושיתופם או שמירתם נמצאים בשליטתך המלאה.",
-  "modals.privacy.multiplayerTitle": "חדרי מסיבה מרובי משתתפים",
+    "קובצי גיבוי וקודי העברה נוצרים מקומית ולעולם אינם מועלים לשרתים שלנו.",
+  "modals.privacy.multiplayerTitle": "חדרי מסיבה",
   "modals.privacy.multiplayerBody":
-    "בעת יצירה או הצטרפות לחדר מסיבה, כינויים, אווטארים, ניחושים ומצב החדר מועברים בזמן אמת דרך WebRTC (PeerJS), ערוץ דפדפן מקומי (BroadcastChannel) או ממסר HTTP זמני (/api/room). תעבורת הממסר נשמרת בזיכרון זמני בלבד למשך החדר הפעיל ונמחקת אוטומטית עם תום הפעילות.",
-  "modals.privacy.telemetryTitle": "אבחון תקלות ומדדי ביצועים",
-  "modals.privacy.telemetryBody":
-    "בגרסאות ייצור, האפליקציה עשויה לשלוח אותות אבחון קלים (/api/telemetry) ומדדי ביצועי טעינה ורשת (/api/rum) כדי לזהות תקלות טעינה ולשפר מהירות. אותות אלה אינם כוללים חשבונות, עוגיות, כינויי שחקנים, קודי חדר או פרמטרי כתובת רגישים — ערכים רגישים מסוננים מראש בצד הדפדפן.",
-  "modals.privacy.telemetryToggleLabel": "אותות אבחון ומדדי ביצועים",
+    "כינויים, אווטארים וניחושים בחדרי מסיבה מועברים בזמן אמת ונמחקים כשהחדר מסתיים.",
+  "modals.privacy.telemetryToggleLabel": "אבחון וביצועים",
   "modals.privacy.telemetryToggleDescOn":
-    "אפשור שליחת אותות אבחון תקלות אנונימיים (/api/telemetry) ומדדי ביצועים (/api/rum) כדי לשמור על Namesis מהיר ויציב.",
+    "שיתוף דוחות קריסה אנונימיים ומדדי מהירות טעינה כדי לשמור על Namesis מהיר ויציב.",
   "modals.privacy.telemetryToggleDescOff":
-    "הטלמטריה כבויה. הדפדפן לא ישלח אותות אבחון או מדדי ביצועים, וכל תור טלמטריה ממתין נוקה.",
+    "האבחון כבוי. הדפדפן לא ישלח דוחות קריסה או מדדי ביצועים, וכל נתון ממתין נוקה.",
   "modals.privacy.telemetryBrowserSignalDesc":
     "מושבת אוטומטית מכיוון שהדפדפן שלך שולח אות פרטיות Do Not Track (DNT) או Global Privacy Control (GPC).",
   "modals.privacy.telemetryBrowserSignalBadge": "אות פרטיות דפדפן פעיל",
   "modals.privacy.telemetryStatusOn": "פעיל",
   "modals.privacy.telemetryStatusOff": "כבוי",
-  "modals.privacy.fontsTitle": "גופנים באירוח עצמי",
-  "modals.privacy.fontsBody":
-    "האפליקציה טוענת את הגופן Rubik באירוח עצמי ישירות מדומיין Namesis ללא פניות לשירותי גופנים חיצוניים של צד שלישי, כך שהדפדפן אינו שולח כתובת IP או פרטי מכשיר לספקי גופנים חיצוניים.",
-  "modals.privacy.clearTitle": "מחיקת נתונים מקומיים",
-  "modals.privacy.clearBody":
-    "ניתן למחוק את כל נתוני Namesis השמורים במכשיר בכל עת דרך הגדרות הדפדפן (ניקוי נתוני אתר / אחסון מקומי עבור הדומיין) או על ידי הסרת אפליקציית ה-PWA מהמכשיר.",
-  "modals.privacy.standaloneLink": "פתיחת עמוד הפרטיות המלא (/privacy)",
+  "modals.privacy.fontsTitle": "ללא מעקב גופנים",
+  "modals.privacy.fontsBody": "הגופנים נטענים ישירות מ-Namesis ללא ספקי גופנים חיצוניים.",
+  "modals.privacy.techDetailsTitle": "פרטים טכניים",
+  "modals.privacy.techDetailsStorage":
+    "אחסון מקומי: מפתחות namesis_* ב-localStorage וב-sessionStorage (פרופיל, רצפים, סטטיסטיקת סולו, ערכות חוקים, נקודות שמירה, מזהי שחזור לחדרים והגדרות).",
+  "modals.privacy.techDetailsBackup":
+    "גיבויים: קודי העברה NMS1-... וקובצי JSON שנוצרים ומיובאים מקומית.",
+  "modals.privacy.techDetailsMultiplayer":
+    "ממסר מרובה משתתפים: WebRTC (PeerJS), ערוץ BroadcastChannel בדפדפן, או ממסר HTTP זמני /api/room.",
+  "modals.privacy.techDetailsDiagnostics":
+    "אבחון וגופנים: דוחות /api/telemetry ומדדי /api/rum אופציונליים (מסוננים בצד הדפדפן, כבויים במתג או ב-DNT/GPC); גופן Rubik באירוח עצמי.",
+  "modals.privacy.standaloneLink": "פתיחת עמוד הפרטיות המלא",
   "modals.privacy.closeBtn": "הבנתי",
 
   // Local data erasure controls
   "modals.erase.heading": "מחיקת נתונים מקומיים",
   "modals.erase.desc":
-    "מחיקה לצמיתות של הפרופיל המקומי, רצפי האתגר היומי, סטטיסטיקת הסולו, ערכות החוקים, נקודות השמירה, חיבורי החדרים וההגדרות מדפדפן זה.",
+    "מחיקה לצמיתות של ההתקדמות, הרצפים, סטטיסטיקת הסולו, ערכות החוקים וההגדרות כאן — או דרך ניקוי נתוני אתר בהגדרות הדפדפן.",
   "modals.erase.triggerBtn": "מחיקת נתונים מקומיים...",
   "modals.erase.confirmHeading": "אישור מחיקת נתונים מקומיים",
   "modals.erase.confirmWarning":

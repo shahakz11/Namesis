@@ -5,8 +5,8 @@
  * the modal UI nor the notice copy inflates the initial entry bundle.
  */
 
-import { ExternalLink, ShieldCheck } from "lucide";
-import { t } from "@/i18n";
+import { ChevronDown, ExternalLink, ShieldCheck } from "lucide";
+import { getLocale, t } from "@/i18n";
 import {
   loadTelemetryOptOutPreference,
   saveTelemetryOptOutPreference,
@@ -191,34 +191,27 @@ export function openPrivacyNoticeModal(
       body: t("modals.privacy.multiplayerBody"),
     },
     {
-      title: t("modals.privacy.telemetryTitle"),
-      body: t("modals.privacy.telemetryBody"),
-    },
-    {
       title: t("modals.privacy.fontsTitle"),
       body: t("modals.privacy.fontsBody"),
-    },
-    {
-      title: t("modals.privacy.clearTitle"),
-      body: t("modals.privacy.clearBody"),
     },
   ];
 
   const sectionList = el(
     "div",
-    { className: "space-y-2.5" },
+    { className: "grid grid-cols-1 sm:grid-cols-2 gap-2.5" },
     ...sections.map((section) =>
       el(
         "section",
         {
-          className: "rounded-2xl bg-slate-900/60 border border-slate-700/50 px-3.5 py-3 space-y-1",
+          className:
+            "rounded-2xl bg-slate-900/60 border border-slate-700/50 px-3.5 py-2.5 space-y-1",
         },
         el("h3", {
-          className: "font-bold text-white text-sm sm:text-base",
+          className: "font-bold text-white text-sm",
           text: section.title,
         }),
         el("p", {
-          className: "text-xs sm:text-sm text-slate-300 leading-relaxed",
+          className: "text-xs text-slate-300 leading-relaxed",
           text: section.body,
         }),
       ),
@@ -227,31 +220,64 @@ export function openPrivacyNoticeModal(
 
   const erasureSection = createLocalDataErasureSection({
     idPrefix: "privacy",
-    onExportBackup: options?.onOpenBackup
-      ? () => {
-          const openBackup = options.onOpenBackup;
-          handle.close();
-          openBackup?.();
-        }
-      : undefined,
+    onExportBackup: options?.onOpenBackup,
     onReload: options?.onReload,
   });
-  erasureSection.element.classList.add("mt-3");
+  erasureSection.element.classList.add("mt-2.5");
+
+  const techDetailItems: readonly string[] = [
+    t("modals.privacy.techDetailsStorage"),
+    t("modals.privacy.techDetailsBackup"),
+    t("modals.privacy.techDetailsMultiplayer"),
+    t("modals.privacy.techDetailsDiagnostics"),
+  ];
+
+  const techDetails = el(
+    "details",
+    {
+      id: "privacy-tech-details",
+      className: "group mt-2.5 rounded-xl bg-slate-900/55 border border-slate-700/60",
+    },
+    el(
+      "summary",
+      {
+        id: "privacy-tech-details-summary",
+        className:
+          "list-none [&::-webkit-details-marker]:hidden min-h-[44px] px-3.5 py-2 flex items-center justify-between gap-2 cursor-pointer select-none text-xs font-semibold text-slate-200 hover:text-white rounded-xl focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-300",
+      },
+      el("span", { text: t("modals.privacy.techDetailsTitle") }),
+      icon(
+        ChevronDown,
+        "w-4 h-4 text-slate-300 shrink-0 transition-transform duration-200 group-open:rotate-180",
+      ),
+    ),
+    el(
+      "ul",
+      {
+        id: "privacy-tech-details-content",
+        className:
+          "px-3.5 pb-3 pt-2 space-y-1.5 text-xs text-slate-300 leading-relaxed border-t border-slate-700/50 list-disc ps-7",
+      },
+      ...techDetailItems.map((item) => el("li", { text: item })),
+    ),
+  );
+
+  const standaloneHref = getLocale() === "en" ? "/privacy#en" : "/privacy";
 
   const standaloneLink = el(
     "a",
     {
       id: "link-privacy-standalone",
       className:
-        "mt-3 min-h-[44px] min-w-[44px] w-full rounded-2xl bg-slate-900/75 hover:bg-slate-800/90 border border-slate-700/70 hover:border-amber-400/50 text-amber-200 hover:text-amber-100 text-xs sm:text-sm font-semibold px-4 py-2.5 inline-flex items-center justify-center gap-2 transition",
+        "mt-2 min-h-[44px] min-w-[44px] w-full rounded-xl text-slate-300 hover:text-white hover:bg-white/[0.04] text-xs font-semibold px-3 py-2 inline-flex items-center justify-center gap-1.5 transition focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-300",
       attrs: {
-        href: "/privacy",
+        href: standaloneHref,
         target: "_blank",
         rel: "noopener noreferrer",
       },
     },
     el("span", { text: t("modals.privacy.standaloneLink") }),
-    icon(ExternalLink, "w-4 h-4 shrink-0"),
+    icon(ExternalLink, "w-3.5 h-3.5 shrink-0"),
   );
 
   const body = el(
@@ -261,6 +287,7 @@ export function openPrivacyNoticeModal(
     telemetryControlCard,
     sectionList,
     erasureSection.element,
+    techDetails,
     standaloneLink,
   );
 

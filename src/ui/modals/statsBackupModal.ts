@@ -25,8 +25,10 @@ import { el, formatNumber, icon, setFieldError, transferFocusIfContained } from 
 import type { ModalHandle } from "../exitConfirmDialog";
 import { createAccessibleDialog, createFooterWithPrivacyButton } from "./dialog";
 import { createLocalDataErasureSection } from "./localDataErasureControl";
+import { createModalRoundTimerSubbar, type ModalRoundTimerSource } from "./roundTimerSubbar";
 
 interface StatsBackupModalOptions {
+  roundTimer?: ModalRoundTimerSource;
   onBack?: () => void;
   onRestored?: (summary: StatsBackupSummary, status?: ApplyBackupStatus) => void;
   onOpenPrivacyNotice?: () => void;
@@ -47,13 +49,7 @@ const BACKUP_ERROR_KEYS: Readonly<Record<BackupErrorCode, TranslationKey>> = {
 
 const getBackupErrorMessage = (code: BackupErrorCode): string => t(BACKUP_ERROR_KEYS[code]);
 
-/**
- * Opens the accessible Backup & Transfer modal allowing players to:
- * - Copy a compact versioned transfer code (`NMS1-...`)
- * - Paste a transfer code or import a `.json` backup file
- * - Choose Merge (Keep Both) or Replace All and preview detected stats before writing
- * - Download an offline `.json` backup file
- */
+/** Opens the accessible Backup & Transfer modal for transfer codes (`NMS1-...`) and JSON export/import. */
 export function openStatsBackupModal(
   container: HTMLElement,
   options: StatsBackupModalOptions = {},
@@ -756,9 +752,11 @@ export function openStatsBackupModal(
         icon(ArrowLeftRight, "w-5 h-5"),
       );
 
+  const timerSubbar = createModalRoundTimerSubbar(options.roundTimer);
   const cleanup = (): void => {
     disposed = true;
     clearCopyTimer();
+    timerSubbar?.dispose();
     restoreInput.removeEventListener("input", handleRestoreInput);
   };
 
@@ -768,6 +766,7 @@ export function openStatsBackupModal(
     titleText: t("modals.backup.title"),
     titleIcon,
     descriptionId: "backup-modal-subtitle",
+    headerSubbar: timerSubbar?.element,
     body,
     footer: createFooterWithPrivacyButton(
       footerNoteEl,
@@ -783,6 +782,8 @@ export function openStatsBackupModal(
       options.onClose?.();
     },
   });
+
+  timerSubbar?.announceAutoPauseIfNeeded();
 
   return {
     element: dialogHandle.element,
