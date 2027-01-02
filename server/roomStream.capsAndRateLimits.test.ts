@@ -23,7 +23,12 @@ import {
   STREAM_OPEN_RATE_WINDOW_MS,
   setStoreForTests,
 } from "./room.js";
-import { setRoomEventBusForTests } from "./roomEventBus.js";
+import {
+  createInProcessRoomEventBus,
+  type RoomEvent,
+  type RoomEventBus,
+  setRoomEventBusForTests,
+} from "./roomEventBus.js";
 
 describe("POST /api/room/stream SSE push endpoint", () => {
   const activeServers: Server[] = [];
@@ -694,6 +699,502 @@ describe("POST /api/room/stream SSE push endpoint", () => {
       await recovered.waitForEvent((e) => e.event === "connected");
     } finally {
       setStoreForTests(null);
+      nowSpy.mockRestore();
+    }
+  });
+
+  it("executes at most 3 sequential store waves on client and host SSE connects without unread messages and at most 4 waves with unread messages", async () => {
+    let fakeNow = Date.now();
+    const nowSpy = vi.spyOn(Date, "now").mockImplementation(() => fakeNow);
+
+    const kv = new Map<string, { value: string; etag: string }>();
+    let etagSeq = 0;
+    let recording = false;
+    let activeWaveOpen = false;
+    let waves: string[][] = [];
+
+    const startRecording = (): void => {
+      recording = true;
+      activeWaveOpen = false;
+      waves = [];
+    };
+    const stopRecording = (): string[][] => {
+      recording = false;
+      activeWaveOpen = false;
+      return waves;
+    };
+
+    const trackWave = async <T>(op: string, fn: () => T): Promise<T> => {
+      if (recording) {
+        if (!activeWaveOpen) {
+          activeWaveOpen = true;
+          waves.push([]);
+          queueMicrotask(() => {
+            activeWaveOpen = false;
+          });
+        }
+        waves[waves.length - 1]?.push(op);
+        await new Promise<void>((resolve) => setTimeout(resolve, 0));
+      }
+      return fn();
+    };
+
+    const instrumentedStore: BlobStoreLike = {
+      get: (key) => trackWave(`get:${key}`, () => kv.get(key)?.value ?? null),
+      getWithMetadata: (key) =>
+        trackWave(`getMeta:${key}`, () => {
+          const entry = kv.get(key);
+          return entry ? { data: entry.value, etag: entry.etag } : null;
+        }),
+      set: (key, value, options) =>
+        trackWave(`set:${key}`, () => {
+          const existing = kv.get(key);
+          if (options?.onlyIfNew && existing) return { modified: false };
+          if (options?.onlyIfMatch !== undefined && existing?.etag !== options.onlyIfMatch) {
+            return { modified: false };
+          }
+          etagSeq += 1;
+          kv.set(key, { value, etag: `e-${etagSeq}` });
+          return { modified: true };
+        }),
+      mget: (keys) =>
+        trackWave(`mget:${keys.length}`, () => keys.map((key) => kv.get(key)?.value ?? null)),
+      delete: (key) =>
+        trackWave(`del:${key}`, () => {
+          kv.delete(key);
+        }),
+      mdel: (keys) =>
+        trackWave(`mdel:${keys.length}`, () => {
+          for (const key of keys) kv.delete(key);
+        }),
+      list: (options) =>
+        trackWave(`list:${options?.prefix ?? ""}`, () => {
+          const prefix = options?.prefix ?? "";
+          const blobs = [...kv.keys()]
+            .filter((k) => k.startsWith(prefix))
+            .sort()
+            .map((key) => ({ key }));
+          return { blobs };
+        }),
+      incrBy: (key, delta) =>
+        trackWave(`incrBy:${key}`, () => {
+          const existing = kv.get(key);
+          const cur = existing ? Number(existing.value) || 0 : 0;
+          const next = cur + delta;
+          etagSeq += 1;
+          kv.set(key, { value: String(next), etag: `e-${etagSeq}` });
+          return next;
+        }),
+    };
+
+    try {
+      setStoreForTests(instrumentedStore);
+      const { server, baseUrl } = await startServer();
+      activeServers.push(server);
+
+      const hostToken = "host_wave_tok_12345";
+      expect(
+        (await postRoom(baseUrl, { action: "host_open", code: "WAVE1", hostToken })).status,
+      ).toBe(200);
+
+      const joinRes = await postRoom(baseUrl, {
+        action: "client_send",
+        code: "WAVE1",
+        senderId: "s_wave_1",
+        payload: { type: "JOIN", playerId: "p_wave_1", nickname: "Wave" },
+      });
+      expect(joinRes.status).toBe(200);
+      const clientToken = String(joinRes.data["clientToken"]);
+
+      expect(
+        (
+          await postRoom(baseUrl, {
+            action: "host_broadcast",
+            code: "WAVE1",
+            hostToken,
+            serverNow: fakeNow,
+            baseRoom: { code: "WAVE1", phase: "lobby", round: 0, version: 2, updatedAt: fakeNow },
+            playerCurrentSubmissions: {},
+            senderToPlayerId: { s_wave_1: "p_wave_1" },
+          })
+        ).status,
+      ).toBe(200);
+
+      // 1. Host SSE connect WITH unread inbox item (JOIN) + stale hostLastSeen touch -> <= 4 waves
+      fakeNow += 5_000;
+      startRecording();
+      const hostWithUnread = await openSseStream(baseUrl, {
+        role: "host",
+        code: "WAVE1",
+        hostToken,
+        afterSeq: 0,
+      });
+      activeStreams.push(hostWithUnread);
+      expect(hostWithUnread.response.status).toBe(200);
+      const inboxEv = await hostWithUnread.waitForEvent((e) => e.event === "inbox");
+      const hostUnreadWaves = stopRecording();
+      expect(hostUnreadWaves.length).toBeLessThanOrEqual(4);
+      const inboxMsgs = inboxEv.data["messages"] as Array<{ id: string }>;
+      expect(inboxMsgs.length).toBe(1);
+      hostWithUnread.close();
+
+      // Ack the inbox item so inbox is now empty
+      expect(
+        (
+          await postRoom(baseUrl, {
+            action: "host_poll",
+            code: "WAVE1",
+            hostToken,
+            afterSeq: 0,
+            ackIds: inboxMsgs.map((m) => m.id),
+          })
+        ).status,
+      ).toBe(200);
+
+      // 2. Host SSE connect WITHOUT unread inbox items + stale hostLastSeen touch -> <= 3 waves
+      fakeNow += 5_000;
+      startRecording();
+      const hostNoUnread = await openSseStream(baseUrl, {
+        role: "host",
+        code: "WAVE1",
+        hostToken,
+        afterSeq: 0,
+      });
+      activeStreams.push(hostNoUnread);
+      expect(hostNoUnread.response.status).toBe(200);
+      await hostNoUnread.waitForEvent((e) => e.event === "connected");
+      const hostEmptyWaves = stopRecording();
+      expect(hostEmptyWaves.length).toBeLessThanOrEqual(3);
+      hostNoUnread.close();
+
+      // 3. Client SSE connect WITHOUT unread outbox items + presence write + broadcast read -> <= 3 waves
+      fakeNow += 5_000;
+      startRecording();
+      const clientNoUnread = await openSseStream(baseUrl, {
+        role: "client",
+        code: "WAVE1",
+        senderId: "s_wave_1",
+        clientToken,
+        afterSeq: 0,
+        sinceVersion: 1,
+        afterReactionSeq: 0,
+      });
+      activeStreams.push(clientNoUnread);
+      expect(clientNoUnread.response.status).toBe(200);
+      const syncEv = await clientNoUnread.waitForEvent((e) => e.event === "room_sync");
+      const clientEmptyWaves = stopRecording();
+      expect((syncEv.data["roomSync"] as { room: { version: number } }).room.version).toBe(2);
+      expect(clientEmptyWaves.length).toBeLessThanOrEqual(3);
+      clientNoUnread.close();
+
+      // Enqueue an unread outbox message for the client
+      expect(
+        (
+          await postRoom(baseUrl, {
+            action: "host_send",
+            code: "WAVE1",
+            hostToken,
+            targetSenderId: "s_wave_1",
+            payload: { type: "PING", ts: fakeNow },
+          })
+        ).status,
+      ).toBe(200);
+
+      // 4. Client SSE connect WITH unread outbox item + presence write -> <= 4 waves
+      fakeNow += 5_000;
+      startRecording();
+      const clientWithUnread = await openSseStream(baseUrl, {
+        role: "client",
+        code: "WAVE1",
+        senderId: "s_wave_1",
+        clientToken,
+        afterSeq: 0,
+        sinceVersion: 2,
+        afterReactionSeq: 0,
+      });
+      activeStreams.push(clientWithUnread);
+      expect(clientWithUnread.response.status).toBe(200);
+      const outboxEv = await clientWithUnread.waitForEvent((e) => e.event === "outbox");
+      const clientUnreadWaves = stopRecording();
+      expect((outboxEv.data["messages"] as unknown[]).length).toBe(1);
+      expect(clientUnreadWaves.length).toBeLessThanOrEqual(4);
+      clientWithUnread.close();
+    } finally {
+      setStoreForTests(null);
+      nowSpy.mockRestore();
+    }
+  });
+
+  it("delivers broadcast, reaction burst, and host handoff committed between Wave 1 auth and Pub/Sub readiness via catch-up", async () => {
+    const baseBus = createInProcessRoomEventBus();
+    let injectBetweenAuthAndSubReady: (() => Promise<void>) | null = null;
+    const racingBus: RoomEventBus = {
+      subscribe(roomCode, listener) {
+        return baseBus.subscribe(roomCode, listener);
+      },
+      publish(roomCode, event) {
+        // Suppress live publish during the simulated pre-SUBSCRIBE-ack window so delivery
+        // must come purely from Wave 3/4 catch-up after parallel meta re-check.
+        if (injectBetweenAuthAndSubReady) return;
+        baseBus.publish(roomCode, event);
+      },
+      async waitForSubscription() {
+        const hook = injectBetweenAuthAndSubReady;
+        if (hook) {
+          await hook();
+          injectBetweenAuthAndSubReady = null;
+        }
+      },
+      async close() {
+        await baseBus.close?.();
+      },
+    };
+    setRoomEventBusForTests(racingBus);
+
+    const { server, baseUrl } = await startServer({ roomStreamOptions: { eventBus: racingBus } });
+    activeServers.push(server);
+
+    const hostToken = "host_race_tok_12345";
+    expect(
+      (await postRoom(baseUrl, { action: "host_open", code: "RACE1", hostToken })).status,
+    ).toBe(200);
+
+    const aliceJoin = await postRoom(baseUrl, {
+      action: "client_send",
+      code: "RACE1",
+      senderId: "s_race_alice",
+      payload: { type: "JOIN", playerId: "p_alice", nickname: "Alice" },
+    });
+    const bobJoin = await postRoom(baseUrl, {
+      action: "client_send",
+      code: "RACE1",
+      senderId: "s_race_bob",
+      payload: { type: "JOIN", playerId: "p_bob", nickname: "Bob" },
+    });
+    const aliceToken = String(aliceJoin.data["clientToken"]);
+
+    // Initial broadcast v2 and reaction seq 1 (matches Alice's cursors at Wave 1 auth)
+    expect(
+      (
+        await postRoom(baseUrl, {
+          action: "host_broadcast",
+          code: "RACE1",
+          hostToken,
+          serverNow: Date.now(),
+          baseRoom: {
+            code: "RACE1",
+            phase: "lobby",
+            round: 0,
+            version: 2,
+            updatedAt: Date.now(),
+            players: {
+              p_alice: { id: "p_alice", nickname: "Alice", isHost: false },
+              p_bob: { id: "p_bob", nickname: "Bob", isHost: false },
+            },
+          },
+          playerCurrentSubmissions: {},
+          senderToPlayerId: { s_race_alice: "p_alice", s_race_bob: "p_bob" },
+        })
+      ).status,
+    ).toBe(200);
+
+    expect(
+      (
+        await postRoom(baseUrl, {
+          action: "host_broadcast_reaction",
+          code: "RACE1",
+          hostToken,
+          reactions: [
+            {
+              type: "REACTION_BURST",
+              playerId: "p_bob",
+              nickname: "Bob",
+              avatarEmoji: "🦊",
+              avatarColor: "indigo",
+              emoji: "🔥",
+              sentAt: Date.now(),
+            },
+          ],
+        })
+      ).status,
+    ).toBe(200);
+
+    // Ensure Bob is polled so he is eligible for host_transfer
+    expect(
+      (
+        await postRoom(baseUrl, {
+          action: "client_poll",
+          code: "RACE1",
+          senderId: "s_race_bob",
+          clientToken: String(bobJoin.data["clientToken"]),
+          afterSeq: 0,
+        })
+      ).status,
+    ).toBe(200);
+
+    // Inject broadcast v3, reaction seq 2, and host_transfer to Bob right before Pub/Sub readiness
+    injectBetweenAuthAndSubReady = async () => {
+      expect(
+        (
+          await postRoom(baseUrl, {
+            action: "host_broadcast",
+            code: "RACE1",
+            hostToken,
+            serverNow: Date.now(),
+            baseRoom: {
+              code: "RACE1",
+              phase: "lobby",
+              round: 0,
+              version: 3,
+              updatedAt: Date.now(),
+              players: {
+                p_alice: { id: "p_alice", nickname: "Alice", isHost: false },
+                p_bob: { id: "p_bob", nickname: "Bob", isHost: false },
+              },
+            },
+            playerCurrentSubmissions: {},
+            senderToPlayerId: { s_race_alice: "p_alice", s_race_bob: "p_bob" },
+          })
+        ).status,
+      ).toBe(200);
+      expect(
+        (
+          await postRoom(baseUrl, {
+            action: "host_broadcast_reaction",
+            code: "RACE1",
+            hostToken,
+            reactions: [
+              {
+                type: "REACTION_BURST",
+                playerId: "p_bob",
+                nickname: "Bob",
+                avatarEmoji: "🦊",
+                avatarColor: "indigo",
+                emoji: "🔥",
+                sentAt: Date.now(),
+              },
+            ],
+          })
+        ).status,
+      ).toBe(200);
+      expect(
+        (
+          await postRoom(baseUrl, {
+            action: "host_transfer",
+            code: "RACE1",
+            hostToken,
+            targetPlayerId: "p_bob",
+          })
+        ).status,
+      ).toBe(200);
+    };
+
+    const aliceStream = await openSseStream(baseUrl, {
+      role: "client",
+      code: "RACE1",
+      senderId: "s_race_alice",
+      clientToken: aliceToken,
+      afterSeq: 0,
+      sinceVersion: 2,
+      afterReactionSeq: 1,
+    });
+    activeStreams.push(aliceStream);
+    expect(aliceStream.response.status).toBe(200);
+
+    const migratingEv = await aliceStream.waitForEvent((e) => e.event === "host_migrating");
+    expect(migratingEv.data["hostMigrating"]).toBe(true);
+
+    const syncEv = await aliceStream.waitForEvent((e) => e.event === "room_sync");
+    expect((syncEv.data["roomSync"] as { room: { version: number } }).room.version).toBe(3);
+
+    const reactionsEv = await aliceStream.waitForEvent((e) => e.event === "reactions");
+    expect(reactionsEv.data["reactionSeq"]).toBe(2);
+    expect((reactionsEv.data["reactions"] as unknown[]).length).toBe(1);
+  });
+
+  it("unsubscribes cleanly and does not publish presence or supersede when stream open rate limit returns 429", async () => {
+    let fakeNow = Date.now();
+    const nowSpy = vi.spyOn(Date, "now").mockImplementation(() => fakeNow);
+    const baseBus = createInProcessRoomEventBus();
+    let activeSubs = 0;
+    const publishedEvents: RoomEvent[] = [];
+    const spyBus: RoomEventBus = {
+      subscribe(roomCode, listener) {
+        activeSubs += 1;
+        const unsub = baseBus.subscribe(roomCode, listener);
+        let called = false;
+        return () => {
+          if (called) return;
+          called = true;
+          activeSubs -= 1;
+          unsub();
+        };
+      },
+      publish(roomCode, event) {
+        publishedEvents.push(event);
+        baseBus.publish(roomCode, event);
+      },
+      async close() {
+        await baseBus.close?.();
+      },
+    };
+    setRoomEventBusForTests(spyBus);
+
+    try {
+      const { server, baseUrl } = await startServer({ roomStreamOptions: { eventBus: spyBus } });
+      activeServers.push(server);
+
+      const hostToken = "host_unsub_429_tok";
+      await postRoom(baseUrl, { action: "host_open", code: "RL429", hostToken });
+      const joinRes = await postRoom(baseUrl, {
+        action: "client_send",
+        code: "RL429",
+        senderId: "s_429_1",
+        payload: { type: "JOIN", playerId: "p_429_1", nickname: "Limit" },
+      });
+      const clientToken = String(joinRes.data["clientToken"]);
+
+      let lastStream: SseTestClient | null = null;
+      for (let i = 0; i < MAX_STREAM_OPEN_PER_SESSION; i += 1) {
+        const s = await openSseStream(baseUrl, {
+          role: "client",
+          code: "RL429",
+          senderId: "s_429_1",
+          clientToken,
+          afterSeq: 0,
+        });
+        expect(s.response.status).toBe(200);
+        await s.waitForEvent((e) => e.event === "connected");
+        if (lastStream) {
+          await lastStream.waitForClose();
+        }
+        lastStream = s;
+        activeStreams.push(s);
+      }
+
+      // Advance clock so presence write WOULD fire if not rate-limited
+      fakeNow += 5_000;
+      const subsBefore = activeSubs;
+      publishedEvents.length = 0;
+
+      const rejected = await fetch(`${baseUrl}/api/room/stream`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Accept: "text/event-stream" },
+        body: JSON.stringify({
+          role: "client",
+          code: "RL429",
+          senderId: "s_429_1",
+          clientToken,
+          afterSeq: 0,
+        }),
+      });
+      expect(rejected.status).toBe(429);
+      expect(Number(rejected.headers.get("retry-after"))).toBeGreaterThanOrEqual(1);
+      expect(activeSubs).toBe(subsBefore);
+      expect(
+        publishedEvents.filter((e) => e.type === "presence" || e.type === "stream_superseded"),
+      ).toEqual([]);
+    } finally {
       nowSpy.mockRestore();
     }
   });
