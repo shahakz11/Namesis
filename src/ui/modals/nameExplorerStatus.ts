@@ -5,6 +5,7 @@
 
 import { RotateCcw, Search, Sparkles, X } from "lucide";
 import { getCountryDescriptor } from "@/data/countryRegistry";
+import type { NameDatabase } from "@/engine/database";
 import { getLocale, t } from "@/i18n";
 import { DEFAULT_COUNTRY_CODE, GAME_COUNTRIES, type GameCountry } from "@/types";
 import { isolateCountryNameText } from "../bidi";
@@ -237,6 +238,101 @@ export function dedupeComparisonNames(names: readonly string[], maxCount: number
     }
   }
   return deduped;
+}
+
+export function resolveInitialComparedNames(
+  comparedNames: readonly string[] | undefined,
+  initialName: string | undefined,
+  maxCount: number,
+): string[] {
+  const fromCompared = comparedNames ? dedupeComparisonNames(comparedNames, maxCount) : [];
+  if (fromCompared.length > 0) return fromCompared;
+  const fallback = initialName?.trim();
+  return fallback ? [fallback] : [];
+}
+
+export function resolveComparedNamesInDatabase(
+  db: NameDatabase,
+  names: readonly string[],
+  maxCount: number,
+): string[] {
+  const resolved: string[] = [];
+  for (const candidate of dedupeComparisonNames(names, maxCount)) {
+    const lookupRes = db.lookup(candidate);
+    if (lookupRes.found && lookupRes.canonical && !resolved.includes(lookupRes.canonical)) {
+      resolved.push(lookupRes.canonical);
+    }
+  }
+  return resolved;
+}
+
+export function createInitialOfflineReadiness(
+  initial?: OfflinePackReadinessByCountry,
+): OfflinePackReadinessByCountry {
+  return initial
+    ? { ...initial }
+    : (Object.fromEntries(
+        GAME_COUNTRIES.map((code) => [code, false]),
+      ) as OfflinePackReadinessByCountry);
+}
+
+export function buildNameExplorerChrome(options: {
+  readonly countryPickerElement: HTMLElement;
+  readonly searchRow: HTMLElement;
+}): {
+  readonly suggestionsContainer: HTMLElement;
+  readonly statusSlot: HTMLElement;
+  readonly singleCompareBarSlot: HTMLElement;
+  readonly insightsSlot: HTMLElement;
+  readonly countryBar: HTMLElement;
+  readonly body: HTMLElement;
+  readonly titleIcon: HTMLElement;
+} {
+  const suggestionsContainer = el("div", {
+    id: "name-explorer-suggestions",
+    className: "flex flex-wrap items-center gap-2",
+    attrs: {
+      role: "group",
+      "aria-label": t("modals.explorer.suggestionsAria"),
+    },
+  });
+  const statusSlot = el("div", { id: "name-explorer-status", className: "min-w-0" });
+  const singleCompareBarSlot = el("div", { className: "min-w-0 mb-3" });
+  const insightsSlot = el("div", { id: "name-explorer-insights-slot", className: "min-w-0" });
+  const countryBar = el(
+    "div",
+    { className: "shrink-0 pt-3 pb-1 flex flex-wrap items-center gap-3 relative z-20" },
+    options.countryPickerElement,
+    el("p", {
+      className: "text-xs text-slate-400/90 font-medium",
+      text: t("modals.explorer.queryPersistHint"),
+    }),
+  );
+  const body = el(
+    "div",
+    { className: "space-y-4 text-start" },
+    options.searchRow,
+    suggestionsContainer,
+    statusSlot,
+    insightsSlot,
+  );
+  const titleIcon = el(
+    "span",
+    {
+      className:
+        "w-9 h-9 rounded-xl bg-amber-500/15 border border-amber-400/40 text-amber-300 flex items-center justify-center shrink-0",
+    },
+    icon(Search, "w-5 h-5"),
+  );
+  return {
+    suggestionsContainer,
+    statusSlot,
+    singleCompareBarSlot,
+    insightsSlot,
+    countryBar,
+    body,
+    titleIcon,
+  };
 }
 
 export function restoreCompareRemoveFocus(

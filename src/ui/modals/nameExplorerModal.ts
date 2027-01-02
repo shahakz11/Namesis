@@ -7,7 +7,6 @@
  * and an embedded `createNameInsightsCard` with trivia sharing enabled.
  */
 
-import { Search } from "lucide";
 import { getCountryDescriptor } from "@/data/countryRegistry";
 import type { NameInsights } from "@/data/nameInsights";
 import {
@@ -38,7 +37,6 @@ import {
 } from "../components/nameInsights/nameInsightsCard";
 import {
   el,
-  icon,
   replaceChildrenPreservingFocus,
   setDisabledPreservingFocus,
   transferFocusIfContained,
@@ -57,13 +55,17 @@ import {
 import {
   buildDatasetErrorBanner,
   buildDatasetLoadingBanner,
+  buildNameExplorerChrome,
   buildNameExplorerSearchBar,
   buildSuggestionPills,
+  createInitialOfflineReadiness,
   dedupeComparisonNames,
   getCountryShortLabel,
   getSearchPlaceholder,
   pickRandomExplorerName,
   resolveCarriedQueryOnCountrySwitch,
+  resolveComparedNamesInDatabase,
+  resolveInitialComparedNames,
   restoreCompareRemoveFocus,
 } from "./nameExplorerStatus";
 
@@ -74,12 +76,17 @@ const ZERO_MATCH_ANNOUNCE_DEBOUNCE_MS = 300;
 interface NameExplorerModalOptions {
   country?: GameCountry;
   initialName?: string;
+  comparedNames?: readonly string[];
   shareUrl?: string;
   isOffline?: boolean;
   offlinePackReadiness?: OfflinePackReadinessByCountry;
   onDatasetLoaded?: (country: GameCountry) => void;
   onNotify?: (message: string) => void;
-  onStateChange?: (state: { country: GameCountry; selectedName: string | null }) => void;
+  onStateChange?: (state: {
+    country: GameCountry;
+    selectedName: string | null;
+    comparedNames: string[];
+  }) => void;
   onClose?: (info: { programmatic: boolean }) => void;
   /** Optional DB loader override for tests. */
   loadDatabase?: (country: GameCountry) => Promise<NameDatabase>;
@@ -112,16 +119,18 @@ export function openNameExplorerModal(
   let activeDb: NameDatabase | null = options.loadDatabase
     ? null
     : getLoadedNameDatabase(activeCountry);
-  let selectedName: string | null = options.initialName?.trim() || null;
-  let comparedNames: string[] = selectedName ? [selectedName] : [];
+  let comparedNames: string[] = resolveInitialComparedNames(
+    options.comparedNames,
+    options.initialName,
+    MAX_COMPARISON_NAMES,
+  );
+  let selectedName: string | null = comparedNames[0] ?? null;
   let isAddingComparison = false;
   let isDefaultSelection = selectedName === null;
   let isOffline = Boolean(options.isOffline);
-  let offlineReadiness: OfflinePackReadinessByCountry = options.offlinePackReadiness
-    ? { ...options.offlinePackReadiness }
-    : (Object.fromEntries(
-        GAME_COUNTRIES.map((code) => [code, false]),
-      ) as OfflinePackReadinessByCountry);
+  let offlineReadiness: OfflinePackReadinessByCountry = createInitialOfflineReadiness(
+    options.offlinePackReadiness,
+  );
   let isDatasetErrorVisible = false;
   let loadGeneration = 0;
   let disposed = false;
@@ -163,7 +172,11 @@ export function openNameExplorerModal(
   };
 
   const notifyStateChange = (): void => {
-    options.onStateChange?.({ country: activeCountry, selectedName });
+    options.onStateChange?.({
+      country: activeCountry,
+      selectedName,
+      comparedNames: [...comparedNames],
+    });
   };
 
   const getEffectiveReadiness = (): OfflinePackReadinessByCountry => {
@@ -234,25 +247,17 @@ export function openNameExplorerModal(
     clearSearchBtn.classList.toggle("hidden", isEmpty);
   };
 
-  const suggestionsContainer = el("div", {
-    id: "name-explorer-suggestions",
-    className: "flex flex-wrap items-center gap-2",
-    attrs: {
-      role: "group",
-      "aria-label": t("modals.explorer.suggestionsAria"),
-    },
-  });
-
-  const statusSlot = el("div", {
-    id: "name-explorer-status",
-    className: "min-w-0",
-  });
-
-  const singleCompareBarSlot = el("div", { className: "min-w-0 mb-3" });
-
-  const insightsSlot = el("div", {
-    id: "name-explorer-insights-slot",
-    className: "min-w-0",
+  const {
+    suggestionsContainer,
+    statusSlot,
+    singleCompareBarSlot,
+    insightsSlot,
+    countryBar,
+    body,
+    titleIcon,
+  } = buildNameExplorerChrome({
+    countryPickerElement: countryPicker.element,
+    searchRow,
   });
 
   const setInsightsVisible = (visible: boolean): void => {
@@ -558,12 +563,17 @@ export function openNameExplorerModal(
         activeCountry,
         readiness: getEffectiveReadiness(),
         onSwitchFallback: switchToCountry,
-        onRetry: () => void loadActiveCountryDataset(searchInput.value.trim() || null),
+        onRetry: () =>
+          void loadActiveCountryDataset(searchInput.value.trim() || null, comparedNames),
       }),
     );
   };
 
-  const applyLoadedDatabase = (db: NameDatabase, initialQueryName: string | null): void => {
+  const applyLoadedDatabase = (
+    db: NameDatabase,
+    initialQueryName: string | null,
+    initialCompared: readonly string[] = [],
+  ): void => {
     stopIndexWarmup();
     isDatasetErrorVisible = false;
     activeDb = db;
@@ -571,8 +581,23 @@ export function openNameExplorerModal(
     transferFocusIfContained(statusSlot, searchInput);
     statusSlot.replaceChildren();
 
-    if (initialQueryName) {
-      const lookupRes = db.lookup(initialQueryName);
+    const resolvedCompared =
+      initialCompared.length > 1
+        ? resolveComparedNamesInDatabase(db, initialCompared, MAX_COMPARISON_NAMES)
+        : [];
+    if (resolvedCompared.length >= 2) {
+      isDefaultSelection = false;
+      searchInput.value = resolvedCompared[0] ?? "";
+      syncSearchInputUi();
+      mountComparisonOrSingle(resolvedCompared);
+      renderSuggestions(searchInput.value, { preserveInsights: true });
+      if (!disposed) cancelIndexWarmup = scheduleNameExplorerIndexWarmup(db);
+      return;
+    }
+
+    const effectiveQueryName = resolvedCompared[0] ?? initialQueryName;
+    if (effectiveQueryName) {
+      const lookupRes = db.lookup(effectiveQueryName);
       if (lookupRes.found && lookupRes.canonical) {
         isDefaultSelection = false;
         searchInput.value = lookupRes.canonical;
@@ -582,10 +607,10 @@ export function openNameExplorerModal(
       } else {
         const suggestions = searchNameDatabaseSuggestions(
           db,
-          initialQueryName,
+          effectiveQueryName,
           MAX_NAME_EXPLORER_SUGGESTIONS,
         );
-        searchInput.value = initialQueryName;
+        searchInput.value = effectiveQueryName;
         syncSearchInputUi();
         if (suggestions.length === 0) {
           disposeInsightsCard();
@@ -595,19 +620,17 @@ export function openNameExplorerModal(
           selectedName = null;
           isDefaultSelection = false;
           notifyStateChange();
-          renderSuggestions(initialQueryName, { precomputedSuggestions: [] });
+          renderSuggestions(effectiveQueryName, { precomputedSuggestions: [] });
         } else if (suggestions[0]) {
           isDefaultSelection = false;
           mountInsightsForName(suggestions[0].name);
-          renderSuggestions(initialQueryName, {
+          renderSuggestions(effectiveQueryName, {
             preserveInsights: true,
             precomputedSuggestions: suggestions,
           });
         }
       }
-      if (!disposed) {
-        cancelIndexWarmup = scheduleNameExplorerIndexWarmup(db);
-      }
+      if (!disposed) cancelIndexWarmup = scheduleNameExplorerIndexWarmup(db);
       return;
     }
 
@@ -631,13 +654,14 @@ export function openNameExplorerModal(
 
   const loadActiveCountryDataset = async (
     initialQueryName: string | null = null,
+    initialCompared: readonly string[] = [],
   ): Promise<void> => {
     const targetCountry = activeCountry;
     const gen = ++loadGeneration;
 
     const syncDb = options.loadDatabase ? null : getLoadedNameDatabase(targetCountry);
     if (syncDb) {
-      applyLoadedDatabase(syncDb, initialQueryName);
+      applyLoadedDatabase(syncDb, initialQueryName, initialCompared);
       return;
     }
 
@@ -658,7 +682,7 @@ export function openNameExplorerModal(
       offlineReadiness = { ...offlineReadiness, [targetCountry]: true };
       countryPicker.setOfflineStatus({ offline: isOffline, readiness: getEffectiveReadiness() });
       options.onDatasetLoaded?.(targetCountry);
-      applyLoadedDatabase(db, initialQueryName);
+      applyLoadedDatabase(db, initialQueryName, initialCompared);
     } catch (err) {
       reportDiagnostic("ui.name_explorer", err, {
         failureStage: "load_dataset",
@@ -711,25 +735,6 @@ export function openNameExplorerModal(
 
   syncCountryUi();
 
-  const countryBar = el(
-    "div",
-    { className: "shrink-0 pt-3 pb-1 flex flex-wrap items-center gap-3 relative z-20" },
-    countryPicker.element,
-    el("p", {
-      className: "text-xs text-slate-400/90 font-medium",
-      text: t("modals.explorer.queryPersistHint"),
-    }),
-  );
-
-  const body = el(
-    "div",
-    { className: "space-y-4 text-start" },
-    searchRow,
-    suggestionsContainer,
-    statusSlot,
-    insightsSlot,
-  );
-
   const onDialogCancelCapture = (ev: Event): void => {
     if (countryPicker.isOpen()) {
       ev.preventDefault();
@@ -759,14 +764,7 @@ export function openNameExplorerModal(
     id: "name-explorer-modal",
     titleId: "name-explorer-modal-title",
     titleText: t("modals.explorer.title"),
-    titleIcon: el(
-      "span",
-      {
-        className:
-          "w-9 h-9 rounded-xl bg-amber-500/15 border border-amber-400/40 text-amber-300 flex items-center justify-center shrink-0",
-      },
-      icon(Search, "w-5 h-5"),
-    ),
+    titleIcon,
     pinnedControls: [countryBar],
     body,
     closeLabel: t("modals.explorer.closeAria"),
@@ -780,7 +778,7 @@ export function openNameExplorerModal(
 
   handle.element.addEventListener("cancel", onDialogCancelCapture, true);
 
-  void loadActiveCountryDataset(selectedName);
+  void loadActiveCountryDataset(selectedName, comparedNames);
 
   return {
     element: handle.element,
