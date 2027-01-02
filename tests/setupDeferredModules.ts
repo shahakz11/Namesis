@@ -184,6 +184,7 @@ beforeAll(async () => {
     sessionController,
     modalLaunchers,
     idlePrefetch,
+    friendlyNicknames,
     diagnostics,
     errorReporter,
   ] = await Promise.all([
@@ -225,6 +226,7 @@ beforeAll(async () => {
     import("@/ui/sessionController"),
     import("@/ui/shell/modalLaunchers"),
     import("@/ui/shell/idlePrefetch"),
+    import("@/i18n/friendlyNicknames"),
     import("@/telemetry/diagnostics"),
     import("@/telemetry/errorReporter"),
   ]);
@@ -274,5 +276,6 @@ beforeAll(async () => {
     sessionController,
     modalLaunchers,
     idlePrefetch,
+    friendlyNicknames,
   });
 });
