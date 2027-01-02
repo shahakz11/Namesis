@@ -3,8 +3,10 @@ import { resolve } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { getCountryMeta } from "@/data/countryMeta";
 import { resetI18nForTests, setLocale } from "@/i18n";
+import { GAME_COUNTRIES } from "@/types";
 import { type CountryPickerOption, createCountryPicker } from "./countryPicker";
 import { createCompactCountryPickerShell, HOME_COMPACT_TRIGGER_CLASS } from "./countryPickerInline";
+import { normalizeCountrySearchText } from "./countryPickerSearch";
 
 const TWO_COUNTRIES: readonly CountryPickerOption<string>[] = [
   { code: "IL", flag: "🇮🇱", shortLabel: "ישראל" },
@@ -463,6 +465,204 @@ describe("shared countryPicker component", () => {
     picker.setOfflineStatus({ offline: false, readiness: { IL: true, US: true, GB: true } });
     expect(ilBtn.querySelector<HTMLElement>("[data-country-offline-badge]")?.hidden).toBe(true);
     expect(usBtn.querySelector<HTMLElement>("[data-country-offline-badge]")?.hidden).toBe(true);
+
+    picker.dispose();
+  });
+
+  it("normalizes quotes, Hebrew Gershayim/Geresh, Latin diacritics, and whitespace in search text", () => {
+    expect(normalizeCountrySearchText('ארה"ב')).toBe("ארהב");
+    expect(normalizeCountrySearchText("ארה״ב")).toBe("ארהב");
+    expect(normalizeCountrySearchText("ארה׳ב")).toBe("ארהב");
+    expect(normalizeCountrySearchText("  “United   States”  ")).toBe("united states");
+    expect(normalizeCountrySearchText("Österreich")).toBe("osterreich");
+    expect(normalizeCountrySearchText("Éire")).toBe("eire");
+    expect(normalizeCountrySearchText('"')).toBe("");
+    expect(normalizeCountrySearchText("״")).toBe("");
+    expect(normalizeCountrySearchText("'")).toBe("");
+  });
+
+  it("filters all GameCountry entries across Hebrew and English locales using normalized quotes, diacritics, native names, and bilingual aliases", async () => {
+    const runSearch = (
+      pickerEl: HTMLElement,
+      searchInput: HTMLInputElement,
+      query: string,
+    ): string[] => {
+      searchInput.value = query;
+      searchInput.dispatchEvent(new Event("input", { bubbles: true }));
+      return Array.from(pickerEl.querySelectorAll<HTMLButtonElement>('[role="option"]'))
+        .filter((btn) => !btn.hidden)
+        .map((btn) => btn.dataset["homeCountry"] ?? "");
+    };
+
+    // Hebrew locale
+    await setLocale("he", { persist: false });
+    const heCountries: readonly CountryPickerOption[] = GAME_COUNTRIES.map((code) => ({
+      code,
+      flag: getCountryMeta(code, "he").flag,
+      shortLabel: getCountryMeta(code, "he").shortLabel,
+    }));
+    const hePicker = createCountryPicker({
+      id: "he-country-selector",
+      ariaLabel: "בחירת מדינה",
+      countries: heCountries,
+      selected: "IL",
+      variant: "home",
+      datasetAttr: "homeCountry",
+      buttonIdPrefix: "btn-he-country",
+      onChange: vi.fn(),
+    });
+    document.body.appendChild(hePicker.element);
+    hePicker.open();
+    const heSearch = hePicker.element.querySelector<HTMLInputElement>(
+      "[data-country-picker-search]",
+    )!;
+    const heEmpty = hePicker.element.querySelector<HTMLElement>("[data-country-picker-empty]")!;
+
+    expect(runSearch(hePicker.element, heSearch, 'ארה"ב')).toEqual(["US"]);
+    expect(runSearch(hePicker.element, heSearch, "ארה״ב")).toEqual(["US"]);
+    expect(runSearch(hePicker.element, heSearch, "ארהב")).toEqual(["US"]);
+    expect(runSearch(hePicker.element, heSearch, "ארצות הברית")).toEqual(["US"]);
+    expect(runSearch(hePicker.element, heSearch, "UK")).toEqual(["GB"]);
+    expect(runSearch(hePicker.element, heSearch, "United Kingdom")).toEqual(["GB"]);
+    expect(runSearch(hePicker.element, heSearch, "France")).toEqual(["FR"]);
+    expect(runSearch(hePicker.element, heSearch, "Israel")).toEqual(["IL"]);
+    expect(runSearch(hePicker.element, heSearch, "Österreich")).toEqual(["AT"]);
+    expect(runSearch(hePicker.element, heSearch, "Osterreich")).toEqual(["AT"]);
+    expect(runSearch(hePicker.element, heSearch, "Suisse")).toEqual(["CH"]);
+    expect(runSearch(hePicker.element, heSearch, "Schweiz")).toEqual(["CH"]);
+    expect(runSearch(hePicker.element, heSearch, "Svizzera")).toEqual(["CH"]);
+    expect(runSearch(hePicker.element, heSearch, "Éire")).toEqual(["IE"]);
+    expect(runSearch(hePicker.element, heSearch, "Eire")).toEqual(["IE"]);
+    expect(runSearch(hePicker.element, heSearch, '"')).toEqual([]);
+    expect(heEmpty.hidden).toBe(false);
+    hePicker.dispose();
+
+    // English locale
+    document.body.innerHTML = "";
+    await setLocale("en", { persist: false });
+    const enOnChange = vi.fn();
+    const enCountries: readonly CountryPickerOption[] = GAME_COUNTRIES.map((code) => ({
+      code,
+      flag: getCountryMeta(code, "en").flag,
+      shortLabel: getCountryMeta(code, "en").shortLabel,
+    }));
+    const enPicker = createCountryPicker({
+      id: "en-country-selector",
+      ariaLabel: "Choose country",
+      countries: enCountries,
+      selected: "IL",
+      variant: "home",
+      datasetAttr: "homeCountry",
+      buttonIdPrefix: "btn-en-country",
+      onChange: enOnChange,
+    });
+    document.body.appendChild(enPicker.element);
+    enPicker.open();
+    const enSearch = enPicker.element.querySelector<HTMLInputElement>(
+      "[data-country-picker-search]",
+    )!;
+
+    expect(runSearch(enPicker.element, enSearch, "United States")).toEqual(["US"]);
+    expect(runSearch(enPicker.element, enSearch, "United Kingdom")).toEqual(["GB"]);
+    expect(runSearch(enPicker.element, enSearch, "Österreich")).toEqual(["AT"]);
+    expect(runSearch(enPicker.element, enSearch, "Osterreich")).toEqual(["AT"]);
+    expect(runSearch(enPicker.element, enSearch, "Suisse")).toEqual(["CH"]);
+    expect(runSearch(enPicker.element, enSearch, "ישראל")).toEqual(["IL"]);
+    expect(runSearch(enPicker.element, enSearch, 'ארה"ב')).toEqual(["US"]);
+    expect(runSearch(enPicker.element, enSearch, "ארהב")).toEqual(["US"]);
+
+    // Preserve ca -> CA precedence without mid-word alias collisions
+    expect(runSearch(enPicker.element, enSearch, "ca")).toEqual(["CA"]);
+    enSearch.focus();
+    enSearch.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    expect(enOnChange).toHaveBeenCalledWith("CA");
+    enPicker.dispose();
+  });
+
+  it("supports custom searchTerms and normalized keyboard typeahead with quotes, diacritics, and aliases", async () => {
+    await setLocale("he", { persist: false });
+    const countries: readonly CountryPickerOption<string>[] = [
+      ...GAME_COUNTRIES.map((code) => ({
+        code,
+        flag: getCountryMeta(code, "he").flag,
+        shortLabel: getCountryMeta(code, "he").shortLabel,
+      })),
+      { code: "JP", flag: "🇯🇵", shortLabel: "יפן", searchTerms: ["Nippon", "Japan"] },
+    ];
+    const picker = createCountryPicker({
+      id: "alias-typeahead-selector",
+      ariaLabel: "בחירת מדינה",
+      countries,
+      selected: "IL",
+      variant: "lobby",
+      datasetAttr: "lobbyCountry",
+      buttonIdPrefix: "btn-alias-country",
+      onChange: vi.fn(),
+    });
+    document.body.appendChild(picker.element);
+    picker.open();
+
+    const searchInput = picker.element.querySelector<HTMLInputElement>(
+      "[data-country-picker-search]",
+    )!;
+    const listbox = picker.element.querySelector<HTMLElement>('[role="listbox"]')!;
+    const ilBtn = picker.element.querySelector<HTMLButtonElement>("#btn-alias-country-IL")!;
+    const usBtn = picker.element.querySelector<HTMLButtonElement>("#btn-alias-country-US")!;
+    const gbBtn = picker.element.querySelector<HTMLButtonElement>("#btn-alias-country-GB")!;
+    const atBtn = picker.element.querySelector<HTMLButtonElement>("#btn-alias-country-AT")!;
+    const jpBtn = picker.element.querySelector<HTMLButtonElement>("#btn-alias-country-JP")!;
+
+    // Custom searchTerms work in search input
+    searchInput.value = "nippon";
+    searchInput.dispatchEvent(new Event("input", { bubbles: true }));
+    expect(
+      Array.from(picker.element.querySelectorAll<HTMLButtonElement>('[role="option"]'))
+        .filter((btn) => !btn.hidden)
+        .map((btn) => btn.dataset["lobbyCountry"]),
+    ).toEqual(["JP"]);
+    searchInput.value = "";
+    searchInput.dispatchEvent(new Event("input", { bubbles: true }));
+
+    // Focus IL option, then press standalone ASCII quote: must ignore without moving focus
+    vi.useFakeTimers();
+    try {
+      gbBtn.focus();
+      expect(document.activeElement).toBe(gbBtn);
+      const quoteEvent = new KeyboardEvent("keydown", {
+        key: '"',
+        bubbles: true,
+        cancelable: true,
+      });
+      listbox.dispatchEvent(quoteEvent);
+      expect(document.activeElement).toBe(gbBtn);
+      expect(quoteEvent.defaultPrevented).toBe(false);
+
+      // Typeahead with Hebrew ASCII quote: ארה"ב -> focuses US
+      ilBtn.focus();
+      for (const key of ["א", "ר", "ה", '"', "ב"]) {
+        listbox.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true }));
+      }
+      expect(document.activeElement).toBe(usBtn);
+
+      // Typeahead with cross-locale alias: uk -> focuses GB
+      vi.advanceTimersByTime(700);
+      listbox.dispatchEvent(new KeyboardEvent("keydown", { key: "u", bubbles: true }));
+      listbox.dispatchEvent(new KeyboardEvent("keydown", { key: "k", bubbles: true }));
+      expect(document.activeElement).toBe(gbBtn);
+
+      // Typeahead with native diacritic: ö -> focuses AT (Österreich)
+      vi.advanceTimersByTime(700);
+      listbox.dispatchEvent(new KeyboardEvent("keydown", { key: "ö", bubbles: true }));
+      expect(document.activeElement).toBe(atBtn);
+
+      // Typeahead with custom searchTerms: ni -> focuses JP (Nippon)
+      vi.advanceTimersByTime(700);
+      listbox.dispatchEvent(new KeyboardEvent("keydown", { key: "n", bubbles: true }));
+      listbox.dispatchEvent(new KeyboardEvent("keydown", { key: "i", bubbles: true }));
+      expect(document.activeElement).toBe(jpBtn);
+    } finally {
+      vi.useRealTimers();
+    }
 
     picker.dispose();
   });

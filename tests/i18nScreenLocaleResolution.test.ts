@@ -352,6 +352,7 @@ describe("screens, modals, and country metadata i18n migration", () => {
     // Pure-engine locale maps, Hebrew dataset/constraint matchers, and the single
     // Hebrew-locale-gated definite article prefix in nameInsightsCard.ts.
     const allowedFiles = new Set([
+      "src/ui/components/countryPickerSearch.ts",
       "src/ui/components/nameInsights/nameInsightsCard.ts",
       "src/engine/calibration.ts",
       "src/engine/constraints/catalogIl.ts",
