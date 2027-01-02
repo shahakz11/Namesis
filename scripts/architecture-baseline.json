@@ -16,7 +16,7 @@
     "src/network/hostRelayChannel.ts": 1891,
     "src/network/statsBackup.ts": 891,
     "src/types.ts": 893,
-    "src/ui/app.ts": 1357,
+    "src/ui/app.ts": 1356,
     "src/ui/hostTransportBridge.ts": 846,
     "src/ui/modals/dailyHubModal.ts": 1801,
     "src/ui/screens/input.ts": 896,

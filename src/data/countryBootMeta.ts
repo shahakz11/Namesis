@@ -30,14 +30,47 @@ export interface CountryBootLocaleTokens {
   readonly taglineLocation: string;
 }
 
+export interface CountryBootRarityExample {
+  readonly name: string;
+  readonly fallbackCount: number;
+}
+
 interface CountryBootMeta {
   readonly nameCount: number;
   readonly constraints: readonly ConstraintId[];
   readonly constraintSet: ReadonlySet<string>;
   readonly prefetch: boolean;
   readonly flag: string;
+  readonly inputDir: "rtl" | "ltr";
+  readonly inputLang: string;
+  readonly rarityExamples: readonly [
+    CountryBootRarityExample,
+    CountryBootRarityExample,
+    CountryBootRarityExample,
+  ];
   readonly bootCopy: Readonly<Record<UiLocale, CountryBootLocaleTokens>>;
 }
+
+type RarityExampleTuple = readonly [
+  commonName: string,
+  commonCount: number,
+  greatName: string,
+  greatCount: number,
+  ultraName: string,
+  ultraCount: number,
+  inputLang: string,
+];
+
+const RARITY_EXAMPLE_TUPLES: Readonly<Record<GameCountry, RarityExampleTuple>> = {
+  IL: ["דוד", 97354, "עתליה", 615, "מתושלח", 5, "he"],
+  US: ["James", 5274520, "Calliope", 6098, "Methuselah", 5, "en"],
+  GB: ["Jack", 216053, "Zephyr", 434, "Zyren", 3, "en"],
+  FR: ["Marie", 2256975, "Anne-France", 1000, "Émée", 5, "fr"],
+  CA: ["William", 68025, "Zephyr", 351, "Aabir", 5, "en"],
+  IE: ["John", 73225, "Croíadh", 211, "Abigeál", 3, "en"],
+  CH: ["Maria", 73705, "Angèle", 426, "Ambjörn", 4, "de"],
+  AT: ["Michael", 41763, "Cäcilia", 207, "Agustín", 2, "de"],
+};
 
 type BootMetaTuple = readonly [
   nameCount: number,
@@ -152,12 +185,27 @@ export function getCountryBootMeta(country?: GameCountry | null): CountryBootMet
       explicitEnDataset ??
       `${agency.includes(enShort) ? agency : `${enShort} ${agency}`}${EN_NAMES_SUFFIX}`;
     const inHe = `ב${heShort}`;
+    const [commonName, commonCount, greatName, greatCount, ultraName, ultraCount, inputLang] =
+      RARITY_EXAMPLE_TUPLES[code];
+    const inputDir = code === "IL" ? "rtl" : "ltr";
+    const rarityExamples: readonly [
+      CountryBootRarityExample,
+      CountryBootRarityExample,
+      CountryBootRarityExample,
+    ] = freeze([
+      freeze({ name: commonName, fallbackCount: commonCount }),
+      freeze({ name: greatName, fallbackCount: greatCount }),
+      freeze({ name: ultraName, fallbackCount: ultraCount }),
+    ]);
     cached = {
       nameCount,
       constraints,
       constraintSet: new Set<string>(constraints),
       prefetch: SHARED_COUNTRIES[code].idlePrefetchEligible,
       flag,
+      inputDir,
+      inputLang,
+      rarityExamples,
       bootCopy: freeze({
         he: makeBootCopy(heShort, heDataset, heQual ?? inHe, heAdj, heLoc ?? inHe),
         en: makeBootCopy(enShort, enDataset, enQual, enQual, enLoc ?? ` in ${enShort}`),

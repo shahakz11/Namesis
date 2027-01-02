@@ -40,6 +40,7 @@ import {
   type HomeJoinOptions,
   type HomeJoinStatusOptions,
 } from "./home/joinCard";
+import type { HomeRarityStripView } from "./home/rarityStrip";
 import {
   createHomeResumeBanners,
   type ResumeHostSessionInfo,
@@ -83,6 +84,8 @@ interface HomeScreenCallbacks {
   onDismissResumeHostSession?: () => void;
   onInstallClick?: () => void;
   onOpenPrivacyNotice?: () => void;
+  onDismissRarityStrip?: () => void;
+  onOpenHowToPlay?: () => void;
 }
 
 interface HomeScreenState {
@@ -112,6 +115,7 @@ interface HomeScreenState {
   offlinePackReady?: boolean;
   offlinePackReadiness?: OfflinePackReadinessByCountry;
   installMode?: PwaInstallMode;
+  showRarityStrip?: boolean;
 }
 
 export interface HomeScreenView {
@@ -148,6 +152,7 @@ export function createHomeScreen(
   let soloBtnRef: HTMLButtonElement | null = null;
   let createHostBtnRef: HTMLButtonElement | null = null;
   let resumeBannersRef: ReturnType<typeof createHomeResumeBanners> | null = null;
+  let rarityStripView: HomeRarityStripView | null = null;
 
   const getFocusFallbacks = (): ReadonlyArray<HTMLElement | null> => [
     soloBtnRef,
@@ -221,6 +226,7 @@ export function createHomeScreen(
     if (activeCountry === code) return;
     activeCountry = code;
     syncHomeCountryUi();
+    rarityStripView?.setCountry(code);
     startCardView.setActiveCountry(code);
     callbacks.onCountryChange?.(code);
     announcePolite(
@@ -412,12 +418,39 @@ export function createHomeScreen(
     }),
   );
 
+  const rarityStripSlot = initial.showRarityStrip
+    ? el("div", { className: "contents", attrs: { hidden: true } })
+    : null;
+
+  if (rarityStripSlot) {
+    void import("./home/rarityStrip")
+      .then(({ createHomeRarityStrip }) => {
+        if (disposed || !rarityStripSlot.parentNode) return;
+        rarityStripView = createHomeRarityStrip({
+          country: activeCountry,
+          getFocusFallbacks,
+          onDismiss: () => {
+            rarityStripView = null;
+            callbacks.onDismissRarityStrip?.();
+          },
+          onOpenHowToPlay: () => {
+            callbacks.onOpenHowToPlay?.();
+          },
+        });
+        rarityStripSlot.replaceWith(rarityStripView.element);
+      })
+      .catch(() => {
+        // benign-catch: keep Home interactive if onboarding strip chunk fails offline
+      });
+  }
+
   const main = el(
     "div",
     {
       className: "home-shell max-w-4xl safe-bottom-clearance",
     },
     hero,
+    rarityStripSlot,
     resumeBannersView.importedPresetBanner,
     resumeBannersView.resumeHostBanner,
     resumeBannersView.resumeBanner,
