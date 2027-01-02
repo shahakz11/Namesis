@@ -200,6 +200,9 @@ describe("Modal muted contrast tokens and WCAG 2.2 SC 1.4.3 guardrails", () => {
       currentStreak: 2,
       bestStreak: 2,
       lastCompletedDateKey: "2026-05-12",
+      streakFreezes: 0,
+      streakFreezeProgress: 0,
+      frozenDateKeys: [],
       updatedAt: Date.parse("2026-05-12T12:00:00Z"),
       history: {
         "2026-05-10": {

@@ -25,6 +25,9 @@ function makeStorage(completedDateKeys: string[]): DailyChallengeStorage {
     currentStreak: 0,
     bestStreak: 0,
     lastCompletedDateKey: completedDateKeys[completedDateKeys.length - 1] ?? null,
+    streakFreezes: 0,
+    streakFreezeProgress: 0,
+    frozenDateKeys: [],
     history,
     updatedAt: 0,
   };

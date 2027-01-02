@@ -59,12 +59,16 @@ function makeDailyStorage(
   for (const entry of entries) {
     history[entry.dateKey] = entry;
   }
-  const streaks = recalculateDailyStreaksFromHistory(history);
+  const frozenDateKeys = overrides.frozenDateKeys ?? [];
+  const streaks = recalculateDailyStreaksFromHistory(history, frozenDateKeys);
   return {
     version: 1,
     currentStreak: overrides.currentStreak ?? streaks.currentStreak,
     bestStreak: overrides.bestStreak ?? streaks.bestStreak,
     lastCompletedDateKey: overrides.lastCompletedDateKey ?? streaks.lastCompletedDateKey,
+    streakFreezes: overrides.streakFreezes ?? 0,
+    streakFreezeProgress: overrides.streakFreezeProgress ?? 0,
+    frozenDateKeys,
     history,
     updatedAt: overrides.updatedAt ?? 1_770_000_000_000,
   };

@@ -76,6 +76,9 @@ describe("Daily Hub rarity palette alignment", () => {
       currentStreak: 1,
       bestStreak: 1,
       lastCompletedDateKey: "2026-05-12",
+      streakFreezes: 0,
+      streakFreezeProgress: 0,
+      frozenDateKeys: [],
       updatedAt: Date.parse("2026-05-12T12:00:00Z"),
       history: {
         "2026-05-12": {

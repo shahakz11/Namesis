@@ -48,6 +48,7 @@ import {
   getDailyChallengeStorageKey,
   getSoloCareerStatsStorageKey,
 } from "./storageKeys";
+import { mergeStreakFreezeInventory } from "./streakFreezeMerge";
 
 export const STATS_BACKUP_FORMAT = "namesis-backup" as const;
 export const STATS_BACKUP_VERSION = 1 as const;
@@ -130,7 +131,10 @@ function hasAnyDailyData(daily: DailyChallengeStorage): boolean {
     Object.keys(daily.history).length > 0 ||
     daily.currentStreak > 0 ||
     daily.bestStreak > 0 ||
-    daily.lastCompletedDateKey !== null
+    daily.lastCompletedDateKey !== null ||
+    daily.streakFreezes > 0 ||
+    daily.streakFreezeProgress > 0 ||
+    daily.frozenDateKeys.length > 0
   );
 }
 
@@ -593,38 +597,36 @@ function pickBetterDailyResult(
 }
 
 /**
- * Recalculates `currentStreak`, `bestStreak`, and `lastCompletedDateKey` directly
- * from the sorted set of completed `dateKey`s in `history`.
+ * Recalculates `currentStreak`, `bestStreak`, and `lastCompletedDateKey` from completed `history`
+ * date keys, treating any date in `frozenDateKeys` as a valid 1-day bridge without adding +1.
  */
-export function recalculateDailyStreaksFromHistory(history: Record<string, DailyChallengeResult>): {
+export function recalculateDailyStreaksFromHistory(
+  history: Record<string, DailyChallengeResult>,
+  frozenDateKeys: readonly string[] = [],
+): {
   currentStreak: number;
   bestStreak: number;
   lastCompletedDateKey: string | null;
 } {
   const dateKeys = Object.keys(history).sort();
   if (dateKeys.length === 0) {
-    return {
-      currentStreak: 0,
-      bestStreak: 0,
-      lastCompletedDateKey: null,
-    };
+    return { currentStreak: 0, bestStreak: 0, lastCompletedDateKey: null };
   }
-
+  const frozenSet = frozenDateKeys.length > 0 ? new Set(frozenDateKeys) : null;
   let run = 1;
   let bestStreak = 1;
   for (let i = 1; i < dateKeys.length; i += 1) {
     const prevKey = dateKeys[i - 1];
     const currKey = dateKeys[i];
-    if (prevKey && currKey && getPreviousDateKey(currKey) === prevKey) {
-      run += 1;
-    } else {
-      run = 1;
-    }
-    if (run > bestStreak) {
-      bestStreak = run;
-    }
+    const prevOfCurr = currKey ? getPreviousDateKey(currKey) : null;
+    const isBridged =
+      prevKey !== undefined &&
+      prevOfCurr !== null &&
+      (prevOfCurr === prevKey ||
+        Boolean(frozenSet?.has(prevOfCurr) && getPreviousDateKey(prevOfCurr) === prevKey));
+    run = isBridged ? run + 1 : 1;
+    if (run > bestStreak) bestStreak = run;
   }
-
   return {
     currentStreak: run,
     bestStreak,
@@ -633,10 +635,8 @@ export function recalculateDailyStreaksFromHistory(history: Record<string, Daily
 }
 
 /**
- * Deterministically merges two Daily Challenge storage records:
- * - Takes the union of `history` entries by `dateKey`, keeping the higher score on duplicates.
- * - Recalculates `currentStreak` and `lastCompletedDateKey` from the merged history while
- *   preserving the highest historical `bestStreak` across 365-day pruned history windows.
+ * Deterministically merges two Daily Challenge storage records (history union, frozenDateKeys union,
+ * recalculated streaks with freeze bridges, and higher valid freeze balance capped at 2).
  */
 export function mergeDailyChallengeStates(
   local: DailyChallengeStorage | null,
@@ -644,19 +644,17 @@ export function mergeDailyChallengeStates(
   now: number = Date.now(),
 ): DailyChallengeStorage {
   const safeNow = Number.isFinite(now) && now >= 0 ? Math.floor(now) : Date.now();
-  if (!local && !incoming) {
-    return createEmptyDailyChallengeStorage(safeNow);
-  }
-  if (!incoming) {
-    return local ?? createEmptyDailyChallengeStorage(safeNow);
-  }
+  if (!local && !incoming) return createEmptyDailyChallengeStorage(safeNow);
+  if (!incoming) return local ?? createEmptyDailyChallengeStorage(safeNow);
   if (!local) {
-    const streaks = recalculateDailyStreaksFromHistory(incoming.history);
+    const freezes = mergeStreakFreezeInventory(incoming);
+    const streaks = recalculateDailyStreaksFromHistory(incoming.history, freezes.frozenDateKeys);
     return {
       version: 1,
       currentStreak: streaks.currentStreak,
       bestStreak: Math.max(streaks.bestStreak, incoming.bestStreak),
       lastCompletedDateKey: streaks.lastCompletedDateKey ?? incoming.lastCompletedDateKey,
+      ...freezes,
       history: pruneDailyHistory(incoming.history),
       updatedAt: Math.max(incoming.updatedAt, safeNow),
     };
@@ -671,13 +669,15 @@ export function mergeDailyChallengeStates(
   }
 
   const prunedHistory = pruneDailyHistory(mergedHistory);
-  const streaks = recalculateDailyStreaksFromHistory(prunedHistory);
+  const freezes = mergeStreakFreezeInventory(local, incoming);
+  const streaks = recalculateDailyStreaksFromHistory(prunedHistory, freezes.frozenDateKeys);
 
   return {
     version: 1,
     currentStreak: streaks.currentStreak,
     bestStreak: Math.max(streaks.bestStreak, local.bestStreak, incoming.bestStreak),
     lastCompletedDateKey: streaks.lastCompletedDateKey,
+    ...freezes,
     history: prunedHistory,
     updatedAt: Math.max(local.updatedAt, incoming.updatedAt, safeNow),
   };

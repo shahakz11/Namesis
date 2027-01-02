@@ -3,7 +3,7 @@
  * loading with legacy IL migration.
  */
 
-import { getPreviousDateKey, isValidDailyDateKey } from "@/engine/dailyDate";
+import { getDailyDateKey, getPreviousDateKey, isValidDailyDateKey } from "@/engine/dailyDate";
 import type { DailyRoundOutcome } from "@/engine/dailyRarity";
 import { classifyErrorKind, reportDiagnostic } from "@/telemetry/bootBridge";
 import {
@@ -45,6 +45,8 @@ const MAX_DAILY_ROUND_NAME_LENGTH = 64;
 export const MAX_DAILY_CONSTRAINT_ID_LENGTH = 64;
 
 export const MAX_DAILY_HISTORY_ENTRIES = 3650;
+export const MAX_STREAK_FREEZES = 2;
+export const STREAK_FREEZE_EARN_DAYS = 7;
 
 export interface DailyChallengeResult {
   dateKey: string;
@@ -61,6 +63,9 @@ export interface DailyChallengeStorage {
   currentStreak: number;
   bestStreak: number;
   lastCompletedDateKey: string | null;
+  streakFreezes: number;
+  streakFreezeProgress: number;
+  frozenDateKeys: string[];
   history: Record<string, DailyChallengeResult>;
   updatedAt: number;
 }
@@ -86,6 +91,9 @@ export function createEmptyDailyChallengeStorage(now: number = Date.now()): Dail
     currentStreak: 0,
     bestStreak: 0,
     lastCompletedDateKey: null,
+    streakFreezes: 0,
+    streakFreezeProgress: 0,
+    frozenDateKeys: [],
     history: {},
     updatedAt: Number.isFinite(now) && now >= 0 ? Math.floor(now) : Date.now(),
   };
@@ -168,6 +176,7 @@ interface DailyChallengeCacheEntry {
 const dailyChallengeStateCache = new Map<string, DailyChallengeCacheEntry>();
 
 function freezeDailyChallengeStorage(state: DailyChallengeStorage): DailyChallengeStorage {
+  Object.freeze(state.frozenDateKeys);
   Object.freeze(state.history);
   return Object.freeze(state);
 }
@@ -284,13 +293,60 @@ export function parseDailyChallengeStorage(raw: string): DailyChallengeStorage |
     }
   }
 
+  const rawF = obj["streakFreezes"];
+  const streakFreezes = isNonNegativeSafeInt(rawF) ? Math.min(MAX_STREAK_FREEZES, rawF) : 0;
+  const rawP = obj["streakFreezeProgress"];
+  const streakFreezeProgress =
+    streakFreezes < MAX_STREAK_FREEZES && isNonNegativeSafeInt(rawP)
+      ? Math.min(STREAK_FREEZE_EARN_DAYS - 1, rawP)
+      : 0;
+  const rawFrozen = obj["frozenDateKeys"];
+  const frozenDateKeys = Array.isArray(rawFrozen)
+    ? [...new Set(rawFrozen.filter(isValidDailyDateKey))].sort().slice(-MAX_DAILY_HISTORY_ENTRIES)
+    : [];
+
   return {
     version: 1,
     currentStreak,
     bestStreak: Math.max(bestStreak, currentStreak),
     lastCompletedDateKey,
+    streakFreezes,
+    streakFreezeProgress,
+    frozenDateKeys,
     history: historyCount > MAX_DAILY_HISTORY_ENTRIES ? pruneDailyHistory(history) : history,
     updatedAt,
+  };
+}
+
+/**
+ * Automatically consumes 1 Streak Freeze if exactly one calendar day (`yesterday`) was missed
+ * between `state.lastCompletedDateKey` and `todayDateKey`, recording `yesterday` in
+ * `frozenDateKeys` without incrementing `currentStreak` or `bestStreak`.
+ * Gaps of 2+ consecutive days do not consume freezes.
+ */
+export function applyAutomaticStreakFreeze(
+  state: DailyChallengeStorage,
+  todayDateKey: string,
+): DailyChallengeStorage {
+  if (
+    !state.lastCompletedDateKey ||
+    state.currentStreak <= 0 ||
+    state.streakFreezes <= 0 ||
+    !isValidDailyDateKey(todayDateKey)
+  ) {
+    return state;
+  }
+  const yesterday = getPreviousDateKey(todayDateKey);
+  if (
+    state.lastCompletedDateKey !== getPreviousDateKey(yesterday) ||
+    state.frozenDateKeys.includes(yesterday)
+  ) {
+    return state;
+  }
+  return {
+    ...state,
+    streakFreezes: state.streakFreezes - 1,
+    frozenDateKeys: [...state.frozenDateKeys, yesterday].sort().slice(-MAX_DAILY_HISTORY_ENTRIES),
   };
 }
 
@@ -298,7 +354,8 @@ export function parseDailyChallengeStorage(raw: string): DailyChallengeStorage |
  * Loads the persisted Daily Challenge state from `localStorage` for `country`, returning a fresh
  * empty record when absent or corrupt.
  * For `IL`, automatically migrates legacy unscoped `namesis_daily_challenge_v1` into the
- * `IL` namespace on first read.
+ * `IL` namespace on first read, and automatically consumes a Streak Freeze when exactly one day
+ * was missed.
  */
 export function loadDailyChallengeState(
   now: number = Date.now(),
@@ -306,41 +363,37 @@ export function loadDailyChallengeState(
 ): DailyChallengeStorage {
   const local = getBrowserStorage("localStorage");
   const scopedKey = getDailyChallengeStorageKey(country);
+  const today = getDailyDateKey(now, country);
+
+  const persist = (state: DailyChallengeStorage, raw: string | null): DailyChallengeStorage => {
+    const next = applyAutomaticStreakFreeze(state, today);
+    const frozen = freezeDailyChallengeStorage(next);
+    const serialized = next !== state || raw === null ? JSON.stringify(next) : raw;
+    if (serialized === raw || writeStorageItem(local, scopedKey, serialized)) {
+      dailyChallengeStateCache.set(scopedKey, { raw: serialized, state: frozen });
+    }
+    return frozen;
+  };
+
   const raw = readStorageItem(local, scopedKey);
   if (raw !== null) {
     const cached = dailyChallengeStateCache.get(scopedKey);
-    if (cached && cached.raw === raw) {
-      return cached.state;
+    if (cached?.raw === raw) {
+      const next = applyAutomaticStreakFreeze(cached.state, today);
+      return next === cached.state ? cached.state : persist(next, null);
     }
     const parsed = parseDailyChallengeStorage(raw);
-    if (parsed) {
-      const frozen = freezeDailyChallengeStorage(parsed);
-      dailyChallengeStateCache.set(scopedKey, { raw, state: frozen });
-      return frozen;
-    }
-    dailyChallengeStateCache.delete(scopedKey);
-    return createEmptyDailyChallengeStorage(now);
-  }
-
-  dailyChallengeStateCache.delete(scopedKey);
-
-  if (country === DEFAULT_COUNTRY_CODE) {
+    if (parsed) return persist(parsed, raw);
+  } else if (country === DEFAULT_COUNTRY_CODE) {
     const legacyRaw = readStorageItem(local, DAILY_CHALLENGE_STORAGE_KEY);
-    if (legacyRaw !== null) {
-      const migrated = parseDailyChallengeStorage(legacyRaw);
-      if (migrated) {
-        const serialized = JSON.stringify(migrated);
-        const frozen = freezeDailyChallengeStorage(migrated);
-        if (writeStorageItem(local, scopedKey, serialized)) {
-          dailyChallengeStateCache.set(scopedKey, { raw: serialized, state: frozen });
-        }
-        removeStorageItem(local, DAILY_CHALLENGE_STORAGE_KEY);
-        return frozen;
-      }
-      return createEmptyDailyChallengeStorage(now);
+    const migrated = legacyRaw !== null ? parseDailyChallengeStorage(legacyRaw) : null;
+    if (migrated) {
+      const result = persist(migrated, null);
+      removeStorageItem(local, DAILY_CHALLENGE_STORAGE_KEY);
+      return result;
     }
   }
-
+  dailyChallengeStateCache.delete(scopedKey);
   return createEmptyDailyChallengeStorage(now);
 }
 
@@ -358,7 +411,10 @@ export function getDailyResultForDate(
 /**
  * Computes the active daily streak as of `todayDateKey`:
  * - Keeps `currentStreak` if the user completed today OR yesterday (`getPreviousDateKey(todayDateKey)`).
- * - Resets to `0` if one or more calendar days were missed.
+ * - Keeps `currentStreak` if exactly one calendar day (`yesterday`) was missed and either `yesterday`
+ *   is already recorded in `frozenDateKeys` or at least 1 Streak Freeze is available to protect it.
+ * - Resets to `0` if two or more consecutive calendar days were missed, or if one day was missed
+ *   without freeze protection.
  */
 export function getEffectiveDailyStreak(
   state: DailyChallengeStorage,
@@ -367,9 +423,13 @@ export function getEffectiveDailyStreak(
   if (!state.lastCompletedDateKey || !isValidDailyDateKey(todayDateKey)) {
     return 0;
   }
+  const yesterday = getPreviousDateKey(todayDateKey);
   if (
     state.lastCompletedDateKey === todayDateKey ||
-    state.lastCompletedDateKey === getPreviousDateKey(todayDateKey)
+    state.lastCompletedDateKey === yesterday ||
+    (state.lastCompletedDateKey === getPreviousDateKey(yesterday) &&
+      state.currentStreak > 0 &&
+      (state.frozenDateKeys.includes(yesterday) || state.streakFreezes > 0))
   ) {
     return state.currentStreak;
   }

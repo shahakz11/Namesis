@@ -100,6 +100,8 @@ export function openDailyHubModal(
 
   const { statsPanel, shareRow } = renderDailyHubStatsPanel({
     stats,
+    streakFreezes: storage.streakFreezes,
+    streakFreezeProgress: storage.streakFreezeProgress,
     country,
     onOpenArchive: () => setActiveTab("archive", true),
     onOpenBackup: openBackupFromHub,
