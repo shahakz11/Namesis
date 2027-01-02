@@ -17,7 +17,6 @@
     "src/ui/screens/lobby/customRuleDrawer.ts": 1284,
     "src/ui/screens/lobby/hostSettingsPanel.ts": 910,
     "src/ui/screens/lobby/playerRoster.ts": 1488,
-    "src/ui/screens/podium.ts": 1121,
     "src/ui/session/roundOrchestrator.ts": 961,
     "src/ui/shell/headerBar.ts": 821
   },
