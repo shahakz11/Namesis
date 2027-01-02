@@ -8,7 +8,7 @@
  * - `resumeBanners.ts`: saved host/player session resume banners & imported rule-preset banner
  */
 
-import { Download, Search, Sparkles } from "lucide";
+import { Download, Sparkles } from "lucide";
 import { getCountryBootMeta } from "@/data/countryBootMeta";
 import { NAMES_DB_COUNT } from "@/data/namesMeta";
 import { getLocale, t } from "@/i18n";
@@ -81,7 +81,6 @@ interface HomeScreenCallbacks {
   onDismissResumeSession?: () => void;
   onResumeHostSession?: () => void;
   onDismissResumeHostSession?: () => void;
-  onExploreNames?: () => void;
   onInstallClick?: () => void;
   onOpenPrivacyNotice?: () => void;
 }
@@ -282,24 +281,6 @@ export function createHomeScreen(
       });
   }
 
-  const homeExploreNamesBtn = el(
-    "button",
-    {
-      id: "btn-home-explore-names",
-      className: `${HOME_PILL_BTN_CLASS} home-pill-amber`,
-      attrs: {
-        type: "button",
-      },
-      on: {
-        click: () => {
-          callbacks.onExploreNames?.();
-        },
-      },
-    },
-    icon(Search, "w-4 h-4 text-amber-300 shrink-0"),
-    el("span", { text: t("nav.exploreNames") }),
-  );
-
   const hero = el(
     "header",
     { className: "home-hero" },
@@ -318,7 +299,7 @@ export function createHomeScreen(
       attrs: { dir: "ltr" },
     }),
     heroTagline,
-    el("div", { className: "home-hero-actions" }, countrySelector, homeExploreNamesBtn),
+    el("div", { className: "home-hero-actions" }, countrySelector),
   );
 
   const resumeBannersView = createHomeResumeBanners({
@@ -376,7 +357,7 @@ export function createHomeScreen(
 
   const cardsGrid = el(
     "div",
-    { className: "grid grid-cols-1 md:grid-cols-2 gap-5 items-start" },
+    { className: "grid grid-cols-1 md:grid-cols-2 gap-4 items-stretch" },
     initialDeepLinked ? joinCardView.element : startCardView.element,
     initialDeepLinked ? startCardView.element : joinCardView.element,
   );

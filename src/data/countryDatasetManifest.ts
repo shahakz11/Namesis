@@ -156,6 +156,20 @@ const IE_DECADE_SPECS: readonly CountryInsightsDecadeSpec[] = buildFixedDecadeSp
   endYear: 1969,
 });
 
+const CH_DECADE_SPECS: readonly CountryInsightsDecadeSpec[] = buildFixedDecadeSpecs(1915, 2025, {
+  fixedLabel: "1915–1919",
+  fixedShortLabel: "1915–19",
+  startYear: 1915,
+  endYear: 1919,
+});
+
+const AT_DECADE_SPECS: readonly CountryInsightsDecadeSpec[] = buildFixedDecadeSpecs(1984, 2025, {
+  fixedLabel: "1984–1989",
+  fixedShortLabel: "1984–89",
+  startYear: 1984,
+  endYear: 1989,
+});
+
 export const COUNTRY_DATASET_MANIFEST: Readonly<Record<GameCountry, CountryDatasetManifestEntry>> =
   /* @__PURE__ */ Object.freeze({
     IL: /* @__PURE__ */ Object.freeze({
@@ -304,6 +318,54 @@ export const COUNTRY_DATASET_MANIFEST: Readonly<Record<GameCountry, CountryDatas
         metricKind: "births",
         tupleLayout: "decades-only",
         decadeSpecs: IE_DECADE_SPECS,
+      }),
+    }),
+    CH: /* @__PURE__ */ Object.freeze({
+      code: "CH",
+      slug: SHARED_COUNTRIES.CH.slug,
+      datasetFormat: "binary",
+      sourceFilePath: "src/data/ch/namesDbData.bin",
+      virtualModuleId: "virtual:names-db-ch",
+      binaryAssetName: "names-db-ch.bin",
+      chunkName: "names-db-ch",
+      chunkModuleMatchers: /* @__PURE__ */ Object.freeze(["src/data/ch/"]),
+      offlinePackPolicy: "on-demand",
+      idlePrefetchEligible: SHARED_COUNTRIES.CH.idlePrefetchEligible,
+      fuzzyStrategy: "dedupe_key",
+      insights: /* @__PURE__ */ Object.freeze({
+        shardCount: 64,
+        shardKeyNormalizer: "latin_nfc",
+        sourceFilePath: "src/data/ch/nameInsightsData.json.br",
+        compression: "br",
+        ...deriveCountryInsightsAttributionKeys(SHARED_COUNTRIES.CH.slug),
+        yearRange: "1915–2025",
+        metricKind: "residents",
+        tupleLayout: "decades-only",
+        decadeSpecs: CH_DECADE_SPECS,
+      }),
+    }),
+    AT: /* @__PURE__ */ Object.freeze({
+      code: "AT",
+      slug: SHARED_COUNTRIES.AT.slug,
+      datasetFormat: "binary",
+      sourceFilePath: "src/data/at/namesDbData.bin",
+      virtualModuleId: "virtual:names-db-at",
+      binaryAssetName: "names-db-at.bin",
+      chunkName: "names-db-at",
+      chunkModuleMatchers: /* @__PURE__ */ Object.freeze(["src/data/at/"]),
+      offlinePackPolicy: "on-demand",
+      idlePrefetchEligible: SHARED_COUNTRIES.AT.idlePrefetchEligible,
+      fuzzyStrategy: "dedupe_key",
+      insights: /* @__PURE__ */ Object.freeze({
+        shardCount: 16,
+        shardKeyNormalizer: "latin_nfc",
+        sourceFilePath: "src/data/at/nameInsightsData.json.br",
+        compression: "br",
+        ...deriveCountryInsightsAttributionKeys(SHARED_COUNTRIES.AT.slug),
+        yearRange: "1984–2025",
+        metricKind: "births",
+        tupleLayout: "decades-only",
+        decadeSpecs: AT_DECADE_SPECS,
       }),
     }),
   });

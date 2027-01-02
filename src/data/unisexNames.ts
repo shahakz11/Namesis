@@ -7,7 +7,9 @@
  * the initial bundle.
  */
 
+export { AT_UNISEX_NAMES } from "./atUnisexNames";
 export { CA_UNISEX_NAMES } from "./caUnisexNames";
+export { CH_UNISEX_NAMES } from "./chUnisexNames";
 export { FR_UNISEX_NAMES } from "./frUnisexNames";
 export { IE_UNISEX_NAMES } from "./ieUnisexNames";
 export { UK_UNISEX_NAMES } from "./ukUnisexNames";

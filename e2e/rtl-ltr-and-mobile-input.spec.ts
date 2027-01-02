@@ -123,11 +123,13 @@ test.describe("RTL/LTR switching and cross-locale input direction", () => {
     const langSwitcher = page.locator("#btn-lang-switcher");
     const countrySelector = page.locator("#home-country-selector");
     const countryTrigger = page.locator("#btn-home-country-trigger");
-    const exploreNamesBtn = page.locator("#btn-home-explore-names");
+    const exploreNamesBtn = page.locator("#btn-explore-names");
 
     await expect(langSwitcher).toBeVisible();
     await expect(countrySelector).toBeVisible();
     await expect(countryTrigger).toBeVisible();
+    await expect(exploreNamesBtn).toBeVisible();
+    await expect(page.locator("#btn-home-explore-names")).toHaveCount(0);
 
     const verifyHomeLocaleState = async (
       expectedLocale: UiLocale,
@@ -154,9 +156,9 @@ test.describe("RTL/LTR switching and cross-locale input direction", () => {
       expect(directions.appDir).toBe(expectedDir);
       expect(directions.selectorDir).toBe(expectedDir);
 
-      // Verify real horizontal alignment in the hero controls row reflects RTL vs LTR
-      const [pickerRect, exploreRect] = await Promise.all([
-        countryTrigger.evaluate((el) => {
+      // Verify real horizontal alignment in the header controls row reflects RTL vs LTR
+      const [langRect, exploreRect] = await Promise.all([
+        langSwitcher.evaluate((el) => {
           const r = el.getBoundingClientRect();
           return { left: r.left, right: r.right };
         }),
@@ -167,9 +169,9 @@ test.describe("RTL/LTR switching and cross-locale input direction", () => {
       ]);
 
       if (expectedDir === "rtl") {
-        expect(pickerRect.left).toBeGreaterThanOrEqual(exploreRect.right - 1);
+        expect(langRect.left).toBeGreaterThanOrEqual(exploreRect.right - 1);
       } else {
-        expect(exploreRect.left).toBeGreaterThanOrEqual(pickerRect.right - 1);
+        expect(exploreRect.left).toBeGreaterThanOrEqual(langRect.right - 1);
       }
 
       await assertNoHorizontalOverflow(page);

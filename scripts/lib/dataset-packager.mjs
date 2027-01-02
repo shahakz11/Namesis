@@ -41,6 +41,7 @@ const NON_NFD_FOLD_MAP = Object.freeze({
   Þ: "TH",
   đ: "d",
   Đ: "D",
+  ı: "i",
 });
 
 const LATIN_REPEATED_CHAR_REGEX = /(.)\1{3,}/i;
