@@ -84,6 +84,9 @@ jobs:
       - name: Build production bundle & server
         run: npm run build
 
+      - name: Run relay load & backpressure checks
+        run: npm run load:relay
+
       - name: Resolve Playwright version
         id: playwright-version
         run: |
