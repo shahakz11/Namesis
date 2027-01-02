@@ -16,12 +16,34 @@ export const DAILY_ROUNDS_COUNT = 5 as const;
 const MS_PER_DAY = 86_400_000;
 const DATE_KEY_PATTERN = /^(\d{4})-(\d{2})-(\d{2})$/;
 
-const dateFormattersByTimezone = new Map<string, Intl.DateTimeFormat>();
+interface CachedDailyWindow {
+  dateKey: string;
+  startMs: number;
+  endMs: number;
+}
 
-function getDateFormatterForCountry(
-  country: CountryCode = DEFAULT_COUNTRY_CODE,
-): Intl.DateTimeFormat {
+const dateFormattersByTimezone = new Map<string, Intl.DateTimeFormat>();
+const dailyWindowByTimezone = new Map<string, CachedDailyWindow>();
+
+function formatDateKey(ms: number, formatter: Intl.DateTimeFormat): string {
+  let year = "";
+  let month = "";
+  let day = "";
+  for (const part of formatter.formatToParts(new Date(ms))) {
+    if (part.type === "year") year = part.value;
+    else if (part.type === "month") month = part.value;
+    else if (part.type === "day") day = part.value;
+  }
+  return `${year}-${month}-${day}`;
+}
+
+function resolveDailyWindow(nowMs: number, country: CountryCode): CachedDailyWindow {
   const timeZone = getDailyTimezone(country);
+  const cached = dailyWindowByTimezone.get(timeZone);
+  if (cached && nowMs >= cached.startMs && nowMs < cached.endMs) {
+    return cached;
+  }
+
   let formatter = dateFormattersByTimezone.get(timeZone);
   if (!formatter) {
     formatter = new Intl.DateTimeFormat("en-CA", {
@@ -32,7 +54,24 @@ function getDateFormatterForCountry(
     });
     dateFormattersByTimezone.set(timeZone, formatter);
   }
-  return formatter;
+  const base = Math.floor(nowMs);
+  const dateKey = formatDateKey(base, formatter);
+  const findBoundary = (low: number, high: number, isEnd: boolean): number => {
+    while (high - low > 1) {
+      const mid = Math.floor((low + high) / 2);
+      if ((formatDateKey(mid, formatter) === dateKey) === isEnd) low = mid;
+      else high = mid;
+    }
+    return high;
+  };
+  const span = 26 * 3_600_000;
+  const window: CachedDailyWindow = {
+    dateKey,
+    startMs: findBoundary(base - span, base, false),
+    endMs: findBoundary(base, base + span, true),
+  };
+  dailyWindowByTimezone.set(timeZone, window);
+  return window;
 }
 
 /**
@@ -64,26 +103,17 @@ export function isValidDailyDateKey(value: unknown): value is string {
   if (typeof value !== "string" || value.length !== 10) return false;
   if (value.charCodeAt(4) !== 45 || value.charCodeAt(7) !== 45) return false;
 
-  const y0 = value.charCodeAt(0) - 48;
-  const y1 = value.charCodeAt(1) - 48;
-  const y2 = value.charCodeAt(2) - 48;
-  const y3 = value.charCodeAt(3) - 48;
-  const m0 = value.charCodeAt(5) - 48;
-  const m1 = value.charCodeAt(6) - 48;
-  const d0 = value.charCodeAt(8) - 48;
-  const d1 = value.charCodeAt(9) - 48;
+  const c = (i: number): number => value.charCodeAt(i) - 48;
+  const y0 = c(0);
+  const y1 = c(1);
+  const y2 = c(2);
+  const y3 = c(3);
+  const m0 = c(5);
+  const m1 = c(6);
+  const d0 = c(8);
+  const d1 = c(9);
 
-  if (
-    (y0 | y1 | y2 | y3 | m0 | m1 | d0 | d1) < 0 ||
-    y0 > 9 ||
-    y1 > 9 ||
-    y2 > 9 ||
-    y3 > 9 ||
-    m0 > 9 ||
-    m1 > 9 ||
-    d0 > 9 ||
-    d1 > 9
-  ) {
+  if ((y0 | y1 | y2 | y3 | m0 | m1 | d0 | d1) < 0 || Math.max(y0, y1, y2, y3, m0, m1, d0, d1) > 9) {
     return false;
   }
 
@@ -144,18 +174,11 @@ function parseDateKeyToUtcMs(dateKey: string): number {
   if (!match) {
     throw new Error(`Invalid daily date key: ${dateKey}`);
   }
-  const year = Number(match[1]);
-  const month = Number(match[2]);
-  const day = Number(match[3]);
-  return Date.UTC(year, month - 1, day);
+  return Date.UTC(Number(match[1]), Number(match[2]) - 1, Number(match[3]));
 }
 
 function formatUtcMsToDateKey(utcMs: number): string {
-  const dt = new Date(utcMs);
-  const year = String(dt.getUTCFullYear()).padStart(4, "0");
-  const month = String(dt.getUTCMonth() + 1).padStart(2, "0");
-  const day = String(dt.getUTCDate()).padStart(2, "0");
-  return `${year}-${month}-${day}`;
+  return new Date(utcMs).toISOString().slice(0, 10);
 }
 
 const LAUNCH_EPOCH_UTC_MS = parseDateKeyToUtcMs(DAILY_LAUNCH_DATE_KEY);
@@ -167,17 +190,8 @@ export function getDailyDateKey(
   now: Date | number = new Date(),
   country: CountryCode = DEFAULT_COUNTRY_CODE,
 ): string {
-  const date = typeof now === "number" ? new Date(now) : now;
-  const parts = getDateFormatterForCountry(country).formatToParts(date);
-  let year = "";
-  let month = "";
-  let day = "";
-  for (const part of parts) {
-    if (part.type === "year") year = part.value;
-    else if (part.type === "month") month = part.value;
-    else if (part.type === "day") day = part.value;
-  }
-  return `${year}-${month}-${day}`;
+  const nowMs = typeof now === "number" ? now : now.getTime();
+  return resolveDailyWindow(nowMs, country).dateKey;
 }
 
 /**
@@ -208,27 +222,16 @@ export function getNextDateKey(dateKey: string): string {
 
 /**
  * Computes exact milliseconds remaining until the next `00:00:00` midnight in the country's timezone.
- * Uses binary search across a 26-hour window so DST spring-forward/fall-back days stay exact.
+ * Resolves and caches the local `[startMs, endMs)` day window per timezone so steady-state ticks
+ * avoid repeated `Intl.DateTimeFormat.formatToParts()` calls while keeping DST days exact.
  */
 export function getMsUntilNextDailyReset(
   now: Date | number = new Date(),
   country: CountryCode = DEFAULT_COUNTRY_CODE,
 ): number {
   const nowMs = typeof now === "number" ? now : now.getTime();
-  const todayKey = getDailyDateKey(nowMs, country);
-  let low = nowMs;
-  let high = nowMs + 26 * 3_600_000;
-
-  while (high - low > 1_000) {
-    const mid = Math.floor((low + high) / 2);
-    if (getDailyDateKey(mid, country) === todayKey) {
-      low = mid;
-    } else {
-      high = mid;
-    }
-  }
-
-  return Math.max(0, high - nowMs);
+  const window = resolveDailyWindow(nowMs, country);
+  return Math.max(0, window.endMs - nowMs);
 }
 
 /**
@@ -236,8 +239,6 @@ export function getMsUntilNextDailyReset(
  */
 export function formatDailyCountdown(ms: number): string {
   const totalSeconds = Math.max(0, Math.floor(ms / 1_000));
-  const hours = Math.floor(totalSeconds / 3_600);
-  const minutes = Math.floor((totalSeconds % 3_600) / 60);
-  const seconds = totalSeconds % 60;
-  return `${String(hours).padStart(2, "0")}:${String(minutes).padStart(2, "0")}:${String(seconds).padStart(2, "0")}`;
+  const pad = (n: number): string => String(n).padStart(2, "0");
+  return `${pad(Math.floor(totalSeconds / 3_600))}:${pad(Math.floor((totalSeconds % 3_600) / 60))}:${pad(totalSeconds % 60)}`;
 }

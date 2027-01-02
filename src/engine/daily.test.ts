@@ -153,6 +153,91 @@ describe("daily challenge engine", () => {
       expect(id).not.toBe("starts_alef");
     }
   });
+
+  it("caches per-timezone day windows so steady-state ticks invoke zero formatToParts() calls", () => {
+    const formatSpy = vi.spyOn(Intl.DateTimeFormat.prototype, "formatToParts");
+    try {
+      const ilStartMs = Date.parse("2026-08-10T10:00:00.000Z"); // 13:00:00 IDT (UTC+3)
+      expect(getDailyDateKey(ilStartMs, "IL")).toBe("2026-08-10");
+      expect(getMsUntilNextDailyReset(ilStartMs, "IL")).toBe(11 * 3_600_000);
+      const coldCalls = formatSpy.mock.calls.length;
+      expect(coldCalls).toBeGreaterThan(0);
+      expect(coldCalls).toBeLessThanOrEqual(60);
+
+      formatSpy.mockClear();
+      for (let i = 1; i <= 1_000; i += 1) {
+        const tickMs = ilStartMs + i * 1_000;
+        expect(getDailyDateKey(tickMs, "IL")).toBe("2026-08-10");
+        expect(getMsUntilNextDailyReset(tickMs, "IL")).toBe(11 * 3_600_000 - i * 1_000);
+      }
+      expect(formatSpy).not.toHaveBeenCalled();
+
+      // US timezone caches independently without evicting IL
+      const usStartMs = Date.parse("2026-08-10T15:00:00.000Z"); // 11:00:00 EDT (UTC-4)
+      expect(getDailyDateKey(usStartMs, "US")).toBe("2026-08-10");
+      expect(getMsUntilNextDailyReset(usStartMs, "US")).toBe(13 * 3_600_000);
+
+      formatSpy.mockClear();
+      expect(getDailyDateKey(ilStartMs + 5_000, "IL")).toBe("2026-08-10");
+      expect(getMsUntilNextDailyReset(ilStartMs + 5_000, "IL")).toBe(11 * 3_600_000 - 5_000);
+      expect(getDailyDateKey(usStartMs + 5_000, "US")).toBe("2026-08-10");
+      expect(getMsUntilNextDailyReset(usStartMs + 5_000, "US")).toBe(13 * 3_600_000 - 5_000);
+      expect(formatSpy).not.toHaveBeenCalled();
+    } finally {
+      formatSpy.mockRestore();
+    }
+  });
+
+  it("refreshes the cached window on midnight rollover, backwards clock jumps, and archive date lookups", () => {
+    // 2026-08-10T20:59:59.000Z = 2026-08-10 23:59:59 IDT
+    const beforeMidnight = Date.parse("2026-08-10T20:59:59.000Z");
+    expect(getDailyDateKey(beforeMidnight, "IL")).toBe("2026-08-10");
+    expect(getMsUntilNextDailyReset(beforeMidnight, "IL")).toBe(1_000);
+
+    // Exact midnight rollover: 2026-08-10T21:00:00.000Z = 2026-08-11 00:00:00 IDT
+    const atMidnight = beforeMidnight + 1_000;
+    expect(getDailyDateKey(atMidnight, "IL")).toBe("2026-08-11");
+    expect(getMsUntilNextDailyReset(atMidnight, "IL")).toBe(24 * 3_600_000);
+
+    // Backwards clock jump 1ms before midnight
+    const backBeforeMidnight = atMidnight - 1;
+    expect(getDailyDateKey(backBeforeMidnight, "IL")).toBe("2026-08-10");
+    expect(getMsUntilNextDailyReset(backBeforeMidnight, "IL")).toBe(1);
+
+    // Archive lookup refreshes cache and jumping back to modern date refreshes again
+    expect(getDailyDateKey(Date.parse("2026-02-01T12:00:00.000Z"), "IL")).toBe("2026-02-01");
+    expect(getDailyDateKey(Date.parse("2026-08-11T05:00:00.000Z"), "IL")).toBe("2026-08-11");
+  });
+
+  it("preserves exact 23-hour spring-forward and 25-hour fall-back DST day windows in IL and US", () => {
+    // Asia/Jerusalem spring-forward: 2026-03-27 (02:00 IST -> 03:00 IDT) is 23 hours
+    const ilSpringStart = Date.parse("2026-03-26T22:00:00.000Z");
+    expect(getDailyDateKey(ilSpringStart, "IL")).toBe("2026-03-27");
+    expect(getMsUntilNextDailyReset(ilSpringStart, "IL")).toBe(23 * 3_600_000);
+    expect(getDailyDateKey(Date.parse("2026-03-27T20:59:59.000Z"), "IL")).toBe("2026-03-27");
+    expect(getMsUntilNextDailyReset(Date.parse("2026-03-27T20:59:59.000Z"), "IL")).toBe(1_000);
+    expect(getDailyDateKey(Date.parse("2026-03-27T21:00:00.000Z"), "IL")).toBe("2026-03-28");
+
+    // Asia/Jerusalem fall-back: 2026-10-25 (02:00 IDT -> 01:00 IST) is 25 hours
+    const ilFallStart = Date.parse("2026-10-24T21:00:00.000Z");
+    expect(getDailyDateKey(ilFallStart, "IL")).toBe("2026-10-25");
+    expect(getMsUntilNextDailyReset(ilFallStart, "IL")).toBe(25 * 3_600_000);
+    expect(getDailyDateKey(Date.parse("2026-10-25T21:59:59.000Z"), "IL")).toBe("2026-10-25");
+    expect(getMsUntilNextDailyReset(Date.parse("2026-10-25T21:59:59.000Z"), "IL")).toBe(1_000);
+    expect(getDailyDateKey(Date.parse("2026-10-25T22:00:00.000Z"), "IL")).toBe("2026-10-26");
+
+    // America/New_York spring-forward: 2026-03-08 (02:00 EST -> 03:00 EDT) is 23 hours
+    const usSpringStart = Date.parse("2026-03-08T05:00:00.000Z");
+    expect(getDailyDateKey(usSpringStart, "US")).toBe("2026-03-08");
+    expect(getMsUntilNextDailyReset(usSpringStart, "US")).toBe(23 * 3_600_000);
+    expect(getDailyDateKey(Date.parse("2026-03-09T04:00:00.000Z"), "US")).toBe("2026-03-09");
+
+    // America/New_York fall-back: 2026-11-01 (02:00 EDT -> 01:00 EST) is 25 hours
+    const usFallStart = Date.parse("2026-11-01T04:00:00.000Z");
+    expect(getDailyDateKey(usFallStart, "US")).toBe("2026-11-01");
+    expect(getMsUntilNextDailyReset(usFallStart, "US")).toBe(25 * 3_600_000);
+    expect(getDailyDateKey(Date.parse("2026-11-02T05:00:00.000Z"), "US")).toBe("2026-11-02");
+  });
 });
 
 describe("daily challenge spoiler-free share summary", () => {

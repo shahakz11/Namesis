@@ -127,6 +127,135 @@ describe("createDailyRolloverController", () => {
 
     removeListenerSpy.mockRestore();
   });
+
+  it("pauses interval ticks while hidden and resumes immediately on visible for the same day", () => {
+    // 2026-12-30T21:50:00Z = 23:50:00 IST (10 minutes until midnight)
+    vi.setSystemTime(new Date("2026-12-30T21:50:00.000Z"));
+    const ticks: string[] = [];
+    const onRollover = vi.fn();
+
+    const controller = createDailyRolloverController({
+      renderedDateKey: "2026-12-30",
+      country: "IL",
+      onTick: (formatted) => ticks.push(formatted),
+      onRollover,
+    });
+
+    vi.advanceTimersByTime(2_000);
+    expect(ticks).toEqual(["00:09:59", "00:09:58"]);
+
+    // Hide tab -> interval stops, zero ticks fire while hidden
+    setVisibilityState("hidden");
+    document.dispatchEvent(new Event("visibilitychange"));
+    vi.advanceTimersByTime(60_000);
+    expect(ticks).toEqual(["00:09:59", "00:09:58"]);
+    expect(onRollover).not.toHaveBeenCalled();
+
+    // Return to visible -> immediate evaluate() plus resumed 1s ticks
+    setVisibilityState("visible");
+    document.dispatchEvent(new Event("visibilitychange"));
+    expect(ticks).toEqual(["00:09:59", "00:09:58", "00:08:58"]);
+
+    vi.advanceTimersByTime(2_000);
+    expect(ticks).toEqual(["00:09:59", "00:09:58", "00:08:58", "00:08:57", "00:08:56"]);
+    expect(onRollover).not.toHaveBeenCalled();
+
+    controller.dispose();
+  });
+
+  it("does not start the interval when mounted while hidden and handles same-day resume or rollover on visible", () => {
+    vi.setSystemTime(new Date("2026-12-30T21:55:00.000Z"));
+    setVisibilityState("hidden");
+    const onTick = vi.fn();
+    const onRollover = vi.fn();
+
+    const controller = createDailyRolloverController({
+      renderedDateKey: "2026-12-30",
+      country: "IL",
+      onTick,
+      onRollover,
+    });
+
+    vi.advanceTimersByTime(30_000);
+    expect(onTick).not.toHaveBeenCalled();
+    expect(onRollover).not.toHaveBeenCalled();
+
+    // Becoming visible on the same day evaluates immediately and starts 1s ticks
+    setVisibilityState("visible");
+    document.dispatchEvent(new Event("visibilitychange"));
+    expect(onTick).toHaveBeenCalledTimes(1);
+    expect(onTick).toHaveBeenLastCalledWith("00:04:30", 270_000);
+
+    vi.advanceTimersByTime(1_000);
+    expect(onTick).toHaveBeenCalledTimes(2);
+    expect(onTick).toHaveBeenLastCalledWith("00:04:29", 269_000);
+    controller.dispose();
+
+    // Mounted hidden and midnight passes before becoming visible -> fires onRollover once without starting ticks
+    vi.setSystemTime(new Date("2026-12-30T21:59:50.000Z"));
+    setVisibilityState("hidden");
+    const onTick2 = vi.fn();
+    const onRollover2 = vi.fn();
+    const controller2 = createDailyRolloverController({
+      renderedDateKey: "2026-12-30",
+      country: "IL",
+      onTick: onTick2,
+      onRollover: onRollover2,
+    });
+
+    vi.advanceTimersByTime(20_000);
+    expect(onTick2).not.toHaveBeenCalled();
+    expect(onRollover2).not.toHaveBeenCalled();
+
+    setVisibilityState("visible");
+    document.dispatchEvent(new Event("visibilitychange"));
+    expect(onRollover2).toHaveBeenCalledTimes(1);
+    expect(onRollover2).toHaveBeenCalledWith("2026-12-31");
+    expect(onTick2).not.toHaveBeenCalled();
+
+    vi.advanceTimersByTime(5_000);
+    expect(onTick2).not.toHaveBeenCalled();
+    expect(onRollover2).toHaveBeenCalledTimes(1);
+    controller2.dispose();
+  });
+
+  it("bounds formatToParts() calls across repeated 1 Hz ticks and executes zero ticks while hidden", () => {
+    vi.setSystemTime(new Date("2026-09-20T20:00:00.000Z")); // 23:00:00 IDT
+    const formatSpy = vi.spyOn(Intl.DateTimeFormat.prototype, "formatToParts");
+    const onTick = vi.fn();
+    const onRollover = vi.fn();
+
+    const controller = createDailyRolloverController({
+      renderedDateKey: "2026-09-20",
+      country: "IL",
+      onTick,
+      onRollover,
+    });
+
+    try {
+      // Cold start + 60 ticks in the same local day: bounded initial window resolution only
+      vi.advanceTimersByTime(60_000);
+      expect(onTick).toHaveBeenCalledTimes(60);
+      expect(formatSpy.mock.calls.length).toBeLessThanOrEqual(60);
+
+      // Next 60 steady-state ticks execute zero formatToParts() calls
+      formatSpy.mockClear();
+      vi.advanceTimersByTime(60_000);
+      expect(onTick).toHaveBeenCalledTimes(120);
+      expect(formatSpy).not.toHaveBeenCalled();
+
+      // Hidden tab executes zero ticks and zero formatToParts() calls
+      setVisibilityState("hidden");
+      document.dispatchEvent(new Event("visibilitychange"));
+      vi.advanceTimersByTime(120_000);
+      expect(onTick).toHaveBeenCalledTimes(120);
+      expect(formatSpy).not.toHaveBeenCalled();
+      expect(onRollover).not.toHaveBeenCalled();
+    } finally {
+      formatSpy.mockRestore();
+      controller.dispose();
+    }
+  });
 });
 
 describe("Daily UI midnight rollover, archive bestStreak hiding, and deep-link date bounds", () => {
