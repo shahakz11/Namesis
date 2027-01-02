@@ -266,6 +266,43 @@ describe("searchNameDatabaseSuggestions", () => {
     expect(gbAmelia.map((s) => s.name)).toEqual(["Amelia-Rose"]);
   });
 
+  it("breaks equal-count suggestion ties using each country's collationLocale for FR, CH, and AT", () => {
+    const frTiedDb = createNameDatabase(
+      { Élodie: 500, Elodie: 500, Élise: 500, Elise: 500 },
+      { country: "FR" },
+    );
+    const chTiedDb = createNameDatabase(
+      { Jürgen: 500, Jurgen: 500, Jürg: 500, Jurg: 500 },
+      { country: "CH" },
+    );
+    const atTiedDb = createNameDatabase(
+      { Cäcilia: 500, Cacilia: 500, Cäcilie: 500, Cacilie: 500 },
+      { country: "AT" },
+    );
+
+    const localeSpy = vi.spyOn(String.prototype, "localeCompare");
+    const frSearch = searchNameDatabaseSuggestions(frTiedDb, "el");
+    expect(frSearch.map((s) => s.name)).toEqual(
+      ["Elodie", "Élodie", "Elise", "Élise"].sort((a, b) => a.localeCompare(b, "fr")),
+    );
+    expect(localeSpy.mock.calls.some((args) => args[1] === "fr")).toBe(true);
+
+    localeSpy.mockClear();
+    const chTop = nameExplorerSearch.getTopSuggestionsForDatabase(chTiedDb, 4);
+    expect(chTop.map((s) => s.name)).toEqual(
+      ["Jürgen", "Jurgen", "Jürg", "Jurg"].sort((a, b) => a.localeCompare(b, "de")),
+    );
+    expect(localeSpy.mock.calls.some((args) => args[1] === "de")).toBe(true);
+
+    localeSpy.mockClear();
+    const atSearch = searchNameDatabaseSuggestions(atTiedDb, "ca");
+    expect(atSearch.map((s) => s.name)).toEqual(
+      ["Cäcilia", "Cacilia", "Cäcilie", "Cacilie"].sort((a, b) => a.localeCompare(b, "de")),
+    );
+    expect(localeSpy.mock.calls.some((args) => args[1] === "de")).toBe(true);
+    localeSpy.mockRestore();
+  });
+
   it("matches baseline linear-scan + full-sort ranking across all 8 countries and tie-breaking edge cases", () => {
     const referenceLinearSearch = (
       db: NameDatabase,

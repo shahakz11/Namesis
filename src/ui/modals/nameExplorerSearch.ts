@@ -4,6 +4,7 @@
 
 import type { CountryFuzzyStrategy } from "@/data/countryDatasetManifest";
 import { getCountryDescriptor } from "@/data/countryRegistry";
+import { getCountryCalibration } from "@/engine/calibration";
 import type { NameDatabase } from "@/engine/database";
 import { foldLatinForMatching, getCountryNormalizer, unifyFinalLetters } from "@/engine/normalize";
 
@@ -95,11 +96,17 @@ function nextPrefixBound(prefix: string): string | null {
   return null;
 }
 
-function shouldRankBefore(nameA: string, countA: number, nameB: string, countB: number): boolean {
+function shouldRankBefore(
+  nameA: string,
+  countA: number,
+  nameB: string,
+  countB: number,
+  collationLocale: string,
+): boolean {
   if (countA !== countB) {
     return countA > countB;
   }
-  return nameA.localeCompare(nameB) < 0;
+  return nameA.localeCompare(nameB, collationLocale) < 0;
 }
 
 function insertTopK(
@@ -107,18 +114,19 @@ function insertTopK(
   limit: number,
   name: string,
   count: number,
+  collationLocale: string,
 ): void {
   if (limit <= 0) return;
 
   if (top.length === limit) {
     const last = top[limit - 1];
-    if (last && !shouldRankBefore(name, count, last.name, last.count)) {
+    if (last && !shouldRankBefore(name, count, last.name, last.count, collationLocale)) {
       return;
     }
     let idx = limit - 1;
     while (idx > 0) {
       const prev = top[idx - 1];
-      if (!prev || !shouldRankBefore(name, count, prev.name, prev.count)) {
+      if (!prev || !shouldRankBefore(name, count, prev.name, prev.count, collationLocale)) {
         break;
       }
       top[idx] = prev;
@@ -133,7 +141,7 @@ function insertTopK(
   top.push(entry);
   while (idx > 0) {
     const prev = top[idx - 1];
-    if (!prev || !shouldRankBefore(name, count, prev.name, prev.count)) {
+    if (!prev || !shouldRankBefore(name, count, prev.name, prev.count, collationLocale)) {
       break;
     }
     top[idx] = prev;
@@ -337,6 +345,7 @@ export function getTopSuggestionsForDatabase(
     return cached.slice(0, limit);
   }
 
+  const collationLocale = getCountryCalibration(db.country).collationLocale;
   const keys = db.getAllKeys();
   const counts = db.getAllCounts?.();
   const top: NameExplorerSuggestion[] = [];
@@ -350,19 +359,19 @@ export function getTopSuggestionsForDatabase(
     if (top.length < limit) {
       top.push({ name, count });
       if (top.length === limit) {
-        top.sort((a, b) => b.count - a.count || a.name.localeCompare(b.name));
+        top.sort((a, b) => b.count - a.count || a.name.localeCompare(b.name, collationLocale));
       }
       continue;
     }
 
     const last = top[top.length - 1];
-    if (last && count > last.count) {
+    if (last && shouldRankBefore(name, count, last.name, last.count, collationLocale)) {
       top[top.length - 1] = { name, count };
-      top.sort((a, b) => b.count - a.count || a.name.localeCompare(b.name));
+      top.sort((a, b) => b.count - a.count || a.name.localeCompare(b.name, collationLocale));
     }
   }
 
-  top.sort((a, b) => b.count - a.count || a.name.localeCompare(b.name));
+  top.sort((a, b) => b.count - a.count || a.name.localeCompare(b.name, collationLocale));
   if (limit >= MAX_NAME_EXPLORER_SUGGESTIONS) {
     featuredSuggestionsCache.set(db, top);
   }
@@ -398,6 +407,7 @@ export function searchNameDatabaseSuggestions(
   if (remaining === 0) return results;
 
   const normalizer = getCountryNormalizer(db.country);
+  const collationLocale = getCountryCalibration(db.country).collationLocale;
   const normalized = normalizer.normalize(trimmed);
   const queryBase = normalized || trimmed;
   const fuzzyStrategy = getCountryDescriptor(db.country).database.fuzzyStrategy;
@@ -429,7 +439,7 @@ export function searchNameDatabaseSuggestions(
         if (top.length === remaining && count < minTopCount) continue;
         const key = keys[i];
         if (!key || (exactName !== null && key === exactName)) continue;
-        insertTopK(top, remaining, key, count);
+        insertTopK(top, remaining, key, count, collationLocale);
         if (top.length === remaining) {
           minTopCount = top[remaining - 1]?.count ?? 0;
         }
@@ -442,7 +452,7 @@ export function searchNameDatabaseSuggestions(
         const count = counts ? (counts[i] ?? 0) : (db.getCountForKey(key) ?? 0);
         if (count <= 0) continue;
         if (top.length === remaining && count < minTopCount) continue;
-        insertTopK(top, remaining, key, count);
+        insertTopK(top, remaining, key, count, collationLocale);
         if (top.length === remaining) {
           minTopCount = top[remaining - 1]?.count ?? 0;
         }
@@ -472,7 +482,7 @@ export function searchNameDatabaseSuggestions(
         if (top.length === remaining && count < minTopCount) continue;
         const key = keys[origIdx];
         if (!key || (exactName !== null && key === exactName)) continue;
-        insertTopK(top, remaining, key, count);
+        insertTopK(top, remaining, key, count, collationLocale);
         if (top.length === remaining) {
           minTopCount = top[remaining - 1]?.count ?? 0;
         }

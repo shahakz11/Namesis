@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { NameInsights } from "@/data/nameInsights";
+import * as database from "@/engine/database";
 import { createNameDatabase, type NameDatabase } from "@/engine/database";
 import {
   ensureDeferredEnglishCatalog,
@@ -7,7 +8,9 @@ import {
   resetI18nForTests,
   setLocale,
 } from "@/i18n";
+import { markHowToPlaySeen } from "@/network/storage/preferences";
 import type { GameCountry } from "@/types";
+import { mountNamesisApp } from "./app";
 import { buildTrendChart, COMPARISON_SERIES_COLORS } from "./components/nameInsights/trendChart";
 import { openNameExplorerModal } from "./modals/nameExplorerModal";
 
@@ -330,5 +333,145 @@ describe("Name Explorer country-switch query preservation and multi-name compari
     expect(modal.element.contains(document.activeElement)).toBe(true);
 
     modal.close();
+  });
+
+  it("restores valid comparedNames on open, deduplicates/caps at 3, filters invalid entries, and emits shallow copies", async () => {
+    await setLocale("en");
+    const states: Array<{
+      country: GameCountry;
+      selectedName: string | null;
+      comparedNames: string[];
+    }> = [];
+
+    const modal = openNameExplorerModal(root, {
+      country: "US",
+      comparedNames: ["James", "  ", "Mary", "James", "Olivia", "Noah"],
+      loadDatabase: async (country) => MOCK_DBS[country] ?? MOCK_US_DB,
+      insightsLoader: async (name, country) => INSIGHTS_BY_KEY[`${country}:${name}`] ?? null,
+      onStateChange: (state) => {
+        states.push(state);
+        state.comparedNames.push("Mutated");
+      },
+    });
+    await flushMicrotasks();
+
+    const chips = Array.from(modal.element.querySelectorAll<HTMLElement>("[data-compare-chip]"));
+    expect(chips.map((c) => c.dataset["compareChip"])).toEqual(["James", "Mary", "Olivia"]);
+    expect(modal.element.querySelector("[data-comparison-table='true']")).not.toBeNull();
+    expect(modal.element.querySelectorAll("path.insights-chart-line")).toHaveLength(3);
+    expect(states[states.length - 1]?.selectedName).toBe("James");
+
+    // Mutating the emitted array did not corrupt internal modal state
+    modal.element.querySelector<HTMLButtonElement>('[data-compare-remove="Olivia"]')?.click();
+    await flushMicrotasks();
+    const remainingChips = Array.from(
+      modal.element.querySelectorAll<HTMLElement>("[data-compare-chip]"),
+    );
+    expect(remainingChips.map((c) => c.dataset["compareChip"])).toEqual(["James", "Mary"]);
+    modal.close();
+
+    // Invalid entries in comparedNames are filtered via db.lookup without rendering broken chips
+    const filteredModal = openNameExplorerModal(root, {
+      country: "US",
+      comparedNames: ["James", "NotAName", "Mary"],
+      loadDatabase: async (country) => MOCK_DBS[country] ?? MOCK_US_DB,
+      insightsLoader: async (name, country) => INSIGHTS_BY_KEY[`${country}:${name}`] ?? null,
+    });
+    await flushMicrotasks();
+    expect(
+      Array.from(filteredModal.element.querySelectorAll<HTMLElement>("[data-compare-chip]")).map(
+        (c) => c.dataset["compareChip"],
+      ),
+    ).toEqual(["James", "Mary"]);
+    filteredModal.close();
+
+    // < 2 valid names falls back to single-name mode without broken chips
+    const singleFallback = openNameExplorerModal(root, {
+      country: "US",
+      comparedNames: ["NotAName", "Mary"],
+      loadDatabase: async (country) => MOCK_DBS[country] ?? MOCK_US_DB,
+      insightsLoader: async (name, country) => INSIGHTS_BY_KEY[`${country}:${name}`] ?? null,
+    });
+    await flushMicrotasks();
+    expect(
+      Array.from(singleFallback.element.querySelectorAll<HTMLElement>("[data-compare-chip]")).map(
+        (c) => c.dataset["compareChip"],
+      ),
+    ).toEqual(["Mary"]);
+    expect(singleFallback.element.querySelector("[data-comparison-table='true']")).toBeNull();
+    singleFallback.close();
+
+    // 0 valid names falls back to empty state without broken chips
+    const emptyFallback = openNameExplorerModal(root, {
+      country: "US",
+      comparedNames: ["ZzzzzInvalidOne", "ZzzzzInvalidTwo"],
+      loadDatabase: async (country) => MOCK_DBS[country] ?? MOCK_US_DB,
+      insightsLoader: async (name, country) => INSIGHTS_BY_KEY[`${country}:${name}`] ?? null,
+    });
+    await flushMicrotasks();
+    expect(emptyFallback.element.querySelectorAll("[data-compare-chip]")).toHaveLength(0);
+    expect(emptyFallback.element.querySelector("#name-explorer-empty-state")).not.toBeNull();
+    emptyFallback.close();
+  });
+
+  it("preserves comparedNames across a UI locale switch in the app shell while country switch still clears secondary chips", async () => {
+    markHowToPlaySeen();
+    vi.spyOn(database, "getLoadedNameDatabase").mockImplementation(
+      (country) => (country ? MOCK_DBS[country] : undefined) ?? MOCK_IL_DB,
+    );
+    vi.spyOn(database, "loadNameDatabaseForCountry").mockImplementation(
+      async (country) => (country ? MOCK_DBS[country] : undefined) ?? MOCK_IL_DB,
+    );
+    await setLocale("en");
+    const dispose = mountNamesisApp(root);
+    try {
+      root.querySelector<HTMLButtonElement>("#btn-explore-names")?.click();
+      await flushMicrotasks(12);
+
+      const initialModal = root.querySelector<HTMLDialogElement>("#name-explorer-modal");
+      expect(initialModal).not.toBeNull();
+
+      // Add a second suggested name to enter 2-name comparison mode
+      initialModal?.querySelector<HTMLButtonElement>("#btn-name-explorer-compare-add")?.click();
+      await flushMicrotasks(4);
+      const secondPill = Array.from(
+        initialModal?.querySelectorAll<HTMLButtonElement>("[data-explorer-suggestion]") ?? [],
+      ).find((btn) => btn.getAttribute("aria-pressed") === "false");
+      expect(secondPill).not.toBeUndefined();
+      secondPill?.click();
+      await flushMicrotasks(12);
+
+      const preSwitchChips = Array.from(
+        initialModal?.querySelectorAll<HTMLElement>("[data-compare-chip]") ?? [],
+      ).map((el) => el.dataset["compareChip"]);
+      expect(preSwitchChips).toHaveLength(2);
+
+      // Switch UI language EN -> HE; modal should reopen with both compared names preserved
+      root.querySelector<HTMLButtonElement>("#btn-lang-switcher")?.click();
+      await flushMicrotasks(16);
+
+      const reopenedModal = root.querySelector<HTMLDialogElement>("#name-explorer-modal");
+      expect(reopenedModal).not.toBeNull();
+      const postSwitchChips = Array.from(
+        reopenedModal?.querySelectorAll<HTMLElement>("[data-compare-chip]") ?? [],
+      ).map((el) => el.dataset["compareChip"]);
+      expect(postSwitchChips).toEqual(preSwitchChips);
+      expect(reopenedModal?.querySelector("[data-comparison-table='true']")).not.toBeNull();
+
+      // Country switch on reopened modal still clears secondary comparison chips
+      reopenedModal
+        ?.querySelector<HTMLButtonElement>("#btn-name-explorer-country-trigger")
+        ?.click();
+      reopenedModal?.querySelector<HTMLButtonElement>("#btn-name-explorer-country-US")?.click();
+      await flushMicrotasks(12);
+      expect(
+        reopenedModal?.querySelectorAll("[data-compare-chip]").length ?? 0,
+      ).toBeLessThanOrEqual(1);
+      expect(reopenedModal?.querySelector("[data-comparison-table='true']")).toBeNull();
+
+      reopenedModal?.querySelector<HTMLButtonElement>(".namesis-dialog-close-btn")?.click();
+    } finally {
+      dispose();
+    }
   });
 });
