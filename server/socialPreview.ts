@@ -345,7 +345,7 @@ export function buildSocialPreviewCacheKey(
 }
 
 const IMAGE_ALT_EN =
-  "Namesis — Real-time rare names party game powered by official U.S. SSA, UK ONS, France INSEE, and Israeli CBS name registries";
+  "Namesis — Real-time rare names party game powered by official Israeli CBS, U.S. SSA, UK ONS, France INSEE, Statistics Canada, CSO Ireland, Swiss BFS, and Statistik Austria name registries";
 const IMAGE_ALT_HE =
   "Namesis — משחק מסיבות בזמן אמת לבחירת השם הכי נדיר | Real-time rare names party game";
 const JSON_LD_ALTERNATE_NAME_EN = "Namesis — The Rare Names Party Game";

@@ -6,6 +6,7 @@
  * Home shell bundle does not pay for rarity example strings on returning visits.
  */
 
+import type { UiLocale } from "@/i18n";
 import { type GameCountry, resolveGameCountry } from "../../shared/countries";
 
 export interface CountryRarityExample {
@@ -16,12 +17,41 @@ export interface CountryRarityExample {
 interface CountryRarityExampleSet {
   readonly inputDir: "rtl" | "ltr";
   readonly inputLang: string;
+  readonly metricUnit: Readonly<Record<UiLocale, string>>;
   readonly rarityExamples: readonly [
     CountryRarityExample,
     CountryRarityExample,
     CountryRarityExample,
   ];
 }
+
+const freeze = Object.freeze;
+
+const METRIC_UNIT_PEOPLE: Readonly<Record<UiLocale, string>> = /*#__PURE__*/ freeze({
+  he: "אנשים",
+  en: "people",
+});
+const METRIC_UNIT_BIRTHS: Readonly<Record<UiLocale, string>> = /*#__PURE__*/ freeze({
+  he: "לידות",
+  en: "births",
+});
+const METRIC_UNIT_RESIDENTS: Readonly<Record<UiLocale, string>> = /*#__PURE__*/ freeze({
+  he: "תושבים",
+  en: "residents",
+});
+
+export const COUNTRY_METRIC_UNITS: Readonly<
+  Record<GameCountry, Readonly<Record<UiLocale, string>>>
+> = /*#__PURE__*/ freeze({
+  IL: METRIC_UNIT_PEOPLE,
+  US: METRIC_UNIT_PEOPLE,
+  GB: METRIC_UNIT_BIRTHS,
+  FR: METRIC_UNIT_BIRTHS,
+  CA: METRIC_UNIT_BIRTHS,
+  IE: METRIC_UNIT_BIRTHS,
+  CH: METRIC_UNIT_RESIDENTS,
+  AT: METRIC_UNIT_BIRTHS,
+});
 
 type RarityExampleTuple = readonly [
   commonName: string,
@@ -44,7 +74,6 @@ const RARITY_EXAMPLE_TUPLES: Readonly<Record<GameCountry, RarityExampleTuple>> =
   AT: ["Michael", 41763, "Cäcilia", 207, "Agustín", 2, "de"],
 };
 
-const freeze = Object.freeze;
 const rarityExamplesCache = new Map<GameCountry, CountryRarityExampleSet>();
 
 export function getCountryRarityExamples(country?: GameCountry | null): CountryRarityExampleSet {
@@ -65,6 +94,7 @@ export function getCountryRarityExamples(country?: GameCountry | null): CountryR
     cached = freeze({
       inputDir: code === "IL" ? "rtl" : "ltr",
       inputLang,
+      metricUnit: COUNTRY_METRIC_UNITS[code],
       rarityExamples,
     });
     rarityExamplesCache.set(code, cached);
