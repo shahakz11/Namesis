@@ -25,7 +25,6 @@ import {
 import { renderDailyHubStatsPanel } from "./dailyHub/statsPanel";
 import type { DailyHubTab } from "./dailySummaryModal";
 import { createAccessibleDialog } from "./dialog";
-import { openStatsBackupModal } from "./statsBackupModal";
 
 export { DAILY_RARITY_ROWS, resetArchiveDateFormatterCacheForTests };
 
@@ -67,35 +66,55 @@ export function openDailyHubModal(
 
   let activeTab: DailyHubTab = initialTab;
   let dialogHandle: ModalHandle | null = null;
+  let dialogClosed = false;
+  let loadingBackupModal = false;
+
+  const notify = (message: string): void => {
+    announcePolite(message);
+    options.onNotify?.(message);
+  };
 
   const openBackupFromHub = (): void => {
     if (options.onOpenBackup) {
       options.onOpenBackup();
       return;
     }
-    dialogHandle?.close();
-    openStatsBackupModal(container, {
-      onBack: () => {
-        openDailyHubModal(container, {
-          ...options,
-          storage: loadDailyChallengeState(undefined, country),
-          initialTab: "stats",
+    if (loadingBackupModal || dialogClosed) return;
+    loadingBackupModal = true;
+    void import("./statsBackupModal")
+      .then((mod) => {
+        loadingBackupModal = false;
+        if (dialogClosed) return;
+        if (!mod?.openStatsBackupModal) {
+          notify(t("modals.backup.loadErr"));
+          return;
+        }
+        dialogHandle?.close();
+        mod.openStatsBackupModal(container, {
+          onBack: () => {
+            openDailyHubModal(container, {
+              ...options,
+              storage: loadDailyChallengeState(undefined, country),
+              initialTab: "stats",
+            });
+          },
+          onRestored: (_summary, status) => {
+            if (status === "partial") return;
+            openDailyHubModal(container, {
+              ...options,
+              storage: loadDailyChallengeState(undefined, country),
+              initialTab: "stats",
+            });
+          },
         });
-      },
-      onRestored: (_summary, status) => {
-        if (status === "partial") return;
-        openDailyHubModal(container, {
-          ...options,
-          storage: loadDailyChallengeState(undefined, country),
-          initialTab: "stats",
-        });
-      },
-    });
-  };
-
-  const notify = (message: string): void => {
-    announcePolite(message);
-    options.onNotify?.(message);
+      })
+      .catch(() => {
+        // benign-catch: user is notified via toast/announcer and Daily Hub stays open for retry
+        loadingBackupModal = false;
+        if (!dialogClosed) {
+          notify(t("modals.backup.loadErr"));
+        }
+      });
   };
 
   const { statsPanel, shareRow } = renderDailyHubStatsPanel({
@@ -271,6 +290,7 @@ export function openDailyHubModal(
     maxWidthClass: "max-w-lg",
     initialFocus: tabList.buttons.get(initialTab),
     onClose: () => {
+      dialogClosed = true;
       shareRow?.dispose();
       onClose?.();
     },
@@ -288,6 +308,7 @@ export function openDailyHubModal(
   return {
     element: handle.element,
     close: () => {
+      dialogClosed = true;
       shareRow?.dispose();
       handle.close();
     },

@@ -593,6 +593,20 @@ describe("production bundle split regression guard", () => {
       }
     }
 
+    // dailyHubModal must not statically import or inline statsBackup (fallback uses dynamic import)
+    const dailyHubChunk = modalChunkByName.get("dailyHubModal");
+    expect(dailyHubChunk).toBeDefined();
+    if (dailyHubChunk) {
+      expect(
+        dailyHubChunk.imports.some((imp) => imp.includes("statsBackup")),
+        `dailyHubModal chunk "${dailyHubChunk.fileName}" must not statically import "statsBackup"`,
+      ).toBe(false);
+      expect(
+        dailyHubChunk.moduleIds.some((id) => id.replace(/\\/g, "/").includes("statsBackup")),
+        `dailyHubModal chunk "${dailyHubChunk.fileName}" must not inline "statsBackup"`,
+      ).toBe(false);
+    }
+
     // howToPlayModal + shared dialog must stay under 12 KB raw and 4 KB gzip L9,
     // and must not statically import dailyArchive, scorecardShareButton, constraints, or invitePanel
     const howToPlayChunk = modalChunkByName.get("howToPlayModal");
