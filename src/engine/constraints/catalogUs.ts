@@ -15,7 +15,9 @@ import {
   isLowerAsciiVowel,
   lastLowerLatinCode,
   makeConstraint,
+  matchesAtUnisex,
   matchesCaUnisex,
+  matchesChUnisex,
   matchesFrUnisex,
   matchesIeUnisex,
   matchesUkUnisex,
@@ -247,5 +249,33 @@ export const IE_RAW_CONSTRAINTS: readonly RawConstraintDefinition[] = buildLatin
   unisexDescHe: "שם הנפוץ אצל בנים ובנות באירלנד",
   unisexDescEn: "Popular for both boys and girls in Ireland",
   matchesUnisex: matchesIeUnisex,
+  excludeIds: ["unisex"],
+});
+
+/**
+ * Switzerland (`CH`) verified constraints (`none` + 9 Classic + 7 Spicy = 17 total).
+ * Excludes `unisex` because Switzerland's BFS dataset has fewer than 100 unisex names
+ * at the >= 1,000 / >= 10% threshold, keeping every active constraint well populated.
+ */
+export const CH_RAW_CONSTRAINTS: readonly RawConstraintDefinition[] = buildLatinRawConstraints({
+  openDescHe: "כל שם פרטי שווייצרי תקף",
+  openDescEn: "Any valid Swiss first name",
+  unisexDescHe: "שם הנפוץ אצל בנים ובנות בשווייץ",
+  unisexDescEn: "Popular for both boys and girls in Switzerland",
+  matchesUnisex: matchesChUnisex,
+  excludeIds: ["unisex"],
+});
+
+/**
+ * Austria (`AT`) verified constraints (`none` + 9 Classic + 7 Spicy = 17 total).
+ * Excludes `unisex` because Austria's Statistik Austria dataset has fewer than 100
+ * unisex names, keeping every active constraint well populated.
+ */
+export const AT_RAW_CONSTRAINTS: readonly RawConstraintDefinition[] = buildLatinRawConstraints({
+  openDescHe: "כל שם פרטי אוסטרי תקף",
+  openDescEn: "Any valid Austrian first name",
+  unisexDescHe: "שם הנפוץ אצל בנים ובנות באוסטריה",
+  unisexDescEn: "Popular for both boys and girls in Austria",
+  matchesUnisex: matchesAtUnisex,
   excludeIds: ["unisex"],
 });

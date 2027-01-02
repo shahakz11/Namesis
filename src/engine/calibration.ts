@@ -271,6 +271,60 @@ const IE_CALIBRATION: Readonly<CountryCalibration> = Object.freeze({
 });
 
 /**
+ * Switzerland BFS calibration profile (1915–2025 resident totals, 64,925 names, counts 3–73,705).
+ */
+const CH_CALIBRATION: Readonly<CountryCalibration> = Object.freeze({
+  country: "CH",
+  ultraRareThreshold: 7,
+  ultraRareBonusPoints: 20,
+  rarityTierThresholds: Object.freeze({
+    legendaryMaxExclusive: 35,
+    veryRareMaxExclusive: 150,
+    rareMaxExclusive: 600,
+    familiarMaxExclusive: 4_000,
+  }),
+  rarityPctMaxCount: 75_000,
+  botBucketThresholds: Object.freeze({
+    commonMinInclusive: 3_500,
+    mediumMinInclusive: 750,
+    uncommonMinInclusive: 150,
+  }),
+  bigBlunderThreshold: 2_000,
+  botPersonas: US_BOT_PERSONAS,
+  botSuffixPattern: /\s*\(Bot\)$/i,
+  fallbackGuess: "Maria",
+  locale: "de-CH",
+  collationLocale: "de",
+});
+
+/**
+ * Austria Statistik Austria calibration profile (1984–2025 newborn totals, 23,848 names, counts 2–41,763).
+ */
+const AT_CALIBRATION: Readonly<CountryCalibration> = Object.freeze({
+  country: "AT",
+  ultraRareThreshold: 5,
+  ultraRareBonusPoints: 20,
+  rarityTierThresholds: Object.freeze({
+    legendaryMaxExclusive: 25,
+    veryRareMaxExclusive: 100,
+    rareMaxExclusive: 450,
+    familiarMaxExclusive: 4_000,
+  }),
+  rarityPctMaxCount: 45_000,
+  botBucketThresholds: Object.freeze({
+    commonMinInclusive: 3_500,
+    mediumMinInclusive: 600,
+    uncommonMinInclusive: 100,
+  }),
+  bigBlunderThreshold: 2_000,
+  botPersonas: US_BOT_PERSONAS,
+  botSuffixPattern: /\s*\(Bot\)$/i,
+  fallbackGuess: "Michael",
+  locale: "de-AT",
+  collationLocale: "de",
+});
+
+/**
  * Static registry of per-country calibration profiles keyed by `CountryCode`.
  */
 export const COUNTRY_CALIBRATIONS: Readonly<Record<CountryCode, CountryCalibration>> =
@@ -281,6 +335,8 @@ export const COUNTRY_CALIBRATIONS: Readonly<Record<CountryCode, CountryCalibrati
     FR: FR_CALIBRATION,
     CA: CA_CALIBRATION,
     IE: IE_CALIBRATION,
+    CH: CH_CALIBRATION,
+    AT: AT_CALIBRATION,
   });
 
 /**

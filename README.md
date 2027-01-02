@@ -2,7 +2,7 @@
 
 ![Namesis Social Preview](public/og-image.jpg)
 
-**Namesis** is a bilingual (**Hebrew RTL & English LTR**) real-time multiplayer party game and daily/solo challenge built around official first-name rarity datasets across **6 countries (`IL`, `US`, `GB`, `FR`, `CA`, `IE`)**. Host a room on a shared screen (TV, laptop, or projector) while friends join from their phones via QR code or a 5-character room code — or jump straight into **Daily Challenge**, **Solo vs. Smart Bots**, or **Seeded Solo Challenges** with one click. No app install or login required.
+**Namesis** is a bilingual (**Hebrew RTL & English LTR**) real-time multiplayer party game and daily/solo challenge built around official first-name rarity datasets across **8 countries (`IL`, `US`, `GB`, `FR`, `CA`, `IE`, `CH`, `AT`)**. Host a room on a shared screen (TV, laptop, or projector) while friends join from their phones via QR code or a 5-character room code — or jump straight into **Daily Challenge**, **Solo vs. Smart Bots**, or **Seeded Solo Challenges** with one click. No app install or login required.
 
 > **משחק מסיבות בזמן אמת • בחרו את השם הפרטי הכי נדיר!**
 
@@ -10,13 +10,15 @@
 
 ## Features
 
-- **6 Official Country Datasets (`IL`, `US`, `GB`, `FR`, `CA`, `IE`):** Powered by `shared/countries.ts` and `src/data/countryDatasetManifest.ts` with lazy-loaded binary datasets and sharded demographic insights:
+- **8 Official Country Datasets (`IL`, `US`, `GB`, `FR`, `CA`, `IE`, `CH`, `AT`):** Powered by `shared/countries.ts` and `src/data/countryDatasetManifest.ts` with lazy-loaded binary datasets and sharded demographic insights:
   - **Israel (`IL`):** **19,734** official Israeli CBS (`למ"ס`, 2025/391) first names with a 2.5-second live fallback lookup against `data.gov.il`.
   - **United States (`US`):** U.S. Social Security Administration (SSA) baby name data.
   - **United Kingdom (`GB`):** Official UK baby name data (ONS, NRS & NISRA).
   - **France (`FR`):** France INSEE first name data.
   - **Canada (`CA`):** Statistics Canada baby name data.
   - **Ireland (`IE`):** CSO Ireland baby name data.
+  - **Switzerland (`CH`):** Swiss Federal Statistical Office (BFS) resident first name data.
+  - **Austria (`AT`):** Statistik Austria newborn first name data.
 - **Bilingual Localization (Hebrew RTL & English LTR):** Full Hebrew (RTL) and English (LTR) interface (`src/i18n/en.ts`), bidirectional text support, locale-aware Open Graph social cards, and separate Hebrew/English PWA manifests (`public/manifest.webmanifest`, `public/manifest.en.webmanifest`).
 - **Real-Time P2P Multiplayer + Redis/SSE Relay + Local Multi-Tab:** Host-authoritative WebRTC syncing (`PeerJS`), `/api/room` HTTP + Server-Sent Events (SSE) relay (`server/room.ts`, `server/roomStream.ts`, `server/store.ts` with Redis `ioredis` or in-memory storage) for reliable cross-network play and host failover, secret-guess wire privacy during input, and instant same-browser multi-tab sync (`BroadcastChannel`).
 - **Daily Challenge & Archive:** Deterministic 5-round daily challenges per country timezone (`src/engine/daily.ts`, `src/engine/dailyArchive.ts`), streak tracking, playable archive, and shareable result summaries.
@@ -36,7 +38,7 @@
 
 ## How to Play
 
-1. **Create a Room, Play Solo, or Take the Daily Challenge:** Click **יצירת משחק חדש (מארח)** to host on a shared screen (optionally enabling **המארח גם משחק** or **Team Mode**), click **שחק/י לבד מול בוטים** for Solo vs. Smart Bots (or open a Seeded Solo Challenge link), or launch the **Daily Challenge** in any of the 6 supported countries (`IL`, `US`, `GB`, `FR`, `CA`, `IE`).
+1. **Create a Room, Play Solo, or Take the Daily Challenge:** Click **יצירת משחק חדש (מארח)** to host on a shared screen (optionally enabling **המארח גם משחק** or **Team Mode**), click **שחק/י לבד מול בוטים** for Solo vs. Smart Bots (or open a Seeded Solo Challenge link), or launch the **Daily Challenge** in any of the 8 supported countries (`IL`, `US`, `GB`, `FR`, `CA`, `IE`, `CH`, `AT`).
 2. **Join from Phones (Players):** Scan the QR code, open the copied invite link (`?room=XXXXX`), or enter the 5-character room code and a nickname.
 3. **Configure & Start:** Pick country dataset, rounds (`3 / 5 / 7`), timer (`20s / 30s / 45s`), bot difficulty (`קל / בינוני / קשוח`), and optional custom rules or saved presets, then press **התחל משחק**.
 4. **Pick the Rarest Valid Name:** After a 3-second constraint preview countdown, submit a real first name from the active country registry that matches the round's constraint and belongs to as few people as possible — without duplicating another player's choice!

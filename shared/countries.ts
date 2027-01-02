@@ -7,7 +7,7 @@
  * Runtime-neutral ES2022 only: no DOM globals, no Node built-ins, no `src/` imports.
  */
 
-export const GAME_COUNTRIES = ["IL", "US", "GB", "FR", "CA", "IE"] as const;
+export const GAME_COUNTRIES = ["IL", "US", "GB", "FR", "CA", "IE", "CH", "AT"] as const;
 
 export type GameCountry = (typeof GAME_COUNTRIES)[number];
 
@@ -32,7 +32,7 @@ export interface SharedCountrySocialLabels {
 
 export interface SharedCountryConfig {
   readonly code: GameCountry;
-  readonly slug: "il" | "us" | "gb" | "fr" | "ca" | "ie";
+  readonly slug: "il" | "us" | "gb" | "fr" | "ca" | "ie" | "ch" | "at";
   readonly defaultLocale: SharedCountryLocale;
   readonly dailyTimezone: string;
   readonly idlePrefetchEligible: boolean;
@@ -47,13 +47,15 @@ type SharedCountryTuple = readonly [
   tzAbbr?: string,
 ];
 
-const SHARED_COUNTRY_TUPLES: Readonly<Record<GameCountry, SharedCountryTuple>> = {
+export const SHARED_COUNTRY_TUPLES: Readonly<Record<GameCountry, SharedCountryTuple>> = {
   IL: ["Asia/Jerusalem", "ישראל", "Israel Time (IST)"],
   US: ["America/New_York", "החוף המזרחי (ארה״ב)", "ET (US Eastern)"],
   GB: ["Europe/London", "בריטניה", "UK", "GMT/BST"],
   FR: ["Europe/Paris", "צרפת", "France", "CET/CEST"],
   CA: ["America/Toronto", "קנדה", "Canada", "ET"],
   IE: ["Europe/Dublin", "אירלנד", "Ireland", "GMT/IST"],
+  CH: ["Europe/Zurich", "שווייץ", "Switzerland", "CET/CEST"],
+  AT: ["Europe/Vienna", "אוסטריה", "Austria", "CET/CEST"],
 };
 
 export const SHARED_COUNTRIES: Readonly<Record<GameCountry, SharedCountryConfig>> =
@@ -131,6 +133,26 @@ export const SHARED_COUNTRY_SOCIAL_LABELS: Readonly<
       "Real-time multiplayer party game powered by CSO Ireland baby name data. Pick the rarest real first name across 5 timed rounds — duplicate guesses score 0!",
     homeDescriptionHe:
       "משחק מסיבות בזמן אמת עם מאגר השמות הרשמי של אירלנד (CSO) — בחרו את השם הפרטי הכי נדיר ונצחו את החברים!",
+  }),
+  CH: /*#__PURE__*/ Object.freeze({
+    en: "Swiss",
+    he: "שווייץ",
+    homeTitleEn: "Namesis — Switzerland Rare Names Party Game",
+    homeTitleHe: "Namesis — משחק השמות הנדירים (מאגר שווייץ)",
+    homeDescriptionEn:
+      "Real-time multiplayer party game powered by Swiss BFS official first name data. Pick the rarest real first name across 5 timed rounds — duplicate guesses score 0!",
+    homeDescriptionHe:
+      "משחק מסיבות בזמן אמת עם מאגר השמות הרשמי של שווייץ (BFS) — בחרו את השם הפרטי הכי נדיר ונצחו את החברים!",
+  }),
+  AT: /*#__PURE__*/ Object.freeze({
+    en: "Austrian",
+    he: "אוסטריה",
+    homeTitleEn: "Namesis — Austria Rare Names Party Game",
+    homeTitleHe: "Namesis — משחק השמות הנדירים (מאגר אוסטריה)",
+    homeDescriptionEn:
+      "Real-time multiplayer party game powered by Statistik Austria baby name data. Pick the rarest real first name across 5 timed rounds — duplicate guesses score 0!",
+    homeDescriptionHe:
+      "משחק מסיבות בזמן אמת עם מאגר השמות הרשמי של אוסטריה (Statistik Austria) — בחרו את השם הפרטי הכי נדיר ונצחו את החברים!",
   }),
 });
 

@@ -114,6 +114,26 @@ const MOCK_IE_DB: NameDatabase = createNameDatabase(
   { country: "IE" },
 );
 
+const MOCK_CH_DB: NameDatabase = createNameDatabase(
+  {
+    Maria: 73705,
+    Jürgen: 2369,
+    Angèle: 426,
+    Ambjörn: 4,
+  },
+  { country: "CH" },
+);
+
+const MOCK_AT_DB: NameDatabase = createNameDatabase(
+  {
+    Michael: 41763,
+    Lukas: 39563,
+    René: 8935,
+    Cäcilia: 207,
+  },
+  { country: "AT" },
+);
+
 const MOCK_DBS: Record<GameCountry, NameDatabase> = {
   IL: MOCK_IL_DB,
   US: MOCK_US_DB,
@@ -121,6 +141,8 @@ const MOCK_DBS: Record<GameCountry, NameDatabase> = {
   FR: MOCK_FR_DB,
   CA: MOCK_CA_DB,
   IE: MOCK_IE_DB,
+  CH: MOCK_CH_DB,
+  AT: MOCK_AT_DB,
 };
 
 function buildMockInsights(name: string, country: GameCountry, total: number): NameInsights {
@@ -964,7 +986,16 @@ describe("Daily Summary clickable answers and Home/Header integration", () => {
     const modal = openNameExplorerModal(root, {
       country: "US",
       isOffline: true,
-      offlinePackReadiness: { IL: true, US: false, GB: true, FR: false, CA: false, IE: false },
+      offlinePackReadiness: {
+        IL: true,
+        US: false,
+        GB: true,
+        FR: false,
+        CA: false,
+        IE: false,
+        CH: false,
+        AT: false,
+      },
       loadDatabase,
       insightsLoader: async () => null,
       onDatasetLoaded,
@@ -987,7 +1018,16 @@ describe("Daily Summary clickable answers and Home/Header integration", () => {
     // Live readiness update without IL falls back to next cached country (GB)
     modal.setOfflineStatus({
       offline: true,
-      readiness: { IL: false, US: false, GB: true, FR: false, CA: false, IE: false },
+      readiness: {
+        IL: false,
+        US: false,
+        GB: true,
+        FR: false,
+        CA: false,
+        IE: false,
+        CH: false,
+        AT: false,
+      },
     });
     const updatedSwitchBtn = modal.element.querySelector<HTMLButtonElement>(
       "#btn-name-explorer-offline-switch",

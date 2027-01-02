@@ -17,7 +17,9 @@ import {
 import { getCountryNormalizer } from "../normalize";
 import { IL_RAW_CONSTRAINTS } from "./catalogIl";
 import {
+  AT_RAW_CONSTRAINTS,
   CA_RAW_CONSTRAINTS,
+  CH_RAW_CONSTRAINTS,
   FR_RAW_CONSTRAINTS,
   GB_RAW_CONSTRAINTS,
   IE_RAW_CONSTRAINTS,
@@ -134,6 +136,22 @@ const IE_HE_ROUND_CONSTRAINTS: readonly ConstraintDefinition[] = Object.freeze(
   IE_RAW_CONSTRAINTS.map((raw) => materializeConstraint(raw, "he")),
 );
 
+const CH_ROUND_CONSTRAINTS: readonly ConstraintDefinition[] = Object.freeze(
+  CH_RAW_CONSTRAINTS.map((raw) => materializeConstraint(raw, "en")),
+);
+
+const CH_HE_ROUND_CONSTRAINTS: readonly ConstraintDefinition[] = Object.freeze(
+  CH_RAW_CONSTRAINTS.map((raw) => materializeConstraint(raw, "he")),
+);
+
+const AT_ROUND_CONSTRAINTS: readonly ConstraintDefinition[] = Object.freeze(
+  AT_RAW_CONSTRAINTS.map((raw) => materializeConstraint(raw, "en")),
+);
+
+const AT_HE_ROUND_CONSTRAINTS: readonly ConstraintDefinition[] = Object.freeze(
+  AT_RAW_CONSTRAINTS.map((raw) => materializeConstraint(raw, "he")),
+);
+
 const COUNTRY_PACKS: Readonly<Record<CountryCode, CountryConstraintPack>> = Object.freeze({
   IL: buildCountryPack("he", ROUND_CONSTRAINTS, IL_EN_ROUND_CONSTRAINTS),
   US: buildCountryPack("en", US_HE_ROUND_CONSTRAINTS, US_ROUND_CONSTRAINTS),
@@ -141,6 +159,8 @@ const COUNTRY_PACKS: Readonly<Record<CountryCode, CountryConstraintPack>> = Obje
   FR: buildCountryPack("en", FR_HE_ROUND_CONSTRAINTS, FR_ROUND_CONSTRAINTS),
   CA: buildCountryPack("en", CA_HE_ROUND_CONSTRAINTS, CA_ROUND_CONSTRAINTS),
   IE: buildCountryPack("en", IE_HE_ROUND_CONSTRAINTS, IE_ROUND_CONSTRAINTS),
+  CH: buildCountryPack("en", CH_HE_ROUND_CONSTRAINTS, CH_ROUND_CONSTRAINTS),
+  AT: buildCountryPack("en", AT_HE_ROUND_CONSTRAINTS, AT_ROUND_CONSTRAINTS),
 });
 
 function getCountryPack(country: CountryCode = DEFAULT_COUNTRY_CODE): CountryConstraintPack {
