@@ -13,7 +13,11 @@ import {
   type TranslationKey,
   t,
 } from "@/i18n";
-import type { DailyChallengeResult } from "@/network/storage/dailyHistory";
+import {
+  type DailyChallengeResult,
+  MAX_STREAK_FREEZES,
+  STREAK_FREEZE_EARN_DAYS,
+} from "@/network/storage/dailyHistory";
 import type { DailyChallengeDeepLink } from "@/types";
 import { type CountryCode, DEFAULT_COUNTRY_CODE, type RoomState } from "@/types";
 import type { HomeArchiveDailyInProgressInfo } from "../../components/dailyArchiveResumeStrip";
@@ -177,11 +181,24 @@ export function createHomeDailyCard(options: HomeDailyCardOptions): HomeDailyCar
           )
         : null;
 
-    const fc = dailyState.streakFreezes ?? 0;
-    const fp = dailyState.streakFreezeProgress ?? 0;
+    const fc = Math.max(0, Math.min(MAX_STREAK_FREEZES, Math.floor(dailyState.streakFreezes ?? 0)));
+    const fp = Math.max(
+      0,
+      Math.min(STREAK_FREEZE_EARN_DAYS - 1, Math.floor(dailyState.streakFreezeProgress ?? 0)),
+    );
     let freezePill: HTMLElement | null = null;
     if (fc > 0 || fp > 0 || dailyState.currentStreak > 0) {
-      const txt = t("home.dailyFreezePill", { count: fc, days: 7 - fp });
+      const remaining = Math.max(1, STREAK_FREEZE_EARN_DAYS - fp);
+      const formattedCount = formatNumber(fc);
+      const pillText =
+        fc >= MAX_STREAK_FREEZES
+          ? t("home.dailyFreezePillFull", { count: formattedCount })
+          : remaining === 1
+            ? t("home.dailyFreezePillOneDay", { count: formattedCount })
+            : t("home.dailyFreezePill", {
+                count: formattedCount,
+                days: formatNumber(remaining),
+              });
       freezePill = el(
         "div",
         {
@@ -192,7 +209,7 @@ export function createHomeDailyCard(options: HomeDailyCardOptions): HomeDailyCar
           [["path", { d: "M12 2 4 5v7c0 5 8 10 8 10s8-5 8-10V5z" }]],
           "w-3.5 h-3.5 text-sky-300 shrink-0",
         ),
-        el("span", { text: fc >= 2 ? txt.split(" • ")[0] : txt }),
+        el("span", { text: pillText }),
       );
     }
 
