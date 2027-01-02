@@ -758,7 +758,14 @@ function stripHtmlCommentsPlugin(): Plugin {
       handler(html) {
         return html
           .replace(/<!--[\s\S]*?-->\s*\n?/g, "")
-          .replace(/^[ \t]*\/\/\s*biome-ignore[^\n]*\n/gm, "");
+          .replace(/^[ \t]*\/\/[^\n]*\n/gm, "")
+          .replace(/^[ \t]+/gm, "")
+          .replace(/\n{2,}/g, "\n")
+          .replace(
+            /(<script\s+type="application\/ld\+json">)([\s\S]*?)(<\/script>)/g,
+            (_, open: string, json: string, close: string) =>
+              `${open}${JSON.stringify(JSON.parse(json))}${close}`,
+          );
       },
     },
   };
