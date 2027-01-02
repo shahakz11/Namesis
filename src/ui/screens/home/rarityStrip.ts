@@ -11,6 +11,7 @@ import { getCountryRarityExamples } from "@/data/countryRarityExamples";
 import { getLocale } from "@/i18n";
 import { RARITY_STRIP_COPY } from "@/i18n/rarityStripCopy";
 import type { GameCountry } from "@/types";
+import { isolateLtrTokens } from "../../bidi";
 import { el, formatNumber, icon, transferFocusIfContained } from "../../dom";
 
 interface HomeRarityStripOptions {
@@ -85,11 +86,14 @@ export function createHomeRarityStrip(options: HomeRarityStripOptions): HomeRari
             dataset: { rarityExampleCount: "true" },
           }),
         ),
-        el("span", {
-          className: `text-[11px] font-semibold border px-1.5 py-0.5 rounded-md whitespace-nowrap shrink-0 ${style.badgeClass}`,
-          text: badgeText,
-          dataset: { rarityExampleBadge: "true" },
-        }),
+        el(
+          "span",
+          {
+            className: `text-[11px] font-semibold border px-1.5 py-0.5 rounded-md whitespace-nowrap shrink-0 ${style.badgeClass}`,
+            dataset: { rarityExampleBadge: "true" },
+          },
+          ...isolateLtrTokens(badgeText),
+        ),
       );
     });
     cardsGrid.replaceChildren(...cards);
