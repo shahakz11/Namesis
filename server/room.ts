@@ -53,6 +53,7 @@ export {
   type BroadcastProjectionTarget,
   buildBroadcastRoomSyncSnapshot,
   claimHostPromotionForStream,
+  consumeRoomStreamOpenRateLimit,
   loadClientStreamCatchUp,
   loadHostStreamCatchUp,
   projectBroadcastEventForClient,
