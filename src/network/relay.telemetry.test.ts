@@ -42,7 +42,7 @@ describe("Transport diagnostic bus & relay telemetry", () => {
     };
 
     const failingRelayFetch: FetchLike = async () => {
-      vi.advanceTimersByTime(35);
+      vi.setSystemTime(Date.now() + 35);
       return new Response("<html>Bad Gateway</html>", {
         status: 502,
         headers: { "Content-Type": "text/html" },
@@ -94,7 +94,7 @@ describe("Transport diagnostic bus & relay telemetry", () => {
     let openAttempt = 0;
     const conflictThenFailFetch: FetchLike = async () => {
       openAttempt += 1;
-      vi.advanceTimersByTime(20);
+      vi.setSystemTime(Date.now() + 20);
       if (openAttempt === 1) {
         return new Response(JSON.stringify({ ok: false, error: "ROOM_CONFLICT" }), {
           status: 409,
@@ -166,9 +166,12 @@ describe("Transport diagnostic bus & relay telemetry", () => {
 
     // Poll failure -> offline after consecutive errors
     let pollCalls = 0;
-    const pollFailFetch: FetchLike = async (_input, init) => {
+    const pollFailFetch: FetchLike = async (input, init) => {
+      if (input.endsWith("/stream")) {
+        return new Response(null, { status: 405 });
+      }
       const body = JSON.parse(String(init?.body ?? "{}")) as { action?: string };
-      vi.advanceTimersByTime(15);
+      vi.setSystemTime(Date.now() + 15);
       if (body.action === "host_open") {
         return new Response(JSON.stringify({ ok: true }), {
           status: 200,
@@ -244,7 +247,7 @@ describe("Transport diagnostic bus & relay telemetry", () => {
     };
 
     const failingFetch: FetchLike = async () => {
-      vi.advanceTimersByTime(42);
+      vi.setSystemTime(Date.now() + 42);
       return new Response("Service Unavailable", { status: 503 });
     };
 
