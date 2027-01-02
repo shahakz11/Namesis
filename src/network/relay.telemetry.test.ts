@@ -1,11 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { sanitizeRoomForPeer } from "@/engine/room";
+import { createTransportDiagnosticBridge } from "@/network/transportDiagnostics";
 import {
   __resetDiagnosticsForTests,
   type DiagnosticRecord,
   registerDiagnosticSink,
 } from "@/telemetry/diagnostics";
-import { createTransportDiagnosticBridge } from "@/telemetry/transportDiagnostics";
 import { resetMemoryStoreForTests } from "../../server/room";
 import { flushAsync, makeRelayFetch, makeRoom } from "../../tests/helpers/relayTestHarness";
 import { createClientTransport } from "./clientTransport";

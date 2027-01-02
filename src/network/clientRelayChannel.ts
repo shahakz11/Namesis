@@ -1,5 +1,5 @@
 import type { ClientToHostMessage, SanitizedRoomState } from "@/types";
-import { isValidClientMessage } from "@/types";
+import { isValidClientMessage } from "@/typesWire";
 import type { ClientDisconnectDiagnosticMeta } from "./clientPeerChannel";
 import {
   DEFAULT_RELAY_HANDSHAKE_FAST_WINDOW_MS,

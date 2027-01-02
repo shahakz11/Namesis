@@ -1,10 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createRoomState } from "@/engine/room";
-import {
-  isValidResultsAutoAdvanceSec,
-  isValidRoomState,
-  resolveResultsAutoAdvanceSec,
-} from "@/types";
+import { isValidResultsAutoAdvanceSec, resolveResultsAutoAdvanceSec } from "@/types";
+import { isValidRoomState } from "@/typesValidators";
 import {
   MOCK_INSIGHTS,
   MockBroadcastChannel,

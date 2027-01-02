@@ -7,6 +7,7 @@ import type {
   PeerLike,
   TransportDiagnosticEvent,
 } from "@/network/protocol";
+import { createTransportDiagnosticBridge } from "@/network/transportDiagnostics";
 import {
   __resetDiagnosticsForTests,
   ALLOWED_DIAGNOSTIC_METADATA_KEYS,
@@ -20,7 +21,6 @@ import {
   initRumTelemetry,
 } from "@/telemetry/rum";
 import { setRumScreenPhase } from "@/telemetry/rumState";
-import { createTransportDiagnosticBridge } from "@/telemetry/transportDiagnostics";
 
 const ALLOWED_KEY_SET = new Set<string>(ALLOWED_DIAGNOSTIC_METADATA_KEYS);
 

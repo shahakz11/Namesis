@@ -10,11 +10,9 @@ import {
   isValidAvatarColor,
   isValidAvatarEmoji,
   isValidReconnectToken,
-  isValidRoomCode,
-  isValidRoomState,
   type RoomState,
-  sanitizeRoomCode,
 } from "@/types";
+import { isValidRoomCode, isValidRoomState, sanitizeRoomCode } from "@/typesValidators";
 import {
   DEFAULT_SESSION_TTL_MS,
   HOST_SESSION_STORAGE_KEY,

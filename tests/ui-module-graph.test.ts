@@ -185,10 +185,9 @@ describe("src/ui/ tiered loader architecture & acyclic module graph", () => {
   const graph = buildSrcDependencyGraph();
   const sccs = findStronglyConnectedComponents(graph);
 
-  it("eliminates the 11-module src/ui/ lazy-loader and shell SCC across static, dynamic, and type edges", () => {
+  it("eliminates all src/ui/ SCCs across static, dynamic, and type edges", () => {
     const uiSccs = sccs.filter((comp) => comp.some((file) => file.startsWith("src/ui/")));
-    // Only the pre-existing out-of-scope dom/domFocus pair may remain in src/ui/
-    expect(uiSccs).toEqual([["src/ui/dom.ts", "src/ui/domFocus.ts"]]);
+    expect(uiSccs).toEqual([]);
   });
 
   it("keeps sessionController.ts and screens/lobby.ts free of imports from app.ts or screens/home.ts", () => {

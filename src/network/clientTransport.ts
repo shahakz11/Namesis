@@ -15,7 +15,8 @@ import type {
   SanitizedRoomState,
   UiLocale,
 } from "@/types";
-import { isValidClientMessage, isValidRoomCode, sanitizeRoomCode } from "@/types";
+import { isValidRoomCode, sanitizeRoomCode } from "@/typesValidators";
+import { isValidClientMessage } from "@/typesWire";
 import { type ClientLocalChannelOptions, createClientLocalChannel } from "./clientLocalChannel";
 import {
   type ClientReconnectState,

@@ -47,8 +47,8 @@ import {
   type PlayerAvatar,
   resolveGameCountry,
   type SoloChallengeDeepLink,
-  sanitizeRoomCode,
 } from "@/types";
+import { sanitizeRoomCode } from "@/typesValidators";
 import type { PwaInstallController } from "../pwaInstall";
 import { createHomeScreen, type HomeScreenView } from "../screens/home";
 import type { SessionController } from "../sessionController";

@@ -18,11 +18,11 @@ import {
 import {
   DEFAULT_GAME_SETTINGS,
   DEFAULT_PLAYER_AVATAR,
-  isValidClientMessage,
-  isValidRoomState,
   type RoomState,
   type UiLocale,
 } from "@/types";
+import { isValidRoomState } from "@/typesValidators";
+import { isValidClientMessage } from "@/typesWire";
 import {
   createHostBridgeHarness,
   makePlayer,

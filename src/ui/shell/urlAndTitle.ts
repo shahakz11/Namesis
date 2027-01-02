@@ -12,13 +12,8 @@ import {
   extractRoomCodeFromUrl,
 } from "@/network/url";
 import type { DailyChallengeDeepLink } from "@/types";
-import {
-  type AppScreen,
-  type GameCountry,
-  isValidGameCountry,
-  isValidRoomCode,
-  type RoundPhase,
-} from "@/types";
+import { type AppScreen, type GameCountry, isValidGameCountry, type RoundPhase } from "@/types";
+import { isValidRoomCode } from "@/typesValidators";
 
 export const SEAT_CLAIM_TIMEOUT_MS = 10_000;
 

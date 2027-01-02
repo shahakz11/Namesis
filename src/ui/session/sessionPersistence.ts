@@ -7,7 +7,8 @@ import { getDailyDateKey } from "@/engine/dailyDate";
 import type { DailyRoundOutcome } from "@/engine/dailyRarity";
 import { clearDailyCheckpoint, clearSoloCheckpoint } from "@/network/storage/checkpoints";
 import { clearHostSession, loadPlayerSession, savePlayerSession } from "@/network/storage/sessions";
-import { type RoomState, resolveGameCountry, sanitizeRoomCode } from "@/types";
+import { type RoomState, resolveGameCountry } from "@/types";
+import { sanitizeRoomCode } from "@/typesValidators";
 import { matchRecorderLoader, roomEngineLoader, scoringLoader } from "../loaders/engineLoaders";
 import { HOST_STORAGE_DEBOUNCE_MS, type SessionServices, type SessionState } from "./types";
 

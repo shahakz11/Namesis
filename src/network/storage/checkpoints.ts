@@ -16,11 +16,11 @@ import {
   getOwnRecordValue,
   isUnsafePropertyKey,
   isValidGameCountry,
-  isValidRoomState,
   type RoomState,
   resolveGameCountry,
   type SoloChallengeDeepLink,
 } from "@/types";
+import { isValidRoomState } from "@/typesValidators";
 import {
   getDailyCheckpointStorageKey,
   getSoloCheckpointStorageKey,

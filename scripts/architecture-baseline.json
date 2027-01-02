@@ -10,7 +10,6 @@
     "src/network/clientRelayChannel.ts": 879,
     "src/network/hostPeerChannel.ts": 848,
     "src/network/statsBackup.ts": 891,
-    "src/types.ts": 893,
     "src/ui/hostTransportBridge.ts": 846,
     "src/ui/screens/input.ts": 896,
     "src/ui/screens/lobby.ts": 1062,
@@ -27,27 +26,6 @@
     "server/room/observabilityAndTombstones.test.ts": 1546,
     "server/room/rateLimitsAndQuotas.test.ts": 1569
   },
-  "cycles": [
-    [
-      "src/engine/dailyRarity.ts",
-      "src/engine/soloSeedFormat.ts",
-      "src/types.ts",
-      "src/typesWire.ts"
-    ],
-    [
-      "src/telemetry/bootBridge.ts",
-      "src/telemetry/diagnostics.ts",
-      "src/telemetry/errorReporter.ts"
-    ],
-    ["src/ui/dom.ts", "src/ui/domFocus.ts"]
-  ],
-  "layerViolations": [
-    "src/telemetry/rum.ts -> src/engine/normalize.ts",
-    "src/telemetry/rumState.ts -> src/engine/normalize.ts",
-    "src/telemetry/transportDiagnostics.ts -> src/network/protocol.ts",
-    "src/telemetry/transportDiagnostics.ts -> src/network/transportHelpers.ts",
-    "src/types.ts -> src/engine/dailyRarity.ts",
-    "src/types.ts -> src/engine/normalize.ts",
-    "src/types.ts -> src/engine/soloSeedFormat.ts"
-  ]
+  "cycles": [],
+  "layerViolations": []
 }

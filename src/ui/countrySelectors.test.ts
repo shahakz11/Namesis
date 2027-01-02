@@ -15,7 +15,8 @@ import {
 } from "@/engine/database";
 import { createRoomState } from "@/engine/room";
 import { getRarityTier, scoreRound } from "@/engine/scoring";
-import { DEFAULT_GAME_SETTINGS, isValidRoomState, type RoundResult } from "@/types";
+import { DEFAULT_GAME_SETTINGS, type RoundResult } from "@/types";
+import { isValidRoomState } from "@/typesValidators";
 import { formatShareSummary } from "@/ui/share/shareSummary";
 import { mountNamesisApp } from "./app";
 import { decorativeIcon, decorativeSeparator, renderCountryLabel } from "./dom";

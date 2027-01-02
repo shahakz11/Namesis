@@ -1,5 +1,5 @@
 import type { HostErrorCode, HostToClientMessage, RoomState } from "@/types";
-import { isValidClientMessage } from "@/types";
+import { isValidClientMessage } from "@/typesWire";
 import { postRelayJsonWithTiming } from "../protocol";
 import { createRelayStreamController } from "../relayStream";
 import {

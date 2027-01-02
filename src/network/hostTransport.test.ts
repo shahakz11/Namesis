@@ -1,12 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { sanitizeRoomForPeer } from "@/engine/room";
 import { loadPlayerSession, savePlayerSession } from "@/network/storage/sessions";
-import {
-  type HostToClientMessage,
-  isValidRoomCode,
-  MAX_PLAYERS_PER_ROOM,
-  type PeerStatus,
-} from "@/types";
+import { type HostToClientMessage, MAX_PLAYERS_PER_ROOM, type PeerStatus } from "@/types";
+import { isValidRoomCode } from "@/typesValidators";
 import {
   flushMicrotasks,
   MockBroadcastChannelHub,

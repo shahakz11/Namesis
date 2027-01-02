@@ -13,14 +13,13 @@ import {
   getOwnRecordValue,
   isValidAvatarColor,
   isValidAvatarEmoji,
-  isValidRoomCode,
   MAX_PLAYERS_PER_ROOM,
   type PeerStatus,
   type PlayerAvatar,
   type ReactionBurst,
   type RoomState,
-  sanitizeRoomCode,
 } from "@/types";
+import { isValidRoomCode, sanitizeRoomCode } from "@/typesValidators";
 import { reactionsLoader } from "../loaders/componentLoaders";
 import { roomEngineLoader, scoringLoader } from "../loaders/engineLoaders";
 import {

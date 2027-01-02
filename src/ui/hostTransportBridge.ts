@@ -9,7 +9,7 @@ import {
   loadPlayerSession,
   savePlayerSession,
 } from "@/network/storage/sessions";
-import { createTransportDiagnosticBridge } from "@/telemetry/transportDiagnostics";
+import { createTransportDiagnosticBridge } from "@/network/transportDiagnostics";
 import {
   type AppRole,
   type AppScreen,

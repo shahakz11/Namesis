@@ -30,9 +30,9 @@ import {
   type RoomState,
   type RoundPhase,
   resolveGameCountry,
-  sanitizeRoomCode,
   type UiLocale,
 } from "@/types";
+import { sanitizeRoomCode } from "@/typesValidators";
 import type { ScreenRecoveryCardView } from "../components/screenRecoveryCard";
 import type { ConnectivityController } from "../connectivity";
 import type { ModalHandle } from "../exitConfirmDialog";

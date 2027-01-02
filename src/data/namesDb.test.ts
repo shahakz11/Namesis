@@ -16,14 +16,9 @@ import {
 import { loadCountryNamesDataset, loadNamesTable } from "@/data/namesLoader";
 import { isValidHebrewName } from "@/engine/normalize";
 import { createRoomState, sanitizeRoomForPeer } from "@/engine/room";
-import {
-  DEFAULT_GAME_SETTINGS,
-  isValidClientMessage,
-  isValidHostMessage,
-  isValidRoomCode,
-  isValidRoomState,
-  sanitizeRoomCode,
-} from "@/types";
+import { DEFAULT_GAME_SETTINGS } from "@/types";
+import { isValidRoomCode, isValidRoomState, sanitizeRoomCode } from "@/typesValidators";
+import { isValidClientMessage, isValidHostMessage } from "@/typesWire";
 
 describe("NAMES_DB & UNISEX_NAMES integrity", () => {
   it("contains the full official CBS 1949-2024 Israeli first-names dataset with positive integer counts", () => {

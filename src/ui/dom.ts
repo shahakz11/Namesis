@@ -10,7 +10,6 @@ import { getFocusableElements } from "./focusTrap";
 
 export { stopConfetti, triggerConfetti } from "./confetti";
 export { buttonLabelWithSrContext, isReducedMotion, syncSwitchButton } from "./domDeferred";
-export { mutateContainerPreservingFocus, replaceChildrenPreservingFocus } from "./domFocus";
 export { copyToClipboard, shareOrCopy } from "./domShare";
 
 export type DomChild = Node | string | number | null | undefined | false;

@@ -11,12 +11,6 @@
  *   unhandled boot/mount/runtime error occurs before idle hydration completes.
  */
 
-import type {
-  DiagnosticContext,
-  DiagnosticRecord,
-  DiagnosticTelemetryOptions,
-} from "@/telemetry/diagnostics";
-import type { ReportClientErrorInput } from "@/telemetry/errorReporter";
 import type { AppScreen, RoundPhase } from "@/types";
 import {
   MAX_TELEMETRY_MESSAGE_LENGTH,
@@ -39,22 +33,31 @@ import {
   setRumScreenPhase as setRumScreenPhaseState,
 } from "./rumState";
 import { collectKnownSensitiveStrings } from "./sensitiveValues";
+import {
+  attachDiagnosticsModule,
+  attachErrorReporterModule,
+  classifyErrorKind,
+  clearInlineClientErrorFingerprints,
+  type DiagnosticContext,
+  type DiagnosticRecord,
+  type DiagnosticTelemetryOptions,
+  type ErrorReporterBridgeHandler,
+  getDiagnosticsHandlers,
+  getErrorReporterHandler,
+  hasSentInlineClientErrorFingerprint,
+  markInlineClientErrorFingerprintSent,
+  onDiagnosticsModuleAttached,
+  onErrorReporterModuleAttached,
+  type ReportClientErrorInput,
+  resetTelemetryRegistryHandlers,
+} from "./telemetryRegistry";
 import { nowRelativeMs, sendTelemetryPayload } from "./transport";
+
+export { attachDiagnosticsModule, attachErrorReporterModule, classifyErrorKind };
 
 export const MAX_BOOT_TELEMETRY_QUEUE_SIZE = 20;
 export const MAX_FALLBACK_BEACONS_PER_SESSION = 10;
 const TELEMETRY_ENDPOINT = "/api/telemetry";
-
-interface DiagnosticsBridgeHandlers {
-  readonly reportDiagnostic: (
-    scope: string,
-    err: unknown,
-    context?: DiagnosticContext,
-  ) => DiagnosticRecord | null;
-  readonly initDiagnosticTelemetry: (options?: DiagnosticTelemetryOptions) => () => void;
-}
-
-type ErrorReporterBridgeHandler = (input: ReportClientErrorInput) => boolean;
 
 type BootTelemetryQueueEntry =
   | {
@@ -87,7 +90,6 @@ interface PendingDiagnosticTelemetryRegistration {
 
 const bootQueue: BootTelemetryQueueEntry[] = [];
 const pendingDiagnosticRegistrations = new Set<PendingDiagnosticTelemetryRegistration>();
-const fallbackSentFingerprints = new Set<string>();
 
 registerTelemetryBufferClearHook(() => {
   bootQueue.length = 0;
@@ -101,8 +103,6 @@ const defaultErrorReporterImporter = (): Promise<ErrorReporterModule> =>
   import("@/telemetry/errorReporter");
 
 let errorReporterImporter: () => Promise<ErrorReporterModule> = defaultErrorReporterImporter;
-let diagnosticsHandlers: DiagnosticsBridgeHandlers | null = null;
-let errorReporterHandler: ErrorReporterBridgeHandler | null = null;
 let rumHydrated = false;
 let errorReporterLoadPromise: Promise<void> | null = null;
 let diagnosticsLoadPromise: Promise<void> | null = null;
@@ -115,41 +115,6 @@ function safeReadStringProp(obj: Record<string, unknown>, key: string): string {
   } catch {
     // benign-catch: defensive property access on hostile or exotic thrown objects
     return "";
-  }
-}
-
-export function classifyErrorKind(err: unknown): string {
-  try {
-    const isErr = err instanceof Error;
-    const isObj = Boolean(err) && typeof err === "object";
-    const lowerName = (
-      isErr ? err.name : isObj ? safeReadStringProp(err as Record<string, unknown>, "name") : ""
-    ).toLowerCase();
-    const lowerMessage = (
-      isErr
-        ? err.message
-        : typeof err === "string"
-          ? err
-          : isObj
-            ? safeReadStringProp(err as Record<string, unknown>, "message")
-            : ""
-    ).toLowerCase();
-
-    if (lowerName === "aborterror" || lowerMessage.includes("abort")) return "abort";
-    if (lowerName === "timeouterror" || lowerMessage.includes("timeout")) return "timeout";
-    if (lowerName === "quotaexceedederror" || lowerMessage.includes("quota")) return "quota";
-    if (lowerName === "securityerror") return "security";
-    if (lowerName === "syntaxerror") return "syntax";
-    if (
-      /network|failed to fetch|offline|econnrefused|enotfound/.test(lowerMessage) ||
-      (lowerName === "typeerror" && /fetch|load failed/.test(lowerMessage))
-    ) {
-      return "network";
-    }
-    return lowerName === "typeerror" ? "type" : "unknown";
-  } catch {
-    // benign-catch: error classification must never throw
-    return "unknown";
   }
 }
 
@@ -281,11 +246,11 @@ function sendInlineClientErrorBeacon(input: ReportClientErrorInput): boolean {
     const phase = resolveFallbackPhase(input.phase);
 
     const fingerprint = `${input.kind}|${name}|${message}|${phase}`;
-    if (fallbackSentFingerprints.has(fingerprint)) {
+    if (hasSentInlineClientErrorFingerprint(fingerprint)) {
       return false;
     }
 
-    fallbackSentFingerprints.add(fingerprint);
+    markInlineClientErrorFingerprintSent(fingerprint);
     fallbackBeaconCount += 1;
 
     const payload: TelemetryPayloadBase<TelemetryClientErrorKind> = {
@@ -310,7 +275,7 @@ function sendInlineClientErrorBeacon(input: ReportClientErrorInput): boolean {
 }
 
 export function loadErrorReporterModule(): Promise<void> {
-  if (errorReporterHandler) {
+  if (getErrorReporterHandler()) {
     return Promise.resolve();
   }
   if (!errorReporterLoadPromise) {
@@ -334,7 +299,7 @@ export function loadErrorReporterModule(): Promise<void> {
 }
 
 export function loadDiagnosticsModule(): Promise<void> {
-  if (diagnosticsHandlers) {
+  if (getDiagnosticsHandlers()) {
     return Promise.resolve();
   }
   if (!diagnosticsLoadPromise) {
@@ -362,15 +327,12 @@ export function reportDiagnostic(
   err: unknown,
   context?: DiagnosticContext,
 ): DiagnosticRecord | null {
-  if (diagnosticsHandlers) {
-    return diagnosticsHandlers.reportDiagnostic(scope, err, context);
+  const handlers = getDiagnosticsHandlers();
+  if (handlers) {
+    return handlers.reportDiagnostic(scope, err, context);
   }
   enqueueBootTelemetry({ kind: "diagnostic", scope, err, context });
   return null;
-}
-
-export function hasSentInlineClientErrorFingerprint(fingerprint: string): boolean {
-  return fallbackSentFingerprints.has(fingerprint);
 }
 
 function shouldSendInlineClientError(input: ReportClientErrorInput): boolean {
@@ -383,8 +345,9 @@ function shouldSendInlineClientError(input: ReportClientErrorInput): boolean {
 }
 
 export function reportClientError(input: ReportClientErrorInput): boolean {
-  if (errorReporterHandler) {
-    return errorReporterHandler(input);
+  const handler = getErrorReporterHandler();
+  if (handler) {
+    return handler(input);
   }
   if (shouldSendInlineClientError(input)) {
     return sendInlineClientErrorBeacon(input);
@@ -410,8 +373,9 @@ export function recordChunkLoad(chunk: string, durationMs: number, outcome: "ok"
 }
 
 export function initDiagnosticTelemetryDeferred(options?: DiagnosticTelemetryOptions): () => void {
-  if (diagnosticsHandlers) {
-    return diagnosticsHandlers.initDiagnosticTelemetry(options);
+  const handlers = getDiagnosticsHandlers();
+  if (handlers) {
+    return handlers.initDiagnosticTelemetry(options);
   }
   const entry: PendingDiagnosticTelemetryRegistration = {
     options,
@@ -430,9 +394,7 @@ export function initDiagnosticTelemetryDeferred(options?: DiagnosticTelemetryOpt
   };
 }
 
-export function attachDiagnosticsModule(handlers: DiagnosticsBridgeHandlers): void {
-  diagnosticsHandlers = handlers;
-
+onDiagnosticsModuleAttached((handlers) => {
   // Activate pending production diagnostic telemetry sinks BEFORE flushing
   // buffered boot diagnostics so early failures are delivered cleanly.
   for (const reg of Array.from(pendingDiagnosticRegistrations)) {
@@ -452,11 +414,9 @@ export function attachDiagnosticsModule(handlers: DiagnosticsBridgeHandlers): vo
       // benign-catch: flushing buffered diagnostics must never throw
     }
   }
-}
+});
 
-export function attachErrorReporterModule(handler: ErrorReporterBridgeHandler): void {
-  errorReporterHandler = handler;
-
+onErrorReporterModuleAttached((handler) => {
   for (const item of drainBootQueueByKinds("error")) {
     try {
       handler(item.input);
@@ -464,7 +424,7 @@ export function attachErrorReporterModule(handler: ErrorReporterBridgeHandler): 
       // benign-catch: flushing buffered client errors must never throw
     }
   }
-}
+});
 
 function restoreRumScreenPhase(phase: RumScreenPhase): void {
   if (phase === "home") {
@@ -512,15 +472,14 @@ export function __setErrorReporterImporterForTests(
 export function __resetTelemetryBridgeForTests(options: { keepHandlers?: boolean } = {}): void {
   bootQueue.length = 0;
   pendingDiagnosticRegistrations.clear();
-  fallbackSentFingerprints.clear();
+  clearInlineClientErrorFingerprints();
   fallbackBeaconCount = 0;
   errorReporterImporter = defaultErrorReporterImporter;
   rumHydrated = false;
   errorReporterLoadPromise = null;
   diagnosticsLoadPromise = null;
   if (!options.keepHandlers) {
-    diagnosticsHandlers = null;
-    errorReporterHandler = null;
+    resetTelemetryRegistryHandlers();
   }
 }
 

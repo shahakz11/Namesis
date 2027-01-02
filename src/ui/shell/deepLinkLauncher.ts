@@ -20,8 +20,8 @@ import {
   type GameCountry,
   isValidReconnectToken,
   type SoloChallengeDeepLink,
-  sanitizeRoomCode,
 } from "@/types";
+import { sanitizeRoomCode } from "@/typesValidators";
 import {
   dailyChallengeBannerLoader,
   importedPresetBannerLoader,

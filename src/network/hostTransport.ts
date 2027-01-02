@@ -9,7 +9,8 @@ import type {
   RoomState,
   SanitizedRoomState,
 } from "@/types";
-import { generateRoomCode, isValidHostMessage, isValidRoomCode, sanitizeRoomCode } from "@/types";
+import { generateRoomCode, isValidRoomCode, sanitizeRoomCode } from "@/typesValidators";
+import { isValidHostMessage } from "@/typesWire";
 import { createHostLocalChannel } from "./hostLocalChannel";
 import {
   createHostMessageRouter,

@@ -11,10 +11,6 @@
  * - Never throws, blocks rendering, or delays recovery UI.
  */
 
-import {
-  attachErrorReporterModule,
-  hasSentInlineClientErrorFingerprint,
-} from "@/telemetry/bootBridge";
 import { isBrowserOffline, nowRelativeMs, sendTelemetryPayload } from "@/telemetry/transport";
 import {
   MAX_TELEMETRY_MESSAGE_LENGTH,
@@ -31,22 +27,16 @@ import {
 import { isTelemetryAllowed } from "./privacy";
 import { getRumScreenPhase, getTelemetrySessionId } from "./rumState";
 import { collectKnownSensitiveStrings } from "./sensitiveValues";
+import {
+  attachErrorReporterModule,
+  hasSentInlineClientErrorFingerprint,
+  type ReportClientErrorInput,
+} from "./telemetryRegistry";
 
 export type { TelemetryAppPhase, TelemetryClientErrorKind as TelemetryErrorKind };
 export { collectKnownSensitiveStrings };
 
 type ClientErrorTelemetryPayload = TelemetryPayloadBase<TelemetryClientErrorKind>;
-
-export interface ReportClientErrorInput {
-  readonly kind: TelemetryClientErrorKind;
-  readonly error?: unknown;
-  readonly message?: string;
-  readonly filename?: string;
-  readonly phase?: TelemetryAppPhase;
-  readonly release?: string;
-  readonly endpoint?: string;
-  readonly extraSensitiveValues?: readonly string[];
-}
 
 export const TELEMETRY_ENDPOINT = "/api/telemetry";
 export const MAX_TELEMETRY_EVENTS_PER_SESSION = 15;

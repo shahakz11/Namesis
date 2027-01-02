@@ -1180,7 +1180,7 @@ export default defineConfig({
             sideEffects: false,
           },
           {
-            test: /(?:src[\\/]types|shared[\\/](?:countries|client(?:Message|Primitives)))\.ts$/,
+            test: /(?:src[\\/]types(?:Validators)?|shared[\\/](?:countries|client(?:Message|Primitives)))\.ts$/,
             sideEffects: false,
           },
           {
@@ -1194,7 +1194,12 @@ export default defineConfig({
           groups: [
             {
               name: "types",
-              test: /(?:src[\\/]types|shared[\\/](?:countries|clientPrimitives)|src[\\/]data[\\/]countryBootMeta|src[\\/]engine[\\/]activeConstraintIds)\.ts$/,
+              test: /(?:src[\\/]types(?:Validators)?|shared[\\/](?:countries|clientPrimitives)|src[\\/]data[\\/]countryBootMeta|src[\\/]engine[\\/]activeConstraintIds)\.ts$/,
+              includeDependenciesRecursively: false,
+            },
+            {
+              name: "bootBridge",
+              test: /(?:src[\\/]telemetry[\\/](?:bootBridge|telemetryRegistry|transport|privacy|rumState|sensitiveValues)|shared[\\/]telemetry)\.ts$|vite[\\/]preload-helper\.js$/,
               includeDependenciesRecursively: false,
             },
             {
