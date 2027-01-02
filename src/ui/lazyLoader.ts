@@ -138,7 +138,7 @@ export function createLazyModuleLoader<T>(
 
 export function runDeferredModule<T>(
   loader: LazyModuleLoader<T>,
-  onLoaded: (mod: T, isAsync: boolean) => void,
+  onLoaded: (mod: T, isAsync: boolean) => unknown,
   onError: (err?: unknown) => void,
 ): void {
   const needsDeferredEn =
@@ -147,7 +147,16 @@ export function runDeferredModule<T>(
     Boolean(loader.requiresDeferredHe) && getLocale() === "he" && !isDeferredHebrewCatalogLoaded();
   const loaded = loader.get();
   if (loaded && !needsDeferredEn && !needsDeferredHe) {
-    onLoaded(loaded, false);
+    let result: unknown;
+    try {
+      result = onLoaded(loaded, false);
+    } catch (err) {
+      onError(err);
+      return;
+    }
+    if (typeof (result as PromiseLike<unknown> | null | undefined)?.then === "function") {
+      void Promise.resolve(result).then(undefined, onError);
+    }
     return;
   }
   void loader

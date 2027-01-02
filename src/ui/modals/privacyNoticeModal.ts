@@ -12,6 +12,7 @@ import {
   saveTelemetryOptOutPreference,
 } from "@/network/storage/preferences";
 import { clearTelemetryBuffers, isBrowserPrivacySignalEnabled } from "@/telemetry/privacy";
+import { isolateLtrTokens } from "../bidi";
 import { el, icon } from "../dom";
 import type { ModalHandle } from "../exitConfirmDialog";
 import { createAccessibleDialog } from "./dialog";
@@ -258,7 +259,7 @@ export function openPrivacyNoticeModal(
         className:
           "px-3.5 pb-3 pt-2 space-y-1.5 text-xs text-slate-300 leading-relaxed border-t border-slate-700/50 list-disc ps-7",
       },
-      ...techDetailItems.map((item) => el("li", { text: item })),
+      ...techDetailItems.map((item) => el("li", {}, ...isolateLtrTokens(item))),
     ),
   );
 
