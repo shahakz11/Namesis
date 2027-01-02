@@ -166,8 +166,70 @@ test.describe("Narrow viewport (320x568) reflow — WCAG 2.2 SC 1.4.10", () => {
       await page.locator("#btn-audio-popover-close").click();
       await expect(audioPopover).toBeHidden();
 
-      // 3. Host Lobby -> Custom Rules Drawer: preset action row wraps without clipping
+      // 3. Host Lobby -> Reaction Tray: all 6 buttons fit inside pill border at 320px with >=44x44px targets
       await page.locator("#btn-create-room").click();
+      const hostPlaysToggle = page.locator("#btn-toggle-host-plays");
+      await expect(hostPlaysToggle).toBeVisible();
+      await hostPlaysToggle.click();
+
+      const reactionTray = page.locator("#lobby-reaction-tray");
+      await expect(reactionTray).toBeVisible();
+      await reactionTray.scrollIntoViewIfNeeded();
+      await assertNoHorizontalOverflow(page, `Host Lobby Reaction Tray (${locale})`);
+
+      const trayMetrics = await reactionTray.evaluate((el) => {
+        const trayRect = el.getBoundingClientRect();
+        const style = window.getComputedStyle(el);
+        const borderLeft = Number.parseFloat(style.borderLeftWidth) || 0;
+        const borderRight = Number.parseFloat(style.borderRightWidth) || 0;
+        const buttons = Array.from(el.querySelectorAll("button")).map((btn, index) => {
+          const rect = btn.getBoundingClientRect();
+          return {
+            index,
+            left: rect.left,
+            right: rect.right,
+            top: rect.top,
+            bottom: rect.bottom,
+            width: rect.width,
+            height: rect.height,
+          };
+        });
+        return {
+          clientWidth: el.clientWidth,
+          scrollWidth: el.scrollWidth,
+          innerLeft: trayRect.left + borderLeft,
+          innerRight: trayRect.right - borderRight,
+          innerTop: trayRect.top,
+          innerBottom: trayRect.bottom,
+          buttons,
+        };
+      });
+
+      expect(
+        trayMetrics.scrollWidth,
+        `Host Lobby Reaction Tray (${locale}): expected scrollWidth (${trayMetrics.scrollWidth}) <= clientWidth (${trayMetrics.clientWidth})`,
+      ).toBeLessThanOrEqual(trayMetrics.clientWidth);
+      expect(trayMetrics.buttons).toHaveLength(6);
+      for (const btn of trayMetrics.buttons) {
+        expect(
+          btn.left,
+          `Host Lobby Reaction Tray (${locale}) button[${btn.index}]: left (${btn.left}) should stay inside pill innerLeft (${trayMetrics.innerLeft})`,
+        ).toBeGreaterThanOrEqual(trayMetrics.innerLeft - 0.5);
+        expect(
+          btn.right,
+          `Host Lobby Reaction Tray (${locale}) button[${btn.index}]: right (${btn.right}) should stay inside pill innerRight (${trayMetrics.innerRight})`,
+        ).toBeLessThanOrEqual(trayMetrics.innerRight + 0.5);
+        expect(
+          btn.width,
+          `Host Lobby Reaction Tray (${locale}) button[${btn.index}]: width (${btn.width}) should be >= ${MIN_TOUCH_TARGET_PX}px`,
+        ).toBeGreaterThanOrEqual(MIN_TOUCH_TARGET_PX);
+        expect(
+          btn.height,
+          `Host Lobby Reaction Tray (${locale}) button[${btn.index}]: height (${btn.height}) should be >= ${MIN_TOUCH_TARGET_PX}px`,
+        ).toBeGreaterThanOrEqual(MIN_TOUCH_TARGET_PX);
+      }
+
+      // 4. Host Lobby -> Custom Rules Drawer: preset action row wraps without clipping
       const customModeBtn = page.locator('[data-constraint-mode="custom"]');
       await expect(customModeBtn).toBeVisible();
       await customModeBtn.click();

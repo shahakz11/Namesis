@@ -806,7 +806,7 @@ describe("Name Explorer modal", () => {
     expect(searchInput?.getAttribute("inputmode")).toBe("search");
     expect(searchInput?.getAttribute("enterkeyhint")).toBe("search");
     expect(searchInput?.className).toContain("ps-10");
-    expect(searchInput?.className).toContain("pe-11");
+    expect(searchInput?.className).toContain("pe-12");
 
     expect(clearBtn?.className).toContain("end-1");
     expect(clearBtn?.className).toContain("min-h-[44px]");
@@ -852,6 +852,103 @@ describe("Name Explorer modal", () => {
     expect(heClearBtn?.getAttribute("aria-label")).toBe(t("modals.explorer.clearSearchAria"));
     expect(heClearBtn?.getAttribute("aria-label")).toBe("ניקוי חיפוש");
     heHandle.close();
+  });
+
+  it("syncs search input wrapper dir (without lang) across empty state, cross-script typing, clear, country switch, and initialName", async () => {
+    // 1. EN UI + IL dataset: empty -> ltr, typing Hebrew -> rtl, clear -> ltr
+    await setLocale("en");
+    const enIlHandle = openNameExplorerModal(root, {
+      country: "IL",
+      loadDatabase: async (country) => MOCK_DBS[country],
+      insightsLoader: async () => null,
+    });
+    const enIlInput = enIlHandle.element.querySelector<HTMLInputElement>(
+      "#inp-name-explorer-search",
+    )!;
+    const enIlWrapper = enIlInput.parentElement!;
+    const enIlClear = enIlHandle.element.querySelector<HTMLButtonElement>(
+      "#btn-name-explorer-clear",
+    )!;
+
+    expect(enIlInput.getAttribute("dir")).toBe("ltr");
+    expect(enIlWrapper.getAttribute("dir")).toBe("ltr");
+    expect(enIlWrapper.getAttribute("lang")).toBeNull();
+
+    enIlInput.value = "נועם";
+    enIlInput.dispatchEvent(new Event("input", { bubbles: true }));
+    expect(enIlInput.getAttribute("dir")).toBe("rtl");
+    expect(enIlInput.getAttribute("lang")).toBe("he");
+    expect(enIlWrapper.getAttribute("dir")).toBe("rtl");
+    expect(enIlWrapper.getAttribute("lang")).toBeNull();
+
+    enIlClear.click();
+    expect(enIlInput.value).toBe("");
+    expect(enIlInput.getAttribute("dir")).toBe("ltr");
+    expect(enIlWrapper.getAttribute("dir")).toBe("ltr");
+    expect(enIlWrapper.getAttribute("lang")).toBeNull();
+    enIlHandle.close();
+
+    // 2. HE UI + US dataset: empty -> rtl, typing Latin -> ltr, switching country to IL -> rtl, clearing -> rtl
+    await setLocale("he");
+    const heUsHandle = openNameExplorerModal(root, {
+      country: "US",
+      loadDatabase: async (country) => MOCK_DBS[country],
+      insightsLoader: async () => null,
+    });
+    await flushMicrotasks();
+
+    const heUsInput = heUsHandle.element.querySelector<HTMLInputElement>(
+      "#inp-name-explorer-search",
+    )!;
+    const heUsWrapper = heUsInput.parentElement!;
+    expect(heUsInput.getAttribute("dir")).toBe("rtl");
+    expect(heUsWrapper.getAttribute("dir")).toBe("rtl");
+    expect(heUsWrapper.getAttribute("lang")).toBeNull();
+
+    heUsInput.value = "Noah";
+    heUsInput.dispatchEvent(new Event("input", { bubbles: true }));
+    expect(heUsInput.getAttribute("dir")).toBe("ltr");
+    expect(heUsInput.getAttribute("lang")).toBe("en");
+    expect(heUsWrapper.getAttribute("dir")).toBe("ltr");
+    expect(heUsWrapper.getAttribute("lang")).toBeNull();
+
+    // Switching country to IL carries query and flips wrapper back to rtl
+    heUsHandle.element
+      .querySelector<HTMLButtonElement>("#btn-name-explorer-country-trigger")
+      ?.click();
+    heUsHandle.element.querySelector<HTMLButtonElement>("#btn-name-explorer-country-IL")?.click();
+    await flushMicrotasks();
+    expect(heUsInput.getAttribute("dir")).toBe("rtl");
+    expect(heUsWrapper.getAttribute("dir")).toBe("rtl");
+    expect(heUsWrapper.getAttribute("lang")).toBeNull();
+
+    // Clearing via input event keeps wrapper in HE UI rtl even after switching back to US
+    heUsInput.value = "";
+    heUsInput.dispatchEvent(new Event("input", { bubbles: true }));
+    heUsHandle.element
+      .querySelector<HTMLButtonElement>("#btn-name-explorer-country-trigger")
+      ?.click();
+    heUsHandle.element.querySelector<HTMLButtonElement>("#btn-name-explorer-country-US")?.click();
+    await flushMicrotasks();
+    expect(heUsInput.getAttribute("dir")).toBe("rtl");
+    expect(heUsWrapper.getAttribute("dir")).toBe("rtl");
+    expect(heUsWrapper.getAttribute("lang")).toBeNull();
+    heUsHandle.close();
+
+    // 3. Pre-populated initialName opens with wrapper synced immediately on mount
+    const preloadedHeUs = openNameExplorerModal(root, {
+      country: "US",
+      initialName: "Noah",
+      loadDatabase: async (country) => MOCK_DBS[country],
+      insightsLoader: async () => null,
+    });
+    const preloadedInput = preloadedHeUs.element.querySelector<HTMLInputElement>(
+      "#inp-name-explorer-search",
+    )!;
+    expect(preloadedInput.getAttribute("dir")).toBe("ltr");
+    expect(preloadedInput.parentElement?.getAttribute("dir")).toBe("ltr");
+    expect(preloadedInput.parentElement?.getAttribute("lang")).toBeNull();
+    preloadedHeUs.close();
   });
 
   it("hides stale insights card on zero-match query, renders compact empty-state card with Clear search and Surprise me, and closes on Escape with typed text", async () => {
