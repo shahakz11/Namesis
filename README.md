@@ -90,6 +90,8 @@ All scripts defined in `package.json`:
 | `build:deploy` | `npm run build:deploy` | Run full unit tests (`npm test`) followed by `npm run build` (used by Cloud Run & Vercel) |
 | `start` | `npm start` | Start the compiled Node.js production server (`node dist-server/server/index.js`) |
 | `smoke:server` | `npm run smoke:server` | Boot the compiled server on an ephemeral port and verify `/api/health`, `/api/ready`, and `HEAD /` (`scripts/smoke-check-server.mjs`) |
+| `load:relay` | `npm run load:relay` | Run the fast CI relay load, SSE fan-out, TCP backpressure eviction, rate-limit, and room-churn check (`scripts/load-check-relay.mjs --mode ci`) |
+| `soak:relay` | `npm run soak:relay` | Run an extended room-churn soak check polling `/api/ready` for clean room teardown and bounded memory (`scripts/load-check-relay.mjs --mode soak`) |
 | `preview` | `npm run preview` | Preview the static production build locally with Vite |
 | `test` | `npm test` | Run the Vitest unit test suite once (`vitest run`) |
 | `test:coverage` | `npm run test:coverage` | Run Vitest with V8 coverage reporting and baseline threshold enforcement (`vitest run --coverage`) |

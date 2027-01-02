@@ -13,6 +13,8 @@
     "build:deploy": "npm test && npm run build",
     "start": "node dist-server/server/index.js",
     "smoke:server": "node scripts/smoke-check-server.mjs",
+    "load:relay": "node scripts/load-check-relay.mjs --mode ci",
+    "soak:relay": "node scripts/load-check-relay.mjs --mode soak",
     "preview": "vite preview",
     "test": "vitest run",
     "test:coverage": "vitest run --coverage",
