@@ -37,27 +37,39 @@ export function createDailyRolloverController(
     intervalMs = 1_000,
   } = options;
 
-  let disposed = false;
-  let rolledOver = false;
+  let stopped = false;
   let intervalId: number | null = null;
   let visibilityAttached = false;
+  const hasWindow = typeof window !== "undefined";
+  const hasDocument = typeof document !== "undefined";
+  const isHidden = (): boolean => hasDocument && document.visibilityState === "hidden";
 
-  const cleanup = (): void => {
-    if (intervalId !== null && typeof window !== "undefined") {
+  const stopInterval = (): void => {
+    if (intervalId !== null && hasWindow) {
       window.clearInterval(intervalId);
       intervalId = null;
     }
-    if (visibilityAttached && typeof document !== "undefined") {
+  };
+
+  const startInterval = (): void => {
+    if (!stopped && intervalId === null && hasWindow && !isHidden()) {
+      intervalId = window.setInterval(evaluate, intervalMs);
+    }
+  };
+
+  const cleanup = (): void => {
+    stopInterval();
+    if (visibilityAttached && hasDocument) {
       document.removeEventListener("visibilitychange", handleVisibilityChange);
       visibilityAttached = false;
     }
   };
 
   const evaluate = (): void => {
-    if (disposed || rolledOver) return;
+    if (stopped) return;
     const currentDateKey = getDailyDateKey(undefined, country);
     if (currentDateKey !== renderedDateKey) {
-      rolledOver = true;
+      stopped = true;
       cleanup();
       onRollover(currentDateKey);
       return;
@@ -67,24 +79,25 @@ export function createDailyRolloverController(
   };
 
   function handleVisibilityChange(): void {
-    if (typeof document !== "undefined" && document.visibilityState === "hidden") {
+    if (stopped) return;
+    if (isHidden()) {
+      stopInterval();
       return;
     }
     evaluate();
+    startInterval();
   }
 
-  if (typeof window !== "undefined") {
-    intervalId = window.setInterval(evaluate, intervalMs);
-  }
-  if (typeof document !== "undefined") {
+  startInterval();
+  if (hasDocument) {
     document.addEventListener("visibilitychange", handleVisibilityChange);
     visibilityAttached = true;
   }
 
   return {
     dispose: () => {
-      if (disposed) return;
-      disposed = true;
+      if (stopped) return;
+      stopped = true;
       cleanup();
     },
   };

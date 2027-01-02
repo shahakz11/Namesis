@@ -1,5 +1,13 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { loadClientStreamCatchUp, loadHostStreamCatchUp, RoomApiResult } from "./room.js";
+import type { RoomEvent } from "./roomEventBus.js";
+
+interface SseCapacityRegistryLike {
+  readonly maxPerIpStreams: number;
+  checkCapacity(ipKey: string): "ok" | "global_limit" | "per_ip_limit";
+  getIpStreamCount(ipKey: string): number;
+  recordRejection(reason: "global_limit" | "per_ip_limit" | "draining"): void;
+}
 
 export const DEFAULT_SSE_MAX_BUFFERED_BYTES = 64 * 1024;
 const DEFAULT_SSE_MAX_GLOBAL_STREAMS = 200;
@@ -176,6 +184,126 @@ export function recordPresenceTimestamps(
     if (existing === undefined || lastSeen > existing) {
       lastSeenBySender.set(senderId, lastSeen);
     }
+  }
+}
+
+export function checkSseRegistryCapacity(
+  registry: SseCapacityRegistryLike | undefined,
+  clientIp: string,
+  existingIpKey: string | null,
+): RoomApiResult | null {
+  if (!registry) return null;
+  const reject = (
+    reason: "global_limit" | "per_ip_limit",
+    status: number,
+    error: string,
+  ): RoomApiResult => {
+    registry.recordRejection(reason);
+    return { status, headers: { "Retry-After": "5" }, body: { ok: false, error } };
+  };
+  const capacity = registry.checkCapacity(clientIp);
+  if (capacity === "global_limit") {
+    if (existingIpKey === null) {
+      return reject("global_limit", 503, "SSE_CAPACITY_EXCEEDED");
+    }
+    if (
+      existingIpKey !== clientIp &&
+      registry.getIpStreamCount(clientIp) >= registry.maxPerIpStreams
+    ) {
+      return reject("per_ip_limit", 429, "SSE_TOO_MANY_STREAMS");
+    }
+    return null;
+  }
+  if (capacity === "per_ip_limit" && (existingIpKey === null || existingIpKey !== clientIp)) {
+    return reject("per_ip_limit", 429, "SSE_TOO_MANY_STREAMS");
+  }
+  return null;
+}
+
+export function sendDrainingSseError(
+  registry: Pick<SseCapacityRegistryLike, "recordRejection"> | undefined,
+  res: ServerResponse,
+  requestId: string,
+  applySecurityHeaders: (res: ServerResponse) => void,
+  recordRejection: boolean,
+): void {
+  if (recordRejection) {
+    registry?.recordRejection("draining");
+  }
+  sendJsonError(
+    res,
+    requestId,
+    {
+      status: 503,
+      headers: { "Retry-After": "2" },
+      body: { ok: false, error: "SERVER_DRAINING" },
+    },
+    applySecurityHeaders,
+  );
+}
+
+export function dispatchHostRoomEvent(
+  event: RoomEvent,
+  context: {
+    readonly streamId: string;
+    readonly isClosed: () => boolean;
+    readonly cursors: { lastInboxSeq: number };
+    readonly lastSeenBySender: Map<string, number>;
+    readonly writeRaw: (chunk: string) => boolean;
+    readonly closeStream: () => void;
+  },
+): void {
+  if (context.isClosed()) return;
+  switch (event.type) {
+    case "inbox_message": {
+      if (event.message.seq <= context.cursors.lastInboxSeq) return;
+      context.cursors.lastInboxSeq = event.message.seq;
+      recordPresenceTimestamps(context.lastSeenBySender, event.presence);
+      context.writeRaw(
+        formatSseFrame("inbox", {
+          messages: [event.message],
+          ...(event.presence ? { presence: event.presence } : {}),
+        }),
+      );
+      return;
+    }
+    case "presence": {
+      const previousLastSeen = context.lastSeenBySender.get(event.senderId);
+      if (previousLastSeen !== undefined && event.lastSeen <= previousLastSeen) return;
+      context.lastSeenBySender.set(event.senderId, event.lastSeen);
+      context.writeRaw(
+        formatSseFrame("presence", { presence: { [event.senderId]: event.lastSeen } }),
+      );
+      return;
+    }
+    case "host_handoff": {
+      context.writeRaw(
+        formatSseFrame("host_superseded", {
+          error: "HOST_SUPERSEDED",
+          hostEpoch: event.hostEpoch,
+        }),
+      );
+      context.closeStream();
+      return;
+    }
+    case "room_closed": {
+      context.writeRaw(
+        formatSseFrame("room_closed", {
+          closed: true,
+          error: "ROOM_NOT_FOUND",
+        }),
+      );
+      context.closeStream();
+      return;
+    }
+    case "stream_superseded": {
+      if (event.role === "host" && event.streamId !== context.streamId) {
+        context.closeStream();
+      }
+      return;
+    }
+    default:
+      return;
   }
 }
 

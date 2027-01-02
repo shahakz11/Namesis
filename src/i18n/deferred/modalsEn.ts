@@ -267,6 +267,18 @@ export const deferredModalsEn = {
   "modals.explorer.noMatchesHint":
     "Try a different spelling, clear your search, or explore a random name.",
   "modals.explorer.selectedAnnouncement": "Loading insights for {name}",
+  "modals.explorer.queryPersistHint": "Query stays active when switching countries",
+  "modals.explorer.compareChipBarAria": "Compared names",
+  "modals.explorer.compareAddBtn": "+ Compare name",
+  "modals.explorer.compareCancelBtn": "Cancel compare",
+  "modals.explorer.compareMaxReached": "Up to 3 names can be compared",
+  "modals.explorer.compareSearchPlaceholder": "Search a name to add to comparison...",
+  "modals.explorer.compareRemoveAria": "Remove {name} from comparison",
+  "modals.explorer.compareAddedAnnouncement": "Added {name} to comparison ({count} of 3)",
+  "modals.explorer.compareRemovedAnnouncement": "Removed {name} from comparison",
+  "modals.explorer.compareAlreadyAdded": "{name} is already in the comparison",
+  "modals.explorer.compareModeAnnouncement":
+    "Add-to-comparison mode active. Search or pick a suggestion to add.",
   "modals.daily.inspectNameHint": "View name insights in Name Explorer",
 
   // Privacy & Data Notice modal

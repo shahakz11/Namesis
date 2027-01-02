@@ -10,6 +10,7 @@ import {
   type BroadcastProjectionTarget,
   buildBroadcastRoomSyncSnapshot,
   claimHostPromotionForStream,
+  consumeRoomStreamOpenRateLimit,
   loadClientStreamCatchUp,
   loadHostStreamCatchUp,
   MAX_SENDERS_PER_ROOM,
@@ -24,15 +25,18 @@ import {
   type RoomEventBus,
 } from "./roomEventBus.js";
 import {
+  checkSseRegistryCapacity,
   configureSseSocket,
   createSseBackpressureGuard,
   DEFAULT_SSE_MAX_BUFFERED_BYTES,
   destroySseResponse,
+  dispatchHostRoomEvent,
   endSseResponse,
   formatSseFrame,
   normalizeMaxBufferedBytes,
   openSseResponse,
   recordPresenceTimestamps,
+  sendDrainingSseError,
   sendJsonError,
   sendRoomNotFoundError,
   sendStreamUnavailableError,
@@ -173,57 +177,18 @@ export class RoomStreamManager {
     this.cleanupSlotIfEmpty(stream.code);
   }
 
-  private checkStreamCapacity(
-    clientIp: string,
-    existingStream: ActiveRoomStream | null,
-  ): RoomApiResult | null {
-    const registry = this.sseStreamRegistry;
-    if (!registry) return null;
-    const reject = (
-      reason: "global_limit" | "per_ip_limit",
-      status: number,
-      error: string,
-    ): RoomApiResult => {
-      registry.recordRejection(reason);
-      return { status, headers: { "Retry-After": "5" }, body: { ok: false, error } };
-    };
-    const capacity = registry.checkCapacity(clientIp);
-    if (capacity === "global_limit") {
-      if (!existingStream) {
-        return reject("global_limit", 503, "SSE_CAPACITY_EXCEEDED");
-      }
-      if (
-        existingStream.ipKey !== clientIp &&
-        registry.getIpStreamCount(clientIp) >= registry.maxPerIpStreams
-      ) {
-        return reject("per_ip_limit", 429, "SSE_TOO_MANY_STREAMS");
-      }
-      return null;
-    }
-    if (capacity === "per_ip_limit" && (!existingStream || existingStream.ipKey !== clientIp)) {
-      return reject("per_ip_limit", 429, "SSE_TOO_MANY_STREAMS");
-    }
-    return null;
-  }
-
   private sendDrainingError(
     res: ServerResponse,
     requestId: string,
     applySecurityHeaders: (res: ServerResponse) => void,
     recordRejection: boolean,
   ): void {
-    if (recordRejection) {
-      this.sseStreamRegistry?.recordRejection("draining");
-    }
-    sendJsonError(
+    sendDrainingSseError(
+      this.sseStreamRegistry,
       res,
       requestId,
-      {
-        status: 503,
-        headers: { "Retry-After": "2" },
-        body: { ok: false, error: "SERVER_DRAINING" },
-      },
       applySecurityHeaders,
+      recordRejection,
     );
   }
 
@@ -388,6 +353,126 @@ export class RoomStreamManager {
     };
   }
 
+  private checkSessionStreamCapacity(
+    session: AuthenticatedHostStreamSession | AuthenticatedClientStreamSession,
+    clientIp: string,
+  ): RoomApiResult | null {
+    const existingSlot = this.rooms.get(session.code);
+    const existingStream =
+      session.role === "host"
+        ? (existingSlot?.host ?? null)
+        : (existingSlot?.clients.get(session.senderId) ?? null);
+
+    const capacityRejection = checkSseRegistryCapacity(
+      this.sseStreamRegistry,
+      clientIp,
+      existingStream?.ipKey ?? null,
+    );
+    if (capacityRejection) {
+      return capacityRejection;
+    }
+
+    if (
+      session.role === "client" &&
+      existingSlot !== undefined &&
+      !existingSlot.clients.has(session.senderId) &&
+      existingSlot.clients.size >= this.maxClientsPerRoom
+    ) {
+      return { status: 429, headers: {}, body: { ok: false, error: "STREAM_LIMIT_REACHED" } };
+    }
+    return null;
+  }
+
+  private async subscribeAndActivateStream(params: {
+    readonly res: ServerResponse;
+    readonly session: AuthenticatedHostStreamSession | AuthenticatedClientStreamSession;
+    readonly requestId: string;
+    readonly clientIp: string;
+    readonly isDraining: () => boolean;
+    readonly applySecurityHeaders: (res: ServerResponse) => void;
+    readonly runtime: ReturnType<RoomStreamManager["createStreamRuntime"]>;
+    readonly isBuffering: () => boolean;
+    readonly bufferedEvents: RoomEvent[];
+    readonly dispatchEvent: (event: RoomEvent) => void;
+  }): Promise<boolean> {
+    const {
+      res,
+      session,
+      requestId,
+      clientIp,
+      isDraining,
+      applySecurityHeaders,
+      runtime,
+      isBuffering,
+      bufferedEvents,
+      dispatchEvent,
+    } = params;
+    let activated = false;
+
+    // Subscribe BEFORE awaiting rate limit & reading catch-up state so no events are missed
+    const eventBus = this.getEventBus();
+    runtime.setUnsubscribe(
+      eventBus.subscribe(session.code, (event) => {
+        if (runtime.isClosed()) return;
+        if (event.type === "stream_superseded") {
+          if (activated) {
+            dispatchEvent(event);
+          }
+          return;
+        }
+        if (isBuffering()) {
+          bufferedEvents.push(event);
+          return;
+        }
+        dispatchEvent(event);
+      }),
+    );
+
+    let streamRateLimitResponse: RoomApiResult | null;
+    try {
+      [streamRateLimitResponse] = await Promise.all([
+        consumeRoomStreamOpenRateLimit(session, clientIp),
+        typeof eventBus.waitForSubscription === "function"
+          ? eventBus.waitForSubscription(session.code)
+          : Promise.resolve(),
+      ]);
+    } catch (err) {
+      logRelayDiagnostic("server.room_stream.open_failed", err, {
+        level: "warn",
+        roomHash: hashRelayIdentifier("room", session.code),
+        failureStage: session.role === "host" ? "host_open" : "client_open",
+      });
+      runtime.closeWithoutEnd();
+      sendStreamUnavailableError(res, requestId, applySecurityHeaders);
+      return false;
+    }
+
+    if (streamRateLimitResponse) {
+      runtime.closeWithoutEnd();
+      sendJsonError(res, requestId, streamRateLimitResponse, applySecurityHeaders);
+      return false;
+    }
+
+    if (isDraining() || res.writableEnded || res.destroyed || runtime.isClosed()) {
+      runtime.closeWithoutEnd();
+      if (!res.headersSent && !res.writableEnded) {
+        this.sendDrainingError(res, requestId, applySecurityHeaders, isDraining());
+      }
+      return false;
+    }
+
+    const capacityRejection = this.checkSessionStreamCapacity(session, clientIp);
+    if (capacityRejection) {
+      runtime.closeWithoutEnd();
+      sendJsonError(res, requestId, capacityRejection, applySecurityHeaders);
+      return false;
+    }
+
+    activated = true;
+    runtime.activate();
+    return !runtime.isClosed();
+  }
+
   async handleStreamRequest(params: HandleRoomStreamParams): Promise<void> {
     const { req, res, bodyBuffer, requestId, isDraining, applySecurityHeaders } = params;
 
@@ -417,39 +502,32 @@ export class RoomStreamManager {
     const clientIp = extractClientIpFromHeaders(req.headers, {
       ip: req.socket.remoteAddress ?? undefined,
     });
-    const existingSlot = this.rooms.get(session.code);
-    const existingStream =
-      session.role === "host"
-        ? (existingSlot?.host ?? null)
-        : (existingSlot?.clients.get(session.senderId) ?? null);
-
-    const capacityRejection = this.checkStreamCapacity(clientIp, existingStream);
+    const capacityRejection = this.checkSessionStreamCapacity(session, clientIp);
     if (capacityRejection) {
       sendJsonError(res, requestId, capacityRejection, applySecurityHeaders);
       return;
     }
 
-    const slot = this.getOrCreateSlot(session.code);
-
-    if (
-      session.role === "client" &&
-      !slot.clients.has(session.senderId) &&
-      slot.clients.size >= this.maxClientsPerRoom
-    ) {
-      this.cleanupSlotIfEmpty(session.code);
-      sendJsonError(
+    if (session.role === "host") {
+      await this.openHostStream(
+        req,
         res,
+        session,
         requestId,
-        { status: 429, headers: {}, body: { ok: false, error: "STREAM_LIMIT_REACHED" } },
+        clientIp,
+        isDraining,
         applySecurityHeaders,
       );
-      return;
-    }
-
-    if (session.role === "host") {
-      await this.openHostStream(req, res, session, requestId, clientIp, applySecurityHeaders);
     } else {
-      await this.openClientStream(req, res, session, requestId, clientIp, applySecurityHeaders);
+      await this.openClientStream(
+        req,
+        res,
+        session,
+        requestId,
+        clientIp,
+        isDraining,
+        applySecurityHeaders,
+      );
     }
   }
 
@@ -459,6 +537,7 @@ export class RoomStreamManager {
     session: AuthenticatedHostStreamSession,
     requestId: string,
     clientIp: string,
+    isDraining: () => boolean,
     applySecurityHeaders: (res: ServerResponse) => void,
   ): Promise<void> {
     let buffering = true;
@@ -475,85 +554,33 @@ export class RoomStreamManager {
     );
     const { stream, streamId, isClosed, writeRaw } = runtime;
 
-    const dispatchHostEvent = (event: RoomEvent): void => {
-      if (isClosed()) return;
-      switch (event.type) {
-        case "inbox_message": {
-          if (event.message.seq <= cursors.lastInboxSeq) return;
-          cursors.lastInboxSeq = event.message.seq;
-          recordPresenceTimestamps(lastSeenBySender, event.presence);
-          writeRaw(
-            formatSseFrame("inbox", {
-              messages: [event.message],
-              ...(event.presence ? { presence: event.presence } : {}),
-            }),
-          );
-          return;
-        }
-        case "presence": {
-          const previousLastSeen = lastSeenBySender.get(event.senderId);
-          if (previousLastSeen !== undefined && event.lastSeen <= previousLastSeen) return;
-          lastSeenBySender.set(event.senderId, event.lastSeen);
-          writeRaw(formatSseFrame("presence", { presence: { [event.senderId]: event.lastSeen } }));
-          return;
-        }
-        case "host_handoff": {
-          writeRaw(
-            formatSseFrame("host_superseded", {
-              error: "HOST_SUPERSEDED",
-              hostEpoch: event.hostEpoch,
-            }),
-          );
-          stream.close();
-          return;
-        }
-        case "room_closed": {
-          writeRaw(
-            formatSseFrame("room_closed", {
-              closed: true,
-              error: "ROOM_NOT_FOUND",
-            }),
-          );
-          stream.close();
-          return;
-        }
-        case "stream_superseded": {
-          if (event.role === "host" && event.streamId !== streamId) {
-            stream.close();
-          }
-          return;
-        }
-        default:
-          return;
-      }
-    };
+    const dispatchHostEvent = (event: RoomEvent): void =>
+      dispatchHostRoomEvent(event, {
+        streamId,
+        isClosed,
+        cursors,
+        lastSeenBySender,
+        writeRaw,
+        closeStream: () => stream.close(),
+      });
 
-    // Subscribe BEFORE reading catch-up state so no events are missed during connect
-    const eventBus = this.getEventBus();
-    runtime.setUnsubscribe(
-      eventBus.subscribe(session.code, (event) => {
-        if (isClosed()) return;
-        if (event.type === "stream_superseded") {
-          dispatchHostEvent(event);
-          return;
-        }
-        if (buffering) {
-          bufferedEvents.push(event);
-          return;
-        }
-        dispatchHostEvent(event);
-      }),
-    );
-
-    runtime.activate();
-    if (typeof eventBus.waitForSubscription === "function") {
-      await eventBus.waitForSubscription(session.code);
-    }
-    if (isClosed()) return;
+    const ready = await this.subscribeAndActivateStream({
+      res,
+      session,
+      requestId,
+      clientIp,
+      isDraining,
+      applySecurityHeaders,
+      runtime,
+      isBuffering: () => buffering,
+      bufferedEvents,
+      dispatchEvent: dispatchHostEvent,
+    });
+    if (!ready) return;
 
     let catchUp: Awaited<ReturnType<typeof loadHostStreamCatchUp>>;
     try {
-      catchUp = await loadHostStreamCatchUp(session.code, session.afterSeq);
+      catchUp = await loadHostStreamCatchUp(session);
     } catch (err) {
       logRelayDiagnostic("server.room_stream.catchup_failed", err, {
         level: "warn",
@@ -590,6 +617,7 @@ export class RoomStreamManager {
     session: AuthenticatedClientStreamSession,
     requestId: string,
     clientIp: string,
+    isDraining: () => boolean,
     applySecurityHeaders: (res: ServerResponse) => void,
   ): Promise<void> {
     let buffering = true;
@@ -716,28 +744,19 @@ export class RoomStreamManager {
       }
     };
 
-    // Subscribe BEFORE reading catch-up state so no events are missed during connect
-    const eventBus = this.getEventBus();
-    runtime.setUnsubscribe(
-      eventBus.subscribe(session.code, (event) => {
-        if (isClosed()) return;
-        if (event.type === "stream_superseded") {
-          dispatchClientEvent(event);
-          return;
-        }
-        if (buffering) {
-          bufferedEvents.push(event);
-          return;
-        }
-        dispatchClientEvent(event);
-      }),
-    );
-
-    runtime.activate();
-    if (typeof eventBus.waitForSubscription === "function") {
-      await eventBus.waitForSubscription(session.code);
-    }
-    if (isClosed()) return;
+    const ready = await this.subscribeAndActivateStream({
+      res,
+      session,
+      requestId,
+      clientIp,
+      isDraining,
+      applySecurityHeaders,
+      runtime,
+      isBuffering: () => buffering,
+      bufferedEvents,
+      dispatchEvent: dispatchClientEvent,
+    });
+    if (!ready) return;
 
     let catchUp: Awaited<ReturnType<typeof loadClientStreamCatchUp>>;
     try {
