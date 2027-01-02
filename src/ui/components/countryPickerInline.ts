@@ -20,7 +20,7 @@ export interface CountryPickerOfflineStatus<TCode extends string = GameCountry> 
   readonly readiness?: Readonly<Partial<Record<TCode, boolean>>>;
 }
 
-export type CountryPickerVariant = "home" | "lobby" | "lobby-solo";
+type CountryPickerVariant = "home" | "lobby" | "lobby-solo";
 
 export interface InlineCountryPickerOptions<TCode extends string = GameCountry> {
   id: string;

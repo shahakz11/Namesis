@@ -6,18 +6,17 @@ import { getCountryBootMeta } from "@/data/countryBootMeta";
 import type { GameCountry } from "@/types";
 import type { CountryPickerOption } from "./countryPickerInline";
 
-const STRIP_DIACRITICS_AND_QUOTES_RE = /[\u0300-\u036f"'\u05f3\u05f4\u2018\u2019\u201c\u201d]/g;
-const WHITESPACE_RUN_RE = /\s+/g;
+const STRIP_DIACRITICS_AND_QUOTES_RE = /[\u0300-\u036f"'\u05f3\u05f4\u2018-\u201d]/g;
 
-const COUNTRY_SEARCH_ALIASES: Readonly<Record<GameCountry, readonly string[]>> = {
-  IL: [],
-  US: ["ארצות הברית", "United States"],
-  GB: ["United Kingdom"],
-  FR: [],
-  CA: [],
-  IE: ["Éire"],
-  CH: ["שוויץ", "Suisse", "Schweiz", "Svizzera"],
-  AT: ["Österreich"],
+const COUNTRY_SEARCH_ALIASES: Readonly<Record<GameCountry, string>> = {
+  IL: "",
+  US: "ארצות הברית|united states",
+  GB: "united kingdom",
+  FR: "",
+  CA: "",
+  IE: "eire",
+  CH: "שוויץ|suisse|schweiz|svizzera",
+  AT: "osterreich",
 };
 
 export function normalizeCountrySearchText(value: string): string {
@@ -26,7 +25,7 @@ export function normalizeCountrySearchText(value: string): string {
     .replace(STRIP_DIACRITICS_AND_QUOTES_RE, "")
     .toLowerCase()
     .trim()
-    .replace(WHITESPACE_RUN_RE, " ");
+    .replace(/\s+/g, " ");
 }
 
 export function buildCountrySearchTerms(
@@ -36,24 +35,18 @@ export function buildCountrySearchTerms(
     normalizeCountrySearchText(option.shortLabel),
     normalizeCountrySearchText(option.code),
   ];
-  const seen = new Set(terms);
   const push = (raw: string): void => {
     const normalized = normalizeCountrySearchText(raw);
-    if (normalized && !seen.has(normalized)) {
-      seen.add(normalized);
-      terms.push(normalized);
-    }
+    if (normalized && !terms.includes(normalized)) terms.push(normalized);
   };
   if (Object.hasOwn(COUNTRY_SEARCH_ALIASES, option.code)) {
     const code = option.code as GameCountry;
     const { bootCopy } = getCountryBootMeta(code);
     push(bootCopy.he.short);
     push(bootCopy.en.short);
-    for (const alias of COUNTRY_SEARCH_ALIASES[code]) push(alias);
+    for (const alias of COUNTRY_SEARCH_ALIASES[code].split("|")) push(alias);
   }
-  if (option.searchTerms) {
-    for (const term of option.searchTerms) push(term);
-  }
+  for (const term of option.searchTerms ?? []) push(term);
   return terms;
 }
 
