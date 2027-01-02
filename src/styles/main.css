@@ -620,6 +620,12 @@ dialog#daily-hub-modal[open][data-active-tab="archive"] .namesis-dialog-scroll-b
     inset 0 1px 0 rgba(251, 191, 36, 0.16);
 }
 
+.home-rarity-strip {
+  background: linear-gradient(180deg, rgba(24, 24, 48, 0.88) 0%, rgba(17, 19, 38, 0.92) 100%);
+  border: 1px solid rgba(148, 163, 184, 0.18);
+  box-shadow: 0 8px 24px -6px rgba(0, 0, 0, 0.45);
+}
+
 .glass-pill {
   background: rgba(15, 23, 42, 0.72);
   border: 1px solid rgba(148, 163, 184, 0.22);

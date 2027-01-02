@@ -161,6 +161,7 @@ interface InitialUrlDeepLinks {
   hasSoloQuery: boolean;
   urlLaunchMode: "solo" | "daily" | null;
   urlCountry: GameCountry | null;
+  hasAnyDeepLink: boolean;
 }
 
 export function parseInitialUrlDeepLinks(rawInitialSearch: string): InitialUrlDeepLinks {
@@ -194,6 +195,19 @@ export function parseInitialUrlDeepLinks(rawInitialSearch: string): InitialUrlDe
       : extractLaunchModeFromUrl(rawInitialSearch);
   const urlCountry =
     rejectedInitialDailyDateStatus || hasSoloQuery ? null : extractCountryFromUrl(rawInitialSearch);
+  const searchParams = new URLSearchParams(rawInitialSearch);
+  const hasAnyDeepLink =
+    Boolean(urlRoomCode) ||
+    Boolean(initialDailyChallenge) ||
+    Boolean(rejectedInitialDailyDateStatus) ||
+    hasPresetQuery ||
+    hasSoloQuery ||
+    Boolean(urlLaunchMode) ||
+    searchParams.has("room") ||
+    searchParams.has("daily") ||
+    searchParams.has("preset") ||
+    searchParams.has("solo") ||
+    searchParams.has("mode");
   return {
     urlRoomCode,
     initialDailyChallenge,
@@ -202,5 +216,6 @@ export function parseInitialUrlDeepLinks(rawInitialSearch: string): InitialUrlDe
     hasSoloQuery,
     urlLaunchMode,
     urlCountry,
+    hasAnyDeepLink,
   };
 }
