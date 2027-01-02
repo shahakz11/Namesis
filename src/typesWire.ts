@@ -2,8 +2,7 @@
  * Deferred wire-message & reason-code validators.
  *
  * Kept out of the initial entry bundle so only deferred network/transport
- * chunks pay for full client/host message validation. Re-exported from
- * `src/types.ts` for backwards-compatible imports.
+ * chunks pay for full client/host message validation.
  */
 
 import {
@@ -17,7 +16,8 @@ import {
   isValidReactionEmoji,
   isValidReconnectToken,
 } from "../shared/clientMessage.js";
-import { type HostToClientMessage, isValidRoomState, MAX_SPECTATORS_PER_ROOM } from "./types";
+import { type HostToClientMessage, MAX_SPECTATORS_PER_ROOM } from "./types";
+import { isValidRoomState } from "./typesValidators";
 
 export { isValidClientMessage };
 

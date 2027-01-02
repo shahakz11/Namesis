@@ -6,9 +6,9 @@
  * initial landing bundle.
  */
 
-import type { RarityTier, UiLocale } from "@/types";
+import type { DailyRoundOutcome, UiLocale } from "@/types";
 
-export type DailyRoundOutcome = RarityTier | "miss";
+export type { DailyRoundOutcome };
 
 /**
  * Spoiler-free 5-tier rarity emoji mapping aligned with `getRarityTier` thresholds

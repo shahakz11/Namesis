@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createClientTransport } from "@/network/clientTransport";
 import { createHostTransport } from "@/network/hostTransport";
 import type { TransportDiagnosticEvent } from "@/network/protocol";
+import { createTransportDiagnosticBridge } from "@/network/transportDiagnostics";
 import {
   __resetDiagnosticsForTests,
   ALLOWED_DIAGNOSTIC_METADATA_KEYS,
@@ -15,7 +16,6 @@ import {
   MAX_RUM_QUEUE_SIZE,
 } from "@/telemetry/rum";
 import { setRumScreenPhase } from "@/telemetry/rumState";
-import { createTransportDiagnosticBridge } from "@/telemetry/transportDiagnostics";
 import {
   type AppClientTransportContext,
   type AppHostTransportContext,

@@ -11,11 +11,10 @@ import {
   DEFAULT_COUNTRY_CODE,
   type GameCountry,
   isValidGameCountry,
-  isValidRoomCode,
   isValidUiLocale,
-  sanitizeRoomCode,
   type UiLocale,
 } from "@/types";
+import { isValidRoomCode, sanitizeRoomCode } from "@/typesValidators";
 import { getDefaultLocaleForGameCountry } from "../../shared/countries";
 
 const LOCALHOST_HOSTNAMES = new Set(["localhost", "127.0.0.1", "0.0.0.0", "::1", "[::1]"]);

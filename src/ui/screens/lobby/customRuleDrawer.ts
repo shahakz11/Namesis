@@ -34,11 +34,11 @@ import {
   decorativeIcon,
   el,
   icon,
-  replaceChildrenPreservingFocus,
   setFieldError,
   shareOrCopy,
   transferFocusIfContained,
 } from "../../dom";
+import { replaceChildrenPreservingFocus } from "../../domFocus";
 import {
   createShareActionRow,
   type ShareActionRowHandle,

@@ -4,8 +4,7 @@
  * the full RUM collector (`src/telemetry/rum.ts`).
  */
 
-import type { CountryCode } from "@/engine/normalize";
-import type { AppScreen, RoundPhase } from "@/types";
+import type { AppScreen, CountryCode, RoundPhase } from "@/types";
 import type {
   RumScreenPhase,
   RumTransportMode,

@@ -15,7 +15,6 @@
     "src/network/hostPeerChannel.ts": 848,
     "src/network/hostRelayChannel.ts": 1891,
     "src/network/statsBackup.ts": 891,
-    "src/types.ts": 893,
     "src/ui/app.ts": 1357,
     "src/ui/hostTransportBridge.ts": 846,
     "src/ui/modals/dailyHubModal.ts": 1801,
@@ -25,7 +24,7 @@
     "src/ui/screens/lobby/hostSettingsPanel.ts": 910,
     "src/ui/screens/lobby/playerRoster.ts": 1488,
     "src/ui/screens/podium.ts": 1121,
-    "src/ui/session/lifecycle.ts": 2293,
+    "src/ui/session/lifecycle.ts": 2292,
     "src/ui/session/roundOrchestrator.ts": 961,
     "src/ui/session/screenRouter.ts": 1628,
     "src/ui/shell/headerBar.ts": 821
@@ -36,27 +35,6 @@
     "server/room/observabilityAndTombstones.test.ts": 1546,
     "server/room/rateLimitsAndQuotas.test.ts": 1569
   },
-  "cycles": [
-    [
-      "src/engine/dailyRarity.ts",
-      "src/engine/soloSeedFormat.ts",
-      "src/types.ts",
-      "src/typesWire.ts"
-    ],
-    [
-      "src/telemetry/bootBridge.ts",
-      "src/telemetry/diagnostics.ts",
-      "src/telemetry/errorReporter.ts"
-    ],
-    ["src/ui/dom.ts", "src/ui/domFocus.ts"]
-  ],
-  "layerViolations": [
-    "src/telemetry/rum.ts -> src/engine/normalize.ts",
-    "src/telemetry/rumState.ts -> src/engine/normalize.ts",
-    "src/telemetry/transportDiagnostics.ts -> src/network/protocol.ts",
-    "src/telemetry/transportDiagnostics.ts -> src/network/transportHelpers.ts",
-    "src/types.ts -> src/engine/dailyRarity.ts",
-    "src/types.ts -> src/engine/normalize.ts",
-    "src/types.ts -> src/engine/soloSeedFormat.ts"
-  ]
+  "cycles": [],
+  "layerViolations": []
 }

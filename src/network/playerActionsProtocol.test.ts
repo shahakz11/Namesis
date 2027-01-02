@@ -11,14 +11,13 @@ import {
   type HostToClientMessage,
   isValidAvatarColor,
   isValidAvatarEmoji,
-  isValidClientMessage,
-  isValidHostMessage,
   isValidReactionEmoji,
   REACTION_EMOJIS,
   type ReactionBurst,
   type RoomState,
   resolvePlayerAvatar,
 } from "@/types";
+import { isValidClientMessage, isValidHostMessage } from "@/typesWire";
 import relayHandler, { resetMemoryStoreForTests } from "../../server/room";
 import {
   flushMicrotasks,

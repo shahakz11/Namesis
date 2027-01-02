@@ -21,7 +21,7 @@ import {
   resolveGameCountry,
 } from "@/types";
 
-export { generateRoomCode } from "@/types";
+export { generateRoomCode } from "@/typesValidators";
 
 const MAX_NICKNAME_LENGTH = 24;
 

@@ -55,9 +55,9 @@ import {
   type PlayerAvatar,
   resolveGameCountry,
   type SoloChallengeDeepLink,
-  sanitizeRoomCode,
   type UiLocale,
 } from "@/types";
+import { sanitizeRoomCode } from "@/typesValidators";
 import { announcePolite, mountAnnouncerScope } from "./announcer";
 import { createConnectivityController } from "./connectivity";
 import { createDeferredPwaInstallController } from "./deferredPwaInstall";

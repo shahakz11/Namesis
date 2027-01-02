@@ -16,7 +16,8 @@ import {
 } from "lucide";
 import { getLocaleDir, t } from "@/i18n";
 import { extractRoomCodeFromUrl } from "@/network/url";
-import { DEFAULT_PLAYER_AVATAR, type PlayerAvatar, sanitizeRoomCode } from "@/types";
+import { DEFAULT_PLAYER_AVATAR, type PlayerAvatar } from "@/types";
+import { sanitizeRoomCode } from "@/typesValidators";
 import { createPlayerIdentityBar } from "../../components/playerIdentityBar";
 import { createRecoveryActionButton, createRecoveryBanner } from "../../components/recoveryBanner";
 import { el, icon, renderMaskedValue, setDisabledPreservingFocus, setFieldError } from "../../dom";

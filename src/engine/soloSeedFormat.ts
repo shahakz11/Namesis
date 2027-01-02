@@ -12,6 +12,7 @@ import {
   DEFAULT_COUNTRY_CODE,
   type RoomState,
   type RoundsCount,
+  type SoloChallengeConstraintMode,
 } from "@/types";
 
 const SOLO_SEED_LENGTH = 6;
@@ -20,7 +21,7 @@ const SOLO_SEED_LENGTH = 6;
 const SOLO_SEED_ALPHABET = "23456789ABCDEFGHJKMNPQRSTUVWXYZ";
 const STRICT_SOLO_SEED_PATTERN = /^[A-Za-z0-9]{4,12}$/;
 
-export type SoloChallengeConstraintMode = Exclude<ConstraintMode, "custom">;
+export type { SoloChallengeConstraintMode };
 
 export function isValidSoloChallengeConstraintMode(
   value: unknown,

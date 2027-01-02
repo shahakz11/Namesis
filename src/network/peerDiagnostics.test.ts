@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { sanitizeRoomForPeer } from "@/engine/room";
+import { createTransportDiagnosticBridge } from "@/network/transportDiagnostics";
 import { type DiagnosticRecord, registerDiagnosticSink } from "@/telemetry/diagnostics";
-import { createTransportDiagnosticBridge } from "@/telemetry/transportDiagnostics";
 import type { PeerStatus } from "@/types";
 import {
   flushMicrotasks,

@@ -6,7 +6,8 @@
 import { Crown, RotateCcw, X } from "lucide";
 import { t } from "@/i18n";
 import type { RulePresetDeepLink } from "@/network/rulePresets";
-import { type RoundPhase, sanitizeRoomCode } from "@/types";
+import type { RoundPhase } from "@/types";
+import { sanitizeRoomCode } from "@/typesValidators";
 import {
   decorativeSeparator,
   el,

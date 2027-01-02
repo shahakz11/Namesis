@@ -10,9 +10,9 @@ import {
   getOwnRecordValue,
   isReservedLocalPlayerId,
   isSafeIdentifier,
-  isValidClientMessage,
   isValidReconnectToken,
 } from "@/types";
+import { isValidClientMessage } from "@/typesWire";
 import type { HostMessageTransportContext } from "./hostMessageRouter";
 import {
   createUniqueSenderId,

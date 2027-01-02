@@ -20,7 +20,8 @@ import {
   renameTeam,
 } from "@/engine/teams";
 import { createHostMessageRouter } from "@/network/hostMessageRouter";
-import { isValidRoomState, type Player, type RoomState, type RoundResult } from "@/types";
+import type { Player, RoomState, RoundResult } from "@/types";
+import { isValidRoomState } from "@/typesValidators";
 
 function makePlayer(overrides: Partial<Player> & { id: string; nickname: string }): Player {
   return {

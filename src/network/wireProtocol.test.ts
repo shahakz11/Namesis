@@ -3,11 +3,10 @@ import { sanitizeRoomForPeer } from "@/engine/room";
 import {
   type HostToClientMessage,
   isReservedLocalPlayerId,
-  isValidClientMessage,
-  isValidHostMessage,
   MAX_PLAYERS_PER_ROOM,
   MAX_SPECTATORS_PER_ROOM,
 } from "@/types";
+import { isValidClientMessage, isValidHostMessage } from "@/typesWire";
 import {
   flushMicrotasks,
   MockBroadcastChannelHub,

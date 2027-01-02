@@ -1,11 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { Player } from "@/types";
-import {
-  isValidClientMessage,
-  isValidHostMessage,
-  isValidRoomCode,
-  isValidRoomState,
-} from "@/types";
+import { isValidRoomCode, isValidRoomState } from "@/typesValidators";
+import { isValidClientMessage, isValidHostMessage } from "@/typesWire";
 import {
   areAllActiveHumansSubmitted,
   areAllActiveSubmitted,

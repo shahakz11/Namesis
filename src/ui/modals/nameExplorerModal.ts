@@ -36,10 +36,10 @@ import {
   el,
   formatNumber,
   icon,
-  replaceChildrenPreservingFocus,
   setDisabledPreservingFocus,
   transferFocusIfContained,
 } from "../dom";
+import { replaceChildrenPreservingFocus } from "../domFocus";
 import type { ModalHandle } from "../exitConfirmDialog";
 import type { OfflinePackReadinessByCountry } from "../shell/offlinePack";
 import { createAccessibleDialog } from "./dialog";

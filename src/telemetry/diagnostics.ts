@@ -11,7 +11,6 @@
  *   tests remain quiet unless a sink is explicitly attached.
  */
 
-import { attachDiagnosticsModule, classifyErrorKind } from "@/telemetry/bootBridge";
 import {
   collectKnownSensitiveStrings,
   registerFatalErrorFlushHook,
@@ -36,8 +35,15 @@ import {
   VALID_TELEMETRY_APP_PHASES,
 } from "../../shared/telemetry.js";
 import { isTelemetryAllowed, registerTelemetryBufferClearHook } from "./privacy";
+import {
+  attachDiagnosticsModule,
+  classifyErrorKind,
+  type DiagnosticContext,
+  type DiagnosticLevel,
+  type DiagnosticRecord,
+  type DiagnosticTelemetryOptions,
+} from "./telemetryRegistry";
 
-type DiagnosticLevel = TelemetryDiagnosticLevel | "debug";
 type DiagnosticTelemetryLevel = TelemetryDiagnosticLevel;
 
 export const MAX_DIAGNOSTIC_TELEMETRY_EVENTS_PER_SESSION = 10;
@@ -45,26 +51,17 @@ const DEFAULT_DIAGNOSTIC_WARN_SAMPLE_RATE = 0.25;
 const DEFAULT_DIAGNOSTIC_ERROR_SAMPLE_RATE = 1;
 const DEFAULT_DIAGNOSTIC_WARN_BREADCRUMB_BUFFER_SIZE = 5;
 
-export { ALLOWED_DIAGNOSTIC_METADATA_KEYS, classifyErrorKind };
+export {
+  ALLOWED_DIAGNOSTIC_METADATA_KEYS,
+  classifyErrorKind,
+  type DiagnosticContext,
+  type DiagnosticRecord,
+  type DiagnosticTelemetryOptions,
+};
 
 type DiagnosticMetadataKey = TelemetryDiagnosticMetadataKey;
 type DiagnosticMetadataValue = TelemetryDiagnosticMetadataValue;
 type DiagnosticMetadata = TelemetryDiagnosticMetadata;
-
-export interface DiagnosticContext
-  extends Partial<Record<DiagnosticMetadataKey, DiagnosticMetadataValue | null | undefined>> {
-  readonly level?: DiagnosticLevel;
-  readonly extraSensitiveValues?: readonly string[];
-}
-
-export interface DiagnosticRecord {
-  readonly timestamp: string;
-  readonly scope: string;
-  readonly level: DiagnosticLevel;
-  readonly errorName: string;
-  readonly message: string;
-  readonly metadata: DiagnosticMetadata;
-}
 
 type DiagnosticSink = (record: DiagnosticRecord) => void;
 
@@ -81,18 +78,6 @@ interface DiagnosticTelemetryPayload {
   readonly path?: string;
   readonly ts?: number;
   readonly metadata?: DiagnosticMetadata;
-}
-
-export interface DiagnosticTelemetryOptions {
-  readonly endpoint?: string;
-  readonly release?: string;
-  readonly sessionId?: string;
-  readonly warnSampleRate?: number | string | null;
-  readonly errorSampleRate?: number | string | null;
-  readonly warnBreadcrumbBufferSize?: number;
-  readonly maxEvents?: number;
-  readonly allowInTest?: boolean;
-  readonly rng?: () => number;
 }
 
 const MAX_SCOPE_LENGTH = 80;

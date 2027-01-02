@@ -7,15 +7,8 @@
 
 import { getDailyDateKey, getPreviousDateKey, validateDailyDateKey } from "@/engine/dailyDate";
 import { classifyErrorKind, reportDiagnostic } from "@/telemetry/bootBridge";
-import {
-  type CountryCode,
-  DEFAULT_COUNTRY_CODE,
-  isValidRoomCode,
-  isValidRoomState,
-  type RoomState,
-  type RoundResult,
-  sanitizeRoomCode,
-} from "@/types";
+import { type CountryCode, DEFAULT_COUNTRY_CODE, type RoomState, type RoundResult } from "@/types";
+import { isValidRoomCode, isValidRoomState, sanitizeRoomCode } from "@/typesValidators";
 import { parseSoloDailyCheckpoint, type SavedSoloDailyCheckpoint } from "./storage/checkpoints";
 import {
   getBrowserStorage,

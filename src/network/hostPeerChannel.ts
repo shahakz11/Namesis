@@ -1,13 +1,14 @@
 import { classifyErrorKind } from "@/telemetry/diagnostics";
-import type {
-  ClientToHostMessage,
-  HostErrorCode,
-  HostToClientMessage,
-  PeerStatus,
-  RoomState,
-  SanitizedRoomState,
+import {
+  type ClientToHostMessage,
+  type HostErrorCode,
+  type HostToClientMessage,
+  MAX_PLAYERS_PER_ROOM,
+  type PeerStatus,
+  type RoomState,
+  type SanitizedRoomState,
 } from "@/types";
-import { isValidClientMessage, MAX_PLAYERS_PER_ROOM } from "@/types";
+import { isValidClientMessage } from "@/typesWire";
 import type { HostMessageTransportContext } from "./hostMessageRouter";
 import {
   createDefaultPeer,
@@ -30,7 +31,6 @@ import {
 } from "./transportHelpers";
 
 type RoomSanitizer = (room: RoomState, peerPlayerId: string | null) => SanitizedRoomState;
-
 const MAX_CONCURRENT_PEER_CONNECTIONS = MAX_PLAYERS_PER_ROOM * 2;
 const MAX_PEER_MESSAGE_KEYS = 8;
 

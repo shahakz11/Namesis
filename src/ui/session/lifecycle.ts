@@ -50,7 +50,6 @@ import {
   isUntimedRound,
   isValidAvatarColor,
   isValidAvatarEmoji,
-  isValidRoomCode,
   MAX_PLAYERS_PER_ROOM,
   type PeerStatus,
   type PlayerAvatar,
@@ -60,8 +59,8 @@ import {
   resolveGameCountry,
   resolveRoundDurationSec,
   type SoloChallengeDeepLink,
-  sanitizeRoomCode,
 } from "@/types";
+import { isValidRoomCode, sanitizeRoomCode } from "@/typesValidators";
 import { announcePolite } from "../announcer";
 import type { HostBannerAlertStatus } from "../components/hostStatusBanner";
 import { openExitConfirmModal } from "../exitConfirmDialog";

@@ -18,7 +18,8 @@ import {
   createTransferHostControls,
   isTransferEligiblePlayer,
 } from "../../components/transferHostButton";
-import { el, icon, mutateContainerPreservingFocus } from "../../dom";
+import { el, icon } from "../../dom";
+import { mutateContainerPreservingFocus } from "../../domFocus";
 
 function getPlayerChipItemSignature(
   player: Player,

@@ -10,7 +10,8 @@ import {
 import { installUiTestLifecycle, makePlayer } from "../../tests/helpers/uiTestHarness";
 import { mountNamesisApp } from "./app";
 import { createCountryPicker } from "./components/countryPicker";
-import { replaceChildrenPreservingFocus, setFieldError, transferFocusIfContained } from "./dom";
+import { setFieldError, transferFocusIfContained } from "./dom";
+import { replaceChildrenPreservingFocus } from "./domFocus";
 import { createHostReconnectingOverlay, openExitConfirmModal, openHowToPlayModal } from "./modals";
 import { createAccessibleDialog } from "./modals/dialog";
 import { openNameExplorerModal } from "./modals/nameExplorerModal";

@@ -45,10 +45,10 @@ import {
   decorativeIcon,
   el,
   icon,
-  replaceChildrenPreservingFocus,
   setFieldError,
   transferFocusIfContained,
 } from "../../dom";
+import { replaceChildrenPreservingFocus } from "../../domFocus";
 import { avatarPickerLoader } from "../../loaders/componentLoaders";
 import type { ToastOptions } from "../../shell/toastController";
 

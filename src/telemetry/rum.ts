@@ -13,8 +13,8 @@
  * - Never throws or surfaces runtime errors to gameplay.
  */
 
-import type { CountryCode } from "@/engine/normalize";
 import { isBrowserOffline, nowRelativeMs, sendTelemetryPayload } from "@/telemetry/transport";
+import type { CountryCode } from "@/types";
 import { isValidGameCountry } from "../../shared/countries";
 import {
   MAX_RUM_CLS_VALUE,

@@ -4,13 +4,9 @@
 
 import { classifyErrorKind } from "@/telemetry/diagnostics";
 import type { ClientToHostMessage, HostToClientMessage } from "@/types";
-import {
-  isSafeIdentifier,
-  isValidClientMessage,
-  isValidHostMessage,
-  isValidRoomCode,
-  sanitizeRoomCode,
-} from "@/types";
+import { isSafeIdentifier } from "@/types";
+import { isValidRoomCode, sanitizeRoomCode } from "@/typesValidators";
+import { isValidClientMessage, isValidHostMessage } from "@/typesWire";
 import { SAFE_REQUEST_ID_REGEX } from "../../shared/telemetry.js";
 
 export {

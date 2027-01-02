@@ -16,11 +16,10 @@ import {
   getOwnRecordValue,
   isValidAvatarColor,
   isValidAvatarEmoji,
-  isValidClientMessage,
-  isValidHostMessage,
   isValidReactionEmoji,
   isValidUiLocale,
 } from "@/types";
+import { isValidClientMessage, isValidHostMessage } from "@/typesWire";
 import type { ClientDisconnectDiagnosticMeta } from "./clientPeerChannel";
 import {
   DEFAULT_RECONNECT_BASE_DELAY_MS,
