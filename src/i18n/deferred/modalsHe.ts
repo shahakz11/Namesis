@@ -122,6 +122,7 @@ export const deferredModalsHe = {
   "modals.daily.dayInProgressStatus": "בתהליך • סיבוב {round}/{total} • {score} נק׳",
   "modals.daily.dayFrozenStatus": "הוקפא • הרצף נשמר",
   "modals.daily.frozenDetailProtected": "הקפאת רצף הופעלה • רצף של {count} ימים נשמר",
+  "modals.daily.frozenDetailProtectedOne": "הקפאת רצף הופעלה • רצף של יום 1 נשמר",
   "modals.daily.frozenDetailUsed": "הקפאת רצף הופעלה • היום שפוספס נשמר",
   "modals.daily.playArchive": "שחק/י בארכיון",
   "modals.daily.freezesTitle": "הקפאות רצף",
