@@ -5,6 +5,7 @@ import { resolve } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createRoomState } from "@/engine/room";
 import type { Player } from "@/types";
+import { openExitConfirmModal } from "./exitConfirmDialog";
 import { openHowToPlayModal } from "./modals";
 import { createLobbyScreen } from "./screens/lobby";
 import { createToastController } from "./shell/toastController";
@@ -368,6 +369,68 @@ describe("Toast and sticky bar scroll-padding composition", () => {
       resizeCallback!([], {} as ResizeObserver);
       expect(setPropertySpy).toHaveBeenCalledTimes(2);
       expect(setPropertySpy).toHaveBeenLastCalledWith("--namesis-toast-offset", "112px");
+    } finally {
+      controller.dispose();
+    }
+  });
+
+  it("mounts #toast-banner inside the topmost stacked dialog and hands it off to the remaining dialog on close", () => {
+    const appShell = document.createElement("div");
+    const root = document.createElement("div");
+    const modalRoot = document.createElement("div");
+    appShell.append(root, modalRoot);
+    document.body.appendChild(appShell);
+
+    const controller = createToastController(root, modalRoot);
+    appShell.appendChild(controller.element);
+    const toastRegion = controller.element;
+    const toastBanner = toastRegion.querySelector<HTMLElement>("#toast-banner")!;
+
+    const lowerModal = openHowToPlayModal(modalRoot, () => {});
+    const upperModal = openExitConfirmModal(modalRoot, {
+      isHost: false,
+      onConfirm: vi.fn(),
+    });
+
+    try {
+      controller.showToast("Stacked toast", { durationMs: 0 });
+      expect(toastBanner.parentElement).toBe(upperModal.element);
+      expect(toastRegion.hidden).toBe(true);
+
+      // Closing the topmost dialog transfers the active toast into the remaining lower dialog
+      upperModal.close();
+      expect(toastBanner.parentElement).toBe(lowerModal.element);
+      expect(toastRegion.hidden).toBe(true);
+
+      // Closing the last dialog restores the active toast back to #toast-region
+      lowerModal.close();
+      expect(toastBanner.parentElement).toBe(toastRegion);
+      expect(toastRegion.hidden).toBe(false);
+    } finally {
+      upperModal.close();
+      lowerModal.close();
+      controller.dispose();
+    }
+  });
+
+  it("falls back to the last open raw <dialog open> in modalRoot when dialogs are not stack-registered", () => {
+    const root = document.createElement("div");
+    const modalRoot = document.createElement("div");
+    document.body.append(root, modalRoot);
+
+    const rawFirst = document.createElement("dialog");
+    rawFirst.setAttribute("open", "");
+    const rawSecond = document.createElement("dialog");
+    rawSecond.setAttribute("open", "");
+    modalRoot.append(rawFirst, rawSecond);
+
+    const controller = createToastController(root, modalRoot);
+    root.appendChild(controller.element);
+    const toastBanner = controller.element.querySelector<HTMLElement>("#toast-banner")!;
+
+    try {
+      controller.showToast("Fallback toast", { durationMs: 0 });
+      expect(toastBanner.parentElement).toBe(rawSecond);
     } finally {
       controller.dispose();
     }

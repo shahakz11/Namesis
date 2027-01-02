@@ -7,7 +7,6 @@ import { getLocaleDir, type TranslationKey, t } from "@/i18n";
 import {
   type ApplyBackupStatus,
   applyStatsBackup,
-  BACKUP_TRANSFER_CODE_PREFIX,
   type BackupErrorCode,
   type BackupRestoreMode,
   collectLocalStatsBackup,
@@ -20,6 +19,7 @@ import {
   serializeBackupJson,
 } from "@/network/statsBackup";
 import { announcePolite } from "../announcer";
+import { isolateLtrTokens } from "../bidi";
 import { createRecoveryBanner } from "../components/recoveryBanner";
 import { el, formatNumber, icon, setFieldError, transferFocusIfContained } from "../dom";
 import type { ModalHandle } from "../exitConfirmDialog";
@@ -148,27 +148,7 @@ export function openStatsBackupModal(
   const showError = (message: string, isRestoreInputError = false): void => {
     successBanner.setVisible(false);
     setFieldError(restoreInput, "backup-error-banner", isRestoreInputError);
-    if (message.includes(BACKUP_TRANSFER_CODE_PREFIX)) {
-      const parts = message.split(BACKUP_TRANSFER_CODE_PREFIX);
-      const nodes: (string | HTMLElement)[] = [];
-      for (let i = 0; i < parts.length; i += 1) {
-        const part = parts[i];
-        if (part) {
-          nodes.push(part);
-        }
-        if (i < parts.length - 1) {
-          nodes.push(
-            el("bdi", {
-              attrs: { dir: "ltr" },
-              text: BACKUP_TRANSFER_CODE_PREFIX,
-            }),
-          );
-        }
-      }
-      errorTextEl.replaceChildren(...nodes);
-    } else {
-      errorTextEl.replaceChildren(message);
-    }
+    errorTextEl.replaceChildren(...isolateLtrTokens(message));
     errorBanner.setVisible(true);
     errorBanner.resetAnnouncement();
     errorBanner.announce(message);

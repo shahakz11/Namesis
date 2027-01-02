@@ -38,31 +38,52 @@ export function createDeferredModalLaunchers(deps: ModalLaunchersDeps): ModalLau
     return real;
   };
 
+  const showErrorToast = (errorKey: TranslationKey | null): void => {
+    if (errorKey && !disposed && !deps.isDisposed()) {
+      deps.showToast(t(errorKey));
+    }
+  };
+
+  const runSync = (task: () => unknown, errorKey: TranslationKey | null): void => {
+    let result: unknown;
+    try {
+      result = task();
+    } catch {
+      // benign-catch: cached modal launcher failure is surfaced via localized toast when available
+      showErrorToast(errorKey);
+      return;
+    }
+    if (typeof (result as PromiseLike<unknown> | null | undefined)?.then === "function") {
+      void Promise.resolve(result).then(undefined, () => {
+        showErrorToast(errorKey);
+      });
+    }
+  };
+
   const ensure = (
-    fn: (ctrl: ModalLaunchersController) => void,
+    fn: (ctrl: ModalLaunchersController) => unknown,
     errorKey: TranslationKey | null = "app.screenLoadErr",
   ): void => {
     if (disposed || deps.isDisposed()) return;
-    if (real) {
-      fn(real);
+    const activeReal = real;
+    if (activeReal) {
+      runSync(() => fn(activeReal), errorKey);
       return;
     }
     const syncMod = modalLaunchersLoader.get();
     if (syncMod) {
-      fn(hydrateFrom(syncMod));
+      runSync(() => fn(hydrateFrom(syncMod)), errorKey);
       return;
     }
     void modalLaunchersLoader
       .load()
       .then((mod) => {
         if (disposed || deps.isDisposed()) return;
-        fn(hydrateFrom(mod));
+        return fn(hydrateFrom(mod));
       })
       .catch(() => {
         // benign-catch: modal launcher chunk load failure is surfaced via localized toast when available
-        if (errorKey && !disposed && !deps.isDisposed()) {
-          deps.showToast(t(errorKey));
-        }
+        showErrorToast(errorKey);
       });
   };
 

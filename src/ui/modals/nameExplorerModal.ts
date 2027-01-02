@@ -215,15 +215,20 @@ export function openNameExplorerModal(
     onChange: switchToCountry,
   });
 
-  const { searchRow, searchInput, clearSearchBtn, surpriseBtn } = buildNameExplorerSearchBar({
-    initialValue: selectedName ?? "",
-    placeholder: getSearchPlaceholder(activeCountry),
-    onClear: () => clearSearchQuery(),
-    onSurprise: () => handleSurpriseMe(),
-  });
+  const { searchRow, searchInputWrapper, searchInput, clearSearchBtn, surpriseBtn } =
+    buildNameExplorerSearchBar({
+      initialValue: selectedName ?? "",
+      placeholder: getSearchPlaceholder(activeCountry),
+      onClear: () => clearSearchQuery(),
+      onSurprise: () => handleSurpriseMe(),
+    });
 
   const syncSearchInputUi = (): void => {
     syncCountryInputAttributes(searchInput, activeCountry, getLocale());
+    const resolvedDir = searchInput.getAttribute("dir");
+    if (resolvedDir && searchInputWrapper.getAttribute("dir") !== resolvedDir) {
+      searchInputWrapper.setAttribute("dir", resolvedDir);
+    }
     const isEmpty = searchInput.value.length === 0;
     clearSearchBtn.hidden = isEmpty;
     clearSearchBtn.classList.toggle("hidden", isEmpty);

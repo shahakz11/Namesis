@@ -10,6 +10,12 @@
 import { ShieldCheck, X } from "lucide";
 import { t } from "@/i18n";
 import { mountAnnouncerScope } from "../announcer";
+import {
+  getTopOpenDialog,
+  isTopOpenDialog,
+  registerOpenDialog,
+  unregisterOpenDialog,
+} from "../dialogStack";
 import { type DomChild, el, icon, isElementFocusable } from "../dom";
 import { getFocusableElements, trapFocusOnTab } from "../focusTrap";
 
@@ -74,22 +80,38 @@ export function applyBackgroundInert(container: HTMLElement): () => void {
 }
 
 export function restoreDialogOverlays(dialog: HTMLDialogElement, container: HTMLElement): void {
+  const stackTop = getTopOpenDialog();
+  const nextDialog = stackTop && stackTop !== dialog ? stackTop : null;
+
   const hostedToast = dialog.querySelector<HTMLElement>("#toast-banner");
   if (hostedToast) {
-    const toastRegion =
-      container.parentElement?.querySelector<HTMLElement>("#toast-region") ?? null;
-    if (toastRegion) {
-      toastRegion.appendChild(hostedToast);
-      if (hostedToast.classList.contains("opacity-100")) {
-        toastRegion.hidden = false;
+    const isVisibleToast = hostedToast.classList.contains("opacity-100");
+    if (nextDialog) {
+      nextDialog.appendChild(hostedToast);
+      if (isVisibleToast && typeof hostedToast.showPopover === "function") {
+        try {
+          hostedToast.showPopover();
+        } catch {
+          // benign-catch: ignore if popover is already open or unsupported
+        }
       }
-    } else if (container.parentElement) {
-      container.parentElement.insertBefore(hostedToast, container);
+    } else {
+      const toastRegion =
+        container.parentElement?.querySelector<HTMLElement>("#toast-region") ?? null;
+      if (toastRegion) {
+        toastRegion.appendChild(hostedToast);
+        if (isVisibleToast) {
+          toastRegion.hidden = false;
+        }
+      } else if (container.parentElement) {
+        container.parentElement.insertBefore(hostedToast, container);
+      }
     }
   }
   const hostedErrorBanner = dialog.querySelector<HTMLElement>("#namesis-runtime-error-banner");
-  if (hostedErrorBanner && document.body) {
-    document.body.appendChild(hostedErrorBanner);
+  const errorBannerHost = nextDialog ?? document.body;
+  if (hostedErrorBanner && errorBannerHost) {
+    errorBannerHost.appendChild(hostedErrorBanner);
     if (typeof hostedErrorBanner.showPopover === "function") {
       try {
         hostedErrorBanner.showPopover();
@@ -198,6 +220,7 @@ export function createAccessibleDialog(container: HTMLElement, config: DialogCon
     } else {
       dialog.removeAttribute("open");
     }
+    unregisterOpenDialog(dialog);
     restoreDialogOverlays(dialog, container);
     unmountDialogAnnouncer?.();
     unmountDialogAnnouncer = null;
@@ -228,7 +251,7 @@ export function createAccessibleDialog(container: HTMLElement, config: DialogCon
   };
 
   const onDocumentKeyDown = (ev: KeyboardEvent): void => {
-    if (closed || ev.defaultPrevented) return;
+    if (closed || ev.defaultPrevented || !isTopOpenDialog(dialog)) return;
     trapFocusOnTab(ev, dialog);
   };
 
@@ -398,6 +421,7 @@ export function createAccessibleDialog(container: HTMLElement, config: DialogCon
   } else {
     dialog.setAttribute("open", "");
   }
+  registerOpenDialog(dialog);
 
   if (scrollBody) {
     scrollBody.addEventListener("scroll", scheduleScrollFadeUpdate, { passive: true });

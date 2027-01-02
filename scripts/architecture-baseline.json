@@ -6,7 +6,7 @@
     "src/audio/index.ts": 836,
     "src/engine/database.ts": 863,
     "src/engine/scoring.ts": 949,
-    "src/main.ts": 918,
+    "src/main.ts": 917,
     "src/network/clientRelayChannel.ts": 879,
     "src/network/hostPeerChannel.ts": 848,
     "src/network/statsBackup.ts": 891,
