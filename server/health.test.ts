@@ -20,12 +20,13 @@ import {
   setServerLogSinkForTests,
 } from "./index.js";
 import { resolveStore } from "./room/memoryStore.js";
+import { buildPresenceWriteOps, deleteRoomKeys } from "./room/roomQueueOps.js";
 import {
-  buildPresenceWriteOps,
   bumpInProcessSenderRateEpoch,
-  clearPresenceCacheForTests,
-  deleteRoomKeys,
   deleteSenderPresenceCacheEntry,
+} from "./room/runtimeLocks.js";
+import {
+  clearPresenceCacheForTests,
   getRoomCacheIndexSizesForTests,
   inProcessSenderRateEpoch,
   resetInProcessRuntimeCaches,

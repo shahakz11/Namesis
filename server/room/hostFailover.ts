@@ -1,7 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { isReservedLocalPlayerId } from "../../shared/clientPrimitives.js";
-import { buildMissingRoomResponse, recordIpLookupFailure } from "./memoryStore.js";
-import { loadRoomMetaWithEtag, runWithCasRetry } from "./runtimeState.js";
+import { loadRoomMetaWithEtag, runWithCasRetry } from "./roomQueueOps.js";
+import { buildMissingRoomResponse, recordIpLookupFailure } from "./roomTombstones.js";
 import {
   type BlobStoreLike,
   type BroadcastState,

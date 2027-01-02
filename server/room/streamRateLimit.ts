@@ -1,4 +1,8 @@
-import { consumeRateLimit, consumeSharedRateLimit, reserveRateLimitSlots } from "./runtimeState.js";
+import {
+  consumeRateLimit,
+  consumeSharedRateLimit,
+  reserveRateLimitSlots,
+} from "./runtimeRateLimits.js";
 import {
   type BlobStoreLike,
   CLIENT_REGISTER_IP_RATE_LIMIT_KEY_PREFIX,

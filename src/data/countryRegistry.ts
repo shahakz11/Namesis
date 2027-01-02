@@ -26,6 +26,7 @@ import {
   type CountryInsightsDecadeSpec,
   type InsightsTupleLayout,
 } from "./countryDatasetManifest";
+import { type CountryRarityExample, getCountryRarityExamples } from "./countryRarityExamples";
 import { COUNTRY_UI_COPY, type CountryUiLocaleTokens } from "./countryRegistryCopy";
 import type { SortedNamesTable } from "./namesStore";
 
@@ -134,31 +135,30 @@ const TONE_GREAT = "border-amber-400/35 bg-amber-500/10 text-amber-200";
 const TONE_ULTRA = "border-violet-400/45 bg-violet-500/15 text-violet-200";
 
 function buildHowToPlayExamples(
-  common: readonly [string, number],
-  great: readonly [string, number],
-  ultra: readonly [string, number],
-  dir: "rtl" | "ltr" = "ltr",
+  examples: readonly [CountryRarityExample, CountryRarityExample, CountryRarityExample],
+  dir: "rtl" | "ltr",
 ): readonly CountryHowToPlayExampleSpec[] {
+  const [common, great, ultra] = examples;
   return Object.freeze([
     Object.freeze({
-      name: common[0],
-      fallbackCount: common[1],
+      name: common.name,
+      fallbackCount: common.fallbackCount,
       badgeKey: "country.example.tooCommon",
       badgeGlyph: "😅",
       tone: TONE_COMMON,
       dir,
     }),
     Object.freeze({
-      name: great[0],
-      fallbackCount: great[1],
+      name: great.name,
+      fallbackCount: great.fallbackCount,
       badgeKey: "country.example.greatPick",
       badgeGlyph: "✨",
       tone: TONE_GREAT,
       dir,
     }),
     Object.freeze({
-      name: ultra[0],
-      fallbackCount: ultra[1],
+      name: ultra.name,
+      fallbackCount: ultra.fallbackCount,
       badgeKey: "country.example.ultraRare",
       badgeGlyph: "💎",
       tone: TONE_ULTRA,
@@ -179,12 +179,10 @@ function buildCountryDescriptor(config: {
   readonly hebrewDefiniteArticlePrefix?: boolean;
   readonly ultraRareThreshold: number;
   readonly constraintScript: CountryConstraintScript;
-  readonly inputDir: "rtl" | "ltr";
-  readonly inputLang: string;
   readonly explorerSearchPlaceholderKey: TranslationKey;
-  readonly howToPlayExamples: readonly CountryHowToPlayExampleSpec[];
 }): CountryDescriptor {
   const boot = getCountryBootMeta(config.code);
+  const rarityMeta = getCountryRarityExamples(config.code);
   const manifest = COUNTRY_DATASET_MANIFEST[config.code];
   const copy = COUNTRY_UI_COPY[config.code];
   return Object.freeze({
@@ -204,10 +202,10 @@ function buildCountryDescriptor(config: {
         `only ${formattedCount} ${copy.en.inCountry}`,
       ultraRareThreshold: config.ultraRareThreshold,
       constraintScript: config.constraintScript,
-      inputDir: config.inputDir,
-      inputLang: config.inputLang,
+      inputDir: rarityMeta.inputDir,
+      inputLang: rarityMeta.inputLang,
       explorerSearchPlaceholderKey: config.explorerSearchPlaceholderKey,
-      howToPlayExamples: config.howToPlayExamples,
+      howToPlayExamples: buildHowToPlayExamples(rarityMeta.rarityExamples, rarityMeta.inputDir),
     }),
   });
 }
@@ -225,10 +223,7 @@ export const COUNTRY_REGISTRY: Readonly<Record<GameCountry, CountryDescriptor>> 
     loadTable: async () => (await import("./loadIlNamesDb")).loadIlNamesDbTable(),
     ultraRareThreshold: 15,
     constraintScript: "hebrew",
-    inputDir: "rtl",
-    inputLang: "he",
     explorerSearchPlaceholderKey: "modals.explorer.searchPlaceholderIl",
-    howToPlayExamples: buildHowToPlayExamples(["דוד", 97354], ["עתליה", 615], ["מתושלח", 5], "rtl"),
   }),
   US: buildCountryDescriptor({
     code: "US",
@@ -236,14 +231,7 @@ export const COUNTRY_REGISTRY: Readonly<Record<GameCountry, CountryDescriptor>> 
     loadTable: async () => (await import("./usa/loadUsaNamesDb")).loadUsaNamesDbTable(),
     ultraRareThreshold: 50,
     constraintScript: "latin",
-    inputDir: "ltr",
-    inputLang: "en",
     explorerSearchPlaceholderKey: "modals.explorer.searchPlaceholderUs",
-    howToPlayExamples: buildHowToPlayExamples(
-      ["James", 5274520],
-      ["Calliope", 6098],
-      ["Methuselah", 5],
-    ),
   }),
   GB: buildCountryDescriptor({
     code: "GB",
@@ -251,10 +239,7 @@ export const COUNTRY_REGISTRY: Readonly<Record<GameCountry, CountryDescriptor>> 
     loadTable: async () => (await import("./uk/loadUkNamesDb")).loadUkNamesDbTable(),
     ultraRareThreshold: 15,
     constraintScript: "latin",
-    inputDir: "ltr",
-    inputLang: "en",
     explorerSearchPlaceholderKey: "modals.explorer.searchPlaceholderGb",
-    howToPlayExamples: buildHowToPlayExamples(["Jack", 216053], ["Zephyr", 434], ["Zyren", 3]),
   }),
   FR: buildCountryDescriptor({
     code: "FR",
@@ -262,14 +247,7 @@ export const COUNTRY_REGISTRY: Readonly<Record<GameCountry, CountryDescriptor>> 
     loadTable: async () => (await import("./fr/loadFrNamesDb")).loadFrNamesDbTable(),
     ultraRareThreshold: 30,
     constraintScript: "latin",
-    inputDir: "ltr",
-    inputLang: "fr",
     explorerSearchPlaceholderKey: "modals.explorer.searchPlaceholderFr",
-    howToPlayExamples: buildHowToPlayExamples(
-      ["Marie", 2256975],
-      ["Anne-France", 1000],
-      ["Émée", 5],
-    ),
   }),
   CA: buildCountryDescriptor({
     code: "CA",
@@ -277,10 +255,7 @@ export const COUNTRY_REGISTRY: Readonly<Record<GameCountry, CountryDescriptor>> 
     loadTable: async () => (await import("./ca/loadCaNamesDb")).loadCaNamesDbTable(),
     ultraRareThreshold: 35,
     constraintScript: "latin",
-    inputDir: "ltr",
-    inputLang: "en",
     explorerSearchPlaceholderKey: "modals.explorer.searchPlaceholderCa",
-    howToPlayExamples: buildHowToPlayExamples(["William", 68025], ["Zephyr", 351], ["Aabir", 5]),
   }),
   IE: buildCountryDescriptor({
     code: "IE",
@@ -288,10 +263,7 @@ export const COUNTRY_REGISTRY: Readonly<Record<GameCountry, CountryDescriptor>> 
     loadTable: async () => (await import("./ie/loadIeNamesDb")).loadIeNamesDbTable(),
     ultraRareThreshold: 20,
     constraintScript: "latin",
-    inputDir: "ltr",
-    inputLang: "en",
     explorerSearchPlaceholderKey: "modals.explorer.searchPlaceholderIe",
-    howToPlayExamples: buildHowToPlayExamples(["John", 73225], ["Croíadh", 211], ["Abigeál", 3]),
   }),
   CH: buildCountryDescriptor({
     code: "CH",
@@ -299,10 +271,7 @@ export const COUNTRY_REGISTRY: Readonly<Record<GameCountry, CountryDescriptor>> 
     loadTable: async () => (await import("./ch/loadChNamesDb")).loadChNamesDbTable(),
     ultraRareThreshold: 7,
     constraintScript: "latin",
-    inputDir: "ltr",
-    inputLang: "de",
     explorerSearchPlaceholderKey: "modals.explorer.searchPlaceholderCh",
-    howToPlayExamples: buildHowToPlayExamples(["Maria", 73705], ["Angèle", 426], ["Ambjörn", 4]),
   }),
   AT: buildCountryDescriptor({
     code: "AT",
@@ -310,10 +279,7 @@ export const COUNTRY_REGISTRY: Readonly<Record<GameCountry, CountryDescriptor>> 
     loadTable: async () => (await import("./at/loadAtNamesDb")).loadAtNamesDbTable(),
     ultraRareThreshold: 5,
     constraintScript: "latin",
-    inputDir: "ltr",
-    inputLang: "de",
     explorerSearchPlaceholderKey: "modals.explorer.searchPlaceholderAt",
-    howToPlayExamples: buildHowToPlayExamples(["Michael", 41763], ["Cäcilia", 207], ["Agustín", 2]),
   }),
 });
 
