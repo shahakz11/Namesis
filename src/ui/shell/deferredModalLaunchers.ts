@@ -40,7 +40,7 @@ export function createDeferredModalLaunchers(deps: ModalLaunchersDeps): ModalLau
 
   const ensure = (
     fn: (ctrl: ModalLaunchersController) => void,
-    errorKey?: TranslationKey,
+    errorKey: TranslationKey | null = "app.screenLoadErr",
   ): void => {
     if (disposed || deps.isDisposed()) return;
     if (real) {
@@ -76,7 +76,10 @@ export function createDeferredModalLaunchers(deps: ModalLaunchersDeps): ModalLau
 
   return {
     openDeferredModal: (opts) =>
-      ensure((c) => c.openDeferredModal(opts), opts.suppressErrorToast ? undefined : opts.errorKey),
+      ensure(
+        (c) => c.openDeferredModal(opts),
+        opts.suppressErrorToast ? null : (opts.errorKey ?? "app.screenLoadErr"),
+      ),
     getActiveModal: () => (real ? real.getActiveModal() : localActiveModal),
     setActiveModal: (modal, reopenForLocale = null) => {
       if (real) {
@@ -118,14 +121,13 @@ export function createDeferredModalLaunchers(deps: ModalLaunchersDeps): ModalLau
     openHowToPlayModalForCurrentContext: (opts) =>
       ensure(
         (c) => c.openHowToPlayModalForCurrentContext(opts),
-        opts?.automatic ? undefined : "nav.helpErr",
+        opts?.automatic ? null : "app.screenLoadErr",
       ),
-    openPrivacyNoticeModal: () => ensure((c) => c.openPrivacyNoticeModal(), "nav.privacyErr"),
-    openNameExplorerModal: (opts) =>
-      ensure((c) => c.openNameExplorerModal(opts), "nav.exploreNamesErr"),
+    openPrivacyNoticeModal: () => ensure((c) => c.openPrivacyNoticeModal()),
+    openNameExplorerModal: (opts) => ensure((c) => c.openNameExplorerModal(opts)),
     openShortcutsModalForCurrentContext: () =>
-      ensure((c) => c.openShortcutsModalForCurrentContext(), "nav.hostShortcutsErr"),
-    toggleShortcutsModal: () => ensure((c) => c.toggleShortcutsModal(), "nav.hostShortcutsErr"),
+      ensure((c) => c.openShortcutsModalForCurrentContext()),
+    toggleShortcutsModal: () => ensure((c) => c.toggleShortcutsModal()),
     handleInstallAction: () => {
       if (disposed || deps.isDisposed()) return;
       if (real) {
@@ -145,11 +147,10 @@ export function createDeferredModalLaunchers(deps: ModalLaunchersDeps): ModalLau
       }
     },
     openTodayDailySummaryModal: (country, opt) =>
-      ensure((c) => c.openTodayDailySummaryModal(country, opt), "app.dailySummaryLoadErr"),
-    openStatsBackupModal: (opts) =>
-      ensure((c) => c.openStatsBackupModal(opts), "modals.backup.loadErr"),
+      ensure((c) => c.openTodayDailySummaryModal(country, opt)),
+    openStatsBackupModal: (opts) => ensure((c) => c.openStatsBackupModal(opts)),
     openDailyHubModalForCountry: (country, tab) =>
-      ensure((c) => c.openDailyHubModalForCountry(country, tab), "app.dailyArchiveLoadErr"),
+      ensure((c) => c.openDailyHubModalForCountry(country, tab)),
     syncOfflineStatus: (status) => real?.syncOfflineStatus(status),
     dispose: () => {
       disposed = true;

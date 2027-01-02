@@ -801,7 +801,7 @@ describe("deferred PWA install and SW update boot stubs", () => {
       await vi.waitFor(() => {
         const toastBanner = root.querySelector<HTMLElement>("#toast-banner");
         expect(toastBanner?.classList.contains("opacity-100")).toBe(true);
-        expect(toastBanner?.textContent).toContain(t("nav.privacyErr"));
+        expect(toastBanner?.textContent).toContain(t("app.screenLoadErr"));
       });
     } finally {
       disposeApp();
