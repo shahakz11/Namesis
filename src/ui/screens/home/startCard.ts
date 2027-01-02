@@ -55,7 +55,7 @@ export function createHomeStartCard(options: HomeStartCardOptions): HomeStartCar
     {
       id: "btn-solo-quick-play",
       className:
-        "w-full min-h-[56px] rounded-2xl btn-primary-glow text-white font-black text-base sm:text-lg px-5 inline-flex items-center justify-center gap-2.5",
+        "w-full min-h-[52px] rounded-2xl btn-primary-glow text-white font-black text-base sm:text-lg px-5 inline-flex items-center justify-center gap-2.5",
       attrs: { type: "button" },
       on: {
         click: () => {
@@ -73,7 +73,7 @@ export function createHomeStartCard(options: HomeStartCardOptions): HomeStartCar
     {
       id: "btn-create-room",
       className:
-        "w-full min-h-[52px] rounded-2xl bg-slate-800/85 hover:bg-slate-700/85 disabled:opacity-45 disabled:cursor-not-allowed border border-slate-600/70 text-white font-bold text-base px-5 inline-flex items-center justify-center gap-2.5 transition",
+        "w-full min-h-[48px] rounded-2xl bg-slate-800/85 hover:bg-slate-700/85 disabled:opacity-45 disabled:cursor-not-allowed border border-slate-600/70 text-white font-bold text-base px-5 inline-flex items-center justify-center gap-2.5 transition",
       attrs: { type: "button" },
       on: { click: () => options.onCreateHostRoom() },
     },
@@ -203,11 +203,11 @@ export function createHomeStartCard(options: HomeStartCardOptions): HomeStartCar
   const element = el(
     "section",
     {
-      className: "glass-card-highlight rounded-3xl p-5 sm:p-6 flex flex-col gap-4",
+      className: "glass-card-highlight rounded-3xl p-4 sm:p-5 flex flex-col gap-3.5",
     },
     el(
       "div",
-      { className: "space-y-3" },
+      { className: "space-y-2.5" },
       el(
         "div",
         { className: "space-y-1 text-start" },
@@ -223,7 +223,13 @@ export function createHomeStartCard(options: HomeStartCardOptions): HomeStartCar
       soloStatsStrip,
       soloResumeStrip,
     ),
-    el("div", { className: "flex flex-col gap-3.5" }, soloBtn, createHostBtn, partyOfflineNotice),
+    el(
+      "div",
+      { className: "flex flex-col gap-2.5 mt-auto" },
+      soloBtn,
+      createHostBtn,
+      partyOfflineNotice,
+    ),
   );
 
   return {

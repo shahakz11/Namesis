@@ -8,7 +8,7 @@
  * - `resumeBanners.ts`: saved host/player session resume banners & imported rule-preset banner
  */
 
-import { Download, Search, Sparkles } from "lucide";
+import { Download, Sparkles } from "lucide";
 import { getCountryBootMeta } from "@/data/countryBootMeta";
 import { NAMES_DB_COUNT } from "@/data/namesMeta";
 import { getLocale, t } from "@/i18n";
@@ -40,6 +40,7 @@ import {
   type HomeJoinOptions,
   type HomeJoinStatusOptions,
 } from "./home/joinCard";
+import type { HomeRarityStripView } from "./home/rarityStrip";
 import {
   createHomeResumeBanners,
   type ResumeHostSessionInfo,
@@ -81,9 +82,10 @@ interface HomeScreenCallbacks {
   onDismissResumeSession?: () => void;
   onResumeHostSession?: () => void;
   onDismissResumeHostSession?: () => void;
-  onExploreNames?: () => void;
   onInstallClick?: () => void;
   onOpenPrivacyNotice?: () => void;
+  onDismissRarityStrip?: () => void;
+  onOpenHowToPlay?: () => void;
 }
 
 interface HomeScreenState {
@@ -113,6 +115,7 @@ interface HomeScreenState {
   offlinePackReady?: boolean;
   offlinePackReadiness?: OfflinePackReadinessByCountry;
   installMode?: PwaInstallMode;
+  showRarityStrip?: boolean;
 }
 
 export interface HomeScreenView {
@@ -149,6 +152,7 @@ export function createHomeScreen(
   let soloBtnRef: HTMLButtonElement | null = null;
   let createHostBtnRef: HTMLButtonElement | null = null;
   let resumeBannersRef: ReturnType<typeof createHomeResumeBanners> | null = null;
+  let rarityStripView: HomeRarityStripView | null = null;
 
   const getFocusFallbacks = (): ReadonlyArray<HTMLElement | null> => [
     soloBtnRef,
@@ -222,6 +226,7 @@ export function createHomeScreen(
     if (activeCountry === code) return;
     activeCountry = code;
     syncHomeCountryUi();
+    rarityStripView?.setCountry(code);
     startCardView.setActiveCountry(code);
     callbacks.onCountryChange?.(code);
     announcePolite(
@@ -282,24 +287,6 @@ export function createHomeScreen(
       });
   }
 
-  const homeExploreNamesBtn = el(
-    "button",
-    {
-      id: "btn-home-explore-names",
-      className: `${HOME_PILL_BTN_CLASS} home-pill-amber`,
-      attrs: {
-        type: "button",
-      },
-      on: {
-        click: () => {
-          callbacks.onExploreNames?.();
-        },
-      },
-    },
-    icon(Search, "w-4 h-4 text-amber-300 shrink-0"),
-    el("span", { text: t("nav.exploreNames") }),
-  );
-
   const hero = el(
     "header",
     { className: "home-hero" },
@@ -318,7 +305,7 @@ export function createHomeScreen(
       attrs: { dir: "ltr" },
     }),
     heroTagline,
-    el("div", { className: "home-hero-actions" }, countrySelector, homeExploreNamesBtn),
+    el("div", { className: "home-hero-actions" }, countrySelector),
   );
 
   const resumeBannersView = createHomeResumeBanners({
@@ -376,7 +363,7 @@ export function createHomeScreen(
 
   const cardsGrid = el(
     "div",
-    { className: "grid grid-cols-1 md:grid-cols-2 gap-5 items-start" },
+    { className: "grid grid-cols-1 md:grid-cols-2 gap-4 items-stretch" },
     initialDeepLinked ? joinCardView.element : startCardView.element,
     initialDeepLinked ? startCardView.element : joinCardView.element,
   );
@@ -431,12 +418,39 @@ export function createHomeScreen(
     }),
   );
 
+  const rarityStripSlot = initial.showRarityStrip
+    ? el("div", { className: "contents", attrs: { hidden: true } })
+    : null;
+
+  if (rarityStripSlot) {
+    void import("./home/rarityStrip")
+      .then(({ createHomeRarityStrip }) => {
+        if (disposed || !rarityStripSlot.parentNode) return;
+        rarityStripView = createHomeRarityStrip({
+          country: activeCountry,
+          getFocusFallbacks,
+          onDismiss: () => {
+            rarityStripView = null;
+            callbacks.onDismissRarityStrip?.();
+          },
+          onOpenHowToPlay: () => {
+            callbacks.onOpenHowToPlay?.();
+          },
+        });
+        rarityStripSlot.replaceWith(rarityStripView.element);
+      })
+      .catch(() => {
+        // benign-catch: keep Home interactive if onboarding strip chunk fails offline
+      });
+  }
+
   const main = el(
     "div",
     {
       className: "home-shell max-w-4xl safe-bottom-clearance",
     },
     hero,
+    rarityStripSlot,
     resumeBannersView.importedPresetBanner,
     resumeBannersView.resumeHostBanner,
     resumeBannersView.resumeBanner,

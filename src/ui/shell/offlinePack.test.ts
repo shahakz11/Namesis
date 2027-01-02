@@ -424,6 +424,8 @@ describe("offlinePack background warming & readiness", () => {
       FR: false,
       CA: false,
       IE: false,
+      CH: false,
+      AT: false,
     });
 
     // English requires deferredEn-abc.js -> not ready until deferredEn is warmed
@@ -436,6 +438,8 @@ describe("offlinePack background warming & readiness", () => {
       FR: false,
       CA: false,
       IE: false,
+      CH: false,
+      AT: false,
     });
     buckets
       .get(LAZY_ASSETS_CACHE_NAME)
@@ -449,6 +453,8 @@ describe("offlinePack background warming & readiness", () => {
       FR: false,
       CA: false,
       IE: false,
+      CH: false,
+      AT: false,
     });
 
     // Partial US cache inside shared dataset bucket: only JS chunk without .bin -> still false
@@ -485,6 +491,8 @@ describe("offlinePack background warming & readiness", () => {
       FR: false,
       CA: false,
       IE: false,
+      CH: false,
+      AT: false,
     });
 
     // Without IL dataset cached, US can still be ready while IL is false (e.g. en + US visit)
@@ -499,6 +507,8 @@ describe("offlinePack background warming & readiness", () => {
       FR: false,
       CA: false,
       IE: false,
+      CH: false,
+      AT: false,
     });
 
     // Empty US cache, but US dataset loaded in memory -> US true
@@ -516,6 +526,8 @@ describe("offlinePack background warming & readiness", () => {
       FR: false,
       CA: false,
       IE: false,
+      CH: false,
+      AT: false,
     });
 
     // If cached manifest is missing, even loaded US returns false
@@ -535,6 +547,8 @@ describe("offlinePack background warming & readiness", () => {
       FR: false,
       CA: false,
       IE: false,
+      CH: false,
+      AT: false,
     });
 
     __resetLoadedNamesDbForTests();
@@ -588,7 +602,16 @@ describe("offlinePack background warming & readiness", () => {
       ?.set("/assets/names-db-gb-data1.bin", new Response("bin", { status: 200 }));
     await expect(
       checkOfflinePackReadinessByCountry({ cacheStorage: storage, locale: "en" }),
-    ).resolves.toEqual({ IL: false, US: false, GB: true, FR: false, CA: false, IE: false });
+    ).resolves.toEqual({
+      IL: false,
+      US: false,
+      GB: true,
+      FR: false,
+      CA: false,
+      IE: false,
+      CH: false,
+      AT: false,
+    });
 
     // Custom per-country cache name override for FR + in-memory override for US
     buckets.set(
@@ -612,7 +635,16 @@ describe("offlinePack background warming & readiness", () => {
         countryCacheNames: { FR: "custom-fr-cache" },
         isCountryDatasetLoaded: (code) => code === "US",
       }),
-    ).resolves.toEqual({ IL: false, US: true, GB: true, FR: true, CA: false, IE: false });
+    ).resolves.toEqual({
+      IL: false,
+      US: true,
+      GB: true,
+      FR: true,
+      CA: false,
+      IE: false,
+      CH: false,
+      AT: false,
+    });
 
     // Standard FR Workbox cache in shared dataset bucket (chunk + binary)
     buckets
@@ -646,7 +678,16 @@ describe("offlinePack background warming & readiness", () => {
     );
     await expect(
       checkOfflinePackReadinessByCountry({ cacheStorage: throwingStorage }),
-    ).resolves.toEqual({ IL: false, US: false, GB: false, FR: false, CA: false, IE: false });
+    ).resolves.toEqual({
+      IL: false,
+      US: false,
+      GB: false,
+      FR: false,
+      CA: false,
+      IE: false,
+      CH: false,
+      AT: false,
+    });
   });
 
   it("warms US, GB, and FR datasets via idlePrefetch when online with Save-Data off and notifies onCountryDatasetReady", async () => {
@@ -746,7 +787,16 @@ describe("Home offline banner readiness copy (English & Hebrew)", () => {
           errorMessage: "",
           selectedCountry: "US",
           isOffline: true,
-          offlinePackReadiness: { IL: true, US: false, GB: false, FR: false, CA: false, IE: false },
+          offlinePackReadiness: {
+            IL: true,
+            US: false,
+            GB: false,
+            FR: false,
+            CA: false,
+            IE: false,
+            CH: false,
+            AT: false,
+          },
         },
         {
           onSoloQuickPlay: vi.fn(),
@@ -784,6 +834,8 @@ describe("Home offline banner readiness copy (English & Hebrew)", () => {
         FR: false,
         CA: false,
         IE: false,
+        CH: false,
+        AT: false,
       });
       expect(switchBtn?.hidden).toBe(true);
       expect(notice?.textContent).toContain(t("offPInc"));
@@ -797,6 +849,8 @@ describe("Home offline banner readiness copy (English & Hebrew)", () => {
         FR: false,
         CA: false,
         IE: false,
+        CH: false,
+        AT: false,
       });
       expect(switchBtn?.hidden).toBe(false);
       switchBtn?.focus();
@@ -834,6 +888,8 @@ describe("Home offline banner readiness copy (English & Hebrew)", () => {
               FR: false,
               CA: false,
               IE: false,
+              CH: false,
+              AT: false,
             },
           },
           {
@@ -884,7 +940,16 @@ describe("Home offline banner readiness copy (English & Hebrew)", () => {
         errorMessage: "",
         selectedCountry: "IL",
         isOffline: true,
-        offlinePackReadiness: { IL: true, US: false, GB: false, FR: false, CA: false, IE: false },
+        offlinePackReadiness: {
+          IL: true,
+          US: false,
+          GB: false,
+          FR: false,
+          CA: false,
+          IE: false,
+          CH: false,
+          AT: false,
+        },
       },
       {
         onSoloQuickPlay: vi.fn(),
@@ -914,6 +979,8 @@ describe("Home offline banner readiness copy (English & Hebrew)", () => {
       FR: false,
       CA: false,
       IE: false,
+      CH: false,
+      AT: false,
     });
     const usBadgeAfter = homeView.element.querySelector<HTMLElement>(
       '#btn-home-country-US [data-country-offline-badge="ready"]',

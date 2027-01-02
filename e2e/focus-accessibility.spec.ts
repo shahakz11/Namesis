@@ -4,7 +4,7 @@ test.describe("Keyboard focus preservation across modals and team roster", () =>
   test("Name Explorer keeps keyboard focus on suggestion pill when activated", async ({ page }) => {
     await page.goto("/", { waitUntil: "domcontentloaded" });
 
-    const exploreBtn = page.locator("#btn-home-explore-names");
+    const exploreBtn = page.locator("#btn-explore-names");
     await expect(exploreBtn).toBeVisible();
     await exploreBtn.click();
 

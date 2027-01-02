@@ -31,6 +31,7 @@ import {
   hasSeenHowToPlay,
   loadHideRoomCodePreference,
   loadHomeCountry,
+  markHowToPlaySeen,
   saveHomeCountry,
 } from "@/network/storage/preferences";
 import { loadPlayerProfile, savePlayerAvatar, savePlayerProfile } from "@/network/storage/profile";
@@ -170,6 +171,7 @@ export function mountNamesisApp(
     hasSoloQuery,
     urlLaunchMode: parsedLaunchMode,
     urlCountry,
+    hasAnyDeepLink,
   } = parseInitialUrlDeepLinks(rawInitialSearch);
   let pendingDailyChallenge: DailyChallengeDeepLink | null = initialDailyChallenge;
   const cachedSoloBannerMod = hasSoloQuery ? dailyChallengeBannerLoader.get() : null;
@@ -200,6 +202,12 @@ export function mountNamesisApp(
     selectedHomeCountry = urlCountry ?? savedHomeCountry ?? DEFAULT_COUNTRY_CODE;
   }
   const hadPriorGameplayHistoryOnMount = hasPriorGameplayHistory();
+  const arrivedViaDeepLink = hasAnyDeepLink || Boolean(pendingRulePreset) || Boolean(urlLaunchMode);
+  const shouldShowHomeRarityStrip = (): boolean =>
+    !arrivedViaDeepLink &&
+    getBrowserStorage("localStorage") !== null &&
+    !hasSeenHowToPlay() &&
+    !(hadPriorGameplayHistoryOnMount || hasPriorGameplayHistory());
   const savedSession = loadPlayerSession();
   const savedProfile = loadPlayerProfile();
   let preferredAvatar: PlayerAvatar = savedProfile.avatar
@@ -721,10 +729,17 @@ export function mountNamesisApp(
     );
   };
 
+  const withUserSessionController: typeof withSessionController = (onReady, loadOptions) => {
+    markHowToPlaySeen();
+    withSessionController(onReady, loadOptions);
+  };
+
   const startDailyChallengeSession = (
     country: GameCountry = DEFAULT_COUNTRY_CODE,
     targetDateKey?: string,
+    markSeen = true,
   ): void => {
+    if (markSeen) markHowToPlaySeen();
     withSessionController((ctrl) => ctrl.startDailyChallengeSession(country, targetDateKey), {
       prefetch: () => prefetchDailyChunks(country),
     });
@@ -862,19 +877,24 @@ export function mountNamesisApp(
         offlinePackReady: offlinePackReadiness[selectedHomeCountry],
         offlinePackReadiness,
         installMode: pwaInstall.getState().canInstallOnHome ? pwaInstall.getState().mode : "none",
+        showRarityStrip: shouldShowHomeRarityStrip(),
       },
       {
         onSoloQuickPlay: (nickname) =>
-          withSessionController(
+          withUserSessionController(
             (ctrl) => ctrl.createHostSession({ soloMode: true, initialNickname: nickname }),
             { prefetch: () => prefetchSoloChunks(selectedHomeCountry) },
           ),
         onResumeSoloCheckpoint: () => {
           const latestSoloCheckpoint = loadSoloCheckpoint(selectedHomeCountry);
           if (latestSoloCheckpoint) {
-            withSessionController((ctrl) => ctrl.resumeSoloDailyCheckpoint(latestSoloCheckpoint), {
-              prefetch: () => prefetchSoloChunks(resolveGameCountry(latestSoloCheckpoint.country)),
-            });
+            withUserSessionController(
+              (ctrl) => ctrl.resumeSoloDailyCheckpoint(latestSoloCheckpoint),
+              {
+                prefetch: () =>
+                  prefetchSoloChunks(resolveGameCountry(latestSoloCheckpoint.country)),
+              },
+            );
           } else {
             rerenderHomeIfNotInRoom();
           }
@@ -892,7 +912,7 @@ export function mountNamesisApp(
           rerenderHomeIfNotInRoom();
         },
         onAcceptDailyChallenge: (challenge) =>
-          withSessionController((ctrl) => ctrl.acceptDailyChallenge(challenge), {
+          withUserSessionController((ctrl) => ctrl.acceptDailyChallenge(challenge), {
             prefetch: () => prefetchDailyChunks(challenge.country),
           }),
         onDismissDailyChallenge: () => {
@@ -901,7 +921,7 @@ export function mountNamesisApp(
           rerenderHomeIfNotInRoom();
         },
         onAcceptSoloChallenge: (challenge) =>
-          withSessionController((ctrl) => ctrl.acceptSoloChallenge(challenge), {
+          withUserSessionController((ctrl) => ctrl.acceptSoloChallenge(challenge), {
             prefetch: () => prefetchDailyChunks(challenge.country),
           }),
         onDismissSoloChallenge: () => {
@@ -910,7 +930,7 @@ export function mountNamesisApp(
         },
         onHostImportedPreset: (preset) => {
           selectedHomeCountry = preset.country;
-          withSessionController(
+          withUserSessionController(
             (ctrl) => ctrl.createHostSession({ soloMode: false, initialCustomPreset: preset }),
             { prefetch: () => prefetchHostPartyChunks(preset.country) },
           );
@@ -930,7 +950,7 @@ export function mountNamesisApp(
         onOpenDailyHub: () => modalLaunchers.openDailyHubModalForCountry(selectedHomeCountry),
         onDailyRollover: rerenderHomeIfNotInRoom,
         onCreateHostRoom: () =>
-          withSessionController((ctrl) => ctrl.createHostSession({ soloMode: false }), {
+          withUserSessionController((ctrl) => ctrl.createHostSession({ soloMode: false }), {
             prefetch: () => prefetchHostPartyChunks(selectedHomeCountry),
           }),
         onCountryChange: (country) => {
@@ -952,7 +972,7 @@ export function mountNamesisApp(
           }
         },
         onJoinRoom: (code, nick, avatar, joinOpts) =>
-          withSessionController(
+          withUserSessionController(
             (ctrl) =>
               ctrl.joinExistingRoom(code, nick, avatar, { asSpectator: joinOpts?.asSpectator }),
             { isJoiningAction: true, prefetch: prefetchJoinPartyChunks },
@@ -974,7 +994,7 @@ export function mountNamesisApp(
           updateUrlRoomParam(null);
         },
         onResumeSession: (code, nick) =>
-          withSessionController((ctrl) => ctrl.joinExistingRoom(code, nick), {
+          withUserSessionController((ctrl) => ctrl.joinExistingRoom(code, nick), {
             isJoiningAction: true,
             prefetch: prefetchJoinPartyChunks,
           }),
@@ -985,7 +1005,7 @@ export function mountNamesisApp(
         onResumeHostSession: () => {
           const latestHostSession = loadHostSession();
           if (latestHostSession) {
-            withSessionController((ctrl) => ctrl.resumeHostSession(latestHostSession), {
+            withUserSessionController((ctrl) => ctrl.resumeHostSession(latestHostSession), {
               prefetch: () =>
                 prefetchHostPartyChunks(
                   resolveGameCountry(latestHostSession.room.settings.country),
@@ -1002,10 +1022,14 @@ export function mountNamesisApp(
             clearHostSession();
           }
         },
-        onExploreNames: () =>
-          modalLaunchers.openNameExplorerModal({ country: selectedHomeCountry }),
         onInstallClick: modalLaunchers.handleInstallAction,
         onOpenPrivacyNotice: modalLaunchers.openPrivacyNoticeModal,
+        onDismissRarityStrip: () => {
+          markHowToPlaySeen();
+        },
+        onOpenHowToPlay: () => {
+          modalLaunchers.openHowToPlayModalForCurrentContext();
+        },
       },
     );
     screenMount.replaceChildren(homeView.element);
@@ -1201,7 +1225,7 @@ export function mountNamesisApp(
   } else if (!urlRoomCode && urlLaunchMode) {
     clearUrlModeParam();
     if (urlLaunchMode === "daily") {
-      startDailyChallengeSession(selectedHomeCountry);
+      startDailyChallengeSession(selectedHomeCountry, undefined, false);
     } else {
       withSessionController((ctrl) => ctrl.createHostSession({ soloMode: true }), {
         prefetch: () => prefetchSoloChunks(selectedHomeCountry),
@@ -1209,34 +1233,7 @@ export function mountNamesisApp(
     }
   }
 
-  // Auto-open How to Play once for brand-new visitors landing directly on Home
-  const initialSearchParams = new URLSearchParams(rawInitialSearch);
-  const arrivedViaDeepLink =
-    Boolean(urlRoomCode) ||
-    Boolean(pendingDailyChallenge) ||
-    Boolean(rejectedInitialDailyDateStatus) ||
-    hasPresetQuery ||
-    Boolean(pendingRulePreset) ||
-    Boolean(urlLaunchMode) ||
-    initialSearchParams.has("room") ||
-    initialSearchParams.has("daily") ||
-    initialSearchParams.has("preset") ||
-    initialSearchParams.has("solo") ||
-    initialSearchParams.has("mode");
-
   const isInRoom = (): boolean => sessionController?.isInRoom() ?? false;
-
-  if (
-    mountedHomeView &&
-    !isInRoom() &&
-    !modalLaunchers.getActiveModal() &&
-    !arrivedViaDeepLink &&
-    getBrowserStorage("localStorage") !== null &&
-    !hasSeenHowToPlay() &&
-    !(hadPriorGameplayHistoryOnMount || hasPriorGameplayHistory())
-  ) {
-    modalLaunchers.openHowToPlayModalForCurrentContext({ automatic: true });
-  }
 
   // React to browser online/offline transitions without remounting `#screen-mount`
   const unsubscribeConnectivity = connectivity.subscribe((online) => {

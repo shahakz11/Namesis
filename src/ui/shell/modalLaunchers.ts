@@ -531,8 +531,10 @@ export function createModalLaunchers(deps: ModalLaunchersDeps): ModalLaunchersCo
     const returnCountry = options?.returnToDailyHubCountry;
     openDeferredModal({
       loader: statsBackupModalLoader,
+      preserveSoloPauseOnReplace: true,
       open: (mod) =>
         mod.openStatsBackupModal(modalRoot, {
+          roundTimer: prepareRoundTimerForInGameModal(),
           onBack: returnCountry
             ? () => openDailyHubModalForCountry(returnCountry, "stats")
             : undefined,
@@ -548,7 +550,7 @@ export function createModalLaunchers(deps: ModalLaunchersDeps): ModalLaunchersCo
           },
           onOpenPrivacyNotice: openPrivacyNoticeModal,
           onNotify: showToast,
-          onClose: clearModalOnly,
+          onClose: closeInGameModal,
         }),
       reopenForLocale: () => openStatsBackupModal(options),
       errorKey: "modals.backup.loadErr",

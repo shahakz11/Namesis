@@ -43,6 +43,12 @@ function attachConsoleErrorTracker(page: Page): ConsoleErrorTracker {
       if (isOffline && /\/api\/telemetry(?:[?#]|$)/.test(locationUrl)) {
         return;
       }
+      if (
+        isOffline &&
+        /\/(?:icon-192|icon-512|apple-touch-icon)\.png(?:[?#]|$)/i.test(locationUrl)
+      ) {
+        return;
+      }
       if (allowExpectedOfflineHealthConsoleError && /\/api\/health(?:[?#]|$)/.test(locationUrl)) {
         return;
       }

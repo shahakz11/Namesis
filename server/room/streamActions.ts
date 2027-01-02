@@ -8,19 +8,18 @@ import {
   loadAuthorizedHostRoom,
   shouldTouchHostLastSeen,
 } from "./hostFailover.js";
-import {
-  buildMissingRoomResponse,
-  checkIpLookupFailureRateLimit,
-  isMemoryStore,
-  recordIpLookupFailure,
-  resolveStore,
-} from "./memoryStore.js";
+import { isMemoryStore, resolveStore } from "./memoryStore.js";
 import {
   buildPresenceWriteOps,
   loadRoomMetaWithEtag,
   pollMessageQueue,
   retryCasOperation,
-} from "./runtimeState.js";
+} from "./roomQueueOps.js";
+import {
+  buildMissingRoomResponse,
+  checkIpLookupFailureRateLimit,
+  recordIpLookupFailure,
+} from "./roomTombstones.js";
 import {
   clientStreamOpenRateLimitKey,
   consumeStreamOpenRateLimit,
