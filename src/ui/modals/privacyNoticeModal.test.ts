@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createSoundController } from "@/audio";
 import { ensureDeferredEnglishCatalog, ensureDeferredHebrewCatalog, setLocale } from "@/i18n";
@@ -125,31 +127,68 @@ describe("Privacy & Data Notice modal and in-app triggers", () => {
     backupHandle.close();
   });
 
-  it("renders accurate 6-country bilingual Privacy & Data Notice modal and restores focus on close", async () => {
+  it("renders plain-language scannable cards, collapsed technical details disclosure, localized standalone link, and restores focus on close", async () => {
     const trigger = document.createElement("button");
     trigger.type = "button";
     trigger.textContent = "Trigger";
     root.appendChild(trigger);
     trigger.focus();
 
+    const rawTokens = [
+      "/api/telemetry",
+      "/api/rum",
+      "/api/room",
+      "namesis_*",
+      "localStorage",
+      "sessionStorage",
+      "NMS1-",
+      "shadow-guess state",
+    ];
+    const getVisibleTextWithoutDetails = (dialog: HTMLElement): string => {
+      const clone = dialog.cloneNode(true) as HTMLElement;
+      for (const details of clone.querySelectorAll("details")) {
+        details.remove();
+      }
+      return clone.textContent ?? "";
+    };
+
     const handleHe = openPrivacyNoticeModal(root);
     expect(handleHe.element.id).toBe("modal-privacy-notice");
     expect(handleHe.element.textContent).toContain("פרטיות ונתונים");
-    expect(handleHe.element.textContent).toContain("namesis_*");
-    expect(handleHe.element.textContent).toContain("NMS1-");
-    expect(handleHe.element.textContent).toContain("/api/room");
-    expect(handleHe.element.textContent).toContain("/api/telemetry");
-    expect(handleHe.element.textContent).toContain("/api/rum");
-    expect(handleHe.element.textContent).toContain("Rubik");
+
+    // Default collapsed view omits raw technical tokens and duplicate Hebrew headings
+    const visibleHe = getVisibleTextWithoutDetails(handleHe.element);
+    for (const token of rawTokens) {
+      expect(visibleHe).not.toContain(token);
+    }
+    const heEraseHeadings = Array.from(handleHe.element.querySelectorAll("h2, h3")).filter(
+      (h) => h.textContent?.trim() === "מחיקת נתונים מקומיים",
+    );
+    expect(heEraseHeadings).toHaveLength(1);
+
+    // Technical details disclosure is collapsed by default and lists technical tokens on demand
+    const detailsHe = handleHe.element.querySelector<HTMLDetailsElement>("#privacy-tech-details");
+    expect(detailsHe).not.toBeNull();
+    expect(detailsHe?.open).toBe(false);
+    expect(detailsHe?.querySelector("summary")?.textContent).toContain("פרטים טכניים");
+    expect(detailsHe?.textContent).toContain("namesis_*");
+    expect(detailsHe?.textContent).toContain("localStorage");
+    expect(detailsHe?.textContent).toContain("sessionStorage");
+    expect(detailsHe?.textContent).toContain("NMS1-...");
+    expect(detailsHe?.textContent).toContain("PeerJS");
+    expect(detailsHe?.textContent).toContain("BroadcastChannel");
+    expect(detailsHe?.textContent).toContain("/api/room");
+    expect(detailsHe?.textContent).toContain("/api/telemetry");
+    expect(detailsHe?.textContent).toContain("/api/rum");
+    expect(detailsHe?.textContent).toContain("Rubik");
     expect(handleHe.element.textContent).not.toContain("fonts.googleapis.com");
     expect(handleHe.element.textContent).not.toContain("fonts.gstatic.com");
-    expect(handleHe.element.textContent).toContain("קנדה");
-    expect(handleHe.element.textContent).toContain("אירלנד");
-    expect(
-      handleHe.element
-        .querySelector<HTMLAnchorElement>("#link-privacy-standalone")
-        ?.getAttribute("href"),
-    ).toBe("/privacy");
+
+    const standaloneHe = handleHe.element.querySelector<HTMLAnchorElement>(
+      "#link-privacy-standalone",
+    );
+    expect(standaloneHe?.getAttribute("href")).toBe("/privacy");
+    expect(standaloneHe?.textContent).not.toContain("(/privacy)");
 
     handleHe.close();
     expect(document.activeElement).toBe(trigger);
@@ -158,12 +197,45 @@ describe("Privacy & Data Notice modal and in-app triggers", () => {
     await ensureDeferredEnglishCatalog();
     const handleEn = openPrivacyNoticeModal(root);
     expect(handleEn.element.textContent).toContain("Privacy & Data");
-    expect(handleEn.element.textContent).toContain("Canada");
-    expect(handleEn.element.textContent).toContain("Ireland");
-    expect(handleEn.element.textContent).toContain("namesis_*");
-    expect(handleEn.element.textContent).toContain("/api/telemetry");
-    expect(handleEn.element.textContent).toContain("/api/rum");
+
+    const visibleEn = getVisibleTextWithoutDetails(handleEn.element);
+    for (const token of rawTokens) {
+      expect(visibleEn).not.toContain(token);
+    }
+
+    const detailsEn = handleEn.element.querySelector<HTMLDetailsElement>("#privacy-tech-details");
+    expect(detailsEn).not.toBeNull();
+    expect(detailsEn?.open).toBe(false);
+    expect(detailsEn?.querySelector("summary")?.textContent).toContain("Technical details");
+    expect(detailsEn?.textContent).toContain("namesis_*");
+    expect(detailsEn?.textContent).toContain("localStorage");
+    expect(detailsEn?.textContent).toContain("sessionStorage");
+    expect(detailsEn?.textContent).toContain("NMS1-...");
+    expect(detailsEn?.textContent).toContain("PeerJS");
+    expect(detailsEn?.textContent).toContain("BroadcastChannel");
+    expect(detailsEn?.textContent).toContain("/api/room");
+    expect(detailsEn?.textContent).toContain("/api/telemetry");
+    expect(detailsEn?.textContent).toContain("/api/rum");
+
+    const standaloneEn = handleEn.element.querySelector<HTMLAnchorElement>(
+      "#link-privacy-standalone",
+    );
+    expect(standaloneEn?.getAttribute("href")).toBe("/privacy#en");
+    expect(standaloneEn?.textContent).not.toContain("(/privacy)");
     handleEn.close();
+  });
+
+  it("documents all 8 countries, in-app diagnostics toggle, DNT/GPC, and in-app erasure in public/privacy/index.html", () => {
+    const html = readFileSync(resolve(process.cwd(), "public/privacy/index.html"), "utf8");
+    for (const code of ["IL", "US", "GB", "FR", "CA", "IE", "CH", "AT"]) {
+      expect(html).toContain(`>${code}<`);
+    }
+    expect(html).toContain("Do Not Track (DNT)");
+    expect(html).toContain("Global Privacy Control (GPC)");
+    expect(html).toContain("in-app diagnostics toggle");
+    expect(html).toContain("מתג האבחון");
+    expect(html).toContain("Erase Local Data");
+    expect(html).toContain("מחיקת נתונים מקומיים");
   });
 
   it("re-renders Privacy modal via reopenForLocale and preserves solo auto-pause from Help modal", async () => {
@@ -255,8 +327,22 @@ describe("Privacy & Data Notice modal and in-app triggers", () => {
     expect(resumeSoloRoundFromModal).not.toHaveBeenCalled();
     expect(soloPaused).toBe(true);
 
-    // Closing Privacy modal finally resumes the solo round
-    reopenedDialog?.querySelector<HTMLButtonElement>("#btn-privacy-notice-close")?.click();
+    // Export Backup First from Privacy modal keeps Solo paused and shows paused round timer subbar in Backup modal
+    reopenedDialog?.querySelector<HTMLButtonElement>("#btn-privacy-erase-trigger")?.click();
+    reopenedDialog?.querySelector<HTMLButtonElement>("#btn-privacy-erase-export-backup")?.click();
+    await flushDeferred();
+
+    const backupDialog = modalRoot.querySelector<HTMLDialogElement>("#stats-backup-modal");
+    expect(backupDialog).not.toBeNull();
+    expect(modalRoot.querySelector("#modal-privacy-notice")).toBeNull();
+    expect(resumeSoloRoundFromModal).not.toHaveBeenCalled();
+    expect(soloPaused).toBe(true);
+    const backupTimerStrip = backupDialog?.querySelector<HTMLElement>("#modal-round-timer-strip");
+    expect(backupTimerStrip).not.toBeNull();
+    expect(backupTimerStrip?.dataset.timerState).toBe("paused");
+
+    // Closing Backup modal finally resumes the solo round
+    backupDialog?.querySelector<HTMLButtonElement>(".namesis-dialog-close-btn")?.click();
     expect(resumeSoloRoundFromModal).toHaveBeenCalledTimes(1);
     expect(soloPaused).toBe(false);
 
