@@ -9,7 +9,11 @@ import { getDailyDateKey, getPreviousDateKey, validateDailyDateKey } from "@/eng
 import { classifyErrorKind, reportDiagnostic } from "@/telemetry/bootBridge";
 import { type CountryCode, DEFAULT_COUNTRY_CODE, type RoomState, type RoundResult } from "@/types";
 import { isValidRoomCode, isValidRoomState, sanitizeRoomCode } from "@/typesValidators";
-import { parseSoloDailyCheckpoint, type SavedSoloDailyCheckpoint } from "./storage/checkpoints";
+import {
+  parseSoloDailyCheckpoint,
+  type SavedSoloDailyCheckpoint,
+  validateSoloDailyCheckpoint,
+} from "./storage/checkpoints";
 import {
   getBrowserStorage,
   readStorageItem,
@@ -374,7 +378,7 @@ function writeSoloDailyCheckpoint(
     savedAt: Number.isFinite(checkpoint.savedAt) ? Math.floor(checkpoint.savedAt) : Date.now(),
   };
 
-  const validated = parseSoloDailyCheckpoint(JSON.stringify(candidate), checkpoint.kind, {
+  const validated = validateSoloDailyCheckpoint(candidate, checkpoint.kind, {
     country: checkpoint.country,
     now: candidate.savedAt,
   });
@@ -408,7 +412,10 @@ function writeSoloDailyCheckpoint(
  * Persists a validated country-scoped mid-game Solo vs. Bots checkpoint in `localStorage`,
  * completely isolated from `HOST_SESSION_STORAGE_KEY`.
  */
-export function saveSoloCheckpoint(checkpoint: SavedSoloDailyCheckpoint): boolean {
+export function saveSoloCheckpoint(
+  checkpoint: SavedSoloDailyCheckpoint,
+  options?: { skipLegacyCleanup?: boolean },
+): boolean {
   if (checkpoint.kind !== "solo") {
     return false;
   }
@@ -416,7 +423,7 @@ export function saveSoloCheckpoint(checkpoint: SavedSoloDailyCheckpoint): boolea
     getSoloCheckpointStorageKey(checkpoint.country),
     checkpoint,
   );
-  if (written) {
+  if (written && !options?.skipLegacyCleanup) {
     const local = getBrowserStorage("localStorage");
     const rawLegacy = readStorageItem(local, SOLO_CHECKPOINT_STORAGE_KEY);
     if (rawLegacy !== null) {

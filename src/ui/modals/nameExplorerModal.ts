@@ -47,6 +47,8 @@ import { createNameExplorerEmptyStateCard } from "./nameExplorerEmptyState";
 import {
   getTopSuggestionsForDatabase,
   MAX_NAME_EXPLORER_SUGGESTIONS,
+  type NameExplorerSuggestion,
+  scheduleNameExplorerIndexWarmup,
   searchNameDatabaseSuggestions,
 } from "./nameExplorerSearch";
 
@@ -117,6 +119,14 @@ export function openNameExplorerModal(
   let activeInsightsCard: NameInsightsCardHandle | null = null;
   let hasAnnouncedZeroMatches = false;
   let zeroMatchAnnounceTimer: ReturnType<typeof setTimeout> | null = null;
+  let cancelIndexWarmup: (() => void) | null = null;
+
+  const stopIndexWarmup = (): void => {
+    if (cancelIndexWarmup) {
+      cancelIndexWarmup();
+      cancelIndexWarmup = null;
+    }
+  };
 
   const clearZeroMatchAnnouncementTimer = (): void => {
     if (zeroMatchAnnounceTimer !== null) {
@@ -154,6 +164,7 @@ export function openNameExplorerModal(
 
   const switchToCountry = (code: GameCountry): void => {
     if (activeCountry === code) return;
+    stopIndexWarmup();
     activeCountry = code;
     selectedName = null;
     searchInput.value = "";
@@ -352,7 +363,13 @@ export function openNameExplorerModal(
     }
   };
 
-  const renderSuggestions = (query: string, opts?: { preserveInsights?: boolean }): void => {
+  const renderSuggestions = (
+    query: string,
+    opts?: {
+      preserveInsights?: boolean;
+      precomputedSuggestions?: readonly NameExplorerSuggestion[];
+    },
+  ): void => {
     const suggestionFocusOptions = {
       itemSelector: "[data-explorer-suggestion]",
       fallbacks: [searchInput],
@@ -364,11 +381,9 @@ export function openNameExplorerModal(
       return;
     }
 
-    const suggestions = searchNameDatabaseSuggestions(
-      activeDb,
-      query,
-      MAX_NAME_EXPLORER_SUGGESTIONS,
-    );
+    const suggestions =
+      opts?.precomputedSuggestions ??
+      searchNameDatabaseSuggestions(activeDb, query, MAX_NAME_EXPLORER_SUGGESTIONS);
 
     if (suggestions.length === 0) {
       const hasQuery = query.trim().length > 0;
@@ -550,6 +565,7 @@ export function openNameExplorerModal(
   };
 
   const applyLoadedDatabase = (db: NameDatabase, initialQueryName: string | null): void => {
+    stopIndexWarmup();
     isDatasetErrorVisible = false;
     activeDb = db;
     setDisabledPreservingFocus(surpriseBtn, db.getAllKeys().length === 0, searchInput);
@@ -564,6 +580,9 @@ export function openNameExplorerModal(
       syncSearchInputUi();
       mountInsightsForName(resolvedName);
       renderSuggestions(searchInput.value, { preserveInsights: true });
+      if (!disposed) {
+        cancelIndexWarmup = scheduleNameExplorerIndexWarmup(db);
+      }
       return;
     }
 
@@ -578,6 +597,9 @@ export function openNameExplorerModal(
       notifyStateChange();
     }
     renderSuggestions(searchInput.value);
+    if (!disposed) {
+      cancelIndexWarmup = scheduleNameExplorerIndexWarmup(db);
+    }
   };
 
   const loadActiveCountryDataset = async (
@@ -592,6 +614,7 @@ export function openNameExplorerModal(
       return;
     }
 
+    stopIndexWarmup();
     activeDb = null;
     resetZeroMatchState();
     replaceChildrenPreservingFocus(suggestionsContainer, [], {
@@ -644,7 +667,10 @@ export function openNameExplorerModal(
       searchInput.value = nextName;
       syncSearchInputUi();
       mountInsightsForName(nextName, true);
-      renderSuggestions(searchInput.value, { preserveInsights: true });
+      renderSuggestions(searchInput.value, {
+        preserveInsights: true,
+        precomputedSuggestions: nextName === raw ? suggestions : undefined,
+      });
     } else {
       mountInsightsForName(raw, true);
     }
@@ -682,6 +708,7 @@ export function openNameExplorerModal(
   const cleanupExplorer = (): void => {
     disposed = true;
     loadGeneration += 1;
+    stopIndexWarmup();
     clearZeroMatchAnnouncementTimer();
     handle?.element.removeEventListener("cancel", onDialogCancelCapture, true);
     countryPicker.dispose();

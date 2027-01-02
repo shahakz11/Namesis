@@ -161,11 +161,11 @@ function sanitizeDailyCheckpointMeta(
 }
 
 /**
- * Validates and sanitizes a serialized Solo or Daily mid-game checkpoint string.
+ * Validates and sanitizes an in-memory Solo or Daily mid-game checkpoint object.
  * Returns `null` when malformed, invalid, expired, or rolled over past midnight.
  */
-export function parseSoloDailyCheckpoint(
-  raw: string,
+export function validateSoloDailyCheckpoint(
+  raw: unknown,
   expectedKind: SoloDailyCheckpointKind,
   options?: {
     country?: GameCountry;
@@ -176,22 +176,10 @@ export function parseSoloDailyCheckpoint(
   const now = options?.now ?? Date.now();
   const maxAgeMs = options?.maxAgeMs ?? SOLO_DAILY_CHECKPOINT_TTL_MS;
 
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(raw);
-  } catch (err) {
-    reportDiagnostic("network.storage", err, {
-      level: "debug",
-      failureStage: "parse_solo_daily_checkpoint",
-      errorKind: classifyErrorKind(err),
-    });
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
     return null;
   }
-
-  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-    return null;
-  }
-  const obj = parsed as Record<string, unknown>;
+  const obj = raw as Record<string, unknown>;
   if (obj["version"] !== 1 || obj["kind"] !== expectedKind) {
     return null;
   }
@@ -304,6 +292,34 @@ export function parseSoloDailyCheckpoint(
     ...(soloChallenge ? { soloChallenge } : {}),
     savedAt: Math.floor(savedAt),
   };
+}
+
+/**
+ * Validates and sanitizes a serialized Solo or Daily mid-game checkpoint string.
+ * Returns `null` when malformed, invalid, expired, or rolled over past midnight.
+ */
+export function parseSoloDailyCheckpoint(
+  raw: string,
+  expectedKind: SoloDailyCheckpointKind,
+  options?: {
+    country?: GameCountry;
+    now?: number;
+    maxAgeMs?: number;
+  },
+): SavedSoloDailyCheckpoint | null {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch (err) {
+    reportDiagnostic("network.storage", err, {
+      level: "debug",
+      failureStage: "parse_solo_daily_checkpoint",
+      errorKind: classifyErrorKind(err),
+    });
+    return null;
+  }
+
+  return validateSoloDailyCheckpoint(parsed, expectedKind, options);
 }
 
 /**
