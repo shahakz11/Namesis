@@ -98,9 +98,9 @@ describe("localDataErasure and canonical storage key registry", () => {
       expect(canonicalLocal.has(key)).toBe(true);
     }
 
-    // All 5 legacy unscoped base keys + 5 * 6 country-scoped keys across GAME_COUNTRIES
+    // All 5 legacy unscoped base keys + 5 * 8 country-scoped keys across GAME_COUNTRIES
     expect(COUNTRY_SCOPED_STORAGE_BASE_KEYS).toHaveLength(5);
-    expect(GAME_COUNTRIES).toEqual(["IL", "US", "GB", "FR", "CA", "IE"]);
+    expect(GAME_COUNTRIES).toEqual(["IL", "US", "GB", "FR", "CA", "IE", "CH", "AT"]);
     for (const base of [
       SOLO_CAREER_STATS_STORAGE_KEY,
       DAILY_CHALLENGE_STORAGE_KEY,

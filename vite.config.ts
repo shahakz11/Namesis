@@ -749,6 +749,28 @@ function releaseShaHtmlPlugin(releaseSha: string): Plugin {
   };
 }
 
+function stripHtmlCommentsPlugin(): Plugin {
+  return {
+    name: "namesis-strip-html-comments",
+    apply: "build",
+    transformIndexHtml: {
+      order: "post",
+      handler(html) {
+        return html
+          .replace(/<!--[\s\S]*?-->\s*\n?/g, "")
+          .replace(/^[ \t]*\/\/[^\n]*\n/gm, "")
+          .replace(/^[ \t]+/gm, "")
+          .replace(/\n{2,}/g, "\n")
+          .replace(
+            /(<script\s+type="application\/ld\+json">)([\s\S]*?)(<\/script>)/g,
+            (_, open: string, json: string, close: string) =>
+              `${open}${JSON.stringify(JSON.parse(json))}${close}`,
+          );
+      },
+    },
+  };
+}
+
 const OFFLINE_PACK_CACHE_PREFIX = "namesis-offline-pack-";
 const OFFLINE_PACK_FILENAME = "offline-pack.json";
 const SW_OFFLINE_PACK_FILENAME = "sw-offline-pack.js";
@@ -941,6 +963,7 @@ const BUILD_RELEASE_SHA = resolveBuildReleaseSha();
 export const VITEST_NODE_TEST_INCLUDES = [
   "server/**/*.test.ts",
   "src/data/caIeDatasets.test.ts",
+  "src/data/chAtDatasets.test.ts",
   "src/data/ukFrDatasets.test.ts",
   "src/engine/calibration.parity.test.ts",
   "src/ui/overscrollBehavior.test.ts",
@@ -977,6 +1000,7 @@ export default defineConfig({
     countryDefaultLocalesHtmlPlugin(),
     englishBootPreloadHtmlPlugin(),
     releaseShaHtmlPlugin(BUILD_RELEASE_SHA),
+    stripHtmlCommentsPlugin(),
     nameInsightsShardsPlugin(),
     countryNamesDbAssetsPlugin(),
     offlinePackManifestPlugin(),

@@ -238,6 +238,8 @@ export const deferredModalsEn = {
   "modals.explorer.searchPlaceholderFr": "Search a French name (e.g. Chloé, Léo)...",
   "modals.explorer.searchPlaceholderCa": "Search a Canadian name (e.g. William, Chloé)...",
   "modals.explorer.searchPlaceholderIe": "Search an Irish name (e.g. Seán, Siobhán)...",
+  "modals.explorer.searchPlaceholderCh": "Search a Swiss name (e.g. Maria, Jürgen, Hélène)...",
+  "modals.explorer.searchPlaceholderAt": "Search an Austrian name (e.g. Lukas, Jürgen, René)...",
   "modals.explorer.surpriseBtn": "Surprise me",
   "modals.explorer.surpriseSrSuffix": ", pick a random name from the dataset",
   "modals.explorer.suggestionsAria": "Name suggestions",
