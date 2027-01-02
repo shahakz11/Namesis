@@ -19,13 +19,14 @@ import {
   SHARED_COUNTRIES,
   type SharedCountryConfig,
 } from "../../shared/countries";
-import { type CountryBootRarityExample, getCountryBootMeta } from "./countryBootMeta";
+import { getCountryBootMeta } from "./countryBootMeta";
 import {
   COUNTRY_DATASET_MANIFEST,
   type CountryFuzzyStrategy,
   type CountryInsightsDecadeSpec,
   type InsightsTupleLayout,
 } from "./countryDatasetManifest";
+import { type CountryRarityExample, getCountryRarityExamples } from "./countryRarityExamples";
 import { COUNTRY_UI_COPY, type CountryUiLocaleTokens } from "./countryRegistryCopy";
 import type { SortedNamesTable } from "./namesStore";
 
@@ -134,7 +135,7 @@ const TONE_GREAT = "border-amber-400/35 bg-amber-500/10 text-amber-200";
 const TONE_ULTRA = "border-violet-400/45 bg-violet-500/15 text-violet-200";
 
 function buildHowToPlayExamples(
-  examples: readonly [CountryBootRarityExample, CountryBootRarityExample, CountryBootRarityExample],
+  examples: readonly [CountryRarityExample, CountryRarityExample, CountryRarityExample],
   dir: "rtl" | "ltr",
 ): readonly CountryHowToPlayExampleSpec[] {
   const [common, great, ultra] = examples;
@@ -181,6 +182,7 @@ function buildCountryDescriptor(config: {
   readonly explorerSearchPlaceholderKey: TranslationKey;
 }): CountryDescriptor {
   const boot = getCountryBootMeta(config.code);
+  const rarityMeta = getCountryRarityExamples(config.code);
   const manifest = COUNTRY_DATASET_MANIFEST[config.code];
   const copy = COUNTRY_UI_COPY[config.code];
   return Object.freeze({
@@ -200,10 +202,10 @@ function buildCountryDescriptor(config: {
         `only ${formattedCount} ${copy.en.inCountry}`,
       ultraRareThreshold: config.ultraRareThreshold,
       constraintScript: config.constraintScript,
-      inputDir: boot.inputDir,
-      inputLang: boot.inputLang,
+      inputDir: rarityMeta.inputDir,
+      inputLang: rarityMeta.inputLang,
       explorerSearchPlaceholderKey: config.explorerSearchPlaceholderKey,
-      howToPlayExamples: buildHowToPlayExamples(boot.rarityExamples, boot.inputDir),
+      howToPlayExamples: buildHowToPlayExamples(rarityMeta.rarityExamples, rarityMeta.inputDir),
     }),
   });
 }

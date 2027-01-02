@@ -7,7 +7,7 @@
  */
 
 import { Sparkles, X } from "lucide";
-import { getCountryBootMeta } from "@/data/countryBootMeta";
+import { getCountryRarityExamples } from "@/data/countryRarityExamples";
 import { getLocale } from "@/i18n";
 import { RARITY_STRIP_COPY } from "@/i18n/rarityStripCopy";
 import type { GameCountry } from "@/types";
@@ -60,8 +60,8 @@ export function createHomeRarityStrip(options: HomeRarityStripOptions): HomeRari
   });
 
   const renderExamples = (country: GameCountry): void => {
-    const boot = getCountryBootMeta(country);
-    const cards = boot.rarityExamples.map((example, idx) => {
+    const rarityMeta = getCountryRarityExamples(country);
+    const cards = rarityMeta.rarityExamples.map((example, idx) => {
       const style = RARITY_TIER_STYLES[idx] ?? RARITY_TIER_STYLES[0];
       const badgeText = copy.badges[idx] ?? copy.badges[0];
       return el(
@@ -76,7 +76,7 @@ export function createHomeRarityStrip(options: HomeRarityStripOptions): HomeRari
           el("bdi", {
             className: `inline-block max-w-full text-sm font-bold leading-tight truncate ${style.nameClass}`,
             text: example.name,
-            attrs: { dir: boot.inputDir, lang: boot.inputLang },
+            attrs: { dir: rarityMeta.inputDir, lang: rarityMeta.inputLang },
             dataset: { rarityExampleName: "true" },
           }),
           el("div", {

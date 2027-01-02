@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { getCountryBootMeta } from "@/data/countryBootMeta";
+import { getCountryRarityExamples } from "@/data/countryRarityExamples";
 import { resetI18nForTests, setLocale, t } from "@/i18n";
 import { HOST_SESSION_STORAGE_KEY, PLAYER_PROFILE_STORAGE_KEY } from "@/network/protocol";
 import {
@@ -223,18 +223,18 @@ describe("First-visit inline rarity strip onboarding", () => {
         strip = view.element.querySelector<HTMLElement>("#home-rarity-strip");
         expect(strip, country).not.toBeNull();
       });
-      const boot = getCountryBootMeta(country);
+      const rarityMeta = getCountryRarityExamples(country);
       const names = [...strip!.querySelectorAll<HTMLElement>("[data-rarity-example-name]")];
       expect(
         names.map((el) => el.textContent),
         country,
-      ).toEqual(boot.rarityExamples.map((e) => e.name));
+      ).toEqual(rarityMeta.rarityExamples.map((e) => e.name));
       expect(
-        names.every((el) => el.getAttribute("dir") === boot.inputDir),
+        names.every((el) => el.getAttribute("dir") === rarityMeta.inputDir),
         country,
       ).toBe(true);
       expect(
-        names.every((el) => el.getAttribute("lang") === boot.inputLang),
+        names.every((el) => el.getAttribute("lang") === rarityMeta.inputLang),
         country,
       ).toBe(true);
       view.dispose?.();
