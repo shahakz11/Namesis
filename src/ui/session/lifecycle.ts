@@ -12,11 +12,7 @@ import {
   validateDailyDateKey,
 } from "@/engine/dailyDate";
 import type { NameDatabase } from "@/engine/database";
-import {
-  generateSoloSeed,
-  isValidSoloChallengeConstraintMode,
-  normalizeSoloSeed,
-} from "@/engine/soloSeedFormat";
+import { generateSoloSeed, isValidSoloChallengeConstraintMode } from "@/engine/soloSeedFormat";
 import { ensureRoomTeams } from "@/engine/teams";
 import { getLocale, isDeferredEnglishCatalogLoaded, t } from "@/i18n";
 import type { ClientReconnectState } from "@/network/clientTransport";
@@ -26,6 +22,7 @@ import {
   clearDailyCheckpoint,
   clearSoloCheckpoint,
   loadDailyCheckpoint,
+  loadSoloCheckpoint,
   type SavedSoloDailyCheckpoint,
 } from "@/network/storage/checkpoints";
 import { getDailyResultForDate, loadDailyChallengeState } from "@/network/storage/dailyHistory";
@@ -86,6 +83,7 @@ import {
   lobbyScreenLoader,
 } from "../loaders/screenLoaders";
 import { openDailyOverwriteConfirmModal } from "../modals/dailyOverwriteConfirm";
+import { openSoloOverwriteConfirmModal } from "../modals/soloOverwriteConfirm";
 import type { HomeJoinErrorField } from "../sessionTypes";
 import { SEAT_CLAIM_TIMEOUT_MS } from "../shell/urlAndTitle";
 import {
@@ -95,6 +93,12 @@ import {
   localizeWireError,
   resolveHomeErrorMessage,
 } from "./errorMessages";
+import {
+  attachSoloChallengerToCheckpoint,
+  buildSoloChallengeGameSettings,
+  isMatchingSoloCheckpoint,
+  restoreSoloChallengeFromCheckpoint,
+} from "./soloChallengeHelpers";
 import {
   CLAIMABLE_SEAT_PHASES,
   type CreateHostSessionOptions,
@@ -1368,7 +1372,9 @@ export function createSessionLifecycle(deps: SessionLifecycleDeps) {
       });
 
       const savedHostSettings =
-        !options.dailyChallenge && !preserved ? loadHostSettings(sessionCountry) : null;
+        !options.dailyChallenge && !options.soloChallenge && !preserved
+          ? loadHostSettings(sessionCountry)
+          : null;
 
       if (presetToApply) {
         state.activeLobbyPresetName = presetToApply.name ?? "";
@@ -1389,19 +1395,7 @@ export function createSessionLifecycle(deps: SessionLifecycleDeps) {
             teamMode: false,
           }
         : options.soloChallenge
-          ? {
-              ...savedHostSettings,
-              country: sessionCountry,
-              hostPlays: true,
-              roundsCount: options.soloChallenge.roundsCount,
-              roundDurationSec: resolveRoundDurationSec(savedHostSettings?.roundDurationSec, {
-                soloMode: true,
-                dailyChallenge: false,
-              }),
-              constraintMode: options.soloChallenge.constraintMode,
-              botDifficulty: savedHostSettings?.botDifficulty ?? "medium",
-              teamMode: false,
-            }
+          ? buildSoloChallengeGameSettings(options.soloChallenge, sessionCountry)
           : preserved
             ? {
                 ...preserved.settings,
@@ -1906,50 +1900,7 @@ export function createSessionLifecycle(deps: SessionLifecycleDeps) {
               challenger: saved.dailyChallenge.challenger ?? null,
             }
           : null;
-      const rawSoloMeta = saved.kind === "solo" ? saved.soloChallenge : null;
-      const validSoloSeed = rawSoloMeta ? normalizeSoloSeed(rawSoloMeta.seed) : null;
-      state.activeSoloChallenge =
-        rawSoloMeta &&
-        validSoloSeed &&
-        rawSoloMeta.country === restoredRoom.settings.country &&
-        rawSoloMeta.roundsCount === restoredRoom.settings.roundsCount &&
-        isValidSoloChallengeConstraintMode(rawSoloMeta.constraintMode) &&
-        Array.isArray(rawSoloMeta.constraints) &&
-        rawSoloMeta.constraints.length === restoredRoom.settings.roundsCount &&
-        rawSoloMeta.constraints.every((c) => typeof c === "string" && c.trim().length > 0)
-          ? {
-              seed: validSoloSeed,
-              country: rawSoloMeta.country,
-              roundsCount: rawSoloMeta.roundsCount,
-              constraintMode: rawSoloMeta.constraintMode,
-              constraints: [...rawSoloMeta.constraints],
-              challenger:
-                rawSoloMeta.challenger &&
-                normalizeSoloSeed(rawSoloMeta.challenger.seed) === validSoloSeed &&
-                rawSoloMeta.challenger.country === rawSoloMeta.country &&
-                rawSoloMeta.challenger.roundsCount === rawSoloMeta.roundsCount &&
-                rawSoloMeta.challenger.constraintMode === rawSoloMeta.constraintMode &&
-                Number.isSafeInteger(rawSoloMeta.challenger.targetScore) &&
-                rawSoloMeta.challenger.targetScore >= 0 &&
-                rawSoloMeta.challenger.targetScore <= 100_000
-                  ? {
-                      seed: validSoloSeed,
-                      country: rawSoloMeta.country,
-                      roundsCount: rawSoloMeta.roundsCount,
-                      constraintMode: rawSoloMeta.constraintMode,
-                      targetScore: rawSoloMeta.challenger.targetScore,
-                      ...(typeof rawSoloMeta.challenger.challengerName === "string" &&
-                      rawSoloMeta.challenger.challengerName.trim()
-                        ? {
-                            challengerName: rawSoloMeta.challenger.challengerName
-                              .trim()
-                              .slice(0, 18),
-                          }
-                        : {}),
-                    }
-                  : null,
-            }
-          : null;
+      state.activeSoloChallenge = restoreSoloChallengeFromCheckpoint(saved, restoredRoom);
       state.restoredCheckpointOutcomes = [...saved.completedRoundOutcomes];
       state.hasPersistedSoloDailyCheckpoint = true;
       resetHostSessionTransientState();
@@ -2173,12 +2124,34 @@ export function createSessionLifecycle(deps: SessionLifecycleDeps) {
 
   const acceptSoloChallenge = (challenge: SoloChallengeDeepLink): void => {
     profile.setSelectedHomeCountry(challenge.country);
-    profile.clearPendingSoloChallenge();
-    clearSoloCheckpoint(challenge.country);
-    createHostSession({
-      soloMode: true,
-      soloChallenge: challenge,
-    });
+    const savedSolo = loadSoloCheckpoint(challenge.country);
+    if (savedSolo && isMatchingSoloCheckpoint(savedSolo, challenge)) {
+      profile.clearPendingSoloChallenge();
+      resumeSoloDailyCheckpoint(attachSoloChallengerToCheckpoint(savedSolo, challenge));
+      return;
+    }
+    const launchAcceptedSolo = (): void => {
+      profile.clearPendingSoloChallenge();
+      clearSoloCheckpoint(challenge.country);
+      createHostSession({ soloMode: true, soloChallenge: challenge });
+    };
+    if (savedSolo) {
+      const savedScore =
+        getOwnRecordValue(savedSolo.room.players, savedSolo.localPlayerId)?.score ?? 0;
+      openSoloOverwriteConfirmModal(dom.modalRoot, {
+        savedRound: Math.max(1, savedSolo.room.round),
+        savedRoundsCount: savedSolo.room.settings.roundsCount,
+        savedScore,
+        targetSeed: challenge.seed,
+        onResumeSaved: () => {
+          profile.clearPendingSoloChallenge();
+          resumeSoloDailyCheckpoint(savedSolo);
+        },
+        onConfirmReplace: launchAcceptedSolo,
+      });
+      return;
+    }
+    launchAcceptedSolo();
   };
 
   const startDailyChallengeSession = (

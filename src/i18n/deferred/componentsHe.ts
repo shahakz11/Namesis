@@ -228,6 +228,10 @@ export const deferredComponentsHe = {
   "soloBanner.modeClassic": "קלאסי",
   "soloBanner.modeSpicy": "חריף",
   "soloBanner.modeNone": "ללא אילוצים",
+  "soloBanner.timerSeconds": "{sec} שנ׳ לסיבוב",
+  "soloBanner.timerUntimed": "ללא טיימר",
+  "soloBanner.finalMultiplierOnPrefix": "סיבוב אחרון ",
+  "soloBanner.finalMultiplierOff": "סיבוב אחרון רגיל",
   "soloBanner.invalidLink": "קישור אתגר הסולו אינו תקין או שפג תוקפו",
 
   // Daily Challenge head-to-head comparison card (deferred component)
