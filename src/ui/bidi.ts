@@ -180,6 +180,41 @@ export function renderCanonicalizedName(
 }
 
 /**
+ * Wraps non-empty plain text in Unicode First Strong Isolate (`\u2068`) and
+ * Pop Directional Isolate (`\u2069`) marks so cross-script names, nicknames,
+ * and squad names do not reorder surrounding punctuation or parentheses in
+ * plain-text share messages or HTML5 Canvas text calls.
+ *
+ * Returns `""` for empty strings and avoids double-wrapping text that is
+ * already enclosed in a single outer FSI/PDI isolation pair.
+ */
+export function isolatePlainTextBidi(text: string): string {
+  if (!text) {
+    return "";
+  }
+  if (text.startsWith("\u2068") && text.endsWith("\u2069")) {
+    let depth = 0;
+    let singleOuterIsolation = true;
+    for (let i = 0; i < text.length; i += 1) {
+      const ch = text[i];
+      if (ch === "\u2068") {
+        depth += 1;
+      } else if (ch === "\u2069") {
+        depth -= 1;
+        if (depth < 0 || (depth === 0 && i < text.length - 1)) {
+          singleOuterIsolation = false;
+          break;
+        }
+      }
+    }
+    if (singleOuterIsolation && depth === 0) {
+      return text;
+    }
+  }
+  return `\u2068${text}\u2069`;
+}
+
+/**
  * Splits plain localized text into safe DOM `Node`s (`Text` and `<bdi dir="ltr">`),
  * isolating signed numbers (`+20`, `-15`) and technical identifiers (`namesis_*`,
  * `NMS1-...`, `/api/*`) when rendering in an RTL UI locale so punctuation and signs

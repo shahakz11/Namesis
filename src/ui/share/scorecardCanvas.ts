@@ -31,6 +31,25 @@ export function drawRoundedRectPath(
   ctx.closePath();
 }
 
+function buildTruncatedCandidate(
+  chars: readonly string[],
+  count: number,
+  ellipsis: string,
+): string {
+  const prefix = chars.slice(0, count).join("");
+  let unclosedIsolates = 0;
+  for (let i = 0; i < count; i += 1) {
+    const ch = chars[i];
+    if (ch === "\u2068") {
+      unclosedIsolates += 1;
+    } else if (ch === "\u2069" && unclosedIsolates > 0) {
+      unclosedIsolates -= 1;
+    }
+  }
+  const closingMarks = unclosedIsolates > 0 ? "\u2069".repeat(unclosedIsolates) : "";
+  return `${prefix}${closingMarks}${ellipsis}`;
+}
+
 export function fitCanvasText(
   ctx: CanvasRenderingContext2D,
   text: string,
@@ -44,14 +63,14 @@ export function fitCanvasText(
   let high = chars.length;
   while (low < high) {
     const mid = Math.ceil((low + high) / 2);
-    const candidate = `${chars.slice(0, mid).join("")}${ellipsis}`;
+    const candidate = buildTruncatedCandidate(chars, mid, ellipsis);
     if (ctx.measureText(candidate).width <= maxWidth) {
       low = mid;
     } else {
       high = mid - 1;
     }
   }
-  return low > 0 ? `${chars.slice(0, low).join("")}${ellipsis}` : ellipsis;
+  return low > 0 ? buildTruncatedCandidate(chars, low, ellipsis) : ellipsis;
 }
 
 export function drawCrownIcon(

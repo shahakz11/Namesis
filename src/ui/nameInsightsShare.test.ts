@@ -182,7 +182,7 @@ describe("formatNameInsightsTrivia", () => {
       shareUrl: "https://namesis.app/?room=ABCDE&utm_source=leak&token=secret#private",
     });
 
-    expect(result.title).toBe("Namesis — אורי");
+    expect(result.title).toBe("Namesis — \u2068אורי\u2069");
     expect(result.url).toBe("https://namesis.app/");
     expect(result.text).toContain("אורי");
     expect(result.text).toContain("12,480");
@@ -206,9 +206,11 @@ describe("formatNameInsightsTrivia", () => {
       shareUrl: "https://namesis.app/?room=XYZ12&foo=bar#hash",
     });
 
-    expect(result.title).toBe("Namesis — Ori");
+    expect(result.title).toBe("Namesis — \u2068Ori\u2069");
     expect(result.url).toBe("https://namesis.app/?lang=en");
-    expect(result.text).toContain("12,480 people in Israel are named Ori (CBS 1949–2024).");
+    expect(result.text).toContain(
+      "12,480 people in Israel are named \u2068Ori\u2069 (CBS 1949–2024).",
+    );
     expect(result.text).toContain("Peak year: 2019 (614)");
     expect(result.text).toContain("https://namesis.app/?lang=en");
     expect(result.text).not.toContain("XYZ12");
@@ -225,7 +227,9 @@ describe("formatNameInsightsTrivia", () => {
     });
 
     expect(enResult.url).toBe("https://namesis.app/?country=US");
-    expect(enResult.text).toContain("4,321 U.S. births were named Zephaniah (SSA 1880–2025).");
+    expect(enResult.text).toContain(
+      "4,321 U.S. births were named \u2068Zephaniah\u2069 (SSA 1880–2025).",
+    );
     expect(enResult.text).toContain("Peak year: 2021 (318)");
     expect(enResult.text).not.toContain("US123");
 

@@ -30,6 +30,7 @@ import {
   tLocale,
 } from "@/i18n";
 import { DEFAULT_UI_LOCALE, type RoomState, type TeamColor, type UiLocale } from "@/types";
+import { isolatePlainTextBidi } from "@/ui/bidi";
 import {
   formatDailyShareSummary,
   formatShareSummary,
@@ -311,7 +312,7 @@ export function buildRoomScorecardModel(
       const countryMeta = getCountryMeta(cal.country, resolvedLocale);
       rarestHighlight = {
         label: resolveCardText(resolvedLocale, "scorecard.rarestLabel"),
-        name: rarest.name,
+        name: isolatePlainTextBidi(rarest.name),
         detail: countryMeta.formatOnlyInCountry(formattedCount, resolvedLocale),
       };
     }
@@ -373,11 +374,11 @@ export function buildRoomScorecardModel(
     const countryMeta = getCountryMeta(cal.country, resolvedLocale);
     const onlyText = countryMeta.formatOnlyInCountry(formattedCount, resolvedLocale);
     const pickedBy = resolveCardText(resolvedLocale, "scorecard.pickedBy", {
-      nickname: room.rarestOverall.nickname,
+      nickname: isolatePlainTextBidi(room.rarestOverall.nickname),
     });
     rarestHighlight = {
       label: resolveCardText(resolvedLocale, "scorecard.rarestLabel"),
-      name: room.rarestOverall.name,
+      name: isolatePlainTextBidi(room.rarestOverall.name),
       detail: `${onlyText} • ${pickedBy}`,
     };
   }
@@ -397,7 +398,7 @@ export function buildRoomScorecardModel(
     const topIndividual = podiumEntries[0];
     const teamMvpLine = topIndividual
       ? resolveCardText(resolvedLocale, "scorecard.teamMvp", {
-          nickname: topIndividual.player.nickname,
+          nickname: isolatePlainTextBidi(topIndividual.player.nickname),
           score: topIndividual.player.score.toLocaleString(numberLocale),
         })
       : undefined;
