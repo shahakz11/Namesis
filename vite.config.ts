@@ -770,7 +770,20 @@ function stripHtmlCommentsPlugin(): Plugin {
             /(<script(?![^>]*(?:\bsrc\b|application\/ld\+json))[^>]*>)([\s\S]*?)(<\/script>)/g,
             (full, open: string, code: string, close: string) => {
               const trimmed = code.trim();
-              if (!trimmed || trimmed.includes("enBootHref")) return full;
+              if (!trimmed) return full;
+              if (trimmed.includes("enBootHref")) {
+                const enBootDecl = trimmed.match(/var enBootHref = "[^"]*";/);
+                const localesDecl = trimmed.match(/var countryLocalesRaw = "[^"]*";/);
+                if (!enBootDecl || !localesDecl) return full;
+                const stripped = trimmed.replace(enBootDecl[0], "").replace(localesDecl[0], "");
+                const minified = minifySync("prepaint.js", stripped, {
+                  compress: true,
+                  mangle: true,
+                });
+                return minified.errors.length === 0
+                  ? `${open}(function(){${enBootDecl[0]}${localesDecl[0]}${minified.code.trim()}})()${close}`
+                  : full;
+              }
               const minified = minifySync("inline.js", trimmed, {
                 compress: true,
                 mangle: true,
