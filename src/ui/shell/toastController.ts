@@ -9,6 +9,7 @@
 import { X } from "lucide";
 import { t } from "@/i18n";
 import { announcePolite } from "../announcer";
+import { getTopOpenDialog } from "../dialogStack";
 import { el, focusFirstAvailable, icon } from "../dom";
 
 interface ToastAction {
@@ -209,7 +210,7 @@ export function createToastController(
   };
 
   const syncToastMountTarget = (): { mountedInModal: boolean; reparented: boolean } => {
-    const openDialog = modalRoot.querySelector<HTMLDialogElement>("dialog[open]");
+    const openDialog = getTopOpenDialog(modalRoot);
     const mountedInModal = openDialog !== null;
     const targetParent: HTMLElement = openDialog ?? toastRegion;
     let reparented = false;

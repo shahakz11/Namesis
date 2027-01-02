@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { getCountryMeta } from "@/data/countryMeta";
+import { getCountryRarityExamples } from "@/data/countryRarityExamples";
 import {
   COUNTRY_REGISTRY,
   type CountryDescriptor,
@@ -59,7 +60,17 @@ describe("shared country registry exhaustiveness and cross-module resolution", (
       expect(meta.flag.length).toBeGreaterThan(0);
       expect(meta.shortLabel.length).toBeGreaterThan(0);
       expect(meta.homeTagline.length).toBeGreaterThan(0);
+
+      const enMeta = getCountryMeta(country, "en");
+      expect(enMeta.datasetName.split(enMeta.shortLabel).length - 1).toBeLessThanOrEqual(1);
+
+      const rarityMeta = getCountryRarityExamples(country);
+      expect(rarityMeta.metricUnit.he).toBe(descriptor.ui.copy.he.metricUnit);
+      expect(rarityMeta.metricUnit.en).toBe(descriptor.ui.copy.en.metricUnit);
     }
+
+    expect(getCountryMeta("CA", "en").datasetName).toBe("Statistics Canada Names Dataset");
+    expect(getCountryMeta("AT", "en").datasetName).toBe("Statistik Austria Names Dataset");
 
     expect(isValidGameCountry("XX")).toBe(false);
     expect(resolveGameCountry("XX")).toBe(DEFAULT_GAME_COUNTRY);

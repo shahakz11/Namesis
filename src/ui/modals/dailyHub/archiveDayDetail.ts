@@ -3,10 +3,14 @@
  * Daily Hub Archive tab.
  */
 
-import { Check, Eye, Play, RotateCcw } from "lucide";
+import { Check, Eye, Play, RotateCcw, Shield } from "lucide";
 import { getDailyPuzzleNumber } from "@/engine/dailyDate";
 import { t } from "@/i18n";
-import { type DailyChallengeStorage, getDailyResultForDate } from "@/network/storage/dailyHistory";
+import {
+  type DailyChallengeStorage,
+  getDailyResultForDate,
+  getEffectiveDailyStreak,
+} from "@/network/storage/dailyHistory";
 import type { UiLocale } from "@/types";
 import { announcePolite } from "../../announcer";
 import { createDailyRarityGrid } from "../../components/dailyRarityGrid";
@@ -49,6 +53,17 @@ export function createArchiveDayDetail(params: {
     attrs: { type: "button" },
   });
 
+  const frozenBadgeEl = el(
+    "div",
+    {
+      id: "daily-archive-frozen-badge",
+      className:
+        "w-9 h-9 rounded-xl bg-sky-500/15 border border-sky-400/40 flex items-center justify-center text-sky-300 shrink-0",
+      attrs: { "aria-hidden": "true", hidden: true },
+    },
+    icon(Shield, "w-4 h-4"),
+  );
+
   const selectedDayBar = el(
     "div",
     {
@@ -57,7 +72,17 @@ export function createArchiveDayDetail(params: {
         "bg-slate-900/80 border border-white/10 rounded-xl px-3.5 py-2.5 flex items-center justify-between gap-3",
       dataset: { purpose: "selected-day-detail" },
     },
-    el("div", { className: "flex flex-col gap-0.5 min-w-0" }, selectedTitleEl, selectedSubtitleEl),
+    el(
+      "div",
+      { className: "flex items-center gap-2.5 min-w-0" },
+      frozenBadgeEl,
+      el(
+        "div",
+        { className: "flex flex-col gap-0.5 min-w-0" },
+        selectedTitleEl,
+        selectedSubtitleEl,
+      ),
+    ),
     selectedActionBtn,
   );
 
@@ -65,9 +90,12 @@ export function createArchiveDayDetail(params: {
     const selectedDateKey = getSelectedDateKey();
     const result = getDailyResultForDate(storage, selectedDateKey);
     const isInProgress = !result && selectedDateKey === inProgress.dateKey;
+    const isFrozen = !result && !isInProgress && storage.frozenDateKeys.includes(selectedDateKey);
     const puzzleNumber = getDailyPuzzleNumber(selectedDateKey);
     const isToday = selectedDateKey === todayDateKey;
     const formattedDate = formatArchiveDateLabel(selectedDateKey, locale);
+
+    frozenBadgeEl.hidden = !isFrozen;
 
     selectedTitleEl.replaceChildren(
       el("bdi", { attrs: { dir: "ltr" }, text: `#${puzzleNumber}` }),
@@ -131,6 +159,27 @@ export function createArchiveDayDetail(params: {
         icon(RotateCcw, "w-4 h-4 shrink-0"),
         el("span", { text: t("modals.daily.resume") }),
       );
+    } else if (isFrozen) {
+      const effectiveStreak = getEffectiveDailyStreak(storage, todayDateKey);
+      const frozenDetailText =
+        effectiveStreak === 1
+          ? t("modals.daily.frozenDetailProtectedOne")
+          : effectiveStreak > 1
+            ? t("modals.daily.frozenDetailProtected", { count: formatNumber(effectiveStreak) })
+            : t("modals.daily.frozenDetailUsed");
+      selectedSubtitleEl.replaceChildren(
+        el("span", {
+          id: "daily-archive-frozen-detail",
+          className: "text-xs font-medium text-sky-200",
+          text: frozenDetailText,
+        }),
+      );
+      selectedActionBtn.className =
+        "min-h-[44px] bg-white/10 hover:bg-white/15 border border-white/15 text-slate-100 font-bold text-xs sm:text-sm px-3.5 py-2 rounded-lg inline-flex items-center gap-1.5 transition-colors shrink-0 whitespace-nowrap";
+      selectedActionBtn.replaceChildren(
+        icon(Play, "w-3.5 h-3.5 fill-current shrink-0"),
+        el("span", { text: t("modals.daily.playArchive") }),
+      );
     } else {
       selectedSubtitleEl.replaceChildren(
         el("span", {
@@ -162,6 +211,7 @@ export function createArchiveDayDetail(params: {
   const announceSelectedDay = (dateKey: string): void => {
     const result = getDailyResultForDate(storage, dateKey);
     const isInProgress = !result && dateKey === inProgress.dateKey;
+    const isFrozen = !result && !isInProgress && storage.frozenDateKeys.includes(dateKey);
     const puzzleNumber = getDailyPuzzleNumber(dateKey);
     const dateLabel = formatArchiveDateLabel(dateKey, locale);
     const status = result
@@ -172,9 +222,11 @@ export function createArchiveDayDetail(params: {
             total: String(inProgress.roundsCount),
             score: formatNumber(inProgress.score),
           })
-        : dateKey === todayDateKey
-          ? t("modals.daily.notPlayed")
-          : t("modals.daily.missed");
+        : isFrozen
+          ? t("modals.daily.dayFrozenStatus")
+          : dateKey === todayDateKey
+            ? t("modals.daily.notPlayed")
+            : t("modals.daily.missed");
     announcePolite(
       t("modals.daily.daySelectedSr", {
         puzzleNumber: String(puzzleNumber),

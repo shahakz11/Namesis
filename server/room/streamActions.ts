@@ -2,10 +2,11 @@ import type { ActiveRelayRequestContext } from "../relayLogger.js";
 import { getRoomEventBus, type RoomBroadcastEvent } from "../roomEventBus.js";
 import {
   buildHostPromotionPayload,
+  buildSupersededHostResponse,
   buildTouchedHostMeta,
   claimPendingHostPromotionWrite,
   isPendingPromotionActive,
-  loadAuthorizedHostRoom,
+  isSupersededHostToken,
   shouldTouchHostLastSeen,
 } from "./hostFailover.js";
 import { isMemoryStore, resolveStore } from "./memoryStore.js";
@@ -17,9 +18,10 @@ import {
 } from "./roomQueueOps.js";
 import {
   buildMissingRoomResponse,
-  checkIpLookupFailureRateLimit,
+  readSharedIpLookupFailureRateLimit,
   recordIpLookupFailure,
 } from "./roomTombstones.js";
+import { checkLocalIpLookupFailureRateLimit } from "./runtimeRateLimits.js";
 import {
   clientStreamOpenRateLimitKey,
   consumeStreamOpenRateLimit,
@@ -68,6 +70,8 @@ export interface AuthenticatedHostStreamSession {
   readonly role: "host";
   readonly code: string;
   readonly afterSeq: number;
+  readonly authMeta: RoomMeta;
+  readonly authMetaEtag?: string;
 }
 
 export interface AuthenticatedClientStreamSession {
@@ -79,6 +83,9 @@ export interface AuthenticatedClientStreamSession {
   readonly afterReactionSeq: number;
   readonly senderCreatedAt: number;
   readonly rejectedAt?: number;
+  readonly authMeta: RoomMeta;
+  readonly authMetaEtag?: string;
+  readonly clientTokenEntry: ClientTokenEntry;
 }
 
 type AuthenticatedStreamSession = AuthenticatedHostStreamSession | AuthenticatedClientStreamSession;
@@ -120,9 +127,10 @@ export async function authenticateRoomStreamBody(
   const { store, storeMode } = resolveStore();
   requestContext.storeMode = storeMode;
 
-  const ipLimitResponse = await checkIpLookupFailureRateLimit(store, clientIp, Date.now());
-  if (ipLimitResponse) {
-    return { ok: false, response: ipLimitResponse };
+  const authNow = Date.now();
+  const localIpLimit = checkLocalIpLookupFailureRateLimit(clientIp, authNow);
+  if (localIpLimit) {
+    return { ok: false, response: localIpLimit };
   }
 
   const afterSeq =
@@ -132,33 +140,25 @@ export async function authenticateRoomStreamBody(
 
   if (role === "host") {
     const hostToken = body["hostToken"];
-    const auth = await loadAuthorizedHostRoom(store, code, hostToken, clientIp);
-    if (!auth.ok) {
-      return { ok: false, response: auth.response };
+    const [loadedMeta, sharedIpLimit] = await Promise.all([
+      loadRoomMetaWithEtag(store, code),
+      readSharedIpLookupFailureRateLimit(store, clientIp, authNow),
+    ]);
+    if (sharedIpLimit) {
+      return { ok: false, response: sharedIpLimit };
     }
-
-    const now = Date.now();
-    const streamRateLimitResponse = await consumeStreamOpenRateLimit(
-      store,
-      isMemoryStore(store),
-      hostStreamOpenRateLimitKey(code),
-      clientIp,
-      now,
-    );
-    if (streamRateLimitResponse) {
-      return { ok: false, response: streamRateLimitResponse };
+    if (!loadedMeta) {
+      return {
+        ok: false,
+        response: await buildMissingRoomResponse(store, code, clientIp),
+      };
     }
-
-    if (
-      now - auth.meta.updatedAt > META_TTL_REFRESH_MS ||
-      shouldTouchHostLastSeen(auth.meta, now)
-    ) {
-      await storeSetObject<RoomMeta>(
-        store,
-        metaKey(code),
-        buildTouchedHostMeta(auth.meta, now),
-        auth.etag !== undefined ? { onlyIfMatch: auth.etag } : undefined,
-      );
+    if (!tokensMatch(hostToken, loadedMeta.meta.hostToken)) {
+      if (isSupersededHostToken(hostToken, loadedMeta.meta)) {
+        return { ok: false, response: buildSupersededHostResponse(loadedMeta.meta) };
+      }
+      await recordIpLookupFailure(store, clientIp, Date.now());
+      return { ok: false, response: jsonResponse({ ok: false, error: "FORBIDDEN" }, 403) };
     }
 
     return {
@@ -167,6 +167,8 @@ export async function authenticateRoomStreamBody(
         role: "host",
         code,
         afterSeq,
+        authMeta: loadedMeta.meta,
+        ...(loadedMeta.etag !== undefined ? { authMetaEtag: loadedMeta.etag } : {}),
       },
     };
   }
@@ -177,10 +179,14 @@ export async function authenticateRoomStreamBody(
     return { ok: false, response: jsonResponse({ ok: false, error: "INVALID_SENDER" }, 400) };
   }
 
-  const [loadedMeta, expectedTokenEntry] = await Promise.all([
+  const [loadedMeta, expectedTokenEntry, sharedIpLimit] = await Promise.all([
     loadRoomMetaWithEtag(store, code),
     storeGetObject<ClientTokenEntry>(store, clientTokenKey(code, senderId)),
+    readSharedIpLookupFailureRateLimit(store, clientIp, authNow),
   ]);
+  if (sharedIpLimit) {
+    return { ok: false, response: sharedIpLimit };
+  }
   const meta = loadedMeta?.meta ?? null;
   if (!meta) {
     return {
@@ -196,18 +202,6 @@ export async function authenticateRoomStreamBody(
   ) {
     await recordIpLookupFailure(store, clientIp, Date.now());
     return { ok: false, response: jsonResponse({ ok: false, error: "FORBIDDEN" }, 403) };
-  }
-
-  const now = Date.now();
-  const streamRateLimitResponse = await consumeStreamOpenRateLimit(
-    store,
-    isMemoryStore(store),
-    clientStreamOpenRateLimitKey(code, senderId),
-    clientIp,
-    now,
-  );
-  if (streamRateLimitResponse) {
-    return { ok: false, response: streamRateLimitResponse };
   }
 
   const sinceVersion =
@@ -226,27 +220,6 @@ export async function authenticateRoomStreamBody(
       ? expectedTokenEntry.createdAt
       : 0;
 
-  if (expectedTokenEntry.rejectedAt === undefined) {
-    const presenceOps = buildPresenceWriteOps(
-      store,
-      code,
-      senderId,
-      now,
-      PRESENCE_WRITE_THROTTLE_MS,
-      expectedTokenEntry,
-      { isPoll: true },
-    );
-    if (presenceOps.length > 0) {
-      await Promise.all(presenceOps);
-      getRoomEventBus().publish(code, {
-        type: "presence",
-        roomCode: code,
-        senderId,
-        lastSeen: now,
-      });
-    }
-  }
-
   return {
     ok: true,
     session: {
@@ -260,18 +233,47 @@ export async function authenticateRoomStreamBody(
       ...(expectedTokenEntry.rejectedAt !== undefined
         ? { rejectedAt: expectedTokenEntry.rejectedAt }
         : {}),
+      authMeta: meta,
+      ...(loadedMeta?.etag !== undefined ? { authMetaEtag: loadedMeta.etag } : {}),
+      clientTokenEntry: expectedTokenEntry,
     },
   };
 }
 
+export async function consumeRoomStreamOpenRateLimit(
+  session: AuthenticatedStreamSession,
+  clientIp: string,
+): Promise<RoomApiResult | null> {
+  const { store } = resolveStore();
+  const sessionKey =
+    session.role === "host"
+      ? hostStreamOpenRateLimitKey(session.code)
+      : clientStreamOpenRateLimitKey(session.code, session.senderId);
+  return consumeStreamOpenRateLimit(store, isMemoryStore(store), sessionKey, clientIp, Date.now());
+}
+
 export async function loadHostStreamCatchUp(
-  code: string,
-  afterSeq: number,
+  session: AuthenticatedHostStreamSession,
 ): Promise<HostStreamCatchUp> {
   const { store } = resolveStore();
+  const { code, afterSeq, authMeta, authMetaEtag } = session;
+  const now = Date.now();
+  const shouldRefreshMeta =
+    now - authMeta.updatedAt > META_TTL_REFRESH_MS || shouldTouchHostLastSeen(authMeta, now);
+
   const [inboxList, presenceList] = await Promise.all([
     store.list({ prefix: inboxPrefix(code) }),
     store.list({ prefix: presencePrefix(code) }),
+    ...(shouldRefreshMeta
+      ? [
+          storeSetObject<RoomMeta>(
+            store,
+            metaKey(code),
+            buildTouchedHostMeta(authMeta, now),
+            authMetaEtag !== undefined ? { onlyIfMatch: authMetaEtag } : undefined,
+          ),
+        ]
+      : []),
   ]);
 
   const { messages } = await pollMessageQueue<
@@ -347,23 +349,83 @@ export async function loadClientStreamCatchUp(
   session: AuthenticatedClientStreamSession,
 ): Promise<ClientStreamCatchUp | null> {
   const { store } = resolveStore();
-  const { code, senderId, afterSeq, sinceVersion, afterReactionSeq, senderCreatedAt, rejectedAt } =
-    session;
+  const {
+    code,
+    senderId,
+    afterSeq,
+    sinceVersion,
+    afterReactionSeq,
+    senderCreatedAt,
+    rejectedAt,
+    authMeta,
+    clientTokenEntry,
+  } = session;
 
-  const loadedMeta = await loadRoomMetaWithEtag(store, code);
+  const now = Date.now();
+  const authPendingForThisSender =
+    rejectedAt === undefined && authMeta.pendingPromotion?.targetSenderId === senderId;
+  const authSkipBroadcastRead =
+    !authPendingForThisSender &&
+    sinceVersion !== null &&
+    typeof authMeta.broadcastVersion === "number" &&
+    Number.isFinite(authMeta.broadcastVersion) &&
+    sinceVersion >= authMeta.broadcastVersion &&
+    authMeta.hasLegacySnapshots !== true;
+  const authMetaReactionSeq =
+    typeof authMeta.reactionSeq === "number" && Number.isFinite(authMeta.reactionSeq)
+      ? authMeta.reactionSeq
+      : 0;
+  const authShouldReadReactions =
+    authMetaReactionSeq > afterReactionSeq && rejectedAt === undefined;
+
+  const presenceOps =
+    rejectedAt === undefined
+      ? buildPresenceWriteOps(
+          store,
+          code,
+          senderId,
+          now,
+          PRESENCE_WRITE_THROTTLE_MS,
+          clientTokenEntry,
+          { isPoll: true },
+        )
+      : [];
+
+  const [loadedMeta, outboxList, initialBroadcastState, initialParsedReactions] = await Promise.all(
+    [
+      loadRoomMetaWithEtag(store, code),
+      store.list({ prefix: outboxPrefix(code, senderId) }),
+      authSkipBroadcastRead
+        ? Promise.resolve(null)
+        : storeGetObject<BroadcastState>(store, broadcastKey(code)),
+      authShouldReadReactions
+        ? storeGetObject<ReactionBufferState>(store, reactionsKey(code))
+        : Promise.resolve(null),
+      ...presenceOps,
+    ],
+  );
   const meta = loadedMeta?.meta ?? null;
   if (!meta) {
     return null;
   }
 
-  const now = Date.now();
+  if (presenceOps.length > 0) {
+    getRoomEventBus().publish(code, {
+      type: "presence",
+      roomCode: code,
+      senderId,
+      lastSeen: now,
+    });
+  }
+
+  const freshNow = Date.now();
   const pendingForThisSender =
     rejectedAt === undefined && meta.pendingPromotion?.targetSenderId === senderId;
   const pendingForOtherSender =
     rejectedAt === undefined &&
     meta.pendingPromotion !== undefined &&
     meta.pendingPromotion.targetSenderId !== senderId &&
-    isPendingPromotionActive(meta, now);
+    isPendingPromotionActive(meta, freshNow);
 
   const skipBroadcastRead =
     !pendingForThisSender &&
@@ -379,37 +441,80 @@ export async function loadClientStreamCatchUp(
       : 0;
   const shouldReadReactions = metaReactionSeq > afterReactionSeq && rejectedAt === undefined;
 
-  const [outboxList, broadcastState, parsedReactions] = await Promise.all([
-    store.list({ prefix: outboxPrefix(code, senderId) }),
-    skipBroadcastRead
-      ? Promise.resolve(null)
-      : storeGetObject<BroadcastState>(store, broadcastKey(code)),
-    shouldReadReactions
-      ? storeGetObject<ReactionBufferState>(store, reactionsKey(code))
-      : Promise.resolve(null),
-  ]);
+  const initialBroadcastVersion =
+    initialBroadcastState?.baseRoom !== undefined
+      ? typeof initialBroadcastState.roomVersion === "number"
+        ? initialBroadcastState.roomVersion
+        : extractRoomVersion(initialBroadcastState.baseRoom.room)
+      : undefined;
+  const needsBroadcastFollowUp =
+    !skipBroadcastRead &&
+    (authSkipBroadcastRead ||
+      (typeof meta.broadcastVersion === "number" &&
+        Number.isFinite(meta.broadcastVersion) &&
+        meta.broadcastVersion !== authMeta.broadcastVersion &&
+        (initialBroadcastVersion === undefined ||
+          meta.broadcastVersion > initialBroadcastVersion) &&
+        meta.hasLegacySnapshots !== true));
+
+  let maxInitialReactionSeq = 0;
+  if (initialParsedReactions !== null && Array.isArray(initialParsedReactions.entries)) {
+    for (const entry of initialParsedReactions.entries) {
+      if (entry && typeof entry.seq === "number" && Number.isFinite(entry.seq)) {
+        if (entry.seq > maxInitialReactionSeq) {
+          maxInitialReactionSeq = entry.seq;
+        }
+      }
+    }
+  }
+  const needsReactionsFollowUp =
+    shouldReadReactions &&
+    (!authShouldReadReactions ||
+      (metaReactionSeq > authMetaReactionSeq && maxInitialReactionSeq < metaReactionSeq));
 
   const needsLegacySnapshot =
-    !skipBroadcastRead && !broadcastState?.baseRoom && meta.hasLegacySnapshots === true;
+    !skipBroadcastRead &&
+    !needsBroadcastFollowUp &&
+    !initialBroadcastState?.baseRoom &&
+    meta.hasLegacySnapshots === true;
 
-  const { messages, extraValue: senderEntry } = await pollMessageQueue<
-    OutboxMessage,
-    { id: string; seq: number; payload: unknown },
-    RoomSnapshotEntry
-  >({
-    store,
-    blobs: outboxList.blobs,
-    ackKeySet: new Set<string>(),
-    maxQueueSize: MAX_OUTBOX_PER_SENDER,
-    ackCount: 0,
-    afterSeq,
-    extraFetchKey: needsLegacySnapshot ? snapshotKey(code, senderId) : undefined,
-    parseAndProject: (parsed) => ({
-      id: parsed.id,
-      seq: parsed.seq,
-      payload: parsed.payload,
+  const [queueResult, broadcastState, parsedReactions] = await Promise.all([
+    pollMessageQueue<
+      OutboxMessage,
+      { id: string; seq: number; payload: unknown },
+      RoomSnapshotEntry
+    >({
+      store,
+      blobs: outboxList.blobs,
+      ackKeySet: new Set<string>(),
+      maxQueueSize: MAX_OUTBOX_PER_SENDER,
+      ackCount: 0,
+      afterSeq,
+      extraFetchKey: needsLegacySnapshot ? snapshotKey(code, senderId) : undefined,
+      parseAndProject: (parsed) => ({
+        id: parsed.id,
+        seq: parsed.seq,
+        payload: parsed.payload,
+      }),
     }),
-  });
+    needsBroadcastFollowUp
+      ? storeGetObject<BroadcastState>(store, broadcastKey(code))
+      : Promise.resolve(initialBroadcastState),
+    needsReactionsFollowUp
+      ? storeGetObject<ReactionBufferState>(store, reactionsKey(code))
+      : Promise.resolve(initialParsedReactions),
+  ]);
+
+  const { messages } = queueResult;
+  let senderEntry = queueResult.extraValue;
+  if (
+    needsBroadcastFollowUp &&
+    !broadcastState?.baseRoom &&
+    meta.hasLegacySnapshots === true &&
+    senderEntry === null
+  ) {
+    senderEntry = await storeGetObject<RoomSnapshotEntry>(store, snapshotKey(code, senderId));
+  }
 
   let roomSync: RoomSnapshotEntry | null = null;
   let roomVersion: number | null = null;

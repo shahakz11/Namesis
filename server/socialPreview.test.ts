@@ -735,7 +735,7 @@ describe("server/socialPreview", () => {
       ).toBe(INDEX_HTML);
     });
 
-    it("emits four-registry English image alt text, English JSON-LD alternateName, and four-registry static copy", () => {
+    it("emits eight-registry English image alt text, English JSON-LD alternateName, and eight-registry static copy", () => {
       const enOut = rewriteSocialPreviewHtml(INDEX_HTML, new URLSearchParams("c=GB"));
       expect(extractHtmlLangDir(enOut)).toEqual({ lang: "en", dir: "ltr" });
       expect(extractTitle(enOut)).toContain("UK");
@@ -747,19 +747,27 @@ describe("server/socialPreview", () => {
         extractMetaContent(enOut, "property", "og:image:alt"),
         extractMetaContent(enOut, "name", "twitter:image:alt"),
       ]) {
+        expect(alt).toContain("Israeli CBS");
         expect(alt).toContain("U.S. SSA");
         expect(alt).toContain("UK ONS");
         expect(alt).toContain("France INSEE");
-        expect(alt).toContain("Israeli CBS");
+        expect(alt).toContain("Statistics Canada");
+        expect(alt).toContain("CSO Ireland");
+        expect(alt).toContain("Swiss BFS");
+        expect(alt).toContain("Statistik Austria");
       }
 
       expect(extractJsonLd(enOut)["alternateName"]).toBe("Namesis — The Rare Names Party Game");
 
-      // Static overview and <noscript> sections in index.html list all four official registries
+      // Static overview and <noscript> sections in index.html list all eight official registries
       expect(INDEX_HTML).toContain("UK Office for National Statistics (ONS)");
       expect(INDEX_HTML).toContain("INSEE");
       expect(INDEX_HTML).toContain("UK ONS");
       expect(INDEX_HTML).toContain("France INSEE");
+      expect(INDEX_HTML).toContain("Statistics Canada");
+      expect(INDEX_HTML).toContain("CSO Ireland");
+      expect(INDEX_HTML).toContain("Swiss BFS");
+      expect(INDEX_HTML).toContain("Statistik Austria");
     });
   });
 

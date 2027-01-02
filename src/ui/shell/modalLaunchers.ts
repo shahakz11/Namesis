@@ -82,6 +82,7 @@ export interface ModalLaunchersDeps {
 interface OpenNameExplorerModalOptions {
   country?: GameCountry;
   initialName?: string;
+  comparedNames?: readonly string[];
   returnToDailySummary?: {
     country: GameCountry;
     dateKey: string;
@@ -398,6 +399,11 @@ export function createModalLaunchers(deps: ModalLaunchersDeps): ModalLaunchersCo
     if (!(deps.isOnHomeScreen?.() ?? true)) return;
     let currentCountry: GameCountry = options?.country ?? deps.getActiveCountry();
     let currentName: string | null = options?.initialName?.trim() || null;
+    let currentComparedNames: string[] = options?.comparedNames
+      ? [...options.comparedNames]
+      : currentName
+        ? [currentName]
+        : [];
     const returnToDailySummary = options?.returnToDailySummary;
 
     openDeferredModal({
@@ -407,6 +413,7 @@ export function createModalLaunchers(deps: ModalLaunchersDeps): ModalLaunchersCo
         const explorer = mod.openNameExplorerModal(modalRoot, {
           country: currentCountry,
           initialName: currentName ?? undefined,
+          comparedNames: currentComparedNames.length > 0 ? currentComparedNames : undefined,
           shareUrl: baseShareUrl,
           isOffline: deps.isOffline?.(),
           offlinePackReadiness: deps.getOfflinePackReadiness?.(),
@@ -415,6 +422,7 @@ export function createModalLaunchers(deps: ModalLaunchersDeps): ModalLaunchersCo
           onStateChange: (state) => {
             currentCountry = state.country;
             currentName = state.selectedName;
+            currentComparedNames = [...state.comparedNames];
           },
           onClose: ({ programmatic }) => {
             if (activeNameExplorerModal === explorer) {
@@ -443,6 +451,7 @@ export function createModalLaunchers(deps: ModalLaunchersDeps): ModalLaunchersCo
         openNameExplorerModal({
           country: currentCountry,
           initialName: currentName ?? undefined,
+          comparedNames: currentComparedNames.length > 0 ? [...currentComparedNames] : undefined,
           returnToDailySummary,
         }),
       errorKey: "nav.exploreNamesErr",

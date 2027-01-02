@@ -69,6 +69,11 @@ test.describe("Name Explorer, seeded Solo challenges, and Untimed Solo E2E", () 
     await usOption.click();
     await expect(countryTrigger).toHaveAttribute("data-explorer-country", "US");
 
+    // Cross-script Hebrew query stays visible and renders empty state with one-click Clear
+    await expect(searchInput).toHaveValue(surprisedIlName);
+    await expect(modal.locator("#name-explorer-empty-state")).toBeVisible();
+    await modal.locator("#btn-name-explorer-empty-clear").click();
+
     // Verify US binary dataset and US insight shard load over HTTP 200
     await expect(modal.locator("[data-explorer-suggestion]").first()).toBeVisible();
     await expect
@@ -89,6 +94,19 @@ test.describe("Name Explorer, seeded Solo challenges, and Untimed Solo E2E", () 
     await liamSuggestion.click();
     await expect(searchInput).toHaveValue("Liam");
     await expect(insightsCard).toContainText("Liam");
+
+    // Add a second name via + Compare name and verify multi-series SVG + summary table
+    await modal.locator("#btn-name-explorer-compare-add").click();
+    await searchInput.fill("Olivia");
+    await modal.locator('[data-explorer-suggestion="Olivia"]').click();
+    await expect(modal.locator("[data-compare-chip]")).toHaveCount(2);
+    await expect(modal.locator("svg[data-multi-series-chart='true']")).toBeVisible();
+    await expect(modal.locator("[data-comparison-table='true']")).toBeVisible();
+
+    // Remove comparison chip to return cleanly to single-name mode
+    await modal.locator('[data-compare-remove="Olivia"]').click();
+    await expect(modal.locator("[data-compare-chip]")).toHaveCount(1);
+    await expect(modal.locator("[data-comparison-table='true']")).toHaveCount(0);
 
     // Surprise me updates to a different US name
     await surpriseBtn.click();

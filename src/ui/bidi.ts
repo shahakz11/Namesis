@@ -20,6 +20,17 @@
 import { getCountryMeta } from "@/data/countryMeta";
 import { getLocale, getLocaleDir, type UiLocale } from "@/i18n";
 import type { GameCountry, RoundResult } from "@/types";
+import { el } from "./dom";
+
+/**
+ * Matches inline LTR tokens that visually reverse inside RTL prose:
+ * - Signed numbers (`+20`, `-15`), excluding Hebrew prefix hyphens like `מ-15` or `ב-0`
+ * - Local storage key patterns (`namesis_*`)
+ * - Backup transfer code prefixes/placeholders (`NMS1-...`, `NMS1-`)
+ * - API endpoint paths (`/api/room`, `/api/telemetry`, `/api/rum`, `/api/*`)
+ */
+const LTR_TOKEN_PATTERN =
+  /(?<![\p{L}\p{N}_/])[+-]\d+(?:[.,]\d+)*|namesis_[A-Za-z0-9_*-]+|NMS1-(?:\.\.\.|[A-Za-z0-9_-]*)|\/api\/[A-Za-z0-9_*-]+(?:\/[A-Za-z0-9_*-]+)*/gu;
 
 interface CountryNameSpanOptions {
   className?: string;
@@ -166,4 +177,43 @@ export function renderCanonicalizedName(
   }
   const displayName = submittedName || canonicalName;
   return displayName ? isolateCountryNameText(displayName, country) : "—";
+}
+
+/**
+ * Splits plain localized text into safe DOM `Node`s (`Text` and `<bdi dir="ltr">`),
+ * isolating signed numbers (`+20`, `-15`) and technical identifiers (`namesis_*`,
+ * `NMS1-...`, `/api/*`) when rendering in an RTL UI locale so punctuation and signs
+ * do not visually reverse.
+ *
+ * In LTR locales (e.g. English), returns a single plain `Text` node (or `[]` when empty)
+ * so English DOM and visual output remain unchanged. Never uses `innerHTML`.
+ */
+export function isolateLtrTokens(text: string, locale?: UiLocale | null): Node[] {
+  if (!text) {
+    return [];
+  }
+  const resolvedLocale: UiLocale = locale ?? getLocale();
+  if (getLocaleDir(resolvedLocale) !== "rtl") {
+    return [document.createTextNode(text)];
+  }
+
+  const nodes: Node[] = [];
+  let cursor = 0;
+  for (const match of text.matchAll(LTR_TOKEN_PATTERN)) {
+    const start = match.index;
+    const token = match[0];
+    if (start > cursor) {
+      nodes.push(document.createTextNode(text.slice(cursor, start)));
+    }
+    nodes.push(el("bdi", { attrs: { dir: "ltr" }, text: token }));
+    cursor = start + token.length;
+  }
+
+  if (cursor === 0) {
+    return [document.createTextNode(text)];
+  }
+  if (cursor < text.length) {
+    nodes.push(document.createTextNode(text.slice(cursor)));
+  }
+  return nodes;
 }

@@ -7,6 +7,7 @@ import { getCountryMeta } from "@/data/countryMeta";
 import { getLoadedNameCount } from "@/data/namesMeta";
 import { type CountryCalibrationInput, getCountryCalibration } from "@/engine/calibration";
 import { t } from "@/i18n";
+import { isolateLtrTokens } from "../bidi";
 import { decorativeIcon, el, formatNumber, icon } from "../dom";
 import type { ModalHandle } from "../exitConfirmDialog";
 import { createAccessibleDialog, createFooterWithPrivacyButton } from "./dialog";
@@ -81,7 +82,11 @@ export function openHowToPlayModal(
             step.title,
             ...(step.titleGlyph ? [" ", decorativeIcon(step.titleGlyph)] : []),
           ),
-          el("p", { className: "text-sm text-slate-300 leading-snug", text: step.desc }),
+          el(
+            "p",
+            { className: "text-sm text-slate-300 leading-snug" },
+            ...isolateLtrTokens(step.desc),
+          ),
         ),
       ),
     ),
@@ -123,7 +128,7 @@ export function openHowToPlayModal(
           el(
             "div",
             { className: "text-xs font-bold" },
-            ex.badge,
+            ...isolateLtrTokens(ex.badge),
             " ",
             decorativeIcon(ex.badgeGlyph),
           ),

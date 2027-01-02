@@ -34,6 +34,7 @@ import {
 } from "./archiveGridCells";
 import { attachArchiveGridKeyboardNavigation } from "./archiveKeyboard";
 import { type ArchiveInProgressInfo, formatArchiveMonthLabel, setFooterHint } from "./formatting";
+import { createStreakFreezeStrip } from "./streakFreezeStrip";
 
 export function renderDailyHubArchivePanel(params: {
   container: HTMLElement;
@@ -399,6 +400,12 @@ export function renderDailyHubArchivePanel(params: {
     });
     setFooterHint(streakCaptionEl, t("modals.daily.footerArchiveHint"));
 
+    const freezeStripEl = createStreakFreezeStrip({
+      id: "daily-archive-freeze-strip",
+      streakFreezes: storage.streakFreezes,
+      streakFreezeProgress: storage.streakFreezeProgress,
+    });
+
     archivePanelChildren = [
       el(
         "section",
@@ -406,6 +413,7 @@ export function renderDailyHubArchivePanel(params: {
           className: "flex flex-col gap-1.5 sm:gap-2",
           attrs: { "aria-label": t("modals.daily.calendarRegionAria") },
         },
+        freezeStripEl,
         controls.monthEmptyBannerEl,
         controls.weekdayHeaderRow,
         calendarGridEl,

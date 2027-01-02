@@ -9,6 +9,7 @@
 import { LogOut, TriangleAlert, X } from "lucide";
 import { t } from "@/i18n";
 import { mountAnnouncerScope } from "./announcer";
+import { isTopOpenDialog, registerOpenDialog, unregisterOpenDialog } from "./dialogStack";
 import { el, icon } from "./dom";
 import { trapFocusOnTab } from "./focusTrap";
 import { applyBackgroundInert, type ModalHandle, restoreDialogOverlays } from "./modals/dialog";
@@ -49,6 +50,7 @@ function createMinimalAlertDialog(
     } else {
       dialog.removeAttribute("open");
     }
+    unregisterOpenDialog(dialog);
     restoreDialogOverlays(dialog, container);
     unmountDialogAnnouncer?.();
     unmountDialogAnnouncer = null;
@@ -75,7 +77,7 @@ function createMinimalAlertDialog(
   };
 
   const onDocumentKeyDown = (ev: KeyboardEvent): void => {
-    if (!closed && !ev.defaultPrevented) {
+    if (!closed && !ev.defaultPrevented && isTopOpenDialog(dialog)) {
       trapFocusOnTab(ev, dialog);
     }
   };
@@ -184,6 +186,7 @@ function createMinimalAlertDialog(
   } else {
     dialog.setAttribute("open", "");
   }
+  registerOpenDialog(dialog);
   closeBtn.focus();
 
   return { element: dialog, close };

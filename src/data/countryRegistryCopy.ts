@@ -7,6 +7,7 @@
 import type { UiLocale } from "@/i18n";
 import type { GameCountry } from "../../shared/countries";
 import { type CountryBootLocaleTokens, getCountryBootMeta } from "./countryBootMeta";
+import { COUNTRY_METRIC_UNITS } from "./countryRarityExamples";
 
 export interface CountryUiLocaleTokens extends CountryBootLocaleTokens {
   readonly sourceShort: string;
@@ -31,12 +32,15 @@ export interface CountryUiLocaleTokens extends CountryBootLocaleTokens {
 
 function buildLocaleCopy(
   country: GameCountry,
-  extra: Readonly<Record<UiLocale, Omit<CountryUiLocaleTokens, keyof CountryBootLocaleTokens>>>,
+  extra: Readonly<
+    Record<UiLocale, Omit<CountryUiLocaleTokens, keyof CountryBootLocaleTokens | "metricUnit">>
+  >,
 ): Readonly<Record<UiLocale, CountryUiLocaleTokens>> {
   const { bootCopy } = getCountryBootMeta(country);
+  const metricUnit = COUNTRY_METRIC_UNITS[country];
   return Object.freeze({
-    he: Object.freeze({ ...bootCopy.he, ...extra.he }),
-    en: Object.freeze({ ...bootCopy.en, ...extra.en }),
+    he: Object.freeze({ ...bootCopy.he, metricUnit: metricUnit.he, ...extra.he }),
+    en: Object.freeze({ ...bootCopy.en, metricUnit: metricUnit.en, ...extra.en }),
   });
 }
 
@@ -48,7 +52,6 @@ export const COUNTRY_UI_COPY: Readonly<
       sourceShort: "למ״ס",
       datasetName: "מאגר הלמ״ס המלא",
       inCountry: "בישראל",
-      metricUnit: "אנשים",
       adjective: "ישראלי",
       inputPrompt: "בעברית",
       inputHint: "",
@@ -68,7 +71,6 @@ export const COUNTRY_UI_COPY: Readonly<
       sourceShort: "CBS",
       datasetName: "Israeli CBS Names Dataset",
       inCountry: "in Israel",
-      metricUnit: "people",
       adjective: "Israeli",
       inputPrompt: "a Hebrew",
       inputHint: "",
@@ -90,7 +92,6 @@ export const COUNTRY_UI_COPY: Readonly<
       sourceShort: "SSA",
       datasetName: "מאגר השמות האמריקאי (SSA)",
       inCountry: "בארה״ב",
-      metricUnit: "אנשים",
       adjective: "אמריקאי",
       inputPrompt: "באנגלית",
       inputHint: "",
@@ -110,7 +111,6 @@ export const COUNTRY_UI_COPY: Readonly<
       sourceShort: "SSA",
       datasetName: "US SSA Names Dataset",
       inCountry: "in the US",
-      metricUnit: "people",
       adjective: "US",
       inputPrompt: "an English",
       inputHint: "",
@@ -132,7 +132,6 @@ export const COUNTRY_UI_COPY: Readonly<
       sourceShort: "ONS · NRS · NISRA",
       datasetName: "מאגר השמות הבריטי (ONS · NRS · NISRA)",
       inCountry: "בבריטניה",
-      metricUnit: "לידות",
       adjective: "בריטי",
       inputPrompt: "באנגלית (בריטניה)",
       inputHint: "",
@@ -152,7 +151,6 @@ export const COUNTRY_UI_COPY: Readonly<
       sourceShort: "ONS · NRS · NISRA",
       datasetName: "UK Names Dataset (ONS · NRS · NISRA)",
       inCountry: "in the UK",
-      metricUnit: "births",
       adjective: "UK",
       inputPrompt: "a UK",
       inputHint: "",
@@ -174,7 +172,6 @@ export const COUNTRY_UI_COPY: Readonly<
       sourceShort: "INSEE",
       datasetName: "מאגר השמות הצרפתי (INSEE)",
       inCountry: "בצרפת",
-      metricUnit: "לידות",
       adjective: "צרפתי",
       inputPrompt: "בצרפתית",
       inputHint: "",
@@ -194,7 +191,6 @@ export const COUNTRY_UI_COPY: Readonly<
       sourceShort: "INSEE",
       datasetName: "France INSEE Names Dataset",
       inCountry: "in France",
-      metricUnit: "births",
       adjective: "French",
       inputPrompt: "a French",
       inputHint: " (e.g. Chloé or Chloe)",
@@ -216,7 +212,6 @@ export const COUNTRY_UI_COPY: Readonly<
       sourceShort: "Statistics Canada",
       datasetName: "מאגר השמות הקנדי (Statistics Canada)",
       inCountry: "בקנדה",
-      metricUnit: "לידות",
       adjective: "קנדי",
       inputPrompt: "באנגלית או צרפתית (קנדה)",
       inputHint: "",
@@ -234,9 +229,8 @@ export const COUNTRY_UI_COPY: Readonly<
     },
     en: {
       sourceShort: "Statistics Canada",
-      datasetName: "Canada Statistics Canada Dataset",
+      datasetName: "Statistics Canada Names Dataset",
       inCountry: "in Canada",
-      metricUnit: "births",
       adjective: "Canadian",
       inputPrompt: "a Canadian",
       inputHint: " (e.g. Chloé or Chloe)",
@@ -258,7 +252,6 @@ export const COUNTRY_UI_COPY: Readonly<
       sourceShort: "CSO Ireland",
       datasetName: "מאגר השמות האירי (CSO)",
       inCountry: "באירלנד",
-      metricUnit: "לידות",
       adjective: "אירי",
       inputPrompt: "באנגלית או אירית",
       inputHint: "",
@@ -278,7 +271,6 @@ export const COUNTRY_UI_COPY: Readonly<
       sourceShort: "CSO Ireland",
       datasetName: "Ireland CSO Names Dataset",
       inCountry: "in Ireland",
-      metricUnit: "births",
       adjective: "Irish",
       inputPrompt: "an Irish",
       inputHint: " (e.g. Seán or Sean)",
@@ -300,7 +292,6 @@ export const COUNTRY_UI_COPY: Readonly<
       sourceShort: "BFS",
       datasetName: "מאגר השמות השווייצרי (BFS)",
       inCountry: "בשווייץ",
-      metricUnit: "תושבים",
       adjective: "שווייצרי",
       inputPrompt: "בגרמנית, צרפתית או איטלקית (שווייץ)",
       inputHint: "",
@@ -320,7 +311,6 @@ export const COUNTRY_UI_COPY: Readonly<
       sourceShort: "BFS",
       datasetName: "Switzerland BFS Names Dataset",
       inCountry: "in Switzerland",
-      metricUnit: "residents",
       adjective: "Swiss",
       inputPrompt: "a Swiss",
       inputHint: " (e.g. Jürgen or Jurgen)",
@@ -342,7 +332,6 @@ export const COUNTRY_UI_COPY: Readonly<
       sourceShort: "Statistik Austria",
       datasetName: "מאגר השמות האוסטרי (Statistik Austria)",
       inCountry: "באוסטריה",
-      metricUnit: "לידות",
       adjective: "אוסטרי",
       inputPrompt: "בגרמנית (אוסטריה)",
       inputHint: "",
@@ -360,9 +349,8 @@ export const COUNTRY_UI_COPY: Readonly<
     },
     en: {
       sourceShort: "Statistik Austria",
-      datasetName: "Austria Statistik Austria Dataset",
+      datasetName: "Statistik Austria Names Dataset",
       inCountry: "in Austria",
-      metricUnit: "births",
       adjective: "Austrian",
       inputPrompt: "an Austrian",
       inputHint: " (e.g. Jürgen or Lukas)",

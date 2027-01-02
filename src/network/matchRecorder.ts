@@ -21,6 +21,7 @@ import {
   writeStorageItem,
 } from "./storage/core";
 import {
+  applyAutomaticStreakFreeze,
   type DailyChallengeRecordInput,
   type DailyChallengeRecordOutput,
   type DailyChallengeResult,
@@ -28,7 +29,9 @@ import {
   getDailyResultForDate,
   invalidateDailyChallengeStateCache,
   loadDailyChallengeState,
+  MAX_STREAK_FREEZES,
   pruneDailyHistory,
+  STREAK_FREEZE_EARN_DAYS,
   sanitizeDailyRoundDetails,
   sanitizeDailyRoundOutcome,
 } from "./storage/dailyHistory";
@@ -234,14 +237,44 @@ export function recordDailyChallengeResult(
   let currentStreak = prev.currentStreak;
   let bestStreak = prev.bestStreak;
   let lastCompletedDateKey = prev.lastCompletedDateKey;
+  let streakFreezes = prev.streakFreezes;
+  let streakFreezeProgress = prev.streakFreezeProgress;
+  let frozenDateKeys = prev.frozenDateKeys;
 
   if (isTodayCompletion) {
-    const isConsecutive =
-      prev.lastCompletedDateKey !== null &&
-      prev.lastCompletedDateKey === getPreviousDateKey(input.dateKey);
-    currentStreak = isConsecutive ? prev.currentStreak + 1 : 1;
-    bestStreak = Math.max(prev.bestStreak, currentStreak);
+    const reconciled = applyAutomaticStreakFreeze(prev, todayDateKey);
+    const yesterday = getPreviousDateKey(input.dateKey);
+    const twoDaysAgo = getPreviousDateKey(yesterday);
+    const isDirectConsecutive =
+      reconciled.lastCompletedDateKey !== null && reconciled.lastCompletedDateKey === yesterday;
+    const isFreezeBridged =
+      reconciled.lastCompletedDateKey !== null &&
+      reconciled.lastCompletedDateKey === twoDaysAgo &&
+      reconciled.currentStreak > 0 &&
+      reconciled.frozenDateKeys.includes(yesterday);
+    const continuesStreak = isDirectConsecutive || isFreezeBridged;
+
+    currentStreak = continuesStreak ? reconciled.currentStreak + 1 : 1;
+    bestStreak = Math.max(reconciled.bestStreak, currentStreak);
     lastCompletedDateKey = input.dateKey;
+    frozenDateKeys = reconciled.frozenDateKeys;
+
+    if (reconciled.streakFreezes >= MAX_STREAK_FREEZES) {
+      streakFreezes = MAX_STREAK_FREEZES;
+      streakFreezeProgress = 0;
+    } else if (continuesStreak) {
+      const nextProgress = reconciled.streakFreezeProgress + 1;
+      if (nextProgress >= STREAK_FREEZE_EARN_DAYS) {
+        streakFreezes = Math.min(MAX_STREAK_FREEZES, reconciled.streakFreezes + 1);
+        streakFreezeProgress = 0;
+      } else {
+        streakFreezes = reconciled.streakFreezes;
+        streakFreezeProgress = nextProgress;
+      }
+    } else {
+      streakFreezes = reconciled.streakFreezes;
+      streakFreezeProgress = 1;
+    }
   }
 
   const nextHistory = pruneDailyHistory({
@@ -254,6 +287,9 @@ export function recordDailyChallengeResult(
     currentStreak,
     bestStreak,
     lastCompletedDateKey,
+    streakFreezes,
+    streakFreezeProgress,
+    frozenDateKeys,
     history: nextHistory,
     updatedAt: safeNow,
   };
