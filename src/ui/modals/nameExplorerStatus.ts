@@ -27,6 +27,7 @@ export function buildNameExplorerSearchBar(options: {
   readonly onSurprise: () => void;
 }): {
   readonly searchRow: HTMLElement;
+  readonly searchInputWrapper: HTMLElement;
   readonly searchInput: HTMLInputElement;
   readonly clearSearchBtn: HTMLButtonElement;
   readonly surpriseBtn: HTMLButtonElement;
@@ -35,7 +36,7 @@ export function buildNameExplorerSearchBar(options: {
   const searchInput = el("input", {
     id: "inp-name-explorer-search",
     className:
-      "w-full min-h-[44px] ps-10 pe-11 py-2 rounded-xl bg-slate-950/85 border border-slate-700/80 text-slate-100 placeholder:text-slate-400 text-sm sm:text-base font-medium focus:outline-none focus:border-amber-400 focus:ring-1 focus:ring-amber-400 transition",
+      "w-full min-h-[44px] ps-10 pe-12 py-2 rounded-xl bg-slate-950/85 border border-slate-700/80 text-slate-100 placeholder:text-slate-400 text-sm sm:text-base font-medium focus:outline-none focus:border-amber-400 focus:ring-1 focus:ring-amber-400 transition",
     attrs: {
       type: "text",
       inputmode: "search",
@@ -91,28 +92,30 @@ export function buildNameExplorerSearchBar(options: {
     ),
   );
 
+  const searchInputWrapper = el(
+    "div",
+    { className: "relative flex-1 min-w-0" },
+    el(
+      "span",
+      {
+        className:
+          "pointer-events-none absolute inset-y-0 start-3 flex items-center text-slate-400",
+        attrs: { "aria-hidden": "true" },
+      },
+      icon(Search, "w-4 h-4"),
+    ),
+    searchInput,
+    clearSearchBtn,
+  );
+
   const searchRow = el(
     "div",
     { className: "flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5" },
-    el(
-      "div",
-      { className: "relative flex-1 min-w-0" },
-      el(
-        "span",
-        {
-          className:
-            "pointer-events-none absolute inset-y-0 start-3 flex items-center text-slate-400",
-          attrs: { "aria-hidden": "true" },
-        },
-        icon(Search, "w-4 h-4"),
-      ),
-      searchInput,
-      clearSearchBtn,
-    ),
+    searchInputWrapper,
     surpriseBtn,
   );
 
-  return { searchRow, searchInput, clearSearchBtn, surpriseBtn };
+  return { searchRow, searchInputWrapper, searchInput, clearSearchBtn, surpriseBtn };
 }
 
 export function buildDatasetLoadingBanner(): HTMLElement {
