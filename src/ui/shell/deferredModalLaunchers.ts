@@ -4,6 +4,8 @@
  * for core bundled modals (e.g. exit confirm) and Vitest pre-registration.
  */
 
+import { type TranslationKey, t } from "@/i18n";
+import { isIosInstallMode } from "../deferredPwaInstall";
 import type { ModalHandle } from "../exitConfirmDialog";
 import { createLazyModuleLoader, type LazyModuleLoader } from "../lazyLoader";
 import type { ModalLaunchersController, ModalLaunchersDeps } from "./modalLaunchers";
@@ -36,7 +38,10 @@ export function createDeferredModalLaunchers(deps: ModalLaunchersDeps): ModalLau
     return real;
   };
 
-  const ensure = (fn: (ctrl: ModalLaunchersController) => void): void => {
+  const ensure = (
+    fn: (ctrl: ModalLaunchersController) => void,
+    errorKey: TranslationKey | null = "app.screenLoadErr",
+  ): void => {
     if (disposed || deps.isDisposed()) return;
     if (real) {
       fn(real);
@@ -54,7 +59,10 @@ export function createDeferredModalLaunchers(deps: ModalLaunchersDeps): ModalLau
         fn(hydrateFrom(mod));
       })
       .catch(() => {
-        // benign-catch: modal launcher chunk load failure is handled gracefully offline
+        // benign-catch: modal launcher chunk load failure is surfaced via localized toast when available
+        if (errorKey && !disposed && !deps.isDisposed()) {
+          deps.showToast(t(errorKey));
+        }
       });
   };
 
@@ -67,7 +75,11 @@ export function createDeferredModalLaunchers(deps: ModalLaunchersDeps): ModalLau
   };
 
   return {
-    openDeferredModal: (opts) => ensure((c) => c.openDeferredModal(opts)),
+    openDeferredModal: (opts) =>
+      ensure(
+        (c) => c.openDeferredModal(opts),
+        opts.suppressErrorToast ? null : (opts.errorKey ?? "app.screenLoadErr"),
+      ),
     getActiveModal: () => (real ? real.getActiveModal() : localActiveModal),
     setActiveModal: (modal, reopenForLocale = null) => {
       if (real) {
@@ -107,13 +119,33 @@ export function createDeferredModalLaunchers(deps: ModalLaunchersDeps): ModalLau
       return true;
     },
     openHowToPlayModalForCurrentContext: (opts) =>
-      ensure((c) => c.openHowToPlayModalForCurrentContext(opts)),
+      ensure(
+        (c) => c.openHowToPlayModalForCurrentContext(opts),
+        opts?.automatic ? null : "app.screenLoadErr",
+      ),
     openPrivacyNoticeModal: () => ensure((c) => c.openPrivacyNoticeModal()),
     openNameExplorerModal: (opts) => ensure((c) => c.openNameExplorerModal(opts)),
     openShortcutsModalForCurrentContext: () =>
       ensure((c) => c.openShortcutsModalForCurrentContext()),
     toggleShortcutsModal: () => ensure((c) => c.toggleShortcutsModal()),
-    handleInstallAction: () => ensure((c) => c.handleInstallAction()),
+    handleInstallAction: () => {
+      if (disposed || deps.isDisposed()) return;
+      if (real) {
+        real.handleInstallAction();
+        return;
+      }
+      const state = deps.pwaInstall.getState();
+      if (state.isInstalled) return;
+      if (state.mode === "native") {
+        deps.sound.unlock();
+        void deps.pwaInstall.triggerNativeInstall();
+        return;
+      }
+      if (isIosInstallMode(state.mode)) {
+        deps.sound.unlock();
+        ensure((c) => c.handleInstallAction(), "pwa.guideLoadErr");
+      }
+    },
     openTodayDailySummaryModal: (country, opt) =>
       ensure((c) => c.openTodayDailySummaryModal(country, opt)),
     openStatsBackupModal: (opts) => ensure((c) => c.openStatsBackupModal(opts)),

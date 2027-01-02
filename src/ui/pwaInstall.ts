@@ -331,11 +331,28 @@ export function createPwaInstallController(
     prompting = true;
     notifyStateIfChanged();
 
+    let promptResolved = false;
     try {
       await promptEvent.prompt();
+      promptResolved = true;
       const choice = await promptEvent.userChoice;
       return choice?.outcome === "accepted" ? "accepted" : "dismissed";
     } catch (err) {
+      const isNotAllowedError =
+        typeof err === "object" &&
+        err !== null &&
+        "name" in err &&
+        (err as { name?: unknown }).name === "NotAllowedError";
+      if (
+        !promptResolved &&
+        isNotAllowedError &&
+        !disposed &&
+        !standalone &&
+        !installedByEvent &&
+        deferredPrompt === null
+      ) {
+        deferredPrompt = promptEvent;
+      }
       reportDiagnostic("ui.pwa_install", err, {
         failureStage: "prompt",
         errorKind: classifyErrorKind(err),

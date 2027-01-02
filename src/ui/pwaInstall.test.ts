@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createRoomState } from "@/engine/room";
-import { resetI18nForTests, setLocale } from "@/i18n";
+import { resetI18nForTests, setLocale, t } from "@/i18n";
 import {
   PWA_INSTALL_DISMISS_COOLDOWN_MS,
   PWA_INSTALL_DISMISSED_AT_STORAGE_KEY,
@@ -25,6 +25,8 @@ import {
 } from "./pwaInstall";
 import { createHomeScreen } from "./screens/home";
 import { createPodiumScreen } from "./screens/podium";
+import { modalLaunchersLoader } from "./shell/deferredModalLaunchers";
+import * as modalLaunchersMod from "./shell/modalLaunchers";
 
 function createMockBeforeInstallPromptEvent(
   outcome: BeforeInstallPromptChoiceResult["outcome"] = "accepted",
@@ -645,6 +647,94 @@ describe("createPwaInstallController", () => {
       controller.dispose();
     }
   });
+
+  it("preserves deferredPrompt when prompt() rejects with NotAllowedError so a retry succeeds", async () => {
+    const mm = createMockMatchMedia(false);
+    const target = new EventTarget();
+    const controller = createPwaInstallController({
+      win: {
+        addEventListener: target.addEventListener.bind(target) as Window["addEventListener"],
+        removeEventListener: target.removeEventListener.bind(
+          target,
+        ) as Window["removeEventListener"],
+        matchMedia: mm.matchMedia,
+      },
+      nav: {
+        userAgent:
+          "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 Chrome/125.0.0.0 Mobile Safari/537.36",
+      },
+    });
+
+    const { event, promptSpy } = createMockBeforeInstallPromptEvent("accepted");
+    promptSpy
+      .mockRejectedValueOnce(new DOMException("User gesture required", "NotAllowedError"))
+      .mockResolvedValueOnce(undefined);
+
+    target.dispatchEvent(event);
+    expect(controller.getState().mode).toBe("native");
+
+    const firstOutcome = await controller.triggerNativeInstall();
+    expect(firstOutcome).toBe("unavailable");
+    expect(controller.getState().mode).toBe("native");
+    expect(controller.getState().canInstallOnHome).toBe(true);
+    expect(controller.getState().isPrompting).toBe(false);
+
+    const secondOutcome = await controller.triggerNativeInstall();
+    expect(secondOutcome).toBe("accepted");
+    expect(promptSpy).toHaveBeenCalledTimes(2);
+    expect(controller.getState().mode).toBe("none");
+    expect(controller.getState().canInstallOnHome).toBe(false);
+
+    controller.dispose();
+  });
+
+  it("keeps deferredPrompt cleared on non-activation prompt() errors and when installed mid-prompt", async () => {
+    const mm = createMockMatchMedia(false);
+    const target = new EventTarget();
+    const controller = createPwaInstallController({
+      win: {
+        addEventListener: target.addEventListener.bind(target) as Window["addEventListener"],
+        removeEventListener: target.removeEventListener.bind(
+          target,
+        ) as Window["removeEventListener"],
+        matchMedia: mm.matchMedia,
+      },
+      nav: {
+        userAgent:
+          "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 Chrome/125.0.0.0 Mobile Safari/537.36",
+      },
+    });
+
+    const first = createMockBeforeInstallPromptEvent("accepted");
+    first.promptSpy.mockRejectedValueOnce(new DOMException("Prompt aborted", "AbortError"));
+    target.dispatchEvent(first.event);
+
+    const abortOutcome = await controller.triggerNativeInstall();
+    expect(abortOutcome).toBe("unavailable");
+    expect(controller.getState().mode).toBe("none");
+    expect(controller.getState().canInstallOnHome).toBe(false);
+
+    // If appinstalled fires while prompt() is in flight and prompt() rejects with NotAllowedError,
+    // deferredPrompt must stay cleared.
+    let rejectPendingPrompt!: (err: unknown) => void;
+    const second = createMockBeforeInstallPromptEvent("accepted");
+    second.promptSpy.mockImplementationOnce(
+      () =>
+        new Promise<void>((_resolve, reject) => {
+          rejectPendingPrompt = reject;
+        }),
+    );
+    target.dispatchEvent(second.event);
+    const pendingOutcome = controller.triggerNativeInstall();
+    target.dispatchEvent(new Event("appinstalled"));
+    rejectPendingPrompt(new DOMException("User gesture required", "NotAllowedError"));
+
+    expect(await pendingOutcome).toBe("unavailable");
+    expect(controller.getState().isInstalled).toBe(true);
+    expect(controller.getState().mode).toBe("none");
+
+    controller.dispose();
+  });
 });
 
 describe("Home, Podium, iOS guide modal, and app integration", () => {
@@ -656,6 +746,7 @@ describe("Home, Podium, iOS guide modal, and app integration", () => {
   });
 
   afterEach(() => {
+    modalLaunchersLoader.register(modalLaunchersMod);
     window.localStorage.clear();
     resetI18nForTests();
     document.body.innerHTML = "";
@@ -1014,5 +1105,75 @@ describe("Home, Podium, iOS guide modal, and app integration", () => {
 
     cleanup();
     pwaInstall.dispose();
+  });
+
+  it("handles unloaded modalLaunchersLoader synchronously for native install and surfaces pwa.guideLoadErr on iOS failure", async () => {
+    modalLaunchersLoader.reset();
+    const loadSpy = vi
+      .spyOn(modalLaunchersLoader, "load")
+      .mockRejectedValue(new TypeError("Offline: modalLaunchers unavailable"));
+
+    // Native mode: prompt() fires synchronously without calling modalLaunchersLoader.load()
+    const nativeRoot = document.createElement("div");
+    document.body.appendChild(nativeRoot);
+    const nativeMm = createMockMatchMedia(false);
+    const nativeTarget = new EventTarget();
+    const nativePwaInstall = createPwaInstallController({
+      win: {
+        addEventListener: nativeTarget.addEventListener.bind(
+          nativeTarget,
+        ) as Window["addEventListener"],
+        removeEventListener: nativeTarget.removeEventListener.bind(
+          nativeTarget,
+        ) as Window["removeEventListener"],
+        matchMedia: nativeMm.matchMedia,
+      },
+      nav: {
+        userAgent:
+          "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 Chrome/125.0.0.0 Mobile Safari/537.36",
+      },
+    });
+    const cleanupNative = mountNamesisApp(nativeRoot, { pwaInstall: nativePwaInstall });
+    const { event, promptSpy } = createMockBeforeInstallPromptEvent("accepted");
+    nativeTarget.dispatchEvent(event);
+
+    nativeRoot.querySelector<HTMLButtonElement>("#btn-home-install")?.click();
+    expect(promptSpy).toHaveBeenCalledTimes(1);
+    expect(loadSpy).not.toHaveBeenCalled();
+
+    cleanupNative();
+    nativePwaInstall.dispose();
+    nativeRoot.remove();
+
+    // iOS Safari mode: rejected modalLaunchersLoader.load() displays localized pwa.guideLoadErr toast
+    const iosRoot = document.createElement("div");
+    document.body.appendChild(iosRoot);
+    const iosMm = createMockMatchMedia(false);
+    const iosTarget = new EventTarget();
+    const iosPwaInstall = createPwaInstallController({
+      win: {
+        addEventListener: iosTarget.addEventListener.bind(iosTarget) as Window["addEventListener"],
+        removeEventListener: iosTarget.removeEventListener.bind(
+          iosTarget,
+        ) as Window["removeEventListener"],
+        matchMedia: iosMm.matchMedia,
+      },
+      nav: {
+        userAgent:
+          "Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Mobile/15E148 Safari/604.1",
+      },
+    });
+    const cleanupIos = mountNamesisApp(iosRoot, { pwaInstall: iosPwaInstall });
+
+    iosRoot.querySelector<HTMLButtonElement>("#btn-home-install")?.click();
+    await vi.waitFor(() => {
+      expect(loadSpy).toHaveBeenCalledTimes(1);
+      const toastBanner = iosRoot.querySelector<HTMLElement>("#toast-banner");
+      expect(toastBanner?.classList.contains("opacity-100")).toBe(true);
+      expect(toastBanner?.textContent).toContain(t("pwa.guideLoadErr"));
+    });
+
+    cleanupIos();
+    iosPwaInstall.dispose();
   });
 });
