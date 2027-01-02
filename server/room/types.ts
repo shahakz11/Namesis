@@ -472,7 +472,7 @@ export function buildCasWriteOptions(
 
 const SENDER_TAG_REGEX = /^[0-9a-f]{16}$/;
 
-function extractSenderTagFromInboxKey(prefix: string, key: string): string | null {
+export function extractSenderTagFromInboxKey(prefix: string, key: string): string | null {
   if (!key.startsWith(prefix)) return null;
   const id = key.slice(prefix.length);
   const parts = id.split("_");

@@ -5,6 +5,7 @@ import { getRoomEventBus } from "../roomEventBus.js";
 import { isMemoryStore, memoryStoreIncrBySync } from "./memoryStore.js";
 import {
   buildPresenceWriteOps,
+  hasAtomicInboxQuota,
   loadRoomMeta,
   pruneExcessKeys,
   sleepCasJitter,
@@ -26,6 +27,7 @@ import {
 } from "./runtimeLocks.js";
 import {
   checkLocalIpLookupFailureRateLimit,
+  consumeSharedRateLimit,
   createSortableMessageMeta,
   extractActiveRateLimitTimestamps,
   formatSortableMessageMeta,
@@ -184,6 +186,9 @@ function maybeRunClientSendFallbackPrune(
   }
   return pruneExcessKeys(store, inboxPrefix(code), MAX_INBOX_SIZE).then(({ prunedCount }) => {
     if (prunedCount > 0) {
+      if (hasAtomicInboxQuota(store)) {
+        return store.reconcileInboxQuota(code);
+      }
       return withRoomContentionLock(store, code, async () => {
         await storeSetObject(
           store,
@@ -232,6 +237,7 @@ export async function handleClientSend(ctx: RoomActionContext): Promise<RoomApiR
     const tokenKey = clientTokenKey(code, senderId);
     const sendRateKey = clientSendRateLimitKey(code, senderId);
     const quotaKey = inboxQuotaKey(code);
+    const useAtomicQuota = hasAtomicInboxQuota(store);
     const likelyNewSender = !isNonEmptyString(clientToken);
     const roomIpRateKey = likelyNewSender ? clientRegisterRoomIpRateLimitKey(code, clientIp) : null;
     const globalIpRateKey = likelyNewSender ? clientRegisterIpRateLimitKey(clientIp) : null;
@@ -255,8 +261,12 @@ export async function handleClientSend(ctx: RoomActionContext): Promise<RoomApiR
     ] = await Promise.all([
       loadRoomMeta(store, code),
       storeGetObject<ClientTokenEntry>(store, tokenKey),
-      storeGetObjectWithMetadata<RateLimitBucket>(store, sendRateKey),
-      storeGetObjectWithMetadata<unknown>(store, quotaKey),
+      !useAtomicQuota
+        ? storeGetObjectWithMetadata<RateLimitBucket>(store, sendRateKey)
+        : Promise.resolve(null),
+      !useAtomicQuota
+        ? storeGetObjectWithMetadata<unknown>(store, quotaKey)
+        : Promise.resolve(null),
       roomIpRateKey !== null
         ? storeGetObjectWithMetadata<RateLimitBucket>(store, roomIpRateKey)
         : Promise.resolve(null),
@@ -323,216 +333,77 @@ export async function handleClientSend(ctx: RoomActionContext): Promise<RoomApiR
     }
 
     const senderTag = senderInboxTag(senderId);
-    const { id, seq } = isMemoryStore(store)
-      ? formatSortableMessageMeta(memoryStoreIncrBySync(roomSeqKey(code), 1), now, senderTag)
-      : await createSortableMessageMeta(store, code, now, senderTag);
-    const entry: InboxMessage = {
-      id,
-      seq,
-      senderId,
-      payload,
-      createdAt: now,
-    };
     const canSpeculateWrite = payload.type !== "LEAVE";
-    const candidateToken = isNewSender ? randomBytes(32).toString("hex") : "";
 
-    let sendRateCommitted = false;
-    let quotaCommitted = false;
-    let tokenCommitted = !isNewSender;
+    let id: string;
+    let seq: number;
     let issuedToken: string | undefined;
-    let presenceWritten = false;
     let committedQuota: RoomInboxQuota | null = null;
-    let currentSendRateEntry: BlobGetObjectWithMetadataResult<RateLimitBucket> | null | undefined =
-      prefetchedSendRateEntry;
-    let currentQuotaEntry: BlobGetObjectWithMetadataResult<unknown> | null | undefined =
-      prefetchedQuotaEntry;
 
-    const recordCommitResults = (
-      sendRateResult: BlobWriteResult,
-      quotaResult: BlobWriteResult,
-      nextQuota: RoomInboxQuota | null,
-    ): void => {
-      if (!sendRateCommitted && sendRateResult.modified) {
-        sendRateCommitted = true;
-        bumpInProcessSenderRateEpoch(senderCountKey);
-      }
-      if (!quotaCommitted && quotaResult.modified) {
-        quotaCommitted = true;
-        if (nextQuota !== null) {
-          committedQuota = nextQuota;
+    if (useAtomicQuota) {
+      const [sortableMeta, sendRateResult, quotaResult] = await Promise.all([
+        createSortableMessageMeta(store, code, now, senderTag),
+        consumeSharedRateLimit(
+          store,
+          sendRateKey,
+          MAX_CLIENT_SEND_PER_WINDOW,
+          CLIENT_SEND_RATE_WINDOW_MS,
+          now,
+        ),
+        store.reserveInboxQuota(code, senderTag, MAX_INBOX_SIZE, MAX_INBOX_PER_SENDER),
+      ]);
+      id = sortableMeta.id;
+      seq = sortableMeta.seq;
+
+      if (sendRateResult.status !== "allowed") {
+        if (quotaResult.status === "reserved") {
+          await store.decrementInboxQuota(code, 1, { [senderTag]: 1 });
         }
-        bumpInProcessRoomQuotaEpoch(code);
+        return sendRateResult.status === "rate_limited"
+          ? jsonResponse({ ok: false, error: "RATE_LIMITED" }, 429, {
+              "Retry-After": String(sendRateResult.retryAfterSeconds),
+            })
+          : jsonResponse({ ok: false, error: "WRITE_CONFLICT" }, 409);
       }
-    };
 
-    const rollbackCommittedWrites = async (): Promise<void> => {
-      const rollbackOps: Promise<unknown>[] = [];
-      if (quotaCommitted) {
-        rollbackOps.push(
-          storeSetObject(
-            store,
-            quotaKey,
-            INVALIDATED_INBOX_QUOTA_OBJECT,
-            undefined,
-            INVALIDATED_INBOX_QUOTA_PAYLOAD,
-          ).then(() => {
-            bumpInProcessRoomQuotaEpoch(code);
-          }),
-        );
+      if (quotaResult.status === "inbox_full") {
+        return jsonResponse({ ok: false, error: "INBOX_FULL" }, 429);
       }
-      if (issuedToken !== undefined) {
-        rollbackOps.push(store.delete(tokenKey));
+      if (quotaResult.status === "sender_quota_exceeded") {
+        return jsonResponse({ ok: false, error: "INBOX_QUOTA_EXCEEDED" }, 429);
       }
-      if (rollbackOps.length > 0) {
-        await Promise.all(rollbackOps);
-      }
-    };
 
-    let earlyResponse: RoomApiResult | null = null;
-    for (let attempt = 0; attempt < MAX_CAS_RETRIES; attempt += 1) {
-      const attemptOutcome = await withRoomContentionLock<
-        { done: true; response?: RoomApiResult } | { done: false }
-      >(store, code, async () => {
-        const needReloadSendRate =
-          !sendRateCommitted &&
-          (attempt > 0 ||
-            (inProcessSenderRateEpoch.get(senderCountKey) ?? 0) !== sendRateEpochBeforePrefetch);
-        const needReloadQuota =
-          !quotaCommitted &&
-          (attempt > 0 || (inProcessRoomQuotaEpoch.get(code) ?? 0) !== quotaEpochBeforePrefetch);
+      const entry: InboxMessage = { id, seq, senderId, payload, createdAt: now };
+      const candidateToken = isNewSender ? randomBytes(32).toString("hex") : "";
 
-        if (needReloadSendRate || needReloadQuota) {
-          const [reloadedSendRate, reloadedQuota] = await Promise.all([
-            needReloadSendRate
-              ? storeGetObjectWithMetadata<RateLimitBucket>(store, sendRateKey)
-              : Promise.resolve(currentSendRateEntry ?? null),
-            needReloadQuota
-              ? storeGetObjectWithMetadata<unknown>(store, quotaKey)
-              : Promise.resolve(currentQuotaEntry ?? null),
-          ]);
-          if (needReloadSendRate) {
-            currentSendRateEntry = reloadedSendRate;
-          }
-          if (needReloadQuota) {
-            currentQuotaEntry = reloadedQuota;
-          }
-        }
-
-        let activeSendTimestamps: number[] = [];
-        if (!sendRateCommitted) {
-          activeSendTimestamps = currentSendRateEntry
-            ? extractActiveRateLimitTimestamps(
-                currentSendRateEntry.data,
-                now,
-                CLIENT_SEND_RATE_WINDOW_MS,
-              )
-            : [];
-          if (activeSendTimestamps.length >= MAX_CLIENT_SEND_PER_WINDOW) {
-            await rollbackCommittedWrites();
-            return {
-              done: true,
-              response: buildRateLimitedSendResponse(activeSendTimestamps, now),
-            };
-          }
-        }
-
-        let nextQuota: RoomInboxQuota | null = null;
-        if (!quotaCommitted) {
-          let currentQuota: RoomInboxQuota;
-          if (currentQuotaEntry === null || currentQuotaEntry === undefined) {
-            // Brand-new room with no prior client_send yet; CAS with onlyIfNew will
-            // detect any concurrent first write from another instance.
-            currentQuota = {
-              total: 0,
-              bySenderTag: Object.create(null) as Record<string, number>,
-            };
-          } else {
-            const parsedQuota = parseInboxQuotaObject(currentQuotaEntry.data);
-            if (parsedQuota !== null) {
-              currentQuota = parsedQuota;
-            } else {
-              const inboxList = await store.list({ prefix: inboxPrefix(code) });
-              currentQuota = buildInboxQuotaFromKeys(code, inboxList.blobs);
-            }
-          }
-          if (currentQuota.total >= MAX_INBOX_SIZE) {
-            if (issuedToken !== undefined) {
-              await store.delete(tokenKey);
-            }
-            return {
-              done: true,
-              response: jsonResponse({ ok: false, error: "INBOX_FULL" }, 429),
-            };
-          }
-          if ((currentQuota.bySenderTag[senderTag] ?? 0) >= MAX_INBOX_PER_SENDER) {
-            if (issuedToken !== undefined) {
-              await store.delete(tokenKey);
-            }
-            return {
-              done: true,
-              response: jsonResponse({ ok: false, error: "INBOX_QUOTA_EXCEEDED" }, 429),
-            };
-          }
-          nextQuota = incrementInboxQuota(currentQuota, senderTag);
-        }
-
-        const sendRateWritePromise = sendRateCommitted
-          ? Promise.resolve<BlobWriteResult>({ modified: true })
-          : storeSetObject<RateLimitBucket>(
-              store,
-              sendRateKey,
-              { timestamps: [...activeSendTimestamps, now] },
-              buildCasWriteOptions(currentSendRateEntry ?? null),
-            );
-        const quotaWritePromise =
-          quotaCommitted || nextQuota === null
-            ? Promise.resolve<BlobWriteResult>({ modified: true })
-            : storeSetObject(
-                store,
-                quotaKey,
-                nextQuota,
-                buildCasWriteOptions(currentQuotaEntry ?? null),
-              );
-
+      try {
         if (canSpeculateWrite) {
-          const presenceOps = presenceWritten
-            ? []
-            : buildPresenceWriteOps(
-                store,
-                code,
-                senderId,
-                now,
-                0,
-                isNewSender ? null : existingTokenEntry,
-                { preserveLastPolled: !isNewSender },
-              );
-          presenceWritten = true;
-
-          const tokenWritePromise = tokenCommitted
+          const presenceOps = buildPresenceWriteOps(
+            store,
+            code,
+            senderId,
+            now,
+            0,
+            isNewSender ? null : existingTokenEntry,
+            { preserveLastPolled: !isNewSender },
+          );
+          const tokenWritePromise = !isNewSender
             ? Promise.resolve<BlobWriteResult>({ modified: true })
             : storeSetObject<ClientTokenEntry>(
                 store,
                 tokenKey,
-                {
-                  token: candidateToken,
-                  createdAt: now,
-                  lastPresenceAt: now,
-                },
+                { token: candidateToken, createdAt: now, lastPresenceAt: now },
                 { onlyIfNew: true },
               );
 
-          const [sendRateResult, quotaResult, tokenResult] = await Promise.all([
-            sendRateWritePromise,
-            quotaWritePromise,
+          const [tokenResult] = await Promise.all([
             tokenWritePromise,
             storeSetObject(store, inboxItemKey(code, id), entry),
             ...presenceOps,
           ]);
 
-          recordCommitResults(sendRateResult, quotaResult, nextQuota);
-          if (!tokenCommitted) {
+          if (isNewSender) {
             if (tokenResult.modified) {
-              tokenCommitted = true;
               issuedToken = candidateToken;
             } else {
               const racedEntry = await storeGetObject<ClientTokenEntry>(store, tokenKey);
@@ -540,26 +411,10 @@ export async function handleClientSend(ctx: RoomActionContext): Promise<RoomApiR
                 await recordIpLookupFailure(store, clientIp, Date.now());
                 await Promise.all([
                   store.delete(inboxItemKey(code, id)),
-                  ...(quotaCommitted
-                    ? [
-                        storeSetObject(
-                          store,
-                          quotaKey,
-                          INVALIDATED_INBOX_QUOTA_OBJECT,
-                          undefined,
-                          INVALIDATED_INBOX_QUOTA_PAYLOAD,
-                        ).then(() => {
-                          bumpInProcessRoomQuotaEpoch(code);
-                        }),
-                      ]
-                    : []),
+                  store.decrementInboxQuota(code, 1, { [senderTag]: 1 }),
                 ]);
-                return {
-                  done: true,
-                  response: jsonResponse({ ok: false, error: "FORBIDDEN" }, 403),
-                };
+                return jsonResponse({ ok: false, error: "FORBIDDEN" }, 403);
               }
-              tokenCommitted = true;
               const racedPresenceOps = buildPresenceWriteOps(
                 store,
                 code,
@@ -574,49 +429,312 @@ export async function handleClientSend(ctx: RoomActionContext): Promise<RoomApiR
               }
             }
           }
-
-          if (sendRateCommitted && quotaCommitted && tokenCommitted) {
-            return { done: true };
-          }
-
-          // Roll back speculative inbox item before retrying CAS
-          await store.delete(inboxItemKey(code, id));
         } else {
-          const [sendRateResult, quotaResult] = await Promise.all([
-            sendRateWritePromise,
-            quotaWritePromise,
-          ]);
+          await storeSetObject(store, inboxItemKey(code, id), entry);
+        }
+      } catch (err) {
+        await store.decrementInboxQuota(code, 1, { [senderTag]: 1 }).catch(() => {
+          // benign-catch: best-effort atomic quota rollback when write wave fails
+        });
+        throw err;
+      }
+    } else {
+      const sortableMeta = isMemoryStore(store)
+        ? formatSortableMessageMeta(memoryStoreIncrBySync(roomSeqKey(code), 1), now, senderTag)
+        : await createSortableMessageMeta(store, code, now, senderTag);
+      id = sortableMeta.id;
+      seq = sortableMeta.seq;
+      const entry: InboxMessage = {
+        id,
+        seq,
+        senderId,
+        payload,
+        createdAt: now,
+      };
+      const candidateToken = isNewSender ? randomBytes(32).toString("hex") : "";
 
-          recordCommitResults(sendRateResult, quotaResult, nextQuota);
+      let sendRateCommitted = false;
+      let quotaCommitted = false;
+      let tokenCommitted = !isNewSender;
+      let presenceWritten = false;
+      let currentSendRateEntry:
+        | BlobGetObjectWithMetadataResult<RateLimitBucket>
+        | null
+        | undefined = prefetchedSendRateEntry;
+      let currentQuotaEntry: BlobGetObjectWithMetadataResult<unknown> | null | undefined =
+        prefetchedQuotaEntry;
 
-          if (sendRateCommitted && quotaCommitted) {
-            await storeSetObject(store, inboxItemKey(code, id), entry);
-            return { done: true };
+      const recordCommitResults = (
+        sendRateResult: BlobWriteResult,
+        quotaResult: BlobWriteResult,
+        nextQuota: RoomInboxQuota | null,
+      ): void => {
+        if (!sendRateCommitted && sendRateResult.modified) {
+          sendRateCommitted = true;
+          bumpInProcessSenderRateEpoch(senderCountKey);
+        }
+        if (!quotaCommitted && quotaResult.modified) {
+          quotaCommitted = true;
+          if (nextQuota !== null) {
+            committedQuota = nextQuota;
           }
+          bumpInProcessRoomQuotaEpoch(code);
+        }
+      };
+
+      const rollbackCommittedWrites = async (): Promise<void> => {
+        const rollbackOps: Promise<unknown>[] = [];
+        if (quotaCommitted) {
+          rollbackOps.push(
+            storeSetObject(
+              store,
+              quotaKey,
+              INVALIDATED_INBOX_QUOTA_OBJECT,
+              undefined,
+              INVALIDATED_INBOX_QUOTA_PAYLOAD,
+            ).then(() => {
+              bumpInProcessRoomQuotaEpoch(code);
+            }),
+          );
+        }
+        if (issuedToken !== undefined) {
+          rollbackOps.push(store.delete(tokenKey));
+        }
+        if (rollbackOps.length > 0) {
+          await Promise.all(rollbackOps);
+        }
+      };
+
+      let earlyResponse: RoomApiResult | null = null;
+      for (let attempt = 0; attempt < MAX_CAS_RETRIES; attempt += 1) {
+        const attemptOutcome = await withRoomContentionLock<
+          { done: true; response?: RoomApiResult } | { done: false }
+        >(store, code, async () => {
+          const needReloadSendRate =
+            !sendRateCommitted &&
+            (attempt > 0 ||
+              (inProcessSenderRateEpoch.get(senderCountKey) ?? 0) !== sendRateEpochBeforePrefetch);
+          const needReloadQuota =
+            !quotaCommitted &&
+            (attempt > 0 || (inProcessRoomQuotaEpoch.get(code) ?? 0) !== quotaEpochBeforePrefetch);
+
+          if (needReloadSendRate || needReloadQuota) {
+            const [reloadedSendRate, reloadedQuota] = await Promise.all([
+              needReloadSendRate
+                ? storeGetObjectWithMetadata<RateLimitBucket>(store, sendRateKey)
+                : Promise.resolve(currentSendRateEntry ?? null),
+              needReloadQuota
+                ? storeGetObjectWithMetadata<unknown>(store, quotaKey)
+                : Promise.resolve(currentQuotaEntry ?? null),
+            ]);
+            if (needReloadSendRate) {
+              currentSendRateEntry = reloadedSendRate;
+            }
+            if (needReloadQuota) {
+              currentQuotaEntry = reloadedQuota;
+            }
+          }
+
+          let activeSendTimestamps: number[] = [];
+          if (!sendRateCommitted) {
+            activeSendTimestamps = currentSendRateEntry
+              ? extractActiveRateLimitTimestamps(
+                  currentSendRateEntry.data,
+                  now,
+                  CLIENT_SEND_RATE_WINDOW_MS,
+                )
+              : [];
+            if (activeSendTimestamps.length >= MAX_CLIENT_SEND_PER_WINDOW) {
+              await rollbackCommittedWrites();
+              return {
+                done: true,
+                response: buildRateLimitedSendResponse(activeSendTimestamps, now),
+              };
+            }
+          }
+
+          let nextQuota: RoomInboxQuota | null = null;
+          if (!quotaCommitted) {
+            let currentQuota: RoomInboxQuota;
+            if (currentQuotaEntry === null || currentQuotaEntry === undefined) {
+              // Brand-new room with no prior client_send yet; CAS with onlyIfNew will
+              // detect any concurrent first write from another instance.
+              currentQuota = {
+                total: 0,
+                bySenderTag: Object.create(null) as Record<string, number>,
+              };
+            } else {
+              const parsedQuota = parseInboxQuotaObject(currentQuotaEntry.data);
+              if (parsedQuota !== null) {
+                currentQuota = parsedQuota;
+              } else {
+                const inboxList = await store.list({ prefix: inboxPrefix(code) });
+                currentQuota = buildInboxQuotaFromKeys(code, inboxList.blobs);
+              }
+            }
+            if (currentQuota.total >= MAX_INBOX_SIZE) {
+              if (issuedToken !== undefined) {
+                await store.delete(tokenKey);
+              }
+              return {
+                done: true,
+                response: jsonResponse({ ok: false, error: "INBOX_FULL" }, 429),
+              };
+            }
+            if ((currentQuota.bySenderTag[senderTag] ?? 0) >= MAX_INBOX_PER_SENDER) {
+              if (issuedToken !== undefined) {
+                await store.delete(tokenKey);
+              }
+              return {
+                done: true,
+                response: jsonResponse({ ok: false, error: "INBOX_QUOTA_EXCEEDED" }, 429),
+              };
+            }
+            nextQuota = incrementInboxQuota(currentQuota, senderTag);
+          }
+
+          const sendRateWritePromise = sendRateCommitted
+            ? Promise.resolve<BlobWriteResult>({ modified: true })
+            : storeSetObject<RateLimitBucket>(
+                store,
+                sendRateKey,
+                { timestamps: [...activeSendTimestamps, now] },
+                buildCasWriteOptions(currentSendRateEntry ?? null),
+              );
+          const quotaWritePromise =
+            quotaCommitted || nextQuota === null
+              ? Promise.resolve<BlobWriteResult>({ modified: true })
+              : storeSetObject(
+                  store,
+                  quotaKey,
+                  nextQuota,
+                  buildCasWriteOptions(currentQuotaEntry ?? null),
+                );
+
+          if (canSpeculateWrite) {
+            const presenceOps = presenceWritten
+              ? []
+              : buildPresenceWriteOps(
+                  store,
+                  code,
+                  senderId,
+                  now,
+                  0,
+                  isNewSender ? null : existingTokenEntry,
+                  { preserveLastPolled: !isNewSender },
+                );
+            presenceWritten = true;
+
+            const tokenWritePromise = tokenCommitted
+              ? Promise.resolve<BlobWriteResult>({ modified: true })
+              : storeSetObject<ClientTokenEntry>(
+                  store,
+                  tokenKey,
+                  {
+                    token: candidateToken,
+                    createdAt: now,
+                    lastPresenceAt: now,
+                  },
+                  { onlyIfNew: true },
+                );
+
+            const [sendRateResult, quotaResult, tokenResult] = await Promise.all([
+              sendRateWritePromise,
+              quotaWritePromise,
+              tokenWritePromise,
+              storeSetObject(store, inboxItemKey(code, id), entry),
+              ...presenceOps,
+            ]);
+
+            recordCommitResults(sendRateResult, quotaResult, nextQuota);
+            if (!tokenCommitted) {
+              if (tokenResult.modified) {
+                tokenCommitted = true;
+                issuedToken = candidateToken;
+              } else {
+                const racedEntry = await storeGetObject<ClientTokenEntry>(store, tokenKey);
+                if (!racedEntry || !tokensMatch(clientToken, racedEntry.token)) {
+                  await recordIpLookupFailure(store, clientIp, Date.now());
+                  await Promise.all([
+                    store.delete(inboxItemKey(code, id)),
+                    ...(quotaCommitted
+                      ? [
+                          storeSetObject(
+                            store,
+                            quotaKey,
+                            INVALIDATED_INBOX_QUOTA_OBJECT,
+                            undefined,
+                            INVALIDATED_INBOX_QUOTA_PAYLOAD,
+                          ).then(() => {
+                            bumpInProcessRoomQuotaEpoch(code);
+                          }),
+                        ]
+                      : []),
+                  ]);
+                  return {
+                    done: true,
+                    response: jsonResponse({ ok: false, error: "FORBIDDEN" }, 403),
+                  };
+                }
+                tokenCommitted = true;
+                const racedPresenceOps = buildPresenceWriteOps(
+                  store,
+                  code,
+                  senderId,
+                  now,
+                  0,
+                  racedEntry,
+                  { preserveLastPolled: true },
+                );
+                if (racedPresenceOps.length > 0) {
+                  await Promise.all(racedPresenceOps);
+                }
+              }
+            }
+
+            if (sendRateCommitted && quotaCommitted && tokenCommitted) {
+              return { done: true };
+            }
+
+            // Roll back speculative inbox item before retrying CAS
+            await store.delete(inboxItemKey(code, id));
+          } else {
+            const [sendRateResult, quotaResult] = await Promise.all([
+              sendRateWritePromise,
+              quotaWritePromise,
+            ]);
+
+            recordCommitResults(sendRateResult, quotaResult, nextQuota);
+
+            if (sendRateCommitted && quotaCommitted) {
+              await storeSetObject(store, inboxItemKey(code, id), entry);
+              return { done: true };
+            }
+          }
+
+          if (attempt === MAX_CAS_RETRIES - 1) {
+            await rollbackCommittedWrites();
+            return {
+              done: true,
+              response: jsonResponse({ ok: false, error: "WRITE_CONFLICT" }, 409),
+            };
+          }
+
+          return { done: false };
+        });
+
+        if (attemptOutcome.done) {
+          earlyResponse = attemptOutcome.response ?? null;
+          break;
         }
 
-        if (attempt === MAX_CAS_RETRIES - 1) {
-          await rollbackCommittedWrites();
-          return {
-            done: true,
-            response: jsonResponse({ ok: false, error: "WRITE_CONFLICT" }, 409),
-          };
-        }
-
-        return { done: false };
-      });
-
-      if (attemptOutcome.done) {
-        earlyResponse = attemptOutcome.response ?? null;
-        break;
+        recordRelayCasRetry();
+        await sleepCasJitter();
       }
 
-      recordRelayCasRetry();
-      await sleepCasJitter();
-    }
-
-    if (earlyResponse !== null) {
-      return earlyResponse;
+      if (earlyResponse !== null) {
+        return earlyResponse;
+      }
     }
 
     if (!canSpeculateWrite) {
