@@ -10,6 +10,7 @@ export const roomInboxPendingCounts = new Map<string, number>();
 export const senderInboxPendingCounts = new Map<string, number>();
 export const roomSenderInboxCountKeys = new Map<string, Set<string>>();
 export const inProcessRoomLocks = new Map<string, Promise<void>>();
+export const inProcessSenderSlotLocks = new Map<string, Promise<void>>();
 export const inProcessIpRateLimitLocks = new Map<string, Promise<void>>();
 export const inProcessRoomQuotaEpoch = new Map<string, number>();
 export const inProcessSenderRateEpoch = new Map<string, number>();
@@ -48,6 +49,7 @@ export function resetInProcessRuntimeCaches(): void {
   senderInboxPendingCounts.clear();
   roomSenderInboxCountKeys.clear();
   inProcessRoomLocks.clear();
+  inProcessSenderSlotLocks.clear();
   inProcessIpRateLimitLocks.clear();
   inProcessRoomQuotaEpoch.clear();
   inProcessSenderRateEpoch.clear();
