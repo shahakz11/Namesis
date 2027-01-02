@@ -58,10 +58,44 @@ export function createSessionController(shell: AppShellContext): SessionControll
     services.sound.play(cue, stepIndex !== undefined ? { stepIndex } : undefined);
   };
 
+  // Single late-bound port for cross-controller callbacks (bound once sub-controllers initialize)
+  const lateRefs: {
+    persistence?: ReturnType<typeof createSessionPersistence>;
+    phaseTimer?: ReturnType<typeof createPhaseTimer>;
+    roundOrchestrator?: ReturnType<typeof createRoundOrchestrator>;
+    lifecycle?: ReturnType<typeof createSessionLifecycle>;
+    screenRouter?: ReturnType<typeof createScreenRouter>;
+  } = {};
+
+  const routerPort = {
+    syncScreenView: () => lateRefs.screenRouter?.syncScreenView(),
+    applyActiveRoomViewPatch: () => lateRefs.screenRouter?.applyActiveRoomViewPatch(),
+    patchActiveRoomView: () => lateRefs.screenRouter?.patchActiveRoomView(),
+    patchInputRoomView: () => lateRefs.screenRouter?.patchInputRoomView(),
+    syncRoomHeaderChrome: () => lateRefs.screenRouter?.syncRoomHeaderChrome(),
+    syncAmbientMusic: () => lateRefs.screenRouter?.syncAmbientMusic(),
+    showSessionLoadRecovery: (recoveryKey: string, onRetry: () => void) =>
+      lateRefs.screenRouter?.showSessionLoadRecovery(recoveryKey, onRetry),
+  };
+
+  const latePort = {
+    broadcastHostRoom: () => lateRefs.persistence?.broadcastHostRoom(),
+    computeCurrentRemainingMs: () => lateRefs.phaseTimer?.computeCurrentRemainingMs() ?? 0,
+    recordHostSubmission: (playerId: string, targetRound: number, rawGuess: string) =>
+      lateRefs.roundOrchestrator?.recordHostSubmission(playerId, targetRound, rawGuess),
+    beginInputPhase: (expectedToken: number) =>
+      lateRefs.roundOrchestrator?.beginInputPhase(expectedToken),
+    finalizeRound: () => lateRefs.roundOrchestrator?.finalizeRound() ?? Promise.resolve(),
+    advanceFromResults: () => lateRefs.roundOrchestrator?.advanceFromResults(),
+    maybeAdvanceInputRound: () => lateRefs.roundOrchestrator?.maybeAdvanceInputRound(),
+    leaveToHome: () => lateRefs.lifecycle?.leaveToHome(),
+    router: routerPort,
+  };
+
   const databaseCache = createDatabaseCache({
     state,
     services,
-    broadcastHostRoom: () => persistence.broadcastHostRoom(),
+    broadcastHostRoom: latePort.broadcastHostRoom,
     getSelectedHomeCountry: profile.getSelectedHomeCountry,
   });
 
@@ -70,14 +104,15 @@ export function createSessionController(shell: AppShellContext): SessionControll
     dom,
     services,
     profile,
-    leaveToHome: () => lifecycle.leaveToHome(),
+    leaveToHome: latePort.leaveToHome,
   });
 
   const persistence = createSessionPersistence({
     state,
     services,
-    computeCurrentRemainingMs: () => phaseTimer.computeCurrentRemainingMs(),
+    computeCurrentRemainingMs: latePort.computeCurrentRemainingMs,
   });
+  lateRefs.persistence = persistence;
 
   const botScheduler = createBotScheduler({
     state,
@@ -89,8 +124,7 @@ export function createSessionController(shell: AppShellContext): SessionControll
     getEffectiveRoomPeerStatus: overlays.getEffectiveRoomPeerStatus,
     playCue,
     broadcastHostRoom: persistence.broadcastHostRoom,
-    recordHostSubmission: (playerId, targetRound, rawGuess) =>
-      roundOrchestrator.recordHostSubmission(playerId, targetRound, rawGuess),
+    recordHostSubmission: latePort.recordHostSubmission,
   });
 
   const phaseTimer = createPhaseTimer({
@@ -98,16 +132,17 @@ export function createSessionController(shell: AppShellContext): SessionControll
     services,
     playCue,
     broadcastHostRoom: persistence.broadcastHostRoom,
-    syncAmbientMusic: () => screenRouter.syncAmbientMusic(),
-    beginInputPhase: (expectedToken) => roundOrchestrator.beginInputPhase(expectedToken),
-    finalizeRound: () => roundOrchestrator.finalizeRound(),
-    advanceFromResults: () => roundOrchestrator.advanceFromResults(),
+    syncAmbientMusic: latePort.router.syncAmbientMusic,
+    beginInputPhase: latePort.beginInputPhase,
+    finalizeRound: latePort.finalizeRound,
+    advanceFromResults: latePort.advanceFromResults,
     pauseBotTimeouts: botScheduler.pauseBotTimeouts,
     resumeBotTimeouts: botScheduler.resumeBotTimeouts,
     fastForwardPendingBots: botScheduler.fastForwardPendingBots,
     areAllActiveHumansSubmitted: botScheduler.areAllActiveHumansSubmitted,
     isBotsFastForwarding: botScheduler.isBotsFastForwarding,
   });
+  lateRefs.phaseTimer = phaseTimer;
 
   const moderation = createModerationController({
     state,
@@ -118,13 +153,13 @@ export function createSessionController(shell: AppShellContext): SessionControll
     modals,
     getEffectiveRoomPeerStatus: overlays.getEffectiveRoomPeerStatus,
     broadcastHostRoom: persistence.broadcastHostRoom,
-    patchActiveRoomView: () => screenRouter.patchActiveRoomView(),
-    syncRoomHeaderChrome: () => screenRouter.syncRoomHeaderChrome(),
+    patchActiveRoomView: latePort.router.patchActiveRoomView,
+    syncRoomHeaderChrome: latePort.router.syncRoomHeaderChrome,
     deletePendingBotGuess: botScheduler.deletePendingBotGuess,
     stopResultsAutoAdvanceIfIneligible: phaseTimer.stopResultsAutoAdvanceIfIneligible,
     getResultsAutoAdvancePauseReason: phaseTimer.getResultsAutoAdvancePauseReason,
     clearResultsAutoAdvanceKickPauseReason: phaseTimer.clearResultsAutoAdvanceKickPauseReason,
-    maybeAdvanceInputRound: () => roundOrchestrator.maybeAdvanceInputRound(),
+    maybeAdvanceInputRound: latePort.maybeAdvanceInputRound,
   });
 
   const roundOrchestrator = createRoundOrchestrator({
@@ -138,10 +173,10 @@ export function createSessionController(shell: AppShellContext): SessionControll
     getActiveCountry: databaseCache.getActiveCountry,
     getActiveNormalizer: databaseCache.getActiveNormalizer,
     broadcastHostRoom: persistence.broadcastHostRoom,
-    syncScreenView: () => screenRouter.syncScreenView(),
-    patchActiveRoomView: () => screenRouter.patchActiveRoomView(),
-    patchInputRoomView: () => screenRouter.patchInputRoomView(),
-    leaveToHome: () => lifecycle.leaveToHome(),
+    syncScreenView: latePort.router.syncScreenView,
+    patchActiveRoomView: latePort.router.patchActiveRoomView,
+    patchInputRoomView: latePort.router.patchInputRoomView,
+    leaveToHome: latePort.leaveToHome,
     stopPhaseTimer: phaseTimer.stopPhaseTimer,
     computeCurrentRemainingMs: phaseTimer.computeCurrentRemainingMs,
     startSyncedPhaseTimer: phaseTimer.startSyncedPhaseTimer,
@@ -157,6 +192,7 @@ export function createSessionController(shell: AppShellContext): SessionControll
     flushPendingBotGuesses: botScheduler.flushPendingBotGuesses,
     areAllActiveHumansSubmitted: botScheduler.areAllActiveHumansSubmitted,
   });
+  lateRefs.roundOrchestrator = roundOrchestrator;
 
   const lifecycle = createSessionLifecycle({
     state,
@@ -167,62 +203,16 @@ export function createSessionController(shell: AppShellContext): SessionControll
     chrome,
     modals,
     playCue,
-    getSyncDb: databaseCache.getSyncDb,
-    ensureHostDb: databaseCache.ensureHostDb,
-    getNamesDbLoadErrToast: databaseCache.getNamesDbLoadErrToast,
-    getEffectiveRoomPeerStatus: overlays.getEffectiveRoomPeerStatus,
-    isHostAlertStatus: overlays.isHostAlertStatus,
-    syncHostStatusBanner: overlays.syncHostStatusBanner,
-    pushReactionBurst: overlays.pushReactionBurst,
-    dispatchHostReactionBurst: overlays.dispatchHostReactionBurst,
-    setReconnectOverlayVisible: overlays.setReconnectOverlayVisible,
-    syncReconnectOverlay: overlays.syncReconnectOverlay,
-    cancelPendingHostStorageSave: persistence.cancelPendingHostStorageSave,
-    persistHostSessionNow: persistence.persistHostSessionNow,
-    scheduleHostStorageSave: persistence.scheduleHostStorageSave,
-    flushPendingHostStorageSave: persistence.flushPendingHostStorageSave,
-    clearHostSessionAndCancel: persistence.clearHostSessionAndCancel,
-    persistSoloDailyCheckpointNow: persistence.persistSoloDailyCheckpointNow,
-    clearActiveSoloDailyCheckpoint: persistence.clearActiveSoloDailyCheckpoint,
-    resetHostBatchPending: persistence.resetHostBatchPending,
-    getHostBatchDepth: persistence.getHostBatchDepth,
-    setHostBatchDepth: persistence.setHostBatchDepth,
-    consumeHostBatchFlags: persistence.consumeHostBatchFlags,
-    broadcastHostRoom: persistence.broadcastHostRoom,
-    patchCurrentPlayerSession: persistence.patchCurrentPlayerSession,
-    clearBotTimeouts: botScheduler.clearBotTimeouts,
-    clearPendingBotGuesses: botScheduler.clearPendingBotGuesses,
-    isAllActiveSubmitted: botScheduler.isAllActiveSubmitted,
-    scheduleBotSubmissions: botScheduler.scheduleBotSubmissions,
-    stopPhaseTimer: phaseTimer.stopPhaseTimer,
-    setRoundExtensionsUsed: phaseTimer.setRoundExtensionsUsed,
-    setResultsRevealCompletedToken: phaseTimer.setResultsRevealCompletedToken,
-    getInputTotalDurationMs: phaseTimer.getInputTotalDurationMs,
-    computeSyncedRemainingMs: phaseTimer.computeSyncedRemainingMs,
-    startSyncedPhaseTimer: phaseTimer.startSyncedPhaseTimer,
-    freezePausedInputTimer: phaseTimer.freezePausedInputTimer,
-    syncIncomingResultsTimer: phaseTimer.syncIncomingResultsTimer,
-    syncIncomingCountdownDrift: phaseTimer.syncIncomingCountdownDrift,
-    syncIncomingInputDrift: phaseTimer.syncIncomingInputDrift,
-    clearKickBlocklist: moderation.clearKickBlocklist,
-    isPlayerBlockedFromRoom: moderation.isPlayerBlockedFromRoom,
-    getHideRoomCode: moderation.getHideRoomCode,
-    clearModerationModalRefs: moderation.clearModalRefs,
-    clearPodiumRecords: roundOrchestrator.clearPodiumRecords,
-    buildRankMap: roundOrchestrator.buildRankMap,
-    ensureHostPlayer: roundOrchestrator.ensureHostPlayer,
-    startRound: roundOrchestrator.startRound,
-    beginInputPhase: roundOrchestrator.beginInputPhase,
-    recordHostSubmission: roundOrchestrator.recordHostSubmission,
-    returnPlayerFromAfk: roundOrchestrator.returnPlayerFromAfk,
-    finalizeRound: roundOrchestrator.finalizeRound,
-    syncHostAfterPlayerDeparture: roundOrchestrator.syncHostAfterPlayerDeparture,
-    syncScreenView: () => screenRouter.syncScreenView(),
-    applyActiveRoomViewPatch: () => screenRouter.applyActiveRoomViewPatch(),
-    patchActiveRoomView: () => screenRouter.patchActiveRoomView(),
-    showSessionLoadRecovery: (recoveryKey, onRetry) =>
-      screenRouter.showSessionLoadRecovery(recoveryKey, onRetry),
+    database: databaseCache,
+    overlays,
+    persistence,
+    bots: botScheduler,
+    timer: phaseTimer,
+    moderation,
+    rounds: roundOrchestrator,
+    router: latePort.router,
   });
+  lateRefs.lifecycle = lifecycle;
 
   const screenRouter = createScreenRouter({
     state,
@@ -233,71 +223,16 @@ export function createSessionController(shell: AppShellContext): SessionControll
     chrome,
     modals,
     playCue,
-    ensureHostDb: databaseCache.ensureHostDb,
-    getNamesDbLoadErrToast: databaseCache.getNamesDbLoadErrToast,
-    relocalizeDefaultNickname: databaseCache.relocalizeDefaultNickname,
-    syncStoredPlayerNicknames: databaseCache.syncStoredPlayerNicknames,
-    relocalizeHostBots: databaseCache.relocalizeHostBots,
-    getEffectiveRoomPeerStatus: overlays.getEffectiveRoomPeerStatus,
-    handleHostReconnect: overlays.handleHostReconnect,
-    syncHostStatusBanner: overlays.syncHostStatusBanner,
-    sendLocalReaction: overlays.sendLocalReaction,
-    clearReactionOverlay: overlays.clearReactionOverlay,
-    hasReconnectOverlay: overlays.hasReconnectOverlay,
-    rerenderReconnectOverlayForLocale: overlays.rerenderReconnectOverlayForLocale,
-    isInHostBatch: persistence.isInHostBatch,
-    markHostBatchViewPatch: persistence.markHostBatchViewPatch,
-    broadcastHostRoom: persistence.broadcastHostRoom,
-    patchCurrentPlayerSession: persistence.patchCurrentPlayerSession,
-    addBotsToRoom: botScheduler.addBotsToRoom,
-    flushPendingBotGuesses: botScheduler.flushPendingBotGuesses,
-    hasActivePhaseTimer: phaseTimer.hasActivePhaseTimer,
-    getRoundExtensionsUsed: phaseTimer.getRoundExtensionsUsed,
-    getResultsRevealCompletedToken: phaseTimer.getResultsRevealCompletedToken,
-    setResultsRevealCompletedToken: phaseTimer.setResultsRevealCompletedToken,
-    getResultsAutoAdvancePauseReason: phaseTimer.getResultsAutoAdvancePauseReason,
-    computeCurrentRemainingMs: phaseTimer.computeCurrentRemainingMs,
-    getInputTotalDurationMs: phaseTimer.getInputTotalDurationMs,
-    canAutoAdvanceFromResults: phaseTimer.canAutoAdvanceFromResults,
-    togglePauseRound: phaseTimer.togglePauseRound,
-    extendRoundTimer: phaseTimer.extendRoundTimer,
-    startResultsAutoAdvanceIfEligible: phaseTimer.startResultsAutoAdvanceIfEligible,
-    pauseResultsAutoAdvance: phaseTimer.pauseResultsAutoAdvance,
-    clearResultsAutoAdvanceKickPauseReason: phaseTimer.clearResultsAutoAdvanceKickPauseReason,
-    togglePauseResultsAutoAdvance: phaseTimer.togglePauseResultsAutoAdvance,
-    extendResultsAutoAdvance: phaseTimer.extendResultsAutoAdvance,
-    getHideRoomCode: moderation.getHideRoomCode,
-    getActiveBlockedPlayers: moderation.getActiveBlockedPlayers,
-    syncBlockedPlayersChrome: moderation.syncBlockedPlayersChrome,
-    unblockPlayerFromRoom: moderation.unblockPlayerFromRoom,
-    unblockAllPlayersFromRoom: moderation.unblockAllPlayersFromRoom,
-    toggleRoomLock: moderation.toggleRoomLock,
-    toggleHideRoomCode: moderation.toggleHideRoomCode,
-    kickPlayerFromRoom: moderation.kickPlayerFromRoom,
-    renamePlayerInRoom: moderation.renamePlayerInRoom,
-    rerollPlayerNicknameInRoom: moderation.rerollPlayerNicknameInRoom,
-    closeInviteModalIfInLobby: moderation.closeInviteModalIfInLobby,
-    updateInviteModalSpectators: moderation.updateInviteModalSpectators,
-    ensureHostPlayer: roundOrchestrator.ensureHostPlayer,
-    startRound: roundOrchestrator.startRound,
-    recordHostSubmission: roundOrchestrator.recordHostSubmission,
-    returnPlayerFromAfk: roundOrchestrator.returnPlayerFromAfk,
-    finalizeRound: roundOrchestrator.finalizeRound,
-    retryFinalizeRound: roundOrchestrator.retryFinalizeRound,
-    skipFailedRound: roundOrchestrator.skipFailedRound,
-    advanceFromResults: roundOrchestrator.advanceFromResults,
-    restartSameRoom: roundOrchestrator.restartSameRoom,
-    clearSeatClaimTimeout: lifecycle.clearSeatClaimTimeout,
-    pushRoomHistoryGuard: lifecycle.pushRoomHistoryGuard,
-    isRelayFailoverActive: lifecycle.isRelayFailoverActive,
-    leaveToHome: lifecycle.leaveToHome,
-    exitRoomToHome: lifecycle.exitRoomToHome,
-    requestRoomExit: lifecycle.requestRoomExit,
-    handleManualHostTransfer: lifecycle.handleManualHostTransfer,
-    claimOpenSeat: lifecycle.claimOpenSeat,
-    createHostSession: lifecycle.createHostSession,
-    startDailyChallengeSession: lifecycle.startDailyChallengeSession,
+    database: databaseCache,
+    overlays,
+    persistence,
+    bots: botScheduler,
+    timer: phaseTimer,
+    moderation,
+    rounds: roundOrchestrator,
+    lifecycle,
   });
+  lateRefs.screenRouter = screenRouter;
 
   const hasActiveUnpersistedSession = (): boolean =>
     !services.isDisposed() &&
