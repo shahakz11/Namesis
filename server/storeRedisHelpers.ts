@@ -3,7 +3,7 @@ import { Redis, type RedisOptions } from "ioredis";
 
 export const ROOM_KEY_PREFIX = "room:";
 export const ROOM_CLIENT_SEGMENT = "client:";
-const ROOM_INBOX_SEGMENT = "inbox:";
+export const ROOM_INBOX_SEGMENT = "inbox:";
 const ROOM_PRESENCE_SEGMENT = "presence:";
 const ROOM_SNAPSHOT_SEGMENT = "snapshot:";
 const ROOM_OUTBOX_SEGMENT = "outbox:";
@@ -150,6 +150,227 @@ return nextVal
 `);
 
 /**
+ * Atomic inbox quota reservation on a room-scoped Redis Hash (`room:<code>:inbox_quota_counts`).
+ * If the quota hash is missing or expired, reconciles counts from `{room:<code>}:idx:inbox`
+ * before enforcing `maxTotal` and `maxPerSender` in a single round-trip.
+ *
+ * KEYS[1]: quota hash key (`{room:<code>}:blob:room:<code>:inbox_quota_counts`)
+ * KEYS[2]: room all-keys index Set (`{room:<code>}:idx:all`)
+ * KEYS[3]: room inbox index Set (`{room:<code>}:idx:inbox`)
+ *
+ * ARGV[1]: senderTag (16 lowercase hex chars)
+ * ARGV[2]: maxTotal (integer)
+ * ARGV[3]: maxPerSender (integer)
+ * ARGV[4]: ttlMs (integer > 0)
+ * ARGV[5]: logicalKey (`room:<code>:inbox_quota_counts`)
+ * ARGV[6]: indexTtlMs (integer > 0)
+ * ARGV[7]: blobPrefix (`<keyPrefix>{room:<code>}:blob:`)
+ * ARGV[8]: inboxPrefix (`room:<code>:inbox:`)
+ */
+export const INBOX_QUOTA_RESERVE_SCRIPT = compileLuaScript(`
+local quotaKey = KEYS[1]
+local idxAllKey = KEYS[2]
+local idxInboxKey = KEYS[3]
+local senderTag = ARGV[1]
+local maxTotal = tonumber(ARGV[2]) or 0
+local maxPerSender = tonumber(ARGV[3]) or 0
+local ttlMs = tonumber(ARGV[4])
+local logicalKey = ARGV[5]
+local indexTtlMs = tonumber(ARGV[6])
+local blobPrefix = ARGV[7]
+local inboxPrefix = ARGV[8]
+
+local rebuilt = false
+if redis.call('EXISTS', quotaKey) == 0 then
+  rebuilt = true
+  local members = redis.call('SMEMBERS', idxInboxKey)
+  local total = 0
+  local bySender = {}
+  local prefixLen = #inboxPrefix
+  for i = 1, #members do
+    local member = members[i]
+    if string.sub(member, 1, prefixLen) == inboxPrefix then
+      if redis.call('EXISTS', blobPrefix .. member) == 1 then
+        total = total + 1
+        local id = string.sub(member, prefixLen + 1)
+        local tag = string.match(id, '^[^_]+_[^_]+_([^_]+)_')
+        if tag and #tag == 16 and string.match(tag, '^[0-9a-f]+$') then
+          bySender[tag] = (bySender[tag] or 0) + 1
+        end
+      else
+        redis.call('SREM', idxInboxKey, member)
+      end
+    end
+  end
+  redis.call('HSET', quotaKey, 'total', total)
+  for tag, count in pairs(bySender) do
+    redis.call('HSET', quotaKey, 's:' .. tag, count)
+  end
+end
+
+local curTotal = tonumber(redis.call('HGET', quotaKey, 'total')) or 0
+local senderField = 's:' .. senderTag
+local curSender = tonumber(redis.call('HGET', quotaKey, senderField)) or 0
+
+local function touchMeta()
+  if ttlMs and ttlMs > 0 then
+    redis.call('PEXPIRE', quotaKey, ttlMs)
+  end
+  redis.call('SADD', idxAllKey, logicalKey)
+  if indexTtlMs and indexTtlMs > 0 then
+    local curSetTtl = redis.call('PTTL', idxAllKey)
+    if curSetTtl < indexTtlMs then
+      redis.call('PEXPIRE', idxAllKey, indexTtlMs)
+    end
+  end
+end
+
+if curTotal >= maxTotal then
+  if rebuilt then
+    touchMeta()
+  end
+  return {'inbox_full', curTotal, curSender}
+end
+
+if curSender >= maxPerSender then
+  if rebuilt then
+    touchMeta()
+  end
+  return {'sender_quota_exceeded', curTotal, curSender}
+end
+
+local nextTotal = redis.call('HINCRBY', quotaKey, 'total', 1)
+local nextSender = redis.call('HINCRBY', quotaKey, senderField, 1)
+touchMeta()
+return {'reserved', nextTotal, nextSender}
+`);
+
+/**
+ * Atomic inbox quota decrement on the room-scoped Redis Hash, flooring room total
+ * and per-sender counters at 0 without requiring a per-room lock.
+ *
+ * KEYS[1]: quota hash key
+ * KEYS[2]: room all-keys index Set
+ *
+ * ARGV[1]: totalDelta (integer >= 0)
+ * ARGV[2]: ttlMs (integer > 0)
+ * ARGV[3]: logicalKey
+ * ARGV[4]: indexTtlMs (integer > 0)
+ * ARGV[5..#ARGV]: alternating senderTag, delta pairs
+ */
+export const INBOX_QUOTA_DECREMENT_SCRIPT = compileLuaScript(`
+local quotaKey = KEYS[1]
+local idxAllKey = KEYS[2]
+local totalDelta = tonumber(ARGV[1]) or 0
+local ttlMs = tonumber(ARGV[2])
+local logicalKey = ARGV[3]
+local indexTtlMs = tonumber(ARGV[4])
+
+if redis.call('EXISTS', quotaKey) == 0 then
+  return 0
+end
+
+local curTotal = tonumber(redis.call('HGET', quotaKey, 'total')) or 0
+local nextTotal = curTotal - totalDelta
+if nextTotal < 0 then
+  nextTotal = 0
+end
+redis.call('HSET', quotaKey, 'total', nextTotal)
+
+for i = 5, #ARGV, 2 do
+  local tag = ARGV[i]
+  local delta = tonumber(ARGV[i + 1]) or 0
+  if tag and delta > 0 then
+    local field = 's:' .. tag
+    local curSender = tonumber(redis.call('HGET', quotaKey, field)) or 0
+    local nextSender = curSender - delta
+    if nextSender <= 0 then
+      redis.call('HDEL', quotaKey, field)
+    else
+      redis.call('HSET', quotaKey, field, nextSender)
+    end
+  end
+end
+
+if ttlMs and ttlMs > 0 then
+  redis.call('PEXPIRE', quotaKey, ttlMs)
+end
+redis.call('SADD', idxAllKey, logicalKey)
+if indexTtlMs and indexTtlMs > 0 then
+  local curSetTtl = redis.call('PTTL', idxAllKey)
+  if curSetTtl < indexTtlMs then
+    redis.call('PEXPIRE', idxAllKey, indexTtlMs)
+  end
+end
+
+return nextTotal
+`);
+
+/**
+ * Atomic inbox quota reconciliation rebuilding the room-scoped quota hash
+ * from live members in `{room:<code>}:idx:inbox`.
+ *
+ * KEYS[1]: quota hash key
+ * KEYS[2]: room all-keys index Set
+ * KEYS[3]: room inbox index Set
+ *
+ * ARGV[1]: ttlMs (integer > 0)
+ * ARGV[2]: logicalKey
+ * ARGV[3]: indexTtlMs (integer > 0)
+ * ARGV[4]: blobPrefix
+ * ARGV[5]: inboxPrefix
+ */
+export const INBOX_QUOTA_RECONCILE_SCRIPT = compileLuaScript(`
+local quotaKey = KEYS[1]
+local idxAllKey = KEYS[2]
+local idxInboxKey = KEYS[3]
+local ttlMs = tonumber(ARGV[1])
+local logicalKey = ARGV[2]
+local indexTtlMs = tonumber(ARGV[3])
+local blobPrefix = ARGV[4]
+local inboxPrefix = ARGV[5]
+
+redis.call('DEL', quotaKey)
+local members = redis.call('SMEMBERS', idxInboxKey)
+local total = 0
+local bySender = {}
+local prefixLen = #inboxPrefix
+for i = 1, #members do
+  local member = members[i]
+  if string.sub(member, 1, prefixLen) == inboxPrefix then
+    if redis.call('EXISTS', blobPrefix .. member) == 1 then
+      total = total + 1
+      local id = string.sub(member, prefixLen + 1)
+      local tag = string.match(id, '^[^_]+_[^_]+_([^_]+)_')
+      if tag and #tag == 16 and string.match(tag, '^[0-9a-f]+$') then
+        bySender[tag] = (bySender[tag] or 0) + 1
+      end
+    else
+      redis.call('SREM', idxInboxKey, member)
+    end
+  end
+end
+
+redis.call('HSET', quotaKey, 'total', total)
+for tag, count in pairs(bySender) do
+  redis.call('HSET', quotaKey, 's:' .. tag, count)
+end
+
+if ttlMs and ttlMs > 0 then
+  redis.call('PEXPIRE', quotaKey, ttlMs)
+end
+redis.call('SADD', idxAllKey, logicalKey)
+if indexTtlMs and indexTtlMs > 0 then
+  local curSetTtl = redis.call('PTTL', idxAllKey)
+  if curSetTtl < indexTtlMs then
+    redis.call('PEXPIRE', idxAllKey, indexTtlMs)
+  end
+end
+
+return total
+`);
+
+/**
  * Bounded per-room Set listing without calling KEYS.
  * Verifies each member still exists and lazily prunes expired members.
  */
@@ -268,7 +489,7 @@ export function buildBlobKey(keyPrefix: string, key: string): string {
   return `${keyPrefix}blob:${key}`;
 }
 
-function buildRoomBlobPrefix(keyPrefix: string, code: string): string {
+export function buildRoomBlobPrefix(keyPrefix: string, code: string): string {
   return `${keyPrefix}${roomHashTag(code)}:blob:`;
 }
 

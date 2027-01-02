@@ -3,18 +3,23 @@ import { logRelayDiagnostic, type RelayStoreMode } from "./relayLogger.js";
 import {
   buildActiveRoomsIndexKey,
   buildBlobKey,
+  buildRoomBlobPrefix,
   buildRoomIndexKey,
   CAS_SET_SCRIPT,
   createDefaultRedisClient,
   DEFAULT_CLOSED_ROOM_TOMBSTONE_TTL_MS,
   DELETE_SCRIPT,
   evalCachedScript,
+  INBOX_QUOTA_DECREMENT_SCRIPT,
+  INBOX_QUOTA_RECONCILE_SCRIPT,
+  INBOX_QUOTA_RESERVE_SCRIPT,
   INCR_BY_SCRIPT,
   isNoScriptError,
   LIST_SET_SCRIPT,
   PRUNE_ACTIVE_ROOMS_SCRIPT,
   parseRoomKey,
   ROOM_CLIENT_SEGMENT,
+  ROOM_INBOX_SEGMENT,
   ROOM_KEY_PREFIX,
   resolveIndexKeysForKey,
   resolveKeyTtlMs,
@@ -45,6 +50,11 @@ export interface BlobListResult {
   blobs: Array<{ key: string }>;
 }
 
+type InboxQuotaReserveResult =
+  | { status: "reserved"; total: number; senderCount: number }
+  | { status: "inbox_full" }
+  | { status: "sender_quota_exceeded" };
+
 export interface BlobStoreLike {
   readonly storeType?: RelayStoreMode;
   get(key: string): Promise<string | null>;
@@ -64,6 +74,18 @@ export interface BlobStoreLike {
   delete(key: string): Promise<void>;
   mdel?(keys: readonly string[]): Promise<void>;
   incrBy?(key: string, delta: number, options?: { ttlMs?: number }): Promise<number>;
+  reserveInboxQuota?(
+    code: string,
+    senderTag: string,
+    maxTotal: number,
+    maxPerSender: number,
+  ): Promise<InboxQuotaReserveResult>;
+  decrementInboxQuota?(
+    code: string,
+    totalDelta: number,
+    senderTagDeltas: Readonly<Record<string, number>>,
+  ): Promise<void>;
+  reconcileInboxQuota?(code: string): Promise<void>;
   list(options?: { prefix?: string }): Promise<BlobListResult>;
   checkHealth?(): Promise<boolean>;
 }
@@ -544,6 +566,106 @@ export function createRedisRelayStore(
         ttlConfig.roomTtlMs,
       );
       return Number(result);
+    },
+
+    async reserveInboxQuota(
+      code: string,
+      senderTag: string,
+      maxTotal: number,
+      maxPerSender: number,
+    ): Promise<InboxQuotaReserveResult> {
+      const logicalKey = `${ROOM_KEY_PREFIX}${code}:inbox_quota_counts`;
+      const quotaKey = buildBlobKey(keyPrefix, logicalKey);
+      const idxAllKey = buildRoomIndexKey(keyPrefix, code, "all");
+      const idxInboxKey = buildRoomIndexKey(keyPrefix, code, "inbox");
+      const blobPrefix = buildRoomBlobPrefix(keyPrefix, code);
+      const inboxPrefix = `${ROOM_KEY_PREFIX}${code}:${ROOM_INBOX_SEGMENT}`;
+      const raw = await evalCachedScript(
+        client,
+        INBOX_QUOTA_RESERVE_SCRIPT,
+        3,
+        quotaKey,
+        idxAllKey,
+        idxInboxKey,
+        senderTag,
+        Math.max(0, Math.trunc(maxTotal)),
+        Math.max(0, Math.trunc(maxPerSender)),
+        ttlConfig.roomTtlMs,
+        logicalKey,
+        ttlConfig.roomTtlMs,
+        blobPrefix,
+        inboxPrefix,
+      );
+      if (Array.isArray(raw)) {
+        const status = raw[0];
+        if (status === "inbox_full") {
+          return { status: "inbox_full" };
+        }
+        if (status === "sender_quota_exceeded") {
+          return { status: "sender_quota_exceeded" };
+        }
+        return {
+          status: "reserved",
+          total: Number(raw[1] ?? 0),
+          senderCount: Number(raw[2] ?? 0),
+        };
+      }
+      return { status: "reserved", total: 0, senderCount: 0 };
+    },
+
+    async decrementInboxQuota(
+      code: string,
+      totalDelta: number,
+      senderTagDeltas: Readonly<Record<string, number>>,
+    ): Promise<void> {
+      const safeTotalDelta = Math.max(0, Math.trunc(totalDelta));
+      const senderArgs: Array<string | number> = [];
+      for (const [tag, count] of Object.entries(senderTagDeltas)) {
+        const safeCount = Math.max(0, Math.trunc(count));
+        if (safeCount > 0) {
+          senderArgs.push(tag, safeCount);
+        }
+      }
+      if (safeTotalDelta === 0 && senderArgs.length === 0) {
+        return;
+      }
+      const logicalKey = `${ROOM_KEY_PREFIX}${code}:inbox_quota_counts`;
+      const quotaKey = buildBlobKey(keyPrefix, logicalKey);
+      const idxAllKey = buildRoomIndexKey(keyPrefix, code, "all");
+      await evalCachedScript(
+        client,
+        INBOX_QUOTA_DECREMENT_SCRIPT,
+        2,
+        quotaKey,
+        idxAllKey,
+        safeTotalDelta,
+        ttlConfig.roomTtlMs,
+        logicalKey,
+        ttlConfig.roomTtlMs,
+        ...senderArgs,
+      );
+    },
+
+    async reconcileInboxQuota(code: string): Promise<void> {
+      const logicalKey = `${ROOM_KEY_PREFIX}${code}:inbox_quota_counts`;
+      const quotaKey = buildBlobKey(keyPrefix, logicalKey);
+      const idxAllKey = buildRoomIndexKey(keyPrefix, code, "all");
+      const idxInboxKey = buildRoomIndexKey(keyPrefix, code, "inbox");
+      const blobPrefix = buildRoomBlobPrefix(keyPrefix, code);
+      const inboxPrefix = `${ROOM_KEY_PREFIX}${code}:${ROOM_INBOX_SEGMENT}`;
+      await evalCachedScript(
+        client,
+        INBOX_QUOTA_RECONCILE_SCRIPT,
+        3,
+        quotaKey,
+        idxAllKey,
+        idxInboxKey,
+        ttlConfig.roomTtlMs,
+        logicalKey,
+        ttlConfig.roomTtlMs,
+        blobPrefix,
+        inboxPrefix,
+      );
     },
 
     async list(listOptions?: { prefix?: string }): Promise<BlobListResult> {

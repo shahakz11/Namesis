@@ -10,7 +10,9 @@ import {
   type ClientTokenEntry,
   clientTokenKey,
   clientTokenPrefix,
+  extractSenderTagFromInboxKey,
   IDLE_ROOM_TTL_MS,
+  inboxPrefix,
   jsonResponse,
   type LoadedRoomMeta,
   MAX_CAS_RETRIES,
@@ -28,6 +30,35 @@ import {
   storeMgetObjects,
   storeSetObject,
 } from "./types.js";
+
+type AtomicInboxQuotaStore = BlobStoreLike & {
+  reserveInboxQuota: NonNullable<BlobStoreLike["reserveInboxQuota"]>;
+  decrementInboxQuota: NonNullable<BlobStoreLike["decrementInboxQuota"]>;
+  reconcileInboxQuota: NonNullable<BlobStoreLike["reconcileInboxQuota"]>;
+};
+
+export function hasAtomicInboxQuota(store: BlobStoreLike): store is AtomicInboxQuotaStore {
+  return (
+    typeof store.reserveInboxQuota === "function" &&
+    typeof store.decrementInboxQuota === "function" &&
+    typeof store.reconcileInboxQuota === "function"
+  );
+}
+
+export function countInboxSenderTags(
+  code: string,
+  keys: readonly string[],
+): Record<string, number> {
+  const prefix = inboxPrefix(code);
+  const bySenderTag: Record<string, number> = Object.create(null) as Record<string, number>;
+  for (const key of keys) {
+    const tag = extractSenderTagFromInboxKey(prefix, key);
+    if (tag) {
+      bySenderTag[tag] = (bySenderTag[tag] ?? 0) + 1;
+    }
+  }
+  return bySenderTag;
+}
 
 export async function deleteRoomKeys(store: BlobStoreLike, code: string): Promise<void> {
   clearRoomCaches(code);

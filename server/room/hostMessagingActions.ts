@@ -15,6 +15,8 @@ import {
 } from "./hostFailover.js";
 import { isMemoryStore, memoryStoreIncrBySync } from "./memoryStore.js";
 import {
+  countInboxSenderTags,
+  hasAtomicInboxQuota,
   loadRoomMetaWithEtag,
   pollMessageQueue,
   pruneExcessKeys,
@@ -134,12 +136,14 @@ export async function handleHostPoll(ctx: RoomActionContext): Promise<RoomApiRes
   const shouldRefreshMeta =
     now - meta.updatedAt > META_TTL_REFRESH_MS || shouldTouchHostLastSeen(meta, now);
   const quotaKey = inboxQuotaKey(code);
-  const quotaEpochBeforePoll = ackIds.length > 0 ? (inProcessRoomQuotaEpoch.get(code) ?? 0) : 0;
+  const useAtomicQuota = hasAtomicInboxQuota(store);
+  const quotaEpochBeforePoll =
+    !useAtomicQuota && ackIds.length > 0 ? (inProcessRoomQuotaEpoch.get(code) ?? 0) : 0;
 
   const [inboxList, presenceList, prefetchedQuotaEntry] = await Promise.all([
     store.list({ prefix: inboxPrefix(code) }),
     store.list({ prefix: presencePrefix(code) }),
-    ackIds.length > 0
+    !useAtomicQuota && ackIds.length > 0
       ? storeGetObjectWithMetadata<unknown>(store, quotaKey)
       : Promise.resolve(null),
     ...(shouldRefreshMeta
@@ -226,6 +230,12 @@ export async function handleHostPoll(ctx: RoomActionContext): Promise<RoomApiRes
   if (keysToDelete.length > 0) {
     if (!deletedInboxKeysInWave3) {
       await storeMdel(store, keysToDelete);
+    } else if (useAtomicQuota) {
+      const senderTagDeltas = countInboxSenderTags(code, deletedInboxKeys);
+      await Promise.all([
+        storeMdel(store, keysToDelete),
+        store.decrementInboxQuota(code, deletedInboxKeys.length, senderTagDeltas),
+      ]);
     } else {
       const runQuotaDecrementCasRetries = async (): Promise<void> => {
         const updated = await retryCasOperation<boolean>(
