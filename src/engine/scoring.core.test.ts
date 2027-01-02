@@ -690,10 +690,12 @@ describe("scoring", () => {
 
       const text = formatShareSummary(room, "https://namesis.app/?room=K7P2M");
       expect(text).toContain("🏆 Namesis — סיכום משחק!");
-      expect(text).toContain("🥇 מקום 1: יעל (340 נק׳)");
-      expect(text).toContain("🥈 מקום 2: תומר (270 נק׳)");
-      expect(text).toContain("🥉 מקום 3: דנה (150 נק׳)");
-      expect(text).toContain('💎 השם הכי נדיר: "אחיתופל" (רק 9 בישראל — יעל)');
+      expect(text).toContain("🥇 מקום 1: \u2068יעל\u2069 (340 נק׳)");
+      expect(text).toContain("🥈 מקום 2: \u2068תומר\u2069 (270 נק׳)");
+      expect(text).toContain("🥉 מקום 3: \u2068דנה\u2069 (150 נק׳)");
+      expect(text).toContain(
+        '💎 השם הכי נדיר: "\u2068אחיתופל\u2069" (רק 9 בישראל — \u2068יעל\u2069)',
+      );
       expect(text).toContain("https://namesis.app/");
       expect(text).not.toContain("?room=");
     });
@@ -780,9 +782,9 @@ describe("scoring", () => {
       };
 
       const text = formatShareSummary(room, "https://namesis.app/");
-      expect(text).toContain(`🥇 מקום 1: יעל (${(1250).toLocaleString("he-IL")} נק׳)`);
-      expect(text).toContain(`🥈 מקום 2: תומר (${(1040).toLocaleString("he-IL")} נק׳)`);
-      expect(text).toContain(`🥉 מקום 3: דנה (${(980).toLocaleString("he-IL")} נק׳)`);
+      expect(text).toContain(`🥇 מקום 1: \u2068יעל\u2069 (${(1250).toLocaleString("he-IL")} נק׳)`);
+      expect(text).toContain(`🥈 מקום 2: \u2068תומר\u2069 (${(1040).toLocaleString("he-IL")} נק׳)`);
+      expect(text).toContain(`🥉 מקום 3: \u2068דנה\u2069 (${(980).toLocaleString("he-IL")} נק׳)`);
     });
 
     it("formats a solo-challenge summary with clean URL, personal best callout, and solo rarest name", () => {
@@ -821,7 +823,7 @@ describe("scoring", () => {
       expect(text).toContain("🥇 סיימתי במקום 1 מול הבוטים");
       expect(text).toContain((1250).toLocaleString("he-IL"));
       expect(text).toContain("(שיא אישי חדש!)");
-      expect(text).toContain('💎 השם הכי נדיר שלי: "אביגילון" (רק 14 בישראל)');
+      expect(text).toContain('💎 השם הכי נדיר שלי: "\u2068אביגילון\u2069" (רק 14 בישראל)');
       expect(text).not.toContain("שםבוט");
       expect(text).toContain("https://namesis.app/");
       expect(text).not.toContain("?room=");

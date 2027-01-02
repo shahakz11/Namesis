@@ -10,6 +10,7 @@ import {
 import { createScorecardShareButton } from "@/ui/components/scorecardShareButton";
 import { openDailySummaryModal } from "@/ui/modals";
 import { createPodiumScreen } from "@/ui/screens/podium";
+import { fitCanvasText } from "@/ui/share/scorecardCanvas";
 import { drawScorecardToCanvas, shareOrDownloadScorecard } from "@/ui/share/scorecardExport";
 import {
   buildDailyScorecardModel,
@@ -153,7 +154,7 @@ describe("scorecardImage payload mapping & canvas rendering", () => {
     expect(model.podium).toHaveLength(3);
     expect(model.podium[0]?.nickname).toBe("מאיה");
     expect(model.podium[0]?.rank).toBe(1);
-    expect(model.rarestHighlight?.name).toBe("זוהר");
+    expect(model.rarestHighlight?.name).toBe("\u2068זוהר\u2069");
     expect(model.rarestHighlight?.detail).toContain("42");
     expect(model.displayUrl).toBe("namesis.netlify.app");
     expect(model.displayUrl).not.toContain("ROOM9");
@@ -186,7 +187,7 @@ describe("scorecardImage payload mapping & canvas rendering", () => {
     expect(model.soloRankLine).toContain("#1");
     expect(model.isNewBestScore).toBe(true);
     expect(model.personalBestLabel).toBe("New Personal Best!");
-    expect(model.rarestHighlight?.name).toBe("זוהר");
+    expect(model.rarestHighlight?.name).toBe("\u2068זוהר\u2069");
     expect(model.displayUrl).toBe("namesis.netlify.app");
     expect(model.displayUrl).not.toContain("ROOM9");
     expect(model.filename).toBe("namesis-solo-scorecard.png");
@@ -328,7 +329,7 @@ describe("scorecardImage payload mapping & canvas rendering", () => {
     expect(partyModel.title).toBe("Winners Podium!");
     expect(partyModel.podium[0]?.scoreLabel).toBe("420 pts");
     expect(partyModel.rarestHighlight?.label).toBe("RAREST NAME");
-    expect(partyModel.rarestHighlight?.detail).toContain("Picked by מאיה");
+    expect(partyModel.rarestHighlight?.detail).toContain("Picked by \u2068מאיה\u2069");
     expect(partyModel.ctaText).toBe("Think you know rarer names?");
     expect(partyModel.shareTitle).toBe("Namesis — Game Summary!");
 
@@ -919,16 +920,16 @@ describe("Team Mode share summaries and scorecards", () => {
     );
     expect(enSummary).toContain("🏆 Namesis — Team Mode Summary!");
     expect(enSummary).toContain(
-      `🥇 #1: ${expectedPodium[0]!.team.name} (${expectedPodium[0]!.averageScore} avg pts)`,
+      `🥇 #1: \u2068${expectedPodium[0]!.team.name}\u2069 (${expectedPodium[0]!.averageScore} avg pts)`,
     );
     expect(enSummary).toContain(
-      `🥈 #2: ${expectedPodium[1]!.team.name} (${expectedPodium[1]!.averageScore} avg pts)`,
+      `🥈 #2: \u2068${expectedPodium[1]!.team.name}\u2069 (${expectedPodium[1]!.averageScore} avg pts)`,
     );
     expect(enSummary).toContain(
-      `🥉 #3: ${expectedPodium[2]!.team.name} (${expectedPodium[2]!.averageScore} avg pts)`,
+      `🥉 #3: \u2068${expectedPodium[2]!.team.name}\u2069 (${expectedPodium[2]!.averageScore} avg pts)`,
     );
-    expect(enSummary).toContain("⭐ MVP: Maya (480 pts)");
-    expect(enSummary).toContain('💎 Rarest name: "זוהר"');
+    expect(enSummary).toContain("⭐ MVP: \u2068Maya\u2069 (480 pts)");
+    expect(enSummary).toContain('💎 Rarest name: "\u2068זוהר\u2069"');
     expect(enSummary).toContain("https://namesis.netlify.app/?lang=en");
     expect(enSummary).not.toContain("TEAM9");
     expect(enSummary).not.toContain("secret");
@@ -941,11 +942,11 @@ describe("Team Mode share summaries and scorecards", () => {
       "he",
     );
     expect(heSummary).toContain("🏆 Namesis — סיכום משחק קבוצתי!");
-    expect(heSummary).toContain("🥇 מקום 1: Crimson Foxes (420 נק׳ ממוצע)");
-    expect(heSummary).toContain("🥈 מקום 2: Cobalt Storm (370 נק׳ ממוצע)");
-    expect(heSummary).toContain("🥉 מקום 3: Emerald Owls (310 נק׳ ממוצע)");
-    expect(heSummary).toContain("⭐ מצטיין/ת המשחק: Maya (480 נק׳)");
-    expect(heSummary).toContain('💎 השם הכי נדיר: "זוהר"');
+    expect(heSummary).toContain("🥇 מקום 1: \u2068Crimson Foxes\u2069 (420 נק׳ ממוצע)");
+    expect(heSummary).toContain("🥈 מקום 2: \u2068Cobalt Storm\u2069 (370 נק׳ ממוצע)");
+    expect(heSummary).toContain("🥉 מקום 3: \u2068Emerald Owls\u2069 (310 נק׳ ממוצע)");
+    expect(heSummary).toContain("⭐ מצטיין/ת המשחק: \u2068Maya\u2069 (480 נק׳)");
+    expect(heSummary).toContain('💎 השם הכי נדיר: "\u2068זוהר\u2069"');
     expect(heSummary).toContain("https://namesis.netlify.app/");
     expect(heSummary).not.toContain("TEAM9");
     expect(heSummary).not.toContain("secret");
@@ -971,7 +972,7 @@ describe("Team Mode share summaries and scorecards", () => {
     expect(enFallback.dir).toBe("ltr");
     expect(enFallback.badge).toBe("Team Mode • 5 rounds");
     expect(enFallback.title).toBe("Team Winners Podium!");
-    expect(enFallback.teamMvpLine).toBe("MVP: Maya (480 pts)");
+    expect(enFallback.teamMvpLine).toBe("MVP: \u2068Maya\u2069 (480 pts)");
     expect(enFallback.filename).toBe("namesis-team-scorecard.png");
     expect(enFallback.shareTitle).toBe("Namesis — Team Mode Summary!");
     expect(enFallback.podium).toEqual([
@@ -1015,7 +1016,7 @@ describe("Team Mode share summaries and scorecards", () => {
       "en",
     );
     expect(enLoaded.title).toBe("Team Winners Podium!");
-    expect(enLoaded.teamMvpLine).toBe("MVP: Maya (480 pts)");
+    expect(enLoaded.teamMvpLine).toBe("MVP: \u2068Maya\u2069 (480 pts)");
 
     // 3. Hebrew RTL
     await setLocale("he", { persist: false, includeDeferred: true });
@@ -1031,7 +1032,7 @@ describe("Team Mode share summaries and scorecards", () => {
     expect(heModel.badge).toBe("משחק קבוצות • 5 סיבובים");
     expect(heModel.title).toBe("פודיום הקבוצות!");
     expect(heModel.podium[0]?.scoreLabel).toBe("420 נק׳ ממוצע");
-    expect(heModel.teamMvpLine).toBe("מצטיין/ת המשחק: Maya (480 נק׳)");
+    expect(heModel.teamMvpLine).toBe("מצטיין/ת המשחק: \u2068Maya\u2069 (480 נק׳)");
     expect(heModel.shareTitle).toBe("Namesis — סיכום משחק קבוצתי!");
   });
 
@@ -1045,9 +1046,9 @@ describe("Team Mode share summaries and scorecards", () => {
       "IL",
       "en",
     );
-    expect(summary).toContain("🥇 #1: Cobalt Storm (420 avg pts)");
-    expect(summary).toContain("🥇 #1: Crimson Foxes (420 avg pts)");
-    expect(summary).toContain("🥉 #3: Emerald Owls (310 avg pts)");
+    expect(summary).toContain("🥇 #1: \u2068Cobalt Storm\u2069 (420 avg pts)");
+    expect(summary).toContain("🥇 #1: \u2068Crimson Foxes\u2069 (420 avg pts)");
+    expect(summary).toContain("🥉 #3: \u2068Emerald Owls\u2069 (310 avg pts)");
 
     const model = buildRoomScorecardModel(
       tiedRoom,
@@ -1080,7 +1081,7 @@ describe("Team Mode share summaries and scorecards", () => {
     expect(enTwoRecorder.directions).toContain("ltr");
     expect(enTwoRecorder.directions).not.toContain("rtl");
     expect(enTwoRecorder.texts).toContain("Team Winners Podium!");
-    expect(enTwoRecorder.texts).toContain("MVP: Maya (480 pts)");
+    expect(enTwoRecorder.texts).toContain("MVP: \u2068Maya\u2069 (480 pts)");
     expect(enTwoRecorder.texts.some((t) => t.endsWith("…"))).toBe(true);
 
     const threeSquadRoom = createSampleTeamRoom({ squadCount: 3 });
@@ -1095,7 +1096,7 @@ describe("Team Mode share summaries and scorecards", () => {
     drawScorecardToCanvas(heThreeRecorder.ctx, heThreeModel, SCORECARD_WIDTH, SCORECARD_HEIGHT);
     expect(heThreeRecorder.directions).toContain("rtl");
     expect(heThreeRecorder.texts).toContain("פודיום הקבוצות!");
-    expect(heThreeRecorder.texts).toContain("מצטיין/ת המשחק: Maya (480 נק׳)");
+    expect(heThreeRecorder.texts).toContain("מצטיין/ת המשחק: \u2068Maya\u2069 (480 נק׳)");
     expect(heThreeRecorder.texts).toContain("420 נק׳ ממוצע");
   });
 
@@ -1111,7 +1112,7 @@ describe("Team Mode share summaries and scorecards", () => {
       "en",
     );
     expect(fallbackSummary).toContain("🏆 Namesis — Game Summary!");
-    expect(fallbackSummary).toContain("🥇 #1: Maya (480 pts)");
+    expect(fallbackSummary).toContain("🥇 #1: \u2068Maya\u2069 (480 pts)");
     expect(fallbackSummary).not.toContain("avg pts");
 
     const fallbackModel = buildRoomScorecardModel(
@@ -1163,5 +1164,150 @@ describe("Team Mode share summaries and scorecards", () => {
     expect(dailyModel.kind).toBe("daily");
     expect(dailyModel.isTeamMode).toBeUndefined();
     expect(dailyModel.shareText).toContain("Namesis #42 📅");
+  });
+});
+
+describe("Cross-script FSI/PDI BiDi isolation on scorecards and fitCanvasText truncation", () => {
+  beforeEach(() => {
+    resetI18nForTests();
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    resetI18nForTests();
+  });
+
+  it("isolates Hebrew names and nicknames in English UI across Solo, Party, and Team Mode scorecards", async () => {
+    await setLocale("en", { persist: false, includeDeferred: true });
+
+    const soloRoom = createSamplePartyRoom();
+    soloRoom.players["p2"]!.isBot = true;
+    soloRoom.players["p3"]!.isBot = true;
+    const soloModel = buildRoomScorecardModel(
+      soloRoom,
+      "https://namesis.app/",
+      {
+        soloMode: true,
+        soloPlayerId: "p1",
+        soloRarestName: { name: "זוהר!", count: 19 },
+        locale: "en",
+      },
+      "IL",
+      "en",
+    );
+    expect(soloModel.rarestHighlight?.name).toBe("\u2068זוהר!\u2069");
+    expect(soloModel.shareText).toContain('💎 My rarest name: "\u2068זוהר!\u2069"');
+
+    const partyRoom = createSamplePartyRoom();
+    partyRoom.rarestOverall = {
+      name: "זוהר!",
+      count: 19,
+      nickname: "מאיה (אלופה)",
+      playerId: "p1",
+      round: 3,
+    };
+    const partyModel = buildRoomScorecardModel(
+      partyRoom,
+      "https://namesis.app/",
+      { locale: "en" },
+      "IL",
+      "en",
+    );
+    expect(partyModel.rarestHighlight?.name).toBe("\u2068זוהר!\u2069");
+    expect(partyModel.rarestHighlight?.detail).toContain("Picked by \u2068מאיה (אלופה)\u2069");
+
+    const teamRoom = createSampleTeamRoom();
+    teamRoom.players["p1"]!.nickname = "מאיה (אלופה)";
+    teamRoom.rarestOverall = {
+      name: "זוהר!",
+      count: 19,
+      nickname: "מאיה (אלופה)",
+      playerId: "p1",
+      round: 3,
+    };
+    const teamModel = buildRoomScorecardModel(
+      teamRoom,
+      "https://namesis.app/",
+      { locale: "en" },
+      "IL",
+      "en",
+    );
+    expect(teamModel.teamMvpLine).toBe("MVP: \u2068מאיה (אלופה)\u2069 (480 pts)");
+    expect(teamModel.rarestHighlight?.name).toBe("\u2068זוהר!\u2069");
+    expect(teamModel.rarestHighlight?.detail).toContain("Picked by \u2068מאיה (אלופה)\u2069");
+  });
+
+  it("isolates English names and nicknames in Hebrew UI across Solo, Party, and Team Mode scorecards", async () => {
+    await setLocale("he", { persist: false, includeDeferred: true });
+
+    const soloRoom = createSamplePartyRoom();
+    soloRoom.players["p2"]!.isBot = true;
+    soloRoom.players["p3"]!.isBot = true;
+    const soloModel = buildRoomScorecardModel(
+      soloRoom,
+      "https://namesis.app/",
+      {
+        soloMode: true,
+        soloPlayerId: "p1",
+        soloRarestName: { name: "Aurelia!", count: 12 },
+        locale: "he",
+      },
+      "US",
+      "he",
+    );
+    expect(soloModel.rarestHighlight?.name).toBe("\u2068Aurelia!\u2069");
+    expect(soloModel.shareText).toContain('💎 השם הכי נדיר שלי: "\u2068Aurelia!\u2069"');
+
+    const teamRoom = createSampleTeamRoom();
+    teamRoom.players["p1"]!.nickname = "Alex (VIP)";
+    teamRoom.rarestOverall = {
+      name: "Aurelia!",
+      count: 12,
+      nickname: "Alex (VIP)",
+      playerId: "p1",
+      round: 3,
+    };
+    const teamModel = buildRoomScorecardModel(
+      teamRoom,
+      "https://namesis.app/",
+      { locale: "he" },
+      "US",
+      "he",
+    );
+    expect(teamModel.teamMvpLine).toBe("מצטיין/ת המשחק: \u2068Alex (VIP)\u2069 (480 נק׳)");
+    expect(teamModel.rarestHighlight?.name).toBe("\u2068Aurelia!\u2069");
+    expect(teamModel.rarestHighlight?.detail).toContain("\u2068Alex (VIP)\u2069");
+  });
+
+  it("closes any unclosed FSI mark with PDI when fitCanvasText truncates with ellipsis", () => {
+    const recorder = createMockCanvasContext();
+    const isolatedMvp = "מצטיין/ת המשחק: \u2068AlexSuperLongEnglishNickname\u2069 (480 נק׳)";
+
+    // Truncate in the middle of the isolated nickname (each char = 14px in mock)
+    const truncated = fitCanvasText(recorder.ctx, isolatedMvp, 28 * 14);
+    expect(truncated.endsWith("…")).toBe(true);
+    const fsiCount = Array.from(truncated).filter((ch) => ch === "\u2068").length;
+    const pdiCount = Array.from(truncated).filter((ch) => ch === "\u2069").length;
+    expect(fsiCount).toBe(1);
+    expect(pdiCount).toBe(1);
+    expect(truncated).toMatch(/\u2068[^\u2068\u2069]*\u2069…$/);
+
+    // Truncating before the FSI mark leaves zero FSI and zero PDI marks
+    const beforeFsi = fitCanvasText(recorder.ctx, isolatedMvp, 8 * 14);
+    expect(beforeFsi.endsWith("…")).toBe(true);
+    expect(beforeFsi).not.toContain("\u2068");
+    expect(beforeFsi).not.toContain("\u2069");
+
+    // Truncating nested isolates closes all unclosed FSI marks
+    const nested = "\u2068Outer \u2068InnerLongNickname\u2069 tail\u2069";
+    const nestedTruncated = fitCanvasText(recorder.ctx, nested, 16 * 14);
+    const nestedFsi = Array.from(nestedTruncated).filter((ch) => ch === "\u2068").length;
+    const nestedPdi = Array.from(nestedTruncated).filter((ch) => ch === "\u2069").length;
+    expect(nestedFsi).toBe(nestedPdi);
+    expect(nestedTruncated.endsWith("\u2069\u2069…")).toBe(true);
+
+    // Fitting text is returned untouched
+    const fits = fitCanvasText(recorder.ctx, "\u2068Maya\u2069", 20 * 14);
+    expect(fits).toBe("\u2068Maya\u2069");
   });
 });

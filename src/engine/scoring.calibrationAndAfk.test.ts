@@ -426,7 +426,7 @@ describe("scoring", () => {
           expect(text).toContain("🏆 Namesis — Solo Challenge!");
           expect(text).toContain("1,350 pts");
           expect(text).toContain("New personal best!");
-          expect(text).toContain(`💎 My rarest name: "Noga" (${expectedOnlyIn})`);
+          expect(text).toContain(`💎 My rarest name: "\u2068Noga\u2069" (${expectedOnlyIn})`);
           expect(text).toContain("Think you can beat my score? Play now:");
           expect(spy).toHaveBeenCalledWith("en-US");
         } finally {
@@ -477,8 +477,8 @@ describe("scoring", () => {
         const mpText = formatShareSummary(room, "https://namesis.app/", undefined, country, "en");
         expect(HEBREW_CHAR_RE.test(mpText)).toBe(false);
         expect(mpText).toContain("🏆 Namesis — Game Summary!");
-        expect(mpText).toContain("🥇 #1: Alice (1,420 pts)");
-        expect(mpText).toContain("🥈 #2: Bob (1,180 pts)");
+        expect(mpText).toContain("🥇 #1: \u2068Alice\u2069 (1,420 pts)");
+        expect(mpText).toContain("🥈 #2: \u2068Bob\u2069 (1,180 pts)");
         expect(mpText).toContain("Think you know rarer names? Play now:");
 
         const dailyViaOptions = formatShareSummary(

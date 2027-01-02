@@ -37,6 +37,7 @@ import {
   type RoomState,
   type UiLocale,
 } from "@/types";
+import { isolatePlainTextBidi } from "@/ui/bidi";
 
 function medalForRank(rank: number): string {
   if (rank === 1) return "🥇";
@@ -274,10 +275,11 @@ export function formatShareSummary(
       const formattedCount = rarest.count.toLocaleString(numberLocale);
       const countryMeta = getCountryMeta(cal.country, resolvedLocale);
       const onlyText = countryMeta.formatOnlyInCountry(formattedCount, resolvedLocale);
+      const isolatedRarestName = isolatePlainTextBidi(rarest.name);
       lines.push(
         resolvedLocale === "en"
-          ? `💎 My rarest name: "${rarest.name}" (${onlyText})`
-          : `💎 השם הכי נדיר שלי: "${rarest.name}" (${onlyText})`,
+          ? `💎 My rarest name: "${isolatedRarestName}" (${onlyText})`
+          : `💎 השם הכי נדיר שלי: "${isolatedRarestName}" (${onlyText})`,
       );
     }
 
@@ -315,13 +317,14 @@ export function formatShareSummary(
 
     for (const entry of teamPodium) {
       const formattedAvg = entry.averageScore.toLocaleString(numberLocale);
+      const isolatedTeamName = isolatePlainTextBidi(entry.team.name);
       if (resolvedLocale === "en") {
         lines.push(
-          `${medalForRank(entry.rank)} #${entry.rank}: ${entry.team.name} (${formattedAvg} avg pts)`,
+          `${medalForRank(entry.rank)} #${entry.rank}: ${isolatedTeamName} (${formattedAvg} avg pts)`,
         );
       } else {
         lines.push(
-          `${medalForRank(entry.rank)} מקום ${entry.rank}: ${entry.team.name} (${formattedAvg} נק׳ ממוצע)`,
+          `${medalForRank(entry.rank)} מקום ${entry.rank}: ${isolatedTeamName} (${formattedAvg} נק׳ ממוצע)`,
         );
       }
     }
@@ -329,23 +332,25 @@ export function formatShareSummary(
     const mvp = podium[0];
     if (mvp) {
       const formattedMvpScore = mvp.player.score.toLocaleString(numberLocale);
+      const isolatedMvpNickname = isolatePlainTextBidi(mvp.player.nickname);
       lines.push(
         resolvedLocale === "en"
-          ? `⭐ MVP: ${mvp.player.nickname} (${formattedMvpScore} pts)`
-          : `⭐ מצטיין/ת המשחק: ${mvp.player.nickname} (${formattedMvpScore} נק׳)`,
+          ? `⭐ MVP: ${isolatedMvpNickname} (${formattedMvpScore} pts)`
+          : `⭐ מצטיין/ת המשחק: ${isolatedMvpNickname} (${formattedMvpScore} נק׳)`,
       );
     }
   } else {
     lines.push(resolvedLocale === "en" ? "🏆 Namesis — Game Summary!" : "🏆 Namesis — סיכום משחק!");
 
     for (const entry of podium) {
+      const isolatedNickname = isolatePlainTextBidi(entry.player.nickname);
       if (resolvedLocale === "en") {
         lines.push(
-          `${medalForRank(entry.rank)} #${entry.rank}: ${entry.player.nickname} (${entry.player.score.toLocaleString(numberLocale)} pts)`,
+          `${medalForRank(entry.rank)} #${entry.rank}: ${isolatedNickname} (${entry.player.score.toLocaleString(numberLocale)} pts)`,
         );
       } else {
         lines.push(
-          `${medalForRank(entry.rank)} מקום ${entry.rank}: ${entry.player.nickname} (${entry.player.score.toLocaleString(numberLocale)} נק׳)`,
+          `${medalForRank(entry.rank)} מקום ${entry.rank}: ${isolatedNickname} (${entry.player.score.toLocaleString(numberLocale)} נק׳)`,
         );
       }
     }
@@ -355,10 +360,12 @@ export function formatShareSummary(
     const formattedCount = room.rarestOverall.count.toLocaleString(numberLocale);
     const countryMeta = getCountryMeta(cal.country, resolvedLocale);
     const onlyText = countryMeta.formatOnlyInCountry(formattedCount, resolvedLocale);
+    const isolatedRarestName = isolatePlainTextBidi(room.rarestOverall.name);
+    const isolatedPickerNickname = isolatePlainTextBidi(room.rarestOverall.nickname);
     lines.push(
       resolvedLocale === "en"
-        ? `💎 Rarest name: "${room.rarestOverall.name}" (${onlyText} — ${room.rarestOverall.nickname})`
-        : `💎 השם הכי נדיר: "${room.rarestOverall.name}" (${onlyText} — ${room.rarestOverall.nickname})`,
+        ? `💎 Rarest name: "${isolatedRarestName}" (${onlyText} — ${isolatedPickerNickname})`
+        : `💎 השם הכי נדיר: "${isolatedRarestName}" (${onlyText} — ${isolatedPickerNickname})`,
     );
   }
 
@@ -412,7 +419,7 @@ export function formatNameInsightsTrivia(
     locale: resolvedLocale,
   });
 
-  const name = insights.name.trim();
+  const name = isolatePlainTextBidi(insights.name.trim());
   const formattedCount = Math.max(0, Math.floor(insights.total)).toLocaleString(numberLocale);
   const yearRange =
     insights.attribution?.yearRange ??
@@ -477,10 +484,6 @@ interface SoloCareerShareSummaryInput {
 }
 
 const MAX_CAREER_RAREST_NAME_CHARS = 32;
-
-function isolatePlainTextBidi(text: string): string {
-  return `\u2068${text}\u2069`;
-}
 
 function truncateCareerRarestName(rawName: string): string {
   const trimmed = rawName.trim();
