@@ -424,4 +424,139 @@ describe("Solo and Daily checkpoint storage helpers", () => {
     expect(loadDailyCheckpoint("IL", now)).toBeNull();
     getItemSpy.mockRestore();
   });
+
+  it("validates checkpoints in memory with a single JSON.stringify and zero JSON.parse calls", () => {
+    const now = Date.now();
+    const todayKey = getDailyDateKey(new Date(now), "IL");
+    const soloCheckpoint: SavedSoloDailyCheckpoint = {
+      version: 1,
+      kind: "solo",
+      country: "IL",
+      hostNickname: "שחקן",
+      localPlayerId: "host-SOLO1",
+      room: makeActiveRoom({ round: 3, score: 1200 }),
+      roundRemainingMs: 15_000,
+      completedRoundOutcomes: ["rare", "very_rare"],
+      savedAt: now,
+    };
+    const dailyCheckpoint: SavedSoloDailyCheckpoint = {
+      version: 1,
+      kind: "daily",
+      country: "IL",
+      hostNickname: "שחקן",
+      localPlayerId: "host-SOLO1",
+      room: makeActiveRoom({ round: 3, score: 1200 }),
+      roundRemainingMs: 15_000,
+      completedRoundOutcomes: ["rare", "very_rare"],
+      dailyChallenge: {
+        dateKey: todayKey,
+        puzzleNumber: getDailyPuzzleNumber(todayKey),
+        country: "IL",
+        constraints: makeDailyConstraints(),
+        isArchive: false,
+      },
+      savedAt: now,
+    };
+
+    const stringifySpy = vi.spyOn(JSON, "stringify");
+    const parseSpy = vi.spyOn(JSON, "parse");
+
+    expect(saveSoloCheckpoint(soloCheckpoint)).toBe(true);
+    expect(stringifySpy).toHaveBeenCalledTimes(1);
+    expect(parseSpy).not.toHaveBeenCalled();
+
+    stringifySpy.mockClear();
+    parseSpy.mockClear();
+
+    expect(saveDailyCheckpoint(dailyCheckpoint)).toBe(true);
+    expect(stringifySpy).toHaveBeenCalledTimes(1);
+    expect(parseSpy).not.toHaveBeenCalled();
+  });
+
+  it("skips legacy SOLO_CHECKPOINT_STORAGE_KEY reads when skipLegacyCleanup is true while preserving default cleanup", () => {
+    const now = Date.now();
+    const soloCheckpoint: SavedSoloDailyCheckpoint = {
+      version: 1,
+      kind: "solo",
+      country: "IL",
+      hostNickname: "שחקן",
+      localPlayerId: "host-SOLO1",
+      room: makeActiveRoom({ round: 3, score: 1100 }),
+      roundRemainingMs: 16_000,
+      completedRoundOutcomes: ["rare", "very_rare"],
+      savedAt: now,
+    };
+
+    window.localStorage.setItem(SOLO_CHECKPOINT_STORAGE_KEY, JSON.stringify(soloCheckpoint));
+
+    const getItemSpy = vi.spyOn(Storage.prototype, "getItem");
+
+    // Default call cleans up matching legacy key
+    expect(saveSoloCheckpoint(soloCheckpoint)).toBe(true);
+    expect(getItemSpy).toHaveBeenCalledWith(SOLO_CHECKPOINT_STORAGE_KEY);
+    expect(window.localStorage.getItem(SOLO_CHECKPOINT_STORAGE_KEY)).toBeNull();
+
+    getItemSpy.mockClear();
+
+    // Repeated saves within an active solo session skip legacy reads entirely
+    expect(saveSoloCheckpoint(soloCheckpoint, { skipLegacyCleanup: true })).toBe(true);
+    expect(getItemSpy).not.toHaveBeenCalled();
+  });
+
+  it("falls back to active-round-only results on QuotaExceededError", () => {
+    const now = Date.now();
+    const room = makeActiveRoom({ round: 3, score: 1420 });
+    room.roundResults[3] = [
+      {
+        playerId: "host-SOLO1",
+        nickname: "שחקן",
+        submittedName: "אריאל",
+        canonicalName: "אריאל",
+        count: 85,
+        status: "valid",
+        rank: 1,
+        points: 100,
+        basePoints: 100,
+        rarityBonus: 0,
+        rarityTier: "rare",
+        rarityPct: 0.1,
+        source: "local_db",
+      },
+    ];
+
+    const originalSetItem = Storage.prototype.setItem;
+    let attempts = 0;
+    vi.spyOn(Storage.prototype, "setItem").mockImplementation(function (
+      this: Storage,
+      key: string,
+      value: string,
+    ) {
+      attempts += 1;
+      if (attempts === 1) {
+        throw new DOMException("Quota exceeded", "QuotaExceededError");
+      }
+      return originalSetItem.call(this, key, value);
+    });
+
+    const saved = saveSoloCheckpoint(
+      {
+        version: 1,
+        kind: "solo",
+        country: "IL",
+        hostNickname: "שחקן",
+        localPlayerId: "host-SOLO1",
+        room,
+        roundRemainingMs: 14_000,
+        completedRoundOutcomes: ["rare", "very_rare"],
+        savedAt: now,
+      },
+      { skipLegacyCleanup: true },
+    );
+
+    expect(saved).toBe(true);
+    expect(attempts).toBe(2);
+    const loaded = loadSoloCheckpoint("IL", now + 100);
+    expect(loaded).not.toBeNull();
+    expect(Object.keys(loaded?.room.roundResults ?? {})).toEqual(["3"]);
+  });
 });
