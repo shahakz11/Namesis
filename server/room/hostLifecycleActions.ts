@@ -204,6 +204,7 @@ export async function handleHostTransfer(ctx: RoomActionContext): Promise<RoomAp
         currentEtag,
         target,
         now: Date.now(),
+        rawAckIds: body["ackIds"],
         issueDemotionCredential: true,
         broadcastState,
       });
@@ -292,6 +293,7 @@ export async function handleHostLeaveOrClose(
         target: elected,
         now: Date.now(),
         setHostLeaveRequestedAt: true,
+        rawAckIds: body["ackIds"],
       });
       if (!rotation.modified) {
         return { committed: false };

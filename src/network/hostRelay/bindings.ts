@@ -1,5 +1,6 @@
 import type { HostToClientMessage, RoomState } from "@/types";
 import type { HostMessageTransportContext } from "../hostMessageRouter";
+import { resolveBoundPlayerForSender } from "../transportHelpers";
 import type { HostRelayChannelDeps, HostRelayConfig, HostRelayState, RoomSanitizer } from "./types";
 
 interface HostRelayBindingsCallbacks {
@@ -164,7 +165,11 @@ export function createHostRelayBindings(
   }
 
   function getPlayerForSender(senderId: string): string | undefined {
-    return state.relaySenderToPlayer.get(senderId);
+    return resolveBoundPlayerForSender(
+      state.relaySenderToPlayer,
+      state.pendingResumeRelaySenders,
+      senderId,
+    );
   }
 
   function getSenderForPlayer(playerId: string): string | undefined {
@@ -185,7 +190,12 @@ export function createHostRelayBindings(
     let firstRelayPlayerJoined = false;
     return {
       sendReply: (reply) => callbacks.sendToSender(senderId, reply),
-      getBoundPlayerId: () => state.relaySenderToPlayer.get(senderId),
+      getBoundPlayerId: () =>
+        resolveBoundPlayerForSender(
+          state.relaySenderToPlayer,
+          state.pendingResumeRelaySenders,
+          senderId,
+        ),
       isHijackingPlayer: helpers.isHijackingPlayer,
       bindPlayer: (playerId) => {
         helpers.onBeforeBind(playerId);

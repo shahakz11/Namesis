@@ -1,12 +1,13 @@
 import { isReservedLocalPlayerId, isSafeIdentifier, isValidReconnectToken } from "@/types";
 import { type HostTransferResult, postRelayJsonWithTiming } from "../protocol";
-import { sanitizeDiagnosticCode } from "../transportHelpers";
+import { sanitizeDiagnosticCode, withOptionalAckIds } from "../transportHelpers";
 import type { HostRelayChannelDeps, HostRelayState } from "./types";
 
 export async function transferRelayHost(
   deps: HostRelayChannelDeps,
   state: HostRelayState,
   targetPlayerId: string,
+  getPendingAckIds: () => readonly string[],
   resetRelaySessionState: (clearResumeState: boolean) => number,
 ): Promise<HostTransferResult> {
   const targetCode = deps.getRoomCode();
@@ -19,12 +20,19 @@ export async function transferRelayHost(
     httpStatus,
     requestId,
     errorCode,
-  } = await postRelayJsonWithTiming(deps.relayFetch, deps.relayEndpoint, {
-    action: "host_transfer",
-    code: targetCode,
-    hostToken: state.relayHostToken,
-    targetPlayerId,
-  });
+  } = await postRelayJsonWithTiming(
+    deps.relayFetch,
+    deps.relayEndpoint,
+    withOptionalAckIds(
+      {
+        action: "host_transfer",
+        code: targetCode,
+        hostToken: state.relayHostToken,
+        targetPlayerId,
+      },
+      getPendingAckIds(),
+    ),
+  );
   if (res) {
     deps.emitDiagnostic({
       kind: "relay_rtt",
@@ -96,6 +104,7 @@ export async function leaveRelayRoom(
   deps: HostRelayChannelDeps,
   state: HostRelayState,
   options: { handoff?: boolean } | undefined,
+  getPendingAckIds: () => readonly string[],
   resetRelaySessionState: (clearResumeState: boolean) => number,
 ): Promise<boolean> {
   const targetCode = deps.getRoomCode();
@@ -103,7 +112,14 @@ export async function leaveRelayRoom(
   if (!options?.handoff || !state.relayActive || !targetCode || !state.relayHostToken) {
     return false;
   }
-  const targetToken = state.relayHostToken;
+  const leavePayload = withOptionalAckIds(
+    {
+      action: "host_leave",
+      code: targetCode,
+      hostToken: state.relayHostToken,
+    },
+    getPendingAckIds(),
+  );
   resetRelaySessionState(true);
   const {
     response: res,
@@ -111,11 +127,7 @@ export async function leaveRelayRoom(
     httpStatus,
     requestId,
     errorCode,
-  } = await postRelayJsonWithTiming(deps.relayFetch, deps.relayEndpoint, {
-    action: "host_leave",
-    code: targetCode,
-    hostToken: targetToken,
-  });
+  } = await postRelayJsonWithTiming(deps.relayFetch, deps.relayEndpoint, leavePayload);
   if (res) {
     deps.emitDiagnostic({
       kind: "relay_rtt",

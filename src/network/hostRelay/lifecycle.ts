@@ -28,6 +28,7 @@ interface HostRelayLifecycleCallbacks {
   startStream: () => void;
   pollRelayInbox: () => Promise<void>;
   processRelayInboxMessages: (messages: RelayInboxMessage[], now?: number) => void;
+  getPendingAckIds: () => readonly string[];
   processRelayPresence: (presence: Record<string, number> | undefined, now?: number) => void;
   startRelayLivenessSweeper: () => void;
   publishLatestRoomToRelay: () => void;
@@ -369,11 +370,17 @@ export function createHostRelayLifecycle(
   }
 
   function transferHost(targetPlayerId: string): Promise<HostTransferResult> {
-    return transferRelayHost(deps, state, targetPlayerId, resetRelaySessionState);
+    return transferRelayHost(
+      deps,
+      state,
+      targetPlayerId,
+      callbacks.getPendingAckIds,
+      resetRelaySessionState,
+    );
   }
 
   function leaveRoom(options?: { handoff?: boolean }): Promise<boolean> {
-    return leaveRelayRoom(deps, state, options, resetRelaySessionState);
+    return leaveRelayRoom(deps, state, options, callbacks.getPendingAckIds, resetRelaySessionState);
   }
 
   function resetCountersForReconnect(): void {

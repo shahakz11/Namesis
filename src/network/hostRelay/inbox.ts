@@ -416,6 +416,7 @@ export function createHostRelayInbox(
     startStream: () => relayStream.start(),
     pollRelayInbox,
     processRelayInboxMessages,
+    getPendingAckIds: (): readonly string[] => relayPendingAckIds,
     onRoomPhaseChanged,
     resetSessionInbox,
   };

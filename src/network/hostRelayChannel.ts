@@ -48,6 +48,7 @@ export function createHostRelayChannel(deps: HostRelayChannelDeps) {
     startStream: () => inbox.startStream(),
     pollRelayInbox: () => inbox.pollRelayInbox(),
     processRelayInboxMessages: (messages, now) => inbox.processRelayInboxMessages(messages, now),
+    getPendingAckIds: () => inbox.getPendingAckIds(),
     processRelayPresence: (presence, now) => bindings.processRelayPresence(presence, now),
     startRelayLivenessSweeper: () => bindings.startRelayLivenessSweeper(),
     publishLatestRoomToRelay: () => outbound.publishLatestRoomToRelay(),
