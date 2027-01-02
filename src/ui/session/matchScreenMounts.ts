@@ -94,6 +94,8 @@ interface MatchScreenMountsDeps {
     retryFinalizeRound: () => void;
     skipFailedRound: () => void;
     advanceFromResults: () => void;
+    autoBalanceAndContinue?: () => void;
+    endMatchEarly?: () => void;
     restartSameRoom: () => void;
   };
   lifecycle: {
@@ -283,6 +285,8 @@ export function createMatchScreenMounts(deps: MatchScreenMountsDeps) {
         state.previousRanks,
         {
           onNextRound: () => rounds.advanceFromResults(),
+          onAutoBalanceAndContinue: rounds.autoBalanceAndContinue,
+          onEndMatchEarly: rounds.endMatchEarly,
           onPlayCue: playCue,
           onKickPlayer: (pid) => moderation.kickPlayerFromRoom(pid),
           onTransferHost: (pid) => lifecycle.handleManualHostTransfer(pid),

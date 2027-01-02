@@ -4,22 +4,22 @@
  * retry/skip recovery, podium advancement, and same-room restart.
  */
 
-import { findNextUnplayedDailyDateKey } from "@/engine/dailyArchive";
-import { DAILY_ROUNDS_COUNT, getDailyDateKey, validateDailyDateKey } from "@/engine/dailyDate";
 import type { NameDatabase } from "@/engine/database";
 import {
   generateSoloConstraintsWithSelector,
   generateSoloSeed,
   isValidSoloChallengeConstraintMode,
 } from "@/engine/soloSeedFormat";
-import { canStartTeamGame, ensureRoomTeams, pickSmallestTeamId } from "@/engine/teams";
+import {
+  autoBalanceTeams,
+  canStartTeamGame,
+  ensureRoomTeams,
+  pickSmallestTeamId,
+} from "@/engine/teams";
 import { t } from "@/i18n";
-import { clearDailyCheckpoint, clearSoloCheckpoint } from "@/network/storage/checkpoints";
-import { getEffectiveDailyStreak, loadDailyChallengeState } from "@/network/storage/dailyHistory";
 import { classifyErrorKind, reportDiagnostic } from "@/telemetry/bootBridge";
 import {
   type AudioCue,
-  DEFAULT_COUNTRY_CODE,
   type GameCountry,
   getOwnRecordValue,
   isUntimedRound,
@@ -39,6 +39,7 @@ import {
   scoringLoader,
 } from "../loaders/engineLoaders";
 import type { ResultsAutoAdvancePauseReason } from "../screens/results";
+import { recordSoloDailyPodium } from "./podiumRecording";
 import {
   countActivePlayers,
   getDefaultHostNickname,
@@ -722,135 +723,44 @@ export function createRoundOrchestrator(deps: RoundOrchestratorDeps) {
     transitionRoomToResultsPhase(state.room);
   };
 
+  const clearResultsTimerState = (targetRoom: RoomState): void => {
+    stopPhaseTimer();
+    targetRoom.isPaused = false;
+    targetRoom.roundEndsAt = null;
+    targetRoom.roundRemainingMs = 0;
+    targetRoom.roundTotalDurationMs = 0;
+    setResultsAutoAdvancePauseReason(null);
+  };
+
+  const transitionRoomToPodium = (targetRoom: RoomState): void => {
+    targetRoom.phase = "podium";
+    targetRoom.roundRemainingMs = 0;
+    broadcastHostRoom({ immediateStorage: true });
+    syncScreenView();
+  };
+
   const advanceFromResults = (): void => {
     if (!state.room || state.role !== "host" || state.room.phase !== "results") return;
-    stopPhaseTimer();
-    state.room.isPaused = false;
-    state.room.roundEndsAt = null;
-    state.room.roundRemainingMs = 0;
-    state.room.roundTotalDurationMs = 0;
-    setResultsAutoAdvancePauseReason(null);
+    clearResultsTimerState(state.room);
     if (state.room.round >= state.room.settings.roundsCount) {
-      const activeCountry = state.room.settings.country ?? DEFAULT_COUNTRY_CODE;
-      const scoringMod = scoringLoader.get();
-      const targetRoom = state.room;
-      const resolveLocalPodiumStanding = (playerId: string) => {
-        const soloPlayer = getOwnRecordValue(targetRoom.players, playerId);
-        if (!soloPlayer || !scoringMod) return null;
-        const standings = scoringMod.rankLeaderboard(
-          Object.values(targetRoom.players),
-          undefined,
-          targetRoom.settings.country,
-        );
-        const soloEntry = standings.find((entry) => entry.player.id === playerId);
-        return { soloPlayer, soloEntry, scoringMod };
-      };
-      if (state.activeDailyChallenge && state.localPlayerId) {
-        const standing = resolveLocalPodiumStanding(state.localPlayerId);
-        if (standing) {
-          const { soloPlayer, soloEntry, scoringMod: activeScoring } = standing;
-          const rounds = activeScoring.extractDailyRoundOutcomes(
-            state.room,
-            state.localPlayerId,
-            DAILY_ROUNDS_COUNT,
-          );
-          const roundDetails = activeScoring.extractDailyRoundDetails(
-            state.room,
-            state.localPlayerId,
-            DAILY_ROUNDS_COUNT,
-          );
-          const todayDateKey = getDailyDateKey(undefined, activeCountry);
-          const isPlayableDate =
-            validateDailyDateKey(state.activeDailyChallenge.dateKey, undefined, activeCountry) ===
-            "valid";
-          const isArchive = state.activeDailyChallenge.dateKey !== todayDateKey;
-          if (isPlayableDate) {
-            const matchRecorder = matchRecorderLoader.get();
-            const recorded = matchRecorder?.recordDailyChallengeResult(
-              {
-                dateKey: state.activeDailyChallenge.dateKey,
-                puzzleNumber: state.activeDailyChallenge.puzzleNumber,
-                score: soloPlayer.score,
-                rank: soloEntry?.rank ?? 1,
-                rounds,
-                roundDetails,
-              },
-              undefined,
-              activeCountry,
-            );
-            if (recorded) {
-              state.lastDailyPodiumInfo = {
-                dateKey: state.activeDailyChallenge.dateKey,
-                puzzleNumber: state.activeDailyChallenge.puzzleNumber,
-                score: recorded.result.score,
-                streak: isArchive ? 0 : getEffectiveDailyStreak(recorded.state, todayDateKey),
-                bestStreak: recorded.state.bestStreak,
-                rounds: recorded.result.rounds,
-                challenger: state.activeDailyChallenge.challenger ?? null,
-                isArchive,
-                nextUnplayedDateKey: isArchive
-                  ? findNextUnplayedDailyDateKey(todayDateKey, recorded.state.history, {
-                      excludeDateKey: state.activeDailyChallenge.dateKey,
-                    })
-                  : null,
-              };
-            }
-          } else {
-            const existingState = loadDailyChallengeState(undefined, activeCountry);
-            state.lastDailyPodiumInfo = {
-              dateKey: state.activeDailyChallenge.dateKey,
-              puzzleNumber: state.activeDailyChallenge.puzzleNumber,
-              score: soloPlayer.score,
-              streak: 0,
-              bestStreak: existingState.bestStreak,
-              rounds,
-              challenger: state.activeDailyChallenge.challenger ?? null,
-              isArchive: true,
-              nextUnplayedDateKey: findNextUnplayedDailyDateKey(
-                todayDateKey,
-                existingState.history,
-                { excludeDateKey: state.activeDailyChallenge.dateKey },
-              ),
-            };
-          }
-        }
-      } else if (state.isSoloSession && state.localPlayerId) {
-        const standing = resolveLocalPodiumStanding(state.localPlayerId);
-        if (standing) {
-          const { soloPlayer, soloEntry, scoringMod: activeScoring } = standing;
-          const matchRarest = activeScoring.findPlayerRarestValidName(
-            state.room,
-            state.localPlayerId,
-          );
-          state.lastSoloMatchRarest = matchRarest;
-          state.lastSoloPodiumRecord =
-            matchRecorderLoader.get()?.recordSoloGameResult(
-              {
-                won: soloEntry?.rank === 1,
-                score: soloPlayer.score,
-                rarestName: matchRarest,
-              },
-              undefined,
-              activeCountry,
-            ) ?? null;
-        }
-      }
-      if (state.activeDailyChallenge) {
-        clearDailyCheckpoint(activeCountry);
-        state.hasPersistedSoloDailyCheckpoint = false;
-        state.restoredCheckpointOutcomes = [];
-      } else if (state.isSoloSession) {
-        clearSoloCheckpoint(activeCountry);
-        state.hasPersistedSoloDailyCheckpoint = false;
-        state.restoredCheckpointOutcomes = [];
-      }
-      state.room.phase = "podium";
-      state.room.roundRemainingMs = 0;
-      broadcastHostRoom({ immediateStorage: true });
-      syncScreenView();
+      recordSoloDailyPodium(state, state.room);
+      transitionRoomToPodium(state.room);
       return;
     }
     startRound(state.room.round + 1);
+  };
+
+  const autoBalanceAndContinue = (): void => {
+    if (!state.room || state.role !== "host" || state.room.phase !== "results") return;
+    if (!state.room.settings.teamMode || countActivePlayers(state.room) < 2) return;
+    autoBalanceTeams(state.room, services.getActiveUiLocale());
+    advanceFromResults();
+  };
+
+  const endMatchEarly = (): void => {
+    if (!state.room || state.role !== "host" || state.room.phase !== "results") return;
+    clearResultsTimerState(state.room);
+    transitionRoomToPodium(state.room);
   };
 
   const restartSameRoom = (): void => {
@@ -956,6 +866,8 @@ export function createRoundOrchestrator(deps: RoundOrchestratorDeps) {
     retryFinalizeRound,
     skipFailedRound,
     advanceFromResults,
+    autoBalanceAndContinue,
+    endMatchEarly,
     restartSameRoom,
   };
 }

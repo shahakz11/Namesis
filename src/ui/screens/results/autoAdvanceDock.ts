@@ -3,7 +3,8 @@
  * controls, guest countdown bar, and dirty-checked timer updates.
  */
 
-import { Pause, Play, Sparkles, Trophy, Users } from "lucide";
+import { AlertTriangle, Flag, Pause, Play, Shuffle, Sparkles, Trophy, Users } from "lucide";
+import { canStartTeamGame } from "@/engine/teams";
 import { t } from "@/i18n";
 import { type RoomState, resolveResultsAutoAdvanceSec } from "@/types";
 import { announcePolite } from "../../announcer";
@@ -22,12 +23,15 @@ interface AutoAdvanceDockOptions {
   getAutoAdvancePauseReason?: () => ResultsAutoAdvancePauseReason | null;
   getDisabledFocusFallback: () => HTMLElement;
   onNextRound: () => void;
+  onAutoBalanceAndContinue?: () => void;
+  onEndMatchEarly?: () => void;
   onTogglePauseAutoAdvance?: () => void;
   onExtendAutoAdvance?: () => void;
 }
 
 interface AutoAdvanceDockView {
   element: HTMLElement;
+  recoveryBanner: HTMLElement;
   nextRoundHelper: HTMLElement | null;
   nextRoundBtn: HTMLButtonElement | null;
   syncRoom: (room: RoomState) => void;
@@ -196,6 +200,102 @@ export function createAutoAdvanceDock(options: AutoAdvanceDockOptions): AutoAdva
     : null;
 
   const hostDockBody = isHost ? el("div", {}, hostAutoAdvanceMeta, hostDockActions) : null;
+
+  const autoBalanceBtn = isHost
+    ? el(
+        "button",
+        {
+          id: "btn-results-auto-balance",
+          className:
+            "min-h-[44px] px-4 rounded-full btn-primary-glow text-white font-black text-sm inline-flex items-center justify-center gap-1.5 transition active:scale-[0.98]",
+          attrs: { type: "button" },
+          on: {
+            click: () => {
+              if (!options.isRevealComplete()) return;
+              options.onAutoBalanceAndContinue?.();
+            },
+          },
+        },
+        icon(Shuffle, "w-4 h-4 shrink-0"),
+        el("span", { text: t("results.autoBalanceAndContinue") }),
+      )
+    : null;
+
+  const endMatchBtn = isHost
+    ? el(
+        "button",
+        {
+          id: "btn-results-end-match",
+          className:
+            "min-h-[44px] px-4 rounded-full bg-white/10 hover:bg-white/15 border border-slate-500/50 text-sm font-bold text-white inline-flex items-center justify-center gap-1.5 transition active:scale-[0.98]",
+          attrs: { type: "button" },
+          on: {
+            click: () => {
+              if (!options.isRevealComplete()) return;
+              options.onEndMatchEarly?.();
+            },
+          },
+        },
+        icon(Flag, "w-4 h-4 shrink-0"),
+        el("span", { text: t("results.endMatchNow") }),
+      )
+    : null;
+
+  const recoveryBanner: HTMLElement = isHost
+    ? el(
+        "section",
+        {
+          id: "results-squad-loss-banner",
+          className:
+            "reveal-card glass-card rounded-2xl border border-amber-400/45 bg-amber-500/10 px-4 py-3.5",
+          attrs: { role: "status", "aria-live": "polite", hidden: true, "aria-hidden": "true" },
+        },
+        el(
+          "div",
+          { className: "flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3" },
+          el(
+            "div",
+            { className: "flex items-start gap-2.5 min-w-0" },
+            icon(AlertTriangle, "w-5 h-5 text-amber-300 shrink-0 mt-0.5"),
+            el(
+              "div",
+              { className: "min-w-0" },
+              el("p", {
+                className: "text-sm sm:text-base font-black text-amber-100",
+                text: t("results.squadLossTitle"),
+              }),
+              el("p", {
+                className: "text-xs font-medium text-slate-200 mt-0.5",
+                text: t("results.squadLossHostDesc"),
+              }),
+            ),
+          ),
+          el(
+            "div",
+            { className: "flex items-center gap-2 flex-wrap shrink-0" },
+            autoBalanceBtn,
+            endMatchBtn,
+          ),
+        ),
+      )
+    : el(
+        "div",
+        {
+          id: "results-squad-loss-banner",
+          className:
+            "reveal-card glass-card rounded-2xl border border-amber-400/45 bg-amber-500/10 px-4 py-3.5",
+          attrs: { role: "status", "aria-live": "polite", hidden: true, "aria-hidden": "true" },
+        },
+        el(
+          "div",
+          { className: "flex items-center justify-center gap-2.5 text-start sm:text-center" },
+          icon(AlertTriangle, "w-4 h-4 text-amber-300 shrink-0"),
+          el("p", {
+            className: "text-sm font-bold text-amber-100",
+            text: t("results.squadLossGuestDesc"),
+          }),
+        ),
+      );
 
   const advanceSection: HTMLElement = isHost
     ? el(
@@ -391,15 +491,30 @@ export function createAutoAdvanceDock(options: AutoAdvanceDockOptions): AutoAdva
   };
 
   const syncNextRoundAvailability = (targetRoom: RoomState): void => {
-    const activeCount = Object.values(targetRoom.players).filter(
-      (p) => p.connected || p.isBot,
-    ).length;
-    const canAdvance = isFinalRound || activeCount >= 2;
+    const teamCheck = canStartTeamGame(targetRoom);
+    const isSquadLossRecovery =
+      !isFinalRound &&
+      Boolean(targetRoom.settings.teamMode) &&
+      teamCheck.activePlayers >= 2 &&
+      teamCheck.nonEmptySquads < 2;
+    const canAdvance = isFinalRound || (teamCheck.activePlayers >= 2 && teamCheck.canStart);
     lastCanAdvance = canAdvance;
-    if (!nextRoundBtn || !nextRoundHelper) return;
+
+    const wasRecoveryFocused =
+      document.activeElement !== null && recoveryBanner.contains(document.activeElement);
+    recoveryBanner.hidden = !isSquadLossRecovery;
+    advanceSection.hidden = isSquadLossRecovery;
+
+    if (!nextRoundBtn || !nextRoundHelper) {
+      if (!isSquadLossRecovery && wasRecoveryFocused) {
+        options.getDisabledFocusFallback().focus();
+      }
+      return;
+    }
+
     const wasFocused = document.activeElement === nextRoundBtn;
     nextRoundBtn.disabled = !canAdvance;
-    if (canAdvance) {
+    if (canAdvance || isSquadLossRecovery) {
       nextRoundBtn.removeAttribute("aria-describedby");
     } else {
       nextRoundBtn.setAttribute("aria-describedby", "next-round-helper");
@@ -407,9 +522,19 @@ export function createAutoAdvanceDock(options: AutoAdvanceDockOptions): AutoAdva
     nextRoundHelper.textContent = isSoloMode
       ? t("results.needBotToStart")
       : t("results.needPlayersToStart");
-    nextRoundHelper.hidden = canAdvance;
+    nextRoundHelper.hidden = canAdvance || isSquadLossRecovery;
     if (!canAdvance && wasFocused) {
-      options.getDisabledFocusFallback().focus();
+      if (isSquadLossRecovery && autoBalanceBtn && options.isRevealComplete()) {
+        autoBalanceBtn.focus();
+      } else {
+        options.getDisabledFocusFallback().focus();
+      }
+    } else if (!isSquadLossRecovery && wasRecoveryFocused) {
+      if (canAdvance && !nextRoundBtn.disabled && options.isRevealComplete()) {
+        nextRoundBtn.focus();
+      } else {
+        options.getDisabledFocusFallback().focus();
+      }
     }
   };
 
@@ -418,6 +543,7 @@ export function createAutoAdvanceDock(options: AutoAdvanceDockOptions): AutoAdva
 
   return {
     element: advanceSection,
+    recoveryBanner,
     nextRoundHelper,
     nextRoundBtn,
     syncRoom: (room: RoomState) => {

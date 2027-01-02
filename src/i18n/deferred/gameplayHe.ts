@@ -65,6 +65,13 @@ export const deferredGameplayHe = {
   "results.cumulativeTitle": "טבלת ניקוד מצטברת",
   "results.needBotToStart": "הוסיפו לפחות בוט אחד כדי להתחיל",
   "results.needPlayersToStart": "נדרשים לפחות 2 שחקנים כדי להתחיל",
+  "results.squadLossTitle": "אחת הקבוצות התרוקנה",
+  "results.squadLossHostDesc":
+    "נדרשות לפחות 2 קבוצות פעילות לסיבוב הבא. אזנו מחדש את השחקנים הפעילים לסיבובים הבאים או סיימו את המשחק כעת.",
+  "results.squadLossGuestDesc":
+    "אחת הקבוצות התרוקנה. ממתינים למארח שיאזן מחדש את הקבוצות או יסיים את המשחק...",
+  "results.autoBalanceAndContinue": "אזן קבוצות והמשך",
+  "results.endMatchNow": "סיים משחק עכשיו",
   "results.toPodium": "לפודיום המנצחים!",
   "results.toNextRound": "לסיבוב הבא (סיבוב {nextRound} מתוך {roundsCount})",
   "results.dockToPodium": "לפודיום עכשיו",

@@ -71,6 +71,13 @@ export const deferredGameplayEn = {
   "results.cumulativeTitle": "Overall Standings",
   "results.needBotToStart": "Add at least one bot to start",
   "results.needPlayersToStart": "At least 2 players are required to start",
+  "results.squadLossTitle": "One squad is empty",
+  "results.squadLossHostDesc":
+    "At least 2 active squads are needed for the next round. Rebalance active players for upcoming rounds or end the match now.",
+  "results.squadLossGuestDesc":
+    "One squad is empty. Waiting for the host to rebalance squads or end the match...",
+  "results.autoBalanceAndContinue": "Auto-Balance & Continue",
+  "results.endMatchNow": "End Match Now",
   "results.toPodium": "To the Winners Podium!",
   "results.toNextRound": "Next Round (Round {nextRound} of {roundsCount})",
   "results.dockToPodium": "To Podium Now",

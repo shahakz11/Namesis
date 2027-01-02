@@ -149,6 +149,8 @@ interface ScreenRouterDeps {
     retryFinalizeRound: () => void;
     skipFailedRound: () => void;
     advanceFromResults: () => void;
+    autoBalanceAndContinue?: () => void;
+    endMatchEarly?: () => void;
     restartSameRoom: () => void;
   };
   lifecycle: {
