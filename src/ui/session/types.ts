@@ -451,6 +451,19 @@ export interface MountedRoomView {
   recovery?: ScreenRecoveryCardView;
 }
 
+export interface PhaseMountContext {
+  viewKey: string;
+  isSeatClaimRemount: boolean;
+  isMountCurrent: () => boolean;
+  finishRoomMount: (nextView: MountedRoomView, element: HTMLElement) => void;
+  handleScreenLoadError: () => void;
+  toggleLocalPlayerReady: (
+    expectedPhase: "lobby" | "podium",
+    ready: boolean,
+    patchView: (nextRoom: RoomState) => void,
+  ) => void;
+}
+
 export interface SessionState {
   screen: AppScreen;
   role: AppRole;

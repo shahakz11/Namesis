@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { getCountryRarityExamples } from "@/data/countryRarityExamples";
 import { resetI18nForTests, setLocale, t } from "@/i18n";
 import { HOST_SESSION_STORAGE_KEY, PLAYER_PROFILE_STORAGE_KEY } from "@/network/protocol";
 import {
@@ -6,8 +7,10 @@ import {
   getSoloCareerStatsStorageKey,
   HOW_TO_PLAY_SEEN_STORAGE_KEY,
 } from "@/network/storageKeys";
+import { GAME_COUNTRIES } from "@/types";
 import { mountNamesisApp } from "./app";
 import { howToPlayModalLoader } from "./loaders/componentLoaders";
+import { createHomeScreen } from "./screens/home";
 
 vi.mock("qrcode", () => ({
   default: {
@@ -28,7 +31,7 @@ vi.mock("canvas-confetti", () => {
   };
 });
 
-describe("First-visit How to Play auto-open", () => {
+describe("First-visit inline rarity strip onboarding", () => {
   let root: HTMLDivElement;
 
   beforeEach(() => {
@@ -50,27 +53,90 @@ describe("First-visit How to Play auto-open", () => {
     resetI18nForTests();
   });
 
-  it("auto-opens How to Play on first visit to Home, persists seen flag, and stays closed on subsequent visits", async () => {
+  it("lands directly on Home with no blocking modal, renders the inline rarity strip, persists dismissal, and transfers focus safely", async () => {
     const disposeFirst = mountNamesisApp(root);
+    let strip: HTMLElement | null = null;
     await vi.waitFor(() => {
-      expect(root.querySelector("dialog#modal-how-to-play")).not.toBeNull();
+      strip = root.querySelector<HTMLElement>("#home-rarity-strip");
+      expect(strip).not.toBeNull();
     });
-    expect(localStorage.getItem(HOW_TO_PLAY_SEEN_STORAGE_KEY)).toBe("1");
 
-    // Dismissing keeps the seen flag persisted
-    root.querySelector<HTMLButtonElement>("dialog#modal-how-to-play button")?.click();
+    // No blocking auto-open modal on first visit
     expect(root.querySelector("dialog#modal-how-to-play")).toBeNull();
+    expect(localStorage.getItem(HOW_TO_PLAY_SEEN_STORAGE_KEY)).toBeNull();
+
+    // Positioned between .home-hero and the Daily Challenge card
+    const hero = root.querySelector<HTMLElement>(".home-hero");
+    const dailyCard = root.querySelector<HTMLElement>(".glass-card-daily");
+    expect(hero).not.toBeNull();
+    expect(dailyCard).not.toBeNull();
+    expect(Boolean(hero!.compareDocumentPosition(strip!) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(
+      true,
+    );
+    expect(
+      Boolean(strip!.compareDocumentPosition(dailyCard!) & Node.DOCUMENT_POSITION_FOLLOWING),
+    ).toBe(true);
+
+    // Displays active country's 3 rarity examples, counts, badges, and duplicate warning
+    const names = [...strip!.querySelectorAll<HTMLElement>("[data-rarity-example-name]")];
+    const counts = [...strip!.querySelectorAll<HTMLElement>("[data-rarity-example-count]")];
+    const badges = [...strip!.querySelectorAll<HTMLElement>("[data-rarity-example-badge]")];
+    expect(names.map((el) => el.textContent)).toEqual(["דוד", "עתליה", "מתושלח"]);
+    expect(names.every((el) => el.getAttribute("dir") === "rtl")).toBe(true);
+    expect(names.every((el) => el.getAttribute("lang") === "he")).toBe(true);
+    expect(counts).toHaveLength(3);
+    expect(badges).toHaveLength(3);
+    expect(strip!.querySelector("#home-rarity-strip-subtitle")?.textContent).toContain("0");
+
+    // Dismiss button has >=44x44px hit-target classes, transfers focus safely, and persists seen flag
+    const dismissBtn = strip!.querySelector<HTMLButtonElement>("#btn-rarity-strip-dismiss")!;
+    expect(dismissBtn.className).toContain("min-w-[44px]");
+    expect(dismissBtn.className).toContain("min-h-[44px]");
+    dismissBtn.focus();
+    expect(document.activeElement).toBe(dismissBtn);
+
+    dismissBtn.click();
+    expect(root.querySelector("#home-rarity-strip")).toBeNull();
     expect(localStorage.getItem(HOW_TO_PLAY_SEEN_STORAGE_KEY)).toBe("1");
+    expect(document.activeElement).not.toBe(document.body);
+    expect(root.contains(document.activeElement)).toBe(true);
     disposeFirst();
 
-    // Subsequent mount does NOT auto-open
+    // Subsequent mount keeps the strip hidden
     const disposeSecond = mountNamesisApp(root);
     await Promise.resolve();
+    expect(root.querySelector("#home-rarity-strip")).toBeNull();
     expect(root.querySelector("dialog#modal-how-to-play")).toBeNull();
     disposeSecond();
   });
 
-  it("suppresses auto-open for returning players with prior gameplay history", async () => {
+  it("persists HOW_TO_PLAY_SEEN_STORAGE_KEY when starting Daily Challenge, Solo, or Host room so returning home hides the strip", async () => {
+    const startActions: Array<{ label: string; selector: string }> = [
+      { label: "Daily Challenge", selector: "#btn-daily-challenge" },
+      { label: "Solo match", selector: "#btn-solo-quick-play" },
+      { label: "Host room", selector: "#btn-create-room" },
+    ];
+
+    for (const action of startActions) {
+      localStorage.clear();
+      const disposeFirst = mountNamesisApp(root);
+      await vi.waitFor(() => {
+        expect(root.querySelector("#home-rarity-strip"), action.label).not.toBeNull();
+      });
+
+      root.querySelector<HTMLButtonElement>(action.selector)!.click();
+      expect(localStorage.getItem(HOW_TO_PLAY_SEEN_STORAGE_KEY), action.label).toBe("1");
+      disposeFirst();
+
+      // Returning home on a fresh mount suppresses the strip
+      const disposeSecond = mountNamesisApp(root);
+      await Promise.resolve();
+      expect(root.querySelector("#home-rarity-strip"), action.label).toBeNull();
+      disposeSecond();
+    }
+  });
+
+  it("suppresses the inline strip for returning players with prior gameplay history", async () => {
     const returningStates: Array<[string, string]> = [
       [getSoloCareerStatsStorageKey("IL"), '{"version":1,"gamesPlayed":1}'],
       [getDailyChallengeStorageKey("US"), '{"version":1,"currentStreak":1}'],
@@ -83,13 +149,14 @@ describe("First-visit How to Play auto-open", () => {
       localStorage.setItem(key, value);
       const dispose = mountNamesisApp(root);
       await Promise.resolve();
+      expect(root.querySelector("#home-rarity-strip")).toBeNull();
       expect(root.querySelector("dialog#modal-how-to-play")).toBeNull();
       expect(localStorage.getItem(HOW_TO_PLAY_SEEN_STORAGE_KEY)).toBeNull();
       dispose();
     }
   });
 
-  it("suppresses auto-open when localStorage is unavailable or blocked in private browsing", async () => {
+  it("suppresses the inline strip when localStorage is unavailable or blocked in private browsing", async () => {
     const origDesc = Object.getOwnPropertyDescriptor(window, "localStorage");
     Object.defineProperty(window, "localStorage", {
       configurable: true,
@@ -100,6 +167,7 @@ describe("First-visit How to Play auto-open", () => {
     try {
       const dispose = mountNamesisApp(root);
       await Promise.resolve();
+      expect(root.querySelector("#home-rarity-strip")).toBeNull();
       expect(root.querySelector("dialog#modal-how-to-play")).toBeNull();
       dispose();
     } finally {
@@ -109,66 +177,122 @@ describe("First-visit How to Play auto-open", () => {
     }
   });
 
-  it("suppresses auto-open when arriving via ?room=, ?daily=, ?preset=, or ?mode= deep links", async () => {
-    const deepLinks = ["/?room=ABCDE", "/?daily=2026-06-15&c=IL", "/?preset=1&c=IL", "/?mode=solo"];
+  it("suppresses the inline strip when arriving via ?room=, ?daily=, ?preset=, ?solo=, or ?mode= deep links", async () => {
+    const deepLinks = [
+      "/?room=ABCDE",
+      "/?daily=2026-06-15&c=IL",
+      "/?preset=1&c=IL",
+      "/?solo=1&c=IL",
+      "/?mode=solo",
+    ];
 
     for (const url of deepLinks) {
       localStorage.clear();
       window.history.replaceState({}, "", url);
       const dispose = mountNamesisApp(root);
       await Promise.resolve();
-      expect(root.querySelector("dialog#modal-how-to-play")).toBeNull();
-      expect(localStorage.getItem(HOW_TO_PLAY_SEEN_STORAGE_KEY)).toBeNull();
+      expect(root.querySelector("#home-rarity-strip"), url).toBeNull();
+      expect(root.querySelector("dialog#modal-how-to-play"), url).toBeNull();
+      expect(localStorage.getItem(HOW_TO_PLAY_SEEN_STORAGE_KEY), url).toBeNull();
       dispose();
     }
   });
 
-  it("suppresses error toast on automatic chunk-load failure while preserving manual help-button error toast", async () => {
+  it("updates the inline strip cleanly in place across all 8 countries and UI locale switches", async () => {
+    // 1. Verify all 8 supported countries render their exact rarity examples with proper dir & lang
+    for (const country of GAME_COUNTRIES) {
+      const view = createHomeScreen(
+        {
+          initialRoomCode: "",
+          initialNickname: "",
+          isDeepLinked: false,
+          isJoining: false,
+          errorMessage: "",
+          selectedCountry: country,
+          showRarityStrip: true,
+        },
+        {
+          onSoloQuickPlay: vi.fn(),
+          onCreateHostRoom: vi.fn(),
+          onJoinRoom: vi.fn(),
+          onClearDeepLink: vi.fn(),
+        },
+      );
+      let strip: HTMLElement | null = null;
+      await vi.waitFor(() => {
+        strip = view.element.querySelector<HTMLElement>("#home-rarity-strip");
+        expect(strip, country).not.toBeNull();
+      });
+      const rarityMeta = getCountryRarityExamples(country);
+      const names = [...strip!.querySelectorAll<HTMLElement>("[data-rarity-example-name]")];
+      expect(
+        names.map((el) => el.textContent),
+        country,
+      ).toEqual(rarityMeta.rarityExamples.map((e) => e.name));
+      expect(
+        names.every((el) => el.getAttribute("dir") === rarityMeta.inputDir),
+        country,
+      ).toBe(true);
+      expect(
+        names.every((el) => el.getAttribute("lang") === rarityMeta.inputLang),
+        country,
+      ).toBe(true);
+      view.dispose?.();
+    }
+
+    // 2. Verify live UI locale switching on mounted app updates the inline strip in place
+    const dispose = mountNamesisApp(root);
+    await vi.waitFor(() => {
+      const heStrip = root.querySelector<HTMLElement>("#home-rarity-strip");
+      expect(heStrip?.textContent).toContain("איך עובדת הנדירות");
+      expect(heStrip?.textContent).toContain("נפוץ מדי");
+    });
+
+    await setLocale("en", { persist: false });
+    await vi.waitFor(() => {
+      const enStrip = root.querySelector<HTMLElement>("#home-rarity-strip");
+      expect(enStrip?.textContent).toContain("How rarity works");
+      expect(enStrip?.textContent).toContain("Too common");
+      expect(enStrip?.textContent).toContain("Ultra-rare bonus +20");
+    });
+    expect(root.querySelector("dialog#modal-how-to-play")).toBeNull();
+    dispose();
+  });
+
+  it("opens #modal-how-to-play from the strip Full rules button and preserves manual error toast on chunk failure", async () => {
+    const dispose = mountNamesisApp(root);
+    await vi.waitFor(() => {
+      expect(root.querySelector("#btn-rarity-strip-rules")).not.toBeNull();
+    });
+
+    // Strip Full rules button opens #modal-how-to-play
+    root.querySelector<HTMLButtonElement>("#btn-rarity-strip-rules")!.click();
+    await vi.waitFor(() => {
+      expect(root.querySelector("dialog#modal-how-to-play")).not.toBeNull();
+    });
+    root.querySelector<HTMLButtonElement>("dialog#modal-how-to-play button")?.click();
+    expect(root.querySelector("dialog#modal-how-to-play")).toBeNull();
+
+    // Manual header #btn-how-to-play click still shows localized error toast on chunk-load failure
     const savedMod = howToPlayModalLoader.get();
     howToPlayModalLoader.reset();
     const loadSpy = vi
       .spyOn(howToPlayModalLoader, "load")
-      .mockRejectedValueOnce(new Error("Auto chunk failure"))
       .mockRejectedValueOnce(new Error("Manual chunk failure"));
 
     try {
-      const dispose = mountNamesisApp(root);
-      await vi.waitFor(() => {
-        expect(loadSpy).toHaveBeenCalledTimes(1);
-      });
-      await Promise.resolve();
-
-      // Automatic failure must stay silent (no error toast)
-      expect(root.querySelector("dialog#modal-how-to-play")).toBeNull();
-      expect(root.querySelector("#toast-banner")?.textContent ?? "").toBe("");
-
-      // Manual help click must still show the localized error toast
       root.querySelector<HTMLButtonElement>("#btn-how-to-play")!.click();
       await vi.waitFor(() => {
-        expect(loadSpy).toHaveBeenCalledTimes(2);
+        expect(loadSpy).toHaveBeenCalledTimes(1);
       });
       await vi.waitFor(() => {
         expect(root.querySelector("#toast-banner")?.textContent ?? "").toContain(t("nav.helpErr"));
       });
-      dispose();
     } finally {
       if (savedMod) {
         howToPlayModalLoader.register(savedMod);
       }
+      dispose();
     }
-  });
-
-  it("reopens the auto-opened How to Play modal in the new language when switching locale", async () => {
-    const dispose = mountNamesisApp(root);
-    await vi.waitFor(() => {
-      expect(root.querySelector("dialog#modal-how-to-play")).not.toBeNull();
-    });
-    expect(root.querySelector("dialog#modal-how-to-play")?.textContent).toContain("איך משחקים");
-
-    await setLocale("en", { persist: false });
-    await vi.waitFor(() => {
-      expect(root.querySelector("dialog#modal-how-to-play")?.textContent).toContain("How to Play");
-    });
-    dispose();
   });
 });

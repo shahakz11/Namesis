@@ -332,17 +332,43 @@ test.describe("Stats Backup, Privacy opt-out, local erasure, and modal auto-paus
 test.describe("First-visit How to Play onboarding", () => {
   test.use({ skipMarkHowToPlaySeen: true });
 
-  test("auto-opens #modal-how-to-play on first visit and suppresses it on reload after dismissal", async ({
+  test("renders dismissible inline rarity strip on first visit without blocking modal and persists dismissal across reload", async ({
     page,
   }) => {
     await page.goto("/?lang=en", { waitUntil: "domcontentloaded" });
 
+    // No blocking auto-open modal on first visit
     const htpModal = page.locator("#modal-how-to-play");
-    await expect(htpModal).toBeVisible();
+    await expect(htpModal).toHaveCount(0);
 
-    // Dismiss onboarding modal via primary CTA button
+    // Inline rarity strip renders with 3 unclipped example cards
+    const strip = page.locator("#home-rarity-strip");
+    await expect(strip).toBeVisible();
+    await expect(strip.locator("[data-rarity-example-name]")).toHaveCount(3);
+    await expect(strip.locator("[data-rarity-example-count]")).toHaveCount(3);
+    await expect(strip.locator("[data-rarity-example-badge]")).toHaveCount(3);
+
+    // Dismiss button has >= 44x44px touch target
+    const dismissBtn = strip.locator("#btn-rarity-strip-dismiss");
+    const box = await dismissBtn.boundingBox();
+    expect(box?.width ?? 0).toBeGreaterThanOrEqual(44);
+    expect(box?.height ?? 0).toBeGreaterThanOrEqual(44);
+
+    // No horizontal overflow
+    const hasHorizontalOverflow = await page.evaluate(
+      () => document.documentElement.scrollWidth > document.documentElement.clientWidth,
+    );
+    expect(hasHorizontalOverflow).toBe(false);
+
+    // Clicking Full rules opens #modal-how-to-play manually
+    await strip.locator("#btn-rarity-strip-rules").click();
+    await expect(htpModal).toBeVisible();
     await htpModal.locator("button.btn-primary-glow").click();
     await expect(htpModal).toBeHidden();
+
+    // Dismiss inline strip and verify persistence
+    await dismissBtn.click();
+    await expect(strip).toHaveCount(0);
 
     const seenFlag = await page.evaluate(
       (key) => window.localStorage.getItem(key),
@@ -350,9 +376,10 @@ test.describe("First-visit How to Play onboarding", () => {
     );
     expect(seenFlag).toBe("1");
 
-    // Reloading the page must not auto-open #modal-how-to-play again
+    // Reloading the page keeps both strip and modal hidden
     await page.reload({ waitUntil: "domcontentloaded" });
     await expect(page.locator("#btn-solo-quick-play")).toBeVisible();
+    await expect(strip).toHaveCount(0);
     await expect(htpModal).toHaveCount(0);
   });
 });
