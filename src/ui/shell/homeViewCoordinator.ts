@@ -235,6 +235,8 @@ export function createHomeViewCoordinator(d: HomeViewCoordinatorDeps): HomeViewC
       puzzleNumber: getDailyPuzzleNumber(todayKey),
       currentStreak: getEffectiveDailyStreak(dailyStorage, todayKey),
       bestStreak: dailyStorage.bestStreak,
+      streakFreezes: dailyStorage.streakFreezes,
+      streakFreezeProgress: dailyStorage.streakFreezeProgress,
       todayResult,
       inProgress: !todayResult && isTodayCp ? dailyBase : null,
       archiveInProgress:

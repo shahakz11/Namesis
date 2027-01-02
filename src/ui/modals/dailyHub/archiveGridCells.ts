@@ -3,7 +3,7 @@
  * Daily Hub Archive calendar grid.
  */
 
-import { Check, Clock } from "lucide";
+import { Check, Clock, Shield } from "lucide";
 import type { buildDailyArchiveMonthGrid } from "@/engine/dailyArchive";
 import { t } from "@/i18n";
 import { type DailyChallengeStorage, getDailyResultForDate } from "@/network/storage/dailyHistory";
@@ -18,12 +18,14 @@ export interface RenderedDayEntry {
   dayNumberEl: HTMLSpanElement;
   isCompleted: boolean;
   isInProgress: boolean;
+  isFrozen: boolean;
   isToday: boolean;
 }
 
 function getDayButtonClass(
   isCompleted: boolean,
   isInProgress: boolean,
+  isFrozen: boolean,
   isToday: boolean,
   isSelected: boolean,
   isDimmed: boolean,
@@ -43,6 +45,11 @@ function getDayButtonClass(
     return isSelected
       ? `${base} namesis-in-progress-tile ring-2 ring-amber-400/80 gap-0.5`
       : `${base} namesis-in-progress-tile gap-0.5`;
+  }
+  if (isFrozen) {
+    return isSelected
+      ? `${base} bg-sky-500/20 border-2 border-sky-400/45 ring-2 ring-sky-400 gap-0.5`
+      : `${base} bg-sky-500/15 border border-sky-400/40 gap-0.5`;
   }
   if (isSelected) {
     return isCompleted
@@ -67,6 +74,7 @@ function getDayButtonClass(
 function getDayNumberClass(
   isCompleted: boolean,
   isInProgress: boolean,
+  isFrozen: boolean,
   isToday: boolean,
   isSelected: boolean,
   isDimmed: boolean,
@@ -78,7 +86,7 @@ function getDayNumberClass(
   if (isInProgress) {
     return "text-xs sm:text-sm font-extrabold text-white leading-none tabular-nums";
   }
-  return isCompleted || isSelected || isToday || unplayedOnly
+  return isCompleted || isFrozen || isSelected || isToday || unplayedOnly
     ? "text-sm font-bold text-white leading-none tabular-nums"
     : "text-sm font-medium text-slate-200 leading-none tabular-nums";
 }
@@ -95,6 +103,7 @@ export function applyDaySelectionState(
   entry.button.className = getDayButtonClass(
     entry.isCompleted,
     entry.isInProgress,
+    entry.isFrozen,
     entry.isToday,
     isSelected,
     isDimmed,
@@ -103,6 +112,7 @@ export function applyDaySelectionState(
   entry.dayNumberEl.className = getDayNumberClass(
     entry.isCompleted,
     entry.isInProgress,
+    entry.isFrozen,
     entry.isToday,
     isSelected,
     isDimmed,
@@ -170,6 +180,7 @@ export function buildArchiveMonthCells(params: {
     const existingResult = getDailyResultForDate(storage, day.dateKey);
     const isCompleted = existingResult !== null;
     const isInProgress = !isCompleted && day.dateKey === inProgress.dateKey;
+    const isFrozen = !isCompleted && !isInProgress && storage.frozenDateKeys.includes(day.dateKey);
     const isSelected = day.dateKey === selectedDateKey;
     const isDimmed = unplayedOnly && isCompleted;
     const dateLabel = formatArchiveDateLabel(day.dateKey, locale);
@@ -181,14 +192,17 @@ export function buildArchiveMonthCells(params: {
             total: String(inProgress.roundsCount),
             score: formatNumber(inProgress.score),
           })
-        : day.isToday
-          ? t("modals.daily.notPlayed")
-          : t("modals.daily.missed");
+        : isFrozen
+          ? t("modals.daily.dayFrozenStatus")
+          : day.isToday
+            ? t("modals.daily.notPlayed")
+            : t("modals.daily.missed");
 
     const dayNumberEl = el("span", {
       className: getDayNumberClass(
         isCompleted,
         isInProgress,
+        isFrozen,
         day.isToday,
         isSelected,
         isDimmed,
@@ -232,6 +246,8 @@ export function buildArchiveMonthCells(params: {
           }),
         ),
       );
+    } else if (isFrozen) {
+      content.push(icon(Shield, "w-3 h-3 text-sky-200 shrink-0"));
     } else if (day.isToday) {
       content.push(
         " ",
@@ -259,6 +275,7 @@ export function buildArchiveMonthCells(params: {
         className: getDayButtonClass(
           isCompleted,
           isInProgress,
+          isFrozen,
           day.isToday,
           isSelected,
           isDimmed,
@@ -275,7 +292,14 @@ export function buildArchiveMonthCells(params: {
           dateKey: day.dateKey,
           calendarDate: day.dateKey,
           puzzleNumber: String(day.puzzleNumber ?? 1),
-          archiveStatus: isCompleted ? "completed" : isInProgress ? "in_progress" : "unplayed",
+          archiveStatus: isCompleted
+            ? "completed"
+            : isInProgress
+              ? "in_progress"
+              : isFrozen
+                ? "frozen"
+                : "unplayed",
+          archiveFrozen: isFrozen ? "true" : "false",
           archiveDimmed: isDimmed ? "true" : "false",
         },
         on: {
@@ -290,6 +314,7 @@ export function buildArchiveMonthCells(params: {
       dayNumberEl,
       isCompleted,
       isInProgress,
+      isFrozen,
       isToday: day.isToday,
     });
 

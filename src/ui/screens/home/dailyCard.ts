@@ -53,6 +53,8 @@ export interface HomeDailyChallengeState {
   puzzleNumber: number;
   currentStreak: number;
   bestStreak: number;
+  streakFreezes?: number;
+  streakFreezeProgress?: number;
   todayResult: DailyChallengeResult | null;
   inProgress?: HomeDailyInProgressInfo | null;
   archiveInProgress?: HomeArchiveDailyInProgressInfo | null;
@@ -143,25 +145,44 @@ export function createHomeDailyCard(options: HomeDailyCardOptions): HomeDailyCar
         ? t("home.dailyStreakOne")
         : t("home.dailyStreakMany", { count: formatNumber(dailyState.currentStreak) });
 
+    const pillCls =
+      "inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full border text-xs font-bold shrink-0";
     const streakPill =
       dailyState.currentStreak > 0
         ? el(
             "div",
             {
               id: "home-daily-streak-pill",
-              className:
-                "inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-amber-500/15 border border-amber-400/40 text-amber-300 text-xs font-bold shrink-0",
+              className: `${pillCls} bg-amber-500/15 border-amber-400/40 text-amber-300`,
             },
             icon(Flame, "w-3.5 h-3.5 text-amber-400 shrink-0"),
             el("span", { text: streakLabel }),
           )
         : null;
 
+    const fc = dailyState.streakFreezes ?? 0;
+    const fp = dailyState.streakFreezeProgress ?? 0;
+    let freezePill: HTMLElement | null = null;
+    if (fc > 0 || fp > 0 || dailyState.currentStreak > 0) {
+      const txt = t("home.dailyFreezePill", { count: fc, days: 7 - fp });
+      freezePill = el(
+        "div",
+        {
+          id: "home-daily-freeze-pill",
+          className: `${pillCls} bg-sky-500/15 border-sky-400/40 text-sky-200 tabular-nums`,
+        },
+        icon(
+          [["path", { d: "M12 2 4 5v7c0 5 8 10 8 10s8-5 8-10V5z" }]],
+          "w-3.5 h-3.5 text-sky-300 shrink-0",
+        ),
+        el("span", { text: fc >= 2 ? txt.split(" • ")[0] : txt }),
+      );
+    }
+
     const roundProgressBadge = inProgress
       ? el("span", {
           id: "home-daily-round-badge",
-          className:
-            "inline-flex items-center px-2.5 py-0.5 rounded-full bg-amber-500/15 border border-amber-400/40 text-amber-300 text-xs font-bold tabular-nums shrink-0",
+          className: `${pillCls} bg-amber-500/15 border-amber-400/40 text-amber-300 tabular-nums`,
           text: t("home.dailyRoundBadge", {
             round: inProgress.round,
             total: inProgress.roundsCount,
@@ -174,8 +195,7 @@ export function createHomeDailyCard(options: HomeDailyCardOptions): HomeDailyCar
           "span",
           {
             id: "home-daily-completed-badge",
-            className:
-              "inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-emerald-500/15 border border-emerald-400/40 text-emerald-300 text-xs font-bold shrink-0",
+            className: `${pillCls} bg-emerald-500/15 border-emerald-400/40 text-emerald-300`,
           },
           icon(Check, "w-3.5 h-3.5 text-emerald-400 shrink-0"),
           el("span", { text: t("home.dailyCompleted") }),
@@ -402,12 +422,13 @@ export function createHomeDailyCard(options: HomeDailyCardOptions): HomeDailyCar
     }
 
     const headerBadges =
-      roundProgressBadge || streakPill
+      roundProgressBadge || streakPill || freezePill
         ? el(
             "div",
-            { className: "flex items-center gap-1.5 shrink-0" },
+            { className: "flex flex-wrap items-center gap-1.5" },
             roundProgressBadge,
             streakPill,
+            freezePill,
           )
         : null;
 

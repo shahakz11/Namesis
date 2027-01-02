@@ -125,6 +125,17 @@ export const deferredModalsEn = {
   "modals.daily.daySelectedSr": "Puzzle #{puzzleNumber}, {dateLabel}, {status}",
   "modals.daily.dayCompletedStatus": "Completed • {score} pts",
   "modals.daily.dayInProgressStatus": "In Progress • Round {round}/{total} • {score} pts",
+  "modals.daily.dayFrozenStatus": "Streak Freeze used • Streak protected",
+  "modals.daily.frozenDetailProtected": "Streak Freeze used • {count}-day streak protected",
+  "modals.daily.frozenDetailUsed": "Streak Freeze used • Missed day protected",
+  "modals.daily.playArchive": "Play Archive",
+  "modals.daily.freezesTitle": "Streak Freezes",
+  "modals.daily.freezesReady": "{count}/{max} ready",
+  "modals.daily.freezesDaysToNext": "{count} days to next",
+  "modals.daily.freezesOneDayToNext": "1 day to next",
+  "modals.daily.freezesMaxReady": "Max ready",
+  "modals.daily.freezesProgressAria":
+    "{progress} of {total} consecutive days toward next Streak Freeze",
   "modals.daily.overwriteTitle": "Replace Paused Daily Puzzle?",
   "modals.daily.overwriteDesc":
     "You have a paused Daily Challenge (#{savedNumber}, Round {round}/{total}). Starting #{targetNumber} will overwrite your saved progress.",
@@ -154,7 +165,8 @@ export const deferredModalsEn = {
   "modals.daily.tabListAria": "Data view",
   "modals.daily.footerStatsHint":
     "Full archive since Jan 2026 • Archive games do not affect your streak",
-  "modals.daily.footerArchiveHint": "Archive games update stats • Do not affect your streak",
+  "modals.daily.footerArchiveHint":
+    "Freezes protect 1 missed day automatically • Archive games do not earn freezes",
   "modals.daily.goToArchive": "Open Archive",
   "modals.daily.hubTitlePrefix": "Archive & Stats ",
   "modals.daily.closeHubAria": "Close archive and stats dialog",
