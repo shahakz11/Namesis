@@ -246,6 +246,17 @@ export const deferredModalsHe = {
   "modals.explorer.noMatches": "לא נמצאו שמות תואמים במאגר.",
   "modals.explorer.noMatchesHint": "נסו איות אחר, נקו את החיפוש או גלו שם אקראי.",
   "modals.explorer.selectedAnnouncement": "נטענים נתונים עבור {name}",
+  "modals.explorer.queryPersistHint": "החיפוש נשמר במעבר בין מדינות",
+  "modals.explorer.compareChipBarAria": "שמות להשוואה",
+  "modals.explorer.compareAddBtn": "+ השוואת שם",
+  "modals.explorer.compareCancelBtn": "ביטול השוואה",
+  "modals.explorer.compareMaxReached": "ניתן להשוות עד 3 שמות",
+  "modals.explorer.compareSearchPlaceholder": "חפשו שם להוספה להשוואה...",
+  "modals.explorer.compareRemoveAria": "הסרת {name} מההשוואה",
+  "modals.explorer.compareAddedAnnouncement": "{name} נוסף להשוואה ({count} מתוך 3)",
+  "modals.explorer.compareRemovedAnnouncement": "{name} הוסר מההשוואה",
+  "modals.explorer.compareAlreadyAdded": "{name} כבר נמצא בהשוואה",
+  "modals.explorer.compareModeAnnouncement": "מצב הוספה להשוואה פעיל. חפשו או בחרו הצעה להוספה.",
   "modals.daily.inspectNameHint": "צפייה בנתוני השם בחקר השמות",
 
   // Privacy & Data Notice modal
