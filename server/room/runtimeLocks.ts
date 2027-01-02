@@ -5,6 +5,7 @@ import {
   inProcessRoomQuotaEpoch,
   inProcessSenderIndexEpoch,
   inProcessSenderRateEpoch,
+  inProcessSenderSlotLocks,
   nextInProcessEpoch,
   roomInboxPendingCounts,
   roomSenderInboxCountKeys,
@@ -104,6 +105,14 @@ export function withRoomContentionLock<T>(
   fn: () => Promise<T>,
 ): Promise<T> {
   return withInProcessKeyedLock(inProcessRoomLocks, code, fn);
+}
+
+export function withSenderSlotContentionLock<T>(
+  _store: BlobStoreLike,
+  code: string,
+  fn: () => Promise<T>,
+): Promise<T> {
+  return withInProcessKeyedLock(inProcessSenderSlotLocks, code, fn);
 }
 
 export function withIpContentionLock<T>(
