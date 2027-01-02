@@ -127,6 +127,7 @@ export const deferredModalsEn = {
   "modals.daily.dayInProgressStatus": "In Progress • Round {round}/{total} • {score} pts",
   "modals.daily.dayFrozenStatus": "Streak Freeze used • Streak protected",
   "modals.daily.frozenDetailProtected": "Streak Freeze used • {count}-day streak protected",
+  "modals.daily.frozenDetailProtectedOne": "Streak Freeze used • 1-day streak protected",
   "modals.daily.frozenDetailUsed": "Streak Freeze used • Missed day protected",
   "modals.daily.playArchive": "Play Archive",
   "modals.daily.freezesTitle": "Streak Freezes",

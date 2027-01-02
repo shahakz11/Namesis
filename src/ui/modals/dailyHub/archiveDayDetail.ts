@@ -162,9 +162,11 @@ export function createArchiveDayDetail(params: {
     } else if (isFrozen) {
       const effectiveStreak = getEffectiveDailyStreak(storage, todayDateKey);
       const frozenDetailText =
-        effectiveStreak > 0
-          ? t("modals.daily.frozenDetailProtected", { count: formatNumber(effectiveStreak) })
-          : t("modals.daily.frozenDetailUsed");
+        effectiveStreak === 1
+          ? t("modals.daily.frozenDetailProtectedOne")
+          : effectiveStreak > 1
+            ? t("modals.daily.frozenDetailProtected", { count: formatNumber(effectiveStreak) })
+            : t("modals.daily.frozenDetailUsed");
       selectedSubtitleEl.replaceChildren(
         el("span", {
           id: "daily-archive-frozen-detail",
